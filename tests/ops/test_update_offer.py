@@ -123,11 +123,21 @@ def test_check_and_terminal_skip_a_version_without_a_published_release(monkeypat
 
 
 @pytest.mark.parametrize("newest", [403, 301, 500, OSError("SYNTHETIC_DETAIL"), b"not json", b"[]",
+                                    _release("v1.3.0", draft=0), _release("v1.3.0", prerelease=None),
+                                    b'{"tag_name":"v1.3.0","draft":true,"draft":false,"prerelease":false}',
+                                    b'{"tag_name":"v1.3.0","draft":false,"prerelease":false,"n":1e999}',
+                                    b'{"tag_name":"v1.3.0","draft":false,"prerelease":false,"n":NaN}',
                                     _release("v9.9.9"), b" " * (update_discovery.RELEASE_LIMIT + 1)])
 def test_an_unconfirmed_release_names_no_version_at_all(monkeypatch, newest):
     picked, chosen = _both(monkeypatch, {"v1.3.0": newest, "v1.2.0": _release("v1.2.0")}, ["v1.2.0", "v1.3.0"])
     assert picked.startswith("release_unconfirmed") and "SYNTHETIC_DETAIL" not in picked
     assert "--to" in chosen and "SYNTHETIC_DETAIL" not in chosen
+
+
+def test_opting_into_prereleases_does_not_accept_missing_release_fields(monkeypatch):
+    answers = {"v1.3.0": {"tag_name": "v1.3.0", "draft": False}, "v1.2.0": _release("v1.2.0")}
+    picked, chosen = _both(monkeypatch, answers, list(answers), include_prerelease=True)
+    assert picked.startswith("release_unconfirmed") and "--to" in chosen
 
 
 def test_a_prerelease_is_offered_only_on_request(monkeypatch):
@@ -139,7 +149,7 @@ def test_a_prerelease_is_offered_only_on_request(monkeypatch):
 
 def test_the_launcher_copy_matches_the_release_check():
     launcher = _grammar_launcher()
-    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS"):
+    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS", "RENAMED_ORIGIN_ENV"):
         assert getattr(launcher, name) == getattr(update_discovery, name)
     assert launcher.GITHUB_REMOTE_RE.pattern == update_discovery.GITHUB_REMOTE_RE.pattern
 
@@ -154,6 +164,21 @@ def test_only_a_github_origin_names_a_repository(remote, name):
     assert (match and "/".join(match.groups())) == name
 
 
+@pytest.mark.parametrize("remote,name", [
+    ("https://github.com/yusuketakuma/hermes-mcs.git", "127yuta/hermes-mcs"),
+    ("git@github.com:yusuketakuma/hermes-mcs.git", "127yuta/hermes-mcs"),
+    ("ssh://git@github.com/yusuketakuma/hermes-mcs", "127yuta/hermes-mcs"),
+    ("https://github.com/yusuketakuma-synthetic/hermes-mcs.git", "yusuketakuma-synthetic/hermes-mcs"),
+])
+def test_an_origin_under_the_former_account_is_addressed_by_its_current_name(tmp_path, remote, name):
+    repo, _ = _make_repo(tmp_path)
+    _git(repo, "remote", "set-url", "origin", remote)
+    launcher = _grammar_launcher(stub_releases=False)
+    assert update_discovery.github_repository(checkout=str(repo), environment=dict(os.environ)) == name
+    assert launcher._github_repository(str(repo)) == name
+    assert _git(repo, "config", "remote.origin.url").stdout.strip() == remote  # the checkout itself is not edited
+
+
 def test_release_notes_keep_every_skipped_version_and_survive_missing_headings():
     first, second, third = update_policy.parse_release_notes(CHANGELOG, "v1.3.0", "v1.0.0")
     assert (first["fixes"], first["notes"]) == ("- 合成の修正1", "- 合成の注意1")
@@ -161,6 +186,23 @@ def test_release_notes_keep_every_skipped_version_and_survive_missing_headings()
                       "notes": "", "cut": []}
     assert third == {"version": "1.3.0", "summary": "合成の要約3。", "before": "- 合成の確認3",
                      "features": "- 合成の機能3", "fixes": "", "notes": "- 合成の注意3", "cut": []}
+
+
+def test_improvements_are_bounded_and_optional_in_previous_offers(tmp_path, checkout):
+    limit = update_policy.RELEASE_SECTIONS["improvements"][1]
+    extra = "### 改善\n\n- " + "あ" * limit + "\n\n### 技術詳細"
+    log = CHANGELOG.replace("### 技術詳細", extra)
+    old, empty, new = versions = update_policy.parse_release_notes(log, "v1.3.0", "v1.0.0")
+    assert "improvements" not in old and "improvements" not in empty
+    assert new["improvements"] == "- " + "あ" * (limit - 2)
+    assert new["cut"] == ["improvements"] and new["features"] == "- 合成の機能3"
+    assert new["before"] == "- 合成の確認3" and new["notes"] == "- 合成の注意3"
+    offer = _offer("a" * 40, versions=versions)
+    update_offer.write(tmp_path, offer)
+    assert update_offer.read(tmp_path, checkout, now=NOW)["versions"] == versions
+    new["improvements"] = [1]
+    update_offer.write(tmp_path, offer)
+    assert update_offer.read(tmp_path, checkout, now=NOW) == {"state": "broken"}
 
 
 def test_release_notes_name_the_text_cut_at_the_limit():
@@ -246,6 +288,7 @@ def test_an_oversized_offer_drops_descriptions_but_no_operator_step(tmp_path, ch
     offer = _offer("a" * 40)
     for item in offer["versions"]:
         item["features"] = "- 合成の説明" * 100
+        item["improvements"] = "- 合成の改善" * 100
     monkeypatch.setattr(update_offer, "LIMIT", len(json.dumps(offer, ensure_ascii=False).encode()) - 1)
     update_offer.write(tmp_path, offer)
     monkeypatch.setattr(update_offer, "LIMIT", 100)
@@ -257,6 +300,7 @@ def test_an_oversized_offer_drops_descriptions_but_no_operator_step(tmp_path, ch
     assert [item["before"] for item in versions] == [item["before"] for item in offer["versions"]]
     assert not any(item["features"] or item["fixes"] for item in versions)
     assert all({"features", "fixes"} <= set(item["cut"]) for item in versions)
+    assert all(item["improvements"] == "" and "improvements" in item["cut"] for item in versions)
 
 
 def test_head_is_read_without_git_from_every_checkout_shape(tmp_path):

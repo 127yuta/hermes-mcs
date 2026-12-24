@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "抽出世代を更新する直前の投稿の解析結果も保管",
+  "summary": "最初の比較用の記録を残したまま、世代更新の直前に使っていた投稿の解析結果も保管します。両者が同じ場合は重複して保存しません。",
+  "upgrade": "追加操作は不要です。別に保管した分だけDBとその複製の容量が増えます。",
+  "refs": [
+    "mcs/core/ledger/inference_baseline.py",
+    "mcs/core/ledger/ledger_capture.py",
+    "mcs/extract/llm/extract_llm_store.py"
+  ],
+  "meaning_contract": "unchanged",
+  "details": [
+    "保管した結果を画面表示、次の推論の入力、生成件数の集計には使いません。"
+  ]
+}

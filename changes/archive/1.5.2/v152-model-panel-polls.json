@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "LLM稼働状況を閉じたときに自動更新を終了",
+  "summary": "LLM稼働状況とシステムの状態で、タブを隠している間はモデルの状態と比較結果の定期通信を休止します。別の画面に移ると、更新の予約と前の表示に使ったメモリを解放します。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "タブを再び表示すると、更新時刻を過ぎた項目を一度ずつ読み直します。更新時刻の前なら残り時間だけ待ちます。",
+    "手動更新と定期更新の予約が重ならないようにしました。画面を閉じても、すでに始めたモデル比較や復旧は続きます。"
+  ],
+  "refs": ["mcs/views/local_chat/model_runs.js", "mcs/views/local_chat/office_status.js", "tests/views/local_chat_dom/suites/model_runs.js"]
+}

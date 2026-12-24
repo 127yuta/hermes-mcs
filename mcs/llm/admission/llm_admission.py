@@ -86,6 +86,7 @@ DEFAULT_ROUTES = {
     "mcs.patient_context": "BACKLOG",
     "mcs.qc": "BACKLOG",
     "mcs.bench": "BACKLOG",
+    "mcs.homecare": "BACKLOG",
     "mcs.realtime": "RT",
     # Hermes surfaces — interactive is RT; cron/delegated/aux work is
     # background. Auxiliary hooks are observer-only and never an

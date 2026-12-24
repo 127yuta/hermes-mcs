@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "全体検索で未解消のシグナルを調べるときのメモリ使用量を削減",
+  "summary": "全体検索で、シグナルの最新状態を1件ずつ確認します。表示対象を絞ったときは、対象外の部屋の記録をまとめて読み込まずに探せます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "部屋を絞る前に、シグナルごとに最後の記録を特定します。部屋が変わった場合や、どのシグナルを却下したか確認できない場合に、以前の候補を表示しません。",
+    "根拠となる投稿は引き続きすべて閲覧できるか確かめます。検索結果のリンクを作るために投稿の本文を読み直す処理を省きました。通知、確認操作、保存済みの推論結果は変わりません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_signal_text.py",
+    "mcs/signals/signal_store.py",
+    "mcs/views/care_search_view.py",
+    "tests/signals/test_signal_history.py",
+    "tests/views/test_care_search.py"
+  ]
+}

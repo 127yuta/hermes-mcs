@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import re
 import unicodedata
 
+from extract_validation_vocab import SUMMARY_MAX_CHARS
 from post_summary import _VITAL_LABEL, _field_text, _within_budget, hearsay_source
 
 # parting line inside the summary, above the original-check rows. It must never
@@ -29,6 +30,7 @@ class TierZone:
     items: tuple[TierItem, ...]
     more: int = 0        # items past the zone's cap, counted but not listed
     total: int | None = None   # pre-consolidation item count when the screen needs it
+    is_summary: bool = False   # a lead sentence, not the fallback list of points
 
 
 # Zones in reading order: what to do, what changed, then what is not a confirmed statement about the patient.
@@ -399,17 +401,97 @@ def zone_lines(zones, clarity=False):
     return lines
 
 
+def _lead_text(row, body):
+    """One entire, source-linked claim. Do not promote a label or an ambiguous quote."""
+    if (row.subject != 'patient' or row.state.get('verification') != 'confirmed'
+            or not row.evidence_refs or hearsay_source(row)[0]):
+        return ''
+    ref = row.evidence_refs[0]
+    if ref.start is None or ref.end is None or body[ref.start:ref.end] != ref.quote:
+        return ''
+    if row.kind == 'measurement':
+        # A blood pressure pair has two independent source values.
+        if any(r.start is None or body[r.start:r.end] != r.quote for r in row.evidence_refs):
+            return ''
+    elif row.kind == 'patient_context':
+        # Context quotes are verbatim reports. A fragment may drop a
+        # preceding owner or a trailing denial, so never headline a fragment.
+        stops = '。！？!?；;\n'
+        if (row.fields.get('category') in ('followup', 'history', 'care_team')
+                or row.state.get('status') != 'current' or re.search(r'[?？]|(?:です|ます|ません)か[。]?$|[\r\n]', ref.quote)
+                or (ref.start and body[ref.start - 1] not in stops)
+                or (ref.end < len(body) and ref.quote[-1] not in stops and body[ref.end] not in '。；;\n')):
+            return ''
+    elif row.kind in ('request', 'question', 'self_plan'):
+        if not row.fields.get('action') or row.state.get('status') != 'requested':
+            return ''
+        # A complete quoted request already expresses the roles and modality.
+        # Use its typed form when separate lines supply the address or deadline.
+        fields = (row.fields.get(k) for k in ('from', 'to', 'action', 'condition', 'due_text'))
+        if (all(not value or isinstance(value, str) and value in ref.quote for value in fields)
+                and (not row.fields.get('due') or row.fields.get('due_text'))
+                and not re.search(r'[。\n！？!?].', ref.quote)
+                and re.search(r'(?:ください|下さい|ます|です|ますか|ですか|しょうか)[。！？!?]?$', ref.quote)):
+            return ref.quote
+        zone = _CONDITIONAL if row.fields.get('condition') else _ACTION
+        return ('依頼 ' if row.kind == 'request' else '') + _text(row, zone)
+    elif row.kind not in ('symptom', 'lab', 'medication', 'event_record'):
+        return ''
+    elif row.state.get('status') in ('unknown', 'mentioned', 'conditional'):
+        return ''
+    return _field_text(row)
+
+
+def _chat_lead(zones, body, hints):
+    """Select up to three complete claims from the actual displayed rows, with their links."""
+    # Model wording can order equally important findings, never supply a
+    # claim, a qualifier or a source span. Requests and changes come first.
+    topics = _compare_text(' '.join(hints))
+
+    def importance(row):
+        change = (row.fields.get('action') in _MED_SIGN or bool(row.fields.get('flag'))
+                  or row.state.get('status') == 'new')
+        label = _compare_text(_field_text(row)) if topics else ''
+        return (row.domain == 'request_instruction_progress', change,
+                bool(label and label in topics), row.priority)
+
+    choices = [row for zone in zones if zone.key in (_ACTION, _CONDITIONAL, *_CHANGE_KEYS)
+               for item in zone.items for row in item.rows if row.subject == 'patient']
+    fields, selected = [], []
+    for row in sorted(choices, key=importance, reverse=True):
+        text = _lead_text(row, body).rstrip('。')
+        if not text or '\n' in text or text in fields:
+            continue
+        ref = row.evidence_refs[0]
+        if any('patient_context' in (row.kind, other.kind) and ref.start < other.evidence_refs[0].end
+               and ref.end > other.evidence_refs[0].start for other in selected):
+            continue
+        if len('。'.join([*fields, text])) > SUMMARY_MAX_CHARS:
+            continue
+        fields.append(text)
+        selected.append(row)
+        if len(selected) == 3:
+            break
+    return TierItem('。'.join(fields), tuple(selected)) if selected else None
+
+
 def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False, point_items=None,
-                  point_headline=True, concise=False):
+                  point_headline=True, concise=False, chat_body=None):
     """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
 
     Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines), ()
     zones = tiers(frame, carried, clarity, concise)
-    if clarity and point_headline:
+    lead = None
+    if chat_body is not None:
+        lead = _chat_lead(zones, chat_body, headline)
+        headline = [lead.text] if lead else []
+    elif clarity and point_headline:
         headline = _filtered_point_headline(headline, zones, point_items)
     lines = [*headline, *zone_lines(zones, clarity)]
     if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
         return list(frame.legacy_lines), ()
+    if lead:
+        zones = (TierZone('headline', '', (lead,), is_summary=True), *zones)
     return lines, zones

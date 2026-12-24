@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "患者要約の再走査を保存済みの区間から再開",
+  "summary": "患者要約の原典をクラウドで再走査するとき、比較元との対応と処理先を保ち、完了した区間を繰り返す原因を解消します。ローカルへの切り替え後に処理が失敗しても、クラウドの途中位置をローカルで使いません。",
+  "upgrade": "追加操作は不要です。表示中の結果、承認、採用条件、送信先と費用上限、通知、既読化は変わりません。",
+  "details": ["比較元や処理先が確認できない進捗から再開することはありません。"],
+  "refs": ["mcs/patients/patient_context_refresh_unit.py", "mcs/patients/patient_context_refresh_sources.py"],
+  "meaning_contract": "unchanged"
+}

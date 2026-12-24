@@ -194,6 +194,44 @@ def test_requests_read_lists_and_scopes(env):
     assert call(env.server, "GET", "/cap/api/requests?project=1", cookie=env.cookie, capability=True)[0] == 404
 
 
+def test_request_hit_reads_only_the_selected_request_and_keeps_the_audit(env, tmp_path):
+    import access_log
+    path = "/api/requests?project=1&request_id="
+
+    def read(suffix):
+        status, raw = call(env.server, "GET", path + suffix, cookie=env.cookie)
+        return status, json.loads(raw)
+
+    status, result = read("1")
+    assert status == 200 and [r["request_id"] for r in result["items"]] == [1]
+    assert result["query"]["request_id"] == 1 and result["next_cursor"] is None
+    entries = [entry for entry in access_log.read(env.server.access_log_dir) if entry.get("kind") == "requests"]
+    assert [(entry["project_id"], entry["patients"]) for entry in entries] == [(1, [1])]
+    assert read("2")[1]["items"] == []
+    assert read("1&status=done")[1]["items"] == []
+    for suffix in ("", "0", "1&request_id=2", "1&project=2", "-1", "1.0", str(2**63)):
+        assert read(suffix) == (400, {"error": "bad_request"})
+    env.server.allowed = {2}
+    assert read("1") == (400, {"error": "project_not_allowed"})
+    env.server.allowed = {1}
+    blocker = tmp_path / "blocked"
+    blocker.write_text("synthetic")
+    env.server.access_log_dir = blocker
+    assert read("1") == (503, {"error": "access_log_unavailable"})
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_request_reads_do_not_treat_a_withdrawn_post_as_unchanged(env, tmp_path):
+    import contextlib
+    with contextlib.closing(ledger.Ledger(str(env.live))) as store, store.db as db:
+        db.execute("UPDATE messages SET body_state='deleted',body_text=NULL WHERE message_id=100")
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    for path in ("requests?project=1", "requests?project=1&request_id=1", "ops/requests-all"):
+        status, raw = call(env.server, "GET", "/api/" + path, cookie=env.cookie)
+        assert status == 200
+        assert [(r["request_id"], r["source_state"]) for r in json.loads(raw)["items"]] == [(1, "source_missing")]
+
+
 def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_path):
     _status, raw = preview(env)
     answer = json.loads(raw)
@@ -390,3 +428,66 @@ def test_stamp_status_enforces_scope_actor_and_audit(env):
     env.server.access_log_dir = blocker
     status, raw = call(env.server, "GET", f"/api/hc/stamp-status?id={cid}", cookie=env.cookie)
     assert status == 503 and json.loads(raw) == {"error": "access_log_unavailable"}
+
+
+_VIEWS = sorted(chat.SNAPSHOT_ROUTES | chat.SCOPED_VIEWS)
+# The room views left to local_chat_view.read refuse through its own rules.
+_READ_VIEWS = {"context", "timeline", "search", "thread", "senders", "attachments", "evidence"}
+
+
+def _refusal(env, route, query, **kwargs):
+    with pytest.raises(ValueError) as refused:
+        chat.response(env.snapshot, {1}, route, query, **kwargs)
+    return str(refused.value)
+
+
+@pytest.mark.parametrize(("name", "value", "views"), [
+    ("replies_cursor", "x", {"chats"}), ("messages", "100", {"evidence"}), ("badge", "page", {"followups"}),
+    ("side", "1", {"context"}), ("days", "2", {"digest"}), ("limit", "5", {"search-all"}),
+    ("facility", "1", {"facility-board"}), ("focus", "1", {"patients"}), ("section", "summary", {"panel"}),
+    ("since", "1", {"brief", "panel"}), ("id", "a" * 32, {"item"}), ("item", "a" * 32, {"item"}),
+    ("kinds", "task", {"followups"}), ("partial_id", "1&q=1", {"patients", "people"}),
+    ("page", "1", {"panel"}), ("role", "x", {"panel"}), ("sort", "waiting", {"patients", "people"}),
+    ("filter", "waiting", {"patients", "people"}), ("station", "x", {"patients", "people"})])
+def test_a_parameter_of_one_view_is_refused_by_every_other(env, name, value, views):
+    for route in _VIEWS:
+        if route not in views:
+            room = "project=1&" if route in chat.ROOM_ROUTES else ""
+            assert _refusal(env, route, f"{room}{name}={value}") == "bad_arguments", route
+
+
+@pytest.mark.parametrize(("name", "value", "views"), [
+    ("project", "1", {"patients", "chats"} | chat.ROOM_ROUTES),
+    ("message", "100", {"patients", "panel"} | _READ_VIEWS),
+    ("q", "x", {"patients", "people", "sections", "drugs", "drug-search", "search-all", "sources"} | _READ_VIEWS),
+    ("cursor", "x", {"patients", "people", "chats", "summaries", "followups", "board", "facility-board", "sources"}
+     | _READ_VIEWS)])
+def test_a_view_refuses_the_shared_parameters_it_does_not_take(env, name, value, views):
+    for route in _VIEWS:
+        if route not in views:
+            room = "project=1&" if route in chat.ROOM_ROUTES else ""
+            assert _refusal(env, route, f"{room}{name}={value}") == "bad_arguments", route
+
+
+def test_refusals_keep_their_order(env):
+    # An unknown view is named before its room is checked. A refused room is named before a bad parameter.
+    assert _refusal(env, "nonsense", "project=2") == "unknown_view"
+    assert _refusal(env, "counts", "project=2&q=x") == "project_not_allowed"
+    assert _refusal(env, "sources", "project=2&message=1") == "project_not_allowed"
+    assert _refusal(env, "counts", "q=x") == "bad_arguments"
+    # An unresolved display scope is named before the parameters of another view.
+    assert _refusal(env, "board", "scope=home&kinds=task") == "bad_scope"
+    assert _refusal(env, "people", "scope=home&project=1") == "bad_scope"
+    assert _refusal(env, "summaries", "q=" + "x" * (chat.local_chat_view.QUERY_LIMIT + 1)) == "bad_query"
+    # A room view reads an empty message as none given. The office views refuse even an empty one.
+    assert "open_signals" in chat.response(env.snapshot, {1}, "counts", "project=1&message=")
+    assert _refusal(env, "digest", "message=") == "bad_arguments"
+
+
+@pytest.mark.parametrize(("route", "query"), [
+    ("digest", "days=0"), ("digest", "days=8"), ("digest", "days=%EF%BC%91"), ("search-all", "q=x&limit=0"),
+    ("search-all", "q=x&limit=99999"), ("facility-board", "facility=0"), ("facility-board", "facility=" + "0" * 19 + "1"),
+    ("facility-board", f"facility={2**63}"), ("patients", "focus=0"), ("patients", "focus=-1"),
+    ("patients", f"focus={2**63}"), ("patients", "focus=1&cursor=x")])
+def test_numbers_outside_their_range_are_refused(env, route, query):
+    assert _refusal(env, route, query) == "bad_arguments"

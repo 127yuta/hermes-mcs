@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "服用期間の確定と管理指導計画の編集に必要な権限を入力前に案内",
+  "summary": "薬剤師を選ぶだけでは服用期間や計画を確定できない場合、常駐モードでのログインを案内します。計画の下書きと確定後の見直しは、それぞれ保存できる場合に操作できます。",
+  "upgrade": "更新後にケアボードを開き直してください。職員の資格や起動方法ごとに保存できる範囲は変わりません。",
+  "details": [
+    "通常起動で処方を登録できる場合も、服用期間の確定はログインした薬剤師が行います。",
+    "閲覧専用でも、保存した処方、訪問候補、計画の内容と確定履歴を確認できます。",
+    "計画を編集できないときも、処方の違いや訪問記録、調剤方法の変更を参照できます。閲覧専用では、発行せずに計画書の内容を確認できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_plans.js",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/views/local_chat/pharmacy.js"
+  ]
+}

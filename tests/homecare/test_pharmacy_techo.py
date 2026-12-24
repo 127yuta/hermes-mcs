@@ -1,0 +1,303 @@
+"""お薬手帳の CSV 形式の解析と分割の組立（#1429）。データはすべて合成で、構造は JAHIS 24-104 の付録 1 に沿う。"""
+from __future__ import annotations
+
+import pytest
+
+import pharmacy_techo as techo
+from techo_testkit import INSTITUTION, PHARMACY, encode, example, oral_rp, split
+
+
+def read(*raws):
+    result = techo.assemble([techo.read_part(raw) for raw in raws])
+    return result, [techo.parse(document) for document in result["documents"]]
+
+
+def only(raw):
+    result, parsed = read(raw)
+    assert result["missing"] == {} and result["rejected"] == 0 and len(parsed) == 1
+    return parsed[0]
+
+
+def reason(raw):
+    with pytest.raises(techo.TechoError) as caught:
+        only(raw)
+    assert caught.value.__cause__ is None and str(caught.value) == caught.value.reason
+    return caught.value.reason
+
+
+def test_appendix_example_3_structure_gives_one_prescription_with_both_rps():
+    parsed = only(encode(example()))
+    assert parsed["version"] == "08" and parsed["output_class"] == "1"
+    assert parsed["patient"] == {"name": "合成 花子", "birth_date": "1955-01-01", "kana": "ゴウセイ ハナコ"}
+    [rx] = parsed["prescriptions"]
+    assert rx["dispensed_on"] == "2024-12-01"
+    assert rx["pharmacy"] == {"name": "合成薬局 本店", "prefecture": "13", "table": "4", "code": "9000001"}
+    assert rx["institution"]["code"] == "9100001" and (rx["prescriber"], rx["department"]) == ("合成 医師", "内科")
+    first, second = rx["rps"]
+    assert first["drugs"] == [{"name": "合成薬A錠5mg", "amount": "2", "unit": "錠", "code_type": "receipt",
+                               "code": "690000001", "supplements": ["朝１錠、夕１錠"]}]
+    assert first["usage"] == {"name": "【分２ 朝夕食後服用】", "quantity": 14, "unit": "日分", "form": "1",
+                              "code_type": "1", "code": None, "supplements": ["一包化"]}
+    assert [drug["amount"] for drug in second["drugs"]] == ["1.5", "3"]
+    # 種別「コードなし」はコードを持たない
+    assert second["drugs"][1]["code_type"] == "none" and second["drugs"][1]["code"] is None
+
+
+def test_unused_patient_fields_are_dropped_while_parsing():
+    parsed = only(encode(example()))
+    text = repr(parsed)
+    assert "合成県合成市" not in text and "000-0000-0000" not in text and "sex" not in text
+
+
+@pytest.mark.parametrize("date", ["20241201", "R061201"])
+def test_western_and_japanese_era_dates_read_the_same(date):
+    assert only(encode(example(date=date)))["prescriptions"][0]["dispensed_on"] == "2024-12-01"
+
+
+# 令和元年 1 月 1 日・平成 32 年は、その元号に無い日（別表 1 の元号の範囲の外）
+@pytest.mark.parametrize("date", ["R061301", "R001201", "X061201", "2024121", "20240230", "R010101", "H320101"])
+def test_impossible_dates_are_refused(date):
+    assert reason(encode(example(date=date))) == "malformed"
+
+
+def test_each_prescriber_is_a_separate_prescription_like_appendix_example_4():
+    lines = example()[:7] + oral_rp(1) + oral_rp(2) + ["55,合成 皮膚科医,皮膚科,1"] + oral_rp(3, usage="【患部に塗布】")
+    rxs = only(encode(lines))["prescriptions"]
+    assert [(rx["prescriber"], [rp["rp_no"] for rp in rx["rps"]]) for rx in rxs] == [
+        ("合成 医師", [1, 2]), ("合成 皮膚科医", [3])]
+    assert rxs[0]["institution"] == rxs[1]["institution"]
+
+
+def test_each_dispensing_date_is_separate_like_appendix_example_9():
+    lines = ["JAHISTC08,1", "5,R061210,1", PHARMACY, INSTITUTION, *oral_rp(1),
+             "5,R061201,1", PHARMACY, INSTITUTION, *oral_rp(1, days=28)]
+    rxs = only(encode(lines))["prescriptions"]
+    assert [(rx["dispensed_on"], rx["rps"][0]["usage"]["quantity"]) for rx in rxs] == [
+        ("2024-12-10", 14), ("2024-12-01", 28)]
+
+
+def test_a_split_data_set_reads_like_the_whole_only_when_every_part_is_there():
+    whole = only(encode(example()))
+    # 3.2.9 (3) の例のとおり、用法レコードが次の片の先頭に来る所で分ける。
+    first, second = split(example(), 8)
+    assert second.split(b"\r\n")[1].startswith(b"301,1,")
+    result, _ = read(first)
+    assert result == {"documents": [], "missing": {"12345678901234": 1}, "rejected": 0, "rejected_ids": [],
+                      "rejected_digests": []}
+    for order in ((first, second), (second, first), (second, first, second)):
+        result, parsed = read(*order)
+        assert result["missing"] == {} and result["rejected"] == 0 and parsed == [whole]
+
+
+def test_conflicting_parts_reject_the_whole_set():
+    first, second = split(example(), 8)
+    changed = second.replace(b"14,\x93\xfa\x95\xaa", b"28,\x93\xfa\x95\xaa")
+    assert changed != second
+    assert read(first, second, changed)[0] == {"documents": [], "missing": {}, "rejected": 1,
+                                               "rejected_ids": ["12345678901234"], "rejected_digests": []}
+    other_total = second.replace(b"911,12345678901234,2,2", b"911,12345678901234,3,2")
+    assert read(first, other_total)[0]["rejected"] == 1
+    older = second.replace(b"JAHISTC08,1", b"JAHISTC07,1")
+    assert read(first, older)[0]["rejected"] == 1
+
+
+def test_a_different_data_id_is_never_mixed_in():
+    first, _ = split(example(), 8)
+    _, other = split(example(), 8, data_id="99999999999999")
+    result, parsed = read(first, other)
+    assert parsed == [] and result["missing"] == {"12345678901234": 1, "99999999999999": 1}
+
+
+def test_the_end_of_file_mark_is_optional():
+    assert only(encode(example(), eof=True))["digest"] == only(encode(example()))["digest"]
+
+
+def test_other_codes_are_recognised_without_reading_them():
+    assert techo.is_techo(encode(example())) and not techo.is_techo(b"https://example.invalid/")
+    with pytest.raises(techo.TechoError, match="^not_techo$"):
+        techo.read_part(b"SYNTHETIC")
+
+
+@pytest.mark.parametrize("head", ["JAHISTC01", "JAHISTC09,1", "JAHISTC12,2"])
+def test_versions_without_a_table_here_are_refused(head):
+    assert reason(encode([head, *example()[1:]])) == "unsupported_version"
+
+
+@pytest.mark.parametrize("head", ["JAHISTC08", "JAHISTC02,1", "JAHISTC08,3", "JAHISTC8,1"])
+def test_a_malformed_version_record_is_refused(head):
+    assert reason(encode([head, *example()[1:]])) == "malformed"
+
+
+def test_version_02_uses_the_ver_1_1_columns():
+    lines = ["JAHISTC02", "1,合成 花子,2,S300101,,,,,,", "5,H300101", "11,合成薬局 本店,13,4,9000001,,,",
+             "51,合成医療法人 合成病院,13,1,9100001", "55,合成 医師,内科",
+             "201,1,合成薬A錠5mg,2,錠,2,690000001", "281,1,朝１錠、夕１錠", "301,1,【分２ 朝夕食後服用】,14,日分,1,1,",
+             "311,1,一包化"]
+    parsed = only(encode(lines))
+    assert parsed["output_class"] == "1" and parsed["patient"]["kana"] == ""
+    rp = parsed["prescriptions"][0]["rps"][0]
+    assert rp["drugs"][0]["code"] == "690000001" and rp["usage"]["quantity"] == 14
+    assert parsed["prescriptions"][0]["dispensed_on"] == "2018-01-01"
+    # 02 の表に分割制御は無い
+    with pytest.raises(techo.TechoError, match="^split$"):
+        techo.read_part(encode([*lines, "911,12345678901234,2,1"]))
+
+
+def before_generic_names(version):
+    return [f"JAHISTC{version},1", "5,R061201,1", PHARMACY, INSTITUTION, "201,1,合成薬A錠5mg,2,錠,2,690000001,1",
+            "301,1,【分２ 朝夕食後服用】,14,日分,1,1,,1"]
+
+
+@pytest.mark.parametrize("version", ["03", "07"])
+def test_versions_before_the_generic_name_columns(version):
+    lines = before_generic_names(version)
+    assert only(encode(lines))["prescriptions"][0]["rps"][0]["drugs"][0]["code"] == "690000001"
+    # 08 の 10 列はこの版では合わない
+    assert reason(encode([lines[0], *example()[1:]])) == "malformed"
+
+
+def test_known_unused_records_are_skipped_and_unknown_ones_counted():
+    lines = [*example(), "421,合成の残薬,1", "999,合成,1", "501,合成の備考,1"]
+    parsed = only(encode(lines))
+    assert (parsed["skipped"], parsed["unknown"]) == (2, 1)
+    # 残薬確認は Ver.2.4（07）から。それより前の版では表に無い番号として数える。
+    assert only(encode([*before_generic_names("06"), "421,合成の残薬,1"]))["unknown"] == 1
+
+
+@pytest.mark.parametrize("change", [
+    lambda lines: lines[:7] + ["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,"] + lines[8:],  # 列が 1 つ足りない
+    lambda lines: lines[:7] + ["281,1,先に来た補足,1"] + lines[7:],  # 薬品より前の補足
+    lambda lines: lines + ["201,1,合成薬D錠,1,錠,2,690000004,1,,,"],  # 離れた同じ RP
+    lambda lines: lines + ["311,3,対応の無い補足,1"],
+    lambda lines: [lines[0], *oral_rp(1), *lines[1:]],  # 調剤等年月日より前の薬品
+    lambda lines: lines[:6] + oral_rp(9) + lines[6:],  # 医師より前の RP（パターン 1）
+    lambda lines: lines + ["301,2,二つ目の用法,7,日分,1,1,,1"],
+    lambda lines: lines[:12] + ["201,2,合成薬E,1,錠,5,690000005,1,,,"] + lines[12:],  # 種別 5 は表に無い
+    lambda lines: lines[:-1] + ["301,2,【分３ 毎食後服用】,7,日分,8,1,,1"],  # 剤形 8 は別表 4 に無い
+    lambda lines: lines + [techo_patient_again()],
+    lambda lines: lines + ["911,12345678901234,1,1"] + ["501,合成,1"],  # 最後でない分割制御
+])
+def test_unattributable_or_malformed_records_are_refused(change):
+    assert reason(encode(change(example()))) in ("malformed", "split")
+
+
+def techo_patient_again():
+    return example()[1]
+
+
+def test_an_undecodable_byte_is_refused_without_echoing_it():
+    raw = encode(example())[:-2] + b"\x81\r\n"
+    assert reason(raw) == "encoding"
+
+
+def test_a_control_character_or_blank_line_inside_is_refused():
+    assert reason(encode([*example()[:3], "", *example()[3:]])) == "malformed"
+    assert reason(encode([*example()[:-1], example()[-1] + "\x00"])) == "malformed"
+
+
+def test_part_and_line_limits_are_inclusive():
+    lines = ["JAHISTC08,1", "5,R061201,1"]
+    while len(encode(lines)) + 1008 + 8 <= techo.MAX_PART_BYTES:
+        lines.append("501," + "x" * 1000 + ",1")
+    lines.append("501," + "x" * (techo.MAX_PART_BYTES - len(encode(lines)) - len("501,,1\r\n")) + ",1")
+    fits = encode(lines)
+    assert len(fits) == techo.MAX_PART_BYTES
+    techo.read_part(fits)
+    with pytest.raises(techo.TechoError, match="^too_large$"):
+        techo.read_part(fits + b"x")
+    line = "501," + "x" * (techo.MAX_LINE_BYTES - len("501,,1")) + ",1"
+    assert len(line) == techo.MAX_LINE_BYTES
+    techo.read_part(encode(["JAHISTC08,1", "5,R061201,1", line]))
+    with pytest.raises(techo.TechoError, match="^too_large$"):
+        techo.read_part(encode(["JAHISTC08,1", "5,R061201,1", line + "x"]))
+
+
+def test_too_many_parts_in_one_set_are_refused():
+    with pytest.raises(techo.TechoError, match="^too_large$"):
+        techo.read_part(encode([*example(), f"911,12345678901234,{techo.MAX_PARTS + 1},1"]))
+    techo.read_part(encode([*example(), f"911,12345678901234,{techo.MAX_PARTS},1"]))
+
+
+def test_the_loose_layer_counts_records_even_when_the_columns_do_not_match():
+    head, shape = techo.records(encode([*example(), "201,1,列の足りない行", "合成"]))
+    assert head == "JAHISTC08,1"
+    assert shape[0] == ("1", 10) and shape[-2] == ("201", 2) and shape[-1] == ("?", 0)
+    assert techo.records(encode(["合成の先頭", "5,R061201,1"]))[0] == "?"
+
+
+def test_era_boundaries_follow_each_era():
+    assert only(encode(example(date="R010501")))["prescriptions"][0]["dispensed_on"] == "2019-05-01"
+    assert only(encode(example(date="H310430")))["prescriptions"][0]["dispensed_on"] == "2019-04-30"
+    assert reason(encode(example(date="H310501"))) == "malformed"
+
+
+# 例（techo_testkit.example）の行: 0 版, 1 患者, 2 年月日, 3 調剤した薬局, 4 薬剤師, 5 処方元, 6 医師,
+# 7 薬品, 8 薬品補足, 9 用法, 10 用法補足, 11・12 薬品, 13 用法。
+
+@pytest.mark.parametrize("change", [
+    lambda lines: [*lines[:3], *lines[4:9], lines[3], *lines[9:]],  # 調剤した薬局が薬の後ろ（表 3-6 の順）
+    lambda lines: [*lines[:3], *lines[4:]],  # 調剤した薬局が無い（表 3-8 の必須）
+    lambda lines: [*lines[:5], *lines[6:]],  # 薬局が調剤したのに処方元が無い（表 3-8 ※1）
+    lambda lines: [*lines[:9], *lines[10:]],  # RP 1 の用法が無い（表 3-8 の必須）
+    lambda lines: [*lines[:11], *(line.replace("201,2,", "201,3,").replace("301,2,", "301,3,")
+                                   for line in lines[11:])],  # RP 番号が 1 から順でない（3.2.9 (1)）
+    lambda lines: [*lines[:3], lines[4], lines[3], *lines[5:]],  # 薬剤師が調剤した薬局より前
+    lambda lines: [*lines, "5,R061130,1", PHARMACY, INSTITUTION, *oral_rp(1)],  # パターン 1 なのに医師が無い
+    lambda lines: [*lines, "5,R061130,1", PHARMACY, "55,合成 医師,内科,1"],  # 情報提供だけの調剤情報に医師
+    lambda lines: [*lines[:6], "55,合成 医師,内科,1", *lines[6:]],  # 薬の無い医師の区切り
+    lambda lines: [*lines, "701,合成 薬剤師,,,1", "501,合成,1"],  # かかりつけ薬剤師の後ろに調剤のレコード
+    lambda lines: [lines[0], lines[2], lines[1], *lines[3:]],  # 患者情報が調剤情報の後ろ
+])
+def test_record_order_and_required_records_follow_the_tables(change):
+    assert reason(encode(change(example()))) == "malformed"
+
+
+def test_information_only_dispensing_has_no_prescription():
+    lines = [*example(), "5,R061130,1", PHARMACY, "15,合成 薬剤師,,1", "411,合成の提供情報,1"]
+    parsed = only(encode(lines))
+    assert len(parsed["prescriptions"]) == 1 and parsed["dispensing_count"] == 2
+
+
+@pytest.mark.parametrize("old, new", [
+    (",13,4,9000001,", ",99,4,9000001,"),  # 都道府県 99 は別表 2 に無い
+    (",13,4,9000001,", ",13,2,9000001,"),  # 点数表 2 は別表 3 に無い
+    ("201,1,合成薬A錠5mg,", "201,1,,"),  # 薬品名称は必須
+    (",1,,1\r\n311", ",0,,1\r\n311"),  # 用法コード種別 0
+    ("15,合成 薬剤師,,1", "15,合成 薬剤師,,"),  # レコード作成者が無い
+    ("15,合成 薬剤師,,1", "15,合成 薬剤師,,3"),
+    ("1,合成 花子,2,", "1,合成 花子,3,"),  # 性別は 1・2
+    (",2,690000001,1,,,", ",2,690000001,1,,3,"),  # 一般名コード種別 3
+])
+def test_values_outside_the_tables_are_refused(old, new):
+    text = "\r\n".join(example()) + "\r\n"
+    assert old in text
+    assert reason(text.replace(old, new, 1).encode("cp932")) == "malformed"
+
+
+def test_a_usage_name_over_100_bytes_is_refused():
+    assert reason(encode([*example()[:9], "301,1," + "あ" * 51 + ",14,日分,1,1,,1", *example()[10:]])) == "malformed"
+    assert only(encode([*example()[:9], "301,1," + "あ" * 50 + ",14,日分,1,1,,1", *example()[10:]]))
+
+
+def test_a_usage_name_is_required_from_a_pharmacy_except_materials():
+    assert reason(encode([*example()[:9], "301,1,,14,日分,1,1,,1", *example()[10:]])) == "malformed"
+
+
+@pytest.mark.parametrize("char", ["①", "㈱", "髙"])
+def test_characters_outside_jis_x_0208_are_refused(char):
+    lines = example()
+    lines[6] = f"55,合成 医師{char},内科,1"
+    assert reason(encode(lines)) == "encoding"
+
+
+def test_half_width_kana_and_the_replacement_mark_are_read():
+    lines = example()
+    lines[1] = lines[1].replace("合成 花子", "ｺﾞｳｾｲ ﾊﾅｺ")
+    lines[6] = "55,合成 医■,内科,1"
+    parsed = only(encode(lines))
+    assert parsed["patient"]["name"] == "ｺﾞｳｾｲ ﾊﾅｺ" and parsed["prescriptions"][0]["prescriber"] == "合成 医■"
+
+
+def test_a_broken_record_number_is_refused_but_an_unknown_one_is_counted():
+    assert reason(encode([*example(), "2O1,合成,1"])) == "malformed"
+    assert only(encode([*example(), "998,合成,1"]))["unknown"] == 1

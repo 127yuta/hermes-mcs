@@ -147,6 +147,14 @@ async function checkLocalStampControls() {
     assert.match(content(local.querySelector("summary")), /スタンプ送信不可.*端末用/);
     assert.equal(Boolean(local.open), false);
     assert.deepEqual(buttonTexts(local), []);
+    const missing = run("localStampControls")({...post, stamps: {state: "not_fetched"}});
+    assert.equal(missing.dataset.unfetched, "1");
+    assert.match(content(missing), /未取得・送信不可[\s\S]*端末用/);
+    assert.doesNotMatch(content(missing), /取得後に送信できます/);
+    const failed = run("localStampControls")({...post, stamps: {state: "not_fetched", refresh_failed: true}});
+    assert.equal(failed.dataset.unfetched, undefined);
+    assert.match(content(failed), /再取得失敗・送信不可[\s\S]*「更新」[\s\S]*端末用/);
+    assert.deepEqual(buttonTexts(failed), []);
     run("hc.resident = true; hc.readOnly = true");
     unavailable(observed, /閲覧専用/);
     run("hc.readOnly = false; hc.staffAdmin = false; hc.stamps = 'not_operator'");
@@ -166,6 +174,10 @@ async function checkLocalStampControls() {
     assert.equal(disabled.querySelector(".stamp-controls"), null);
     run("hc.stamps = 'intake_unavailable'");
     unavailable(observed, /取込設定/);
+    run("hc.stamps = 'config_unreadable'");
+    unavailable(observed, /事業所のMacで送信設定/);
+    run("hc.staffAdmin = false");
+    unavailable(observed, /送信設定を読み取れません。管理者/);
     assert.equal(run("localStampControls")({...post, body_state: "deleted"}), null);
   } finally {
     Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, officeWide, stamps: true});
@@ -312,6 +324,16 @@ async function checkLocalStampSend() {
     assert.ok(!statusOf(box)[0].textContent.includes(error));
     run("stampAttempts.clear()");
   }
+  // The configuration may become unreadable after login, before admission.
+  box = run("localStampControls")(row);
+  sandbox.fetch = async route => {
+    assert.equal(route, "api/hc/stamp");
+    return reply({error: "config_unreadable"}, false, 503);
+  };
+  await button(box, "承知").onclick(); await settle();
+  assert.match(statusOf(box)[0].textContent, /送信設定を読み取れません/);
+  assert.doesNotMatch(statusOf(box)[0].textContent, /結果不明|送信待ち|操作者未登録/);
+  run("stampAttempts.clear()");
   // Switch directly. A fast second press while admission is pending must not queue another operation.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "🙆"}});
   const sent = [];
@@ -969,7 +991,63 @@ async function checkRequestListFollowsPatient() {
   await end;
   assert.equal(button(view, "さらに表示"), null);
   assert.match(content(document.activeElement), /表示できる依頼はここまで/);
+  await checkRequestSearchTarget();
   await checkNotifyLevelFromList();
+}
+async function checkRequestSearchTarget() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  const {api, openLinkedPatient} = sandbox, state = run("state"), saved = state.openPatient;
+  const bar = document.getElementById("open-search-all");
+  const item = {request_id: 8, project_id: 102, title: "合成の依頼", status: "done", updated_at: 1793491200};
+  const pair = {project_id: 101, project_ids: [101, 102]};
+  const hit = {source: "requests", project_id: 102, request_id: 8, status: "open"};
+  const open = () => run("searchHitAction")(hit)();
+  state.openPatient = pair;
+  try {
+    run("installCareSearch()");
+    bar.rememberSearch("合成", "all", "relevance", run("searchHitKey")(hit));
+    sandbox.openLinkedPatient = project => {assert.equal(project, 102);};
+    const query = [];
+    let items = [item];
+    sandbox.api = async (kind, opts) => {
+      query.push([kind, {...opts}]);
+      return {...pair, items};
+    };
+    await open();
+    assert.deepEqual(query, [["requests", {project: 101, request_id: 8}]]);
+    assert.match(content(view), /検索後に状態が変わりました/);
+    assert.match(content(view), /合成の依頼/);
+    assert.ok(button(view, "「完了」の依頼一覧"));
+    const back = view.querySelector(".care-search-back");
+    assert.equal(back.tagName, "button");
+    assert.match(content(back), /検索結果に戻る/);
+    assert.equal(typeof back.onclick, "function");
+    assert.ok(view.querySelector(".request-edit"));
+    bar.takeSearch();
+    items = [{...item, source_state: "source_missing"}];
+    await open();
+    assert.equal(view.querySelector(".care-search-back"), null);
+    assert.match(content(view), /編集できません/);
+    assert.equal(view.querySelector(".request-edit"), null);
+    for (items of [[], [{...item, project_id: 101}], [{...item, request_id: 9}], [item, item]]) {
+      await open();
+      assert.match(content(view), /選んだ依頼をこの患者の記録で確認できませんでした/);
+      assert.doesNotMatch(content(view), /合成の依頼/);
+    }
+    let finish;
+    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    const pending = open();
+    await tick();
+    state.openPatient = {project_id: 101};
+    finish({...pair, items: [item]});
+    await pending;
+    assert.doesNotMatch(content(view), /合成の依頼/);
+  } finally {
+    bar.takeSearch();
+    sandbox.openLinkedPatient = openLinkedPatient;
+    state.openPatient = saved;
+    sandbox.api = api;
+  }
 }
 async function checkNotifyLevelFromList() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");

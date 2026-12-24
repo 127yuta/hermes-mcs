@@ -1,0 +1,579 @@
+{
+ "note": "Synthetic timeline for DOM tests (#1425). The ledger test compares selected prescription headers, full lines, bars, gaps, window, counts and absence dates/kind. Visits, inquiries, preparation changes, causes and joins are separate examples checked for keys only. IDs and the revision are placeholders. variants shows an unreadable line.",
+ "reply": {
+  "from": "2026-07-01",
+  "to": "2026-12-31",
+  "earlier_on": "2026-06-01",
+  "voided_count": 2,
+  "has_history": true,
+  "prescriptions": [
+   {
+    "prescription_id": 11,
+    "patient_id": 1,
+    "version": 1,
+    "issued_on": "2026-08-01",
+    "institution": "合成医院",
+    "department": "",
+    "prescription_kind": "",
+    "lines": [
+     {
+      "position": 1,
+      "drug_name": "合成薬A錠",
+      "code_system": "mhlw_medicine",
+      "drug_code": "690000011",
+      "dose": "",
+      "usage": "合成用法",
+      "days": 14,
+      "started_on": null,
+      "ended_on": null,
+      "line_kind": "regular",
+      "timings": [],
+      "per_day": null,
+      "daily_quantity": 1.0,
+      "quantity_unit": "錠",
+      "interval_days": null,
+      "usage_read": "manual",
+      "one_pack": null,
+      "mixing": null,
+      "comment": "",
+      "rp_no": 1,
+      "times": null,
+      "total_quantity": null,
+      "total_unit": "",
+      "route": "",
+      "administration": "",
+      "mix_no": null,
+      "pack_exclusion": "",
+      "pack_exclusion_note": "",
+      "kind_source": "",
+      "direction": {
+       "form": "1",
+       "form_name": "",
+       "edition": "20251101",
+       "code": "0X0XXXXXXXXX0000",
+       "supplements": []
+      },
+      "dosage": {
+       "amount": "1",
+       "unit": "錠",
+       "potency": "1",
+       "standard_unit": "",
+       "conversion": "",
+       "portions": [],
+       "single": ""
+      }
+     }
+    ],
+    "course_changes": [],
+    "prep_groups": [],
+    "mixes": []
+   },
+   {
+    "prescription_id": 12,
+    "patient_id": 1,
+    "version": 2,
+    "issued_on": "2026-09-01",
+    "institution": "合成医院",
+    "department": "",
+    "prescription_kind": "",
+    "lines": [
+     {
+      "position": 1,
+      "drug_name": "合成薬A錠",
+      "code_system": "mhlw_medicine",
+      "drug_code": "690000011",
+      "dose": "",
+      "usage": "合成用法",
+      "days": 19,
+      "started_on": "2026-09-01",
+      "ended_on": null,
+      "line_kind": "regular",
+      "timings": [],
+      "per_day": null,
+      "daily_quantity": 2.0,
+      "quantity_unit": "錠",
+      "interval_days": null,
+      "usage_read": "manual",
+      "one_pack": null,
+      "mixing": null,
+      "comment": "",
+      "rp_no": 1,
+      "times": null,
+      "total_quantity": null,
+      "total_unit": "",
+      "route": "",
+      "administration": "",
+      "mix_no": null,
+      "pack_exclusion": "",
+      "pack_exclusion_note": "",
+      "kind_source": "",
+      "direction": {
+       "form": "1",
+       "form_name": "",
+       "edition": "20251101",
+       "code": "0X0XXXXXXXXX0000",
+       "supplements": []
+      },
+      "dosage": {
+       "amount": "2",
+       "unit": "錠",
+       "potency": "1",
+       "standard_unit": "",
+       "conversion": "",
+       "portions": [],
+       "single": ""
+      }
+     },
+     {
+      "position": 2,
+      "drug_name": "合成頓服",
+      "code_system": "mhlw_medicine",
+      "drug_code": "690000012",
+      "dose": "1錠",
+      "usage": "合成用法",
+      "days": null,
+      "started_on": "2026-09-01",
+      "ended_on": null,
+      "line_kind": "prn",
+      "timings": [],
+      "per_day": null,
+      "daily_quantity": null,
+      "quantity_unit": "",
+      "interval_days": null,
+      "usage_read": "manual",
+      "one_pack": null,
+      "mixing": null,
+      "comment": "",
+      "rp_no": 2,
+      "times": 5,
+      "total_quantity": 5.0,
+      "total_unit": "錠",
+      "route": "",
+      "administration": "",
+      "mix_no": null,
+      "pack_exclusion": "",
+      "pack_exclusion_note": "",
+      "kind_source": "",
+      "direction": {
+       "form": "2",
+       "form_name": "",
+       "edition": "20251101",
+       "code": "0X0XXXXXXXXX0000",
+       "supplements": []
+      },
+      "dosage": {
+       "amount": "1",
+       "unit": "錠",
+       "potency": "1",
+       "standard_unit": "",
+       "conversion": "",
+       "portions": [],
+       "single": ""
+      }
+     }
+    ],
+    "course_changes": [],
+    "prep_groups": [],
+    "mixes": []
+   },
+   {
+    "prescription_id": 13,
+    "patient_id": 1,
+    "version": 2,
+    "issued_on": "2026-09-20",
+    "institution": "合成医院",
+    "department": "",
+    "prescription_kind": "temporary",
+    "lines": [
+     {
+      "position": 1,
+      "drug_name": "合成薬A錠",
+      "code_system": "mhlw_medicine",
+      "drug_code": "690000011",
+      "dose": "",
+      "usage": "合成用法",
+      "days": 3,
+      "started_on": "2026-09-20",
+      "ended_on": null,
+      "line_kind": "regular",
+      "timings": [],
+      "per_day": null,
+      "daily_quantity": 3.0,
+      "quantity_unit": "錠",
+      "interval_days": null,
+      "usage_read": "manual",
+      "one_pack": null,
+      "mixing": null,
+      "comment": "",
+      "rp_no": 1,
+      "times": null,
+      "total_quantity": null,
+      "total_unit": "",
+      "route": "",
+      "administration": "",
+      "mix_no": null,
+      "pack_exclusion": "",
+      "pack_exclusion_note": "",
+      "kind_source": "",
+      "direction": {
+       "form": "1",
+       "form_name": "",
+       "edition": "20251101",
+       "code": "0X0XXXXXXXXX0000",
+       "supplements": []
+      },
+      "dosage": {
+       "amount": "3",
+       "unit": "錠",
+       "potency": "1",
+       "standard_unit": "",
+       "conversion": "",
+       "portions": [],
+       "single": ""
+      }
+     }
+    ],
+    "course_changes": [],
+    "prep_groups": [],
+    "mixes": []
+   }
+  ],
+  "rows": [
+   {
+    "key": "code:mhlw_medicine:690000011",
+    "name": "合成薬A錠",
+    "code_system": "mhlw_medicine",
+    "drug_code": "690000011",
+    "members": [
+     "code:mhlw_medicine:690000011"
+    ],
+    "lanes": 1,
+    "items": [
+     {
+      "prescription_id": 11,
+      "position": 1,
+      "drug_key": "code:mhlw_medicine:690000011",
+      "drug_name": "合成薬A錠",
+      "issued_on": "2026-08-01",
+      "temporary": false,
+      "line_kind": "regular",
+      "mark": "period",
+      "start": "2026-08-01",
+      "end": "2026-08-14",
+      "derivation": "issue_day_substituted",
+      "reason": null,
+      "start_substituted": true,
+      "switched_from": null,
+      "lane": 0,
+      "changes": null,
+      "added": false,
+      "compared_with": null,
+      "confirmed": false,
+      "comparison": "first"
+     },
+     {
+      "prescription_id": 12,
+      "position": 1,
+      "drug_key": "code:mhlw_medicine:690000011",
+      "drug_name": "合成薬A錠",
+      "issued_on": "2026-09-01",
+      "temporary": false,
+      "line_kind": "regular",
+      "mark": "period",
+      "start": "2026-09-01",
+      "end": "2026-09-19",
+      "derivation": "started_days",
+      "reason": null,
+      "start_substituted": false,
+      "switched_from": null,
+      "lane": 0,
+      "changes": [
+       "変更 合成薬A錠（1日量 1錠 → 2錠）"
+      ],
+      "added": false,
+      "compared_with": 11,
+      "confirmed": true,
+      "comparison": "ok"
+     },
+     {
+      "prescription_id": 13,
+      "position": 1,
+      "drug_key": "code:mhlw_medicine:690000011",
+      "drug_name": "合成薬A錠",
+      "issued_on": "2026-09-20",
+      "temporary": true,
+      "line_kind": "regular",
+      "mark": "period",
+      "start": "2026-09-20",
+      "end": "2026-09-22",
+      "derivation": "started_days",
+      "reason": null,
+      "start_substituted": false,
+      "switched_from": null,
+      "lane": 0,
+      "changes": null,
+      "added": false,
+      "compared_with": null,
+      "confirmed": true,
+      "comparison": "temporary"
+     }
+    ],
+    "gaps": [
+     {
+      "from": "2026-08-15",
+      "to": "2026-08-31",
+      "days": 17,
+      "estimated": true
+     }
+    ]
+   },
+   {
+    "key": "code:mhlw_medicine:690000012",
+    "name": "合成頓服",
+    "code_system": "mhlw_medicine",
+    "drug_code": "690000012",
+    "members": [
+     "code:mhlw_medicine:690000012"
+    ],
+    "lanes": 1,
+    "items": [
+     {
+      "prescription_id": 12,
+      "position": 2,
+      "drug_key": "code:mhlw_medicine:690000012",
+      "drug_name": "合成頓服",
+      "issued_on": "2026-09-01",
+      "temporary": false,
+      "line_kind": "prn",
+      "mark": "point",
+      "start": "2026-09-01",
+      "end": null,
+      "derivation": null,
+      "reason": null,
+      "start_substituted": false,
+      "switched_from": null,
+      "lane": 0,
+      "changes": [],
+      "added": true,
+      "compared_with": 11,
+      "confirmed": true,
+      "comparison": "ok"
+     }
+    ],
+    "gaps": []
+   }
+  ],
+  "absences": [
+   {
+    "absence_id": 1,
+    "kind": "hospital",
+    "started_on": "2026-08-20",
+    "ended_on": "2026-08-25"
+   }
+  ],
+  "visits": [
+   {
+    "visit_id": 7,
+    "visit_date": "2026-09-10",
+    "kind": "pharmacy.home_visit",
+    "status": "done",
+    "version": 1,
+    "purposes": [
+     "pharmacy.purpose.rx_change",
+     "pharmacy.purpose.leftover"
+    ],
+    "purpose_note": ""
+   },
+   {
+    "visit_id": 6,
+    "visit_date": "2026-08-25",
+    "kind": "pharmacy.home_visit",
+    "status": "done",
+    "version": 1,
+    "purposes": [],
+    "purpose_note": ""
+   },
+   {
+    "visit_id": 8,
+    "visit_date": "2026-11-01",
+    "kind": "pharmacy.home_visit",
+    "status": "planned",
+    "version": 1,
+    "purposes": [],
+    "purpose_note": "合成のメモ"
+   }
+  ],
+  "inquiries": [
+   {
+    "inquiry_id": 21,
+    "patient_id": 1,
+    "kind": "inquiry",
+    "category": "other",
+    "visit_id": null,
+    "prescription_id": 12,
+    "residual_item_key": null,
+    "target_drug": "合成薬A錠",
+    "content": "合成の照会",
+    "rationale": "合成の検討",
+    "to_whom": "合成医",
+    "channel": "phone",
+    "status": "sent",
+    "sent_at": "2026-08-28T10:00",
+    "sent_by": 3,
+    "answered_at": null,
+    "answer": "",
+    "answer_source": "",
+    "reflected_prescription_id": null,
+    "reflected_scope": "",
+    "reason": "",
+    "version": 2,
+    "created_by": 3,
+    "created_at": 1796000000,
+    "updated_at": 1796000000,
+    "reflected_version": null,
+    "sender": "合成 薬剤師",
+    "visit_date": null,
+    "target_voided_at": null,
+    "reflected_voided_at": null,
+    "current_version": null,
+    "content_changed": false
+   },
+   {
+    "inquiry_id": 22,
+    "patient_id": 1,
+    "kind": "proposal",
+    "category": "other",
+    "visit_id": null,
+    "prescription_id": 12,
+    "residual_item_key": null,
+    "target_drug": "合成薬A錠",
+    "content": "合成の照会",
+    "rationale": "合成の検討",
+    "to_whom": "合成医",
+    "channel": "phone",
+    "status": "reflected",
+    "sent_at": "2026-09-03T11:00",
+    "sent_by": 3,
+    "answered_at": "2026-09-04T09:00",
+    "answer": "合成の回答",
+    "answer_source": "合成医に電話",
+    "reflected_prescription_id": 12,
+    "reflected_scope": "",
+    "reason": "",
+    "version": 2,
+    "created_by": 3,
+    "created_at": 1796000000,
+    "updated_at": 1796000000,
+    "reflected_version": 2,
+    "sender": "合成 薬剤師",
+    "visit_date": null,
+    "target_voided_at": null,
+    "reflected_voided_at": null,
+    "current_version": 2,
+    "content_changed": false
+   }
+  ],
+  "inquiries_through": null,
+  "prep_changes": [
+   {
+    "kind": "prescription",
+    "date": "2026-09-01",
+    "prescription_id": 12,
+    "text": "一包化 朝",
+    "reason": "合成の理由"
+   },
+   {
+    "kind": "default",
+    "date": "2026-07-15",
+    "revision": 1,
+    "text": "BOX",
+    "reason": "理由の記録なし"
+   }
+  ],
+  "prep_state": "ok",
+  "prep_unreadable": 0,
+  "causes": [
+   {
+    "cause_id": 31,
+    "version": 1,
+    "prescription_id": 12,
+    "visit_id": null,
+    "inquiry_id": 22,
+    "created_at": 1797000000,
+    "created_by_name": "合成 薬剤師",
+    "visit_date": null,
+    "visit_status": null,
+    "visit_kind": null,
+    "kind": "inquiry",
+    "visit_purposes": [],
+    "visit_purpose_note": null
+   }
+  ],
+  "links": [
+   {
+    "link_id": 5,
+    "version": 1,
+    "created_by": 7,
+    "created_at": 1797000000,
+    "a": {
+     "key": "code:mhlw_medicine:690000011",
+     "name": "合成薬A錠",
+     "found": true
+    },
+    "b": {
+     "key": "code:mhlw_medicine:690000013",
+     "name": "合成薬B錠",
+     "found": true
+    }
+   }
+  ],
+  "today": "2026-12-24",
+  "history_revision": "r1"
+ },
+ "variants": {
+  "lines": [
+   {
+    "position": 1,
+    "drug_name": "合成薬A錠",
+    "code_system": "mhlw_medicine",
+    "drug_code": "690000011",
+    "dose": "",
+    "usage": "合成用法",
+    "days": 14,
+    "started_on": null,
+    "ended_on": null,
+    "line_kind": "regular",
+    "timings": [],
+    "per_day": null,
+    "daily_quantity": 1.0,
+    "quantity_unit": "錠",
+    "interval_days": null,
+    "usage_read": "manual",
+    "one_pack": null,
+    "mixing": null,
+    "comment": "",
+    "rp_no": 1,
+    "times": null,
+    "total_quantity": null,
+    "total_unit": "",
+    "route": "",
+    "administration": "",
+    "mix_no": null,
+    "pack_exclusion": "",
+    "pack_exclusion_note": "",
+    "kind_source": "",
+    "direction": null,
+    "dosage": {
+     "amount": "1",
+     "unit": "錠",
+     "potency": "1",
+     "standard_unit": "",
+     "conversion": "",
+     "portions": [],
+     "single": ""
+    },
+    "unreadable_direction": true
+   }
+  ]
+ }
+}

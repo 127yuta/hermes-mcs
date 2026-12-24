@@ -59,7 +59,7 @@ def test_deadline_cut_resumes_at_next_detector_and_runs_immediate_first(led, mon
     clock, calls = [0], []
 
     def detector(name):
-        def run(db, now, th, sig_cfg):
+        def run(db, now, th, sig_cfg, reads):
             calls.append(name)
             clock[0] += 1
             return []
@@ -85,10 +85,10 @@ def test_freshness_only_advances_when_every_detector_was_evaluated(led, monkeypa
     assert res["detectors_ran"] == []
     assert mcs_signals.current_open(led.db)["pipeline_last_run_at"] == NOW
 
-    def ok(db, now, th, sig_cfg):
+    def ok(db, now, th, sig_cfg, reads):
         return []
 
-    def boom(db, now, th, sig_cfg):
+    def boom(db, now, th, sig_cfg, reads):
         raise RuntimeError("synthetic failure")
 
     monkeypatch.setattr(mcs_signals, "DETECTORS", (("request_overdue", ok), ("request_aging", boom)))
@@ -148,3 +148,42 @@ def test_evidence_identity_ignores_id_order_and_repeats_only():
     assert mcs_signals._same_evidence({"med_change_message_ids": [2, 1]}, {"med_change_message_ids": [1, 2]})
     assert not mcs_signals._same_evidence({"message_ids": [5, 6]}, {"message_ids": [5, 7]})
     assert not mcs_signals._same_evidence({"meds": ["A", "B"]}, {"meds": ["B", "A"]})
+
+
+def test_reordered_actions_and_mentions_do_not_notify_again_after_dismissal(led):
+    """One post with two valid extractions, dismissed before the SQL order was fixed."""
+    _msg(led.db, 1, ts=NOW - 10 * DAY, body="薬の処方変更について確認をお願いします。")
+
+    def add(med, action):
+        _extract_doc(led.db, 1, "h1", meds=[{"name": med, "action": "none", "negated": True}],
+                     requests=[{"to": "医師", "action": action}, {"to": "薬剤師", "action": action}])
+
+    add("合成薬B", "処方の調整")
+    add("合成薬C", "薬の変更")
+    kinds = ["pharmacist_request_unanswered", "rx_request_visibility", "adherence_concern"]
+    assert mcs_signals.evaluate(led, {}, now=NOW, detector_names=kinds)["opened"] == 3
+    for key, row in signal_store.latest_signal_states(led.db).items():
+        ev = row["evidence"]
+        field = "mentions" if row["type"] == "adherence_concern" else "request_actions"
+        signal_store._insert(led.db, key, {**row, "state": "dismissed",
+                                           "evidence": {**ev, field: ev[field][::-1]}})
+    cfg = {"signals": {"notify": True}}
+    result = mcs_signals.evaluate(led, cfg, now=NOW, detector_names=kinds)
+    assert result["errors"] == [] and result["opened"] == result["notify_enqueued"] == 0
+    assert list(_states(led.db).values()) == ["dismissed"] * 3
+
+    add("合成薬D", "処方日数の確認")
+    changed = mcs_signals.evaluate(led, cfg, now=NOW, detector_names=kinds)
+    assert changed["errors"] == [] and changed["opened"] == 3 and changed["notify_enqueued"] > 0
+
+
+def test_only_independent_text_lists_of_one_post_ignore_order():
+    for field in ("request_actions", "mentions"):
+        before = {"message_ids": [1], field: ["A", "B"]}
+        after = {**before, field: ["B", "A"]}
+        assert mcs_signals._same_evidence(before, after)
+        assert before[field] == ["A", "B"] and after[field] == ["B", "A"]
+        for changed in (["B", "A", "A"], ["B", "C"], [None, "A"], [{"action": "B"}, "A"]):
+            assert not mcs_signals._same_evidence(before, {**after, field: changed})
+        for extra in ({"message_ids": [1, 2]}, {"targets": ["薬局", "医師"]}):
+            assert not mcs_signals._same_evidence({**before, **extra}, {**after, **extra})

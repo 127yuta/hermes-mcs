@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "LLMの停止状況と集計時刻を見分けやすく修正",
+  "summary": "「LLM稼働状況」で、クラウドの停止状況を取得できなければ、設定を開く前から「停止状況は未取得」と表示します。ローカルの接続障害は、時計のずれで未来の成功記録が残っていても見落としにくくなります。古い集計には、提供元の内訳と患者の処理人数に経過時間を添えます。",
+  "upgrade": "ケアボードを開き直してください。",
+  "details": [
+    "クラウドの提供元別の集計は1時間、処理人数の表示データは80分を超えると経過時間を示す。集計対象の24時間に含まれない応答時刻は表示しない。",
+    "別の画面に移ると、通信、進捗、モデルの状態と比較結果の読み込みを中止する。キーの保存、比較処理、保存済みの推論結果には影響しない。"
+  ],
+  "refs": [
+    "mcs/views/local_ai_progress.py",
+    "mcs/views/local_chat/llm_status.js",
+    "mcs/views/local_chat/office_status.js",
+    "mcs/views/local_chat/model_runs.js",
+    "tests/views/local_chat_dom/suites/model_runs.js",
+    "tests/views/test_local_ai_progress.py",
+    "docs/guides/INKLING_SWITCH.md"
+  ]
+}

@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 
 import pytest
@@ -115,6 +116,142 @@ def test_installed_checkout_at_another_version_is_never_installed_over(home, sou
     assert "UPGRADE_AGENT.md" in capsys.readouterr().err
     assert _git(dest, "rev-parse", "HEAD") == before
     assert not (home / "install-ran").exists()
+
+
+@pytest.mark.parametrize("settings_saved", [False, True])
+def test_another_version_names_the_way_out_of_an_unfinished_first_install(home, source, capsys, settings_saved):
+    """A first install that stopped before saving settings has nothing the updater
+    can work on: only the destination's own installer finishes it, so the refusal
+    prints that exact command. A finished one still goes to the update guide."""
+    dest = home / ".mcs"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    if settings_saved:
+        (dest / "config.json").write_text("{}")
+    (source / "README").write_text("fictional newer revision")
+    _git(source, "commit", "-qam", "newer fictional commit")
+    assert install_local.main(["--mode", "standalone"], source=str(source)) == 2
+    err = capsys.readouterr().err
+    commands = [row for row in err.splitlines() if row.startswith("  ") and "install.sh" in row]
+    assert not (home / "install-ran").exists()
+    if settings_saved:
+        assert "導入済み" in err and not commands
+    else:
+        assert "初回導入の途中" in err
+        command, = commands
+        subprocess.run(["sh", "-c", command], cwd=source, check=True)
+        here, cwd, args = _ran(home)
+        assert Path(here) == Path(cwd) == dest.resolve() and args == "--mode standalone"
+
+
+@pytest.mark.parametrize("change, stopped", [
+    ({}, True), ({"invocation": "update"}, False), ({"status": "complete", "stage": "done"}, False), ({"version": 2}, False),
+    (None, False),
+])
+def test_an_install_that_stopped_after_saving_settings_is_not_called_installed(home, source, capsys, change, stopped):
+    """Settings exist from stage 2 on: only the installer's own record tells a stopped install from a finished one."""
+    dest = home / ".mcs"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    (dest / "config.json").write_text("{}")
+    (dest / "data").mkdir()
+    record = {"version": 1, "status": "running", "stage": "llm", "invocation": "install",
+              "run_id": "synthetic", "updated_at": 0}
+    (dest / "data/install_progress.json").write_text("[" * 4000 if change is None else json.dumps({**record, **change}))
+    (source / "README").write_text("fictional newer revision")
+    _git(source, "commit", "-qam", "newer fictional commit")
+    assert install_local.main(["--mode", "standalone"], source=str(source)) == 2
+    err = capsys.readouterr().err
+    assert ("続きを行うコマンド:" in err) == stopped and ("導入済み" in err) != stopped
+    assert not (home / "install-ran").exists()
+
+
+@pytest.mark.parametrize("flag", ["--dry-run", "--preflight", "--check-only", None])
+def test_resume_command_keeps_read_only_mode_and_relative_hermes_location(home, source, monkeypatch, capsys, flag):
+    # The only installer these commands can reach is this fixture's argument recorder.
+    (source / "install.sh").write_text('printf "%s\\n" "$PWD" "$MCS_ROOT" "$@" > "$HOME/install-ran"\n')
+    _git(source, "commit", "-qam", "record the synthetic command")
+    dest = home / "permanent source"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    (source / "README").write_text("synthetic newer checkout")
+    _git(source, "commit", "-qam", "a newer version")
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("MCS_ROOT", ".mcs")
+    location = "relative 'work' folder (合成) $HOME" + "\\\\end\\"
+    args = (["--dry-run"] if flag == "--dry-run" else []) + ["--mode", "hermes", location]
+    if flag and flag != "--dry-run":
+        args.append(flag)
+    assert install_local.main(["--dest", str(dest), *args], source=str(source)) == 2
+    assert not (home / "install-ran").exists()
+    err = capsys.readouterr().err
+    assert ("確認だけ" in err) == bool(flag)
+    command, = [row for row in err.splitlines() if row.startswith("  ") and "install.sh" in row]
+    # The user's outer shell need only run a command, not parse a POSIX subshell.
+    shell, option, script, name, checkout, *forwarded = shlex.split(command)
+    assert (shell, option, name) == ("sh", "-c", "sh")
+    assert checkout == str(dest.resolve()) and forwarded == args
+    assert checkout not in script and location not in script
+    assert shlex.quote(location) not in command  # a trailing backslash must not escape the closing quote in fish
+    subprocess.run(["sh", "-c", command], cwd=home, check=True)
+    cwd, data_root, *received = _ran(home)
+    assert Path(cwd).resolve() == dest.resolve()
+    assert Path(data_root) == home / ".mcs"
+    assert received == args
+
+
+def test_history_less_clones_of_one_project_are_not_called_another_project(home, source, tmp_path, capsys):
+    """Two --depth 1 clones end at different boundary commits and share no root;
+    the remote both were fetched from still proves the same project."""
+    def shallow(name):
+        (source / "README").write_text(f"fictional revision for {name}")
+        _git(source, "commit", "-qam", f"fictional commit for {name}")
+        path = tmp_path / name
+        subprocess.run(["git", "clone", "-q", "--depth", "1", source.as_uri(), str(path)],
+                       check=True, capture_output=True)
+        assert _git(path, "rev-parse", "--is-shallow-repository") == "true"
+        return path
+
+    dest, newer = shallow("first"), shallow("second")
+    assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
+    err = capsys.readouterr().err
+    assert "別のプロジェクト" not in err and "初回導入の途中" in err
+    # One clone made before and one after the project's GitHub account was renamed;
+    # a local path that merely contains such an address is still its own project.
+    for host, same in (("https://github.com/", True), ("git@github.com:", True),
+                       ("ssh://git@github.com/", True), ("/build/https://github.com/", False)):
+        _git(dest, "remote", "set-url", "origin", host + "yusuketakuma/hermes-mcs.git")
+        _git(newer, "remote", "set-url", "origin", host + "127yuta/hermes-mcs")
+        assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
+        assert ("別のプロジェクト" not in capsys.readouterr().err) is same
+    _git(newer, "remote", "set-url", "origin", (tmp_path / "unrelated.git").as_uri())
+    assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
+    assert "別のプロジェクト" in capsys.readouterr().err
+    assert not (home / "install-ran").exists()
+
+
+def test_interrupt_waits_for_the_installer_to_report_and_exit(home, source, monkeypatch):
+    """Ctrl-C reaches install.sh through the terminal as well; killing it here would
+    drop its own report of how to resume."""
+    dest = home / ".mcs"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    waits = []
+
+    class Installer:
+        def wait(self):
+            waits.append(len(waits))
+            if len(waits) == 1:
+                raise KeyboardInterrupt
+            return 130
+
+        def kill(self):
+            pytest.fail("the installer was killed before it could report")
+
+    real = subprocess.Popen
+
+    def popen(argv, *args, **kwargs):
+        return Installer() if argv[0] == "sh" else real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(install_local.subprocess, "Popen", popen)
+    assert install_local.main([], source=str(source)) == 130
+    assert waits == [0, 1]
 
 
 def test_recorded_install_location_wins_without_dest(home, source, tmp_path):

@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "介護保険の認定期限切れと、請求・集金を保留している患者をケアボードで確認",
+  "summary": "保険の期間が続いていても認定期限が過ぎていれば、「適用中」ではなく「認定期限切れ」と日付を警告色で示します。期限が30日以内なら残りの日数を、期限が未入力ならその旨を示します。「薬局の確認」には、介護保険の申請中・区分変更中・証の確認待ちで請求と集金を保留している患者の一覧を加えました。",
+  "upgrade": "追加操作は不要です。更新後はケアボードを読み直してください。請求と集金を保留する条件は変わりません。",
+  "details": [
+    "認定期限の表示は、患者情報の保険の欄と訪問の準備に出る保険の行が対象です。期限の当日までは有効として扱います。",
+    "保留の一覧には、閲覧できる患者のうち画面で選んだ範囲の患者だけを、保留の理由と申請日（証の確認待ちなら対象日）とともに出します。氏名を押すと患者の保険の記録を開けます。利用を終了した患者も、保留が続いていれば出します。",
+    "「証を確認・履歴に追加」では、介護保険の期間が1つだけなら最初から選んだ状態にします。内容を確認したことのチェックは、これまでどおり職員が付けます。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_care_reviews.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/pharmacy_insurance.js", "mcs/views/local_chat/pharmacy_care_reviews.js", "tests/homecare/test_pharmacy_care_review_overview.py"]
+}

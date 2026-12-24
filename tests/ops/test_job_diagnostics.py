@@ -177,6 +177,15 @@ def test_scope_permission_source_and_invalid_payload_block_retry(data):
     assert report["expected_payload_hash"] is None
 
 
+@pytest.mark.parametrize("reason, blocked", [
+    ("forbidden", True), ("permission_denied", True), ("access_revoked", True), ("timeout", False), (None, False)])
+def test_every_lost_access_reason_blocks_a_retry(data, reason, blocked):
+    ledger, job, _, cfg = data
+    ledger.db.execute("UPDATE patients SET fetch_reason=? WHERE project_id=1", (reason,))
+    ledger.db.commit()
+    assert ("permission" in _read(ledger, job, cfg)["blockers"]) is blocked
+
+
 def test_list_is_bounded_and_requires_caller_snapshot(data):
     ledger, job, payload, cfg = data
     with pytest.raises(Exception, match="job_diagnostics_snapshot_required"):

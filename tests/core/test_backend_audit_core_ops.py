@@ -45,8 +45,8 @@ def test_homecare_compressed_backup_status_and_missing_sidecar_recovery(tmp_path
     raw_db = tmp_path / "homecare-20261217.db"
     conn = sqlite3.connect(raw_db)
     sha = "a" * 64
-    conn.execute("CREATE TABLE patient_files (sha256 TEXT, size INTEGER)")
-    conn.execute("INSERT INTO patient_files VALUES (?, ?)", (sha, 123))
+    conn.execute("CREATE TABLE patient_files (sha256 TEXT, size INTEGER, withdrawn_at REAL)")
+    conn.execute("INSERT INTO patient_files VALUES (?, ?, NULL)", (sha, 123))
     conn.commit()
     conn.close()
 

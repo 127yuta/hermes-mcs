@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "患者の検索語を消しても連携状態の絞り込みを維持",
+  "summary": "患者の検索欄の「×」で、並び順や連携状態を保ったまま検索語を消せます。患者が見つからないときの「検索を解除」でも、連携状態の絞り込みが外れないようにしました。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "検索語を消すと「ID部分一致」のチェックが外れます。残った候補が1人でも、自動では開きません。",
+    "左側の一覧をEscキーで閉じると、検索語を残したまま元の患者に戻ります。",
+    "画面が狭いときでも、キーボードで選んだ絞込みのボタンが検索欄の下に隠れないようにしました。"
+  ],
+  "refs": ["mcs/views/local_chat/app.js", "mcs/views/local_chat/boot.js", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/style.css", "mcs/views/local_chat/index.html", "docs/guides/LOCAL_CHAT.md"]
+}

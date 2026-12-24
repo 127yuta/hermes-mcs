@@ -134,8 +134,7 @@ def check(db, registry, patient_id, month, *, office=None, patients=None):
     monthly = counts["groups"].get("pharmacy.monthly", 0)
     import datetime
     first = datetime.date.fromisoformat(f"{month}-01")
-    week_start = (first - datetime.timedelta(days=first.weekday())).isoformat()
-    staff_week = counting.staff_week_counts(db, decl, week_start)
+    staff_week = counting.staff_week_counts(db, decl, records.week_start(first, decl.week_first_day))
     has_exception = bool(exceptions.for_patient(db, patient_id, day=first.isoformat()))
     items = []
     monthly_limit = EXCEPTION_MONTHLY_LIMIT if has_exception else MONTHLY_LIMIT

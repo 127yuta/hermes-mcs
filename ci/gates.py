@@ -735,7 +735,7 @@ def gate_tick_no_ext() -> list[str]:
 # make in review, not a side effect: work plans and records belong in issues,
 # and the only archives are the ones code and the release procedure read.
 _TOP_LEVEL_DIRS = frozenset({
-    ".github", "adapters", "changes", "ci", "deployment", "docs", "evaluation",
+    ".claude", ".github", "adapters", "changes", "ci", "deployment", "docs", "evaluation",
     "hermes_plugin", "integration", "lineworks_adapter", "mcs", "mcs_standalone",
     "resources", "scripts", "tests"})
 _DOCS_DIRS = frozenset({
@@ -835,13 +835,13 @@ def gate_docstring_summary() -> list[str]:
     return bad
 
 
-_EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval")
+_EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval", MCS / "homecare" / "eval")
 # Operator-run setup commands (never scheduled) may read evaluation results.
 _EVAL_IMPORT_OPERATOR_DIR = MCS / "ops" / "setup"
 
 
 def gate_no_eval_import() -> list[str]:
-    """Scheduled jobs and runtime code never import extract/eval or semantic/eval;
+    """Scheduled jobs and runtime code never import evaluation modules;
     only the eval packages and operator-run setup commands do."""
     names = {p.stem for d in _EVAL_DIRS for p in d.glob("*.py")}
     bad = []

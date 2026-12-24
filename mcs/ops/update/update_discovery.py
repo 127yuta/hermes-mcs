@@ -1,5 +1,4 @@
 """Observe checkout, origin tags and published releases through bounded, owned reads."""
-import json
 import re
 import subprocess
 import urllib.error
@@ -16,13 +15,27 @@ _GIT_ENV_DENIED = {
     "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 }
 
+# The project's GitHub account was renamed on 2026-12-24. A checkout cloned earlier still names
+# the old account, which anyone may now register, and the release check refuses GitHub's redirect.
+# These rules, the only config passed to git, address its tags and releases to the current account.
+# scripts/mcs_upgrade.py keeps a self-contained copy (a test pins equality).
+RENAMED_ORIGIN_ENV = {
+    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
+    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
+    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+}
+
 GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
            "GIT_HTTP_LOW_SPEED_TIME": "30",
            "GIT_TERMINAL_PROMPT": "0",
            "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_SYSTEM": "/dev/null",
            "GIT_CONFIG_GLOBAL": "/dev/null",
-           "GIT_CONFIG_COUNT": "0"}
+           **RENAMED_ORIGIN_ENV}
 REMOTE_TIMEOUT_S = 15
 LOCAL_TIMEOUT_S = 30
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -111,10 +124,11 @@ def release_published(repository: str, tag: str, include_prerelease: bool = Fals
             raw = response.read(RELEASE_LIMIT + 1)
         if len(raw) > RELEASE_LIMIT:
             raise ValueError("too large")
-        release = json.loads(raw)
-        if release["tag_name"] != tag:
-            raise ValueError("another tag")
-        return release["draft"] is False and (include_prerelease or release["prerelease"] is False)
+        release = mcs_util.strict_json(raw.decode("utf-8"))
+        if (release["tag_name"] != tag or type(release["draft"]) is not bool
+                or type(release["prerelease"]) is not bool):
+            raise ValueError("release_unconfirmed")
+        return not release["draft"] and (include_prerelease or not release["prerelease"])
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == 404:

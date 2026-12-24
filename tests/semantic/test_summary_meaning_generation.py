@@ -114,6 +114,30 @@ def test_an_earlier_generation_summary_stays_shown_until_its_replacement_is_writ
     assert newest["fingerprint"] == fingerprint
 
 
+@pytest.mark.parametrize("name", ["_FACT_PROMPT", "_SUMMARY_PROMPT", "_REPAIR_SUFFIX"])
+def test_results_of_an_earlier_input_fingerprint_stay_in_use(store, monkeypatch, name):
+    """An edited frozen prompt moves every fingerprint; the stored bundle proves the input is the same."""
+    import semantic_send_gate
+    cfg = _cfg(loop_mode="off")
+    scfg = semantic_policy.runtime_config(cfg)[0]
+    _evaluated(store, cfg, "history_import")
+    old = _shown(store, cfg)
+    monkeypatch.setattr(semantic_llm, name, getattr(semantic_llm, name) + "\n")
+    bundle = semantic_store.thread_bundle(store.db, 1, 1, [1])
+    assert bundle["source_fingerprint"] != old["meta"]["fingerprint"]
+    assert _shown(store, cfg) is None       # nothing carries the new fingerprint
+    assert _state(store, cfg) == "legacy_passed"
+    revision = next(item["revision"] for item in bundle["members"] if item["message_id"] == 1)
+    summary, audit = semantic_send_gate.usable_summary_verification(
+        store.db, 1, 1, revision, scfg["summary_mode"], bundle=bundle, fact_source=scfg["fact_source"],
+        policy=semantic_policy.policy_fingerprint(scfg), for_coverage=True)
+    assert summary["artifact_id"] == old["artifact_id"] and audit["content"]["status"] == "PASS"
+    # without the stored bundle nothing proves the input, so the results are redone
+    with store.db:
+        store.db.execute("DELETE FROM artifacts WHERE kind=?", (semantic_policy.KIND_BUNDLE,))
+    assert _state(store, cfg) == "repair_required"
+
+
 def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monkeypatch):
     import semantic_reprocess
     cfg = _cfg(loop_mode="off")
@@ -338,6 +362,38 @@ def test_an_earlier_generation_summary_outside_active_recent_posts_stays_in_use(
     assert report["coverage"]["counts"].get("legacy_kept") == 1
     assert "legacy_passed" not in report["waiting_reasons"]["messages"]
     assert _shown(store, cfg)["artifact_id"] == old_id
+
+
+def test_a_kept_summary_behind_a_superseded_stub_never_takes_a_priority_slot(store, monkeypatch):
+    """A later accepted summary keeps the earlier stub out of priority even before the first pass."""
+    import semantic_qc
+    import semantic_reprocess
+    from semantic_testkit import _message
+    cfg = _cfg(loop_mode="off")
+    scfg = semantic_policy.runtime_config(cfg)[0]
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    store.save_messages([_message(1)], project_id=1, semantic=True)
+    # written first: the summary that passes below is the newer row
+    store.artifact_add("semantic_summary", json.dumps({"claims": []}), project_id=1, message_id=1,
+                       meta={VERSION_KEY: CURRENT_VERSION, "fingerprint": "0" * 64, "output_overlong": 1})
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done" and _state(store, cfg) == "current"
+    original_payload = _job(store)["payload"]
+    shown = _shown(store, cfg)["artifact_id"]
+    monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 0)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    generation = semantic_runtime.execution_generation(scfg)
+    row = semantic_reprocess._plan_row(store.db, 1, 1)
+    assert semantic_store.reprocess_target_state(store, row, scfg, cfg=cfg, keep_earlier_summary=True) == "legacy_kept"
+    assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
+    for _ in range(2):
+        report = drain.reprocess_step(store, cfg)
+        assert report["priority_scan"]["status"] == "ok"
+        assert report["priority_scan"]["candidates"] == 0
+        assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
+        assert _job(store)["state"] == "done" and _job(store)["payload"] == original_payload
+        assert "reprocess_reasons" not in json.loads(original_payload)
+        assert _shown(store, cfg)["artifact_id"] == shown
 
 
 def _pair_rows(store, mid):

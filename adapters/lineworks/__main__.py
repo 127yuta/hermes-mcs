@@ -336,7 +336,7 @@ def send(root, target):
                 if not isinstance(item, dict) or not valid_filename(item.get("name")):
                     raise ValueError("attachment_name")
                 path = Path(item["path"]).resolve(strict=True)
-                data_root = Path(root).resolve() / "data"
+                data_root = Path(root).expanduser().resolve() / "data"
                 if not path.is_relative_to(data_root / "attachments"):
                     raise ValueError("attachment_path")
                 blob = paths.read_verified_attachment(str(path), item, root=str(data_root))

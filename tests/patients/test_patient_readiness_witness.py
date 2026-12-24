@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import patient_readiness_witness as witness
+import initial_import_state
 import drug_map
 
 
@@ -41,6 +42,19 @@ def dbs(tmp_path):
     reader.close()
     writer.close()
     setup.close()
+
+
+def test_acquisition_status_needs_no_schema_probe_inside_witness(dbs):
+    reader, writer = dbs
+    writer.executescript("""
+        CREATE TABLE patients(project_id PRIMARY KEY,fetch_state,fetch_reason,history_floor,initial_import);
+        CREATE TABLE fetch_jobs(kind,job_id,project_id,state);
+        INSERT INTO patients VALUES(1,'complete',NULL,-1,NULL),(2,'complete',NULL,-1,'{}');
+        PRAGMA user_version=10;
+    """)
+    with witness.Recording(reader):
+        assert initial_import_state.acquisition_status(reader, 1)["complete"]
+        assert not initial_import_state.acquisition_status(reader, 2)["complete"]
 
 
 def collect(recording, db, sql, params=(), *, count=None):
@@ -467,6 +481,21 @@ def test_non_sqlite_rows_and_changed_factory_cannot_be_sealed(dbs):
     reader.row_factory = sqlite3.Row
     result = record(reader, 'SELECT id FROM observations WHERE id=1')
     writer.row_factory = None
+    assert not matches(result, writer)
+
+
+def test_version_check_seals_and_rejects_a_later_truncated_version(dbs):
+    import json
+    from inference_version import valid_meta_pred, VERSION_KEY
+
+    reader, writer = dbs
+    writer.execute("INSERT INTO financial VALUES (1,1,?)", (json.dumps({VERSION_KEY: "1.5"}),))
+    writer.commit()
+    sql = "SELECT " + valid_meta_pred("meta", flat=True) + " FROM financial WHERE id=?"
+    result = record(reader, sql, (1,))
+    assert matches(result, writer)
+    writer.execute("UPDATE financial SET meta=? WHERE id=1", (json.dumps({VERSION_KEY: "1.5\x00"}),))
+    writer.commit()
     assert not matches(result, writer)
 
 

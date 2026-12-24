@@ -578,6 +578,7 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
     clerk = staff(db, actor)["staff_id"]
     tables = ("pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_rx_sources", "audit_events")
     body = {"values": _new(pid, [_rp_line("合成錠A", 1)]), "confirm_periods": True}
+    rx.create(db, _new(pid, [_rp_line("合成錠B", 1)]), actor=actor)
     before = _counts(db, *tables)
     with pytest.raises(ValueError, match="pharmacist_required"):
         pharmacy_api.write(db, "prescription.create", body, actor=clerk, registry=REGISTRY)
@@ -592,9 +593,16 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
     assert error.value.fields == ["confirm_periods"]
     record = pharmacy_api.write(db, "prescription.create", body, actor=actor, registry=REGISTRY)["record"]
     assert record["period_confirmed_by"] == actor and record["version"] == 2
-    kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE entity_id=? AND kind LIKE 'pharmacy.%' "
-                                          "ORDER BY event_id", (record["prescription_id"],))]
-    assert kinds == ["pharmacy.prescription.create", "pharmacy.prescription.confirm-periods"]
+    rid = record["prescription_id"]
+    order_id, = db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?", (rid,)).fetchone()
+    assert rid != order_id
+
+    def kinds(entity, prefix):
+        return [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE entity_id=? AND kind LIKE ? "
+                                             "ORDER BY event_id", (entity, prefix + ".%"))]
+
+    assert kinds(rid, "pharmacy.prescription") == ["pharmacy.prescription.create", "pharmacy.prescription.confirm-periods"]
+    assert kinds(order_id, "pharmacy.dispensing") == ["pharmacy.dispensing.create", "pharmacy.dispensing.done"]
     # The office clerk's registration stays a registration; the pharmacist confirms it later.
     plain = pharmacy_api.write(db, "prescription.create", {"values": body["values"]}, actor=clerk, registry=REGISTRY)
     assert plain["record"]["period_confirmed_at"] is None and plain["record"]["version"] == 1

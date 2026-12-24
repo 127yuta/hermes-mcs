@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import homecare_links
 import homecare_suggestions as suggestions
 from homecare_store import transaction
+from homecare_visits import CARE_VISITS
 
 _DONE_MARK = "実施"
 _CANCEL_MARK = "中止"
@@ -22,7 +23,7 @@ def _dates_in(text):
     return {f"{y}-{int(m):02d}-{int(d):02d}" for y, m, d in _DATE_FULL.findall(text)}
 
 
-def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None):
+def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None, allowed=None):
     """Build suggestions for past planned visits from room posts.
 
     room_posts(patient_id, since, until) returns a coverage state and posts with their source project_id.
@@ -33,10 +34,11 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
     with transaction(db):
         # Words in a shared facility room cannot identify the resident who received a visit.
         active = homecare_links.current_rows(db)
-        links = homecare_links.personal_channels(active)
+        links = homecare_links.personal_channels(active, allowed=allowed)
         shared = {row["patient_id"] for row in active if row["kind"] == "facility_group"}
+        # A post reports a care visit; it says nothing about an errand booked for the same day.
         overdue = [row for row in db.execute(
-            "SELECT * FROM visits WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,))
+            f"SELECT * FROM {CARE_VISITS} WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,))
             if patient_ids is None or row["patient_id"] in patient_ids]
         groups = sum(1 for visit in overdue if visit["patient_id"] in shared)
         no_room = sum(1 for visit in overdue if visit["patient_id"] not in links) - groups

@@ -41,6 +41,31 @@ function checkElectronicHistory() {
   assert.doesNotMatch(content(table([other("1", {}), other("2", null)])), /undefined|NaN|null/);
 }
 
+async function checkUnreadableDirection() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({effective_source_id: 31, period_confirmed_at: null});
+    source.lines[1] = {...source.lines[1], direction: null, unreadable_direction: true};
+    h.answers["hc/pharmacy/prescriptions"] = () => ({items: [source], previous: [source], more: false});
+    const entry = h.run("rxEntry")(source, () => {});
+    entry.open = true;
+    entry.ontoggle();
+    assert.match(content(entry), /用法を読み取れません/);
+    assert.match(content(entry), /直す/);
+    assert.doesNotMatch(content(entry), /写す|この処方から作る|服用期間を確定/);
+    const edit = h.run("rxForm")(1, source, () => {});
+    assert.match(content(edit), /2行目の用法/);
+    assert.equal(rxRps(edit)[0].inputs.usage.value, "", "do not reuse an unreadable shared instruction");
+    assert.ok(rxRps(edit)[1].inputs.usage.value);
+    const draft = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await draft.querySelector(".rx-do").onclick();
+    await settle();
+    assert.match(content(draft), /用法を読み取れないため写していません/);
+    assert.equal(draft.grid.rows()[0].inputs.drug_name.value, "");
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionLatestDo() {
   const h = rxWorkspaceHarness();
   try {
@@ -925,6 +950,7 @@ async function checkReportDraftCount() {
 module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious)),
   whenPharmacy(collected("Electronic history", checkElectronicHistory)),
+  whenPharmacy(collected("Unreadable prescription direction", checkUnreadableDirection)),
   whenPharmacy(collected("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo)),
   whenPharmacy(collected("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister)),
   whenPharmacy(collected("1084-2 checkPrescriptionUsageLookup", checkPrescriptionUsageLookup)),

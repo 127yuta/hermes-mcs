@@ -81,13 +81,17 @@ function planMaterials(patientId, readPart = api) {
   const read = async () => {
     area.replaceChildren(el("p", "台帳の登録状況を確認しています…", "hc-quiet", {role: "status"}));
     try {
-      const {materials} = await readPart("hc/pharmacy/care-plan-materials", {patient: patientId});
+      const {available, materials} = await readPart("hc/pharmacy/care-plan-materials", {patient: patientId, summary: "1"});
       if (!area.isConnected) return;
+      // Older servers return the full materials even when only the registration status was requested.
+      const flags = available ?? {conditions: !!materials.conditions.length, prescriptions: !!materials.prescriptions.length,
+        coverage: !!materials.coverage, pharmacists: !!materials.pharmacists.length};
+      const labels = {conditions: "病名", prescriptions: "処方", coverage: "保険", pharmacists: "担当の薬剤師"};
       const missing = [];
-      if (!materials.conditions.length) missing.push("病名");
-      if (!materials.prescriptions.length) missing.push("処方");
-      if (!materials.coverage) missing.push("保険");
-      if (!materials.pharmacists.length) missing.push("担当の薬剤師");
+      for (const [key, label] of Object.entries(labels)) {
+        if (typeof flags[key] !== "boolean") throw new Error("取得できなかった項目があります。");
+        if (!flags[key]) missing.push(label);
+      }
       area.replaceChildren();
       if (missing.length) area.append(el("p", `登録内容に未登録の項目　${missing.join("、")}。計画書には「未登録」と表示します。`, "hc-quiet"));
     } catch (error) {
@@ -96,6 +100,39 @@ function planMaterials(patientId, readPart = api) {
   };
   read();
   return area;
+}
+function planPrepChanges(patientId, input) {
+  return pharmacyEvidence("調剤方法の変更（日付・理由）", async () => {
+    const {items, unreadable, more} = await api("hc/pharmacy/prep-changes", {patient_id: patientId});
+    const box = el("div"), message = el("p", "", "hc-quiet", {role: "status"});
+    if (unreadable) box.append(rxPrepWarning(unreadable));
+    else if (!items.length) box.append(el("p", "変更の記録はありません。"));
+    if (more) box.append(el("p", "新しい変更を20件まで表示しています。", "hc-quiet"));
+    for (const item of items) {
+      const source = item.kind === "default" ? "いつもの調剤方法" : "処方";
+      const line = item.date + " " + source + " " + item.text + "（理由 " + item.reason + "）";
+      if (!input) {box.append(el("p", line)); continue;}
+      const copy = el("button", "管理方法に追記", "button", {type: "button"});
+      copy.onclick = () => {
+        if (input.value.split("\n").includes(line)) {
+          message.textContent = "同じ内容がすでにあります。";
+          return;
+        }
+        const next = input.value ? input.value + "\n" + line : line;
+        if (next.length > input.maxLength) {
+          message.textContent = "「薬剤の管理方法」の字数を超えるため、追記できません。";
+          return;
+        }
+        input.value = next;
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        message.textContent = "「薬剤の管理方法」に追記しました。保存前に内容を確認してください。";
+        input.focus();
+      };
+      box.append(el("div", null, "hc-inline", el("p", line), copy));
+    }
+    box.append(message);
+    return box;
+  });
 }
 function carePlanForm(patientId, plan, limits, reload) {
   const revise = plan?.status === "confirmed";
@@ -123,6 +160,7 @@ function carePlanForm(patientId, plan, limits, reload) {
       }
       inputs.set(key, input);
       group.append(wrap);
+      if (key === "management") group.append(planPrepChanges(patientId, input));
     }
     actions.controls.append(group);
   }
@@ -156,13 +194,15 @@ function carePlanForm(patientId, plan, limits, reload) {
   };
   return form;
 }
-function planReading(plan, reload) {
+function planReading(plan, reload, editable) {
   const box = el("div", null, "note-confirm", planInfo(plan), el("p", PLAN_PRINT_HINT, "hc-quiet"));
-  if (plan.status === "draft") {
+  // When the edit tab is unavailable, keep its read-only references with the saved plan.
+  if (!editable) box.append(planSources(plan), planPrepChanges(plan.patient_id));
+  if (plan.status === "draft" && canConfirmClinical()) {
     const decide = recordActions("計画の確定", reload);
     const confirm = el("button", "計画を確定する", "button", {type: "button"});
     confirm.onclick = () => {
-      if (!rxProfession()) return;
+      if (!canConfirmClinical() || !rxProfession()) return;
       return decide.submit({op: "pharmacy/care-plan.confirm", body: {id: plan.plan_id, expected_version: plan.version},
         review: {title: "計画を確定しますか？", fields: [rxPatient(plan.patient_id), ["対象", planRef(plan)]],
           controls: [planInfo(plan)], description: "この内容を確定履歴に残します。書面の発行は別の操作です。",
@@ -170,6 +210,9 @@ function planReading(plan, reload) {
     };
     decide.controls.append(restrictToActor(confirm, rxProfession));
     box.append(restrictToActor(el("p", "計画の確定は薬剤師が行います。", "hc-quiet"), () => !rxProfession()), decide.box);
+  } else if (canWriteNonclinical() && !canConfirmClinical()) {
+    box.append(el("p", plan.status === "draft" ? "計画の確定は、薬剤師が常駐モードでログインして行います。" :
+      "確定した計画を見直すには、常駐モードでログインしてください。", "hc-quiet"));
   }
   box.append(planDocumentAction(plan.patient_id, plan, reload));
   return box;
@@ -190,14 +233,15 @@ function planEntry(plan, latest, limits, reload) {
     const confirmed = !draft && plan.confirmed_at;
     body.append(el("p", confirmed ? `確定　${postTime(plan.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + plan.confirmed_by}` :
       `更新　${postTime(plan.updated_at)}`, "hc-quiet"));
-    const panels = new Map([
-      ["read", ["計画の内容", () => planReading(plan, reload)]],
-      ["edit", [draft ? "下書きを編集" : "見直す", () => carePlanForm(plan.patient_id, plan, limits, reload)]],
-      ["history", ["確定履歴", () => planHistory(plan)]],
-    ]);
+    const editable = draft ? canDraftClinical() : canConfirmClinical();
+    const panels = new Map([["read", ["計画の内容", () => planReading(plan, reload, editable)]]]);
+    if (editable) {
+      panels.set("edit", [draft ? "下書きを編集" : "見直す", () => carePlanForm(plan.patient_id, plan, limits, reload)]);
+    }
+    panels.set("history", ["確定履歴", () => planHistory(plan)]);
     recordTasks(body, `計画 ${plan.plan_id}`, "pharmacy-note", panels, "read", reload);
   };
-  return entry;
+  return registerRecord(entry, plan, "plan_id");
 }
 function pharmacyPlans(patientId, current, readPart = api) {
   const title = "薬学的管理指導計画";
@@ -205,10 +249,16 @@ function pharmacyPlans(patientId, current, readPart = api) {
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const review = data.review;
     const latest = data.current;
-    const add = adder("＋ 計画を作る", () => carePlanForm(patientId, null, data.limits, reload));
+    const region = el("div", null, "pharmacy-notes-wrap");
+    if (canDraftClinical()) {
+      const add = adder("＋ 計画を作る", () => carePlanForm(patientId, null, data.limits, reload));
+      region.append(add.button, add.area);
+    } else {
+      region.append(el("p", canWriteNonclinical() ? "計画の下書きを作成・編集するには、常駐モードでログインしてください。" :
+        "閲覧のみです。保存済みの計画と確定履歴を確認できます。", "hc-quiet"));
+    }
     const list = el("div", null, "pharmacy-notes");
     if (!data.plans.length) list.append(el("p", "この患者の計画はまだありません。下書きを作成後、薬剤師が確定します。", "hc-quiet"));
-    const region = el("div", null, "pharmacy-notes-wrap", add.button, add.area);
     if (latest && review.deadline) {
       const due = ["overdue", "due_soon"].includes(review.state);
       const timing = review.days < 0 ? `期限を${-review.days}日経過` : review.days === 0 ? "本日が期限" : `あと${review.days}日`;
@@ -218,5 +268,5 @@ function pharmacyPlans(patientId, current, readPart = api) {
     for (const plan of data.plans) list.append(planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, reload));
     return region;
   });
-  return card(title, [part.box], {wide: true});
+  return registerCard(title, [part.box], part.ready);
 }

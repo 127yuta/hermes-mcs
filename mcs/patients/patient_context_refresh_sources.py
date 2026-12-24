@@ -18,6 +18,7 @@ import mcs_queries as context_queries
 import patient_context_projection as context_state
 import patient_context_quality_receipts
 import patient_context_refresh_state
+from patient_context_refresh_state import _source_sig
 from patient_read_scope import read_snapshot
 
 
@@ -60,11 +61,18 @@ def _reusable_read(db, pid, cfg, hydrate, read):
             and context_queries._message_read_stamp(db) == read["stamp"])
 
 
-def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None):
+def _recorded_sigs(snapshot):
+    """The ``recorded`` argument that reads a snapshot's sources again as it read them, or None."""
+    return {context_plan.source_key(source): source["_recorded_sig"]
+            for source in snapshot["sources"] if "_recorded_sig" in source} or None
+
+
+def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None):
     """Read the patient's sources and sign the selected ones with their dependencies.
 
     ``read`` (``_read_sources``) replaces the scope and source queries when it is still current;
-    each snapshot gets its own copy of the rows."""
+    each snapshot gets its own copy of the rows. ``recorded`` (``_recorded_source_sigs``, display
+    only) signs those sources as their scans recorded them; ``recorded_sources`` names them."""
     source_keys = _source_scope(source_keys)
     owns_read = not db.in_transaction
     if owns_read:
@@ -82,10 +90,13 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             sources = [source for source in sources if context_plan.source_key(source) in selected]
         if cutoff is not None:
             sources = [source for source in sources if (source.get("first_seen") or 0) <= cutoff]
+        for source in sources if recorded else ():
+            if context_plan.source_key(source) in recorded:
+                source["_recorded_sig"] = recorded[context_plan.source_key(source)]
         signed = []
         for source in sources:
             _scan_check(db)
-            signed.append((context_plan.source_key(source), context_plan.source_signature(source),
+            signed.append((context_plan.source_key(source), _source_sig(source),
                            bool(source.get("historical"))))
         route = patient_context_refresh_state._route(cfg, pid) if route is None else route
         contract, summary_contract = route["contract"], patient_context_refresh_state._summary_contract()
@@ -122,6 +133,9 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
                 "input_sig": patient_context_refresh_state._digest([scan_input_sig, summary_contract])}
         if cutoff is not None:
             result['publication_cutoff'] = cutoff
+        if recorded is not None:
+            result['recorded_sources'] = [context_plan.source_key(source) for source in sources
+                                          if "_recorded_sig" in source]
         if source_keys is not None:
             result['source_scope'] = list(source_keys)
         if source_keys is not None or cutoff is not None:
@@ -135,7 +149,7 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
 
 def _scan_read_binding(sources, route, cfg, *, signed=None):
     if signed is None:
-        signed = [(context_plan.source_key(source), context_plan.source_signature(source),
+        signed = [(context_plan.source_key(source), _source_sig(source),
                    bool(source.get("historical"))) for source in sources]
     return patient_context_refresh_state._digest([route, cfg, signed])
 
@@ -267,6 +281,15 @@ def _binding(meta):
     return context_artifacts.backend_binding(meta)
 
 
+def _scan_checkpoint(doc, meta):
+    """Recover the cursor's producer from the accepted header for both active and hidden scans."""
+    scan = {**doc, "_source_meta": meta, "_binding": _binding(meta)}
+    scan.pop("_provider_contract", None)
+    if meta.get("provider"):
+        scan["_provider_contract"] = meta["provider"]
+    return scan
+
+
 def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=True):
     changes = db.total_changes
     stored = {}
@@ -286,7 +309,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             if type(key) not in (int, str):
                 continue
             source = by_key.get(key)
-            if source and meta.get("source_sig") == context_plan.source_signature(source) \
+            if source and meta.get("source_sig") == _source_sig(source) \
                     and _scan_row_accepts(route, doc, meta):
                 stored.setdefault(key, []).append((row[0], doc, meta))
     result = {}
@@ -295,9 +318,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         if active is None:
             continue
         _, doc, meta = active
-        result[key] = {**doc, "_source_meta":meta,
-                       "_binding": _binding(meta),
-                       **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+        result[key] = _scan_checkpoint(doc, meta)
     if not result:
         # No header matched this generation, so no chunk or receipt can contribute.
         return result
@@ -319,7 +340,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             if type(key) not in (int, str):
                 continue
             source, scan = by_key.get(key), result.get(key, {})
-            if (source and meta.get("source_sig") == context_plan.source_signature(source) and _scan_piece_accepts(route, meta)
+            if (source and meta.get("source_sig") == _source_sig(source) and _scan_piece_accepts(route, meta)
                     and _binding(meta) == scan.get("_binding")
                     and _source_chunk_marker_matches(meta, scan)):
                 proofs.setdefault(key, []).append(patient_context_refresh_state._digest([meta.get("chunk_key"), row[5]]))
@@ -361,7 +382,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 source, scan = by_key.get(key), result.get(key, {})
                 if (source and meta.get("invalidated") in (None, False, 0)
                         and meta.get("source_key") == context_plan.source_key(source)
-                        and meta.get("source_sig") == context_plan.source_signature(source)
+                        and meta.get("source_sig") == _source_sig(source)
                         and _scan_piece_accepts(route, meta)
                         and _binding(meta) == scan.get("_binding")
                         and _source_chunk_marker_matches(meta, scan)):
@@ -416,24 +437,26 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
                    else patient_context_refresh_state.quality_refused(scan.get("quality_state")))
-        if patient_context_refresh_state.quality_unsettled(scan.get("quality_state")):
+        # A deferral waits by its retry time alone, unless it is held until a stated time.
+        if (patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))
+                or scan.get("quality_state") == "deferred" and scan.get("quality_reask_at") is not None):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
-                                          unknown=scan["quality_state"] == "unknown")
+                                          unknown=scan["quality_state"] in ("unknown", "deferred"))
                 and not _reask_due(scan))
             # A released unknown keeps its state: it is still reported until it is checked again.
             if not scan["_quality_held"] and scan["quality_state"] != "unknown":
                 scan["quality_state"] = None
         if (check_quality and quality_required and scan.get("audited")
                 and (cfg is None or not _source_quality_verified(db, pid, by_key[key], route, cfg, scan,
-                    scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan, hydrate_ids.get(key, []))))):
+                    scan_proof=(db, pid, _source_sig(by_key[key]), route, changes, scan, hydrate_ids.get(key, []))))):
             scan["audited"] = False
         if (check_quality and quality_required and cfg is not None
                 and scan.get("source_quality_state") == "skipped"
                 and scan.get("audited_chunks_sig") == scan["_chunks_sig"]):
             scan["_audit_skipped"] = _source_quality_verified(
                 db, pid, by_key[key], route, cfg, scan,
-                scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route,
+                scan_proof=(db, pid, _source_sig(by_key[key]), route,
                             changes, scan, hydrate_ids.get(key, [])))
         if (not refused and check_receipts and scan.get("complete") and not scan.get("failure")
                 and not scan.get("audited") and not scan["_audit_skipped"]):
@@ -446,8 +469,9 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             if assessment is not None:
                 try:
                     captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
-                        scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan,
-                                    hydrate_ids.get(key, []) if hydrated else None))
+                        scan_proof=(db, pid, _source_sig(by_key[key]), route, changes, scan,
+                                    hydrate_ids.get(key, []) if hydrated else None),
+                        recorded_sig=by_key[key].get("_recorded_sig"))
                 except (ValueError, TypeError, KeyError):
                     pass
             if captured is None:
@@ -459,6 +483,50 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         if refused:
             scan.update(_quality_block="rejected", audited=False)
     return result
+
+
+def _recorded_source_sigs(db, pid, meta, snapshot, *, cfg=None):
+    """Rebuild each unchanged post's scan signature with its retained earlier extraction.
+
+    Attachment pages and karte records are never restored. A post with a scan row under its
+    current signature is left out, and so is one whose rows do not name exactly one earlier
+    signature: what the overview read cannot be told from them."""
+    if meta.get("source_sig") == snapshot["source_sig"]:
+        return {}
+    from extract_llm import retained_scan_input_matches
+
+    by_key = {context_plan.source_key(source): source for source in snapshot["sources"]}
+    found, scan_ids, current = {}, {}, set()
+    with closing(db.execute("SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
+                          + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+                          + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0",
+                          (patient_context_refresh_state.SCAN, pid))) as rows:
+        for artifact_id, message_id, content, raw_meta in rows:
+            _scan_check(db)
+            doc, row_meta = loads_dict(content) or {}, loads_dict(raw_meta) or {}
+            key = row_meta.get("source_key", message_id if message_id is not None else 0)
+            source = by_key.get(key) if type(key) in (int, str) else None
+            if source is None or source.get("source") != "chat":
+                continue
+            if row_meta.get("source_sig") == context_plan.source_signature(source):
+                current.add(key)
+            elif (valid_hash(row_meta.get("source_sig"))
+                    and row_meta.get("original_source_sig") == context_plan.original_source_signature(source)
+                    and _scan_row_accepts(snapshot["route"], doc, row_meta)):
+                signatures = found.setdefault(key, set())
+                if len(signatures) < 2:  # Two distinct signatures already make the source ambiguous.
+                    signatures.add(row_meta["source_sig"])
+                scan_ids[key] = min(artifact_id, scan_ids.get(key, artifact_id))
+    recorded = {}
+    for key, sigs in found.items():
+        if len(sigs) != 1 or key in current:
+            continue
+        _scan_check(db)
+        candidate = context_queries.retained_scan_signature(db, by_key[key], cfg, scan_id=scan_ids[key],
+                                                            input_matches=retained_scan_input_matches)
+        if candidate in sigs:
+            recorded[key] = candidate
+    return recorded
 
 
 def _rescan_signal(meta):
@@ -537,7 +605,8 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
     if selected is None:
         return None
     artifact_id, doc, meta = selected
-    scan = {**doc, "_artifact_id": artifact_id, "_source_meta": meta, "_binding": _binding(meta)}
+    scan = _scan_checkpoint(doc, meta)
+    scan["_artifact_id"] = artifact_id
     proofs, units, ranges = [], {}, []
     for chunk_id, content, row_meta in _rescan_chunk_entries(db, pid, source, scan):
         proofs.append(patient_context_refresh_state._digest([row_meta.get("chunk_key"), content]))
@@ -565,7 +634,9 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
     """Bind a source quality state to the inputs that could change its result.
 
     ``unknown`` names an unknown that only a changed input can clear: a
-    question whose earlier request outcome stays unknown. It waits like a hold
+    question whose earlier request outcome stays unknown, or a begun repair that
+    a definitive stop keeps from being sent (deferred where its next unit has no
+    reservation). It waits like a hold
     under its own key, or until its ``quality_reask_at`` (``_reask_due``). Every
     other unknown has the plain key and is retried. An unknown held under the
     key of earlier code is checked once more, so a request it waits on that
@@ -591,9 +662,10 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
 
 
 def _reask_due(scan):
-    """Whether a held unknown's request left without an answer may now be asked once more."""
+    """Whether what a hold with a stated end waits on (an unanswered request, a stopped repair)
+    may now be tried once more."""
     at = scan.get("quality_reask_at")
-    return (scan.get("quality_state") == "unknown" and type(at) in (int, float) and math.isfinite(at)
+    return (scan.get("quality_state") in ("unknown", "deferred") and type(at) in (int, float) and math.isfinite(at)
             and at <= patient_context_refresh_state.time.time())
 
 
@@ -669,7 +741,7 @@ def _source_chunks(db, pid, source, route, scan, *, artifact_ids=None):
     if scan.get("accepted_candidate_ref") is not None:
         yield from _source_repair_chunks(db, pid, source, context_artifacts.quality_binding(scan["_source_meta"]), scan["accepted_candidate_ref"])
         return
-    meta = scan.get("_source_meta") or {"source_sig":context_plan.source_signature(source), **scan.get("_binding", {})}
+    meta = scan.get("_source_meta") or {"source_sig":_source_sig(source), **scan.get("_binding", {})}
     rows = context_artifacts.original_rows(db, pid, context_plan.source_key(source), meta, scan,
         artifact_ids=artifact_ids, body_size=source.get("body_length"), current_only=True)
     yield from _source_chunk_rows(((row["content"], row["meta"], row["artifact_id"]) for row in rows),
@@ -680,7 +752,7 @@ def _source_chunk_rows(rows, source, route, scan):
     for row in rows:
         doc, meta = loads_dict(row[0]) or {}, loads_dict(row[1]) or {}
         if (meta.get("invalidated") in (None, False, 0)
-                and meta.get("source_key") == context_plan.source_key(source) and meta.get("source_sig") == context_plan.source_signature(source)
+                and meta.get("source_key") == context_plan.source_key(source) and meta.get("source_sig") == _source_sig(source)
                 and _scan_piece_accepts(route, meta)
                 and _binding(meta) == scan.get("_binding")):
             if not isinstance(doc.get("facts"), list) or len(doc["facts"]) > context_plan.MAX_SOURCE_FACTS:
@@ -1089,8 +1161,12 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
     return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state}
 
 
-def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None, rescan_signal_key=None):
-    """Capture one original and its complete accepted chunks in the caller's snapshot."""
+def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None, rescan_signal_key=None,
+                            recorded_sig=None):
+    """Capture one original and its complete accepted chunks in the caller's snapshot.
+
+    ``recorded_sig`` names the scan of a source the caller's snapshot restored; the original itself
+    is read and bound as it is now."""
     import semantic_audit
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
@@ -1100,6 +1176,8 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
     source = context_queries.patient_context_source(db, pid, source_key, cfg=cfg)
     if source is None:
         raise ValueError("patient_source_quality_source")
+    if recorded_sig is not None:
+        source["_recorded_sig"] = recorded_sig
     sources = [source]
     body = source.get("body_text")
     if source.get("project_id") != pid or not context_plan.source_usable(source) or not isinstance(body, str):
@@ -1125,7 +1203,7 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
             scan = _current_rescan(db, pid, source, scan, route, signal=rescan_signal_key) or {}
     else:
         proof_db, proof_pid, proof_sig, proof_route, changes, scan, artifact_ids = scan_proof
-        if (proof_db is not db or proof_pid != pid or proof_sig != context_plan.source_signature(source)
+        if (proof_db is not db or proof_pid != pid or proof_sig != _source_sig(source)
                 or proof_route != route or changes != db.total_changes):
             raise ValueError("patient_source_quality_source_changed")
     if not scan.get("complete") or scan.get("failure"):
@@ -1178,7 +1256,8 @@ def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=No
             captured = _source_quality_capture(db, pid, cfg, context_plan.source_key(source),
                                                patient_context_refresh_state._quality_assessment(policy), route=route, scan_proof=scan_proof,
                                                candidate_ref=scan.get("accepted_candidate_ref"),
-                                               rescan_signal_key=_rescan_signal(scan.get("_source_meta") or {}))
+                                               rescan_signal_key=_rescan_signal(scan.get("_source_meta") or {}),
+                                               recorded_sig=source.get("_recorded_sig"))
             identity = captured["identity"]
             if (context_plan.source_signature(captured["sources"][0]) != context_plan.source_signature(source)
                     or captured["chunks_sig"] != scan.get("_chunks_sig")
@@ -1193,7 +1272,10 @@ def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=No
                 return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, set(), policy["match_threshold"]) is not None
             return semantic_runtime.patient_source_pass_verified(db, pid, identity, descriptor)
         finally:
-            db.execute("RELEASE source_quality_read")
+            try:
+                db.execute("RELEASE source_quality_read")
+            except sqlite3.Error:
+                pass
     except (ValueError, TypeError, KeyError, OSError, RuntimeError):
         return False
 
@@ -1260,7 +1342,7 @@ def _source_repair_chunks(db, pid, source, binding, candidate_ref, *, occurrence
     """Add clinical checks to the shared sealed rows and their original financial proof."""
     occurrence = occurrence or _source_occurrence(db, pid, source)
     rows = context_artifacts.candidate_rows(db, pid, context_plan.source_key(source), candidate_ref,
-        source_sig=context_plan.source_signature(source), binding=binding, source_binding=occurrence["source_binding"],
+        source_sig=_source_sig(source), binding=binding, source_binding=occurrence["source_binding"],
         source_occurrence=occurrence, body_size=source.get("body_length"))
     chunks, facts, signature = _source_repair_parts(db, pid, source, binding,
         candidate_ref["repair_input_key"], rows=rows, occurrence=occurrence)

@@ -148,7 +148,7 @@ function filesCard(patient, rows, rules, current) {
         ["登録日時", fmt(row.added_at)], ["登録番号", String(row.file_id)]],
         description: "一覧から外れ、ファイルは開けなくなります。登録と取り下げの記録は残ります。", accept: "取り下げる"}});
     actions.controls.append(withdraw);
-    return el("li", null, "file-row", el("div", null, "", el("h4", row.title),
+    return el("li", null, "file-row", {"data-file-id": row.file_id}, el("div", null, "", el("h4", row.title),
       el("p", details, "hc-quiet"), el("p", `登録 ${fmt(row.added_at)} · 番号 ${row.file_id}`, "hc-quiet")), actions.box);
   }
   function draw(items) {

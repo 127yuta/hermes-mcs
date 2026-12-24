@@ -20,7 +20,7 @@
 | 導入・常駐・復旧 | 入口は `install.sh` と `scripts/mcs`。`deployment/launchagents/` は常駐設定、`deployment/scripts/` は定期実行wrapper、`deployment/recovery/` はcheckout外へ配置する復旧ツール |
 | 開発用の生成・検査 | `scripts/development/` は文書・画面・リリース記録などの生成器。`ci/` は安全ゲートと事故記録の回帰対応、`.github/workflows/` はCI・リリース連携 |
 | 合成テスト | `tests/` は実装領域に対応し、共通ヘルパーは `tests/support/`、固定の入力は `tests/fixtures/`。実SDKとの契約確認は `integration/` で別に実行 |
-| 評価のコードと入力 | 評価器は `mcs/extract/eval/`・`mcs/semantic/eval/`、固定の評価基準・合成資産は `evaluation/`。定期処理と評価実行を分ける |
+| 評価のコードと入力 | 評価器は `mcs/extract/eval/`・`mcs/semantic/eval/`・`mcs/homecare/eval/`、固定の評価基準・合成資産は `evaluation/`。定期処理と評価実行を分ける |
 | 配布する公開原本 | `resources/drug-master/`。公式原本と出典・版・hashを保持し、本番の私有辞書やテストfixtureと混ぜない |
 | 現在の手順と契約 | `docs/guides/` は操作、`docs/specs/` は契約、`docs/development/` は開発手順。入口は[文書の索引](../README.md) |
 | 計画と履歴 | `docs/ROADMAP.md`・`docs/roadmap/` は基準日付きの計画。版ごとの受入・計画・画像は `docs/releases/v版番号/`、版横断の事故証跡は `docs/dev-records/` |
@@ -1442,7 +1442,7 @@ main へのマージには別のワークフローによる `merge-gate` の判�
 
 `scope` による対象の判定と並行して、`lint` が ruff と同梱医薬品マスターを、`incident-gates` が安全上の規約などを検査します。
 `hygiene` は秘密値の混入やシェルスクリプトなどを検査します。PR と手動実行では、README の生成部分、DEVELOPMENT.md の生成表、
-実行時の変更に伴う `changes/*.json`、意味契約も確認します。
+実行時の変更に伴う `changes/*.json`、意味契約、保存済みの推論結果の識別値も確認します。
 PR では README の生成部分を最新にし、DEVELOPMENT.md の生成表は変更しないでください。
 
 差分の基準は `ci/hygiene_base.py` が求めるマージ先との共通祖先です。通常の PR では、GitHub が作る仮マージのコミットの第1親（実際に合流したマージ先）を使います。
@@ -1591,7 +1591,7 @@ slice・試行ごとの artifact として7日間保持します。全体を再�
 課金・利用上限・runner 障害で最終 SHA の CI job が開始できない場合、または artifact 保存などインフラ要因だけで失敗した場合に限り、
 稼働環境と切り離したホストで `scripts/development/ci_local.sh` を使います。稼働中の Mac では pytest を実行しません。
 `ci.yml` の12定義のうち11個を、対象 SHA の変更のない複製で順に実行します。GitHub 専用の `merge-gate-request` は未実行と記録します。
-呼び出し元に `origin/main` があれば複製先でも同じ参照を使い、`hygiene` で生成文書・変更記録・意味契約を共通祖先と比較します。
+呼び出し元に `origin/main` があれば複製先でも同じ参照を使い、`hygiene` で生成文書・変更記録・意味契約・保存済みの推論結果の識別値を共通祖先と比較します。
 実行範囲は常に full 相当です。`MCS_CI_SKIP_PERF` と `MCS_CI_TEST_SCOPE` を解除し、通常の PR で Linux だけが担当する検査も macOS で実行します。
 `pytest-linux` と `pytest-macos` は CI と同じ分割で、1 slice ずつ4プロセスを同時に実行します。
 Linux の全 slice が終わったら `perf` を直列で実行します。失敗は `pipefail` で検出します。

@@ -34,21 +34,6 @@ def _fact_extraction_reason(reason):
     return "fact_extract_incomplete"
 
 
-
-def _current_facts(db, kind, mid, fp, restarted_at):
-    """The stored facts (or repair receipt) of this input, except one from before local work
-    replaced its paid requests.
-
-    ``restarted_at`` is semantic_transport.facts_restarted_at: an older document may hold cloud
-    answers local work must not continue from, and an older repair was spent on such a document;
-    every later one is local."""
-    if restarted_at is not None:
-        stored = semantic_store.current_row_id(db, kind, mid, fp)
-        if stored is None or stored < restarted_at:
-            return None
-    return current_artifact(db, kind, mid, fp)
-
-
 def _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
                 jev_client, llm_fn, deadline, *, shadow_stats: dict | None = None,
                 jev_skip: str | None = None, activate_skip=None, skip_state=None):
@@ -68,6 +53,7 @@ def _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
     # facts: reuse a stored set for this fingerprint, else extract.
     fact_source = scfg.get("fact_source", "legacy")
     v2_doc = None
+    # Older documents, audits and repair receipts may belong to the replaced cloud work.
     restarted_at = semantic_transport.facts_restarted_at(ledger.db, pid, mid)
     if fact_source != "legacy":
         early, v2_doc, doc_build = _fact_v2_document(
@@ -106,7 +92,7 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
     from semantic_extraction import extract_facts_v2
     import semantic_projection  # noqa: F401  loaded before any stage write
     v2_doc = None
-    prev_v2 = _current_facts(ledger.db, KIND_FACTS_V2, mid, fp, restarted_at)
+    prev_v2 = current_artifact(ledger.db, KIND_FACTS_V2, mid, fp, min_artifact_id=restarted_at)
     prev_v2, spent, coverage_retry = semantic_facts.cached_facts_plan(
         prev_v2, member, mid, fp, fact_source)
     execution_contract = semantic_transport.inference_contract()
@@ -282,7 +268,7 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
     audited = False
     for _attempt in range(2):
         doc_hash = semantic_facts.doc_hash(v2_doc)
-        prev_fa = current_artifact(ledger.db, KIND_FACT_AUDIT, mid, fp, policy)
+        prev_fa = current_artifact(ledger.db, KIND_FACT_AUDIT, mid, fp, policy, min_artifact_id=restarted_at)
         # C04: only a COMPLETED evaluation is a reusable audit — a
         # stored evaluated:false row (mid-audit outage) must be
         # re-run, otherwise a transient failure pins the generation
@@ -386,7 +372,7 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
         rejected, coverage_missing, repair_candidate = semantic_audit.fact_repair_plan(
             fact_audit["findings"], _attempt)
         if repair_candidate \
-                and _current_facts(ledger.db, KIND_FACT_REPAIR, mid, fp, restarted_at) is None:
+                and current_artifact(ledger.db, KIND_FACT_REPAIR, mid, fp, min_artifact_id=restarted_at) is None:
             if time.monotonic() > deadline - 5:
                 stop_reason = "fact_repair_deadline"
                 break      # repair still possible next pass
@@ -417,7 +403,8 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
             def repair_llm(prompt):
                 previous_requests = set(semantic_transport.inference_requests())
                 try:
-                    value = llm_fn(prompt)
+                    with semantic_transport.trace_inference() as observed:
+                        value = llm_fn(prompt)
                 except runtime.RuntimeGuardError as e:
                     if runtime.llm_request_was_dispatched(e):
                         sent.append(True)
@@ -426,7 +413,8 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
                     sent.append(True)
                     raise
                 sent.append(True)
-                record = semantic_transport.repair_answer_record(prompt, value, previous_requests)
+                record = (semantic_transport.local_repair_answer_record(prompt, value) if observed == ['local']
+                          else semantic_transport.repair_answer_record(prompt, value, previous_requests))
                 if record is not None:
                     answers.append(record)
                 return value
@@ -547,7 +535,7 @@ def _fact_legacy(ledger, member, pid, mid, fp, policy, llm_fn, deadline, *, rest
     as-is, else None with the facts."""
     substantive = len(member["body_original"]) >= _EMPTY_FACTS_BODY_MIN
     retry_empty = False
-    prev_f = _current_facts(ledger.db, KIND_FACTS, mid, fp, restarted_at)
+    prev_f = current_artifact(ledger.db, KIND_FACTS, mid, fp, min_artifact_id=restarted_at)
     if prev_f is not None:
         facts = prev_f["content"].get("facts", [])
         if (not facts and substantive

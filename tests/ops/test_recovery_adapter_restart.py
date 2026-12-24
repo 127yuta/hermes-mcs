@@ -2,6 +2,7 @@
 restarts (LINE WORKS adapter, standalone host) and never reports a lost
 restart request as success. Temporary HOME and stubs only."""
 import json
+from pathlib import Path
 import time
 
 import pytest
@@ -47,7 +48,7 @@ def _world(monkeypatch, tmp_path, cfg, *, path):
 
 
 def _report(recover):
-    return json.loads(open(recover.REPORT_PATH).read())
+    return json.loads(Path(recover.REPORT_PATH).read_text())
 
 
 def _lineworks_kicks(started):
@@ -93,7 +94,7 @@ def test_known_lineworks_kickstart_failure_is_reported(monkeypatch, tmp_path, pa
     assert report["result"] == "restart_request_failed" and report["completed"] == path
     assert any("再起動" in text for text in notices)
     assert "synthetic" not in json.dumps(report)
-    state = json.loads(open(recover.STATE_PATH).read())
+    state = json.loads(Path(recover.STATE_PATH).read_text())
     assert state["stages"] == [] and not state.get("applying")   # bookkeeping kept
 
 
@@ -113,16 +114,17 @@ def test_lost_standalone_restart_request_is_reported_not_success(monkeypatch, tm
     report = _report(recover)
     assert report["result"] == "restart_request_failed" and report["completed"] == path
     assert any("再起動" in text for text in notices)
-    state = json.loads(open(recover.STATE_PATH).read())
+    state = json.loads(Path(recover.STATE_PATH).read_text())
     assert state["stages"] == [] and not state.get("applying")   # bookkeeping kept
+    assert report["restart_key"] == recover.StandaloneRestart.key(state)
     assert not (tmp_path / "data" / "standalone-restart.request").exists()
 
 
 def test_lost_gateway_restart_request_is_reported_not_success(monkeypatch, tmp_path):
     recover, _, notices = _world(monkeypatch, tmp_path, {}, path="resumed")
-    state = json.loads(open(recover.STATE_PATH).read())
+    state = json.loads(Path(recover.STATE_PATH).read_text())
     state["applying"]["plugin_changed"] = True
-    open(recover.STATE_PATH, "w").write(json.dumps(state))
+    Path(recover.STATE_PATH).write_text(json.dumps(state))
     patch_lifecycle_lookup(monkeypatch, recover, "request_gateway_restart", lambda *a: False)
     assert recover.recover() == 1
     assert _report(recover)["result"] == "restart_request_failed"

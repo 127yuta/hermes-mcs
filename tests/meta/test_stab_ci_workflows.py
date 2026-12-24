@@ -77,11 +77,15 @@ def test_fresh_install_bounds_pr_concurrency_but_preserves_both_modes_and_runtim
 def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
     jobs = _jobs((ROOT / ".github/workflows/ci.yml").read_text())
     setup_uv = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
+    uv_version = 'version: "0.14.0"'
     for name in ("lint", "pytest-linux", "pytest-macos", "standalone-sdk", "hermes-integration"):
         assert setup_uv in jobs[name]
-        assert 'version: "0.13.17"' in jobs[name]
+        assert uv_version in jobs[name]
         # Keep setup-uv's event-aware cache policy; never cache venvs or results.
         assert "enable-cache: true" not in jobs[name]
+    for workflow in ("check.yml", "main-check.yml", "ocr-install.yml", "copilot-setup-steps.yml"):
+        text = (ROOT / ".github/workflows" / workflow).read_text()
+        assert setup_uv in text and uv_version in text, workflow
     for name in ("hygiene", "incident-gates", "scope", "lint-test", "macos"):
         assert setup_uv not in jobs[name]
     for name, lane in (("pytest-linux", "linux"), ("pytest-macos", "macos")):
@@ -162,6 +166,7 @@ def test_documentation_drift_is_checked_in_independent_fast_lane():
     ("check generated docs on PR", "scripts/development/update_readme.py", ["--check", "--base"]),
     ("require runtime change records on PR", "scripts/development/release_notes.py", ["check", "--base"]),
     ("meaning-contract gate on PR", "ci/meaning_contract_gate.py", []),
+    ("stored-result gate on PR", "ci/stored_result_identity.py", []),
 ])
 @pytest.mark.parametrize("generator_exit", [0, 1])
 def test_fast_hygiene_step_checks_against_the_merge_base(tmp_path, generator_exit, step_name, script, arguments):
@@ -303,7 +308,7 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "id: perf" in perf
     # a perf failure (or an empty collection, pytest exit 5) fails the job
     assert "continue-on-error" not in perf
-    assert "run_tests.sh tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf" in perf
+    assert "run_tests.sh tests/homecare/test_perf_pharmacy_drug_timeline.py tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf" in perf
     # the perf junit/log ride the slice's own diagnostics artifact glob
     assert "mcs-pytest-perf-linux" in perf
     # when the earlier steps failed, the skipped perf run is recorded
@@ -350,3 +355,38 @@ def test_only_the_job_without_the_code_of_main_can_write_issues():
     jobs = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())
     assert [name for name, block in jobs.items() if 'issues: write' in block] == ['report']
     assert 'uses:' not in jobs['report'] and 'git ' not in jobs['report']
+
+
+@pytest.mark.parametrize('tag,source,ancestor,gate,passes,compared', [
+    ('v9.9.9', 'local', 'b' * 40, 0, True, True),
+    ('v9.9.9', 'local', 'b' * 40, 1, False, True),  # an undeclared move since the release fails main
+    ('v9.9.9', 'late', 'b' * 40, 1, False, True),   # published after checkout
+    ('v9.9.9', 'missing', 'b' * 40, 1, True, False),
+    ('', 'none', 'b' * 40, 1, True, False),          # no release: warn without opening an issue
+    ('v9.9.9', 'local', '', 0, False, False),       # no common ancestor must fail
+])
+def test_main_check_compares_the_approval_fingerprint_with_the_release(
+        tmp_path, tag, source, ancestor, gate, passes, compared):
+    block = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())['static']
+    assert 'fetch-depth: 0' in block
+    step = block.split('- name: approval fingerprint since the published release\n')[1]
+    script = textwrap.dedent(re.search(r'^        run: \|\n((?:          .*\n?|\n)+)', step, re.M)[1])
+    for name, body in {
+            'python3': 'case "$1" in ci/published_release.py) echo "tag=$TAG";; '
+                       'ci/meaning_contract_gate.py) echo "$2 $3" > "$CALLS"; exit "$GATE";; *) exit 9;; esac',
+            'git': 'case "$*" in "show-ref --verify --quiet refs/tags/$TAG") [ "$SOURCE" = local ];; '
+                   '"fetch --no-tags origin refs/tags/$TAG:refs/tags/$TAG") touch "$CALLS.fetch"; [ "$SOURCE" = late ];; '
+                   '"merge-base refs/tags/$TAG HEAD") [ -n "$ANCESTOR" ] && echo "$ANCESTOR";; *) exit 9;; esac'}.items():
+        (tmp_path / name).write_text(f'#!/bin/sh\n{body}\n')
+        (tmp_path / name).chmod(0o755)
+    calls = tmp_path / 'calls'
+    # GitHub runs a step without `shell:` as `bash -e`
+    result = subprocess.run(['bash', '-e', '-c', script], capture_output=True, text=True, env={
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'TAG': tag, 'ANCESTOR': ancestor, 'GATE': str(gate),
+        'CALLS': str(calls), 'SOURCE': source})
+    assert (result.returncode == 0) is passes
+    assert calls.exists() is compared
+    assert calls.with_suffix('.fetch').exists() is (source in ('late', 'missing'))
+    if compared:
+        assert calls.read_text().strip() == ancestor + ' --since-release'
+    assert ('::warning::' in result.stdout) is (not tag or source == 'missing')

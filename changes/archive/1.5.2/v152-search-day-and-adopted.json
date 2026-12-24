@@ -1,0 +1,23 @@
+{
+  "category": "changed",
+  "title": "全体検索で選んだ職員の予定や採用薬に印を表示",
+  "summary": "同名の予定や薬が複数あっても、選んだ1件を一覧で確認できます。「検索結果に戻る」から別の候補も探せます。",
+  "upgrade": "ケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "職員の予定を開くときは日付と番号、作成時刻を照合します。担当の絞り込みで隠れているときは、その日だけ該当する職員に切り替えます。",
+    "削除した予定や採用から外した薬など、一覧で確認できないときはその旨を表示します。予定の編集や薬の変更は行いません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_search.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/pharmacy_drugs.js",
+    "tests/views/local_chat_dom/suites/rx_reception.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js",
+    "tests/views/local_chat_dom/suites/visits.js"
+  ]
+}

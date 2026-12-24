@@ -13,7 +13,8 @@ stays off until it is approved again. "unchanged" is a claim about meaning, not
 about that value, and a constant can arrive from a module outside the pipeline
 list, so the value itself is computed for both trees. A change that moves it away
 from both the merge base and the latest release needs a version bump or the
-``"meaning_contract": "constants_changed"`` declaration.
+``"meaning_contract": "constants_changed"`` declaration. With ``--since-release``
+each decision belongs to the first-parent change that introduced it on main.
 """
 import ast
 import io
@@ -125,13 +126,13 @@ def _latest_release(base):
     return tag if result.returncode == 0 else None
 
 
-def _declarations(base):
+def _declarations(base, head="HEAD"):
     """Yield (path, value) for each meaning_contract declaration this change adds."""
-    for path in _git("diff", "--name-only", "-z", "--diff-filter=AM", base, "HEAD", "--", "changes").split("\0"):
+    for path in _git("diff", "--name-only", "-z", "--diff-filter=AM", base, head, "--", "changes").split("\0"):
         if not path.endswith(".json"):
             continue
         try:
-            fragment = json.loads(_git("show", f"HEAD:{path}"))
+            fragment = json.loads(_git("show", f"{head}:{path}"))
         except json.JSONDecodeError:
             continue
         value = fragment.get("meaning_contract") if isinstance(fragment, dict) else None
@@ -144,13 +145,41 @@ def _declarations(base):
         yield path, value
 
 
-def _moved(base):
+def _release_reference(base, published, workspace):
+    """Advance the accepted fingerprint only across a decision on main itself.
+
+    Check the two ends of each decision, not every intermediate push. A decision
+    made on top of an unresolved move cannot authorize that earlier move. A merge
+    is one change relative to its first parent, just as it is for the PR gate.
+    """
+    accepted = published
+    revisions = _git("rev-list", "--first-parent", "--reverse", f"{base}..HEAD", "--", CANDIDATE, "changes")
+    for revision in revisions.splitlines():
+        parent = revision + "^1"
+        before = _version(_git("show", f"{parent}:{CANDIDATE}"))
+        after = _version(_git("show", f"{revision}:{CANDIDATE}"))
+        if after <= before and not any(value == "constants_changed" for _, value in _declarations(parent, revision)):
+            continue
+        prior = _approval_identity(parent, workspace)["fingerprints"]
+        if prior not in (published["fingerprints"], accepted["fingerprints"]):
+            print(f"meaning-contract gate: an undeclared move predates {revision}")
+            continue
+        accepted = _approval_identity(revision, workspace)
+        print(f"meaning-contract gate: contract decision at {revision}")
+    return accepted
+
+
+def _moved(base, *, since_release=False):
     """Return ``(reverted_release, moved_list)`` comparing ``HEAD`` against ``base`` and the published release."""
     with tempfile.TemporaryDirectory() as workspace:
         head, before = (_approval_identity(revision, workspace) for revision in ("HEAD", base))
         if head["fingerprints"] == before["fingerprints"]:
             return None, []
-        release = _latest_release(base)
+        if since_release:
+            before = _release_reference(base, before, workspace)
+            if head["fingerprints"] == before["fingerprints"]:
+                return None, []
+        release = None if since_release else _latest_release(base)
         if release and head["fingerprints"] == _approval_identity(release, workspace)["fingerprints"]:
             print(f"meaning-contract gate: candidate fingerprint is back to {release}")
             return release, []
@@ -205,18 +234,18 @@ def main(argv):
         return 1
     paths = _module_paths()
     touched = sorted(path for path in changed if path in paths)
-    if current > previous:
-        print(f"meaning-contract gate: contract bumped with {len(touched)} module change(s)")
-        _report_declared_move(base)
-        return 0
-    declared = dict(_declarations(base))
+    since_release = "--since-release" in argv[2:]
+    declared = {} if current > previous else dict(_declarations(base))
     reverted = None
-    if "constants_changed" in declared.values():
+    if not since_release and (current > previous or "constants_changed" in declared.values()):
         _report_declared_move(base)
     else:
-        reverted, moved = _moved(base)
+        reverted, moved = _moved(base, since_release=since_release)
         if moved:
             return _refuse(moved)
+    if current > previous:
+        print(f"meaning-contract gate: contract bumped with {len(touched)} module change(s)")
+        return 0
     if not touched:
         print("meaning-contract gate: no pipeline module changed")
         return 0

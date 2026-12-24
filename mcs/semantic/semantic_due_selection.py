@@ -401,9 +401,13 @@ def _held_cursor_for(job, lane):
 
 def selectable_version_sql() -> str:
     """Payload versions the drain selects: current jobs, legacy notifiable
-    arrivals and unreadable payloads it fails. A quiet re-seed may retain
-    ``eligible`` but _adopt_pending_arrival cannot upgrade it. A legacy
-    notification-free job is never selected; only a reprocess re-seed moves it."""
+    arrivals and unreadable payloads it fails (the cloud-only lane: current
+    jobs only). A quiet re-seed may retain ``eligible`` but
+    _adopt_pending_arrival cannot upgrade it. Any other legacy job, marked
+    notification-free or merely not an arrival, is never selected; only a new
+    seed (an arrival, a source change or a reprocess pass) moves it.
+    Always 0 or 1, never NULL, so ``NOT`` names exactly the unselectable jobs:
+    health counts the pending ones and revive_failed leaves the failed ones."""
     return ('(' + current_meta_pred('fetch_jobs.payload')
             + ' OR (' + current_meta_pred('fetch_jobs.payload', target=LEGACY_VERSION)
             + f" AND ({_ARRIVAL_FIRST_SQL})=0)"
@@ -446,8 +450,11 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
     return scope, json.dumps(sorted(excluded))
 
 
-def _adopt_pending_arrival(ledger, job):
-    """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan."""
+def _adopt_pending_arrival(ledger, job, out=None):
+    """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan.
+
+    Without such an intent the row only waits 300 s; ``out`` (the pass record)
+    counts those waits as ``arrival_origin_missing``."""
     payload = runtime.parse_payload(job)
     if is_current(payload):
         return job
@@ -473,6 +480,8 @@ def _adopt_pending_arrival(ledger, job):
         if origin is None:
             ledger.db.execute('UPDATE fetch_jobs SET next_try=? WHERE job_id=?',
                               (time.time() + 300, job['job_id']))
+            if out is not None:
+                out['arrival_origin_missing'] = out.get('arrival_origin_missing', 0) + 1
             return None
         ledger.semantic_seed_tx(job['project_id'], targets,
             {'source': 'unread', 'event_id': origin}, _source_generation=source)
@@ -669,6 +678,27 @@ def _select_due(ledger, lane, kinds: tuple, qc_active: bool,
     return select(None) if held_after and not result[0] else result
 
 
+def _partition_due(rows, *, realtime_limit=None, long_defers=None):
+    """Keep dispatch order and classify each selected semantic payload in one pass."""
+    due, qc, arrivals, backfill = [], [], [], []
+    for row in rows:
+        if row['kind'] == JOB_KIND:
+            payload = runtime.parse_payload(row)
+            if realtime_limit is not None and long_defers:
+                # SQL handles explicit generations. A legacy payload needs its
+                # digest only when this job has a long-output hold to compare.
+                hold = long_defers.get(str(row['job_id']))
+                if hold is not None and hold.get('g') == runtime.payload_generation(payload):
+                    continue
+            (arrivals if payload.get('eligible') else backfill).append(row)
+        elif row['kind'] == QC_JOB_KIND:
+            qc.append(row)
+        due.append(row)
+        if realtime_limit is not None and len(due) >= realtime_limit:
+            break
+    return due, qc, arrivals, backfill
+
+
 def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
                       max_jobs: int, long_defers: dict | None,
                       archived: bool, *, excluded=(), turns=None, held_after=None,
@@ -730,12 +760,6 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
                 f"ORDER BY {_REPROCESS_LAST_SQL}, {_REALTIME_ORDER} LIMIT ?",
                 (time.time(), JOB_KIND, excluded_json, json.dumps(long_defers or {}),
                  max_jobs + 8 + len(long_defers or {}))).fetchall()
-            # a payload from before the generation field: its generation
-            # is the payload digest, which SQL cannot compute
-            rows = [r for r in rows
-                    if (long_defers or {}).get(str(r["job_id"]), {}).get("g")
-                    != runtime.payload_generation(runtime.parse_payload(r))
-                    ][:max_jobs + 8]
         else:
             # Re-extraction re-pends QC rows under their old (low) job_id;
             # one job_id order let them win every pass and no semantic job
@@ -753,14 +777,9 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
             rows = _fair_backlog_order(by_kind.get(JOB_KIND, ()), by_kind.get(QC_JOB_KIND, ()))
         # Include extra candidates so another worker's current job cannot
         # hide the next runnable item. Work remains bounded by max_jobs.
-        qc_jobs = [j for j in rows if j['kind'] == QC_JOB_KIND]
-        arrivals = [j for j in rows if j['kind'] == JOB_KIND
-                    and runtime.parse_payload(j).get('eligible')]
-        backfill = [j for j in rows if j['kind'] == JOB_KIND
-                    and not runtime.parse_payload(j).get('eligible')]
-        sched_mut = {"turn": None}
-    due = (list(rows) if lane is not None else
-           qc_jobs + list(arrivals) + list(backfill))
+        return (*_partition_due(rows, realtime_limit=max_jobs + 8 if lane == "realtime" else None,
+                                long_defers=long_defers), {"turn": None})
+    due = qc_jobs + list(arrivals) + list(backfill)
     return due, qc_jobs, arrivals, backfill, sched_mut
 
 
@@ -901,6 +920,45 @@ _RANK_SELECT = ('SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
                 + _REPROCESS_LAST_SQL + ' ')
 
 
+def _hold_cloud_job(job, wait_s: float) -> bool:
+    """Keep a job whose send was refused out of this process's cloud selection only.
+
+    The row is not written, so a local lane sees it exactly as before. The hold
+    ends early when the row is written again, and with the selection progress
+    when the configuration or the history scope changes. It is shorter than
+    ``wait_s`` by the progress TTL, within which a passed-over job is ranked
+    again. False when no progress is kept: the caller then defers the row."""
+    if _cloud_selection_progress is None:
+        return False
+    _cloud_selection_progress.setdefault('held', {})[job['job_id']] = (
+        time.monotonic() + max(0.0, wait_s - _CLOUD_SELECTION_TTL_S), job['updated_at'])
+    return True
+
+
+def _failover_refusal(job) -> str | None:
+    """The provider that refused this input's send in its previous pass here although another
+    provider takes new work over, or None."""
+    entry = (_cloud_selection_progress or {}).get('refused', {}).get(job['job_id'])
+    return entry[1] if entry and entry[0] == runtime.parse_payload(job).get('generation') else None
+
+
+def _note_failover_refusal(job, provider: str | None) -> None:
+    """Remember that refusal for the job's next pass; any other outcome (None) ends the run."""
+    if _cloud_selection_progress is None:
+        return
+    refused = _cloud_selection_progress.setdefault('refused', {})
+    if provider is None:
+        refused.pop(job['job_id'], None)
+    else:
+        refused[job['job_id']] = (runtime.parse_payload(job).get('generation'), provider, time.monotonic())
+
+
+def _cloud_held_count() -> int:
+    """How many jobs this process still keeps out of its cloud selection."""
+    held = (_cloud_selection_progress or {}).get('held', {})
+    return sum(until > time.monotonic() for until, _written in held.values())
+
+
 def _push_ranks(heap, rows):
     """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
     for job_id, project_id, archived, latest, reprocess_last in rows:
@@ -989,7 +1047,13 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
     if (progress is None or progress['binding'] != binding
             or (progress['scanned'] is not None and not progress['collecting']
                 and time.monotonic() - progress['scanned'] >= _CLOUD_SELECTION_TTL_S)):
-        progress = {'binding': binding, 'upper': 0, 'cursor': 0,
+        kept = progress if progress is not None and progress['binding'] == binding else {}
+        now = time.monotonic()
+        progress = {'held': {job_id: hold for job_id, hold in kept.get('held', {}).items() if hold[0] > now},
+                    # longer than the hourly wait between two refusals of one job
+                    'refused': {job_id: entry for job_id, entry in kept.get('refused', {}).items()
+                                if now - entry[2] < 7200},
+                    'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
                     'yield_early': False, 'scanned': None,
                     'checked': time.time(), 'restated': {}}
@@ -1074,16 +1138,26 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                     'SELECT j.* FROM fetch_jobs j WHERE j.job_id=? '
                     f"AND j.kind IN ({marks}) AND j.state='pending' "
                     'AND (j.next_try<=? OR j.reason_code IS ?) '
+                    # A parked hand-over names work only a local lane can restart;
+                    # selecting it here again would keep moving that lane's wait an hour ahead.
+                    'AND j.reason_code IS NOT ? '
                     'AND json_valid(j.payload) AND ' + current_meta_pred('j.payload') + ' '
                     'AND (? IS NULL OR j.project_id IN (SELECT value FROM json_each(?))) '
                     'AND ' + cloud_policy.history_scope_target_sql('j.message_id') + ' '
                     'AND j.project_id NOT IN (SELECT value FROM json_each(?)) '
                     'AND (? IS NULL OR j.project_id IN (SELECT value FROM json_each(?)))',
                     (job_id, *kinds, time.time(), semantic_transport.WORKER_WAIT_REASON,
+                     semantic_transport.HANDOVER_REFUSED_REASON,
                      json.dumps(settings['project_ids']) if settings['project_ids'] is not None else None,
                      json.dumps(settings['project_ids']), json.dumps(settings['exclude_project_ids']),
                      json.dumps(semantic_scope) if semantic_scope is not None else None,
                      json.dumps(semantic_scope))).fetchone()
+                hold = progress.get('held', {}).get(job_id)
+                if hold is not None and row is not None:
+                    if time.monotonic() < hold[0] and row['updated_at'] == hold[1]:
+                        row = None   # dropped like a waiting row: the idle re-read or the rebuild ranks it again
+                    else:
+                        del progress['held'][job_id]
                 eligible = False
                 if (row is not None and cloud_policy.history_target_ready(db, row['project_id'], row['message_id'])
                         and receipt_check(row['project_id'], row['message_id'])):
@@ -1120,11 +1194,7 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # the TTL starts once every collected row has been ranked for
         # eligibility, so a long traversal is never discarded half-way
         progress['scanned'] = time.monotonic()
-    semantic = [r for r in selected if r['kind'] == JOB_KIND]
-    arrivals = [r for r in semantic if runtime.parse_payload(r).get('eligible')]
-    backfill = [r for r in semantic if not runtime.parse_payload(r).get('eligible')]
-    return (selected, [r for r in selected if r['kind'] == QC_JOB_KIND], arrivals, backfill,
-            {'turn': None, 'cloud_snapshots': snapshots})
+    return (*_partition_due(selected), {'turn': None, 'cloud_snapshots': snapshots})
 
 
 # A pass scans at most this many times its window when free holds fill it,

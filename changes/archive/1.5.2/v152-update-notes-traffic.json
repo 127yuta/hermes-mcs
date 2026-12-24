@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "更新の状態を確認する通信量を削減",
+  "summary": "開発者画面で更新の状況を確認するとき、更新先と案内の内容が同じなら、画面で開いている案内を使います。予約や空き容量、復元の影響は毎回確認します。",
+  "upgrade": "追加の設定は不要です。開発者画面を開き直すと反映されます。",
+  "details": [
+    "更新先や本文が変わった場合は案内の全文を取得します。案内は端末に保存しません。",
+    "認証の確認、予約の受付結果、更新や復元の承認手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_update.py",
+    "tests/ops/test_local_chat_developer.py",
+    "tests/ops/test_local_chat_update.py",
+    "tests/ops/developer_page_checks.cjs",
+    "mcs/views/local_chat/developer.js"
+  ]
+}

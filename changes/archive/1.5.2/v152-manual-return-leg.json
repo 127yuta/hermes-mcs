@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "移動時間を手入力したときも、訪問を組めない理由を表示",
+  "summary": "手入力した訪問順で最後の訪問まで回れないときも、どの訪問が帰着期限や時間帯に収まらないかを確認できます。",
+  "upgrade": "追加操作は不要です。保存済みの訪問予定は変わりません。",
+  "details": [
+    "最後の訪問先から事業所までの移動時間を、途中の訪問先からの帰路には使いません。帰路を確かめられない場合は、途中までの時刻表や帰着時刻を表示しません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_local_route.py", "tests/homecare/test_homecare_visit_map.py"]
+}

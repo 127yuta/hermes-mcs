@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "訪問と不在の記録の内部の依存関係を一方向に整理",
+  "summary": "動作は変わりません。日別の訪問予定・朝のまとめには、これまでどおり入院・外泊などの不在が表示されます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問・一括変更・不在の3つのモジュールが互いに読み込み合っていたため、訪問の読取りは訪問だけを返し、その日の不在は予定側でまとめて付けるようにしました。",
+    "不在を使わない地図とルートの読取りでは、不要だった不在の照会を行いません。",
+    "モジュールの読込みの循環が新しく増えないことを自動テストで確かめます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_visits.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/notify/notify_morning_brief.py"
+  ]
+}

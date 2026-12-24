@@ -1,0 +1,19 @@
+{
+  "NOTICE.txt": "text/plain;charset=utf-8",
+  "demo.css": "text/css",
+  "demo.js": "text/javascript",
+  "demo.svg": "image/svg+xml",
+  "index.html": "text/html;charset=utf-8",
+  "kitakyushu.sqlite.gz": "application/gzip",
+  "mcs-reactions.png": "image/png",
+  "office.zip": "application/zip",
+  "pyodide-lock.json": "application/json",
+  "pyodide.asm.mjs": "text/javascript",
+  "pyodide.asm.wasm": "application/wasm",
+  "pyodide.mjs": "text/javascript",
+  "python_stdlib.zip": "application/zip",
+  "version.json": "application/json",
+  "worker.js": "text/javascript",
+  "workspace.css": "text/css",
+  "workspace.js": "text/javascript"
+}

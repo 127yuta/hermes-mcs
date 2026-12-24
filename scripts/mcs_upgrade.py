@@ -25,6 +25,7 @@ from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -51,6 +52,15 @@ COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # Self-contained copies of update_discovery's release check (pinned by test).
 GITHUB_REMOTE_RE = re.compile(
     r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+RENAMED_ORIGIN_ENV = {
+    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
+    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
+    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+}
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10
@@ -167,7 +177,7 @@ def _git_environment():
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_SYSTEM": "/dev/null",
         "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_COUNT": "0",
+        **RENAMED_ORIGIN_ENV,
     })
     return env
 
@@ -211,6 +221,21 @@ def _github_repository(repo: str) -> str:
     return "/".join(remote.groups())
 
 
+def _release_object(pairs):
+    """Reject ambiguous release metadata even when running outside the checkout."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate_json_key")
+    return obj
+
+
+def _release_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("nonfinite_json_number")
+    return value
+
+
 def _release_published(repository: str, tag: str) -> bool:
     """Whether GitHub publicly serves a final Release for <tag>; a draft or bare tag answers 404."""
     request = urllib.request.Request(
@@ -222,10 +247,12 @@ def _release_published(repository: str, tag: str) -> bool:
             raw = response.read(RELEASE_LIMIT + 1)
         if len(raw) > RELEASE_LIMIT:
             raise ValueError("too large")
-        release = json.loads(raw)
-        if release["tag_name"] != tag:
-            raise ValueError("another tag")
-        return release["draft"] is False and release["prerelease"] is False
+        release = json.loads(raw.decode("utf-8"), object_pairs_hook=_release_object,
+                             parse_float=_release_number, parse_constant=_release_number)
+        if (release["tag_name"] != tag or type(release["draft"]) is not bool
+                or type(release["prerelease"]) is not bool):
+            raise ValueError("release_unconfirmed")
+        return not release["draft"] and not release["prerelease"]
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == 404:

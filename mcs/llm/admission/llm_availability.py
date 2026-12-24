@@ -80,8 +80,13 @@ def _circuit_lock(path):
 _HEALTH_SUCCESS_REFRESH_S = 60.0
 
 
+def health_path(data_dir):
+    # Not a module constant: those feed the semantic candidate fingerprint.
+    return data_dir / "llm_health.json"
+
+
 def llm_health_path(db):
-    return circuit_state_path(db).with_name("llm_health.json")
+    return health_path(circuit_state_path(db).parent)
 
 
 def _finite_ts(value) -> float | None:
@@ -97,7 +102,12 @@ def _finite_ts(value) -> float | None:
 def llm_health(db) -> dict:
     """{"last_success": ts|None, "down_since": ts|None} in wall-clock
     seconds. Missing/corrupt state reads as unknown, never as an outage."""
-    state = load_config(llm_health_path(db))
+    return recorded_health(llm_health_path(db))
+
+
+def recorded_health(path) -> dict:
+    """Read the endpoint's saved observations without needing a live ledger."""
+    state = load_config(path)
     return {"last_success": _finite_ts(state.get("last_success")),
             "down_since": _finite_ts(state.get("down_since"))}
 

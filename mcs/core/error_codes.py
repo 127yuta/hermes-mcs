@@ -186,11 +186,12 @@ SHARED_ERROR_CODES = frozenset({
 
 
 HOMECARE_ERROR_CODES = frozenset({
-    "bad_route_data", "bad_transition", "billing_on_hold", "episode_closed", "visit_settled",
+    "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "episode_closed", "route_busy",
+    "route_plan_expired", "route_timeout", "urgent_already_booked", "visit_settled", "visit_warnings_changed",
 })
 UPDATE_ERROR_CODES = frozenset({
     "agreed_on_required", "agreed_with_required", "developer_login_invalid", "model_lock_missing",
-    "update_offer_too_large",
+    "release_unconfirmed", "update_offer_too_large",
 })
 # Why a model comparison, a model switch or an update did not start (llm_operation.MESSAGES).
 LLM_OPERATION_CODES = frozenset({
@@ -215,8 +216,13 @@ LLM_RUN_CODES = frozenset({
     "llm_run_no_response", "llm_run_not_ready", "llm_run_not_started", "llm_run_plan_failed",
     "llm_run_publish_failed", "llm_run_scoring_changed", "llm_run_write_failed",
 })
+# Read failures specific to the Local AI progress report.
+AI_PROGRESS_ERROR_CODES = frozenset({"chart_scope_unavailable", "empty_chart"})
+INGEST_ERROR_CODES = frozenset({"drain_schedule_invalid"})
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
-                     | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES)
+                     | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES | AI_PROGRESS_ERROR_CODES
+                     | INGEST_ERROR_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
-           "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES"]
+           "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES",
+           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES"]

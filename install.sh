@@ -9,10 +9,11 @@
 #   通常のユーザーで実行します。sudo は使いません。
 #
 # 接続方法を選ぶ
-#   --mode standalone   ケアボードを使う（新規導入の標準）。
+#   --mode standalone   ケアボードを使う（新規導入の標準）。こちらを推奨します。
 #                       専用の Python 環境を用意。外部チャットへの通知は任意です。
-#   --mode hermes       Hermes を通じて接続します。
-#   省略時は既存の設定を優先します。HERMES_HOME は Hermes の保存先です。
+#   --mode hermes       導入済みの Hermes を通じて接続します（新規導入では非推奨）。
+#   省略時は既存の設定を優先します。初期設定の前に対話で再実行したときは、
+#   接続方法をもう一度尋ねます。HERMES_HOME は Hermes の保存先です。
 #   保存先の指定は Hermes 接続時のみ可能です（省略時 ~/.hermes）。
 #
 # このMacで使う機能
@@ -34,6 +35,7 @@
 #   6. 更新に失敗したときの復旧ツールと独立した監視
 #
 # 導入範囲を変える
+#   --no-* の指定は次回に引き継ぎません。再実行するときも同じものを付けます。
 #   --no-brew           導入済みの場合に基本ソフトの導入を省略。
 #   --no-plugin         Hermes の操作カード用プラグインの導入を省略。
 #                       Hermes の Slack／Discord 連携には必要です。
@@ -226,7 +228,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="64168c62aab51df0052ba3c87c87703cc08e89f55e92638294044bf389c787d8"
+INSTALL_RUNTIME_SHA256="47210936c1c449f926d4dfdd942a2049bf67e8c6d07541177a75695436fb8c32"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -669,7 +671,11 @@ EOF
         if [ "$SKIP_LLM" -eq 1 ]; then return 0; fi
         if [ ! -e "$_model_dir" ] && [ ! -L "$_model_dir" ]; then
             [ "$REPAIR_LLM" -eq 0 ] || no_model_record
+            [ -z "${MCS_LLM_OPERATION_FD:-}" ] || die "ローカルAIの排他制御フォルダーを確認できません。更新ツールから再導入してください"
             return 0
+        fi
+        if [ -L "$_model_dir" ] || ! _safe_dir "$_model_dir"; then
+            _unsafe_dir "ローカルAIの切替フォルダー"
         fi
         _model_lock="$_model_dir/operation"
         _model_fd="${MCS_LLM_OPERATION_FD:-}"
@@ -700,6 +706,9 @@ EOF
 # mcs-installer-model-operation
 import fcntl, os, stat, sys, time
 def mine(fd, path):
+    directory = os.stat(os.path.dirname(path), follow_symlinks=False)
+    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o022:
+        raise ValueError
     held, named = os.fstat(fd), os.stat(path, follow_symlinks=False)
     if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid() or held.st_nlink != 1
             or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
@@ -741,7 +750,7 @@ if os.path.lexists(os.path.join(root, "pending")): raise SystemExit(77)
         case "$_model_status" in
             0) ;;
             75) die "ローカルAIの比較・切替が進行中です。終わってから再実行してください" ;;
-            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「ローカルAI」か python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
+            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「LLM稼働状況」で「元のモデルに復旧」を選ぶか、python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
             77)
                 # Repairing Qwen's launch definition is the way out when returning to Qwen itself fails.
                 # The lock is held and the record stays until llm_switch.py confirms Qwen.
@@ -913,9 +922,9 @@ if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [
         "" "MCSをどのように使いますか？" \
         "  1) MCS 単独で使う（推奨）" \
         "     初めての方はこちら。ケアボードに必要なソフトをこのMacに用意します。" \
-        "  2) Hermes Agent と連携する" \
-        "     Hermes Agent と組み合わせて使う方はこちら。" \
-        "どちらでも、Slack・Discord・LINE WORKSへの通知は後から追加できます。"
+        "  2) Hermes Agent と連携する（新しく始める方には推奨していません）" \
+        "     Hermes Agent を導入済みで、続けて連携して使う方はこちら。" \
+        "どちらでも、外部チャットへの通知は後から追加できます（新しく使う場合の推奨はSlackです）。"
     choose '選択 [1・推奨 / 2 / 0・中止]: '
     case "$_answer" in
         1) RUNTIME_MODE=standalone ;;
@@ -928,7 +937,7 @@ DEFAULT_HERMES_HOME="$(abspath "$HOME")/.hermes"
 ENV_HERMES_HOME="${HERMES_HOME:-}"
 if [ -n "$ARG_HOME" ]; then HERMES_HOME="$(abspath "$ARG_HOME")"
 else HERMES_HOME="$DEFAULT_HERMES_HOME"; fi
-if [ -n "$ENV_HERMES_HOME" ] \
+if [ "$RUNTIME_MODE" = hermes ] && [ -n "$ENV_HERMES_HOME" ] \
         && [ "$(abspath "$ENV_HERMES_HOME")" != "$HERMES_HOME" ]; then
     warn "環境変数 HERMES_HOME=$ENV_HERMES_HOME は使用しません。導入先は $HERMES_HOME です（別の保存先は引数で指定してください）"
 fi
@@ -942,7 +951,7 @@ if [ "$RUNTIME_MODE" = standalone ]; then
 fi
 
 HERMES_DIR="$HERMES_HOME/hermes-agent"
-HERMES_REPO="https://github.com/yusuketakuma/hermes-agent.git"
+HERMES_REPO="https://github.com/127yuta/hermes-agent.git"
 # Pinned: MCS companion based on upstream v0.22.2.
 # Native context/attestation and async pre-dispatch contracts remain required.
 HERMES_PIN="2c08ca7ade8f867d07e4bff6581be54405b0c9d0"
@@ -1292,8 +1301,9 @@ py_ok() {
 
 # Qwen4 support landed in llama.cpp 1.1.1; 1.1.0 and 1.1.0-dev builds can
 # load neither its tokenizer nor the embedded MTP contract reliably.
+# llama-server prints its version on stderr, not stdout.
 llama_qwen4_ready() {
-    _lqr_versions="$("$1" --version 2>/dev/null | sed -n 's/^version: \([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' | sed -n '1p')"
+    _lqr_versions="$("$1" --version 2>&1 | sed -n 's/^version: \([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' | sed -n '1p')"
     [ -n "$_lqr_versions" ] || return 1
     # shellcheck disable=SC2086  # intentional word splitting of "major minor patch" into positional parameters.
     set -- $_lqr_versions
@@ -1332,7 +1342,7 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         printf '%s\n' "     固定URLは初期設定で本人が同意してから有効になります。職員のログインが必要です。" \
             "  2) 今は固定URLを使わない" \
             "     Tailscaleの導入と職員登録を省きます。固定URLのケアボードは使えません（このMacで開く閲覧専用の画面は使えます）。" \
-            "     固定URLは後から --with-tailscale を付けて install.sh を再実行すると追加できます。"
+            "     固定URLは後から、今回と同じ指定に --with-tailscale を加えて install.sh を再実行すると追加できます。"
         choose '固定URLの選択 [1・推奨（Enter） / 2 / 0・中止]: '
         if [ "$_answer" = 2 ]; then
             WITH_TAILSCALE=0
@@ -1341,13 +1351,36 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
     fi
 fi
 
+# Whether the interpreter links a SQLite that stage 5 accepts; the rule itself lives in mcs_runtime.
+py_sqlite_ok() {
+    "$1" -I -B -c '
+import sqlite3, sys
+sys.path.insert(0, sys.argv[1] + "/mcs")
+import _mcs_path
+import mcs_runtime
+raise SystemExit(0 if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info) else 1)
+' "$REPO" >/dev/null 2>&1
+}
+
 # hermes-agent requires >=3.14,<3.15 — prefer an explicitly versioned
-# interpreter over a possibly-too-new python3
+# interpreter over a possibly-too-new python3. PATH may reach another
+# distribution (python.org, pyenv) before the python@3.14 stage 1 installs, and
+# on Intel that one may own the python3.14 link beside brew: Homebrew's own path
+# is a candidate too. The environment keeps the SQLite of the interpreter that
+# creates it: with a choice, the first accepted wins.
 find_py() {
-    for _c in python3.14 python3; do
-        if py_ok "$_c" 14 15; then command -v "$_c"; return 0; fi
+    set --
+    _fp_brew="$(command -v brew || true)"
+    for _c in python3.14 python3 "${_fp_brew%/bin/brew}/opt/python@3.14/bin/python3.14"; do
+        if py_ok "$_c" 14 15; then set -- "$@" "$(command -v "$_c")"; fi
     done
-    return 1
+    [ "$#" -gt 0 ] || return 1
+    if [ "$#" -gt 1 ]; then
+        for _c in "$@"; do
+            if py_sqlite_ok "$_c"; then printf '%s\n' "$_c"; return 0; fi
+        done
+    fi
+    printf '%s\n' "$1"
 }
 
 llm_serving() {
@@ -1457,6 +1490,11 @@ recovery_dir_loose() {  # own real directory, not 0700, but no group/other write
     [ -z "$(find "$RECOVERY_DIR" -prune \( -perm -0020 -o -perm -0002 \) -print)" ] || return 1
     [ -n "$(find "$RECOVERY_DIR" -prune ! -perm 0700 -print)" ]
 }
+# What the person can do about a refused recovery Python; stage 6 looks for Homebrew's python3.14 first.
+# An explicit selection is never replaced, and python.org may own Homebrew's link: both need the option.
+RECOVERY_PYTHON_FIX="brew install python@3.14 を実行し（導入済みなら brew upgrade python@3.14 sqlite）、install.sh を再実行してください。直らない場合は --recovery-python \"\$(brew --prefix)/opt/python@3.14/bin/python3.14\" を付けます"
+command -v brew >/dev/null 2>&1 \
+    || RECOVERY_PYTHON_FIX="先に Homebrew を導入し（${BREW_INSTALL}）、表示された Next steps も実行します。続けて ${RECOVERY_PYTHON_FIX}"
 recovery_runtime_ok() {  # <probe host Python> [allow_loose_dir: 0|1]; never substitutes the template's executable
     "$1" -I -B -c '
 import hashlib, os, plistlib, sys
@@ -1679,7 +1717,7 @@ preflight() {
 
     if [ "$SKIP_BREW" -eq 1 ]; then pf_info "Homebrew の導入を省略します（--no-brew）"
     elif command -v brew >/dev/null 2>&1; then pf_ok "Homebrew: $(command -v brew)"
-    else pf_ng "Homebrew が未導入です（導入済みならPATHに反映されていません）" "$BREW_INSTALL   （導入済みなら、インストーラの Next steps に表示された shellenv コマンドを実行してください）"
+    else pf_ng "Homebrew が未導入です。導入済みならPATHに反映されていないので、次の対処の代わりに、インストーラの Next steps に表示された shellenv コマンドを実行してください" "$BREW_INSTALL"
     fi
     _brew_fills=0
     if [ "$SKIP_BREW" -eq 0 ] && command -v brew >/dev/null 2>&1; then _brew_fills=1; fi
@@ -1692,7 +1730,10 @@ preflight() {
     if [ "$WITH_TAILSCALE" -eq 0 ]; then :
     elif [ "$OS" != Darwin ]; then pf_warn "macOS ではないため Tailscale は導入しません。別途導入してください" ""
     elif tailscale_installed; then pf_ok "Tailscale: 導入済みです。再インストールは不要です"
-    elif [ "$_brew_fills" -eq 1 ]; then pf_info "Tailscale は未導入です。段階1で導入します（固定URL用。手動でのインストールは不要です）"
+    elif [ "$_brew_fills" -eq 1 ]; then
+        pf_info "Tailscale は未導入です。段階1で導入します（固定URL用。導入時にこのMacの管理者パスワードを求められます）"
+        # The cask installs a system package: sudo has to ask at a terminal, which an agent's shell lacks.
+        { [ -t 0 ] && [ -t 1 ]; } || printf '        対処: %s\n' "ターミナル以外（AIエージェントなど）から導入する場合は、先に本人がターミナルで brew install --cask tailscale-app を実行してください。固定URLを使わない場合は --without-tailscale を付けます"
     elif [ "$SKIP_BREW" -eq 0 ]; then pf_ng "Tailscaleを自動で導入するにはHomebrewが必要です" "上のHomebrewの準備を済ませてから、同じコマンドを実行してください"
     else pf_ng "Tailscale が未導入です（他の端末から使うために必要です）" "自動で導入する場合は --no-brew を外します。手動なら https://tailscale.com/download を開いてください。固定URLを使わない場合は --with-tailscale を外し、--without-tailscale を付けて実行してください"
     fi
@@ -1742,14 +1783,14 @@ preflight() {
             pf_warn "python@3.14 の導入後、段階6で復旧用 Python を確認します" ""
         else
             pf_ng "復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません" \
-                "安全条件を満たす独立した既存 Python を --recovery-python で指定してください。自動で別の Python を選択・導入することはありません"
+                "$RECOVERY_PYTHON_FIX"
         fi
     fi
     _need_clone=0
     if [ "$RUNTIME_MODE" = hermes ] && { [ -f "$CLONE_MARK" ] || [ ! -e "$HERMES_DIR" ]; }; then _need_clone=1; fi
     if command -v git >/dev/null 2>&1; then pf_ok "git: $(command -v git)"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "git は未導入です。段階1で導入します"
-    elif [ "$_need_clone" -eq 1 ] || [ "$WITH_YOMITOKU" -eq 1 ]; then pf_ng "git が未導入です" "xcode-select --install   （または brew install git）"
+    elif [ "$_need_clone" -eq 1 ] || [ "$WITH_YOMITOKU" -eq 1 ]; then pf_ng "git が未導入です（brew install git でも導入できます）" "xcode-select --install"
     fi
 
     # Binary KiB end to end: present files cost nothing and a .part only its
@@ -1803,7 +1844,7 @@ preflight() {
         pf_info "$HERMES_DIR の取得が途中で止まっています。段階2でやり直します"
     elif [ -e "$HERMES_DIR/.git" ]; then
         if ! _h="$(git -C "$HERMES_DIR" rev-parse HEAD 2>/dev/null)"; then
-            pf_ng "$HERMES_DIR の現在の版（HEAD）を読み取れません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")   # 段階2で再取得します"
+            pf_ng "$HERMES_DIR の現在の版（HEAD）を読み取れません。別の名前へ移すと、段階2で再取得します" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
         elif [ "$_h" = "$HERMES_PIN" ]; then pf_ok "Hermes は検証済みの固定版です"
         else pf_warn "Hermes は $_h です。検証済み固定版 $HERMES_PIN と異なります（現状を保持します）" "版の変更はリリースの更新手順（更新ツール）で行ってください。手作業で checkout すると依存関係が更新されません"; fi
     elif [ -e "$HERMES_DIR" ]; then
@@ -1831,7 +1872,7 @@ preflight() {
         pf_warn "--force-repo: 導入先を $_c から $REPO へ切り替えます" ""
     fi
     case "$(mcs_shim_conflict)" in
-        foreign) pf_ng "$MCS_SHIM は MCS の起動コマンドではありません" "mv $(shell_quote "$MCS_SHIM") $(shell_quote "$MCS_SHIM.bak")   # 自動では上書きしません" ;;
+        foreign) pf_ng "$MCS_SHIM は MCS の起動コマンドではありません。自動では上書きしないため、別の名前へ移してください" "mv $(shell_quote "$MCS_SHIM") $(shell_quote "$MCS_SHIM.bak")" ;;
         other) if [ "$FORCE_REPO" -eq 0 ]; then
                    pf_ng "$MCS_SHIM は別のフォルダを参照しています" "$REPO へ切り替える場合は --force-repo を指定して再実行してください"
                else pf_warn "--force-repo: $MCS_SHIM の参照先を $REPO へ切り替えます" ""; fi ;;
@@ -1864,7 +1905,7 @@ preflight() {
             if [ "$SKIP_LLM" -eq 1 ]; then
                 pf_warn "ポート8080は使用中ですが /v1/models の応答がありません" ""
             else
-                pf_ng "ポート8080が AI サーバー以外の処理に使用されています" "lsof -nP -iTCP:8080 -sTCP:LISTEN   # 使用中の処理を確認して停止するか --no-llm を指定してください"
+                pf_ng "ポート8080が AI サーバー以外の処理に使用されています。使用中の処理を対処のコマンドで確認して停止するか、--no-llm を指定してください" "lsof -nP -iTCP:8080 -sTCP:LISTEN"
             fi ;;
         esac
     elif [ "$SKIP_LLM" -eq 1 ]; then
@@ -1980,7 +2021,7 @@ if recovery_wanted && recovery_dir_loose; then _pre_loose_rec=1; fi
 if recovery_wanted; then
     if _probe_host="$(find_py)"; then
         RECOVERY_PYTHON="$(recovery_runtime_ok "$_probe_host" "$_pre_loose_rec")" \
-            || die "指定した復旧用 Python の安全性が確認できないか、稼働設定と一致しません。変更は行っていません"
+            || die "復旧用 Python の安全性が確認できないか、稼働設定と一致しません。変更は行っていません。上に表示された理由を確認してください。Python や SQLite の版が理由の場合は、${RECOVERY_PYTHON_FIX}"
     elif [ -n "$RECOVERY_OPTION" ]; then
         die "--recovery-python は導入前に Python 3.14 で検証します。brew install python@3.14 などで導入して再実行してください。変更は行っていません"
     else
@@ -2006,6 +2047,8 @@ if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ] && [ "$OS" = Darwin ]; then
         printf '  固定URL用にTailscaleを準備します。この操作だけで固定URLは有効になりません。\n'
+        tailscale_installed || [ "$SKIP_BREW" -eq 1 ] \
+            || printf '  Tailscaleのインストール中に、このMacの管理者パスワードを求められます。\n'
     elif [ "$_fresh_install" -eq 1 ]; then
         printf '  今回は固定URLと職員登録を省きます。\n'
     fi

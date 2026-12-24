@@ -120,7 +120,7 @@ def _store_mentions(db, message_id, plan, *, now, direct_root=False):
                 "SELECT message_id FROM tenant_messages WHERE message_id=? OR parent_id=?)",
                 (*args, message_id, message_id))
             db.execute(
-                "UPDATE staff_notifications SET dismissed_at=COALESCE(dismissed_at, ?) "
+                "UPDATE staff_notifications SET dismissed_at=?, snoozed_until=NULL "
                 f"WHERE recipient_staff_id IN ({marks}) AND entity_type='tenant_message' AND entity_id=?",
                 (now, *args, message_id))
         else:
@@ -672,20 +672,15 @@ def archive_tx(db, message_id, *, actor, version, allowed_projects=None):
         "WHERE message_id=?",
         (now, actor, now, message_id),
     )
-    if row["parent_id"] is None:
-        db.execute(
-            "UPDATE staff_notifications SET dismissed_at=?, snoozed_until=NULL "
-            "WHERE entity_type='tenant_message' AND entity_id=? AND dismissed_at IS NULL AND read_at IS NULL",
-            (now, message_id),
-        )
-    else:
-        db.execute(
-            "UPDATE staff_notifications SET dismissed_at=?, snoozed_until=NULL "
-            "WHERE entity_type='tenant_message' AND entity_id=? "
-            "AND (dedupe_key LIKE ? OR dedupe_key LIKE ?) "
-            "AND dismissed_at IS NULL AND read_at IS NULL",
-            (now, row["parent_id"], f"tmsg_reply:{message_id}:%", f"tmsg_edit:{message_id}:%"),
-        )
+    # Invalidate open inboxes, including the hidden view, without changing read receipts.
+    target = ""
+    args = [now, row["parent_id"] or message_id]
+    if row["parent_id"] is not None:
+        target = "AND (dedupe_key GLOB ? OR dedupe_key GLOB ?)"
+        args.extend((f"tmsg_reply:{message_id}:*", f"tmsg_edit:{message_id}:*"))
+    db.execute(
+        "UPDATE staff_notifications SET dismissed_at=?, snoozed_until=NULL "
+        f"WHERE entity_type='tenant_message' AND entity_id=? {target}", args)
     audit(db, actor, "tenant_message.archive", message_id, {"archived_at": None}, {"archived_at": now})
     return {"message_id": message_id, "archived_at": now, "version": version + 1}
 

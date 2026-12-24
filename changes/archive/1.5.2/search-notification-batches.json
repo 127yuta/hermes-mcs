@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "全体検索で通知の元の投稿をまとめて確認",
+  "summary": "通知が多いときも、検索のたびに元の投稿を1件ずつ読み直さず、まとめて閲覧できるか確認します。削除された投稿や退室したルームの通知は検索結果に含めません。",
+  "upgrade": "追加の操作は不要です。検索範囲と表示順は変わりません。",
+  "details": [
+    "ルームと投稿の組み合わせで照合し、閲覧を確認できた通知だけを検索します。検索の途中で制限時間に達した場合や投稿を取得できない場合は、その旨を表示します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_search.py", "mcs/views/care_search_view.py", "mcs/ops/local_chat/local_chat_search.py"]
+}

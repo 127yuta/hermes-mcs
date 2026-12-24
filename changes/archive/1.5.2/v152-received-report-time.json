@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "報告の受領時刻や撤回を踏まえて原文と保存結果を照合する",
+  "summary": "原文と保存した解析結果を比べるときに、報告が届いた時刻を別の測定値として扱ったり、撤回済みの報告を有効とみなしたりする誤りを修正しました。",
+  "upgrade": "追加の操作は不要です。保存済みの推論結果は変更しません。",
+  "details": [
+    "「先ほど届きました」「撤回済みです」といった表現を読み分け、未着、質問、撤回の否定も区別します。",
+    "症状の記録に「変化があれば電話してください」と続くとき、後の訂正を古い記録にまで結び付けないようにしました。"
+  ],
+  "refs": [
+    "mcs/extract/eval/clinical_report.py",
+    "mcs/extract/eval/clinical_reconciliation.py",
+    "mcs/extract/eval/clinical_measurement_review.py",
+    "tests/extract/evaluation/test_clinical_reconciliation.py",
+    "tests/extract/evaluation/test_clinical_measurement_review.py"
+  ]
+}

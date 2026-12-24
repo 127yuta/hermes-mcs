@@ -10,8 +10,10 @@ import homecare_availability as availability
 import homecare_catalog
 import homecare_facilities
 import homecare_records as records
+import homecare_rounds
 import homecare_route as route
 import homecare_store
+import homecare_visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-11-24"
@@ -65,6 +67,19 @@ def _round(db, actor, facility, unit, **values):
     return _write(db, "round.create", {"values": {**base, **values}}, actor)
 
 
+def test_morning_reads_before_visit_purposes_migration(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 1)
+    made = _round(db, actor, facility, unit, start_time="10:00")["record"]
+    db.execute("ALTER TABLE visits DROP COLUMN purposes")
+    db.execute("PRAGMA query_only=ON")
+    daily, = homecare_visits.for_day(db, DAY)
+    member, = homecare_rounds._members(db, [made["round_id"]])
+    assert daily["visit_id"] == member["visit_id"]
+    assert daily["purposes"] == member["purposes"] == []
+
+
 def test_reviewed_residents_are_compared_when_creating_and_when_adding(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor)
@@ -79,6 +94,7 @@ def test_reviewed_residents_are_compared_when_creating_and_when_adding(db):
     now = _read(db, "round-candidates", params)
     saved = _write(db, "round.create", {"values": values, "expected_candidates": now["digest"]}, actor)["record"]
     assert saved["absent"][0]["patient_id"] == one
+    assert [visit["purposes"] for visit in saved["visits"]] == [[]]
     add = {"id": saved["round_id"], "values": {"patient_id": two}, "expected_version": saved["version"]}
     _write(db, "unit.update", {"id": unit, "values": {"name": "別の棟名"}}, actor)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
@@ -271,6 +287,7 @@ def test_daily_warning_counts_each_active_round_once_even_when_detaching_its_las
         # The first leaves a populated round. The last leaves just two standalone visits.
         preview = _read(db, "visit-move-preview", {"id": visit["visit_id"], "start_time": time})
         saved = _write(db, "visit.update", {"id": visit["visit_id"], "values": {"start_time": time},
+                                            "expected_warning_token": preview["warning_token"],
                                             "expected_version": visit["version"]}, actor)
         assert warning_counts(preview) == warning_counts(saved) == [2]
 
@@ -316,8 +333,10 @@ def test_returning_an_overnight_visit_to_planned_checks_the_current_round(db):
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         _write(db, "visit.update", {"id": done["visit_id"], "expected_version": done["version"],
                                     "expected_leaves_round": previous["leaves_round"], "values": {"status": "planned"}}, actor)
-    assert preview(done)["leaves_round"]
+    next_plan = preview(done)
+    assert next_plan["leaves_round"]
     restored = _write(db, "visit.update", {"id": done["visit_id"], "expected_version": done["version"],
+                                          "expected_warning_token": next_plan["warning_token"],
                                           "expected_leaves_round": True, "values": {"status": "planned"}}, actor)["record"]
     assert restored["round_id"] is None and restored["start_time"] == "23:30"
     assert restored["actual_end_time"] is None and restored["actual_end_next_day"] is None

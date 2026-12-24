@@ -1,5 +1,6 @@
 """A bounded no-follow read of a directory raises without leaking its fd.
 Synthetic temp directories only."""
+import io
 import os
 
 import pytest
@@ -26,6 +27,53 @@ def test_optional_stat_describes_the_opened_regular_file_and_closes_fd(tmp_path)
     raw, info = safe_io.read_regular_nofollow(path, 1024, ValueError, with_stat=True)
     assert raw == b"{}" and (info.st_dev, info.st_ino) == (path.stat().st_dev, path.stat().st_ino)
     assert safe_io.read_regular_nofollow(path, 1024, ValueError) == b"{}"
+    assert _open_fds() == before
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_file_size_guides_allocation_but_growth_does_not_truncate_a_read(tmp_path, monkeypatch, private):
+    path = tmp_path / "synthetic.json"
+    path.touch(mode=0o600)
+    original = safe_io.fdopen_owned
+    requested = []
+    tail = b""
+
+    def track(fd, mode):
+        stream = original(fd, mode)
+        read = stream.read
+
+        def record(size):
+            requested.append(size)
+            if len(requested) == 1:
+                with path.open("ab") as change:
+                    change.write(tail)
+            return read(size)
+
+        stream.read = record
+        return stream
+
+    def read(limit):
+        if private:
+            return safe_io.read_private_bytes(path, limit)
+        return safe_io.read_regular_nofollow(path, limit, ValueError)
+
+    monkeypatch.setattr(safe_io, "fdopen_owned", track)
+    before = _open_fds()
+    for initial, tail in ((b"{}", b""), (b"", b"{}"), (b"{", b" " * (io.DEFAULT_BUFFER_SIZE + 3) + b"}")):
+        requested.clear()
+        path.write_bytes(initial)
+        assert read(16 * 1024 * 1024) == initial + tail
+        assert 0 < max(requested) <= io.DEFAULT_BUFFER_SIZE
+    # A complete JSON prefix may have grown by more than one byte since fstat.
+    requested.clear()
+    path.write_bytes(b"{}")
+    tail = b"  extra"
+    if private:
+        with pytest.raises(ValueError):
+            read(4)
+    else:
+        assert read(4) == b"{}  e"
+        assert safe_io.read_regular_nofollow(path, 3, ValueError, check_size=False) == b"{}  "
     assert _open_fds() == before
 
 

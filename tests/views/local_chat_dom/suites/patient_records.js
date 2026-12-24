@@ -2,7 +2,7 @@
 // Facility kind, contacts, problems, meetings, the profile, files, sheets, conditions and allergies.
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle, reply} = require("../runtime");
-const {direct} = require("../registry");
+const {direct, whenPharmacy} = require("../registry");
 
 async function checkFacilityKindForm() {
   const run = code => vm.runInContext(code, sandbox);
@@ -350,7 +350,32 @@ function checkRegisterNavigation() {
 
 async function checkRecordProblems() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
+  {
+    const form = document.createElement("form");
+    const first = document.createElement("input"), next = document.createElement("input");
+    first.setAttribute("aria-describedby", "previous-hint");
+    const panels = run("tabbedPanels")([["one", "本人", [first]], ["two", "連絡先", [next]]], "two");
+    for (const panel of panels.node.querySelectorAll(".tabbed-panel")) panel.classList.add("tabbed-panel");
+    const jump = document.createElement("button"), problems = run("formProblems")(form, jump);
+    form.append(problems.summary, panels.node, jump);
+    problems.show([{input: first, text: "条件1"}, {input: first, text: "条件2"}, {input: next, text: "条件3"}]);
+    assert.match(content(problems.summary), /本人　条件1 条件2[\s\S]*連絡先　条件3/);
+    assert.equal(problems.summary.querySelectorAll("button").length, 2);
+    assert.match(jump.getAttribute("aria-label"), /2か所/);
+    jump.click(); assert.equal(panels.current(), "one"); assert.equal(document.activeElement, first);
+    form.listeners.input({target: first});
+    assert.equal(first.getAttribute("aria-describedby"), "previous-hint");
+    assert.doesNotMatch(content(problems.summary), /条件[12]/);
+    assert.match(jump.textContent, /1か所/);
+    jump.click(); assert.equal(panels.current(), "two"); assert.equal(document.activeElement, next);
+    form.listeners.input({target: next});
+    assert.equal(jump.hidden, true); assert.equal(problems.summary.hidden, true);
+    assert.equal(form.querySelectorAll(".field-problem").length, 0);
+  }
+  const home = run("hc"), actor = home.actor;
   try {
+    // Registration validation runs after operator selection, including when the preceding suite signed out.
+    home.actor = 1;
     const form = run('recordForm("patient", PATIENT_FORM, null, () => {}, {groups: PATIENT_GROUPS, keypersons: keypersonsEditor()})');
     const post = () => form.onsubmit({preventDefault() {}});
     const field = key => form.querySelector(`[name="${key}"]`);
@@ -428,7 +453,7 @@ async function checkRecordProblems() {
     assert.ok(form.dataset.unsaved, "the uncertain registration retains its draft");
     form.isConnected = false;
     run("editingControls(document.body)");
-  } finally {sandbox.fetch = before;}
+  } finally {sandbox.fetch = before; home.actor = actor;}
 }
 
 async function checkMeetingForms() {
@@ -486,6 +511,21 @@ async function checkConditionAllergyDisplay() {
   assert.match(half.textContent, /アレルギー：確認してなし.*／　副作用：確認の記録なし/);
   assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
   const patient = {name: "合成 恵", patient_id: 12};
+  const overview = data => run("patientAlerts")({...patient, allergies: data}, []);
+  const rowsOf = node => node.children.map(pair => pair.children.map(child => child.textContent));
+  assert.equal(overview(undefined), null, "missing information is not an unchecked record");
+  const neither = overview({items: [], none: {}});
+  assert.deepEqual(rowsOf(neither), [["アレルギー・副作用", "確認の記録なし"]]);
+  assert.equal(neither.classList.contains("has-alert"), false);
+  const oneKind = overview({items: [], none: allergies.none});
+  assert.deepEqual(rowsOf(oneKind)[0], ["アレルギー", "確認の記録なし"]);
+  assert.equal(rowsOf(oneKind)[1][0], "副作用");
+  assert.match(rowsOf(oneKind)[1][1], /確認してなし.*1\/15/);
+  const several = overview({items: [...allergies.items, {kind: "allergy", cause: "合成の成分B", symptom: "合成所見"}],
+    none: allergies.none});
+  assert.equal(several.classList.contains("has-alert"), true);
+  assert.deepEqual(rowsOf(several)[0], ["アレルギー", "合成ペニシリン：発疹\n合成の成分B：合成所見"]);
+  assert.deepEqual(rowsOf(several)[1], rowsOf(oneKind)[1], "the date belongs to the other kind");
   // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.
   const ended = {condition_id: 3, version: 2, name: "合成既往", source: "other", ended_on: "2026-03-01"};
   const history = run("renderConditions")(patient, [ended], () => {});
@@ -524,6 +564,174 @@ async function checkConditionAllergyDisplay() {
   assert.match(text, /合成ペニシリン/);
 }
 
+// A confirmed visit record goes to the chart in two steps (the button and its review). The review shows the items of the
+// read that gave the digest; the text arrives only with its output record; the "copied to the chart" mark is set only
+// by its own button, with the digest of the copy. A correction and a changed name are told apart, a mark is undone by
+// a reversal, a changed record copies nothing, a refused clipboard leaves the text selectable, and a write stops when
+// the screen moves to another patient.
+async function checkChartCopy() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice,
+    navigator: sandbox.navigator};
+  const before = run("({actor: hc.actor, staff: hc.staff, patient: hc.patient, meta: hc.meta, readOnly: hc.readOnly})");
+  const record = {record_id: 21, patient_id: 1, visit_id: 5, version: 2, status: "confirmed", visit_date: "2026-12-01",
+    start_time: "10:00", visit_kind: "pharmacy.home_visit", visit_status: "done", staff_name: "合成 一郎",
+    adherence: "朝の飲み忘れが2回", leftover: "", leftover_none: 0, patient_specific: "合成の確認結果"};
+  const digest = "c".repeat(64), text = "患者名 合成 花子\n服用の状況: 朝の飲み忘れが2回";
+  const review = {header: [["患者名", "合成 花子"], ["訪問日", "2026-12-01"], ["担当", "合成 事務"], ["確定した薬剤師", "合成 一郎"]],
+    fields: [["服用の状況", "朝の飲み忘れが2回"], ["患者個別の確認結果", "合成の確認結果"]]};
+  const mark = {copy_id: 31, record_id: 21, patient_id: 1, record_version: 2, digest, reverses: null, actor_staff_id: 1,
+    created_at: 1797000000, reversed: false};
+  let state = {record_id: 21, patient_id: 1, version: 2, status: "confirmed", digest, review, mark: null,
+    corrected: false, text_changed: false, changed: false};
+  const posts = [], reviews = [], copied = [];
+  let refuse = false, onReview = () => true;
+  sandbox.api = async (path, params) => {
+    assert.equal(path, "hc/pharmacy/chart-copy");
+    assert.equal(params.id, 21);
+    return {record: structuredClone(state)};
+  };
+  sandbox.hcPost = async (op, body, options = {}) => {
+    posts.push([op, JSON.parse(JSON.stringify(body))]);
+    let answer;
+    if (op === "pharmacy/chart-copy.text") {
+      answer = {record: {record_id: body.id, version: body.expected_version, digest: body.expected_digest, text}};
+    } else if (op === "pharmacy/chart-copy.mark") {
+      state = {...state, mark: {...mark, record_version: body.expected_version, digest: body.expected_digest},
+        corrected: false, text_changed: false, changed: false};
+      answer = {record: state.mark};
+    } else {
+      state = {...state, mark: null, corrected: false, text_changed: false, changed: false};
+      answer = {record: {...mark, copy_id: 32, reverses: body.id}};
+    }
+    if (options.verify && !options.verify(answer)) throw Object.assign(new Error("確認できません"), {code: "outcome_unknown", fields: []});
+    return answer;
+  };
+  sandbox.reviewAction = async shown => {reviews.push(shown); return onReview(shown);};
+  sandbox.showNotice = () => {};
+  sandbox.navigator = {clipboard: {async writeText(value) {if (refuse) throw new Error("NotAllowedError"); copied.push(value);}}};
+  run('hc.actor = 1; hc.patient = 1; hc.staff = [{staff_id: 1, name: "合成 一郎", active: true, qualifications: ["pharmacy.pharmacist"]}]');
+  const show = async shown => {
+    const box = run("pharmacyChartCopy")(shown, async () => {});
+    document.body.append(box);
+    await settle();
+    return box;
+  };
+  try {
+    run('hc.readOnly = false; hc.meta = {...hc.meta, write_level: "read_only"}');
+    state = {...state, mark};
+    const locked = await show(record);
+    assert.match(content(locked), /第2版を薬歴へ写した/);
+    assert.match(content(locked), /閲覧のみ/);
+    assert.equal(button(locked, "要点を薬歴へ写す"), null);
+    assert.equal(button(locked, "印を打ち消す"), null);
+    assert.equal(posts.length, 0);
+    locked.remove();
+    state = {...state, mark: null};
+    run('hc.meta.write_level = "nonclinical_write"');
+    const box = await show(record);
+    assert.match(content(box), /まだ薬歴へ写した印はありません/);
+    assert.equal(button(box, "薬歴へ写したことを記録"), null, "nothing to mark before a copy");
+    await button(box, "要点を薬歴へ写す").onclick(); await settle();
+    assert.equal(reviews.length, 1);
+    assert.match(reviews[0].title, /患者名を含めて薬歴へ写しますか/);
+    const facts = Object.fromEntries(reviews[0].fields);
+    assert.equal(facts["担当"], "合成 事務");
+    assert.equal(facts["確定した薬剤師"], "合成 一郎");
+    const items = content(reviews[0].controls[0]);
+    for (const [, value] of review.fields) assert.ok(items.includes(value), value);
+    assert.deepEqual(posts, [["pharmacy/chart-copy.text", {id: 21, expected_version: 2, expected_digest: digest}]]);
+    assert.deepEqual(copied, [text]);
+    assert.match(content(box), /「薬歴へ写したことを記録」を押してください/);
+    assert.match(content(box), /まだ薬歴へ写した印はありません/, "copying never marks");
+
+    // The mark names the copy: the text that was copied, even when the read now holds another one.
+    state = {...state, digest: "e".repeat(64)};
+    await button(box, "薬歴へ写したことを記録").onclick(); await settle();
+    assert.deepEqual(posts.at(-1), ["pharmacy/chart-copy.mark", {id: 21, expected_version: 2, expected_digest: digest}]);
+    assert.match(content(box), /第2版を薬歴へ写した/);
+    state = {...state, digest};
+    const marked = await show(record);
+    assert.match(content(marked), /第2版を薬歴へ写した/);
+    assert.equal(button(marked, "薬歴へ写したことを記録"), null, "the same content is marked once");
+
+    // A correction and a changed name or day are told apart.
+    const corrected = {...record, version: 3};
+    state = {...state, version: 3, digest: "d".repeat(64), corrected: true, text_changed: true, changed: true};
+    const later = await show(corrected);
+    assert.match(content(later), /第2版を薬歴へ写した[\s\S]*この記録が訂正されています/);
+    state = {...state, corrected: false};
+    const renamed = await show(corrected);
+    assert.match(content(renamed), /患者名や訪問日・担当の名前が変わっています/);
+    assert.doesNotMatch(content(renamed), /訂正されています/);
+    await button(later, "印を打ち消す").onclick(); await settle();
+    assert.deepEqual(posts.at(-1), ["pharmacy/chart-copy.reverse", {id: 31}]);
+    assert.match(reviews.at(-1).title, /印を打ち消しますか/);
+    assert.match(content(later), /まだ薬歴へ写した印はありません/);
+
+    // A record that changed since the screen was drawn copies nothing.
+    let count = posts.length;
+    state = {...state, version: 4};
+    const stale = await show(corrected);
+    assert.match(content(stale), /記録が変わりました/);
+    assert.equal(button(stale, "要点を薬歴へ写す"), null);
+    assert.equal(posts.length, count);
+
+    // The screen moves to another patient while the review is open: nothing is written.
+    state = {...state, version: 3};
+    const moving = await show(corrected);
+    onReview = () => {run("hc.patient = 2"); return true;};
+    await button(moving, "要点を薬歴へ写す").onclick(); await settle();
+    assert.equal(posts.length, count);
+    assert.match(content(moving), /表示する患者や範囲が変わったため、操作を止めました/);
+    run("hc.patient = 1");
+    onReview = () => true;
+
+    // A refused clipboard leaves the recorded text to select by hand.
+    refuse = true;
+    const manual = await show(corrected);
+    manual.querySelector(".chart-copy-output").getClientRects = () => [{}];
+    await button(manual, "要点を薬歴へ写す").onclick(); await settle();
+    assert.equal(manual.querySelector("textarea").value, text);
+    assert.match(content(manual), /クリップボードに入れられませんでした[\s\S]*出力は記録済みです/);
+
+    // Another operator takes over: what the previous one copied, the text left to select and the mark offered for
+    // that copy are dropped; the mark is for the operator who copied, and nothing is written for the new one.
+    const offered = button(manual, "薬歴へ写したことを記録");
+    assert.ok(offered, "the operator who copied may mark");
+    count = posts.length;
+    run('hc.actor = 2; hc.staff = [...hc.staff, {staff_id: 2, name: "合成 二郎", active: true, qualifications: ["pharmacy.pharmacist"]}]');
+    manual.refreshActor(); await settle();
+    assert.equal(manual.querySelector("textarea"), null, "the text to select by hand is gone");
+    assert.equal(manual.querySelector(".chart-copy-output").childElementCount, 0);
+    assert.equal(button(manual, "薬歴へ写したことを記録"), null, "no mark is offered to the new operator");
+    await offered.onclick(); await settle();
+    assert.equal(posts.length, count, "the old button writes nothing");
+    assert.ok(button(manual, "要点を薬歴へ写す"), "the new operator can copy again");
+    // A late rejection must not restore the old text even if the first operator has already returned.
+    let rejectCopy;
+    sandbox.navigator.clipboard.writeText = () => new Promise((resolve, reject) => {rejectCopy = reject;});
+    const pending = button(manual, "要点を薬歴へ写す").onclick();
+    await settle();
+    run("hc.actor = 1");
+    manual.refreshActor();
+    run("hc.actor = 2");
+    manual.refreshActor();
+    rejectCopy(new Error("NotAllowedError"));
+    await pending;
+    await settle();
+    assert.equal(manual.querySelector("textarea"), null);
+    assert.equal(button(manual, "薬歴へ写したことを記録"), null);
+    assert.doesNotMatch(content(manual), /クリップボードに入れられませんでした/);
+    run("hc.actor = 1");
+    for (const node of [box, marked, later, renamed, stale, moving, manual]) node.remove();
+  } finally {
+    Object.assign(sandbox, saved);
+    if (!saved.navigator) delete sandbox.navigator;
+    Object.assign(run("hc"), before);
+  }
+}
+
 module.exports = [
   direct(checkFacilityKindForm),
   direct(checkKeypersonContacts),
@@ -535,4 +743,5 @@ module.exports = [
   direct(checkSheetPrescriptions),
   direct(checkRegisterNavigation),
   direct(checkConditionAllergyDisplay),
+  whenPharmacy(direct(checkChartCopy)),
 ];

@@ -5,7 +5,8 @@ import re
 import unicodedata
 
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
-from clinical_values import (_BP_PAIR, _VITAL_CLASS, _nearest_vital_label, _vital_numbers,
+from clinical_measurements import measurement_sentence, vital_unit_tail
+from clinical_values import (_VITAL_CLASS, _nearest_vital_label, _vital_numbers,
                              _bp_number, fold_width, grounded_vitals, patient_item_scope)
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
@@ -14,18 +15,7 @@ from patient_context_projection import paired_date_conflict
 from site_time import JST
 
 
-_MEASUREMENT_END = re.compile(r"[。！？!?;；\n]")
 _EVENT_DAY = re.compile(r"翌日|前日(?![ 　]*(?:比|より|と(?:同じ|同様|比較|比べ|変わら)))")
-
-
-def measurement_sentence(body, span):
-    """Expand a located measurement to its source sentence, including any trailing qualifier."""
-    if not span or not isinstance(body, str):
-        return None
-    start, end = span
-    left = max((body.rfind(mark, 0, start) for mark in "。！？!?;；\n"), default=-1) + 1
-    right = _MEASUREMENT_END.search(body, max(start, end - 1))
-    return body[left:right.end() if right else len(body)]
 
 
 def _has_event_relative_day(quote: str) -> bool:
@@ -152,17 +142,6 @@ def _condition_binds_measurement(body, assertion, evidence, condition, anchor, k
     return re.fullmatch(r"\s*(?:(?:に|の)\s*)?(?:採血|検査|測定|計測)"
                         r"(?:の|で|結果|値)?\s*" + label + r"\s*[:：=]?\s*", between,
                         re.IGNORECASE) is not None
-
-
-def vital_unit_tail(text, token, key):
-    """An explicit mmHg after a BP pair belongs to both numbers, never to a nearby reading."""
-    if key == "sbp":
-        pair = _BP_PAIR.match(text, token.start())
-        if pair and pair.end(1) == token.end():
-            suffix = text[pair.end():].lstrip()
-            if re.match(r"mmHg(?![A-Za-z])", suffix, re.I):
-                return suffix
-    return text[token.end():].lstrip()
 
 
 def _vital_token_matches(quote, base, day, key, value, unit):
@@ -296,7 +275,7 @@ def _candidate(record):
             matching = _vital_token_matches(validation_quote, span[0], day, record["key"], value, unit)
             verified_source = (len(matching) == 1
                                and patient_item_scope(record, body, patient_name=record.get("patient_name"),
-                                                      surface=matching[0][0]) in allowed_scope)
+                                                      surface=matching[0][0], dated_vital=True) in allowed_scope)
             comparison = (float(value), unicodedata.normalize("NFKC", unit).casefold() if unit else None)
         else:
             verified_source = False

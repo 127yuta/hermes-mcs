@@ -118,13 +118,16 @@ const OPERATION_TITLES = {
   stale: "運用記録が古くなっています", missing: "運用記録がありません", invalid: "運用記録の内容を確認できません",
   unavailable: "運用記録を読み込めません", unknown: "現在の稼働状況は未確認です",
 };
+// Not read, failed to read, no copy found and a counted 0 are four different answers.
 function fileRows(info) {
-  if (info?.available !== true) return [["台帳と添付ファイルの照合", "未確認"]];
+  if (info?.available !== true) return [["台帳と添付ファイルの照合", info?.available === false
+    ? `${acquisitionLabel("fetch_failed")}（台帳か添付ファイルを読み取れません）` : acquisitionLabel("not_fetched")]];
+  const absent = info.copy_state === "missing";
   const stamp = info.last_backup, date = /^\d{8}$/.test(stamp || "") ?
     `${stamp.slice(0, 4)}/${stamp.slice(4, 6)}/${stamp.slice(6)}` : "";
   const status = {verified: "検証記録と一致", unverified: "検証記録と照合できず"}[info.copy_state] || "検証状態は未確認";
-  return [["在宅台帳の日次の写し", date ? `${date}（${status}）` : "日付未確認"],
-    ["ファイル一覧のある日数", observedCount(info.days_with_content, "日")],
+  return [["在宅台帳の日次の写し", absent ? "写しが見つかりません" : date ? `${date}（${status}）` : "日付未確認"],
+    ...(absent ? [] : [["ファイル一覧のある日数", observedCount(info.days_with_content, "日")]]),
     ["実体がないファイル", observedCount(info.missing_content)], ["サイズが合わないファイル", observedCount(info.size_mismatch)],
     ["台帳に記載がないファイル", observedCount(info.orphan_content)]];
 }
@@ -133,7 +136,8 @@ function configSummaryCard(summary, notes) {
   const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
   const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
   const CLOUD_MODE = {on: "有効", shadow: "比較のみ", dry_run: "送信せずに試すだけ"};
-  const moduleNames = names => names.map(m => (hc.meta.modules || []).find(module => module.name === m)?.label || m).join("、");
+  const moduleNames = names => [...new Set(names.map(name =>
+    (hc.meta.modules || []).find(module => module.name === name)?.label || "名称を確認できない機能"))].join("、");
   const cli = el("details", null, "system-cli",
     el("summary", "運用構成を確認・変更するコマンド"),
     el("p", "収集や通知・クラウド費用上限などの運用構成は、事業所のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
@@ -146,7 +150,7 @@ function configSummaryCard(summary, notes) {
     const fallbackRows = [];
     if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);
     if (Array.isArray(summary?.homecare_modules) && summary.homecare_modules.length) {
-      fallbackRows.push(["有効なモジュール", moduleNames(summary.homecare_modules)]);
+      fallbackRows.push(["有効な機能", moduleNames(summary.homecare_modules)]);
     }
     fallbackRows.push(["運用構成ファイル", "未取得（事業所のMacで確認してください）"]);
     return card("運用構成のサマリ", [kv(fallbackRows), cli]);
@@ -176,19 +180,34 @@ function configSummaryCard(summary, notes) {
     ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
     ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
     ["クラウドLLMの費用上限", cloudText],
-    ["有効なモジュール", mods],
+    ["有効な機能", mods],
   ];
   return card("運用構成のサマリ", [kv(rows), cli]);
 }
 
+// The people who can repair the office Mac read what stops the stamps and where to look; others read whom to ask.
 function stampSystemStatus() {
   const problem = stampRestriction()?.message;
   if (!problem) return "利用可";
-  if (!canManageStampOperators()) return problem;
-  if (hc.stamps === "sending_disabled") return "利用不可。stamps.enabled と mcs_account_user_id を確認してください。";
-  if (hc.stamps === "intake_unavailable") return "利用不可。設定の読み込みとコマンド取込先（cmd_int）を確認してください。";
-  return problem;
+  const cause = canManageStampOperators() && {
+    sending_disabled: "スタンプの送信が停止中か、送信に使うMCSアカウントが未設定です。",
+    config_unreadable: "スタンプの送信設定を読み取れません。",
+    intake_unavailable: "スタンプの受付先が見つかりません。",
+  }[hc.stamps];
+  return cause ? `利用不可。${cause}事業所のMacで運用構成を確認すると、直す項目が分かります（コマンドは「運用構成のサマリ」にあります）。` : problem;
 }
+
+// Every state the server reports for the road data. A map saved in the office settings also draws roads in the manual
+// states, and this answer does not say whether one is saved, so the line names where to look.
+const MANUAL_ROUTE = "移動時間は手入力（事業所の設定で「訪問地図」をダウンロードすると道路でも計算）";
+const ROUTE_STATES = {
+  ready: "端末内の道路データで計算・手入力も可",
+  addresses: `住所の検索に対応・${MANUAL_ROUTE}`,
+  manual: MANUAL_ROUTE,
+  unconfigured: MANUAL_ROUTE,
+  invalid_region: "道路データを読み取れないため停止中・手入力は可",
+  legacy: "以前の形式の設定のため停止中",
+};
 
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
@@ -241,10 +260,7 @@ function systemDetails(data) {
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
       ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
-      ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ({
-        ready: "端末内の道路・手入力", invalid_region: "地域データの確認が必要（手入力可）",
-        legacy: "旧形式の設定を停止中", addresses: "住所辞書・移動時間は手入力"
-      }[hc.routeState] || "移動時間を手入力")]])]),
+      ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ROUTE_STATES[hc.routeState] || "状態を確認できません"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
   const details = el("details", null, "system-notes", el("summary", "運用記録の詳細"));
@@ -263,9 +279,125 @@ async function showOfficeSystem() {
       const models = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
       hcMain(officePage("system", news, ...systemDetails(data), models));
       news.newsShown = loadSystemNews(news, current);
-      if (localAIAllowed()) mountLocalAI(models, current);
+      if (localAIAllowed()) showModelPanels(models, current);
     }
-  } catch {if (current()) officeReadProblem("system");}
+  } catch (error) {
+    if (!current()) return;
+    if (error?.status === 403) {
+      hcMain(officePage("system", readProblem("現在の接続ではシステムの状態を表示できません。閲覧できる範囲を確認してください。", null, null)));
+    } else officeReadProblem("system");
+  }
+}
+
+// A chart is counted once. Its last stored publication and the worker's overlapping room counts
+// have different units and observation times, so the latter never fills a missing patient count.
+function modelProgressContents(data, open) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const valid = n => Number.isFinite(n) && n > 0 && n < 253402300800;
+  const observed = valid(data.observed_at);
+  const stamp = n => valid(n) && (!observed || n <= data.observed_at) ? postTime(n) + "時点" : "時刻未取得";
+  const {patients, work} = data, total = patients?.total;
+  const nodes = [el("p", null, "hc-quiet ai-progress-reasons",
+    el("span", "事業所全体（クラウド分を含む）"), el("span", stamp(data.snapshot_at)))];
+  if (observed && valid(data.snapshot_at) && data.observed_at - data.snapshot_at > STALE_BAND_S) {
+    nodes.push(el("p", `人数は${ageText(data.observed_at - data.snapshot_at)}のデータです。`, "ai-progress-warning"));
+  }
+  function metric(label, values, main, rows) {
+    const box = el("div", null, "ai-progress-metric"), heading = el("div", null, "ai-progress-heading", el("b", label));
+    box.append(heading);
+    const keys = [main, ...rows.map(([key]) => key)];
+    if (!keys.every(key => count(values?.[key])) || keys.reduce((sum, key) => sum + values[key], 0) !== total) {
+      heading.append(chip(acquisitionLabel("not_fetched"), "warn"));
+      return box;
+    }
+    const done = values[main], ratio = `${done} / ${total}人`;
+    heading.append(el("span", null, "ai-progress-count", el("strong", done), ` / ${total}人`));
+    box.append(el("progress", ratio, "", {max: total, value: done, "aria-label": label, "aria-valuetext": ratio}));
+    const reasons = el("div", null, "ai-progress-reasons");
+    for (const [key, name, warn] of rows) {
+      if (values[key]) reasons.append(el("span", `${name} ${values[key]}人`, warn ? "ai-progress-warning" : ""));
+    }
+    if (reasons.children.length) box.append(reasons);
+    if (main === "published" && done) {
+      const sources = values.producers;
+      const kinds = [["local", "ローカル"], ["cloud", "クラウド"], ["mixed", "両方"], ["unknown", "作成元不明"]];
+      if (kinds.every(([key]) => count(sources?.[key])) && kinds.reduce((sum, [key]) => sum + sources[key], 0) === done) {
+        const origin = el("div", null, "ai-progress-reasons ai-progress-source", el("b", "公開分の作成元"));
+        for (const [key, name] of kinds) if (sources[key] || key === "local") origin.append(el("span", `${name} ${sources[key]}人`));
+        box.append(origin);
+      } else box.append(el("p", "公開分の作成元は未取得です。", "hc-quiet"));
+    }
+    return box;
+  }
+  if (!count(total)) nodes.push(readProblem("患者数を集計できませんでした。"));
+  else if (!total) nodes.push(el("p", "集計対象の患者はいません。"));
+  else nodes.push(el("div", null, "ai-progress-metrics",
+    metric("投稿の解析済み", patients.posts, "complete", [
+      ["pending", "解析待ち"], ["held", "再解析保留", true], ["incomplete", "取得未完了", true], ["empty", "対象投稿なし"]]),
+    metric("患者コンテキスト公開済み", patients.context, "published", [
+      ["partial", "一部公開"], ["in_progress", "作成途中"], ["no_record", "記録なし"],
+      ["held", "保留", true], ["failed", "失敗", true], ["dependency_gap", "根拠不足", true], ["invalid", "状態不明", true]])));
+  if (count(patients?.unmatched_rooms) && patients.unmatched_rooms) {
+    nodes.push(el("p", `カルテを特定できない${patients.unmatched_rooms}室は人数に含めていません。`, "hc-quiet"));
+  }
+  const extra = el("details", null, "ai-progress-detail", {open});
+  const summary = el("summary", "作成・更新の内訳と集計条件");
+  extra.append(summary);
+  const fields = [["complete", "完了"], ["initial_pending", "初回作成待ち"], ["delta_pending", "更新待ち"],
+    ["history_pending", "過去分の解析待ち"], ["audit_pending", "根拠の照合待ち"], ["failed", "失敗"], ["invalid", "状態不明"]];
+  if (["fresh", "stale"].includes(work?.state) && count(work.rooms) && fields.every(([key]) =>
+      count(work.counts?.[key]) && work.counts[key] <= work.rooms)) {
+    if (work.state === "stale") summary.append(chip("前回の集計が古い", "warn"));
+    extra.append(el("p", `患者コンテキストの作成状況　${stamp(work.computed_at)}・${work.rooms}室`),
+      kv(fields.map(([key, label]) => [label, `${work.counts[key]}室`])),
+      el("p", "作業は部屋ごとに集計します。同じ部屋で複数の作業が重なることがあります。", "hc-quiet"));
+  } else {
+    summary.append(chip(work?.state === "missing" ? "作業集計の記録なし" : "作業集計は未取得", "warn"));
+  }
+  extra.append(el("p", "人数は利用中の個人カルテごとに数えます。医療者側と患者側の両方があれば1人です。" +
+    (count(patients?.paired) && patients.paired ? `今回は${patients.paired}人が該当します。` : ""), "hc-quiet"),
+    el("p", "投稿の解析済みは、対象の本文があり、全室で過去分の取得まで済み、解析待ちや再解析の保留がない患者です。患者コンテキストは全室の直近の記録が公開済みの患者を数えます。", "hc-quiet"),
+    el("p", "作成元は公開したコンテキストの要約を作ったAIです。部屋によって違えば「両方」、確認できない部屋があれば「作成元不明」とします。", "hc-quiet"));
+  return [...nodes, extra];
+}
+
+function modelObservationPanel(current, {path, title, action, loading, failed, tone, contents, onFailure}) {
+  const {actor, user} = hc, update = el("button", action, "text-button", {disabled: true});
+  const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", loading, "hc-quiet"));
+  const box = card(title, [body], {wide: true, tone, actions: [update]});
+  const selected = () => current() && !closingSession && actor === hc.actor && user === hc.user && localAIAllowed();
+  let open = false;
+  const replace = render => {
+    if (!selected()) return;
+    open = body.querySelector("details")?.open ?? open;
+    // Rendering can detach and reinsert a provider's existing controls.
+    const active = document.activeElement, held = body.contains(active);
+    body.replaceChildren(...render());
+    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
+      active.focus({preventScroll: true});
+    }
+  };
+  const load = async () => {
+    if (!selected()) return;
+    body.setAttribute("aria-busy", "true");
+    try {
+      const data = await api(path, {}, {signal: current.signal});
+      replace(() => contents(data, open));
+    } catch {
+      replace(() => [...(onFailure?.() || []), readProblem(failed)]);
+    } finally {
+      body.removeAttribute("aria-busy");
+      update.disabled = false;
+    }
+  };
+  bindReadButton(update, load, selected);
+  return {box, load, selected, update};
+}
+
+function modelProgressPanel(current) {
+  return modelObservationPanel(current, {path: "ops/model.progress", title: "患者の処理状況", action: "進捗を更新",
+    loading: "処理状況を読み込んでいます…", failed: "処理状況を取得できませんでした。「進捗を更新」で読み直せます。",
+    tone: "ai-progress", contents: modelProgressContents});
 }
 
 // Why an operation did not start, or why the way back did not finish. The two unfinished records have their own state in data.
@@ -286,10 +418,15 @@ const LOCAL_AI_REASONS = {
   llm_start_failed: "モデルの起動を確認できません。時間を置いて、もう一度復旧してください。",
   llm_record_invalid: "復旧の記録を読み書きできません。Macの空き容量と ~/.mcs-llm-switch の内容を確認してください。",
 };
+// The comparison and the model panel, for both office screens that show them. The token is read when a request is sent.
+function showModelPanels(host, current) {
+  return mountLocalAI(host, current, {loadPanel: loadModelPanel, reasons: LOCAL_AI_REASONS, csrf: () => hc.csrf});
+}
 const modelPanelRequests = new WeakMap();
 
 async function loadModelPanel(panel, current) {
   if (!current()) return;
+  modelPolls.cancel(panel);
   const request = Symbol();
   modelPanelRequests.set(panel, request);
   const latest = () => current() && modelPanelRequests.get(panel) === request;
@@ -297,7 +434,7 @@ async function loadModelPanel(panel, current) {
   const gib = value => fmt(value / 1073741824, " GiB");
   const reload = () => loadModelPanel(panel, current);
   let data;
-  try {data = await api("ops/model.status");}
+  try {data = await api("ops/model.status", {}, {signal: current.signal});}
   catch {
     if (latest()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
     return;
@@ -486,11 +623,26 @@ async function loadModelPanel(panel, current) {
       if (!latest() || !panel.isConnected || !panel.contains(note)) return;
       if (!running && (panel.contains(document.activeElement) || panel.querySelector("details[open]") ||
           !controls.contains(refresh))) {
-        setTimeout(poll, 60000);
+        modelPolls.after(panel, latest, 60000, poll);
         return;
       }
       reload();
     };
-    setTimeout(poll, running ? 3000 : busy ? 10000 : 60000);
+    modelPolls.after(panel, latest, running ? 3000 : busy ? 10000 : 60000, poll);
   }
 }
+
+async function showLocalAI() {
+  if (!localAIAllowed()) return showOffice({section: "settings"});
+  const current = hcScreen();
+  closeDetail();
+  markPatient(null);
+  shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
+  const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
+  hcMain(officePage("local-ai", activity.box, progress.box, models));
+  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current)]);
+}
+
+officeScreens.register("closing", {label: "締めの履歴", order: 70, show: () => showClosingHistory()});
+officeScreens.register("local-ai", {label: "LLM稼働状況", order: 90, show: () => showLocalAI(), available: () => localAIAllowed(), fallback: "settings"});
+officeScreens.register("system", {label: "システムの状態", order: 100, show: () => showOfficeSystem()});

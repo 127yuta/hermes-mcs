@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "全体検索が薬局の画面ファイルに直接依存しないように整理",
+  "summary": "全体検索の結果に出す連携依頼の状態（「依頼中」「引受け」など）は変わりません。職種ごとの記録の状態名を、その職種の画面から検索へ渡す形にしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "search_all.js が pharmacy_cooperation.js の定数を直接読んでいたのをやめ、hc.modules に登録した職種ごとの searchStatus を読む。",
+    "薬局機能がない画面では、これまでどおり連携依頼の状態を出さない。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "ci/local_chat_scripts.json"
+  ]
+}

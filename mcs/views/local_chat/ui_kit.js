@@ -107,17 +107,45 @@ function icon(name) {
 
 // Keep optional controls in place. Reopening must preserve input, focus targets and listeners.
 function boardTools(label, ...controls) {
-  const toggle = el("summary", null, "button", icon("filter"), el("span", label),
+  const toggle = el("summary", null, "button", icon("filter"), el("span", label, "board-tools-label"),
     el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
   const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
-  tools.addEventListener("keydown", event => {
-    if (!tools.open || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+  bindDisclosureEscape(tools);
+  return tools;
+}
+function bindDisclosureEscape(tools, scope = tools) {
+  scope.addEventListener("keydown", event => {
+    if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        tools.checkVisibility?.() === false) return;
     event.preventDefault();
     event.stopPropagation();
     tools.open = false;
-    toggle.focus();
+    tools.querySelector("summary").focus();
   });
-  return tools;
+}
+// Wait for the native disclosure. Only the reader's own activation should
+// scroll, since search, saved views and quoted items reveal specific passages.
+function bindPostDisclosure(details) {
+  bindDisclosureEscape(details);
+  const reveal = () => {
+    if (details.isConnected && details.open) details.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  details.firstElementChild.onclick = () => {
+    if (!details.open) details.addEventListener("toggle", reveal, {once: true});
+  };
+  return details;
+}
+// Move focus only. The directory decides which rows are visible and safe to visit.
+function bindDirectoryArrows(host, next, alignment) {
+  host.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = next(event.target, event.key === "ArrowDown");
+    if (!target) return;
+    event.preventDefault();
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: alignment?.(target) || "nearest", inline: "nearest"});
+  });
 }
 function setBoardToolsActive(tools, active) {
   tools.querySelector(".board-tools-state").hidden = !active;
@@ -213,18 +241,25 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // Reserve at least two touch targets and their gap. With large text, let the title scroll
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
-  const subject = header.querySelector(".review-subject"), reason = content.querySelector("textarea");
+  const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  function reveal(target) {
+    if (target && content.contains(target) && target.closest("dialog") === details.closest("dialog"))
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
+  details.addEventListener("focusin", event => {
+    if (details.scrollHeight > details.clientHeight) reveal(event.target);
+  });
   const fit = () => {
     const height = details.clientHeight;
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
-    const required = Math.max(96, (reason?.offsetHeight || 0) + 14);
+    const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
     const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
-    if (reason) reason.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
+    for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
     details.style.scrollPaddingBlockStart = `${keep + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
-    if (content.contains(document.activeElement))
-      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+    reveal(document.activeElement);
   };
   const observer = new ResizeObserver(fit);
   for (const node of [details, header, content]) observer.observe(node);
@@ -291,7 +326,24 @@ async function batchStep(status, label, task) {
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
 let reviewSequence = 0;
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
+// A review decides about the content it was opened from. Opened from the header, a drawer or another dialog, it
+// does not depend on the page behind it.
+function reviewOwner() {
+  const page = typeof hc === "undefined" ? null : hc.page, focus = document.activeElement;
+  return focus && focus !== document.body && !page?.contains(focus) ? null : page;
+}
+// Once that content is gone, accepting could change nothing: close the review and say so.
+function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、保存を中止しました。") {
+  if (!owner?.isConnected || typeof MutationObserver === "undefined") return null;
+  const observer = new MutationObserver(() => {
+    if (owner.isConnected || !dialog.open) return;
+    dialog.close();
+    if (notice && !closingSession && hc.page?.isConnected) showNotice(notice);
+  });
+  observer.observe(document.body, {childList: true, subtree: true});
+  return observer;
+}
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null, owner = reviewOwner()}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -318,12 +370,6 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
   evidence.append(problems.summary, ...controls);
-  // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
-  details.addEventListener("focusin", event => {
-    const target = event.target;
-    if (target === details || details.scrollHeight <= details.clientHeight) return;
-    target.scrollIntoView({block: "nearest", inline: "nearest"});
-  });
   form.append(details);
   const input = reason && el("textarea");
   if (input) {
@@ -353,14 +399,16 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
-      choice = collect ? collect() : input ? input.value.trim() : true;
+      // A rule that depends on several fields can use the same summary as a single refused control.
+      choice = collect ? collect(problems) : input ? input.value.trim() : true;
       if (choice == null) return;
       dialog.close();
     };
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
-    const observer = fitReview(details, header, evidence);
+    const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
     dialog.onclose = () => {
+      watch?.disconnect();
       viewport?.abort();
       observer.disconnect();
       dialog.remove();
@@ -394,11 +442,99 @@ function sectionRuntime(owner, key) {
   }
   return {begin, cancel, follow};
 }
+// A panel can refresh independently but must stop its reads with the screen.
+function panelReads(screenSignal) {
+  const reads = sectionRuntime({turn: 0}, "turn");
+  screenSignal?.addEventListener?.("abort", reads.cancel, {once: true});
+  return reads;
+}
+// Extend a fresh first page through the previously loaded range. New rows may
+// sort into any page. Each reader validates its own scope and aborts stale work.
+async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
+  const remaining = new Set(ids), size = remaining.size, pageWidth = page.length;
+  const cursors = new Set();
+  let chunk = page, minimum = 1, unmatched = 0;
+  while (cursor) {
+    if (cursors.has(cursor) || !chunk.length) throw new Error("一覧の続きを照合できませんでした。");
+    const prior = remaining.size;
+    for (const item of chunk) remaining.delete(idOf(item));
+    // A page of new items can precede the old tail. Use a stable sort boundary when
+    // available, even if the tail was deleted. In reorderable feeds a short probe
+    // may consist solely of an insertion. Allow a page's worth of consecutive misses.
+    const noOverlap = remaining.size === prior;
+    // The first page is the refresh itself, not a probe of the old range.
+    unmatched = noOverlap && cursors.size ? unmatched + chunk.length : 0;
+    if (!remaining.size || (page.length >= size &&
+        (pastTail ? pastTail(chunk.at(-1)) : unmatched >= pageWidth))) break;
+    cursors.add(cursor);
+    const limit = Math.min(100, Math.max(minimum, remaining.size));
+    // Avoid a long series of single-item reads when a burst lands just before the tail.
+    minimum = noOverlap ? limit * 2 : 1;
+    const next = await readMore(cursor, limit);
+    if (!next) return null;
+    chunk = next.items;
+    page.push(...chunk);
+    cursor = next.next_before || null;
+  }
+  return cursor;
+}
+
+// When an update removes the selected row, continue in the previous reading order.
+// A new arrival at the same index is not necessarily the next item.
+function survivingListRow(before, selected, after, key) {
+  const index = before.indexOf(selected);
+  if (index < 0) return null;
+  const current = new Map([...after].map(row => [key(row), row]));
+  const order = [...before.slice(index), ...before.slice(0, index).reverse()];
+  const match = order.find(row => key(row) != null && current.has(key(row)));
+  return match ? current.get(key(match)) : null;
+}
+
+// Prefer a focused row only when it is on screen. Otherwise follow the first
+// visible row, never an off-screen selection that could have been reordered.
+function visibleListAnchor(list, rows, element) {
+  const area = list.getBoundingClientRect?.();
+  if (!area?.height) return null;
+  const top = Math.max(0, area.top), bottom = Math.min(globalThis.innerHeight, area.bottom);
+  if (bottom <= top) return null;
+  let first = null;
+  for (const row of rows) {
+    const node = element(row), rect = node.getBoundingClientRect();
+    if (rect.bottom <= top) continue;
+    if (rect.top >= bottom) break;
+    const anchor = {row, restore(replacement, viewport) {
+      if (replacement && viewport) viewport.scrollTop += replacement.getBoundingClientRect().top - rect.top;
+    }};
+    if (node.contains(document.activeElement)) return anchor;
+    first ??= anchor;
+  }
+  return first;
+}
+
 // A redraw discards the control that held keyboard focus. Capture whether focus is inside before the swap; the
 // returned function puts it on the replacement, and does nothing when the reader was elsewhere.
 function holdFocus(container) {
   const held = Boolean(container?.contains(document.activeElement));
   return target => {if (held) target?.focus({preventScroll: true});};
+}
+
+// Disabling or replacing a control can return focus to body. Remember any intervening
+// interaction, even if the new target also disappears before the request finishes.
+function watchActionFocus(origin, {reading = false} = {}) {
+  // While reading a page the reader may scroll without moving focus, even when focus is on body.
+  const events = reading ? ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]
+    : ["focusin", "pointerdown"];
+  let moved = false;
+  const changed = event => {
+    if (event.type === "focusin" && event.target === document.body) return;
+    if (reading || !origin.contains(event.target)) moved = true;
+  };
+  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
+  return () => {
+    for (const type of events) document.removeEventListener(type, changed, true);
+    return !moved && (!reading || !document.hidden) &&
+      (document.activeElement === origin || document.activeElement === document.body);
+  };
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
@@ -461,7 +597,9 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
   const strip = el("div", null, "tabs");
   strip.setAttribute("role", "tablist");
   strip.setAttribute("aria-label", label);
-  for (const [key, title] of items) {
+  // A later read can add options without replacing a focused tab.
+  const buttons = [];
+  strip.appendTab = (key, title) => {
     const tab = el("button", title, "tab");
     tab.type = "button"; tab.tabIndex = key === current ? 0 : -1;
     tab.setAttribute("role", "tab");
@@ -469,8 +607,10 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
     if (controls) tab.setAttribute("aria-controls", controls);
     tab.onclick = () => onPick(key);
     strip.append(tab);
-  }
-  const buttons = [...strip.children];
+    buttons.push(tab);
+    return tab;
+  };
+  for (const [key, title] of items) strip.appendTab(key, title);
   if (!buttons.some(button => button.tabIndex === 0) && buttons.length) buttons[0].tabIndex = 0;
   const selected = buttons.find(button => button.tabIndex === 0);
   function setStop(button) {
@@ -833,12 +973,13 @@ function noteServerBuild(build) {
 }
 
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
-async function csrfPostRaw(route, body, csrf, {binary = false, keepalive = false} = {}) {
+async function csrfPostRaw(route, body, csrf, {binary = false, keepalive = false, signal = null, scanPatient, scanId} = {}) {
   let reply;
   try {
     reply = await workspaceFetch(route, {method: "POST", redirect: "error",
-      ...(keepalive ? {keepalive: true, signal: globalThis.AbortSignal?.timeout?.(5000)} : {}),
-      headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
+      ...(keepalive ? {keepalive: true, signal: globalThis.AbortSignal?.timeout?.(5000)} : signal ? {signal} : {}),
+      headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf,
+        ...(binary && scanPatient ? {"X-MCS-Patient": String(scanPatient), ...(scanId ? {"X-MCS-Scan": scanId} : {})} : {})},
       body: binary ? body : JSON.stringify(body)});
   } catch {
     return {ok: false, unknown: true, status: 0, reply: null};

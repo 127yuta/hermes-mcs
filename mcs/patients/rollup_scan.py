@@ -32,7 +32,10 @@ def dirty_projects(ledger, *, now=None) -> list:
 
 @dataclass(frozen=True)
 class RollupScan:
-    """Snapshot marker checks, with patient-specific uncertainty and bounded revalidation."""
+    """Marker checks of one snapshot, with patient-specific uncertainty.
+
+    ``scanned`` counts the patients judged and ``hashed`` those whose full sources
+    were read; ``rechecked`` stays 0 for readers of earlier run records."""
     dirty: tuple[int, ...]
     unknown: tuple[int, ...]
     incomplete: bool
@@ -42,26 +45,27 @@ class RollupScan:
     unknown_deadline: tuple[int, ...] = ()
     interrupted: int | None = None
     deadline_streak: int = 0
+    scanned: int = 0
+    hashed: int = 0
 
 
 def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=None,
                         stalled=(), expiry_first=False) -> RollupScan:
-    """Check markers at read snapshots, rechecking clean candidates once on external writes.
+    """Judge every patient once, all at one read snapshot.
 
-    Clean is valid at the observed snapshot, not after its release. Rebuild's
-    independent source validation remains mandatory before publishing results.
+    Clean is valid at the observed snapshot, not after its release: a commit made
+    meanwhile is judged at the patient's next check. That is the next scan, or a later
+    one while the deadline cuts scans short and the cursor reaches other patients first.
+    A scan that completes also marks a rollup removed or expired meanwhile dirty at once,
+    so no patient waits without one. Rebuild's independent source validation remains
+    mandatory before publishing results.
     """
     db = ledger.db
     version = db.execute("PRAGMA data_version").fetchone()[0]
     changes = db.total_changes
-    ids = _rollup_patient_ids(db)
-    if ids and type(start_id) is int:
-        offset = next((i for i, pid in enumerate(ids) if pid >= start_id), 0)
-        ids = ids[offset:] + ids[:offset]
-    initial = set(ids)
     dirty, unknown = set(), set()
     reasons = {}
-    rechecked = 0
+    shared = {}
     next_project_id = None
     interrupted = None
 
@@ -73,7 +77,8 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
     def check(project_id, check_now):
         try:
             with rollup_source_pages._freshness_snapshot(db):
-                if (_dirty_project_snapshot(db, project_id, check_now, **({"deadline": deadline} if deadline is not None else {}))
+                if (_dirty_project_snapshot(db, project_id, check_now, shared=shared,
+                                            **({"deadline": deadline} if deadline is not None else {}))
                         or (isinstance(cfg, dict) and not _config_current(db, project_id, cfg))):
                     dirty.add(project_id)
         except sqlite3.OperationalError as error:
@@ -83,45 +88,61 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
         except rollup_builder.RollupSourceUnverified:
             hold((project_id,), "source_unverified")
 
+    def expired(project_ids, check_now):
+        try:
+            return _expired_rollup_projects(db, project_ids, check_now)
+        except sqlite3.OperationalError as error:
+            if not rollup_builder._invalid_sqlite_text(error):
+                raise
+            return set()  # Skip this batch; the per-patient check, now or next scan, isolates the row.
+
+    def hold_moved_patients():
+        """Hold patients added or removed since the snapshot; return every id seen."""
+        latest_ids = set(_rollup_patient_ids(db))
+        hold(initial - latest_ids, "patient_removed")
+        hold(latest_ids - initial, "new_patient")
+        return [*ids, *sorted(latest_ids - initial)]
+
     def result(candidates):
         dirty.difference_update(unknown)
         counts = tuple((reason, sum(reasons.get(pid) == reason for pid in unknown))
                        for reason in sorted(set(reasons.values())))
         return RollupScan(tuple(pid for pid in candidates if pid in dirty),
-                          tuple(pid for pid in candidates if pid in unknown), bool(unknown), counts, rechecked,
-                          next_project_id,
-                          tuple(pid for pid in candidates if pid in unknown and reasons.get(pid) == "deadline"),
-                          interrupted)
+                          tuple(pid for pid in candidates if pid in unknown), bool(unknown), counts,
+                          next_project_id=next_project_id,
+                          unknown_deadline=tuple(pid for pid in candidates
+                                                 if pid in unknown and reasons.get(pid) == "deadline"),
+                          interrupted=interrupted, scanned=len(checked), hashed=shared.get("hashed", 0))
 
     observed_now = rollup_source_pages.time.time() if now is None else now
     checked = set()
     expiry_dirty = set()
     current = None
     try:
-        if expiry_first:
-            with rollup_source_pages._freshness_snapshot(db):
+        with rollup_source_pages._freshness_snapshot(db):
+            ids = _rollup_patient_ids(db)
+            if ids and type(start_id) is int:
+                offset = next((i for i, pid in enumerate(ids) if pid >= start_id), 0)
+                ids = ids[offset:] + ids[:offset]
+            initial = set(ids)
+            if expiry_first:
                 for offset in range(0, len(ids), _EXPIRY_BATCH):
                     rollup_source_pages._check_deadline(deadline)
-                    try:
-                        expired = _expired_rollup_projects(db, ids[offset:offset + _EXPIRY_BATCH], observed_now)
-                    except sqlite3.OperationalError as error:
-                        if not rollup_builder._invalid_sqlite_text(error):
-                            raise
-                        continue  # The full check isolates corrupt input per patient.
+                    found = expired(ids[offset:offset + _EXPIRY_BATCH], observed_now)
                     rollup_source_pages._check_deadline(deadline)
-                    expiry_dirty.update(expired)
-                    checked.update(expired)
-                    dirty.update(expired)
-        for index, project_id in enumerate(ids):
-            if project_id in expiry_dirty:
-                continue
-            rollup_source_pages._check_deadline(deadline)
-            current = index
-            check(project_id, observed_now)
-            rollup_source_pages._check_deadline(deadline)
-            checked.add(project_id)
-            current = None
-            next_project_id = ids[(index + 1) % len(ids)]
+                    expiry_dirty.update(found)
+                    checked.update(found)
+                    dirty.update(found)
+            for index, project_id in enumerate(ids):
+                if project_id in expiry_dirty:
+                    continue
+                rollup_source_pages._check_deadline(deadline)
+                current = index
+                check(project_id, observed_now)
+                rollup_source_pages._check_deadline(deadline)
+                checked.add(project_id)
+                current = None
+                next_project_id = ids[(index + 1) % len(ids)]
     except rollup_source_pages.RollupDeadlineExceeded:
         if current is not None:
             # Resume at the interrupted patient; step past it only when it alone
@@ -131,10 +152,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
             next_project_id = ids[(current + 1) % len(ids)] if step else interrupted
         hold(set(ids) - checked, "deadline")
         if expiry_dirty and db.execute("PRAGMA data_version").fetchone()[0] != version:
-            latest_ids = set(_rollup_patient_ids(db))
-            hold(initial - latest_ids, "patient_removed")
-            hold(latest_ids - initial, "new_patient")
-            return result([*ids, *sorted(latest_ids - initial)])
+            return result(hold_moved_patients())
         return result(ids)
     if ids:
         next_project_id = ids[1 % len(ids)]
@@ -145,32 +163,11 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
     if db.execute("PRAGMA data_version").fetchone()[0] == version:
         return result(ids)
 
-    # A common final snapshot prevents unrelated commits from invalidating every patient.
-    with rollup_source_pages._freshness_snapshot(db):
-        closing_ids = _rollup_patient_ids(db)
-        hold(initial - set(closing_ids), "patient_removed")
-        closing_now = rollup_source_pages.time.time() if now is None else now
-        hold(set(closing_ids) - initial, "new_patient")
-        candidates = set(ids) - dirty - unknown
-        checked = set()
-        try:
-            for project_id in ids:
-                if project_id in candidates:
-                    rollup_source_pages._check_deadline(deadline)
-                    rechecked += 1
-                    check(project_id, closing_now)
-                    rollup_source_pages._check_deadline(deadline)
-                    checked.add(project_id)
-        except rollup_source_pages.RollupDeadlineExceeded:
-            hold(candidates - checked, "deadline")
-            return result(list(dict.fromkeys([*ids, *closing_ids])))
-    terminal_ids = _rollup_patient_ids(db)
-    candidates = list(dict.fromkeys([*ids, *closing_ids, *terminal_ids]))
-    for current in (set(closing_ids), set(terminal_ids)):
-        hold(current - initial, "new_patient")
-        hold(initial - current, "patient_removed")
-    if db.total_changes != changes:
-        hold(set(candidates) - dirty, "same_connection_changed")
+    candidates = hold_moved_patients()
+    clean = [pid for pid in ids if pid not in dirty and pid not in unknown]
+    released_now = rollup_source_pages.time.time() if now is None else now
+    for offset in range(0, len(clean), _EXPIRY_BATCH):
+        dirty.update(expired(clean[offset:offset + _EXPIRY_BATCH], released_now))
     return result(candidates)
 
 
@@ -308,7 +305,9 @@ def _expired_rollup_projects(db, project_ids, now):
     return {pid for pid, valid_until in rows if _expiry_dirty(valid_until, now)}
 
 
-def _dirty_project_snapshot(db, project_id, now, *, deadline=None):
+def _dirty_project_snapshot(db, project_id, now, *, deadline=None, shared=None):
+    """Judge one patient; ``shared`` keeps the values one snapshot gives every patient."""
+    shared = {} if shared is None else shared
     # art_ts names the (kind, project_id) index: the planner otherwise read
     # every patient's rows of those kinds through the (kind, created_at) one.
     x = db.execute("""
@@ -353,19 +352,21 @@ def _dirty_project_snapshot(db, project_id, now, *, deadline=None):
         (REF_KIND, rollup_builder.KIND, project_id, project_id)).fetchone()
     if x is None:
         return False
-    ref_generation = generation_signature(db)
-    return (type(x["gen"]) not in (int, float)
+    if "generation" not in shared:
+        shared["generation"] = generation_signature(db)
+    if (type(x["gen"]) not in (int, float)
             or not 0 <= x["gen"] <= now < 1e12
             or x["period_version"] != rollup_builder.PERIOD_CHECK_VERSION
             or _expiry_dirty(x["valid_until"], now)
             or (x["has_projection"] and x["projection_version"] != PROJECTION_VERSION)
             or x["ref_sig"] != x["cur_ref_sig"]
-            or x["ref_generation"] != ref_generation
+            or x["ref_generation"] != shared["generation"]
             or (x["next_check"] is not None and (
                 type(x["next_check"]) not in (int, float)
                 or not 0 <= x["next_check"] < 1e12
                 or x["next_check"] <= now))
             or (x["art_ts"] or 0) > x["gen"]
-            or not isinstance(x["message_sig"], str)
-            or x["message_sig"] != _message_source_signature(
-                db, project_id, now, **({"deadline": deadline} if deadline is not None else {})))
+            or not isinstance(x["message_sig"], str)):
+        return True
+    shared["hashed"] = shared.get("hashed", 0) + 1
+    return x["message_sig"] != _message_source_signature(db, project_id, now, deadline=deadline, shared=shared)

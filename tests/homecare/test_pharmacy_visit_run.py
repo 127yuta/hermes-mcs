@@ -1,0 +1,190 @@
+"""訪問の進みの契約、時刻の省略、後工程、患者・職員の境界。"""
+import json
+from pathlib import Path
+
+import pytest
+
+import homecare_api
+import homecare_external_visits as external
+import homecare_organizations as organizations
+import homecare_records as records
+import homecare_store as store
+import homecare_visits as visits
+import pharmacy_episodes as episodes
+import pharmacy_receipts as receipts
+from test_pharmacy_episode_transitions import REGISTRY, World
+
+
+@pytest.fixture
+def desk(tmp_path):
+    db = store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    yield World(db)
+    db.close()
+
+
+def start(w, kind="home_visit"):
+    row = visits.create(w.db, REGISTRY, {"patient_id": w.patient, "staff_id": w.pharmacist,
+                        "kind": "pharmacy." + kind, "visit_date": "2026-11-24"}, actor=w.pharmacist)
+    return read(w, row["visit_id"])
+
+
+def read(w, vid):
+    return homecare_api.read(w.db, "pharmacy/visit-run", {"visit": str(vid), "patient": str(w.patient)},
+                             registry=REGISTRY, allowed=None)
+
+
+def write(w, run, action, actor=None, **body):
+    actor = actor or w.pharmacist
+    request = dict(actor=actor, visit=run["visit"]["visit_id"], expected_visit_version=run["visit"]["version"],
+                   expected_episode_version=run["episode"] and run["episode"]["version"], **body)
+    return homecare_api.write(w.db, "pharmacy/visit-run." + action, request, registry=REGISTRY, allowed=None,
+                              actor_context={"staff_id": actor, "resident": True, "auth_method": "session"})
+
+
+def shape(value):
+    if isinstance(value, dict):
+        return {k: shape(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [shape(v) for v in value]
+    return type(value)
+
+
+def test_run_reply_matches_the_screen_contract(desk):
+    w = desk
+    org = organizations.create(w.db, {"kind": "medical", "name": "合成 医院"}, actor=w.pharmacist)
+    with store.transaction(w.db):
+        call = external.create_tx(w.db, {"patient_id": w.patient, "organization_id": org["organization_id"],
+                                  "kind": "house_call", "start_date": "2026-11-17", "rule": "weekly", "weekday": 1,
+                                  "start_time": "13:30", "end_time": "14:00"}, actor=w.pharmacist)
+    run = start(w)
+    assert run["planned_calls"][0]["external_id"] == call["external_id"]
+    run = write(w, run, "progress", to="departed")["run"]
+    run = write(w, run, "save", accompany={"state": "yes", "doctor": "合成 一郎",
+                "external_id": call["external_id"], "house_call_time": "13:30", "joined_time": "13:35"})["run"]
+    run = write(w, run, "progress", to="onsite")["run"]
+    sample = json.loads((Path(__file__).parents[1] / "fixtures/visit_run_reply.json").read_text())
+    for work, example in zip(run["followup"], sample["followup"], strict=True):
+        assert work["kind"] == example["kind"]
+        assert all(type(key) is int for key in work["ids"])
+        assert type(example["ids"]) is type(work["ids"]) is list
+    assert shape(run | {"followup": []}) == shape(sample | {"followup": []})
+    assert all(set(work) == {"kind", "state", "ids"} and isinstance(work["state"], str) for work in run["followup"])
+    assert run["accompany"] == sample["accompany"] | {"external_id": call["external_id"],
+                                                     "organization_id": org["organization_id"]}
+    assert run["missing"] == ["receipt"]
+    assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成 一郎%'").fetchone()
+
+
+@pytest.mark.parametrize("kind", episodes.EPISODE_KINDS)
+def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
+    w = desk
+    run = start(w, kind.split(".")[1])
+    with pytest.raises(records.InvalidFields) as problem:
+        write(w, run, "finish", values={})
+    assert set(problem.value.fields) == set(run["missing"])
+    assert read(w, run["visit"]["visit_id"])["episode"] is None
+    saved = write(w, run, "save", receipt="no", accompany={"state": "yes", "doctor": "合成 医師"})["run"]
+    with pytest.raises(store.Conflict):
+        write(w, run, "save", receipt="unknown")
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        write(w, saved, "finish", actor=w.clerk, values={})
+    result = write(w, saved, "finish", values={"staff_id": w.pharmacist, "actual_start_time": "10:00"})
+    assert result["record"]["status"] == "done" and result["record"]["actual_start_time"] == "10:00"
+    episode = result["run"]["episode"]
+    assert episode["phase"] == "visit_finished" and episode["departed_at"] is episode["onsite_at"] is None
+    assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
+    with pytest.raises(store.Conflict):
+        write(w, saved, "finish", values={})
+
+
+def test_block_resume_and_cancel_untouched_entry(desk):
+    w = desk
+    run = write(w, start(w), "progress", to="onsite")["run"]
+    assert run["episode"]["departed_at"] is None
+    run = write(w, run, "block", reason="合成の中断理由")["run"]
+    assert read(w, run["visit"]["visit_id"]) == run
+    run = write(w, run, "progress", to="departed")["run"]
+    run = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "other"})["run"]
+    assert run["missing"] == ["absence"]
+    run = write(w, run, "save", accompany={"absence_note": "合成の理由"})["run"]
+    finished = write(w, run, "finish", values={})["run"]
+    assert finished["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
+    assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "cancelled"}
+    assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
+
+
+def test_receipt_without_episode_and_rejected_no(desk):
+    w = desk
+    vid = start(w)["visit"]["visit_id"]
+    with store.transaction(w.db):
+        receipt = receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                     "received_at": "2026-11-24T09:00"}, actor=w.pharmacist)
+    run = read(w, vid)
+    assert run["receipt"] == {"state": "yes", "count": 1, "waiting": 1}
+    assert run["followup"][0]["ids"] == [receipt["receipt_id"]]
+    with pytest.raises(records.InvalidFields):
+        write(w, run, "save", receipt="no")
+    assert read(w, vid)["episode"] is None
+    run = write(w, run, "save", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    finished = write(w, run, "finish", values={})["run"]
+    assert finished["followup"][2]["state"] == "open"
+    assert set(start(w, "online")) == {"supported", "visit"}
+
+
+def test_unfinished_board_filters_before_paging(desk):
+    w = desk
+    run = write(w, start(w, "emergency_visit"), "progress", to="departed")["run"]
+
+    def items(day="2026-11-24", **filters):
+        return homecare_api.read(w.db, "pharmacy/work-items", dict(through=day, **filters),
+                                 allowed=None, registry=REGISTRY)["items"]
+
+    assert not items("2026-11-23")
+    item, = items(assignee="none")
+    assert item["visit_date"] == "2026-11-24" and item["visit_id"] == run["visit"]["visit_id"]
+    assigned = w.write("work_item.assign", dict(id=item["work_item_id"], staff_id=w.clerk, expected_version=1))
+    assert not items(assignee="none") and items(assignee=str(w.clerk)) == [assigned]
+    w.turn(assigned, "done")
+    assert items() == []
+
+
+def house_call(w, name, patient=None):
+    org = organizations.create(w.db, {"kind": "medical", "name": name}, actor=w.pharmacist)
+    with store.transaction(w.db):
+        return external.create_tx(w.db, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
+                                        "kind": "house_call", "start_date": "2026-11-24"}, actor=w.pharmacist)
+
+
+@pytest.mark.parametrize("change", [{"active": False}, {"start_date": "2026-11-25"}])
+def test_edit_saved_accompaniment_after_call_removed_from_day(desk, change):
+    w = desk
+    call = house_call(w, "合成 第一医院")
+    other = records.create(w.db, "patient", {"name": "合成 別人", "phone": "000"},
+                           actor=w.pharmacist, registry=REGISTRY)
+    foreign = house_call(w, "合成 第二医院", other["patient_id"])
+    run = write(w, start(w), "save", accompany={"state": "yes", "external_id": call["external_id"]})["run"]
+    with store.transaction(w.db):
+        external.update_tx(w.db, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
+    current = read(w, run["visit"]["visit_id"])
+    assert not current["planned_calls"]
+    edited = dict(current["accompany"], left_time="14:00")
+    saved = write(w, current, "save", accompany=edited)["run"]
+    assert saved["accompany"] == edited
+    saved = write(w, saved, "save", accompany={"doctor": "合成 医師"})["run"]
+    assert saved["accompany"] == dict(edited, doctor="合成 医師")
+    for key in (99999, foreign["external_id"], True):
+        with pytest.raises(records.InvalidFields) as problem:
+            write(w, saved, "save", accompany={"external_id": key})
+        assert problem.value.fields == ["external_id"]
+    assert read(w, run["visit"]["visit_id"]) == saved
+
+
+def test_switching_call_also_switches_the_organization_unless_named(desk):
+    first = house_call(desk, "合成 第一医院")
+    second = house_call(desk, "合成 第二医院")
+    run = write(desk, start(desk), "save", accompany={"state": "yes", "external_id": first["external_id"]})["run"]
+    run = write(desk, run, "save", accompany={"external_id": second["external_id"]})["run"]
+    assert run["accompany"]["organization_id"] == second["organization_id"]
+    assert run["accompany"]["organization"] == "合成 第二医院"
+    run = write(desk, run, "save", accompany={"external_id": first["external_id"], "organization": "合成 分院"})["run"]
+    assert run["accompany"]["organization"] == "合成 分院"

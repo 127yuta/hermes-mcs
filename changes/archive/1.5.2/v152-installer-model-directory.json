@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "モデル切替用フォルダーの状態を、導入や更新の前に確認",
+  "summary": "モデル切替用のフォルダーがリンクの場合や、所有者が異なる場合、ほかのユーザーも書き込める場合は、モデルの切替・導入・更新と定期再起動を中断します。別の場所にロックファイルを作るのを防ぎます。",
+  "upgrade": "モデル切替を使っていなければ追加操作は不要です。中断した場合は復旧の記録を消さずに、~/.mcs-llm-switch の場所と所有者、権限を確認してください。推奨する権限は700です。",
+  "details": [
+    "更新からインストーラーへ処理を引き継ぐ際も保存先を確認します。ローカルAIを導入しない --no-llm の動作は変わりません。"
+  ],
+  "refs": ["install.sh", "mcs/llm/transport/llm_operation.py", "mcs/ops/update/update_runtime_migration.py", "deployment/scripts/llamacpp_restart_if_idle.sh", "docs/guides/INKLING_SWITCH.md"],
+  "meaning_contract": "unchanged"
+}

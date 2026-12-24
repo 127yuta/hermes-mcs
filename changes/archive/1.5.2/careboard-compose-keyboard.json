@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "連絡やタスクの入力欄がスマホのキーボードに隠れる問題を修正",
+  "summary": "スマホで連絡やタスクを作成したり、関連患者を探したりするときは、キーボードの上に入力欄を表示します。連絡の見出しでも共有先を確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "文字を大きくしたときは、タスク名と定型文などを縦に並べます。患者を選ぶ途中で入力画面を閉じたときも、候補の読み込みと画面サイズの監視を止めます。",
+    "個別連絡の本文に「@全員」「@当番」がある場合は、引用行を除いて見出しにも表示します。共有先の初期値や通知の対象、再送の条件は変わりません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/collab.js",
+    "tests/views/local_chat_dom/suites/operations_ux.js"
+  ]
+}

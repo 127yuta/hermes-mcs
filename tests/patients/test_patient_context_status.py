@@ -82,6 +82,37 @@ def test_every_patient_lands_in_exactly_one_bucket(ledger):
     _assert_partition(result)
 
 
+def test_chart_status_requires_publication_in_both_rooms_and_preserves_problems(ledger):
+    _patients(ledger, *range(1, 10))
+    for pid in (1, 2, 3, 5, 7):
+        _published(ledger, pid)
+    _progress(ledger, 6, {"held": True})
+    _progress(ledger, 8, {"failure": "patient_context_length_stop"})
+    _progress(ledger, 9, "{invalid")
+    assert status.chart_state_counts(ledger.db, [(1, 2), (3, 4), (5, 6), (7, 8), (9,)]) == {
+        "published": 1, "partial": 1, "held": 1, "failed": 1, "invalid": 1,
+        "in_progress": 0, "dependency_gap": 0, "no_record": 0,
+        "producers": {"local": 0, "cloud": 0, "mixed": 0, "unknown": 1}}
+    assert status.state_counts(ledger.db)["patients_total"] == 9
+
+
+def test_chart_sources_follow_published_overviews_not_provider_preferences(ledger):
+    _patients(ledger, *range(1, 8))
+    for pid in range(1, 8):
+        backend = "local" if pid in (1, 2, 3, 6, 7) else "openai"
+        model = "synthetic"
+        meta = {**META, "contract": {}, "model": model, "published": True,
+                "provenance": {"backend": backend, "model": model, "profile": None}}
+        if backend == "openai" or pid == 7:  # 7 is inconsistent
+            meta["provider"] = {"backend": "openai"}
+        if pid == 2:  # A local fallback is still local.
+            meta.update(route_provider={"backend": "openai"}, local_fallback=True)
+        ledger.artifact_add(context.KIND, "{}", project_id=pid, meta=meta)
+    result = status.chart_state_counts(ledger.db, [(1, 2), (3, 4), (5,), (6, 7)])
+    assert result["published"] == 4
+    assert result["producers"] == {"local": 1, "cloud": 1, "mixed": 1, "unknown": 1}
+
+
 def test_unprovable_coverage_row_is_a_pending_gap_not_a_loss(ledger):
     _patients(ledger, 1)
     _published(ledger, 1)

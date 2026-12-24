@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "ケアボードの画面に必要なファイルを配布前に照合",
+  "summary": "本体の画面や処理を分割したときも、参照先をたどって必要なファイルを集めます。参照先が見つからない場合や、配布対象外のファイルが混ざった場合は、更新前に検査で止めます。",
+  "upgrade": "追加の操作は不要です。配信先や本体の利用権限は変わりません。",
+  "details": [
+    "配布用のZIPを開き、収録したファイルと合成データを確認します。元の台帳や保存済みの推論結果は変更しません。",
+    "本体、合成データ、地図、実行環境などの変更を別々に確認できます。"
+  ],
+  "refs": ["scripts/development/careboard_demo/build.py", "scripts/development/careboard_demo/bundle_contract.py", "scripts/development/careboard_demo/inspect_artifact.py"]
+}

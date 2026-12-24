@@ -438,3 +438,71 @@ def test_output_values_must_be_digestible(world):
     db, actor, pid = world
     visit, session, pin = pinned_visit(db, actor, pid)
     reject(lambda: context.close_session(db, session, [context.CORE_VISIT], object(), now=NOW + 1), "invalid_output")
+
+
+@pytest.mark.parametrize("change", ["status='cancelled'", "visit_date='2026-06-12'"])
+def test_a_changed_subject_visit_is_detected_without_a_pin(world, change):
+    """対象の訪問が中止・日付変更されたら、根拠として固定していなくても確定できない。"""
+    db, actor, pid = world
+    visit = make_visit(db, actor, pid)
+    session = context.open_session(db, CONTRACT, request(pid, kind="pharmacy.visit_report",
+                                                         visit_id=visit["visit_id"]), actor=actor, now=NOW)
+    assert context.inspect_session(db, session, [], now=NOW) == ()
+    db.execute(f"UPDATE visits SET {change},version=version+1 WHERE visit_id=?", (visit["visit_id"],))
+    assert context.inspect_session(db, session, [], now=NOW) == ("visit_changed",)
+    reject(lambda: context.close_session(db, session, [], "合成", now=NOW), "visit_changed")
+
+
+def test_recipient_contact_must_be_a_positive_int_and_match_the_current_link(world):
+    db, actor, pid = world
+    org, contact, link = make_recipient(db, actor, pid)
+    for bad in (Recipient(org["organization_id"], True, "physician"),
+                Recipient(org["organization_id"], "1", "physician"),
+                Recipient(org["organization_id"], 0, "physician"),
+                Recipient(org["organization_id"], contact["contact_id"], 1)):
+        reject(lambda bad=bad: context.open_session(db, CONTRACT, request(pid, recipient=bad),
+                                                    actor=actor, now=NOW, today=TODAY), "invalid_context")
+    with homecare_store.transaction(db):
+        other = organizations.add_contact_tx(db, {"organization_id": org["organization_id"], "name": "合成 後任"},
+                                             actor=actor)
+    # 今の結びつきに別の担当者が付いているときは、交代前の担当者あてを拒む
+    reject(lambda: context.open_session(
+        db, CONTRACT, request(pid, recipient=Recipient(org["organization_id"], other["contact_id"], "physician")),
+        actor=actor, now=NOW, today=TODAY), "unlinked_recipient")
+    # 結びつきに担当者が未登録（NULL）なら、同じ事業所のどの担当者でも通る
+    db.execute("UPDATE patient_organizations SET contact_id=NULL WHERE link_id=?", (link["link_id"],))
+    assert context.open_session(
+        db, CONTRACT, request(pid, recipient=Recipient(org["organization_id"], other["contact_id"], "physician")),
+        actor=actor, now=NOW, today=TODAY).recipient.contact_id == other["contact_id"]
+
+
+def test_a_reader_that_covers_the_visit_suppresses_visit_changed(world):
+    db, actor, pid = world
+    visit = make_visit(db, actor, pid)
+
+    class VisitDay(context.EvidenceReader):
+        code = "pharmacy.visit_day"
+        covers_visit = True
+
+        def observe(self, db, row_id, *, allowed=None):
+            row = db.execute("SELECT patient_id,visit_date FROM visits WHERE visit_id=?", (row_id,)).fetchone()
+            return None if row is None else context.Observation(row["patient_id"], 1, row["visit_date"], row["visit_date"])
+
+    reader = VisitDay()
+    session = context.open_session(db, CONTRACT, request(pid, kind="pharmacy.visit_report", visit_id=visit["visit_id"]),
+                                   actor=actor, now=NOW)
+    session = context.pin_evidence(db, session, reader, visit["visit_id"], now=NOW)
+    db.execute("UPDATE visits SET note='合成の集金',version=version+1 WHERE visit_id=?", (visit["visit_id"],))
+    assert context.inspect_session(db, session, [reader], now=NOW) == ()
+    db.execute("UPDATE visits SET visit_date='2026-06-12',version=version+1 WHERE visit_id=?", (visit["visit_id"],))
+    assert context.inspect_session(db, session, [reader], now=NOW) == ("evidence_corrected",)
+
+
+def test_an_evidence_row_moved_to_another_patient_is_listed_in_changed(world):
+    db, actor, pid = world
+    other = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    visit, session, _pin = pinned_visit(db, actor, pid)
+    db.execute("UPDATE visits SET patient_id=? WHERE visit_id=?", (other, visit["visit_id"]))
+    changed = []
+    assert context.inspect_session(db, session, [context.CORE_VISIT], now=NOW, changed=changed) == ("evidence_other_patient",)
+    assert changed == [["core.visit", visit["visit_id"]]]

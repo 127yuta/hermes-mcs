@@ -5,10 +5,11 @@ import hashlib
 import json
 
 from mcs_util import locate_quote_span
+from clinical_medication_text import medication_dose_issue
 
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
-                            source_polarity, source_resolution, source_assertion_span)
-from clinical_values import _is_unambiguous_bp_date_marker, written_day, medication_source_dose_unrecorded
+                            source_medication_evidence, source_polarity, source_resolution, source_assertion_span)
+from clinical_values import _is_unambiguous_bp_date_marker, written_day
 from site_time import JST as _JST
 
 _DATES = ("measured_on", "observed_on", "onset", "last_confirmed_on")
@@ -287,6 +288,11 @@ def _entity(fact):
 
 def _values(fact):
     values = [(d["key"], d["value"]) for d in fact.get("details", []) if d["key"] in _VALUE_KEYS]
+    if (fact.get("category") == "medications" and fact.get("dose_scope") == "daily"
+            and not any(key == "actual_dose" for key, _ in values)):
+        # Keep the same dependency axis as the original dose. It must still
+        # suppress an older dose after the new report is deleted or withdrawn.
+        values.insert(0, ("actual_dose", fact["reported"]["dose"]))
     temporal = fact.get("temporal") or {}
     if temporal.get("use_state"):
         values.append(("use_state", temporal["use_state"]))
@@ -295,6 +301,18 @@ def _values(fact):
     if any(d["key"] == "symptom" for d in fact.get("details", [])) and temporal.get("symptom_state"):
         values.append(("symptom_presence", "absent" if temporal["symptom_state"] in ("resolved", "absent") else "present"))
     return values
+
+
+def _observed_values(fact):
+    """Compare explicit division counts, never infer a dose from a daily total."""
+    for key, value in _values(fact):
+        if key == "actual_dose" and fact.get("dose_scope") == "daily":
+            value = ("daily", value)
+        elif key == "actual_frequency" and fact.get("dose_scope") == "daily" and isinstance(value, str):
+            division = re.fullmatch(r"分\s*([2-6２-６])", value)
+            if division:
+                value = f"1日{int(division[1])}回"
+        yield key, value
 
 
 def _unbound_target(fact):
@@ -424,11 +442,147 @@ def _dependency_blocked(fact, barriers):
     return False
 
 
+def _medication_surface(fact):
+    """Return the one written drug name with its dictionary-free base and form."""
+    from drug_map import split_surface
+
+    names = {d["value"] for d in fact.get("details", []) if d["key"] == "drug_name"}
+    if len(names) != 1:
+        return None
+    name = next(iter(names))
+    surface = split_surface(name)
+    return name, surface["base"] or name, surface["form"]
+
+
+def _contested_quotes(medications):
+    """Return the quoted reports that a later post says it corrects, even when no single target was bound."""
+    contested = {}
+    for fact in medications:
+        temporal, quote = fact.get("temporal") or {}, fact.get("evidence") or ""
+        offset = (fact.get("evidence_span") or [0])[0]
+        for ref in temporal.get("corrections", ()):
+            if ref.get("affirmed") is True or re.match(
+                    r"(?:いた|致)?し(?:ます|ました|た)(?!か)", quote[ref["span"][1] - offset:]):
+                key = (fact["project_id"], ref["message_id"], ref["quote"])
+                contested[key] = max(contested.get(key, temporal["posted_at_ts"]), temporal["posted_at_ts"])
+    return contested
+
+
+def _named_medications(medications):
+    """Share all the drug names of a post only while binding its own mentions."""
+    posts = {}
+    for fact in medications:
+        surface = _medication_surface(fact)
+        if surface is not None:
+            key = fact["project_id"], fact.get("message_id")
+            posts.setdefault(key, []).append((fact, surface))
+    for rows in posts.values():
+        names = {s[0] for _, s in rows} if len(rows) > 1 else ()
+        for fact, surface in rows:
+            yield fact, surface, names
+
+
+def _medication_reports(facts, buckets):
+    """Bind the same source actions for comparisons and later-report checks.
+
+    The generic action in a source (e.g. 中止しました) can concern a visit,
+    not the named drug. Do not let a date or a second mention turn it into
+    a drug action. Keep the raw temporal axes for dependency witnesses.
+    """
+    medications = [f for f in facts if f["category"] == "medications"
+                   and type((f.get("temporal") or {}).get("posted_at_ts")) in (int, float)]
+    named, unbound = {}, set()
+    contested = _contested_quotes(medications)
+    for fact, surface, names in _named_medications(medications):
+        t, quote = fact["temporal"], fact.get("evidence") or ""
+        if not quote or t.get("subject") != "patient" or any(
+                contested.get((fact["project_id"], mid, quote), t["posted_at_ts"]) > t["posted_at_ts"]
+                for mid in (fact.get("message_id"), None)):
+            continue
+        offset = (fact.get("evidence_span") or [0])[0]
+        for ref in t.get("corrections", ()):
+            left, right = (at - offset for at in ref["span"])
+            quote = quote[:left] + "。" * (right - left) + quote[right:]
+        evidence = source_medication_evidence("" if fact.get("open_medication_quote") else quote, surface[0],
+                                              others=names, period=t.get("period"))
+        future = t.get("posted_day") and t.get("event_day") and t["event_day"] > t["posted_day"]
+        if (not t.get("corrections") and t.get("negated") is False
+                and (t.get("action") in ("中止", "保留") and (future or not evidence.stopped)
+                     or t.get("action") == "再開" and (future or not evidence.restarted))):
+            unbound.add(fact["id"])
+            if buckets[fact["id"]] == "current":
+                buckets[fact["id"]] = "unknown"
+        if not future and not fact.get("historical") and fact.get("reported_subject") not in ("family", "other"):
+            named.setdefault((fact["project_id"], surface[1]), []).append((fact, surface, evidence))
+    return named, unbound
+
+
+def _name_only_use(fact):
+    """A restart cannot establish that an earlier amount, route or schedule still applies."""
+    return (all(d["key"] == "drug_name" for d in fact.get("details", ()))
+            and not any((fact.get("reported") or {}).get(key) for key in ("dose", "freq", "route", "prn", "condition")))
+
+
+def _state_day(temporal):
+    """Use an explicit ongoing state before the event that began it."""
+    return temporal.get("state_day") or temporal.get("event_day") or temporal.get("as_of_day")
+
+
+def _questioned_medications(named, buckets, barriers):
+    """Yield current reports still questioned by a later stop or correction."""
+    def posted(fact):
+        return fact["temporal"]["posted_at_ts"]
+
+    for rows in named.values():
+        current = [(f, surface) for f, surface, _ in rows if buckets[f["id"]] == "current"]
+        if not current:
+            continue
+        since = min(posted(f) for f, _ in current)
+        latest, restarts = {}, {}
+        for later, surface, evidence in rows:
+            if posted(later) <= since:
+                continue
+            t = later["temporal"]
+            if (evidence.restarted and t.get("action") == "再開" and t.get("use_state") == "using"
+                    and not t.get("unknown") and t.get("period") == "current"
+                    and t.get("posted_day") and t.get("event_day") in (None, t.get("posted_day"))
+                    and (t.get("event_day") or not _WRITTEN_DATE_MARKER.search(later["evidence"]))
+                    and buckets[later["id"]] in ("current", "unknown") and not _dependency_blocked(later, barriers)):
+                restarts[surface[0]] = max(restarts.get(surface[0], since), posted(later))
+            # A correction survives a restart. Keep dated and undated stops
+            # separate: an old event posted late must not displace either.
+            kinds = evidence.corrected | {"pause"} if evidence.stopped else evidence.corrected
+            for kind in kinds:
+                day = _state_day(t) if kind == "pause" else None
+                key = kind, surface[2], day is not None
+                if key not in latest or (day, posted(later)) > (latest[key][2], posted(latest[key][0])):
+                    latest[key] = later, surface[0], day
+        for fact, surface in current:
+            stopped = fact["temporal"].get("use_state") in ("stopped", "held")
+            resumed = restarts.get(surface[0]) if restarts and _name_only_use(fact) else None
+            observed = _state_day(fact["temporal"])
+            found = []
+            for (kind, form, _), (later, name, day) in latest.items():
+                if (kind == "stop") != stopped or posted(later) <= posted(fact):
+                    continue
+                if form is not None and surface[2] is not None and form != surface[2]:
+                    continue
+                if day and observed and day < observed:
+                    continue
+                if kind == "pause" and name == surface[0] and resumed is not None and resumed > posted(later):
+                    continue
+                found.append(later)
+            if found:
+                yield fact, max(found, key=posted)
+
+
 def project(facts, *, dependency_losses=()):
     """Return all facts with non-destructive buckets and narrowly bound relations.
 
     Event dates order observations. Posting order never establishes an event
     date, supersession, execution of a plan or reversal of a withdrawn source.
+    A later post that reports a stopped or corrected medication only moves an
+    older current report to unknown; it never makes that report a stop.
     """
     by_id = {f["id"]: f for f in facts}
     buckets, relations, replaced, disputed = {}, [], set(), set()
@@ -526,44 +680,45 @@ def project(facts, *, dependency_losses=()):
             if (buckets[fact["id"]] == "current" and other_days
                     and (day is None or None in other_days or day in other_days)):
                 buckets[fact["id"]] = "unknown"
+    medication_reports, unbound_actions = _medication_reports(facts, buckets)
     initial_buckets = dict(buckets)
     groups = {}
     for fact in facts:
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
-        for key, value in _values(fact):
+        for key, value in _observed_values(fact):
+            if key in ("action", "use_state") and fact["id"] in unbound_actions:
+                continue
             groups.setdefault((entity, key), []).append((fact, value))
-    for rows in groups.values():
+    for (_, axis), rows in groups.items():
         values = {value for _, value in rows}
         if len(values) < 2:
             continue
-        if any(initial_buckets[f["id"]] == "unknown" for f, _ in rows):
-            known = [(f, value) for f, value in rows if initial_buckets[f["id"]] != "unknown"]
-            by_known_day = {}
-            for fact, value in known:
-                temporal = fact.get("temporal") or {}
-                day = temporal.get("state_day") or temporal.get("event_day") or temporal.get("as_of_day")
-                if day is not None:
-                    by_known_day.setdefault(day, set()).add(value)
-            if any(len(values) > 1 for values in by_known_day.values()):
-                disputed.update(f["id"] for f, _ in known)
-            else:
-                for fact, _ in known:
-                    buckets[fact["id"]] = "unknown"
-            continue
-        days = [(f.get("temporal") or {}).get("state_day") or (f.get("temporal") or {}).get("event_day")
-                or (f.get("temporal") or {}).get("as_of_day") for f, _ in rows]
-        by_day = {}
-        for (_, value), day in zip(rows, days):
-            by_day.setdefault(day, set()).add(value)
-        if None in days or any(len(values) > 1 for values in by_day.values()):
-            disputed.update(f["id"] for f, _ in rows)
+        # On one day only amounts of the same scope can disagree. Across
+        # different days a newly reported regimen can replace either scope.
+        known, by_day = [], {}
+        for fact, value in rows:
+            if initial_buckets[fact["id"]] == "unknown":
+                continue
+            temporal = fact.get("temporal") or {}
+            day = _state_day(temporal)
+            known.append((fact["id"], day))
+            if day is not None:
+                scope = fact.get("dose_scope") if axis == "actual_dose" else None
+                by_day.setdefault((day, scope), set()).add(value)
+        if any(len(items) > 1 for items in by_day.values()):
+            disputed.update(fid for fid, _ in known)
+        elif len(known) < len(rows):
+            for fid, _ in known:
+                buckets[fid] = "unknown"
+        elif any(day is None for _, day in known):
+            disputed.update(fid for fid, _ in known)
         else:
-            latest = max(days)
-            for fact, _ in rows:
-                if (fact["temporal"].get("state_day") or fact["temporal"].get("event_day") or fact["temporal"].get("as_of_day")) != latest:
-                    buckets[fact["id"]] = "history"
+            latest = max(day for _, day in known)
+            for fid, day in known:
+                if day != latest:
+                    buckets[fid] = "history"
     dependency_barriers = _dependency_barriers(dependency_losses)
     for fact in facts:
         fid = fact["id"]
@@ -574,6 +729,9 @@ def project(facts, *, dependency_losses=()):
         elif buckets[fid] == "current" and _dependency_blocked(fact, dependency_barriers):
             buckets[fid] = "unknown"
             relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
+    for fact, later in list(_questioned_medications(medication_reports, buckets, dependency_barriers)):
+        buckets[fact["id"]] = "unknown"
+        relations.append({"type": "use_questioned", "source_fact_id": later["id"], "target_fact_id": fact["id"]})
     return {"groups": {key: [fid for fid in by_id if buckets[fid] == key]
                        for key in ("current", "history", "plan", "conflict", "unknown")},
             "relations": relations}
@@ -608,13 +766,14 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
                 "evidence": body[span[0]:span[1]] if span else ""}]
     keys = (("dose", "actual_dose"), ("freq", "actual_frequency"), ("onset", "onset"),
             ("measured_on", "measured_on"), ("condition", "condition"))
-    dose_unrecorded = (category == "medications" and item.get("dose") is not None
-                       and medication_source_dose_unrecorded(body, name,
-                           evidence=body[span[0]:span[1]] if span else None, evidence_span=span))
+    dose_issue = medication_dose_issue(item, body) if category == "medications" else None
     if span:
         quote = body[span[0]:span[1]]
         for raw_key, key in keys:
-            if raw_key == "dose" and dose_unrecorded:
+            # An OCR scan consumes the quoted amount and its full context as
+            # in 1.5.1. Only the patient display separates the daily amount.
+            if raw_key == "dose" and (dose_issue == "unrecorded"
+                                      or dose_issue == "daily_total" and source != "attachment_ocr"):
                 continue
             value = item.get(raw_key)
             inner = locate_quote_span(quote, value) if isinstance(value, str) and value else None
@@ -632,9 +791,18 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
             "posted_at": message.get("posted_at"), "source": source, "reported": dict(item)}
     temporal = (annotate(fact, body) if span else
                 {"subject": item.get("subject", "unknown"), "period": "unknown", "unknown": True})
-    if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span or dose_unrecorded
-            or message.get("body_state") not in (None, "full")
+    if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span
+            or dose_issue == "unrecorded" or message.get("body_state") not in (None, "full")
             or span and name_span is None):
         temporal["unknown"] = True
+    if dose_issue == "daily_total":
+        fact["dose_scope"] = "daily"
+    # A quote can end immediately before a denial or question in the source.
+    # Only close the assertion at a real boundary. Never extend stored evidence.
+    if (category == "medications" and span
+            and (re.match(r"[ \t　]*[」』]", body[span[1]:]) or
+                 not re.search(r"[。．！!;；\n]\s*$", quote)
+                 and not re.match(r"[ \t　]*(?:$|[。．！!;；\n])", body[span[1]:]))):
+        fact["open_medication_quote"] = True
     fact["temporal"] = temporal
     return fact

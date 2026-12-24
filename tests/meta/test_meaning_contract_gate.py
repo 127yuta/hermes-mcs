@@ -84,6 +84,34 @@ def test_an_explicit_decision_lets_the_fingerprint_move_and_lists_it(repo, chang
     assert "moved: shared.CODES" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("decision", [{"note": "constants_changed"}, {"version": 2}])
+def test_main_check_a_decision_covers_its_merge_only(repo, decision):
+    check = ["gate", repo.base, "--since-release"]
+    version = decision.get("version", 1)
+    repo(("a", "b"), **decision)
+    assert gate.main(check) == 0
+    repo(("a", "b", "c"), version=version)
+    assert gate.main(check) == 1
+    repo(("a", "b", "c"), version=version, body="return 1")
+    assert gate.main(check) == 1  # an unrelated push must not close the issue
+    repo(("a", "b"), version=version)
+    assert gate.main(check) == 0  # remove only the undeclared move
+    repo(("a",))
+    assert gate.main(check) == 0  # back to the release itself
+
+
+def test_main_check_a_later_decision_cannot_hide_an_earlier_move(repo):
+    check = ["gate", repo.base, "--since-release"]
+    repo(("a", "b"), note="constants_changed")
+    repo(("a", "b", "c"))
+    repo(("a", "b", "c", "d"), version=2)
+    assert gate.main(check) == 1
+    repo(("a", "b"))
+    assert gate.main(check) == 0
+    repo(("a", "b", "d"), version=2)
+    assert gate.main(check) == 0
+
+
 def test_a_change_that_only_moves_a_configured_installation_fails(repo):
     repo(omitted="upgrade_scope", note="unchanged")
     assert gate.main(["gate", repo.base]) == 1

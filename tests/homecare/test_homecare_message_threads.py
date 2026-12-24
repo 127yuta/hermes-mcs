@@ -14,7 +14,7 @@ import homecare_records
 import homecare_store
 import homecare_tasks
 import local_chat_homecare as hc
-from homecare_notification_testkit import REGISTRY, _setup_tenant, _sqlite_work, patient, staff
+from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient, staff
 from homecare_notification_testkit import db as db  # noqa: F401
 
 
@@ -32,7 +32,7 @@ def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):
         homecare_messages.pin(db, mid, True, actor=recipient, version=stale)
     task = homecare_tasks.create(db, {"title": "合成作業", "project_id": 101, "checklist": ["確認"]}, actor=author)
     with pytest.raises(ValueError, match="not_found"):
-        homecare_tasks.toggle_check(db, task["task_id"], 1, True, actor=author,
+        _saved(homecare_tasks.toggle_check_tx, db, task["task_id"], 1, True, actor=author,
                                     version=task["version"] + 1, allowed_projects=set())
     assert homecare_messages.detail(db, mid, actor=author)["version"] == message["version"]
     assert homecare_tasks.detail(db, task["task_id"], actor=author)["version"] == task["version"]
@@ -321,7 +321,7 @@ def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate
 @pytest.mark.parametrize("assignments, category", [(True, "task_assigned"), (False, "mention")])
 def test_reassignment_only_suppresses_a_mention_when_delivered(db, assignments, category):
     creator, assignee, replacement, pid = _setup_tenant(db)
-    homecare_notifications.update_prefs(db, {"tasks": assignments, "mentions": True}, actor=replacement)
+    _saved(homecare_notifications.update_prefs_tx, db, {"tasks": assignments, "mentions": True}, actor=replacement)
     task = homecare_tasks.create(db, {"title": "合成", "assignee_staff_id": assignee, "patient_id": pid}, actor=creator)
     updated = homecare_tasks.update(
         db, task["task_id"], {"version": task["version"], "assignee_staff_id": replacement,
@@ -552,9 +552,10 @@ def test_inconsistent_reply_is_hidden_in_every_thread_reference(db, mismatch):
         with pytest.raises(ValueError, match="not_found"):
             homecare_messages.ack(db, child, actor=actor)
         with pytest.raises(ValueError, match="not_found"):
-            homecare_notifications.toggle_bookmark(db, "message", child, actor=actor)
+            _saved(homecare_notifications.toggle_bookmark_tx, db, "message", child, actor=actor)
         hidden = homecare_tasks.detail(db, task["task_id"], actor=actor)
         assert hidden["source_message_id"] is None and hidden["source_message_label"] is None
+    assert not homecare_notifications.listing(db, actor=author, query="合成返信")["items"]
     assert not homecare_messages.listing(db, actor=author, only_mentions=True)["items"]
     if mismatch != "cycle":
         thread = homecare_messages.detail(db, parent, actor=author)
@@ -570,11 +571,11 @@ def test_reply_bookmarks_and_task_sources_follow_the_root_recipients_and_scope(d
     values = {"title": "合成タスク", "source_message_id": mid}
     task = homecare_tasks.create(db, values, actor=author, allowed_projects={101})
     assert task["project_id"] == 101 and task["source_message_label"] == "合成返信"
-    assert homecare_notifications.toggle_bookmark(db, "message", mid, actor=reader, allowed_projects={101})["bookmarked"]
+    assert _saved(homecare_notifications.toggle_bookmark_tx, db, "message", mid, actor=reader, allowed_projects={101})["bookmarked"]
 
     def denied(actor, scope):
         with pytest.raises(ValueError, match="not_found"):
-            homecare_notifications.toggle_bookmark(db, "message", mid, actor=actor, allowed_projects=scope)
+            _saved(homecare_notifications.toggle_bookmark_tx, db, "message", mid, actor=actor, allowed_projects=scope)
         with pytest.raises(homecare_records.InvalidFields) as exc:
             homecare_tasks.create(db, values, actor=actor, allowed_projects=scope)
         assert exc.value.fields == ["source_message_id"]
@@ -651,7 +652,7 @@ def test_revoked_direct_participant_excluded_from_reply_alerts_and_duty_rotation
 
     # 5. Validation edge cases: invalid quiet_start raises InvalidFields (not KeyError); empty string snooze minutes rejected
     with pytest.raises(records.InvalidFields) as exc_prefs:
-        homecare_notifications.update_prefs(db, {"quiet_start": "25:00"}, actor=s2)
+        _saved(homecare_notifications.update_prefs_tx, db, {"quiet_start": "25:00"}, actor=s2)
     assert "quiet_start" in exc_prefs.value.fields
 
     s2_notif = homecare_notifications.listing(db, actor=s2)["items"][0]["notification_id"]
@@ -779,7 +780,7 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
 
     # When task alerts are disabled (`tasks=False`) but `mentions=True`, mentioning the assignee or a colleague
     # in a high-priority unassigned task still delivers 1 mention alert; when both are enabled, assignee gets 1 alert (no duplicate).
-    homecare_notifications.update_prefs(db, {"tasks": False, "mentions": True}, actor=s2)
+    _saved(homecare_notifications.update_prefs_tx, db, {"tasks": False, "mentions": True}, actor=s2)
     s2_before_off = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
     t_assigned_mention = homecare_tasks.create(
         db,
@@ -798,7 +799,7 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     assert sorted(n["entity_id"] for n in s2_after_off) == sorted(
         [t_assigned_mention["task_id"], t_unassigned_high["task_id"]])
     assert all(n["category"] == "mention" for n in s2_after_off)
-    homecare_notifications.update_prefs(db, {"tasks": True, "mentions": True}, actor=s2)
+    _saved(homecare_notifications.update_prefs_tx, db, {"tasks": True, "mentions": True}, actor=s2)
     s2_before_on = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
     homecare_tasks.create(
         db,

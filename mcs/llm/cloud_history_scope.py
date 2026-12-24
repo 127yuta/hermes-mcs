@@ -12,7 +12,7 @@ from mcs_util import payload_hash, strict_json
 
 def capture_history_tx(db, command_id, now, *, continuous=False):
     """Record the history scope within the human resume receipt transaction."""
-    from inference_dependency_loss import source_binding
+    from inference_dependency_loss import SOURCE_BINDING_COLUMNS, source_binding_from_columns
     if not db.in_transaction:
         raise RuntimeError("cloud_history_transaction_required")
     if continuous:
@@ -24,7 +24,8 @@ def capture_history_tx(db, command_id, now, *, continuous=False):
         return
     sources = {}
     cutoff = now - 600
-    for count, row in enumerate(db.execute("SELECT project_id,message_id FROM messages m "
+    for count, row in enumerate(db.execute("SELECT m.project_id,m.message_id," + SOURCE_BINDING_COLUMNS
+            + " FROM messages m "
             "WHERE m.first_seen IS NOT NULL AND m.first_seen<=? "
             "AND (m.notified_at IS NULL OR m.notified_at<=?) "
             "AND NOT EXISTS (SELECT 1 FROM message_revisions r "
@@ -32,7 +33,7 @@ def capture_history_tx(db, command_id, now, *, continuous=False):
             (cutoff, cutoff, cutoff)), 1):
         if count > 100000:
             raise ValueError("cloud_history_scope_too_large")
-        binding = source_binding(db, row[0], row[1])
+        binding = source_binding_from_columns(row[2:])
         if binding is not None:
             sources[f"{row[0]}:{row[1]}"] = binding
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
@@ -41,30 +42,40 @@ def capture_history_tx(db, command_id, now, *, continuous=False):
 
 
 @lru_cache(maxsize=2)
-def _history_sources(raw):
-    if not isinstance(raw, str) or len(raw) > 16 * 1024 * 1024:
-        return {}
+def _parsed_history(raw):
+    """Share the parsed fixed list, never the decision about a live control or receipt."""
     try:
         doc = strict_json(raw)
-        sources = doc.get("sources")
-        if type(doc.get("version")) is not int or doc.get("version") != 1 or not isinstance(sources, dict):
-            return {}
-        if any(not isinstance(k, str) or re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", k) is None
-               or not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None
-               for k, v in sources.items()):
-            return {}
-        return sources
     except (ValueError, TypeError, AttributeError, RecursionError):
-        return {}
+        return None, None
+    if not isinstance(doc, dict):
+        return None, None
+    sources = doc.get("sources")
+    if type(doc.get("version")) is not int or doc.get("version") != 1 or not isinstance(sources, dict):
+        return doc, None
+    if any(not isinstance(k, str) or re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", k) is None
+           or not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None
+           for k, v in sources.items()):
+        return doc, None
+    doc["sources"] = MappingProxyType(sources)
+    return doc, doc["sources"]
 
 
-@lru_cache(maxsize=2)
+def _history_parts(raw):
+    # Reject oversized input before it can become a cache key.
+    if not isinstance(raw, str) or len(raw) > 16 * 1024 * 1024:
+        return None, None
+    return _parsed_history(raw)
+
+
+def _history_sources(raw):
+    sources = _history_parts(raw)[1]
+    return sources if sources is not None else {}
+
+
 def _history_document(raw):
-    try:
-        value = strict_json(raw)
-        return value if isinstance(value, dict) else None
-    except (ValueError, TypeError, AttributeError, RecursionError):
-        return None
+    doc = _history_parts(raw)[0]
+    return dict(doc) if doc is not None else None
 
 
 def _history_scope(db, scope):
@@ -75,10 +86,8 @@ def _history_scope(db, scope):
     if scope is None:
         return None
     raw, meta = scope
-    if not isinstance(raw, str) or len(raw) > 16 * 1024 * 1024:
-        return {}
     try:
-        doc = _history_document(raw)
+        doc, sources = _history_parts(raw)
         if isinstance(doc, dict) and type(doc.get("version")) is int and doc["version"] == 2:
             if not isinstance(meta, str) or len(meta) > 32768:
                 return {}
@@ -111,7 +120,7 @@ def _history_scope(db, scope):
             return None  # continuous scope, bounded by route and live source checks
     except (ValueError, TypeError, AttributeError, RecursionError):
         return {}
-    return _history_sources(raw)
+    return sources if sources is not None else {}
 
 
 def history_target_ready(db, project_id, message_id):
@@ -151,31 +160,29 @@ def history_thread_ready(db, project_id, message_id):
 
 def history_thread_allowed(db, project_id, message_id):
     """Require every prompt member to match the receipted history snapshot occurrence."""
-    scope = db.execute("SELECT content,meta FROM artifacts WHERE kind='cloud_history_scope' "
-                       "ORDER BY artifact_id DESC LIMIT 1").fetchone()
-    return _history_thread_allowed(db, project_id, message_id, _history_scope(db, scope))
+    with history_selection_check(db) as check:
+        return bool(check(project_id, message_id))
 
 
 def _history_thread_allowed(db, project_id, message_id, sources, bindings=None, root=None):
     """``root`` is the (root id,) row the caller already read in this snapshot."""
-    from inference_dependency_loss import UnbindableSource, source_binding
+    from inference_dependency_loss import UnbindableSource, thread_source_bindings
     target = root if root is not None else _thread_root(db, project_id, message_id)
-    if target is None:
+    if target is None or sources is not None and not sources:
         return False
-    members = db.execute("SELECT message_id FROM messages WHERE project_id=? "
-                         "AND (message_id=? OR parent_id=?)", (project_id, target[0], target[0])).fetchall()
-    for row in members:
-        try:
-            binding = source_binding(db, project_id, row[0])
-        except UnbindableSource:
-            # A stored value the occurrence digest cannot encode (a BLOB body,
-            # an infinite timestamp) has no binding: the thread is not admitted.
-            binding = None
-        if binding is None or sources is not None and sources.get(f"{project_id}:{row[0]}") != binding:
-            return False
-        if bindings is not None:
-            bindings.append((row[0], binding))
-    return bool(members)
+
+    def permitted(mid, binding):
+        return binding is not None and (sources is None or sources.get(f"{project_id}:{mid}") == binding)
+
+    try:
+        members = thread_source_bindings(db, project_id, target[0], accept=permitted)
+    except UnbindableSource:
+        return False
+    if not members:
+        return False
+    if bindings is not None:
+        bindings.extend(members)
+    return True
 
 
 def history_thread_snapshot(db, project_id, message_id):
@@ -189,7 +196,6 @@ def history_thread_snapshot(db, project_id, message_id):
         bindings = []
         if not _history_thread_allowed(db, project_id, message_id, sources, bindings):
             return None
-        bindings.sort()
         return payload_hash({'scope_id': scope[0], 'project_id': project_id,
                              'target_id': message_id, 'members': bindings})
     finally:
@@ -220,8 +226,7 @@ def history_selection_check(db):
     active = [True]
     try:
         scope = anchor.fetchone()
-        resolved = _history_scope(db, None if scope[0] is None else (scope[1], scope[2]))
-        sources = None if resolved is None else MappingProxyType(dict(resolved))
+        sources = _history_scope(db, None if scope[0] is None else (scope[1], scope[2]))
         thread_results = {}
 
         def check(pid, mid):

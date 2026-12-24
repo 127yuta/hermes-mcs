@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者が見つからないときに検索語を残して探し直せるように",
+  "summary": "患者IDやMCS IDで検索して候補が0人のときは、その場で「IDの一部で探す」を選べます。患者の条件やステーションで絞り込んでいる場合は、検索語や並び順、連携状態を保ったまま絞り込みを解除できます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "スマートフォンでは検索欄に1行を使い、数字を入力して「ID部分一致」が表示されても、下のボタンや候補がずれにくくなりました。",
+    "IDは最初に全桁で照合します。部分一致に切り替えたり絞り込みを解除したりして候補が1人になっても、自動では開きません。閲覧できる患者の範囲は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/app.js", "mcs/views/local_chat/boot.js", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/style.css", "docs/guides/LOCAL_CHAT.md"]
+}

@@ -24,13 +24,30 @@ POSTED = "2026-01-01T09:00:00+09:00"
 def test_next_prompt_builders_preserve_existing_cloud_cache_head_bytes():
     extract_llm_prompts.gen12_prompt_heads()
     extract_llm_prompts.gen12_repair_head()
-    # Fixed cloud batch prefixes and the existing repair prefix, from the X6a baseline.
+    # Generation 13 shares the evidence rules across first-pass, batch and correction prompts.
     heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
     assert tuple(sha256(head.encode("utf-8")).hexdigest() for head in heads) == (
-        "f86fa5fbfb2b98996e36dc07a2ffa88e48324a6b51fec9c7514ab7bb5ac2ec2b",
-        "f250be4a789460c0e836e8660b13db5b7ca76e7ee7917becbc88cec0d64ad270",
-        "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77",
+        "58afe9998de7f49c3def9b5b8e31e3fbc795068e90df21affea5dd4759181b47",
+        "f9f910e1229c36c62a29dd6ac76e4e8f48cd974055bcf87c4713868b0d564d3d",
+        "da75ef0afc86a3f23d879c48b569a437e7518dea13405151052ba5e17ada27ac",
     )
+
+
+def test_extraction_and_repair_require_the_same_evidence_as_the_schema():
+    import extract_schema
+
+    heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
+    fields = ("subject", "status", "negated", "evidence")
+    for key in ("meds", "symptoms"):
+        required = extract_schema.SCHEMA["schema"]["properties"][key]["items"]["required"]
+        assert set(fields) <= set(required)
+    for head in (*heads, extract_llm_prompts._prompt_head([1])):
+        assert head.count("/".join(fields) + "必須") == 1
+        assert head.count("残薬や質問だけで服用中としない") == 1
+        assert head.count("同じ薬の訂正も引用。") == 1
+        assert "residual_quantity" in head
+        assert head.count("conditionとevidenceに測定の前提と数値条件を含める") == 1
+        assert head.count("summary・pointsは抽出項目の根拠に合わせ、対象者・時期・否定・条件を保つ") == 1
 
 
 def test_single_batch_repair_share_fixed_leading_bytes(monkeypatch):

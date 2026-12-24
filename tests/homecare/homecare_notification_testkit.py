@@ -20,6 +20,12 @@ def db(tmp_path):
     connection.close()
 
 
+def _saved(operation, db, *args, **kwargs):
+    """Run one write in its own transaction, as the API does."""
+    with homecare_store.transaction(db):
+        return operation(db, *args, **kwargs)
+
+
 def _setup_tenant(db):
     s1 = first_staff(db, name="合成管理者A")["staff_id"]
     s2 = staff(db, s1, name="合成職員B")["staff_id"]

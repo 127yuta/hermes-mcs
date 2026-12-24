@@ -57,25 +57,19 @@ def _no_next(db, registry, today, actives):
     return out
 
 
+def _declared_rule(code, meta):
+    """A module's rule is declared as its label alone or as a label with a weight; the code stands in for no label."""
+    meta = meta if isinstance(meta, dict) else {"label": meta}
+    label, priority = meta.get("label"), meta.get("priority")
+    return {"label": label if isinstance(label, str) and label else code,
+            "priority": priority if priority in ("high", "normal") else "normal"}
+
+
 def _module_rules(registry):
     """Rule metadata declared by core and enabled modules."""
     rules = {code: {"label": rule["label"], "priority": rule["priority"]} for code, rule in RULES.items()}
-    if registry is None:
-        return rules
-    for module in getattr(registry, "modules", ()):
-        declared = getattr(module, "notices", None)
-        if not isinstance(declared, dict):
-            continue
-        for code, meta in declared.items():
-            if not isinstance(code, str) or not code.startswith(f"{module.name}."):
-                continue
-            if isinstance(meta, dict):
-                label = meta.get("label") if isinstance(meta.get("label"), str) else code
-                priority = meta.get("priority") if meta.get("priority") in ("high", "normal") else "normal"
-            else:
-                label = meta if isinstance(meta, str) else code
-                priority = "normal"
-            rules[code] = {"label": label, "priority": priority}
+    for module in registry.modules if registry is not None else ():
+        rules.update((code, _declared_rule(code, meta)) for code, meta in module.notices.items())
     return rules
 
 
@@ -85,21 +79,15 @@ def _module_notices(db, registry, today):
     if registry is None:
         return [], []
     out, unavailable = [], []
-    for module in getattr(registry, "modules", ()):
-        if getattr(module, "name", None) == "core":
+    for module in registry.modules:
+        hook = getattr(module.api, "notices", None)
+        if hook is None:
             continue
-        hook = getattr(getattr(module, "api", None), "notices", None)
-        if not callable(hook) and callable(getattr(module, "notices", None)):
-            hook = module.notices
-        if not callable(hook):
-            continue
-        declared = getattr(module, "notices", None)
-        declared_dict = declared if isinstance(declared, dict) else {}
         try:
             items = hook(db, today)
         except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
             items = None
-        problem = {"module": module.name, "label": getattr(module, "label", None) or module.name}
+        problem = {"module": module.name, "label": module.label}
         if not isinstance(items, (list, tuple)):
             unavailable.append(problem)
             continue
@@ -111,7 +99,7 @@ def _module_notices(db, registry, today):
             rule = item.get("rule")
             if not isinstance(rule, str) or not rule.startswith(prefix):
                 continue
-            if declared_dict and rule not in declared_dict:
+            if module.notices and rule not in module.notices:
                 continue
             patient_id = item.get("patient_id")
             if type(patient_id) is not int or patient_id <= 0:
@@ -119,14 +107,11 @@ def _module_notices(db, registry, today):
             key = item.get("key")
             if not isinstance(key, str) or not key:
                 continue
-            meta = declared_dict.get(rule)
-            default_label = meta.get("label") if isinstance(meta, dict) else meta
-            default_priority = meta.get("priority") if isinstance(meta, dict) else "normal"
-            priority = item.get("priority", default_priority)
+            declared = _declared_rule(rule, module.notices.get(rule))
+            priority = item.get("priority", declared["priority"])
             if priority not in ("high", "normal"):
                 priority = "normal"
-            label = item.get("label") if isinstance(item.get("label"), str) and item["label"] else (
-                default_label if isinstance(default_label, str) and default_label else rule)
+            label = item.get("label") if isinstance(item.get("label"), str) and item["label"] else declared["label"]
             visit_id = item.get("visit_id")
             out.append({
                 "rule": rule,

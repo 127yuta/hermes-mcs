@@ -330,6 +330,28 @@ async function checkPrescriptionDrugSearch() {
     const posts = [];
     let answer = () => ({ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}});
     sandbox.csrfPost = async (path, body) => {posts.push([path, JSON.parse(JSON.stringify(body))]); return answer(path, body);};
+    const before = document.activeElement;
+    try {
+      const fromSearch = async (id, typing = false) => {
+        document.body.focus();
+        const target = run("searchListTarget")("adopted", id);
+        const opened = run("adoptedDrugsPanel")(() => true, async () => listing, target);
+        if (typing) opened.querySelector('[name="adopted_query"]').focus();
+        await settle();
+        return opened;
+      };
+      const selected = await fromSearch(6);
+      const hits = panel => panel.querySelectorAll("tr").filter(row => row.classList.contains("register-search-hit"));
+      const active = hits(selected)[0];
+      assert.ok(active && document.activeElement === active);
+      assert.match(content(active), /検索した採用薬[\s\S]*見本液（20mL1瓶）/);
+      assert.equal(hits(selected).length, 1);
+      assert.match(content(await fromSearch(3)), /検索した採用薬を現在の一覧で確認できませんでした/);
+      const busy = await fromSearch(6, true);
+      assert.equal(hits(busy).length, 0);
+      assert.equal(document.activeElement, busy.querySelector('[name="adopted_query"]'));
+      assert.deepEqual(posts, []);
+    } finally {document.activeElement = before;}
     const panel = run("adoptedDrugsPanel")(() => true);
     await settle();
     assert.deepEqual(panelReads, ["hc/pharmacy/adopted-drugs"]);
@@ -529,6 +551,92 @@ async function checkPrescriptionDrugSearch() {
 }
 const rxLineValues = lines => JSON.stringify(lines.map(line => [line.rp_no, line.drug_name, line.dosage.amount + line.dosage.unit, line.usage, line.days, line.times]));
 
+// A delayed 前回Do must neither replace the approved prescription nor hide the retry notice.
+async function checkPrescriptionDoDuringRetry() {
+  for (const delayed of ["copy", "failure", "sources"]) {
+    const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+    try {
+      sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+      const previous = rxPreviousRecord(), page = {items: [previous], previous: [previous], more: false};
+      let release;
+      h.answers["hc/pharmacy/prescriptions"] = ({id}) => {
+        const wait = delayed === "sources" ? !id : id;
+        if (!wait) return page;
+        return new Promise((resolve, reject) => {
+          release = () => delayed === "failure" ? reject(new Error("合成の読込失敗")) : resolve(page);
+        });
+      };
+      const saved = [];
+      const form = h.run("rxForm")(1, null, record => saved.push(record), delayed === "sources" ? {doFrom: previous} : {});
+      await settle();
+      await rxFillLine(h, form, rxElectronicLine("合成薬一"));
+      const issued = form.querySelector('[name="issued_on"]');
+      h.type(form, "2026-12-19", issued);
+      const reading = delayed === "sources" ? null : form.querySelector(".rx-do").onclick();
+      await settle();
+      assert.equal(typeof release, "function");
+      h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+      await form.onsubmit({preventDefault() {}});
+      const decisions = h.reviews.length;
+      const retry = form.querySelector(".rx-resend");
+      assert.ok(!retry.hidden && !retry.disabled);
+      release();
+      await reading;
+      await settle();
+      assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成薬一");
+      assert.equal(issued.value, "2026-12-19");
+      assert.match(content(form), /登録結果が不明です/);
+      assert.equal(h.reviews.length, decisions);
+      assert.equal(h.created().length, 1);
+      delete h.writes["pharmacy/prescription.create"];
+      await retry.onclick();
+      assert.equal(h.created().length, 2);
+      assert.deepEqual(h.created()[1][1], h.created()[0][1]);
+      assert.equal(saved.length, 1);
+    } finally {sandbox.crypto = crypto; h.restore();}
+  }
+}
+
+async function checkPrescriptionCollapsedRegistration() {
+  for (const change of ["collapsed", "patient", "actor", "scope", "detached"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      let finish, stored, notifications = 0;
+      const read = async kind => kind === "hc/pharmacy/sources" ? {items: [], candidates: []} :
+        {items: stored ? [stored] : [], previous: [], more: false};
+      const card = h.run("rxHistory")(1, () => true, () => {notifications++;}, read);
+      await settle();
+      const toggle = button(card, "＋ 処方を受け付ける");
+      toggle.onclick();
+      const form = card.querySelector(".rx-form");
+      await rxFillLine(h, form, rxElectronicLine("合成薬一"));
+      h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+      h.writes["pharmacy/prescription.create"] = body => new Promise(resolve => {
+        finish = () => {
+          stored = {...body.values, prescription_id: 10, version: 1};
+          resolve({ok: true, data: {record: stored}});
+        };
+      });
+      const saving = form.onsubmit({preventDefault() {}});
+      await settle();
+      toggle.onclick();
+      assert.equal(card.querySelector(".hc-adder").hidden, true);
+      if (change === "patient") h.model.patient = 2;
+      if (change === "actor") h.model.actor = 9;
+      if (change === "scope") h.model.scopeResolved = {};
+      if (change === "detached") form.remove();
+      finish();
+      await saving;
+      await settle();
+      const same = change === "collapsed";
+      assert.equal(notifications, same ? 1 : 0);
+      assert.equal(Boolean(button(card, "登録した処方を調剤ボードで開く")), same);
+      assert.equal(Boolean(card.querySelector(".rx-record")), same);
+      if (same) assert.doesNotMatch(content(card), /処方の記録はまだありません/);
+    } finally {h.restore();}
+  }
+}
+
 async function checkPrescriptionPendingRegistration() {
   const start = async (h, form, drug) => {
     await rxFillLine(h, form, rxElectronicLine(drug));
@@ -571,7 +679,7 @@ async function checkPrescriptionPendingRegistration() {
     } finally {h.restore();}
   }
 
-  for (const change of ["none", "actor", "value", "cancelled", "denied", "noKey",
+  for (const change of ["none", "actor", "patient", "value", "cancelled", "denied", "noKey",
       "missingActor", "wrongActor", "missingTime", "zeroTime", "storage_unavailable", "access_log_unavailable"]) {
     const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
     try {
@@ -613,10 +721,11 @@ async function checkPrescriptionPendingRegistration() {
       assert.ok(original.confirm_periods);
       assert.match(original.request_key, /^[0-9]{13}-00000000-0000-4000-8000-000000000001$/);
       if (change === "actor") h.model.actor = 9;
+      if (change === "patient") h.model.patient = 2;
       if (change === "value") h.type(form, "2", form.grid.rows()[0].inputs.amount);
       let retrying = retry.onclick();
       await settle();
-      if (change === "actor" || change === "value") {
+      if (["actor", "patient", "value"].includes(change)) {
         await retrying;
         assert.ok(retry.hidden && save.disabled);
         assert.equal(h.created().length, 1);
@@ -1132,6 +1241,8 @@ async function checkPrescriptionCopySafety() {
 
 module.exports = [
   collected("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch),
+  whenPharmacy(collected("checkPrescriptionDoDuringRetry", checkPrescriptionDoDuringRetry)),
+  whenPharmacy(collected("checkPrescriptionCollapsedRegistration", checkPrescriptionCollapsedRegistration)),
   whenPharmacy(collected("1084-2 checkPrescriptionPendingRegistration", checkPrescriptionPendingRegistration)),
   whenPharmacy(collected("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry)),
   whenPharmacy(collected("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules)),

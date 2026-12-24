@@ -142,18 +142,22 @@ def _restore_files(rows, target: Path) -> dict:
     stores = [Path(local_backup.FILES_BACKUP_DIR), Path(local_backup.HOMECARE_FILES_DIR)]
     restored = missing = 0
     dest_dir = target / "homecare_files"
-    placed = set()
+    placed = {}
+    missing_shas = set()
     for sha, size in rows:
         if sha in placed:
+            if placed[sha] != size:
+                missing_shas.add(sha)
             continue
         try:
             content = _content(stores, sha, size)
             dest_dir.mkdir(mode=0o700, exist_ok=True)
             publish_new_bytes(dest_dir / sha, content)
-            placed.add(sha)
+            placed[sha] = size
             restored += 1
         except (OSError, ValueError):
-            missing += 1
+            missing_shas.add(sha)
+    missing = len(missing_shas)
     return {"files_restored": restored, "files_missing": missing}
 
 

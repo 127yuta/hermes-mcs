@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "薬の検索で数字と単位が別々に一致する問題を修正",
+  "summary": "薬剤辞書や採用薬で「5 mg」と入力しても、「15mg/5mL」だけの薬は出ません。複数の薬がある処方では、一致した規格の周りを抜粋します。",
+  "upgrade": "更新後にケアボードを開き直してください。保存済みの処方や辞書はそのまま使えます。",
+  "details": [
+    "処方の入力候補も同じ方法で探します。「.5mg」と「0.5mg」は同じ規格として扱い、「5mg」と区別します。単位は換算しません。"
+  ],
+  "refs": [
+    "mcs/core/care_search.py",
+    "mcs/medications/drug_catalog.py",
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "tests/medications/test_drug_catalog.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

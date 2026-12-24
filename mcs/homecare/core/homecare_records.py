@@ -12,10 +12,10 @@ from homecare_store import Conflict, audit, transaction
 from mcs_util import canonical, positive
 from site_time import JST
 
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
-_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
-_WEEKDAYS = re.compile(r"[0-6](,[0-6])*")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
+_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])", re.ASCII)
+_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]", re.ASCII)
+_WEEKDAYS = re.compile(r"[0-6](,[0-6])*", re.ASCII)
 _PHONE = re.compile(r"^[0-9+\-() ]*$")
 _POSTAL = re.compile(r"^([0-9]{3}-?[0-9]{4})?$")
 # Dashes a Japanese keyboard produces in a number; NFKC alone leaves them as they are.
@@ -26,11 +26,14 @@ EARLIEST_BIRTH = "1900-01-01"
 STAFF_FIELDS = ("name", "kana", "tailscale_login", "admin", "active", "qualifications")
 # The legacy keyperson_* columns stay in the table unread; key persons live in patient_keypersons now.
 PATIENT_FIELDS = {
-    "name": 60, "kana": 60, "birth_date": None, "postal_code": 8, "address": 200, "residence": 100,
+    "name": 60, "kana": 60, "birth_date": None, "sex": None, "postal_code": 8, "address": 200, "residence": 100,
     "phone": 20, "preferred_contact": None, "contact_phone": 20, "contact_note": 200, "access_note": 500,
     "caution_note": 500, "status": None}
 CONTACTS = ("patient", "keyperson", "facility", "other")
 STATUSES = ("active", "suspended", "ended")
+# 性別は男性・女性の2つと、未登録（NULL）。未登録をどちらかに決め込まない。
+SEXES = ("male", "female")
+SEX_LABELS = {"male": "男性", "female": "女性", None: "未登録"}
 
 
 def calendar_date(value):
@@ -56,6 +59,11 @@ def month_bounds(year_month):
     first = date.fromisoformat(f"{year_month}-01")
     following = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
     return first.isoformat(), (following - timedelta(days=1)).isoformat()
+
+
+def week_start(day, first_day=0):
+    """The first ``YYYY-MM-DD`` of the week holding ``day`` (a date); ``first_day`` is numbered as ``weekday()``."""
+    return date.fromordinal(max(1, day.toordinal() - (day.weekday() - first_day) % 7)).isoformat()
 
 
 def clock_time(value):
@@ -172,6 +180,11 @@ def _clean_patient(values, *, awaiting_phone=False, held_birth=None):
             EARLIEST_BIRTH <= birth <= datetime.now(JST).date().isoformat())):
         bad.append("birth_date")
     row["birth_date"] = birth
+    # 消すのは空文字と None だけ。ほかの値（偽・0・空の並びなど）は未登録として黙って消さず、断る。
+    sex = values.get("sex")
+    row["sex"] = None if sex is None or sex == "" else sex
+    if row["sex"] is not None and (not isinstance(sex, str) or sex not in SEXES):
+        bad.append("sex")
     row["preferred_contact"] = values.get("preferred_contact", "patient")
     if row["preferred_contact"] not in CONTACTS:
         bad.append("preferred_contact")
@@ -213,12 +226,12 @@ def page(fetch, params, *, size):
 
 def record_id(value):
     """A positive integer id from JSON or a query string; anything else is a bad request."""
-    if isinstance(value, str) and value.isdecimal():
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
         try:
             value = int(value)
         except ValueError:
             raise ValueError("bad_request") from None
-    if not positive(value):
+    if not positive(value) or value > 2**63 - 1:
         raise ValueError("bad_request")
     return value
 
@@ -295,15 +308,6 @@ def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     if row is None or active and not row["active"]:
         raise ValueError("not_found")
     require_same_version(row, expected_version, optional=True)
-
-
-def staff_for_login(db, login):
-    """The active staff member a Tailscale login belongs to: ``{"staff_id", "name", "admin"}``, or None."""
-    if not isinstance(login, str) or not login.strip():
-        return None
-    row = db.execute("SELECT staff_id, name, admin FROM staff WHERE tailscale_login=? AND active=1",
-                     (login.strip().lower(),)).fetchone()
-    return None if row is None else {**dict(row), "admin": bool(row["admin"])}
 
 
 def get(db, kind, record_id):

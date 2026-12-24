@@ -69,6 +69,7 @@ def _work_overview(u):
     """Lane A: build the patient's overview from the scanned facts, reusing a current one and auditing it when required."""
     ledger, cfg, pid, snapshot, meta, workday_id, now = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id, u.now
     generation_plan, quality_required = u.generation_plan, u.quality_required
+    u.cloud_wait_unit = patient_context_refresh_readiness._overview_wait_unit(snapshot, u.frozen_scan_sig)
     u.guard_summary_sources()
     if patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
         borrowed = ledger.db.in_transaction
@@ -255,6 +256,8 @@ def _work_sources(u):
     scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
     usable_sources = [candidate for candidate in snapshot["sources"] if context_plan.source_usable(candidate)]
     rescan_targets = snapshot.get("_rescan_targets") or {}
+    # Sources whose request was refused before sending and still waits: the next one is taken instead.
+    waiting = snapshot.get("_cloud_waiting") or frozenset()
     entries = []
     for index, candidate in enumerate(usable_sources):
         key = context_plan.source_key(candidate)
@@ -271,7 +274,7 @@ def _work_sources(u):
             source_order = (1, 0, index)
         else:
             source_order = (0, -(candidate.get('parent_message_id') or candidate.get('message_id') or 0), index)
-        if ordinary:
+        if ordinary and (lane != "B" or key not in waiting):
             entries.append((0 if reopened else 1, source_order, candidate, stored, None))
             continue
         due = rescan_targets.get(key)
@@ -295,6 +298,7 @@ def _work_sources(u):
         meta["source_sig"] = context_plan.source_signature(u.source)
         u.selected_source = u.source
         u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
+        u.cloud_wait_unit = patient_context_refresh_readiness._scan_wait_unit(candidate, rescan=due is not None)
         if due is not None:
             hidden = due.get("hidden")
             u.rescan = True
@@ -385,9 +389,11 @@ def _retire_stray_rescan_unit(u, unit_key):
         try:
             ledger.db.execute(
                 "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
-                "WHERE kind=? AND project_id=? AND json_extract(meta,'$.unit_key')=? "
+                "WHERE kind=? AND project_id=? AND "
+                + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+                + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key')=? "
                 "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
-                "AND json_extract(meta,'$.invalidated') IS NOT 1",
+                "AND json_extract(meta,'$.invalidated') IS NOT 1 ELSE 0 END",
                 (patient_context_refresh_state.CHUNK_RESCAN, pid, unit_key, u.rescan_signal_key))
             ledger.db.commit()
         except BaseException:
@@ -492,7 +498,14 @@ def _work_audit(u):
             source_rescan_key=u.rescan_signal_key if u.rescan else None)
     if quality_status not in ("passed", "skipped"):
         u.result = None
-        if quality_status == "unknown" and quality_result is not None:
+        if quality_status in ("unknown", "deferred") and "repair_stopped" in (quality_result or {}):
+            # The begun repair cannot be sent and no retry changes that: it waits for a changed
+            # input or setting, or for the next day, when a cap or a stop may have ended.
+            u.cloud_refusal = quality_result["repair_stopped"] or u.cloud_refusal
+            u.source_quality_unknown_held = True
+            u.source_quality_reask_at = patient_context_refresh_state.workday_window(
+                patient_context_refresh_state.time.time())[1]
+        elif quality_status == "unknown" and quality_result is not None:
             import semantic_runtime
             # Only a request outcome that stays unknown waits for a changed input, or until a
             # request of it left without an answer may be asked once more.

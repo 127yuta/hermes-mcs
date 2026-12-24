@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "患者情報から元の訪問や会議に戻る",
+  "summary": "訪問予定の一覧や時間表から患者情報を開くと、「訪問予定に戻る」で元の予定を探し直さずに確認できます。戻る際は予定を読み直し、元の予定を確認できないときはその旨を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "時間表で開いた予定は、開始予定のない行を隠す設定を引き継いで表示します。",
+    "患者、操作者、表示範囲を変更した後は、前の患者の予定に移動しません。",
+    "読み込み中にスクロールしたり、別の場所を操作したりしたときは、訪問予定やお知らせに自動で移動しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

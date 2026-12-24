@@ -148,6 +148,95 @@ def test_pharmacy_spacing_and_weekly_limit(db, world):
     assert isinstance(findings2, list)
 
 
+def _coverage(db, actor, pid, kind):
+    import pharmacy_coverages as coverages
+    coverages.create(db, {"patient_id": pid, "kind": kind, "care_level": "要介護3" if kind == "care" else "",
+                          "started_on": "2020-01-01", "ended_on": "", "cert_valid_until": "",
+                          "confirmed_on": "2020-01-01", "confirmed_method": "card", "note": ""}, actor=actor)
+
+
+def _exception(db, actor, pid):
+    import pharmacy_count_exceptions
+    with homecare_store.transaction(db):
+        pharmacy_count_exceptions.create_tx(db, pid, {"started_on": "2020-01-01"}, actor=actor)
+
+
+def _spacing(db, start, end):
+    import pharmacy_checks
+    return [(f["rule"], len(f["visits"])) for f in pharmacy_checks.run(db, REGISTRY, start, end)
+            if f["rule"].startswith("pharmacy_spacing")]
+
+
+@pytest.mark.parametrize("days, found", [
+    (("2027-01-03", "2027-01-04"), True), (("2027-01-09", "2027-01-10"), False),
+    (("2026-12-27", "2027-01-02"), True), (("2026-12-26", "2026-12-27"), False)])
+def test_medical_week_runs_sunday_to_saturday(db, world, days, found):
+    actor, pid = world
+    _coverage(db, actor, pid, "medical")
+    for day in days:
+        _visit(db, actor, pid, day, "10:00")
+    assert _spacing(db, "2026-12-01", "2027-01-31") == ([("pharmacy_spacing_medical_weekly", 2)] if found else [])
+
+
+@pytest.mark.parametrize("coverage, sunday_week", [("medical", True), ("care", False), (None, False)])
+def test_count_exception_uses_the_sunday_week_only_for_medical_insurance(db, world, coverage, sunday_week):
+    actor, pid = world
+    if coverage:
+        _coverage(db, actor, pid, coverage)
+    _exception(db, actor, pid)
+    for day in ("2027-01-03", "2027-01-04", "2027-01-05"):  # 日・月・火: 3回が同じ週なのは日曜始まりだけ
+        _visit(db, actor, pid, day, "10:00")
+    assert _spacing(db, "2027-01-01", "2027-01-31") == ([("pharmacy_spacing_exception", 3)] if sunday_week else [])
+    for day in ("2027-01-15", "2027-01-16", "2027-01-17"):  # 金・土・日: 3回が同じ週なのは月曜始まりだけ
+        _visit(db, actor, pid, day, "10:00")
+    assert _spacing(db, "2027-01-10", "2027-01-31") == ([] if sunday_week else [("pharmacy_spacing_exception", 3)])
+
+
+def _weekly(db, start="2027-01-01", end="2027-01-31"):
+    report = homecare_checks.run(db, REGISTRY, start, end)
+    return [[f for f in report[group] if f["rule"] == "pharmacy_weekly_limit"] for group in ("findings", "dismissed")]
+
+
+def test_staff_weekly_limit_counts_sunday_to_saturday(db, world):
+    actor, pid = world
+    for _ in range(40):
+        _visit(db, actor, pid, "2027-01-04", "10:00")
+    _visit(db, actor, pid, "2027-01-10", "10:00")  # 次の日曜は次の週
+    assert _weekly(db) == [[], []]
+    _visit(db, actor, pid, "2027-01-03", "10:00")
+    (found,), _ = _weekly(db)
+    assert found["target_key"] == f"week:{actor}:2027-01-03" and found["detail"]["count"] == 41
+
+
+def test_a_weekly_review_of_sunday_visits_alone_is_kept_from_the_monday_before(db, world):
+    actor, pid = world
+    for _ in range(41):
+        _visit(db, actor, pid, "2027-01-10", "10:00")
+    (found,), _ = _weekly(db)
+    assert found["target_key"] == f"week:{actor}:2027-01-10"
+    monday = f"week:{actor}:2027-01-04"  # 月曜始まりでは、日曜は前の月曜の週
+    homecare_checks.dismiss(db, found["rule"], monday, found["fingerprint"], note="合成の確認", actor=actor)
+    pending, (kept,) = _weekly(db)
+    assert pending == [] and kept["target_key"] == monday
+
+
+def test_a_weekly_review_saved_under_the_monday_is_kept_while_its_visits_are_the_same(db, world):
+    actor, pid = world
+    for _ in range(41):
+        _visit(db, actor, pid, "2027-01-04", "10:00")
+    (found,), _ = _weekly(db)
+    monday = f"week:{actor}:2027-01-04"
+    homecare_checks.dismiss(db, found["rule"], monday, found["fingerprint"], note="合成の確認", actor=actor)
+    pending, (kept,) = _weekly(db)
+    assert pending == [] and kept["target_key"] == monday
+    homecare_checks.restore(db, kept["rule"], kept["target_key"], actor=actor)
+    assert len(_weekly(db)[0]) == 1
+    homecare_checks.dismiss(db, found["rule"], monday, found["fingerprint"], note="合成の確認", actor=actor)
+    _visit(db, actor, pid, "2027-01-03", "10:00")  # 日曜が加わった並びは、確認した並びと違う
+    (again,), dismissed = _weekly(db)
+    assert again["target_key"] == f"week:{actor}:2027-01-03" and dismissed == []
+
+
 @pytest.mark.parametrize("rule, target_key, fingerprint, fields", [
     ("Bad Rule", "staff:1:2026-06-01", "0" * 16, ["rule"]), ("unassigned", "", "0" * 16, ["target_key"]),
     ("unassigned", "unassigned", "0" * 16, ["target_key"]), ("unassigned", "unassigned:1", "xyz", ["fingerprint"]),
@@ -279,6 +368,9 @@ def test_check_respects_scope_and_includes_meetings_within_the_visit(db, world):
     overlap, = [f for f in result["findings"] if f["rule"] == "staff_time_overlap"]
     assert overlap["hidden"] == 1 and "target_key" not in overlap and "review_version" not in overlap
     assert set(result["visits"]) == {own["visit_id"]}
+    target = result["visits"][own["visit_id"]]
+    assert (target["created_at"], target["version"]) == (own["created_at"], own["version"])
+    assert "address" not in target and "note" not in target
     assert all(row["patient_id"] == pid for row in result["visits"].values())
     full = _checks(db, params)["check"]
     conflict, = [f for f in full["findings"] if f["rule"] == "staff_meeting_overlap"]
@@ -358,3 +450,82 @@ def test_errands_do_not_stand_in_for_a_planned_visit_but_still_occupy_the_staff(
     assert {errand["visit_id"], visit["visit_id"]} <= set(overlap["visits"])
     # Beyond the generated appointments only the series itself remains, and it is an errand too.
     assert errand_series in missing("2032-02-02", "2032-02-02")[1]
+
+
+def test_an_errand_is_not_the_visit_of_the_period(db, world):
+    """集金の予定や集金の定期だけの患者は「期間内に訪問予定なし」に出る。職員の重なりには用件も入る。"""
+    actor, pid = world
+    params = {"start": "2027-01-11", "end": "2027-01-17"}
+    errand = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.task.collection"}
+    homecare_visits.create(db, REGISTRY, {**errand, "visit_date": "2027-01-13", "start_time": "10:00",
+                                          "status": "planned"}, actor=actor)
+    homecare_series.create(db, REGISTRY, {**errand, "rule": "weekly", "weekday": 4, "start_date": "2027-01-01"},
+                           actor=actor)
+
+    def rules():
+        return [f["rule"] for f in _checks(db, params)["check"]["findings"]]
+
+    assert "no_visits_in_period" in rules()
+    _visit(db, actor, pid, "2027-01-13", "10:15")
+    after = rules()
+    assert "no_visits_in_period" not in after and "staff_time_overlap" in after
+
+
+def test_overlapping_visits_and_commitments_across_the_year_boundary_keep_scope_and_dates(db, world):
+    import homecare_meetings
+    import homecare_schedule
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    day, tomorrow = "2026-12-31", "2027-01-01"
+    late = _visit(db, actor, pid, day, "23:45")
+    early = _visit(db, actor, other, tomorrow, "00:30")
+    _visit(db, actor, other, tomorrow, "01:30")
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": tomorrow,
+                                            "all_day": True, "title": "合成の休み"}, actor=actor)
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                                     "staff_ids": [actor], "start_time": "00:50", "end_time": "01:00", "travel_before": 10},
+                                    actor=actor)
+    full = homecare_checks.run(db, REGISTRY, day, tomorrow)
+    conflict, = [f for f in full["findings"] if f["rule"] == "staff_time_overlap"]
+    assert conflict["visits"] == [late["visit_id"], early["visit_id"]]
+    assert conflict["target_key"] == f"staff:{actor}:{day}:{late['visit_id']}"
+    scoped = homecare_checks.run(db, REGISTRY, day, tomorrow, patient_ids={pid})
+    assert "範囲外" not in str(scoped) and set(scoped["visits"]) == {late["visit_id"]}
+    findings = {f["rule"]: f for f in scoped["findings"]}
+    overlap = findings["staff_time_overlap"]
+    assert overlap["hidden"] == 1 and "target_key" not in overlap and "review_version" not in overlap
+    for rule in ("staff_event_overlap", "staff_meeting_overlap"):
+        assert findings[rule]["detail"]["dates"] == [tomorrow]
+        assert findings[rule]["detail"]["stop_window"] == [1425, 1485]
+    reverse = homecare_checks.run(db, REGISTRY, day, tomorrow, patient_ids={other})
+    shown, = [f for f in reverse["findings"] if f["rule"] == "staff_time_overlap"]
+    assert shown["visits"] == [early["visit_id"]] and shown["hidden"] == 1
+    assert shown["detail"] == {"staff_id": actor, "date": tomorrow} and "23:45" not in str(reverse)
+
+
+def test_an_untimed_visit_is_reported_only_against_a_whole_day_commitment(db, world):
+    import homecare_meetings
+    import homecare_schedule
+    actor, pid = world
+    leave, busy, talk = "2027-01-13", "2027-01-14", "2027-01-15"
+    made = {day: _visit(db, actor, pid, day, None)["visit_id"] for day in (leave, busy, talk)}
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": leave,
+                                            "all_day": True, "title": "合成の休み"}, actor=actor)
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.meeting", "event_date": busy,
+                                            "start_time": "10:00", "end_time": "11:00", "title": "合成の会議"}, actor=actor)
+    with homecare_store.transaction(db):
+        for day, times in ((busy, {"start_time": "13:00", "end_time": "14:00"}), (talk, {})):
+            homecare_meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": day,
+                                                            "staff_ids": [actor], **times}, actor=actor)
+    check = _checks(db, {"start": leave, "end": talk})["check"]
+    found = {f["rule"]: f for f in check["findings"] if f["rule"] in ("staff_event_overlap", "staff_meeting_overlap")}
+    assert len(found) == sum(f["rule"] in found for f in check["findings"]) == 2
+    event, meeting = found["staff_event_overlap"], found["staff_meeting_overlap"]
+    assert event["visits"] == [made[leave]] and event["detail"]["times"] == [[None, None]]
+    assert meeting["visits"] == [made[talk]]
+    assert "stop_window" not in event["detail"] and "stop_window" not in meeting["detail"]
+    # The visits still count as undecidable: other overlaps on the day remain unknown.
+    assert set(check["undecidable"]["visits"]) == set(made.values())

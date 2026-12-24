@@ -113,7 +113,7 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
     if scope["staff_id"] is not None:
         staff = "AND v.staff_id=?"
         params.append(scope["staff_id"])
-    found = [dict(row) for row in db.execute(
+    found = [homecare_visits.visit_row(row) for row in db.execute(
             "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.preferred_contact, p.contact_phone, "
             "s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
             "LEFT JOIN staff s ON v.staff_id=s.staff_id "

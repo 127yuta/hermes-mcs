@@ -150,11 +150,11 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   導入先では公開を確認できないため、知らせない。端末の `mcs update` も同じ判定で
   最新版を選び、確認できなければ `--to` の指定を求める
   → 更新先 commit の `CHANGELOG.md` から、飛ばす版を含む版ごとの要約・更新前の確認・
-  新機能・不具合修正・更新時の注意を取り出す
+  新機能・改善・不具合修正・更新時の注意を取り出す
   → `update_notice` outbox → `notify_system_target` へ（tag 単位 dedup）
 - **画面向けの書出し**: 検出の結果と `plan()` の判定を `data/update_offer.json` に
   書く。読む側は git も通信も使わず、3日より古い・形式が違う・現在の commit と
-  合わない内容を使わない。`update.mode=off` では削除する
+  合わない内容を使わない。「改善」の項目がない以前の形式も読み取る。`update.mode=off` では削除する
 - **適用**（stages ジャーナル駆動 — local_checks→remote_verify→
   fetch→tag_checks→backup→lock→applying→quiesce→merge→
   post_merge(services→restart→postcheck→applied)→gateway_restart→done

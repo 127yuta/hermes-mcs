@@ -3,6 +3,16 @@
 function periodStatus(row, today) {
   return row.started_on > today ? "開始前" : row.ended_on && row.ended_on < today ? "終了" : "適用中";
 }
+// The care certificate can lapse while its insurance period still runs. Its last day is still valid.
+function certificationNote(row, today) {
+  if (row.kind !== "care") return null;
+  const until = row.cert_valid_until;
+  if (!until) return {text: "認定期限 未入力", cls: "hc-caution"};
+  if (until < today) return {text: `認定期限切れ（${until}）`, cls: "visit-caution", expired: true};
+  const days = (dayOf(until) - dayOf(today)) / 86400000;
+  if (days > 30) return null;
+  return {text: days ? `認定期限まで ${days}日（${until}）` : `認定期限は今日まで（${until}）`, cls: "hc-caution"};
+}
 function coverageDates(row) {return `${row.started_on} 〜 ${row.ended_on || "終了日なし"}`;}
 function periodConflict(rows, edited, start, end) {
   return rows.find(row => row !== edited && (!end || row.started_on <= end) && (!row.ended_on || start <= row.ended_on));
@@ -108,13 +118,16 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
 
 function coveragePeriods(patientId, current, refreshRequirements, readPart = api) {
   const content = el("div", null, "coverage-periods");
+  let insuranceReady;
   for (const insurance of [true, false]) {
     const title = insurance ? "保険" : "回数の例外", read = insurance ? "coverages" : "count-exceptions";
     const part = pharmacyPart(title, current, () => readPart(`hc/pharmacy/${read}`, {patient: patientId}), (data, reload) => {
       const today = siteToday(), active = data.items.find(row => periodStatus(row, today) === "適用中");
       const status = insurance ? (active ? coverageLabel(active, data) : "未登録") : (active ? "あり" : "登録なし");
+      const cert = active && certificationNote(active, today);
       const lead = el("div", null, "period-current",
-        el("h4", title), el("strong", status), el("span", `${today} 現在`, "hc-quiet"));
+        el("h4", title), el(cert?.expired ? "span" : "strong", status), cert && el("span", cert.text, cert.cls),
+        el("span", `${today} 現在`, "hc-quiet"));
       const entries = el("div", null, "period-list", lead);
       if (insurance && data.billing) entries.append(careReviewPanel(patientId, data, reload));
       const editor = el("div", null, "period-editor");
@@ -141,21 +154,24 @@ function coveragePeriods(patientId, current, refreshRequirements, readPart = api
       const sorted = active ? [active, ...data.items.filter(row => row !== active)] : data.items;
       for (const row of sorted) {
         const item = el("div", null, "period-entry");
-        const period = el("div", null, "period-range", el("span", periodStatus(row, today), row === active ? "period-active" : "hc-quiet"),
-          el("strong", coverageDates(row)));
+        const status = periodStatus(row, today), limit = status !== "終了" ? certificationNote(row, today) : null;
+        const period = el("div", null, "period-range",
+          limit?.expired ? null : el("span", status, row === active ? "period-active" : "hc-quiet"),
+          limit && el("span", limit.text, limit.cls), el("strong", coverageDates(row)));
         item.append(period);
         if (insurance) {
-          item.append(el("p", [coverageLabel(row, data), row.cert_valid_until && `認定は ${row.cert_valid_until} まで`].filter(Boolean).join("　")),
+          item.append(el("p", [coverageLabel(row, data), row.cert_valid_until && !limit && `認定は ${row.cert_valid_until} まで`].filter(Boolean).join("　")),
             el("p", `${row.confirmed_on} 確認 ・ ${data.methods[row.confirmed_method]}`, "hc-quiet"));
         }
         if (row.note) item.append(el("p", row.note, "hc-note"));
         const actions = el("div", null, "period-ops", button("修正する", row));
         if (!row.ended_on) actions.append(button("終了日を入れる", row, true));
-        item.append(actions); entries.append(item);
+        item.append(actions); entries.append(insurance ? registerRecord(item, row, "coverage_id") : item);
       }
       return entries;
     });
+    if (insurance) insuranceReady = part.ready;
     content.append(part.box);
   }
-  return card("保険・回数の例外", [content], {wide: true});
+  return registerCard("保険・回数の例外", [content], insuranceReady);
 }

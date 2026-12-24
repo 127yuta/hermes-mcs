@@ -142,7 +142,7 @@ def print_text(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--repository", default="yusuketakuma/hermes-mcs")
+    parser.add_argument("--repository", default="127yuta/hermes-mcs")
     parser.add_argument("--limit", type=int, default=300, help="newest completed runs to read (default 300; one request each)")
     parser.add_argument("--save", type=Path, help="write the fetched runs to this JSON file")
     parser.add_argument("--load", type=Path, help="report a saved JSON file instead of asking GitHub")

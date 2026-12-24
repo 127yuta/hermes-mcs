@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "連携状態で隠れた元の患者行を表示する操作を追加",
+  "summary": "患者情報から一覧に戻ったとき、連携状態の絞り込みで元の行が隠れていれば、その条件だけを解除して行に移れます。検索語と患者の表示範囲は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "読み込んだ一覧に同じ行が1件だけある場合に操作を表示します。移動しただけでは患者情報を開きません。",
+    "一覧から元の行を特定できず別の候補がある場合は、検索条件と表示範囲の確認を案内します。操作者の切り替えや新しいデータの到着で前の案内は消えます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

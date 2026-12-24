@@ -41,7 +41,7 @@ class PreviousPrescription(unittest.TestCase):
         query = {"patient": self.patient_id, "id": self.old["prescription_id"]}
         self.assertNotIn("previous", pharmacy_api.read(self.db, "prescriptions", query))
         result = pharmacy_api.read(self.db, "prescriptions", {**query, "previous": "1"})
-        self.assertEqual(result["items"], [self.old])
+        self.assertEqual(result["items"], [{**self.old, "inquiry_count": 0}])
         self.assertEqual(result["previous"][0]["prescription_id"], new["prescription_id"])
         with self.assertRaises(homecare_store.Conflict):
             self.register(expected_previous_key=self.key)
@@ -81,6 +81,19 @@ class PreviousPrescription(unittest.TestCase):
         with self.assertRaises(homecare_store.Conflict):
             self.register(expected_previous_key='text:["合成医院","外科"]')
         self.assertEqual(self.register(expected_previous_key=key)["copied_from"], self.old["prescription_id"])
+
+    def test_single_read_checks_for_newer_prescriptions_only_when_copying_from_outside_the_page(self):
+        params = {"patient": self.patient_id, "id": self.old["prescription_id"]}
+        page = pharmacy_api.read(self.db, "prescriptions", {"patient": self.patient_id})
+        self.assertNotIn("history_revision", pharmacy_api.read(self.db, "prescriptions", params))
+        first = pharmacy_api.read(self.db, "prescriptions", {**params, "revision": "1"})
+        self.assertEqual(first["history_revision"], page["history_revision"])
+        prescriptions.create(self.db, dict(self.values, issued_on="2026-12-15"), actor=self.other)
+        latest = pharmacy_api.read(self.db, "prescriptions", {**params, "revision": "1"})
+        self.assertEqual(first["items"], latest["items"])
+        self.assertNotEqual(first["history_revision"], latest["history_revision"])
+        self.assertEqual(latest["history_revision"],
+                         pharmacy_api.read(self.db, "prescriptions", {"patient": self.patient_id})["history_revision"])
 
     def test_history_revision_covers_reordered_dates_and_is_patient_scoped(self):
         def page(offset=0):

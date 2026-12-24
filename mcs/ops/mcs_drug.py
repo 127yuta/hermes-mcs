@@ -309,7 +309,7 @@ def _bundled_display(command, report):
               f"次の見直し日 {_line(report['next_boundary_on'])} 以降に install-bundled で作り直してください。")
     setting = json.dumps({"path": report["path"], "sha256": report["sha256"]}, ensure_ascii=False)
     print("設定は変更していません。使う場合は内容を確認してから次を実行します:")
-    print("  python3 mcs/ops/mcs_setup.py init --set " + shlex.quote("drug_map=" + setting))
+    print("  ~/.local/bin/mcs setup init --set " + shlex.quote("drug_map=" + setting))
 
 
 def _patients(view, args):

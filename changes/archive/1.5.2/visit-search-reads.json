@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "検索結果から訪問を開く際の読み込みを削減",
+  "summary": "全体検索などから特定の訪問を開くときは、その日の訪問履歴だけを読み込みます。",
+  "upgrade": "更新後にケアボードを開き直してください。",
+  "details": [
+    "患者の「訪問・業務」タブを日付の指定なしで開くときは、これまでどおり患者情報と一緒に訪問履歴を取得します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/patient_visits.js"
+  ]
+}

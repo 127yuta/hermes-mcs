@@ -95,17 +95,14 @@ def _zones(spec: dict, esc, *, face=False) -> tuple:
         t = c["type"]
         if t == "meta":
             continue                       # correlation — not displayed
-        if spec["parts"].get("processing_display_version") in (1, 2, 3, 4, 5) and c.get("provider_scope") == "header":
-            from processing_route import compact_header_view, quiet_header
-            quiet = quiet_header(spec["parts"])
-            display_version = spec["parts"].get("processing_display_version")
-            view = compact_header_view(c, quiet, display_version)
-            ordered = view.ordered
-            text = view.text
-            if not text:
-                continue                 # a quiet header without its own prefix
-            c = {**c, "text": text,
-                 "header_jev": c["provider_states"].get("jev") if "jev" in ordered else None}
+        if c.get("provider_scope") == "header":
+            from processing_route import sealed_header_view
+            view = sealed_header_view(spec["parts"], c)
+            if view is not None:
+                if not view.text:
+                    continue             # a quiet header without its own prefix
+                c = {**c, "text": view.text,
+                     "header_jev": c["provider_states"].get("jev") if "jev" in view.ordered else None}
         if c.get("rule") and cur:
             zones.append(cur + rows)
             cur = []

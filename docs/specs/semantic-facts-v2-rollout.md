@@ -246,11 +246,13 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
   its local redo shows `processing` while its chunks are redone, not
   `attention`.
 - Fallback: `semantic_job_processor.local_fallback_allowed` lets a member
-  fall back to the local model unless a proven cloud chunk, or an
-  unproven chunk of the configured local model, exists for it; an
-  unproven chunk of another local model is reused by neither side.
-  Nor is a cloud chunk whose own request carries a `superseded_local`
-  receipt, so it does not forbid the fallback.
+  fall back to the local model only when its saved chunks cannot mix
+  cloud and local answers. A verified cloud result blocks fallback.
+  Unreadable metadata, a missing model, a broken producer binding or a
+  missing or ambiguous reservation also blocks it. When the binding is
+  intact but the result is unverified, another local model can restart
+  from scratch because neither path can reuse the chunk. A verified
+  `superseded_local` receipt also permits a restart.
 - Local restart: when a member's facts request is proven ended,
   `cloud_request_guard.supersede_local_tx` (`restart_member`) ends every
   other facts request of the same member and source in one transaction,

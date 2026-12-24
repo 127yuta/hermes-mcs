@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "訪問日時を変えずに担当を交代したときは、連絡済みの印を維持",
+  "summary": "「空き時間を探す」や「7日間で探す」で、同じ日の同じ時刻に空いている別の職員を選ぶと、連絡済みの印が外れていました。担当だけを変えるときは印を維持し、ルートの自動提案でも連絡済みの時刻を固定します。",
+  "details": [
+    "候補を選ぶ前に自分でチェックを外していた場合は、そのままにします。日付か開始時刻を変更すると、これまでどおりチェックが外れます。",
+    "「変更内容を確認」で、変更前後の担当と日時、時刻の連絡状況を確認できます。保存するまでは予定を変更しません。"
+  ],
+  "upgrade": "更新後にケアボードを開き直してください。保存済みの訪問の印は自動では変更しません。",
+  "refs": [
+    "mcs/views/local_chat/schedule_slots.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/homecare/core/homecare_visits.py",
+    "tests/views/local_chat_dom/suites/visits.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

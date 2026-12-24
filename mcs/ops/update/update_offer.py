@@ -25,7 +25,8 @@ _IMPACT = ("route", "blockers", "reinstall", "schema_bump", "restarts", "recover
 _UNPLANNED = {"reinstall": [], "restarts": ["未確認"], "rollback": "unverified"}
 ROLLBACKS = ("program", "homecare", "none", "unverified")
 _IMPACT_LISTS = ("blockers", "reinstall", "restarts")
-_TEXTS = ("version", "summary", "before", *update_policy.RELEASE_SECTIONS)
+# Fields required in every v1 offer. Older writers omit the improvements section.
+_TEXTS = ("version", "summary", "before", "features", "fixes", "notes")
 
 
 def recovery_tool_outdated(checkout, folder=None) -> bool:
@@ -51,13 +52,20 @@ def build(current, *, target=None, plan=None, versions=(), rolled_back=False, no
             "impact": {key: plan.get(key, _UNPLANNED.get(key)) for key in _IMPACT} if plan else None}
 
 
+def _without_descriptions(item):
+    """Keep every warning, including those for skipped versions."""
+    removed = {"features": "", "fixes": ""}
+    if "improvements" in item:
+        removed["improvements"] = ""
+    return {**item, **removed, "cut": sorted({*item["cut"], *removed})}
+
+
 def write(directory, offer) -> None:
     """Publish the offer, keeping every operator step even when the descriptions must go."""
     body = json.dumps(offer, ensure_ascii=False)
     if len(body.encode()) > LIMIT:
-        body = json.dumps({**offer, "versions": [
-            {**item, "features": "", "fixes": "", "cut": sorted({*item["cut"], "features", "fixes"})}
-            for item in offer["versions"]]}, ensure_ascii=False)
+        body = json.dumps({**offer, "versions": [_without_descriptions(item) for item in offer["versions"]]},
+                          ensure_ascii=False)
         if len(body.encode()) > LIMIT:
             raise ValueError("update_offer_too_large")      # the reader would refuse it
     safe_io.atomic_write(os.path.join(directory, FILENAME), lambda stream: stream.write(body), mode=0o600)
@@ -139,6 +147,7 @@ def _valid(offer) -> bool:
                 and all(_strings(impact.get(key)) for key in _IMPACT_LISTS)
                 and isinstance(versions, list)
                 and all(isinstance(item, dict) and _strings([item.get(key) for key in _TEXTS])
+                        and isinstance(item.get("improvements", ""), str)
                         and _strings(item.get("cut")) for item in versions))
 
 

@@ -1,6 +1,36 @@
 """薬局モジュールのシステム設定の宣言（形は homecare_settings の説明どおり）。registry を持たない薬局の処理も直接読む。"""
 
+DOCUMENT_FORM = "pharmacy.report.document_form"
+
 SETTINGS = {
+    DOCUMENT_FORM: {
+        "label": "訪問の報告書に新しい様式を使う", "type": "bool", "default": False,
+        "description": "有効にすると「報告を作る」が新しい様式に替わります。保存済みの報告は引き続き閲覧・確定でき、提供を記録できます。変更後は画面を再読み込みしてください。",
+        "admin_only": True, "implemented": True, "reload": True,
+    },
+    "pharmacy.inference.visit_conversation": {
+        "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
+        "description": "承認済みの評価と合格基準がそろうと、文字にした訪問の会話から訪問記録の下書きを作れます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
+    "pharmacy.report_shorten.enabled": {
+        "label": "ケアマネジャーへの報告の文を短くする", "type": "bool", "default": False, "clinical": True,
+        "description": "承認済みの評価と合格基準がそろうと、確定した訪問記録の文を選べます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
+    "pharmacy.visit_memo.cloud": {
+        "label": "訪問メモの振り分けにクラウドを使う", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
+    "pharmacy.report_shorten.cloud": {
+        "label": "報告の短縮にクラウドを使う", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
+    "pharmacy.visit_memo.enabled": {
+        "label": "訪問メモの振り分け", "type": "bool", "default": False, "clinical": True,
+        "description": "承認済みの評価と合格基準がそろうと、保存した訪問メモから文を選べます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
     "pharmacy.spacing.six_days_for_all": {
         "label": "全員に「6日以上あける」規則を当てる", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": False, "resident_required": False, "admin_only": True,
@@ -9,12 +39,7 @@ SETTINGS = {
     "pharmacy.audit.allow_same_person_exception": {
         "label": "同一者監査の例外運用を許す", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
-    },
-    "pharmacy.audit.exception_reason_required": {
-        "label": "同一者例外で理由を必須にする", "type": "bool", "default": True, "clinical": True,
-        "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
+        "implemented": True,
     },
     "pharmacy.plan.require_before_first_visit": {
         "label": "初回訪問の確定に計画・指示・同意を必須にする", "type": "bool", "default": True, "clinical": True,
@@ -55,6 +80,17 @@ SETTINGS = {
     "pharmacy.cooperation.default_backup_pharmacy_name": {
         "label": "既定の協力薬局名", "type": "str", "default": "", "max_length": 100,
         "description": "在宅薬学総合体制の協力薬局として既定で用いる薬局名",
+        "admin_only": True, "implemented": True,
+    },
+    # #1429: 実機で読めることを確かめてから管理者が有効にする。手入力の処方登録には関わらない。
+    "pharmacy.read.enabled": {
+        "label": "お薬手帳・処方箋のコードから処方の入力を始める", "type": "bool", "default": False, "clinical": True,
+        "description": "有効にすると、撮ったコードの内容を処方の入力欄に入れます。登録は手入力と同じ確認画面で行います",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.read.institution_code": {
+        "label": "事業所の医療機関等コード（10桁）", "type": "str", "default": "", "max_length": 10,
+        "description": "都道府県番号2桁・点数表番号1桁・薬局コード7桁。お薬手帳のコードは、調剤した薬局がこの番号と合うものだけを使えます",
         "admin_only": True, "implemented": True,
     },
     "pharmacy.delivery.default_confirmation_required": {

@@ -13,6 +13,7 @@ import sqlite3
 import time
 
 import update_developers
+from homecare_staff_login import verified_staff_login
 from mcs_requests import read_scheduled_receipt
 from mcs_util import file_sha256
 from safe_io import atomic_write
@@ -188,6 +189,7 @@ def create_loss_report(*, live_path: str, backup_path: str, report_path: str) ->
         intake = _intake_comparison(live, back)
         live_digest = _restore_content_digest(live)
         watermark = _watermark(back)
+        backup_schema = back.execute("PRAGMA user_version").fetchone()[0]
         stored = {t: _table_count(live, t) - _table_count(back, t)
                   for t in _STORED_TABLES}
         effects = {t: _table_count(live, t) - _table_count(back, t)
@@ -201,7 +203,7 @@ def create_loss_report(*, live_path: str, backup_path: str, report_path: str) ->
         metrics = {"v": 1,
                    "live_content_sha256": live_digest,
                    "backup_sha256": file_sha256(backup_path),
-                   "backup_schema": database_version(backup_path),
+                   "backup_schema": backup_schema,
                    "watermark_ts": watermark,
                    "stored_since_backup": stored,
                    "external_effects": effects,
@@ -273,7 +275,8 @@ def bound_restore_consent(raw, command_id, report: dict, *, approved_at=None) ->
     origin = update_developers.restore_receipt_origin(rec)
     if origin != update_developers.DEVELOPER:
         return origin == update_developers.TERMINAL
-    refused = update_developers.approval_refusal(rec, update_developers.approval_config(), approved_at)
+    refused = update_developers.approval_refusal(rec, update_developers.approval_config(), approved_at,
+                                                 login_of=verified_staff_login)
     if refused == update_developers.UNVERIFIED:
         raise RestoreApproverUnverified(refused)
     return refused is None

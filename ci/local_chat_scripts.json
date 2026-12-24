@@ -3,6 +3,9 @@
   "AbortController",
   "AbortSignal",
   "Array",
+  "AudioContext",
+  "AudioWorkletNode",
+  "AudioWorkletProcessor",
   "BigInt",
   "Blob",
   "Boolean",
@@ -11,7 +14,9 @@
   "Date",
   "Error",
   "Event",
+  "Float32Array",
   "HTMLSelectElement",
+  "Int16Array",
   "IntersectionObserver",
   "Intl",
   "JSON",
@@ -34,7 +39,11 @@
   "TypeError",
   "URL",
   "URLSearchParams",
+  "Uint8Array",
   "WeakMap",
+  "WeakSet",
+  "atob",
+  "btoa",
   "clearInterval",
   "clearTimeout",
   "document",
@@ -47,10 +56,15 @@
   "location",
   "navigator",
   "parseFloat",
+  "registerProcessor",
+  "requestAnimationFrame",
   "requestIdleCallback",
+  "sampleRate",
+  "setInterval",
   "setTimeout",
   "window"
  ],
+ "max_mutual_needs": 80,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -66,6 +80,9 @@
     "batchStep",
     "batchTimes",
     "bindDebouncedSearch",
+    "bindDirectoryArrows",
+    "bindDisclosureEscape",
+    "bindPostDisclosure",
     "bindReadButton",
     "boardTools",
     "captureTabStripFocus",
@@ -97,6 +114,7 @@
     "jstYear",
     "kv",
     "noteServerBuild",
+    "panelReads",
     "panelSequence",
     "plainRow",
     "pollUntil",
@@ -106,6 +124,7 @@
     "reachServer",
     "readProblem",
     "reconnect",
+    "refillLoadedRange",
     "refreshDayHeadings",
     "relativeDayHeading",
     "rereadScreen",
@@ -116,6 +135,7 @@
     "reviewDate",
     "reviewField",
     "reviewIssueText",
+    "reviewOwner",
     "reviewSequence",
     "rowTable",
     "scheduleReconnect",
@@ -125,10 +145,14 @@
     "setBoardToolsActive",
     "setModal",
     "shortDate",
+    "survivingListRow",
     "tabbedPanels",
     "tabs",
     "timeFormats",
+    "visibleListAnchor",
     "waitingBand",
+    "watchActionFocus",
+    "watchReviewOwner",
     "watchVisibleArea",
     "workspaceFetch",
     "workspaceRequest"
@@ -153,7 +177,8 @@
     ],
     "homecare.js": [
      "hc",
-     "restoreScreenFromHash"
+     "restoreScreenFromHash",
+     "showNotice"
     ],
     "chat.js": [
      "retryChatAfterReconnect"
@@ -204,7 +229,9 @@
     "detailSheet",
     "detailToolSlot",
     "detailTools",
+    "directoryKeyboardOpen",
     "dirtyInput",
+    "dismissDirectoryReturn",
     "dismissPipelineBand",
     "errorTexts",
     "externalLink",
@@ -219,6 +246,7 @@
     "flagLines",
     "flagStates",
     "focusPostStart",
+    "focusReadingStart",
     "focusSearchTarget",
     "followupKindFallback",
     "followupKindLabel",
@@ -233,6 +261,7 @@
     "karteStates",
     "keepReadingPosition",
     "lastReplyChip",
+    "latestPipeline",
     "linkedId",
     "listContinuation",
     "listEnd",
@@ -261,8 +290,10 @@
     "patientIdentity",
     "patientList",
     "patientListRead",
+    "patientNoResults",
     "patientReads",
     "patientRoomUnavailable",
+    "patientRowBlock",
     "patientTitle",
     "patientUnavailable",
     "pendingPage",
@@ -272,6 +303,7 @@
     "pipelineBandClosed",
     "pipelineDismissed",
     "pipelineTroubleKey",
+    "pipelineTroubles",
     "pipelineWarnings",
     "placeNames",
     "pollSnapshotGeneration",
@@ -300,6 +332,7 @@
     "resetDetail",
     "restoreFocus",
     "restoreReadingAnchor",
+    "revealDirectorySearch",
     "revealPatientInput",
     "revealSidebarPatient",
     "roomSource",
@@ -323,6 +356,7 @@
     "staleBand",
     "stampDetail",
     "stampIncomplete",
+    "stampPeoplePreview",
     "startPatientReads",
     "startupHashParams",
     "state",
@@ -349,6 +383,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindPostDisclosure",
      "bindReadButton",
      "card",
      "chip",
@@ -384,6 +419,7 @@
      "showPanelStart",
      "showView",
      "stopPostLookup",
+     "syncSearchSteps",
      "wideRail"
     ],
     "ops.js": [
@@ -393,6 +429,7 @@
      "stampValue"
     ],
     "boot.js": [
+     "applyPatientFilters",
      "livePatientSearch",
      "setSearchOpen",
      "togglePatientContext"
@@ -403,8 +440,10 @@
     ],
     "homecare.js": [
      "hc",
+     "hcScreens",
      "markPatient",
      "openLinkedMessage",
+     "openMenuScreen",
      "openPatient",
      "openRoomInfo",
      "readPatientRoom",
@@ -437,6 +476,7 @@
    "name": "panels.js",
    "provides": [
     "addSourceResults",
+    "bindRegisteredRows",
     "clearPostSearch",
     "disconnectRegisteredObservers",
     "isOcrHit",
@@ -454,6 +494,7 @@
     "registeredCard",
     "registeredDates",
     "registeredObservers",
+    "registeredPages",
     "registeredPeriod",
     "registeredReasons",
     "registeredTable",
@@ -463,6 +504,7 @@
     "renderRegistered",
     "requestsTab",
     "revealTab",
+    "sameRegisteredRow",
     "searchItem",
     "searchNotes",
     "searchResults",
@@ -482,6 +524,7 @@
     "stopPostLookup",
     "stopPostSearch",
     "syncSearchEmpty",
+    "syncSearchSteps",
     "tabFadeWidth",
     "tabFades",
     "unfetchedValues",
@@ -584,6 +627,7 @@
     "requestStatusFallback",
     "requestStatusLabel",
     "requestStatuses",
+    "requestSummaryRow",
     "reviewRequest",
     "runOpsCommand",
     "sendLocalStamp",
@@ -610,6 +654,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindPostDisclosure",
      "chip",
      "csrfPost",
      "el",
@@ -658,6 +703,7 @@
      "hc",
      "navBadgesStale",
      "openLinkedPatient",
+     "scopeAllowsProject",
      "setScreen"
     ],
     "chat.js": [
@@ -699,20 +745,26 @@
     "ui_kit.js": [
      "$",
      "bindDebouncedSearch",
+     "bindDirectoryArrows",
+     "bindDisclosureEscape",
      "el",
      "helpSequence",
      "icon"
     ],
     "app.js": [
+     "clearPatientSearch",
      "closeDetail",
      "closeDetailByReader",
+     "directoryKeyboardOpen",
      "focusPostStart",
      "keepReadingPosition",
      "listedQuery",
      "loadPatients",
      "patientHeadingHeight",
+     "patientRowBlock",
      "readingAnchor",
      "restoreReadingAnchor",
+     "revealDirectorySearch",
      "samePatientQuery",
      "scroller",
      "shell",
@@ -751,10 +803,14 @@
    "needs_at_load": {
     "ui_kit.js": [
      "$",
-     "bindDebouncedSearch"
+     "bindDebouncedSearch",
+     "bindDirectoryArrows",
+     "bindDisclosureEscape"
     ],
     "app.js": [
+     "clearPatientSearch",
      "closeDetailByReader",
+     "patientRowBlock",
      "shell"
     ],
     "panels.js": [
@@ -766,21 +822,28 @@
    "name": "today.js",
    "provides": [
     "ITEM_KIND_LABELS",
+    "NO_NEXT_VISIT",
     "adoptLoopCandidate",
     "checkRoundSource",
     "checkTodayReceipt",
+    "clearTodayNames",
     "closingFields",
     "closingHistory",
     "closingReceipt",
     "elapsedLabel",
+    "focusNoticeTitle",
+    "focusReturnedNotice",
     "itemFields",
     "itemKindLabel",
     "loadNotices",
     "nameTodayLine",
     "noteTodayNames",
+    "noticeGroups",
     "noticeList",
+    "noticePlace",
     "noticeReview",
     "noticeRow",
+    "noticeToolbar",
     "noticesCard",
     "outsideChannels",
     "outsideKind",
@@ -801,6 +864,7 @@
     "submitExternalDoneAction",
     "submitRoundAction",
     "submitRoundBatch",
+    "todayHeaderReads",
     "todayItemKey",
     "todayLabels",
     "todayName",
@@ -808,12 +872,15 @@
     "todayPatient",
     "todayPerson",
     "todayPlace",
+    "todayVisitLine",
+    "visitsLeft",
     "withdrawRoundAction",
     "workItemLine",
     "workItemState"
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "actionHelp",
      "batchDuration",
      "batchEstimate",
@@ -824,24 +891,31 @@
      "chip",
      "el",
      "fail",
+     "icon",
+     "panelReads",
      "postTime",
      "readProblem",
      "reviewAction",
      "reviewField",
      "setBoardToolsActive",
-     "setModal"
+     "setModal",
+     "survivingListRow",
+     "visibleListAnchor"
     ],
     "app.js": [
      "INITIAL_SNAPSHOT_NOTE",
+     "acquisitionLabel",
      "api",
      "channelIds",
      "currentChannel",
      "fetchChips",
+     "focusReadingStart",
      "initialSnapshotPending",
      "listContinuation",
      "listEnd",
      "post",
      "postBody",
+     "postStart",
      "readEvidence",
      "replySection",
      "scopeParams",
@@ -863,24 +937,37 @@
      "closingEntry",
      "observedCount"
     ],
+    "schedule.js": [
+     "dayVisitRef",
+     "scheduleDayRows"
+    ],
     "resident_session.js": [
      "closingSession"
     ],
     "homecare.js": [
+     "awaitingChartReturn",
+     "boardReadScope",
+     "careScopeGuard",
      "continuePatientRows",
      "dayLabel",
      "focusOperator",
      "hc",
      "hcMain",
      "hcPost",
+     "hcTurn",
      "ledgerIdentity",
      "navBadgesStale",
      "openLinkedMessage",
      "openLinkedPatient",
      "openPatient",
      "pendingBadges",
+     "sameNameLabels",
+     "scopeAllowsPatient",
      "scopedRows",
+     "setScreen",
+     "sharedBoardRead",
      "showFollowupCount",
+     "siteDateTime",
      "siteToday"
     ],
     "collab.js": [
@@ -897,14 +984,22 @@
     "RESEND_WINDOW_MS",
     "VISIT_ACTUAL_SPEC",
     "afterSave",
+    "bindDirectorySearch",
     "canChangeDoneVisit",
+    "canConfirmClinical",
+    "canDraftClinical",
+    "canWriteNonclinical",
     "changedEditors",
     "changedField",
     "closedEditors",
     "compareBeforeSaving",
     "directoryKey",
+    "directoryResults",
     "editingControls",
+    "editorCanContinue",
+    "editorLeaveDecisions",
     "field",
+    "focusChangedEditor",
     "formProblems",
     "formValues",
     "guardForm",
@@ -932,6 +1027,7 @@
     "saveRecord",
     "setFormRequirements",
     "staffLabel",
+    "staffLoginIssue",
     "staffOptionLabel",
     "syncUnloadGuard",
     "trackEditor",
@@ -964,10 +1060,12 @@
      "chooseOperator",
      "hc",
      "hcPost",
-     "patientFields",
      "qualificationLabel",
      "sectionAdder",
      "showNotice"
+    ],
+    "patient_register.js": [
+     "patientFields"
     ]
    },
    "needs_at_load": {}
@@ -983,10 +1081,10 @@
     "CONDITION_SOURCES",
     "allergyCheck",
     "allergyEntry",
-    "allergyKindLines",
     "allergyLines",
     "allergyNotice",
-    "allergyText",
+    "allergySummaryRows",
+    "allergyValues",
     "clinicalFacts",
     "clinicalSections",
     "conditionEntry",
@@ -1073,30 +1171,32 @@
      "revealEditorField"
     ],
     "clinical.js": [
-     "allergyLines",
      "allergyNotice",
+     "allergySummaryRows",
      "patientConditionsEditor"
     ],
     "homecare.js": [
      "PATIENT_FORM",
      "PATIENT_GROUPS",
-     "confirmPatientDifferences",
      "hc",
      "hcMain",
-     "keypersonContact",
-     "keypersonEntries",
-     "keypersonNode",
-     "keypersonsEditor",
      "loadHcPatients",
      "openPatientTab",
      "operatorPrompt",
-     "patientDifferences",
-     "patientFields",
      "patientHeading",
      "scopeAllowsPatient",
      "showNotice",
      "telLink",
      "writeScreenHash"
+    ],
+    "patient_register.js": [
+     "confirmPatientDifferences",
+     "keypersonContact",
+     "keypersonEntries",
+     "keypersonNode",
+     "keypersonsEditor",
+     "patientDifferences",
+     "patientFields"
     ]
    },
    "needs_at_load": {}
@@ -1131,6 +1231,137 @@
      "kindLabel",
      "refreshAfterWrite",
      "visitWhen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "visit_audio.js",
+   "provides": [
+    "AUDIO_BLOCKED",
+    "AUDIO_BUSY",
+    "AUDIO_CALLER",
+    "AUDIO_DELETED",
+    "AUDIO_ENDED",
+    "AUDIO_HOLD_PIECES",
+    "AUDIO_PENDING",
+    "AUDIO_RATE",
+    "AUDIO_STATE",
+    "AUDIO_WAIT_MS",
+    "audioBand",
+    "audioBandState",
+    "audioBase64",
+    "audioChanged",
+    "audioChoices",
+    "audioClock",
+    "audioConsentCard",
+    "audioConsentSummary",
+    "audioForget",
+    "audioLost",
+    "audioNow",
+    "audioObserve",
+    "audioOwner",
+    "audioPendingNote",
+    "audioPost",
+    "audioRead",
+    "audioRecheck",
+    "audioRecorderSupported",
+    "audioRecorders",
+    "audioRevokeRequest",
+    "audioSavedConsent",
+    "audioScreenWatch",
+    "audioShown",
+    "audioStatus",
+    "audioTell",
+    "audioWatch",
+    "audioWatches",
+    "audioWithin",
+    "closeAudioInput",
+    "startAudioSegment",
+    "stopUnusedAudio",
+    "transcriptBoxes",
+    "visitRecorder"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "fail",
+     "fmt",
+     "kv",
+     "panelReads",
+     "readProblem",
+     "reviewAction",
+     "reviewDate"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "trackEditor"
+    ],
+    "visit_transcript.js": [
+     "visitTranscriptRefresh",
+     "visitTranscriptStop"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost",
+     "longDay",
+     "patientRef",
+     "recordActions",
+     "showNotice",
+     "siteToday",
+     "visitWhen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "visit_transcript.js",
+   "provides": [
+    "TRANSCRIPT_CHANGED",
+    "TRANSCRIPT_GAP",
+    "TRANSCRIPT_GONE",
+    "TRANSCRIPT_MARK",
+    "TRANSCRIPT_SIGN_IN",
+    "TRANSCRIPT_STATE",
+    "transcriptAway",
+    "transcriptPlayer",
+    "transcriptSamples",
+    "transcriptText",
+    "transcriptTime",
+    "transcriptWait",
+    "visitTranscript",
+    "visitTranscriptFor",
+    "visitTranscriptMarks",
+    "visitTranscriptRefresh",
+    "visitTranscriptStop",
+    "visitVoice",
+    "visitVoiceBorrow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt",
+     "panelReads"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "visit_audio.js": [
+     "AUDIO_RATE",
+     "audioClock",
+     "audioForget",
+     "audioObserve",
+     "audioShown",
+     "audioWatch",
+     "audioWithin",
+     "transcriptBoxes",
+     "visitRecorder"
+    ],
+    "homecare.js": [
+     "hcPost"
     ]
    },
    "needs_at_load": {}
@@ -1202,7 +1433,8 @@
     "patientAbsences",
     "periodLabel",
     "restoreAbsenceVisits",
-    "samePeriod"
+    "samePeriod",
+    "visitRevertPlan"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1336,10 +1568,10 @@
     ],
     "record_forms.js": [
      "directoryKey",
+     "directoryResults",
      "field",
      "formProblems",
      "guardForm",
-     "hasEditors",
      "leaveEditors",
      "preserveEditors",
      "recordForm",
@@ -1392,7 +1624,6 @@
      "staffOptionLabel"
     ],
     "homecare.js": [
-     "groupLabel",
      "hc",
      "loadHcPatients",
      "openPatientRoom",
@@ -1401,8 +1632,11 @@
      "recordActions",
      "refreshAssignments",
      "roleLabel",
-     "roomName",
      "showHcPatient"
+    ],
+    "patient_sheet.js": [
+     "groupLabel",
+     "roomName"
     ]
    },
    "needs_at_load": {}
@@ -1452,13 +1686,24 @@
   {
    "name": "patient_visits.js",
    "provides": [
+    "carryoverActions",
+    "carryoverSummary",
+    "nextCarryoverForm",
     "nextVisitLine",
     "patientVisitForm",
     "patientVisitSection",
+    "patientVisitTarget",
     "patientVisits",
+    "previousCarryovers",
     "reviewPatientVisit",
+    "visitCauseLabel",
+    "visitCausePicker",
     "visitDescription",
-    "visitHistoryFilter"
+    "visitHistoryFilter",
+    "visitHistoryMarks",
+    "visitPurposePicker",
+    "visitPurposeText",
+    "visitRequestText"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1470,11 +1715,19 @@
      "rowTable"
     ],
     "app.js": [
-     "api"
+     "api",
+     "chronological",
+     "patientApi",
+     "sameChannel",
+     "scopeParams",
+     "timelineMatches"
     ],
     "record_forms.js": [
+     "RESEND_WINDOW_MS",
      "VISIT_ACTUAL_SPEC",
+     "guardForm",
      "leaveEditors",
+     "newRequestKey",
      "preserveEditors",
      "recordForm",
      "recordWrite",
@@ -1488,41 +1741,124 @@
     "visit_memos.js": [
      "memoEditor"
     ],
+    "visit_transcript.js": [
+     "visitVoice"
+    ],
+    "visit_run.js": [
+     "visitRunButton"
+    ],
     "schedule.js": [
      "bindVisitTime",
      "moveWhen",
      "sameMove",
      "visitChecks",
      "visitPreview",
+     "visitReviewTokens",
      "visitTimeSpec",
      "visitWork"
     ],
     "homecare.js": [
      "HC_ERRORS",
      "VISIT_STATUS",
-     "clipped",
+     "appendConfirmedTime",
+     "careScopeGuard",
      "dayLabel",
      "emptyRow",
      "endedPatientVisits",
      "expandRow",
      "hc",
+     "hcPost",
      "historyPages",
      "kindLabel",
      "loadHcPatients",
      "longDay",
+     "notifEnabled",
      "patientRef",
      "plannedVisitKinds",
      "refreshAfterWrite",
      "registerSection",
+     "scopeAllowsPatient",
      "siteToday",
      "visitChip",
      "visitWhen"
     ],
-    "notifications.js": [
-     "notifEnabled"
+    "patient_sheet.js": [
+     "latestPost"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "visit_run.js",
+   "provides": [
+    "visitRunButton",
+    "visitRunCarryovers",
+    "visitRunCompletion"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "kv",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "VISIT_ACTUAL_SPEC",
+     "canChangeDoneVisit",
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "editingControls",
+     "field",
+     "formProblems",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
+     "recordProblems",
+     "restrictToActor",
+     "staffLabel",
+     "trackEditor",
+     "visitActualGroup",
+     "visitActualIssue",
+     "visitActualProblems",
+     "visitActualRead",
+     "visitActualText"
+    ],
+    "clinical.js": [
+     "allergyNotice"
+    ],
+    "visit_audio.js": [
+     "audioRecheck"
+    ],
+    "visit_transcript.js": [
+     "visitVoiceBorrow"
+    ],
+    "patient_visits.js": [
+     "visitPurposeText"
+    ],
+    "schedule.js": [
+     "visitWork"
+    ],
+    "homecare.js": [
+     "careScopeGuard",
+     "hc",
+     "hcPost",
+     "kindLabel",
+     "ledgerPatient",
+     "ledgerPatients",
+     "recordActions",
+     "refreshAfterWrite",
+     "scopeAllowsProject",
+     "visitWhen"
+    ],
+    "patient_sheet.js": [
+     "readSheetBrief",
+     "sheetBrief"
     ]
    },
    "needs_at_load": {}
@@ -1594,6 +1930,7 @@
     "facilityInfo",
     "facilityOpenKinds",
     "facilityPlace",
+    "facilityReader",
     "facilityRef",
     "facilityResidentCount",
     "facilityReturnAction",
@@ -1618,6 +1955,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDirectoryArrows",
      "boardTools",
      "chip",
      "el",
@@ -1658,6 +1996,9 @@
     "schedule.js": [
      "absentLabel",
      "residentNamer"
+    ],
+    "resident_session.js": [
+     "closingSession"
     ],
     "homecare.js": [
      "adder",
@@ -1734,8 +2075,35 @@
    "needs_at_load": {}
   },
   {
+   "name": "office_screens.js",
+   "provides": [
+    "officeChoices",
+    "officeLoading",
+    "officePage",
+    "officeReadProblem",
+    "officeScreens",
+    "officeSection",
+    "showOffice"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem",
+     "tabs"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcMain",
+     "pickList",
+     "setScreen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "staff.js",
    "provides": [
+    "AUDIT_COPIES",
     "AUDIT_FIELDSETS",
     "AUDIT_FORMATS",
     "AUDIT_REPORTS",
@@ -1757,6 +2125,7 @@
     "dutyTime",
     "identityFields",
     "installStaff",
+    "localAIAllowed",
     "loginSettings",
     "renderAuditLog",
     "renderStaffDirectory",
@@ -1791,21 +2160,27 @@
     "app.js": [
      "api",
      "closeDetail",
+     "focusReadingStart",
      "shell"
     ],
     "record_forms.js": [
      "directoryKey",
+     "directoryResults",
      "formProblems",
      "guardForm",
-     "hasEditors",
      "leaveEditors",
      "preserveEditors",
      "recordForm",
      "recordTasks",
+     "staffLoginIssue",
      "staffOptionLabel"
     ],
     "organizations.js": [
      "renderOrganizationDirectory"
+    ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
     ],
     "resident_session.js": [
      "closeResidentScreen",
@@ -1813,13 +2188,13 @@
      "signOut"
     ],
     "homecare.js": [
+     "HC_ERRORS",
      "adder",
      "downloadBlob",
      "hc",
      "hcMain",
      "hcScreen",
      "markPatient",
-     "officePage",
      "pickList",
      "qualificationLabel",
      "recordActions",
@@ -1827,12 +2202,19 @@
      "updateAccountMenu"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "urgent.js",
    "provides": [
+    "URGENT_PLAN",
+    "holdUrgentDraft",
     "showUrgentStaffing",
+    "urgentDraft",
     "urgentStart",
     "visitPlanner",
     "visitProposalReview"
@@ -1850,13 +2232,21 @@
      "shell"
     ],
     "record_forms.js": [
-     "directoryKey",
      "leaveEditors",
+     "pageDrafts",
      "staffOptionLabel",
-     "trackEditor"
+     "trackEditor",
+     "trackPageDraft"
+    ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
     ],
     "staff.js": [
      "staffRef"
+    ],
+    "meetings.js": [
+     "scheduledPatientPicker"
     ],
     "homecare.js": [
      "dayLabel",
@@ -1868,19 +2258,22 @@
      "kindLabel",
      "longDay",
      "markPatient",
-     "officePage",
      "patientRef",
      "pickList",
      "plannedVisitKinds",
-     "readPatientRows",
      "recordActions",
      "scopeAllowsPatient",
      "setScreen",
      "shiftDay",
+     "siteDateTime",
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "suggestions.js",
@@ -1917,6 +2310,10 @@
      "directoryKey",
      "staffLabel"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "homecare.js": [
      "VISIT_STATUS",
      "hc",
@@ -1925,7 +2322,6 @@
      "kindLabel",
      "longDay",
      "markPatient",
-     "officePage",
      "patientRef",
      "pickList",
      "recordActions",
@@ -1936,7 +2332,11 @@
      "visitWarning"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "schedule_checks.js",
@@ -1957,6 +2357,7 @@
     "ui_kit.js": [
      "el",
      "fmt",
+     "panelReads",
      "readProblem",
      "reviewDate",
      "reviewField"
@@ -1971,14 +2372,20 @@
      "directoryKey",
      "staffLabel"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "staff.js": [
      "dutyTime"
     ],
     "schedule.js": [
-     "absentLabel"
+     "absentLabel",
+     "dayVisitRef"
     ],
     "homecare.js": [
      "VISIT_STATUS",
+     "careScopeGuard",
      "dayLabel",
      "dayOf",
      "hc",
@@ -1987,7 +2394,6 @@
      "kindLabel",
      "markPatient",
      "monthDates",
-     "officePage",
      "openPatient",
      "patientRef",
      "pickList",
@@ -1996,23 +2402,34 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "office_status.js",
    "provides": [
     "LOCAL_AI_REASONS",
+    "MANUAL_ROUTE",
     "OPERATION_TITLES",
+    "ROUTE_STATES",
     "closingDayRow",
     "closingEntry",
     "closingNumbers",
     "configSummaryCard",
     "fileRows",
     "loadModelPanel",
+    "modelObservationPanel",
     "modelPanelRequests",
+    "modelProgressContents",
+    "modelProgressPanel",
     "observedCount",
     "previousClosings",
     "showClosingHistory",
+    "showLocalAI",
+    "showModelPanels",
     "showOfficeSystem",
     "stampSystemStatus",
     "systemDetails",
@@ -2020,6 +2437,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "chip",
      "csrfPost",
@@ -2029,6 +2447,7 @@
      "readProblem"
     ],
     "app.js": [
+     "STALE_BAND_S",
      "acquisitionLabel",
      "ageText",
      "api",
@@ -2043,24 +2462,105 @@
     "today.js": [
      "closingFields"
     ],
+    "office_screens.js": [
+     "officeLoading",
+     "officePage",
+     "officeReadProblem",
+     "officeScreens",
+     "showOffice"
+    ],
+    "staff.js": [
+     "localAIAllowed"
+    ],
+    "llm_status.js": [
+     "llmStatusPanel"
+    ],
     "model_runs.js": [
+     "modelPolls",
      "mountLocalAI"
     ],
     "system_news.js": [
      "loadSystemNews"
+    ],
+    "resident_session.js": [
+     "closingSession"
     ],
     "homecare.js": [
      "dayLabel",
      "hc",
      "hcMain",
      "hcScreen",
-     "localAIAllowed",
      "markPatient",
-     "officeLoading",
-     "officePage",
-     "officeReadProblem",
      "shiftDay",
      "siteToday"
+    ]
+   },
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
+  },
+  {
+   "name": "llm_status.js",
+   "provides": [
+    "LLM_CLOUD_STOPS",
+    "llmActivityBreakdown",
+    "llmActivityMetric",
+    "llmKeyLabel",
+    "llmProviderLine",
+    "llmStatusContents",
+    "llmStatusPanel",
+    "llmTimestamp"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "postTime"
+    ],
+    "app.js": [
+     "acquisitionLabel",
+     "ageText"
+    ],
+    "office_status.js": [
+     "modelObservationPanel"
+    ],
+    "llm_keys.js": [
+     "LLM_CLOUD_STATES",
+     "LLM_PROVIDERS",
+     "llmKeyControls",
+     "llmPolicySummary"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "llm_keys.js",
+   "provides": [
+    "LLM_CLOUD_STATES",
+    "LLM_KEY_ERRORS",
+    "LLM_PROVIDERS",
+    "llmKeyControls",
+    "llmPolicySummary",
+    "reviewLLMKey"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "csrfPost",
+     "el",
+     "kv",
+     "readProblem",
+     "reviewAction",
+     "reviewField",
+     "watchActionFocus"
+    ],
+    "app.js": [
+     "acquisitionLabel",
+     "focusReadingStart"
+    ],
+    "homecare.js": [
+     "hc"
     ]
    },
    "needs_at_load": {}
@@ -2077,6 +2577,7 @@
     "buildModelRunProgress",
     "buildModelRunRecovery",
     "inspectModelRuns",
+    "modelPolls",
     "modelRunButton",
     "modelRunCommand",
     "modelRunEnding",
@@ -2121,13 +2622,6 @@
     ],
     "app.js": [
      "api"
-    ],
-    "office_status.js": [
-     "LOCAL_AI_REASONS",
-     "loadModelPanel"
-    ],
-    "homecare.js": [
-     "hc"
     ]
    },
    "needs_at_load": {}
@@ -2138,7 +2632,9 @@
     "NEWS_OFFER_NOTES",
     "loadSystemNews",
     "newsBody",
+    "newsChanges",
     "newsEntry",
+    "newsRelease",
     "newsSection",
     "newsText",
     "openSystemNews"
@@ -2166,7 +2662,8 @@
     "MAP_PROBLEMS",
     "MAP_RESULTS",
     "mapDownloadSettings",
-    "mapResultText"
+    "mapResultText",
+    "usableMap"
    ],
    "needs": {
     "ui_kit.js": [
@@ -2182,6 +2679,7 @@
     "visit_map.js": [
      "coordinateText",
      "mapAction",
+     "mapEdition",
      "mapField",
      "visitDrawing"
     ],
@@ -2203,6 +2701,7 @@
     "TASK_DUE_SETTING",
     "exportSettingsJson",
     "formatSettingValue",
+    "inferenceStatus",
     "pendingStampSave",
     "readSettingControl",
     "readSettingsHistory",
@@ -2235,12 +2734,21 @@
      "syncStampControls"
     ],
     "record_forms.js": [
+     "changedField",
+     "formProblems",
      "guardForm",
      "leaveEditors",
      "newRequestKey",
      "recordControlId"
     ],
+    "office_screens.js": [
+     "officeLoading",
+     "officePage",
+     "officeReadProblem",
+     "officeScreens"
+    ],
     "staff.js": [
+     "localAIAllowed",
      "staffCanManage"
     ],
     "map_settings.js": [
@@ -2254,11 +2762,7 @@
      "hc",
      "hcMain",
      "hcScreen",
-     "localAIAllowed",
      "markPatient",
-     "officeLoading",
-     "officePage",
-     "officeReadProblem",
      "operatorPrompt",
      "pickList",
      "recordActions",
@@ -2266,7 +2770,11 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "monthly_outputs.js",
@@ -2306,6 +2814,10 @@
      "recordTasks",
      "visitActualText"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "office_status.js": [
      "observedCount"
     ],
@@ -2322,7 +2834,6 @@
      "hcScreen",
      "markPatient",
      "monthDates",
-     "officePage",
      "pickList",
      "recordActions",
      "scopeLabel",
@@ -2330,7 +2841,11 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "recipient_output.js",
@@ -2373,6 +2888,7 @@
      "outputList"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "dayLabel",
      "hc",
      "longDay",
@@ -2382,6 +2898,9 @@
      "showNotice",
      "showPrintPreview",
      "siteToday"
+    ],
+    "document_review.js": [
+     "documentReview"
     ]
    },
    "needs_at_load": {}
@@ -2409,6 +2928,7 @@
      "card",
      "el",
      "fail",
+     "icon",
      "kv",
      "postTime",
      "readProblem",
@@ -2424,6 +2944,10 @@
     "record_forms.js": [
      "recordControlId",
      "staffOptionLabel"
+    ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
     ],
     "office_status.js": [
      "observedCount"
@@ -2443,7 +2967,6 @@
      "hcScreen",
      "longDay",
      "markPatient",
-     "officePage",
      "openPatient",
      "patientRef",
      "pickList",
@@ -2456,7 +2979,11 @@
      "openTaskView"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "meetings.js",
@@ -2469,6 +2996,7 @@
     "meetingForm",
     "meetingSection",
     "meetingTravelText",
+    "meetingTravelTotal",
     "meetingTravelValues",
     "scheduleConference",
     "scheduledPatientPicker"
@@ -2487,6 +3015,7 @@
     "record_forms.js": [
      "directoryKey",
      "field",
+     "formProblems",
      "formValues",
      "guardForm",
      "preserveEditors",
@@ -2496,6 +3025,9 @@
     ],
     "coordination.js": [
      "organizationLabel"
+    ],
+    "schedule_slots.js": [
+     "slotMinute"
     ],
     "resident_session.js": [
      "closingSession"
@@ -2513,6 +3045,7 @@
      "readPatientRows",
      "recordActions",
      "refreshAfterWrite",
+     "registerRecord",
      "registerSection",
      "sameReader",
      "scopeAllowsPatient",
@@ -2525,26 +3058,41 @@
   {
    "name": "visit_map.js",
    "provides": [
+    "MAP_MOVES",
     "PLACE_STATE",
     "coordinateText",
     "mapAction",
+    "mapEdition",
     "mapField",
+    "mapFit",
+    "overlapText",
     "paintVisitBackground",
+    "paintVisitLine",
+    "paintVisitMarker",
     "placeName",
     "visitBackdrop",
+    "visitBreakLabel",
+    "visitBreakPosition",
     "visitDrawing",
+    "visitMapNote",
     "visitPlaceEditor"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
      "fmt",
-     "reviewAction"
+     "reviewAction",
+     "sectionRuntime"
+    ],
+    "record_forms.js": [
+     "guardForm",
+     "leaveEditors"
     ],
     "resident_session.js": [
      "closingSession"
     ],
     "homecare.js": [
+     "dayLabel",
      "hc",
      "hcPost",
      "ledgerIdentity",
@@ -2556,34 +3104,71 @@
   {
    "name": "visit_route.js",
    "provides": [
+    "PLACE_READ",
+    "PLACE_SAVE",
+    "ROUTE_CONTINUES",
+    "ROUTE_ERRORS",
+    "ROUTE_PLACE_REASONS",
     "ROUTE_REASON",
+    "canSetUpMap",
+    "openMapSettings",
     "openVisitLocation",
+    "requestRoute",
+    "routeBreakRow",
     "routeCard",
     "routeDrag",
+    "routeExclusion",
+    "routeExclusionList",
+    "routeFailure",
+    "routeJourneyToggle",
+    "routeKinds",
     "routeLabel",
+    "routeName",
     "routeOrderEditor",
+    "routeReady",
+    "routeRevoked",
+    "routeSetup",
+    "routeStop",
     "routeTable",
     "routeTiming",
-    "travelLabel"
+    "routeTimingSequence",
+    "routeTotals",
+    "routeTrial",
+    "travelLabel",
+    "visitPlaces"
    ],
    "needs": {
     "ui_kit.js": [
      "chip",
      "el",
-     "holdFocus"
+     "holdFocus",
+     "icon",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "focusReadingStart"
     ],
     "record_forms.js": [
      "editingControls",
      "field",
-     "leaveEditors"
+     "leaveEditors",
+     "staffLabel"
+    ],
+    "staff.js": [
+     "staffCanManage"
     ],
     "visit_map.js": [
      "PLACE_STATE",
      "mapAction",
      "mapField",
      "placeName",
+     "visitBreakLabel",
      "visitDrawing",
      "visitPlaceEditor"
+    ],
+    "schedule_slots.js": [
+     "slotClock",
+     "slotMinute"
     ],
     "schedule.js": [
      "visitIdentity"
@@ -2598,10 +3183,57 @@
      "kindLabel",
      "longDay",
      "patientFilter",
-     "scopeLabel"
+     "pickList",
+     "scopeLabel",
+     "setScreen",
+     "siteToday"
     ],
     "pharmacy_routes.js": [
-     "pharmacyRouteSuggestions"
+     "pharmacyRouteSuggestions",
+     "routePharmacists"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "schedule_slots.js",
+   "provides": [
+    "bindWeekDayKeys",
+    "dayAvailability",
+    "daySlotWeek",
+    "daySlotWindows",
+    "sharedDaySlots",
+    "slotButtonsBusy",
+    "slotClock",
+    "slotMinute",
+    "slotStaffPicker",
+    "slotTimeFilter",
+    "visitSlotPicker"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "panelReads",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api",
+     "focusReadingStart"
+    ],
+    "record_forms.js": [
+     "directoryKey",
+     "directoryResults",
+     "staffLabel",
+     "staffOptionLabel"
+    ],
+    "homecare.js": [
+     "careScopeGuard",
+     "dayLabel",
+     "hc",
+     "longDay",
+     "pickList",
+     "shiftDay",
+     "siteDateTime"
     ]
    },
    "needs_at_load": {}
@@ -2612,24 +3244,40 @@
     "ROUND_ISSUES",
     "ROUND_MISMATCH",
     "absentLabel",
+    "appendVisitShortcuts",
     "assignedName",
     "bindVisitTime",
     "changeScheduleDay",
     "changeVisit",
     "dayBoard",
-    "dayMeetingsSection",
+    "dayChartLink",
+    "dayEntryForms",
     "dayNav",
     "dayOutputForm",
     "dayRoundsMatch",
+    "dayStaffControls",
     "dayStaffStart",
     "dayTools",
+    "dayVisitButton",
+    "dayVisitRef",
     "eventCard",
+    "focusDayChartPlace",
+    "focusDayVisit",
+    "focusScheduleEntry",
+    "gridCardButton",
+    "gridVisitTime",
     "keepRoundActuals",
+    "matchDayVisit",
+    "meetingCard",
+    "meetingKindName",
+    "meetingStaffSlots",
     "moveEditor",
     "moveFields",
+    "moveSummary",
     "moveValues",
     "moveWhen",
     "residentNamer",
+    "revealTimeCell",
     "roundActualDrafts",
     "roundActualEditor",
     "roundActualEntry",
@@ -2644,9 +3292,15 @@
     "roundPlace",
     "roundVisitDifferences",
     "sameMove",
+    "savedScheduleAction",
+    "scheduleDayRows",
+    "scheduledStaffName",
     "showDay",
     "staffEventForm",
     "timeGrid",
+    "timeGridPicker",
+    "validVisitWeek",
+    "visitActionLabel",
     "visitCard",
     "visitChecks",
     "visitIdentity",
@@ -2654,40 +3308,49 @@
     "visitPreview",
     "visitReview",
     "visitReviewList",
+    "visitReviewTokens",
     "visitTimeSpec",
     "visitWork",
     "weekStrip"
    ],
    "needs": {
     "ui_kit.js": [
-     "$",
      "boardTools",
-     "card",
      "chip",
      "el",
+     "icon",
      "readProblem",
      "reviewAction",
-     "setBoardToolsActive"
+     "tabs"
     ],
     "app.js": [
      "acquisitionLabel",
      "api",
      "closeDetail",
-     "scopeParams",
+     "focusReadingStart",
+     "postStart",
+     "preserveFollowing",
      "scroller",
      "shell",
      "trackEarlierPage"
     ],
+    "panels.js": [
+     "revealTab"
+    ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
      "directoryKey",
+     "editingControls",
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
      "recordForm",
      "requiredField",
+     "saveRecord",
      "staffLabel",
+     "staffOptionLabel",
      "trackPageDraft",
      "visitActualGroup",
      "visitActualIssue",
@@ -2701,18 +3364,36 @@
     "absences.js": [
      "ABSENCE_KINDS"
     ],
+    "visit_run.js": [
+     "visitRunButton"
+    ],
     "meetings.js": [
      "meetingTravelText",
+     "meetingTravelTotal",
      "scheduleConference"
     ],
     "visit_route.js": [
      "routeCard"
+    ],
+    "schedule_slots.js": [
+     "bindWeekDayKeys",
+     "dayAvailability",
+     "slotClock",
+     "slotMinute",
+     "visitSlotPicker"
     ],
     "homecare.js": [
      "HC_ERRORS",
      "PATIENT_STATUS",
      "VISIT_STATUS",
      "WEEKDAYS",
+     "appendConfirmedTime",
+     "awaitingChartReturn",
+     "boardReadScope",
+     "canFocusCareTarget",
+     "careScopeGuard",
+     "confirmedTimeLabel",
+     "conflictingEvent",
      "dayLabel",
      "dayOf",
      "downloadBlob",
@@ -2726,27 +3407,29 @@
      "ledgerIdentity",
      "longDay",
      "markPatient",
+     "notifEnabled",
      "openPatient",
      "patientFilter",
      "pendingBadges",
      "plannedVisitKinds",
      "printSheet",
+     "readVisitCounts",
      "recordActions",
      "refreshAfterWrite",
      "sameNameLabels",
      "scopeAllowsPatient",
      "scopeLabel",
      "scopedRows",
+     "setScreen",
+     "sharedBoardRead",
      "shiftDay",
      "showNotice",
      "siteToday",
      "visitChip",
      "visitWarning",
+     "visitWhen",
      "warningText",
      "writeScreenHash"
-    ],
-    "notifications.js": [
-     "notifEnabled"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
@@ -2835,6 +3518,9 @@
      "hcPost",
      "updateAccountMenu"
     ],
+    "search_all.js": [
+     "checkCareSearchScope"
+    ],
     "collab.js": [
      "collabState"
     ]
@@ -2846,6 +3532,7 @@
    "provides": [
     "BOARD_LABELS",
     "CONTACTS",
+    "COUNTS_KEPT",
     "DIRECTORY_CHUNK",
     "DIRECTORY_STATES",
     "HC_ERRORS",
@@ -2853,58 +3540,68 @@
     "KEYPERSON_ROLES",
     "LEDGER_SEARCH_LIMIT",
     "LEGACY_MODE_MAP",
-    "OFFICE_SECTIONS",
+    "PARTICIPATION_PAGE_SIZE",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
+    "PATIENT_SEX",
     "PATIENT_STATUS",
-    "SHEET_STALE_MS",
+    "ROUTE_LOOKUPS",
+    "TASK_PRIORITIES",
+    "TASK_STATUSES",
     "VISIT_STATUS",
     "WARNING_TEXT",
     "WEEKDAYS",
     "WEEKDAY_LABELS",
+    "WRITE_GUARD_MOVED",
     "accountDisplayName",
     "adder",
     "age",
     "appendBoardCoverage",
+    "appendConfirmedTime",
     "applyScope",
     "assignmentRead",
+    "awaitingChartReturn",
+    "badgeReads",
     "boardDay",
     "boardHeader",
     "boardMark",
     "boardMessages",
+    "boardReadScope",
     "boardRoomIds",
     "boardRow",
     "boardSource",
     "boardStatus",
+    "canFocusCareReturn",
+    "canFocusCareTarget",
+    "careScopeGuard",
     "chooseOperator",
     "clipped",
-    "compareBasicInfo",
-    "completeSheet",
-    "confirmPatientDifferences",
-    "contactChange",
-    "contactLabel",
-    "contactPairs",
+    "closePrintSheet",
+    "confirmedTimeLabel",
+    "conflictingEvent",
     "continuePatientRows",
+    "copyOrSelect",
     "currentScreenHash",
     "dayLabel",
     "dayOf",
     "defaultPatientTab",
     "defaultScreenKey",
     "directoryActions",
+    "directoryReader",
+    "directoryReturnNote",
     "directoryState",
     "downloadBlob",
     "drawPatient",
-    "drawSheet",
+    "drawPatientData",
     "emptyRow",
     "endedPatientVisits",
     "expandRow",
+    "extraScreenMenu",
     "facilityOptionsRevision",
     "facilityScopeChoices",
     "focusOperator",
     "focusPatientTab",
-    "focusRegisterSection",
     "followupTotal",
-    "groupLabel",
     "hashScreenRequest",
     "hc",
     "hcMain",
@@ -2912,18 +3609,14 @@
     "hcPost",
     "hcScreen",
     "hcScreens",
-    "historyCard",
+    "hcTurn",
+    "hcViewReads",
     "historyPages",
     "initHomecare",
     "installAccountMenu",
     "installScope",
     "invalidateNavBadges",
     "invalidatePatient",
-    "keypersonContact",
-    "keypersonEntries",
-    "keypersonNode",
-    "keypersonSection",
-    "keypersonsEditor",
     "kindLabel",
     "ledgerIdentity",
     "ledgerPatient",
@@ -2932,14 +3625,13 @@
     "linkChoice",
     "linkReviewForm",
     "linkedPatientHeader",
+    "linkedRoom",
     "loadHcPatients",
     "loadNotification",
     "loadScopeBar",
-    "localAIAllowed",
     "longDay",
     "markMode",
     "markPatient",
-    "mcsCard",
     "modulePatientTabs",
     "monthDates",
     "navBadge",
@@ -2947,10 +3639,7 @@
     "navButton",
     "newPatient",
     "noticeBar",
-    "officeLoading",
-    "officePage",
-    "officeReadProblem",
-    "officeSection",
+    "notifEnabled",
     "openLinkedMessage",
     "openLinkedPatient",
     "openMcs",
@@ -2962,22 +3651,22 @@
     "openRoomInfo",
     "operatorPrompt",
     "participationList",
+    "patientChartOrigin",
     "patientChoice",
-    "patientDifferences",
     "patientDirectoryIndex",
-    "patientFields",
     "patientFilter",
     "patientHeading",
     "patientListTransition",
     "patientRef",
     "patientScopeDenied",
     "patientTabs",
+    "patientWriteGuard",
     "pendingBadges",
     "personText",
     "pickList",
     "plannedVisitKinds",
-    "preferredContact",
     "preparePatientScreen",
+    "previousDirectoryEntry",
     "primaryIcons",
     "printSheet",
     "qualificationLabel",
@@ -2985,24 +3674,21 @@
     "readPatientRoom",
     "readPatientRows",
     "readScope",
-    "readSheetBrief",
+    "readVisitCounts",
     "recordActions",
     "refreshAfterWrite",
     "refreshAssignments",
     "refreshNavBadges",
-    "registerIndex",
-    "registerReader",
+    "registerCard",
+    "registerRecord",
+    "registerRecordKey",
     "registerSection",
-    "registerView",
     "renderHcPatients",
-    "renderKeypersons",
     "renderNavBadges",
     "renderScreenNav",
     "restoreScreenFromHash",
-    "restoreSheetDetails",
     "returnToDirectoryRow",
     "roleLabel",
-    "roomName",
     "sameAssignments",
     "sameNameLabels",
     "sameReader",
@@ -3018,21 +3704,14 @@
     "sectionAdder",
     "setMode",
     "setScreen",
-    "sheetBrief",
-    "sheetDetailsKey",
-    "sheetDetailsState",
-    "sheetInUse",
-    "sheetOverview",
-    "sheetStamp",
+    "sharedBoardRead",
     "shiftDay",
     "showDirectory",
     "showFollowupCount",
     "showHcPatient",
     "showLinkReview",
     "showLinkedPharmacyPatient",
-    "showLocalAI",
     "showNotice",
-    "showOffice",
     "showOutsideUrgent",
     "showPatientBoard",
     "showPatientTimeline",
@@ -3040,16 +3719,14 @@
     "showPrintPreview",
     "showPrintSheet",
     "showRoomInfo",
+    "siteDateTime",
     "siteToday",
     "syncScopeName",
     "telLink",
     "unlinkedPatientsCard",
     "updateAccountMenu",
     "validBoardRow",
-    "visitChangeValue",
     "visitChip",
-    "visitHistoryEntry",
-    "visitItem",
     "visitWarning",
     "visitWhen",
     "warningText",
@@ -3066,17 +3743,16 @@
      "batchNow",
      "batchStep",
      "batchTimes",
-     "bindReadButton",
+     "bindDisclosureEscape",
      "boardTools",
      "card",
      "chip",
      "concealPrintAddress",
-     "connection",
      "csrfPost",
      "csrfPostRaw",
      "el",
      "fail",
-     "fmt",
+     "holdFocus",
      "icon",
      "itemRow",
      "kv",
@@ -3085,23 +3761,29 @@
      "readProblem",
      "restorePrintAddress",
      "reviewAction",
+     "reviewField",
      "rowTable",
      "screenChanged",
+     "sectionRuntime",
      "setModal",
      "shortDate",
-     "tabs"
+     "tabs",
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
      "channelIds",
+     "checkSnapshotGeneration",
      "clearPatientSearch",
      "clearTimeline",
      "closeDetail",
+     "dismissDirectoryReturn",
      "fetchChips",
      "fetchStateLabel",
      "focusPostStart",
+     "focusReadingStart",
      "followupKindFallback",
-     "hasIdTerm",
      "hashParams",
      "linkedId",
      "listContinuation",
@@ -3114,10 +3796,13 @@
      "partialPatientId",
      "patientApi",
      "patientFilters",
+     "patientNoResults",
+     "patientRowBlock",
      "patientTitle",
      "patientUnavailable",
      "pendingSnapshotGeneration",
      "rememberedPatient",
+     "revealDirectorySearch",
      "revealSidebarPatient",
      "sameChannel",
      "scopeParams",
@@ -3138,9 +3823,8 @@
     ],
     "panels.js": [
      "loadSections",
+     "loadSideStatus",
      "openPost",
-     "panelNotes",
-     "renderPanel",
      "revealTab"
     ],
     "ops.js": [
@@ -3157,28 +3841,278 @@
     ],
     "record_forms.js": [
      "directoryKey",
-     "field",
-     "formValues",
+     "editorCanContinue",
      "hasEditors",
      "leaveEditors",
-     "pageDrafts",
-     "patientRecordSection",
      "preserveEditors",
-     "recordForm",
-     "requiredField",
      "restrictToActor",
-     "visitActualText"
-    ],
-    "clinical.js": [
-     "clinicalSections"
+     "staffOptionLabel",
+     "trackEditor"
     ],
     "patient_profile.js": [
      "loadProfileFields",
-     "patientAlerts",
      "patientEditor",
+     "profileMatches"
+    ],
+    "visit_audio.js": [
+     "audioRecheck"
+    ],
+    "relationships.js": [
+     "mcsLink",
+     "relationshipSection"
+    ],
+    "patient_visits.js": [
+     "patientVisitSection",
+     "patientVisitTarget"
+    ],
+    "facilities.js": [
+     "facilityReturnAction",
+     "showFacilities"
+    ],
+    "office_screens.js": [
+     "officeSection",
+     "showOffice"
+    ],
+    "staff.js": [
+     "installStaff",
+     "localAIAllowed",
+     "showDeviceGuide"
+    ],
+    "schedule.js": [
+     "showDay"
+    ],
+    "resident_session.js": [
+     "closeResidentScreen",
+     "closingSession",
+     "isSharedPC",
+     "signOut",
+     "watchResidentSession"
+    ],
+    "patient_sheet.js": [
+     "drawSheet",
+     "groupLabel",
+     "readSheetBrief",
+     "roomName"
+    ],
+    "patient_register.js": [
+     "focusRegisterSection",
+     "registerReader",
+     "registerView"
+    ],
+    "search_all.js": [
+     "checkCareSearchScope",
+     "installCareSearch"
+    ],
+    "notifications.js": [
+     "notifState",
+     "startNotificationCenter"
+    ],
+    "collab.js": [
+     "collabState",
+     "patientComposeAction",
+     "showCollab"
+    ],
+    "collab_composer.js": [
+     "installQuickCreate"
+    ],
+    "chat.js": [
+     "chatCheckEpoch",
+     "chatDropHiddenReads",
+     "syncChatMobileVisibility"
+    ]
+   },
+   "needs_at_load": {
+    "ui_kit.js": [
+     "screenChanged",
+     "sectionRuntime"
+    ],
+    "office_screens.js": [
+     "showOffice"
+    ]
+   }
+  },
+  {
+   "name": "patient_sheet.js",
+   "provides": [
+    "LATEST_POSTS",
+    "SHEET_STALE_MS",
+    "completeSheet",
+    "contactPairs",
+    "drawSheet",
+    "groupLabel",
+    "historyCard",
+    "latestPost",
+    "latestPosts",
+    "mcsCard",
+    "mcsRoomNotices",
+    "patientReader",
+    "preferredContact",
+    "readSheetBrief",
+    "replaceSheet",
+    "restoreSheetDetails",
+    "roomName",
+    "sheetBrief",
+    "sheetDetailsKey",
+    "sheetDetailsState",
+    "sheetInUse",
+    "sheetOverview",
+    "sheetStamp",
+    "visitChangeValue",
+    "visitHistoryEntry",
+    "visitItem"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "actionHelp",
+     "card",
+     "chip",
+     "connection",
+     "el",
+     "fail",
+     "fmt",
+     "icon",
+     "kv",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api",
+     "channelIds",
+     "checkSnapshotGeneration",
+     "chronological",
+     "closeDetail",
+     "patientApi",
+     "pendingSnapshotGeneration",
+     "postBody",
+     "roomSource",
+     "sameChannel",
+     "scopeParams",
+     "scroller",
+     "shell",
+     "startPatientReads",
+     "usePendingSnapshot"
+    ],
+    "panels.js": [
+     "panelNotes",
+     "renderPanel"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors",
+     "pageDrafts",
+     "visitActualText"
+    ],
+    "patient_profile.js": [
+     "patientAlerts",
      "patientProfileSections",
-     "profileMatches",
      "reportedPatientAlerts"
+    ],
+    "visit_audio.js": [
+     "audioConsentCard"
+    ],
+    "organizations.js": [
+     "professionalSummary"
+    ],
+    "relationships.js": [
+     "teamMemberLabel"
+    ],
+    "patient_files.js": [
+     "filesCard"
+    ],
+    "patient_visits.js": [
+     "visitPurposeText"
+    ],
+    "resident_session.js": [
+     "closingSession"
+    ],
+    "homecare.js": [
+     "CONTACTS",
+     "VISIT_STATUS",
+     "appendConfirmedTime",
+     "dayLabel",
+     "drawPatient",
+     "drawPatientData",
+     "endedPatientVisits",
+     "hc",
+     "hcMain",
+     "hcTurn",
+     "historyPages",
+     "invalidateNavBadges",
+     "invalidatePatient",
+     "kindLabel",
+     "linkedRoom",
+     "longDay",
+     "openLinkedMessage",
+     "openPatientRoom",
+     "openPatientTab",
+     "patientScopeDenied",
+     "readPatientRoom",
+     "refreshNavBadges",
+     "roleLabel",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "showHcPatient",
+     "telLink",
+     "visitChip",
+     "visitWhen",
+     "withPhone"
+    ],
+    "patient_register.js": [
+     "keypersonContact"
+    ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocumentsCard"
+    ],
+    "collab.js": [
+     "patientCollabCard",
+     "readPatientCollab"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "patient_register.js",
+   "provides": [
+    "compareBasicInfo",
+    "confirmPatientDifferences",
+    "contactChange",
+    "contactLabel",
+    "focusRegisterSection",
+    "keypersonContact",
+    "keypersonEntries",
+    "keypersonNode",
+    "keypersonSection",
+    "keypersonsEditor",
+    "patientDifferences",
+    "patientFields",
+    "registerIndex",
+    "registerReader",
+    "registerView",
+    "renderKeypersons"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "actionHelp",
+     "card",
+     "chip",
+     "el",
+     "icon",
+     "reviewAction"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field",
+     "formValues",
+     "patientRecordSection",
+     "recordForm",
+     "requiredField"
+    ],
+    "clinical.js": [
+     "clinicalSections"
     ],
     "series.js": [
      "patientSeries",
@@ -3193,117 +4127,37 @@
      "preferenceSection"
     ],
     "organizations.js": [
-     "organizationSection",
-     "professionalSummary"
+     "organizationSection"
     ],
     "relationships.js": [
      "careTeam",
      "mcsLink",
-     "relationshipSection",
-     "teamMemberLabel"
-    ],
-    "patient_files.js": [
-     "filesCard"
+     "relationshipSection"
     ],
     "patient_visits.js": [
      "patientVisitSection"
     ],
-    "facilities.js": [
-     "facilityReturnAction",
-     "showFacilities"
-    ],
-    "staff.js": [
-     "installStaff",
-     "showDeviceGuide",
-     "showStaff",
-     "staffCanManage"
-    ],
-    "urgent.js": [
-     "showUrgentStaffing"
-    ],
-    "suggestions.js": [
-     "showSuggestions"
-    ],
-    "schedule_checks.js": [
-     "showScheduleChecks"
-    ],
-    "office_status.js": [
-     "showClosingHistory",
-     "showOfficeSystem"
-    ],
-    "model_runs.js": [
-     "mountLocalAI"
-    ],
-    "settings.js": [
-     "showOfficeSettings"
-    ],
-    "monthly_outputs.js": [
-     "showOutputs"
-    ],
-    "statistics.js": [
-     "showStats"
-    ],
     "meetings.js": [
      "meetingSection"
     ],
-    "schedule.js": [
-     "showDay"
-    ],
-    "resident_session.js": [
-     "closeResidentScreen",
-     "closingSession",
-     "isSharedPC",
-     "signOut",
-     "watchResidentSession"
-    ],
-    "notifications.js": [
-     "notifEnabled",
-     "notifState",
-     "startNotificationCenter"
-    ],
-    "collab.js": [
-     "collabState",
-     "patientCollabCard",
-     "patientComposeAction",
-     "readPatientCollab",
-     "showCollab"
-    ],
-    "chat.js": [
-     "chatCheckEpoch",
-     "chatDropHiddenReads",
-     "syncChatMobileVisibility"
+    "homecare.js": [
+     "KEYPERSON_FORM",
+     "KEYPERSON_ROLES",
+     "PATIENT_FORM",
+     "PATIENT_GROUPS",
+     "adder",
+     "hc",
+     "loadHcPatients",
+     "patientHeading",
+     "patientRef",
+     "personText",
+     "recordActions",
+     "registerSection",
+     "scopeAllowsPatient",
+     "withPhone"
     ]
    },
-   "needs_at_load": {
-    "ui_kit.js": [
-     "screenChanged"
-    ],
-    "staff.js": [
-     "showStaff"
-    ],
-    "urgent.js": [
-     "showUrgentStaffing"
-    ],
-    "suggestions.js": [
-     "showSuggestions"
-    ],
-    "schedule_checks.js": [
-     "showScheduleChecks"
-    ],
-    "office_status.js": [
-     "showClosingHistory",
-     "showOfficeSystem"
-    ],
-    "settings.js": [
-     "showOfficeSettings"
-    ],
-    "monthly_outputs.js": [
-     "showOutputs"
-    ],
-    "statistics.js": [
-     "showStats"
-    ]
-   }
+   "needs_at_load": {}
   },
   {
    "name": "operations.js",
@@ -3338,8 +4192,8 @@
     "ops.js": [
      "opsAvailable",
      "opsPost",
-     "requestStatusLabel",
-     "requestStatuses"
+     "requestStatuses",
+     "requestSummaryRow"
     ],
     "homecare.js": [
      "applyScope",
@@ -3358,6 +4212,310 @@
      "hcScreens"
     ]
    }
+  },
+  {
+   "name": "document_paper.js",
+   "provides": [
+    "DOCUMENT_DATE_PENDING",
+    "DOCUMENT_TITLE_ITEM",
+    "DOCUMENT_UNREGISTERED",
+    "carePaper",
+    "documentBlank",
+    "documentDate",
+    "documentFinal",
+    "documentIsVersion",
+    "documentLabel",
+    "documentLine",
+    "documentLines",
+    "documentOfficeLines",
+    "documentOwnTitle",
+    "documentPaper",
+    "documentPaperTitle",
+    "documentPatientLines",
+    "documentRecipientKey",
+    "documentRecipientText",
+    "documentRowTarget",
+    "documentRows",
+    "documentStage",
+    "documentText",
+    "documentTitle",
+    "documentValueText"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt"
+    ],
+    "homecare.js": [
+     "hc",
+     "longDay"
+    ],
+    "document_editor.js": [
+     "documentKinds"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "document_editor.js",
+   "provides": [
+    "DOCUMENT_PROBLEMS",
+    "EDITABLE_DOCUMENT",
+    "confirmingDocuments",
+    "documentChoiceText",
+    "documentCompare",
+    "documentConfirmationBlock",
+    "documentControl",
+    "documentControlText",
+    "documentEditor",
+    "documentEditorParts",
+    "documentEditors",
+    "documentHasEdits",
+    "documentInputIssue",
+    "documentInputValue",
+    "documentKinds",
+    "documentMaterials",
+    "documentMayWrite",
+    "documentNotices",
+    "documentOperations",
+    "documentProblem",
+    "documentRecipientChange",
+    "documentSaving",
+    "documentSourceLink",
+    "documentSourceRow",
+    "holdDocumentConfirmations",
+    "refreshDocumentConfirmation"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "kv",
+     "readProblem",
+     "sectionRuntime",
+     "watchActionFocus"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
+     "canWriteNonclinical",
+     "compareBeforeSaving",
+     "formProblems",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
+     "preserveEditors",
+     "recordControlId"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "WRITE_GUARD_MOVED",
+     "focusOperator",
+     "hc",
+     "hcPost",
+     "patientWriteGuard",
+     "qualificationLabel",
+     "recordActions",
+     "scopeAllowsPatient",
+     "showNotice"
+    ],
+    "patient_register.js": [
+     "confirmPatientDifferences",
+     "patientDifferences"
+    ],
+    "document_paper.js": [
+     "documentBlank",
+     "documentLabel",
+     "documentPaper",
+     "documentRecipientKey",
+     "documentRecipientText",
+     "documentRowTarget",
+     "documentStage",
+     "documentTitle",
+     "documentValueText"
+    ],
+    "document_review.js": [
+     "documentReview"
+    ],
+    "document_delivery.js": [
+     "documentDelivery"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "document_review.js",
+   "provides": [
+    "documentReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem",
+     "reviewField",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api",
+     "scopeParams"
+    ],
+    "homecare.js": [
+     "WRITE_GUARD_MOVED",
+     "careScopeGuard",
+     "dayLabel",
+     "hc"
+    ],
+    "document_paper.js": [
+     "documentPaperTitle",
+     "documentRecipientText"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "document_delivery.js",
+   "provides": [
+    "DOCUMENT_CHANGED",
+    "DOCUMENT_EARLIER_NOTE",
+    "DOCUMENT_PRINT_NOTE",
+    "DOCUMENT_VERSION_MOVED",
+    "documentBundlePrint",
+    "documentDelivery",
+    "documentEarlierVersion",
+    "documentEarlierVersions",
+    "documentFacts",
+    "documentPrint",
+    "documentPrinted",
+    "documentProvisionForm",
+    "documentProvisionRow",
+    "documentProvisions",
+    "documentVersionOf",
+    "outputBody"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "fmt",
+     "readProblem",
+     "reviewField",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "formProblems",
+     "guardForm",
+     "hasEditors"
+    ],
+    "homecare.js": [
+     "hc",
+     "longDay",
+     "patientWriteGuard",
+     "recordActions",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "document_paper.js": [
+     "documentIsVersion",
+     "documentPaper",
+     "documentPaperTitle",
+     "documentRecipientText"
+    ],
+    "document_editor.js": [
+     "documentProblem"
+    ],
+    "document_review.js": [
+     "documentReview"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "patient_documents.js",
+   "provides": [
+    "documentMakers",
+    "documentOpener",
+    "documentRowRecipient",
+    "documentRowText",
+    "documentsEnabled",
+    "patientDocuments",
+    "patientDocumentsCard"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canDraftClinical",
+     "canWriteNonclinical",
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "adder",
+     "careScopeGuard",
+     "hc",
+     "registerCard",
+     "registerRecord",
+     "scopeAllowsPatient"
+    ],
+    "patient_register.js": [
+     "focusRegisterSection"
+    ],
+    "document_paper.js": [
+     "documentRowTarget",
+     "documentStage",
+     "documentTitle"
+    ],
+    "document_editor.js": [
+     "EDITABLE_DOCUMENT",
+     "documentEditor",
+     "documentKinds",
+     "refreshDocumentConfirmation"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_parts.js",
+   "provides": [
+    "pharmacyEvidence",
+    "pharmacyPart",
+    "pharmacyPatientOpen",
+    "pharmacyRxLabel"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "preserveEditors"
+    ],
+    "homecare.js": [
+     "dayLabel",
+     "scopeAllowsPatient",
+     "setScreen"
+    ]
+   },
+   "needs_at_load": {}
   },
   {
    "name": "pharmacy_lines.js",
@@ -3629,6 +4787,150 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_prep.js",
+   "provides": [
+    "rxApplyPrep",
+    "rxPrepEditor"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxPrepHooks",
+     "rxRowAction",
+     "rxSelect"
+    ],
+    "pharmacy_history.js": [
+     "rxDoseTable"
+    ]
+   },
+   "needs_at_load": {
+    "pharmacy_rp_table.js": [
+     "rxPrepHooks",
+     "rxRowAction"
+    ]
+   }
+  },
+  {
+   "name": "pharmacy_defaults.js",
+   "provides": [
+    "rxDefaultBar",
+    "rxDefaultCopy",
+    "rxDefaultForm",
+    "rxDefaultPlan",
+    "rxDefaultText",
+    "rxDefaultsSection",
+    "rxPrepWarning"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "guardForm",
+     "hasEditors",
+     "preserveEditors"
+    ],
+    "homecare.js": [
+     "adder",
+     "hc",
+     "patientWriteGuard",
+     "recordActions",
+     "refreshAfterWrite",
+     "registerSection",
+     "scopeAllowsPatient",
+     "siteToday"
+    ],
+    "pharmacy_lines.js": [
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxSelect"
+    ],
+    "pharmacy_prep.js": [
+     "rxApplyPrep"
+    ],
+    "pharmacy_history.js": [
+     "rxDoseSlots"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_scan.js",
+   "provides": [
+    "openScan",
+    "rxScanEntry"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "csrfPost",
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_read_review.js",
+   "provides": [
+    "RX_READ_DRUG",
+    "RX_READ_HEADER",
+    "RX_READ_TEXT",
+    "rxReadDrug",
+    "rxReadMappings",
+    "rxReadNotes",
+    "rxReadQueue",
+    "rxReadText"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "recordActions"
+    ],
+    "pharmacy_lines.js": [
+     "rxInput"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugKey"
+    ],
+    "pharmacy_editor.js": [
+     "rxForm"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_editor.js",
    "provides": [
     "RX_EP_ERRORS",
@@ -3638,8 +4940,9 @@
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
     "rxConfirmation",
-    "rxConflictScope",
     "rxDoSourceKey",
+    "rxDrawMarks",
+    "rxEntryCounter",
     "rxEqual",
     "rxForm",
     "rxMatchesReview",
@@ -3661,7 +4964,9 @@
     "rxSourceLabel",
     "rxSourceName",
     "rxSourcePicker",
+    "rxVisibleTime",
     "rxWrite",
+    "rxWriteScope",
     "sameDoSource"
    ],
    "needs": {
@@ -3675,11 +4980,14 @@
      "reviewField"
     ],
     "app.js": [
-     "api"
+     "api",
+     "focusReadingStart"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
      "afterSave",
+     "canConfirmClinical",
+     "canWriteNonclinical",
      "formProblems",
      "formValues",
      "guardForm",
@@ -3737,6 +5045,12 @@
      "rxStoredLines",
      "rxTag"
     ],
+    "pharmacy_defaults.js": [
+     "rxDefaultBar"
+    ],
+    "pharmacy_read_review.js": [
+     "rxReadNotes"
+    ],
     "pharmacy_history.js": [
      "rxAdministration",
      "rxAsNeeded",
@@ -3753,6 +5067,195 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_receipts.js",
+   "provides": [
+    "RECEIPT_CHANNELS",
+    "RECEIPT_INSTRUCTION",
+    "pharmacyReceipts",
+    "receiptEntry",
+    "rxChoicePages",
+    "rxPagedChoices",
+    "rxPaperAction",
+    "rxPaperChoices",
+    "rxPaperField",
+    "rxPaperForm",
+    "rxPaperList",
+    "rxReceiptFile",
+    "visitEntryAssignment",
+    "visitPaperSection",
+    "visitReceipts"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field",
+     "formValues",
+     "guardForm",
+     "staffLabel"
+    ],
+    "homecare.js": [
+     "adder",
+     "hc",
+     "historyPages",
+     "recordActions",
+     "scopeAllowsPatient",
+     "showNotice",
+     "visitWhen"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPart",
+     "pharmacyPatientOpen",
+     "pharmacyRxLabel"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxReceivedNow"
+    ],
+    "pharmacy_residuals.js": [
+     "residualLatestRx"
+    ],
+    "pharmacy_cooperation.js": [
+     "coopScopedOpen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_inquiries.js",
+   "provides": [
+    "INQUIRY_CATEGORY",
+    "INQUIRY_CHANNEL",
+    "INQUIRY_KIND",
+    "INQUIRY_STATE",
+    "inquiryDraft",
+    "inquiryEntry",
+    "paperDrugSearch",
+    "pharmacyInquiries",
+    "rxInquiryLinks",
+    "visitProposals"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "restrictToActor"
+    ],
+    "homecare.js": [
+     "hc",
+     "visitWhen"
+    ],
+    "pharmacy_lines.js": [
+     "rxNotify"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugChoice",
+     "rxDrugCount"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession",
+     "rxReceivedNow"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperAction",
+     "rxPaperChoices",
+     "rxPaperForm",
+     "rxPaperList",
+     "visitPaperSection"
+    ],
+    "pharmacy_history.js": [
+     "rxSheetEntry"
+    ],
+    "pharmacy_dispensing.js": [
+     "removalHistory"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_residuals.js",
+   "provides": [
+    "RESIDUAL_ACTIONS",
+    "RESIDUAL_DESTINATIONS",
+    "RESIDUAL_REASONS",
+    "RESIDUAL_STATES",
+    "pharmacyResiduals",
+    "residualBase",
+    "residualChecks",
+    "residualDescription",
+    "residualDrugRows",
+    "residualEntry",
+    "residualForm",
+    "residualLatestRx",
+    "residualPeriod",
+    "residualStepper",
+    "residualUseEntry",
+    "residualUseForm",
+    "visitResiduals"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors",
+     "restrictToActor"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "hc",
+     "hcPost",
+     "visitWhen"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPart"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession",
+     "rxReceivedNow"
+    ],
+    "pharmacy_receipts.js": [
+     "rxChoicePages",
+     "rxPaperAction",
+     "rxPaperChoices",
+     "rxPaperField",
+     "rxPaperForm",
+     "rxPaperList"
+    ],
+    "pharmacy_inquiries.js": [
+     "inquiryDraft",
+     "paperDrugSearch"
+    ],
+    "pharmacy_history.js": [
+     "rxEntry"
+    ],
+    "pharmacy_dispensing.js": [
+     "removalHistory"
+    ]
+   },
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS"
+    ]
+   }
+  },
+  {
    "name": "pharmacy_history.js",
    "provides": [
     "RX_DIFF_EXCLUDED",
@@ -3765,6 +5268,8 @@
     "rxCopyButtons",
     "rxDose",
     "rxDoseParts",
+    "rxDoseSlots",
+    "rxDoseTable",
     "rxDraftFrom",
     "rxEntry",
     "rxEntryInfo",
@@ -3801,6 +5306,7 @@
      "api"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "directoryKey",
      "guardForm",
      "preserveEditors",
@@ -3812,6 +5318,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "copyOrSelect",
      "dayLabel",
      "dayOf",
      "focusOperator",
@@ -3822,6 +5329,7 @@
      "patientRef",
      "pickList",
      "recordActions",
+     "registerRecord",
      "registerSection",
      "scopeAllowsPatient",
      "setScreen",
@@ -3850,8 +5358,18 @@
     "pharmacy_usage_presets.js": [
      "rxUsagePresetsEntry"
     ],
+    "pharmacy_directions.js": [
+     "RX_EP_DUMMY",
+     "RX_EP_EDITION"
+    ],
     "pharmacy_rp_table.js": [
      "rxPeriodText"
+    ],
+    "pharmacy_scan.js": [
+     "rxScanEntry"
+    ],
+    "pharmacy_read_review.js": [
+     "rxReadQueue"
     ],
     "pharmacy_editor.js": [
      "RX_KINDS",
@@ -3863,16 +5381,179 @@
      "rxPatientMatches",
      "rxPatientReview",
      "rxSourceLabel"
+    ],
+    "pharmacy_receipts.js": [
+     "receiptEntry",
+     "rxPaperList"
+    ],
+    "pharmacy_inquiries.js": [
+     "rxInquiryLinks"
     ]
    },
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_drug_timeline.js",
+   "provides": [
+    "DT_COMPARE_COLUMNS",
+    "DT_DERIVATION",
+    "DT_LEGEND",
+    "DT_NEAR_VISIT_DAYS",
+    "DT_POINT",
+    "DT_PRINT_HEADING",
+    "DT_PRINT_LANE",
+    "DT_PRINT_LINE",
+    "DT_PRINT_LIST_CHARS",
+    "DT_PRINT_MEANING_CHARS",
+    "DT_PRINT_NAME_CHARS",
+    "DT_PRINT_NOTE_CHARS",
+    "DT_PRINT_SPACE",
+    "DT_PRINT_TERM_CHARS",
+    "DT_RESOLVED",
+    "DT_SHORT_DAYS",
+    "DT_SPANS",
+    "DT_UNKNOWN",
+    "drugTimeline",
+    "dtBands",
+    "dtBar",
+    "dtBody",
+    "dtBusy",
+    "dtCanLink",
+    "dtCauseEntry",
+    "dtCauseJoin",
+    "dtCauseLines",
+    "dtCauseName",
+    "dtChanges",
+    "dtCompare",
+    "dtContextMark",
+    "dtDays",
+    "dtDetail",
+    "dtEventEntries",
+    "dtEventLines",
+    "dtEventNotes",
+    "dtEvents",
+    "dtGap",
+    "dtGapLabel",
+    "dtGrid",
+    "dtInquiriesCut",
+    "dtInquiriesReach",
+    "dtInquiryCandidate",
+    "dtInquiryWords",
+    "dtItemName",
+    "dtKey",
+    "dtKeys",
+    "dtLater",
+    "dtLegend",
+    "dtLegendList",
+    "dtLine",
+    "dtLinkAction",
+    "dtLinks",
+    "dtMark",
+    "dtMarkWords",
+    "dtMemberNames",
+    "dtMonthEnd",
+    "dtMonths",
+    "dtNearInquiries",
+    "dtNotes",
+    "dtOnDay",
+    "dtOpenInquiry",
+    "dtOpenVisit",
+    "dtPlace",
+    "dtPrepWords",
+    "dtPrintHeight",
+    "dtPrintSheet",
+    "dtPurposeLabel",
+    "dtPurposeShort",
+    "dtReadNearInquiries",
+    "dtRoom",
+    "dtRuns",
+    "dtSentOn",
+    "dtSource",
+    "dtSpanText",
+    "dtTextLines",
+    "dtUsage",
+    "dtVisitKind",
+    "dtVisits",
+    "dtWindow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindReadButton",
+     "card",
+     "el",
+     "postTime",
+     "readProblem",
+     "reviewAction",
+     "reviewField",
+     "tabbedPanels"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors",
+     "preserveEditors"
+    ],
+    "absences.js": [
+     "ABSENCE_KINDS"
+    ],
+    "patient_visits.js": [
+     "visitPurposeText"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "dayLabel",
+     "dayOf",
+     "hc",
+     "hcPost",
+     "longDay",
+     "monthDates",
+     "patientWriteGuard",
+     "setScreen",
+     "shiftDay",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession"
+    ],
+    "pharmacy_inquiries.js": [
+     "INQUIRY_KIND",
+     "INQUIRY_STATE",
+     "inquiryEntry"
+    ],
+    "pharmacy_history.js": [
+     "rxComparisonLabel",
+     "rxDose",
+     "rxLineCount"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
+    ]
+   },
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS"
+    ]
+   }
+  },
+  {
    "name": "pharmacy_care_reviews.js",
    "provides": [
+    "CARE_EFFECTS",
+    "CARE_FORMS",
+    "CARE_HOLD",
     "CARE_PROOFS",
+    "CARE_START_HOLD",
     "CARE_STATES",
+    "careCardText",
     "careHistory",
+    "careHoldNote",
     "careHoldReason",
     "careReviewForm",
     "careReviewPanel"
@@ -3916,21 +5597,38 @@
     "COLLECTION_KINDS",
     "COLLECTION_METHODS",
     "COLLECTION_STATUS",
+    "OUTSTANDING_TITLE",
     "PICKUPS",
     "PICKUP_STATUS",
+    "VISIT_WORK_STATUSES",
+    "billingHeld",
+    "cancelledWorkNote",
     "collectionFields",
     "collectionVisitForm",
     "dayWorkSummary",
+    "hasTask",
     "newVisitTasks",
+    "openVisitTasks",
+    "otherCollections",
+    "otherCollectionsNote",
+    "outstandingOrigin",
+    "outstandingOriginOf",
+    "outstandingResume",
+    "outstandingReturn",
+    "outstandingTotal",
     "outstandingVisitTasks",
+    "outstandingWork",
     "paymentReview",
     "pharmacyVisitWork",
+    "selectedVisitWork",
     "taskHistory",
     "taskLabels",
     "taskText",
     "visitTaskControl",
     "visitTaskEditor",
-    "visitTaskMarks"
+    "visitTaskMarks",
+    "visitWorkRow",
+    "yenText"
    ],
    "needs": {
     "ui_kit.js": [
@@ -3958,31 +5656,43 @@
      "scheduledPatientPicker"
     ],
     "schedule.js": [
+     "scheduledStaffName",
+     "visitActionLabel",
      "visitIdentity"
     ],
     "resident_session.js": [
      "closingSession"
     ],
     "homecare.js": [
+     "TASK_PRIORITIES",
+     "TASK_STATUSES",
      "hc",
      "historyPages",
      "kindLabel",
+     "longDay",
      "recordActions",
+     "refreshAfterWrite",
      "sameReader",
      "scopeAllowsPatient",
      "scopeLabel",
      "setScreen",
+     "siteToday",
      "visitWhen"
     ],
     "pharmacy_care_reviews.js": [
      "careHoldReason"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare.js": [
+     "TASK_STATUSES"
+    ]
+   }
   },
   {
    "name": "pharmacy_insurance.js",
    "provides": [
+    "certificationNote",
     "coverageDates",
     "coverageLabel",
     "coveragePeriods",
@@ -3992,7 +5702,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "fail"
     ],
@@ -4007,8 +5716,14 @@
      "leaveEditors"
     ],
     "homecare.js": [
+     "dayOf",
      "recordActions",
+     "registerCard",
+     "registerRecord",
      "siteToday"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPart"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -4016,9 +5731,6 @@
     ],
     "pharmacy_care_reviews.js": [
      "careReviewPanel"
-    ],
-    "pharmacy.js": [
-     "pharmacyPart"
     ]
    },
    "needs_at_load": {}
@@ -4049,7 +5761,7 @@
      "recordActions",
      "siteToday"
     ],
-    "pharmacy.js": [
+    "pharmacy_parts.js": [
      "pharmacyPart"
     ]
    },
@@ -4058,7 +5770,7 @@
   {
    "name": "pharmacy_previsit.js",
    "provides": [
-    "pharmacyEvidence",
+    "pharmacyRunDiff",
     "previsitReview"
    ],
    "needs": {
@@ -4075,6 +5787,10 @@
      "VISIT_STATUS",
      "visitWhen"
     ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence",
+     "pharmacyPart"
+    ],
     "pharmacy_history.js": [
      "RX_DIFF_EXCLUDED",
      "RX_DIFF_FIELDS",
@@ -4084,8 +5800,50 @@
      "pharmacyRecordContents"
     ],
     "pharmacy.js": [
-     "expectedNextNodes",
-     "pharmacyPart"
+     "expectedNextNodes"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_visit_run.js",
+   "provides": [
+    "pharmacyVisitRun"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "guardForm",
+     "hasEditors"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost",
+     "setScreen"
+    ],
+    "patient_documents.js": [
+     "documentOpener"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPatientOpen"
+    ],
+    "pharmacy_receipts.js": [
+     "visitReceipts"
+    ],
+    "pharmacy_inquiries.js": [
+     "visitProposals"
+    ],
+    "pharmacy_visit_tasks.js": [
+     "openVisitTasks"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
    "needs_at_load": {}
@@ -4093,6 +5851,7 @@
   {
    "name": "pharmacy_routes.js",
    "provides": [
+    "SUGGEST_ERRORS",
     "pharmacyRouteSuggestions",
     "prioritizeRouteVisit",
     "reverseRoute",
@@ -4100,28 +5859,31 @@
     "routeCandidatesList",
     "routeChangeList",
     "routeConfirmation",
+    "routeDraftView",
+    "routeFixes",
     "routeHistory",
     "routeNeedText",
+    "routePharmacists",
     "routeUrgentPicker"
    ],
    "needs": {
     "ui_kit.js": [
      "chip",
      "el",
-     "postTime"
-    ],
-    "app.js": [
-     "api"
+     "postTime",
+     "sectionRuntime"
     ],
     "record_forms.js": [
-     "editingControls",
+     "guardForm",
+     "hasEditors",
      "leaveEditors",
      "staffLabel",
-     "staffOptionLabel"
+     "staffOptionLabel",
+     "trackEditor"
     ],
     "absences.js": [
      "BATCH_SKIPS",
-     "completeVisitPreview"
+     "visitRevertPlan"
     ],
     "meetings.js": [
      "meetingTravelText",
@@ -4131,12 +5893,20 @@
     "visit_map.js": [
      "mapAction",
      "mapField",
+     "visitBreakLabel",
      "visitDrawing"
     ],
     "visit_route.js": [
-     "ROUTE_REASON",
+     "PLACE_READ",
+     "PLACE_SAVE",
+     "ROUTE_ERRORS",
+     "ROUTE_PLACE_REASONS",
      "openVisitLocation",
+     "requestRoute",
+     "routeExclusion",
+     "routeFailure",
      "routeOrderEditor",
+     "routeRevoked",
      "routeTable",
      "routeTiming"
     ],
@@ -4157,11 +5927,151 @@
      "recordActions",
      "scopeAllowsPatient",
      "scopeLabel",
+     "setScreen",
      "siteToday",
      "visitWhen"
     ]
    },
    "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_visit_choices.js",
+   "provides": [
+    "pharmacyChoiceField"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_chart_copy.js",
+   "provides": [
+    "CHART_COPY_CORRECTED",
+    "CHART_COPY_RECOPY",
+    "CHART_COPY_RENAMED",
+    "CHART_COPY_STALE",
+    "chartCopyCurrent",
+    "chartCopyMarkText",
+    "chartCopyPairs",
+    "chartCopyReview",
+    "pharmacyChartCopy"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "kv",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
+    ],
+    "staff.js": [
+     "staffRef"
+    ],
+    "homecare.js": [
+     "copyOrSelect",
+     "hc",
+     "patientWriteGuard",
+     "recordActions",
+     "refreshAfterWrite",
+     "showNotice"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_report_outputs.js",
+   "provides": [
+    "pharmacyReportOutputs",
+    "reportDocumentLink",
+    "reportPrintGroup"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api",
+     "scopeParams"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "trackEditor"
+    ],
+    "monthly_outputs.js": [
+     "outputList"
+    ],
+    "homecare.js": [
+     "careScopeGuard",
+     "hc",
+     "hcPost",
+     "monthDates",
+     "scopeAllowsPatient",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "document_paper.js": [
+     "documentPaper"
+    ],
+    "document_editor.js": [
+     "documentProblem"
+    ],
+    "document_review.js": [
+     "documentReview"
+    ],
+    "document_delivery.js": [
+     "DOCUMENT_PRINT_NOTE",
+     "documentPrinted",
+     "outputBody"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_conversation.js",
+   "provides": [
+    "visitRecordDraft"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt",
+     "pollUntil"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "visit_transcript.js": [
+     "transcriptText",
+     "transcriptTime",
+     "visitTranscript",
+     "visitTranscriptFor",
+     "visitTranscriptMarks"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost"
+    ],
+    "pharmacy_records.js": [
+     "PHARMACY_RECORD_FIELDS"
+    ]
+   },
+   "needs_at_load": {
+    "visit_transcript.js": [
+     "visitTranscriptMarks"
+    ]
+   }
   },
   {
    "name": "pharmacy_records.js",
@@ -4173,16 +6083,17 @@
     "pharmacyConfirmation",
     "pharmacyRecordContents",
     "pharmacyRecordEntry",
+    "pharmacyRunRecord",
     "pharmacyVisitRecords",
     "recordCorrections",
     "recordOverview",
     "recordVisitLabel",
     "recordVisitTimes",
-    "visitRecordForm"
+    "visitRecordForm",
+    "visitRecordLogin"
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "fail",
      "kv",
@@ -4196,6 +6107,8 @@
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
+     "canConfirmClinical",
+     "canDraftClinical",
      "field",
      "formProblems",
      "guardForm",
@@ -4221,16 +6134,40 @@
      "kindLabel",
      "recordActions",
      "refreshAfterWrite",
+     "registerCard",
+     "registerRecord",
      "showNotice",
      "visitWhen"
+    ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocuments"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPart"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxSelect"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
      "rxPatientHeading",
      "rxProfession"
     ],
-    "pharmacy.js": [
-     "pharmacyPart"
+    "pharmacy_previsit.js": [
+     "pharmacyRunDiff"
+    ],
+    "pharmacy_visit_choices.js": [
+     "pharmacyChoiceField"
+    ],
+    "pharmacy_chart_copy.js": [
+     "pharmacyChartCopy"
+    ],
+    "pharmacy_conversation.js": [
+     "visitRecordDraft"
+    ],
+    "pharmacy_documents.js": [
+     "visitReportSet"
     ]
    },
    "needs_at_load": {}
@@ -4238,27 +6175,140 @@
   {
    "name": "pharmacy_documents.js",
    "provides": [
+    "VISIT_REPORT_BLOCKERS",
+    "VISIT_REPORT_KINDS",
+    "VISIT_REPORT_PROBLEMS",
+    "VISIT_REPORT_REASONS",
+    "VISIT_REPORT_RELATIONS",
+    "VISIT_REPORT_RESULT_PROBLEMS",
+    "VISIT_REPORT_SET_STAGES",
+    "VISIT_REPORT_STAGES",
+    "VISIT_REPORT_STATES",
     "pharmacyDocument",
     "planDocumentAction",
-    "planRef"
+    "planRef",
+    "refreshVisitReportHistory",
+    "visitReportContext",
+    "visitReportExcludedInput",
+    "visitReportForm",
+    "visitReportMaker",
+    "visitReportOpenVisit",
+    "visitReportPrepChanges",
+    "visitReportPrescriptions",
+    "visitReportProblem",
+    "visitReportProvisions",
+    "visitReportRecipient",
+    "visitReportResultProblem",
+    "visitReportResults",
+    "visitReportRun",
+    "visitReportRunName",
+    "visitReportSet",
+    "visitReportSetIssues",
+    "visitReportSetName",
+    "visitReportSetReasons",
+    "visitReportSetStage",
+    "visitReportStage"
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "fail",
+     "kv",
+     "readProblem",
+     "reviewAction",
+     "reviewField",
+     "sectionRuntime"
     ],
     "app.js": [
-     "api"
+     "api",
+     "channelIds",
+     "patientApi",
+     "scopeParams"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
+     "canWriteNonclinical",
+     "editorCanContinue",
+     "formProblems",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
+     "recordControlId",
+     "trackEditor"
     ],
     "homecare.js": [
+     "HC_ERRORS",
+     "WRITE_GUARD_MOVED",
+     "careScopeGuard",
+     "focusOperator",
+     "hc",
+     "hcPost",
+     "kindLabel",
+     "longDay",
+     "patientWriteGuard",
      "recordActions",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "setScreen",
+     "showHcPatient",
      "showNotice",
-     "showPrintPreview"
+     "showPrintPreview",
+     "siteToday",
+     "visitWhen"
+    ],
+    "patient_sheet.js": [
+     "mcsRoomNotices",
+     "sheetBrief"
+    ],
+    "document_paper.js": [
+     "carePaper",
+     "documentPaper",
+     "documentPaperTitle",
+     "documentRecipientKey",
+     "documentRecipientText"
+    ],
+    "document_editor.js": [
+     "DOCUMENT_PROBLEMS",
+     "documentConfirmationBlock",
+     "documentControlText",
+     "documentEditor",
+     "documentEditors",
+     "documentHasEdits",
+     "documentKinds",
+     "documentNotices",
+     "documentProblem",
+     "holdDocumentConfirmations",
+     "refreshDocumentConfirmation"
+    ],
+    "document_review.js": [
+     "documentReview"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
-     "rxPatient"
+     "rxPatient",
+     "rxProfession"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "document_editor.js": [
+     "documentKinds"
+    ],
+    "pharmacy_editor.js": [
+     "rxProfession"
+    ]
+   }
   },
   {
    "name": "pharmacy_plans.js",
@@ -4273,13 +6323,13 @@
     "planHistory",
     "planInfo",
     "planMaterials",
+    "planPrepChanges",
     "planQuery",
     "planReading",
     "planSources"
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "kv",
      "postTime",
@@ -4289,6 +6339,9 @@
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
+     "canWriteNonclinical",
      "field",
      "formProblems",
      "guardForm",
@@ -4303,7 +6356,16 @@
      "adder",
      "hc",
      "recordActions",
+     "registerCard",
+     "registerRecord",
      "visitWhen"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence",
+     "pharmacyPart"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -4313,15 +6375,9 @@
     "pharmacy_history.js": [
      "rxComparisonLabel"
     ],
-    "pharmacy_previsit.js": [
-     "pharmacyEvidence"
-    ],
     "pharmacy_documents.js": [
      "planDocumentAction",
      "planRef"
-    ],
-    "pharmacy.js": [
-     "pharmacyPart"
     ]
    },
    "needs_at_load": {}
@@ -4333,6 +6389,7 @@
     "pharmacyReports",
     "provisionForm",
     "readReportDocument",
+    "reportChecklistSettings",
     "reportDetails",
     "reportDraft",
     "reportEntry",
@@ -4349,12 +6406,17 @@
      "el",
      "kv",
      "postTime",
-     "readProblem"
+     "readProblem",
+     "reviewAction",
+     "reviewField"
     ],
     "app.js": [
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
+     "canWriteNonclinical",
      "field",
      "formProblems",
      "guardForm",
@@ -4370,13 +6432,23 @@
      "VISIT_STATUS",
      "adder",
      "hc",
+     "hcPost",
      "ledgerIdentity",
      "longDay",
      "recordActions",
      "refreshAfterWrite",
+     "registerCard",
+     "registerRecord",
      "showNotice",
      "siteToday",
      "visitWhen"
+    ],
+    "patient_documents.js": [
+     "documentOpener"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPart",
+     "pharmacyPatientOpen"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -4392,8 +6464,7 @@
      "pharmacyDocument"
     ],
     "pharmacy.js": [
-     "isDayValue",
-     "pharmacyPart"
+     "isDayValue"
     ]
    },
    "needs_at_load": {}
@@ -4497,6 +6568,7 @@
      "historyPages",
      "markPatient",
      "openMcs",
+     "registerRecord",
      "registerSection",
      "scopeAllowsPatient",
      "scopeAllowsProject",
@@ -4521,6 +6593,7 @@
    "name": "pharmacy.js",
    "provides": [
     "EPISODE_TAB",
+    "careHoldsCard",
     "expectedNextNodes",
     "expectedRow",
     "expectedTable",
@@ -4534,10 +6607,8 @@
     "overdueCard",
     "pharmacyFollowup",
     "pharmacyHolidayPeriod",
-    "pharmacyPart",
     "pharmacyPatientCell",
-    "pharmacyPatientOpen",
-    "pharmacyRxLabel",
+    "rxEntryStatsCard",
     "showPharmacyOfficeScreen",
     "uncomputableList",
     "usageReviewCard"
@@ -4545,6 +6616,7 @@
    "needs": {
     "ui_kit.js": [
      "card",
+     "chip",
      "el",
      "readProblem",
      "rowTable"
@@ -4552,13 +6624,18 @@
     "app.js": [
      "api",
      "patientUnavailable",
+     "scopeParams",
      "shell"
     ],
     "record_forms.js": [
-     "preserveEditors"
+     "canWriteNonclinical"
+    ],
+    "staff.js": [
+     "staffCanManage"
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "PATIENT_STATUS",
      "dayLabel",
      "emptyRow",
      "hc",
@@ -4569,23 +6646,50 @@
      "longDay",
      "markPatient",
      "scopeAllowsPatient",
+     "scopeLabel",
      "setScreen",
      "shiftDay",
      "showHcPatient",
      "siteToday"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyPart",
+     "pharmacyPatientOpen",
+     "pharmacyRxLabel"
+    ],
+    "pharmacy_defaults.js": [
+     "rxDefaultsSection"
+    ],
+    "pharmacy_read_review.js": [
+     "rxReadMappings"
+    ],
+    "pharmacy_receipts.js": [
+     "pharmacyReceipts"
+    ],
+    "pharmacy_inquiries.js": [
+     "pharmacyInquiries"
+    ],
+    "pharmacy_residuals.js": [
+     "pharmacyResiduals",
+     "visitResiduals"
     ],
     "pharmacy_history.js": [
      "rxHistory",
      "rxReviewEvents",
      "rxSheetEntry"
     ],
+    "pharmacy_drug_timeline.js": [
+     "drugTimeline"
+    ],
     "pharmacy_care_reviews.js": [
+     "careHoldNote",
      "careHoldReason"
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"
     ],
     "pharmacy_insurance.js": [
+     "certificationNote",
      "coveragePeriods"
     ],
     "pharmacy_requirements.js": [
@@ -4594,16 +6698,25 @@
     "pharmacy_previsit.js": [
      "previsitReview"
     ],
+    "pharmacy_visit_run.js": [
+     "pharmacyVisitRun"
+    ],
+    "pharmacy_report_outputs.js": [
+     "pharmacyReportOutputs"
+    ],
     "pharmacy_records.js": [
+     "pharmacyRunRecord",
      "pharmacyVisitRecords"
     ],
     "pharmacy_plans.js": [
      "pharmacyPlans"
     ],
     "pharmacy_reports.js": [
-     "pharmacyReports"
+     "pharmacyReports",
+     "reportChecklistSettings"
     ],
     "pharmacy_cooperation.js": [
+     "COOP_CASE_STATUS",
      "coopPatientSection",
      "coopScopedOpen",
      "coopSheetNodes"
@@ -4620,6 +6733,200 @@
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"
+    ],
+    "pharmacy_visit_run.js": [
+     "pharmacyVisitRun"
+    ],
+    "pharmacy_report_outputs.js": [
+     "pharmacyReportOutputs"
+    ]
+   }
+  },
+  {
+   "name": "pharmacy_dispensing.js",
+   "provides": [
+    "removalChoices",
+    "removalHistory",
+    "removalTargets",
+    "showDispensingBoard"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "fmt",
+     "kv",
+     "readProblem"
+    ],
+    "app.js": [
+     "api",
+     "listContinuation",
+     "shell"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "editingControls",
+     "focusChangedEditor",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
+     "staffLabel",
+     "trackEditor"
+    ],
+    "meetings.js": [
+     "scheduledPatientPicker"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "careScopeGuard",
+     "dayLabel",
+     "hc",
+     "hcMain",
+     "hcScreen",
+     "hcScreens",
+     "pickList",
+     "recordActions",
+     "scopeAllowsPatient",
+     "setScreen",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence"
+    ],
+    "pharmacy_editor.js": [
+     "rxProfession"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPagedChoices",
+     "rxPaperAction",
+     "rxPaperField"
+    ],
+    "pharmacy_inquiries.js": [
+     "INQUIRY_KIND",
+     "INQUIRY_STATE"
+    ],
+    "pharmacy_residuals.js": [
+     "residualDescription"
+    ],
+    "pharmacy_history.js": [
+     "rxIdentity",
+     "rxLineLabel",
+     "rxReadView"
+    ]
+   },
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS",
+     "hcScreens"
+    ]
+   }
+  },
+  {
+   "name": "search_all.js",
+   "provides": [
+    "CARE_SEARCH_GROUPS",
+    "MODULE_SEARCH",
+    "careSearchGroups",
+    "careSearchSection",
+    "checkCareSearchScope",
+    "focusRegisterHit",
+    "installCareSearch",
+    "openCareSearch",
+    "openCollabSearchHit",
+    "openRegisterSearchHit",
+    "searchAmountText",
+    "searchBackButton",
+    "searchCoverageText",
+    "searchFilterLayout",
+    "searchHitAction",
+    "searchHitDate",
+    "searchHitHeading",
+    "searchHitKey",
+    "searchHitRow",
+    "searchHitState",
+    "searchLabelKey",
+    "searchListTarget",
+    "searchMarkedText",
+    "searchReadingNotes",
+    "searchRegisterField",
+    "searchResultGroup",
+    "searchResultSummary",
+    "searchResultText",
+    "searchScreenLinks",
+    "validSearchPage"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "bindDebouncedSearch",
+     "el",
+     "fail",
+     "fitReviewViewport",
+     "icon",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api",
+     "channelIds",
+     "currentChannel",
+     "focusReadingStart",
+     "focusSearchTarget",
+     "markBody",
+     "scopeParams",
+     "scroller",
+     "state",
+     "subjectLabels"
+    ],
+    "panels.js": [
+     "showView"
+    ],
+    "ops.js": [
+     "openRequestsPanel",
+     "opsAvailable",
+     "requestStatusLabel"
+    ],
+    "boot.js": [
+     "togglePatientContext"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "office_screens.js": [
+     "officeChoices"
+    ],
+    "resident_session.js": [
+     "closingSession"
+    ],
+    "homecare.js": [
+     "PATIENT_STATUS",
+     "TASK_STATUSES",
+     "VISIT_STATUS",
+     "canFocusCareTarget",
+     "careScopeGuard",
+     "hc",
+     "hcScreens",
+     "openLinkedMessage",
+     "openLinkedPatient",
+     "openPatient",
+     "pickList",
+     "registerRecordKey",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "scopeLabel",
+     "setScreen"
+    ],
+    "patient_register.js": [
+     "focusRegisterSection"
+    ]
+   },
+   "needs_at_load": {
+    "homecare.js": [
+     "hc"
     ]
    }
   },
@@ -4630,8 +6937,6 @@
     "appendSummarySlots",
     "morningBrief",
     "renderSummaryDrugSearch",
-    "renderSummarySearchAll",
-    "searchCoverageText",
     "showSummaries",
     "summaryBadge",
     "summaryClock",
@@ -4645,7 +6950,6 @@
     "summaryOpen",
     "summaryPane",
     "summaryRow",
-    "summarySearchAllSection",
     "summarySearchSection",
     "summarySlot",
     "summaryWhen"
@@ -4657,10 +6961,10 @@
      "el",
      "fail",
      "fmt",
+     "panelReads",
      "postTime",
      "readProblem",
      "relativeDayHeading",
-     "sectionRuntime",
      "shortDate",
      "tabs"
     ],
@@ -4683,6 +6987,9 @@
      "markPatient",
      "openLinkedMessage",
      "openMcs"
+    ],
+    "search_all.js": [
+     "careSearchSection"
     ]
    },
    "needs_at_load": {
@@ -4705,14 +7012,19 @@
     "NOTIF_IDLE_5M_MS",
     "NOTIF_MAX_BACKOFF_MS",
     "NOTIF_POLL_MS",
+    "NOTIF_SEVERITIES",
+    "NOTIF_SEVERITY_RANK",
+    "NOTIF_SORTS",
     "NOTIF_TAB_DEDUP_MS",
     "TASK_TEMPLATES",
     "activeStaffOptions",
     "animateRemoveNode",
+    "appendNotifications",
     "applyPollSummary",
     "attachCharCounter",
     "attachMentionAutocomplete",
     "baseDocTitle",
+    "beginNotificationRefresh",
     "bindActivityWatchers",
     "bindCtrlEnterSubmit",
     "broadcastNotifSync",
@@ -4722,30 +7034,43 @@
     "buildNotificationPrefsForm",
     "buildRevalidateBar",
     "canDeliverBackgroundOsAlert",
+    "clearNotifDrawerPage",
     "clearNotifPollTimer",
     "closeNotifDrawer",
     "collabStaff",
     "collabStaffNames",
+    "compareNotifications",
     "computeNotifPollDelayMs",
     "computeSnoozeTarget",
     "deferNotificationRefresh",
+    "dismissNotifDrawer",
     "emptyDrawerMessage",
+    "emptyNotificationMessage",
     "eveningSnoozeUtcSec",
     "feedbackSelect",
+    "focusNotificationAt",
     "getBaseDocTitle",
     "insertAtCursor",
     "isDataSaverActive",
     "isRemoteOffline",
+    "labelNotificationGroup",
+    "leaveNotificationPrefs",
     "loadNotifDrawer",
     "markNotificationRead",
     "markNotificationUnread",
+    "mentionListSequence",
     "mentionQuickBar",
     "mentionStaff",
-    "notifEnabled",
+    "notifDrawerReads",
     "notifState",
     "notifTime",
+    "notificationBadge",
     "notificationFeedback",
+    "notificationFilters",
     "notificationHeading",
+    "notificationMoreButton",
+    "notificationNodes",
+    "notificationPage",
     "notificationReadAllButton",
     "notificationReadProblem",
     "notificationReadResult",
@@ -4754,13 +7079,18 @@
     "openNotificationTarget",
     "pollNotifications",
     "postCollabButtons",
+    "postLedgerPatient",
     "recordUserActivity",
     "refreshVisibleNotifViews",
     "renderNotifDrawer",
     "replaceNodeInPlace",
+    "replaceNotifications",
+    "revealMentionOption",
     "scheduleNextNotifPoll",
     "setButtonBusy",
     "setFormControlsLocked",
+    "settleNotificationGroups",
+    "showActionToast",
     "showAggregateBrowserNotification",
     "showBrowserNotification",
     "showDismissUndoToast",
@@ -4782,15 +7112,22 @@
      "fail",
      "icon",
      "postTime",
+     "refillLoadedRange",
      "reviewAction",
      "reviewField",
-     "setModal"
+     "sectionRuntime",
+     "setModal",
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
+     "channelIds",
      "postBody",
      "postOriginal",
      "postPatient",
+     "readingEdge",
+     "scroller",
      "state"
     ],
     "ops.js": [
@@ -4802,9 +7139,11 @@
      "recordToday"
     ],
     "record_forms.js": [
+     "directoryKey",
      "guardForm",
      "hasEditors",
-     "leaveEditors"
+     "leaveEditors",
+     "trackEditor"
     ],
     "system_news.js": [
      "openSystemNews"
@@ -4813,11 +7152,14 @@
      "closingSession"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "hcPost",
      "ledgerIdentity",
+     "notifEnabled",
      "openLinkedMessage",
      "openPatient",
+     "scopeAllowsPatient",
      "setScreen",
      "showNotice"
     ],
@@ -4837,9 +7179,17 @@
     ],
     "collab_feed.js": [
      "feedIdentity"
+    ],
+    "chat.js": [
+     "chatPeopleCache",
+     "chatScopeSig"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "ui_kit.js": [
+     "sectionRuntime"
+    ]
+   }
   },
   {
    "name": "collab.js",
@@ -4849,8 +7199,6 @@
     "MSG_CHANNELS",
     "MSG_PRIORITIES",
     "REACTION_CATALOG",
-    "TASK_PRIORITIES",
-    "TASK_STATUSES",
     "acknowledgeCollab",
     "appendRichTextWithMentions",
     "attachTodayCollabStrip",
@@ -4864,17 +7212,20 @@
     "buildStaffAvatar",
     "buildTaskCard",
     "buildTaskEditForm",
+    "canChangeCollabCard",
+    "cancelCollabEdit",
+    "clearCollabTab",
     "collabChanged",
     "collabListReads",
+    "collabReactionPeople",
     "collabRecordLinks",
     "collabSearchMatches",
     "collabState",
     "confirmIncompleteTaskComplete",
     "escapeRegExp",
-    "focusBriefItem",
     "freshMessageDraft",
     "getActorMessageDraft",
-    "isUserEditingInsideList",
+    "lockCollabEdit",
     "messageMatchesActiveFilters",
     "mountHandoverTab",
     "mountNotificationsTab",
@@ -4882,14 +7233,17 @@
     "openTaskView",
     "patientCollabCard",
     "patientComposeAction",
+    "pendingCollabListRefreshes",
     "reactionMatches",
     "readPatientCollab",
     "refreshActiveCollabTab",
-    "renderCollabBody",
     "renderRichMessageBody",
+    "replaceBrief",
     "resetCollabActor",
     "resetMessageFilters",
     "resetTaskFilters",
+    "resumeCollabListRefresh",
+    "shouldDeferCollabBackgroundRefresh",
     "showCollab",
     "staffInitial",
     "taskMatchesActiveFilters",
@@ -4906,18 +7260,25 @@
      "chip",
      "el",
      "icon",
+     "kv",
+     "panelReads",
      "postTime",
      "readProblem",
      "reviewAction",
      "reviewField",
      "sectionRuntime",
      "setBoardToolsActive",
+     "survivingListRow",
      "tabs"
     ],
     "app.js": [
+     "acquisitionLabel",
      "api",
      "patientApi",
-     "shell"
+     "postStart",
+     "scroller",
+     "shell",
+     "stampPeoplePreview"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -4929,12 +7290,16 @@
      "closingSession"
     ],
     "homecare.js": [
+     "TASK_PRIORITIES",
+     "TASK_STATUSES",
      "dayLabel",
      "hc",
      "hcMain",
      "hcPost",
      "hcScreens",
+     "hcTurn",
      "ledgerIdentity",
+     "notifEnabled",
      "openLinkedMessage",
      "openLinkedPatient",
      "openPatient",
@@ -4952,7 +7317,9 @@
      "NOTIF_CATEGORIES",
      "activeStaffOptions",
      "animateRemoveNode",
+     "appendNotifications",
      "attachMentionAutocomplete",
+     "beginNotificationRefresh",
      "bindCtrlEnterSubmit",
      "broadcastNotifSync",
      "buildLoadingSkeleton",
@@ -4962,16 +7329,23 @@
      "collabStaff",
      "collabStaffNames",
      "deferNotificationRefresh",
+     "emptyNotificationMessage",
+     "leaveNotificationPrefs",
      "mentionQuickBar",
-     "notifEnabled",
      "notifState",
      "notifTime",
+     "notificationFilters",
+     "notificationMoreButton",
+     "notificationNodes",
+     "notificationPage",
      "notificationReadAllButton",
      "notificationReadProblem",
-     "notificationRows",
      "pollNotifications",
      "replaceNodeInPlace",
+     "replaceNotifications",
      "setButtonBusy",
+     "setFormControlsLocked",
+     "settleNotificationGroups",
      "syncUrgentPin",
      "toggleItemBookmark",
      "updateBellBadge",
@@ -5000,6 +7374,7 @@
   {
    "name": "collab_composer.js",
    "provides": [
+    "MESSAGE_SELECTION_LIMIT",
     "buildComposer",
     "composeContext",
     "composeDraft",
@@ -5007,11 +7382,13 @@
     "composerMenu",
     "composerPatient",
     "freshTaskDraft",
+    "installQuickCreate",
     "messageEditor",
     "openComposerPatients",
     "openQuickMessageDialog",
     "openQuickTaskDialog",
     "openVisitTaskDialog",
+    "recipientFilter",
     "taskDueDays",
     "taskEditor",
     "taskVisitLabel",
@@ -5020,21 +7397,29 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "actionHelp",
      "bindDebouncedSearch",
+     "bindDirectoryArrows",
      "chip",
      "el",
+     "fitReview",
+     "fitReviewViewport",
      "icon",
      "reviewAction",
      "reviewField",
-     "sectionRuntime"
+     "sectionRuntime",
+     "watchReviewOwner"
     ],
     "app.js": [
      "api",
+     "readerMoved",
      "scopeParams"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
+     "bindDirectorySearch",
+     "directoryKey",
      "newRequestKey",
      "pageDrafts",
      "trackEditor",
@@ -5043,15 +7428,23 @@
     "settings.js": [
      "TASK_DUE_SETTING"
     ],
+    "schedule.js": [
+     "visitActionLabel"
+    ],
     "homecare.js": [
      "HC_ERRORS",
      "PATIENT_STATUS",
+     "TASK_PRIORITIES",
      "VISIT_STATUS",
+     "careScopeGuard",
+     "chooseOperator",
      "hc",
      "hcPost",
      "kindLabel",
      "ledgerIdentity",
      "longDay",
+     "notifEnabled",
+     "setScreen",
      "shiftDay",
      "showNotice",
      "siteToday"
@@ -5065,15 +7458,14 @@
      "broadcastNotifSync",
      "collabStaff",
      "insertAtCursor",
-     "notifEnabled",
      "notifState",
      "pollNotifications",
      "setButtonBusy",
-     "setFormControlsLocked"
+     "setFormControlsLocked",
+     "showActionToast"
     ],
     "collab.js": [
      "MSG_PRIORITIES",
-     "TASK_PRIORITIES",
      "buildMentionMatcher",
      "collabState",
      "freshMessageDraft",
@@ -5100,12 +7492,16 @@
      "$",
      "actionHelp",
      "bindDebouncedSearch",
+     "bindDisclosureEscape",
      "boardTools",
      "chip",
      "el",
      "icon",
+     "refillLoadedRange",
      "reviewAction",
-     "setBoardToolsActive"
+     "setBoardToolsActive",
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
@@ -5113,6 +7509,8 @@
      "scroller"
     ],
     "homecare.js": [
+     "TASK_PRIORITIES",
+     "TASK_STATUSES",
      "dayLabel",
      "hc",
      "hcPost",
@@ -5132,19 +7530,20 @@
     "collab.js": [
      "MSG_CHANNELS",
      "MSG_PRIORITIES",
-     "TASK_PRIORITIES",
-     "TASK_STATUSES",
      "buildMessageCard",
      "buildTaskCard",
+     "canChangeCollabCard",
      "collabChanged",
      "collabListReads",
      "collabRecordLinks",
      "collabState",
-     "isUserEditingInsideList",
      "messageMatchesActiveFilters",
      "patientComposeAction",
+     "pendingCollabListRefreshes",
      "resetMessageFilters",
      "resetTaskFilters",
+     "resumeCollabListRefresh",
+     "shouldDeferCollabBackgroundRefresh",
      "taskMatchesActiveFilters"
     ],
     "collab_composer.js": [
@@ -5232,6 +7631,7 @@
     "CHAT_DIFF_RANK",
     "CHAT_FILTERS",
     "CHAT_FLOW_KINDS",
+    "CHAT_OPEN_DETAILS",
     "CHAT_PATIENT_COLUMN_LIMIT",
     "CHAT_POST_LIMIT",
     "CHAT_QUICK",
@@ -5313,7 +7713,6 @@
     "chatGroupBrief",
     "chatGroupSub",
     "chatHasSummary",
-    "chatHoistRequests",
     "chatInlineReply",
     "chatInlineThread",
     "chatInlineToggle",
@@ -5419,6 +7818,7 @@
     "chatVisitTitle",
     "chatWatchers",
     "chatWidthGrip",
+    "chatWindowCountable",
     "chatWireArrangement",
     "chatWorkspace",
     "chatZoneItems",
@@ -5479,9 +7879,12 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDirectoryArrows",
+     "bindPostDisclosure",
      "chip",
      "connection",
      "el",
+     "fmt",
      "icon",
      "jstDayStart",
      "postDay",
@@ -5489,7 +7892,9 @@
      "readProblem",
      "relativeDayHeading",
      "screenReadSucceeded",
-     "setModal"
+     "sectionRuntime",
+     "setModal",
+     "watchVisibleArea"
     ],
     "app.js": [
      "api",
@@ -5500,6 +7905,8 @@
      "closeDetail",
      "detailToolSlot",
      "fetchStateLabel",
+     "hasIdTerm",
+     "listContinuation",
      "mcsIds",
      "namedPost",
      "openDetail",
@@ -5514,9 +7921,11 @@
      "postHasSummary",
      "postOriginal",
      "postPreview",
+     "preserveFollowing",
      "readEvidence",
      "replySection",
      "scopeParams",
+     "scroller",
      "sectionReads",
      "shell",
      "snapshotEditing",
@@ -5555,6 +7964,7 @@
      "ledgerIdentity",
      "linkedPatientHeader",
      "longDay",
+     "notifEnabled",
      "openPatient",
      "scopeAllowsPatient",
      "scopeAllowsProject",
@@ -5563,9 +7973,6 @@
      "siteToday",
      "visitWhen",
      "writeScreenHash"
-    ],
-    "notifications.js": [
-     "notifEnabled"
     ],
     "collab_composer.js": [
      "openQuickMessageDialog",

@@ -57,6 +57,9 @@ push・ブランチ・PR・ラベルの変更はしません。使うトーク�
 
 `agent-control.yml` は4つの job（`gate`・`full-ci`・`lock`・`ready`）で動き、実行名に対象の head SHA を入れます（`issue-status.yml` が、その実行に関わる Issue だけを作り直せるようにするため）。
 起動のきっかけは、CI（`ci`）と `PR review signal` の完了（`workflow_run`）、`ci.yml` からの `workflow_dispatch`、PR の作成・更新・ラベル・下書き解除（`pull_request_target`）、Issue への `担当:` ラベル付与（`issues`）、15分おきの定期実行（`schedule`）です。
+例外として、新しい push で取り消された CI の完了では `gate` も `ready` も動きません。判定の対象になる新しい head は、その push と CI の完了で判定します。
+CI とレビュー通知の完了（`workflow_run`）に関わる PR が、すべて main 以外のブランチへ向いているとき（積み重ねた PR など）も、`gate` は動きません。`merge-gate` の判定・自動再実行・自動マージは main 向けの PR だけが対象だからです。このとき `ready` は、レビュー通知の完了でだけ動きます。
+向け先を main に変えただけでは判定は始まりません。その PR への push・レビュー・ラベルなどで `gate` が次に動いたときに、`merge-gate` が付きます。
 どの job も main 側の定義と `ci/` だけを使い、PR のコードは checkout も実行もしません。
 
 - `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
@@ -300,7 +303,8 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
   優先ラベル付きの候補がない場合、`release`（リリース準備）と `full-ci` があり、安定版の版ラベル（v1.5.0以降）が1つだけある PR のうち、数値で最も若い版に候補が1件だけあれば `main-sync:priority` を自動追加します。同じ版に候補が複数、または最も若い候補に `要オーナー対応`・失敗保留ラベルがある場合は自動指定せず、後続版も飛び越えません。既存の優先ラベルは削除・変更しません。
   ラベルを付けるだけでは CI は起動しません。次の main 更新まで待つか、所有者が main の `main-sync` を手動実行してください。取り込み順が変わったら不要な優先ラベルを外します。自動選定も止めたい PR は、優先ラベルを外して `main-sync:hold` を付けます。 `full-ci` は変更しません。
   他の PR の新規 push による通常の CI、古い CI の整理、必須テスト、マージ条件は変わりません。マージ直前には最新 main への追従と現在の head の必須チェックを引き続き確認してください。
-  rebase や force-push はしません。GITHUB_TOKEN で作った commit では PR の CI が起動しないため、続けて CI と、`release-notes.yml` の読み取りだけの PR 検査（`action=pr_check`、変更記録の検査を含む）を `workflow_dispatch` で起動し、
+  rebase や force-push はしません。GITHUB_TOKEN で更新した PR では [GitHub の承認待ち](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) が生じるため、`ci.yml` と `release-notes.yml` の読み取り専用の PR 検査（`action=pr_check`、変更記録の検査を含む）を `workflow_dispatch` で起動します。
+  同じリポジトリ内の作業ブランチで CI を起動できた場合は、`careboard-check.yml` にも PR 番号を渡します。同期元のブランチとコミットが開いている PR に一致するときだけ、GitHub が返す統合候補の SHA を指定して取得します。取得後に候補と両親の SHA を照合します。既定ブランチの実行と定期実行では、PR 番号で検査対象を切り替えません。この追加検査の起動に失敗した場合はログに警告を残します。必須チェックと自動マージの判定には加えません。
   CI の最後のジョブ（`merge-gate-request`）が `agent-control.yml` を `workflow_dispatch` で起動して、`merge-gate` を出します。
   GITHUB_TOKEN で起動した実行は、完了しても `workflow_run` を起こさないためです。人が起動した CI は、これまでどおり `workflow_run` で判定します。
   この依頼は `merge-gate` を出すだけで、CI が失敗しても試行回数は数えず、自動修正も起動しません。判定は check runs を自分で読みますが、どの CI 試行の失敗かを1つに決められないためです。
@@ -312,19 +316,23 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
 - **所有者のトークンでの取り込み（`SYNC_PUSH_TOKEN`）**: GitHub は 2026年6月11日から、GITHUB_TOKEN で作成・更新した PR の `pull_request` ワークフローを、すべて保守管理者の承認待ちで作ります。
   リポジトリの設定（fork からの実行の承認）では外せません。environment `main-sync` に所有者の fine-grained PAT を `SYNC_PUSH_TOKEN` として置くと、Update branch だけをそのトークンで行います。
   そのときは人の push と同じ扱いになり、PR のワークフローがすべて承認なしで動き、`merge-gate` も `workflow_run` で出ます。CI の `workflow_dispatch` はしません（同じ CI を二重に動かさないためです）。
-  `.github/workflows/` を変えた main も取り込めます。トークンが未設定の間は上の GITHUB_TOKEN の経路で動き、`ci.yml` と `release-notes.yml` 以外の PR ワークフローは承認待ちのまま残ります。
+  `.github/workflows/` を変えた main も取り込めます。トークンが未設定の間は上の GITHUB_TOKEN の経路で検査します。`workflow_dispatch` で別途検査しても、元の `pull_request` の実行は承認待ちのままです。
   environment `main-sync` は main だけに使わせるので、PR が足したワークフローからはトークンを読めません。
 
 生成表の commit は、environment `main-docs` に置いた deploy key で push します。environment は main だけに使わせるので、
 PR が足したワークフローからは鍵を読めません。main-protect はこの deploy key だけを迂回させます。
 鍵が未設定の間、`dev-doc` は何もせず成功し、生成表は更新されません（`update-prs` は動きます）。
 
-止めるときは `gh workflow disable main-sync.yml --repo yusuketakuma/hermes-mcs` を実行します。
+止めるときは `gh workflow disable main-sync.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## 統合後の main の検査（`main-check`）
 
 PR の CI は、最後に実行した時点の main と合わせて検査します。マージの前に最新の main を取り込むことは必須にしていないため、それぞれ合格した PR でも、組み合わせると main が壊れることがあります。
 `.github/workflows/main-check.yml` は、main への push のたびに `make gates` と `make lint` を実行します。テスト一式は実行しません。
+`ci/meaning_contract_gate.py` に `--since-release` を付け、直近の公開版から main に入った変更を調べます。
+意味解析の候補指紋を変える場合は、その変更と一緒に `MEANING_CONTRACT_VERSION` を上げるか、変更記録に `constants_changed` を宣言します。
+検査では、宣言や版の引き上げを含むマージの前後で指紋を照合します。未宣言の変更が残っていれば、その前後に別の宣言や更新があっても検査は失敗します。未宣言の変更だけを戻し、直前に宣言した指紋か公開版の指紋に戻れば、比較は合格します。
+検査を始めた後に公開されたタグは追加で取得します。公開版のタグを取得できないときは警告を出してこの比較だけを省きます。タグと main に共通の祖先がないときは検査を失敗とします。
 
 - 結果は main の commit に表示します。必須チェックではないので、失敗してもマージは止まりません。
 - 失敗すると Issue を1件作ります。直るまでは失敗が続いても増やさず、次に合格した検査が自動で閉じます。main により新しい検査の結果があれば、古い検査を再実行しても Issue は変わりません。Issue を書く権限は、main のコードを取り出さない別の job だけに持たせています。
@@ -332,7 +340,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - 実行の途中で次の push が来ても、始まった検査は最後まで続けます。待っている検査は新しい push の検査に置き換わるので、続けてマージしたときも最後の main は検査されます。
 - コントローラーの自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、push ではこの検査が始まりません。代わりに、コントローラーがマージの後に起動します（下の「自動マージ」）。
 
-止めるときは `gh workflow disable main-check.yml --repo yusuketakuma/hermes-mcs` を実行します。
+止めるときは `gh workflow disable main-check.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## Issue の進み具合（`issue-status`）
 
@@ -352,7 +360,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
   10分おきの定期実行がすべての対象を作り直し、取りこぼしを補います。表示が最大10分ほど遅れることがあります。
 - 権限は Issue のコメントの書き込みだけです。PR のコードは取り出さず、main 側の `ci/` だけを使います。
   ただしレビューで起動したときは、GitHub の仕様で PR 側の workflow 定義が動きます。PR がこの workflow を書き換えると、その定義が Issue のコメントの書き込み権限で動くので、`.github/` を含む PR は人が差分を見てマージします。
-  表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo yusuketakuma/hermes-mcs` を実行します。
+  表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## 停止スイッチ
 
@@ -362,7 +370,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 全体を止める手順です。上から順に行います。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 gh variable set AUTOMATION_ENABLED --body false --repo $R
 gh variable set AUTO_MERGE_ENABLED --body false --repo $R
 gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.[].number' |
@@ -420,6 +428,8 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - GitHub の判定（`mergeable_state`）が clean であること。main の最新を取り込み済みかどうかは調べません。main-protect も取り込みを必須にしていないため、遅れている PR も clean になることがあります。
 
 マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。`.github/labels.json` を変えた PR が自動マージされたときは、`labels-sync` は始まらないので手動で実行します。
+
+この2件の起動を試みた後に、`careboard-check.yml` を `merged_main=true` で起動します。既定ブランチに入った変更を前回の検査成功時からまとめて調べます。追加の検査を起動できなかった場合はログに警告を残し、`main-sync` と `main-check` の結果や通知には影響しません。
 この直接マージは、パスや PR の種類では絞りません（`merge-ready` の判定とは別の経路です）。
 
 有効にする前に、次の8項目を完全合成の Issue・PR で確かめます。実データ・実機は使いません。
@@ -443,7 +453,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 このリポジトリの Claude のセッションからは GitHub の設定を変えられません。設定は所有者が行います。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 # 停止スイッチ（作るだけ。false のまま）
 gh variable set AUTOMATION_ENABLED --body false --repo $R
 gh variable set AUTO_MERGE_ENABLED --body false --repo $R
@@ -492,7 +502,7 @@ Issue #121 には、Settings → Actions → Policies で `allow-pull-request-ta
 対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 # environment main-sync: main からの実行だけがトークンを読める
 gh api -X PUT repos/$R/environments/main-sync --input - <<'JSON'
 {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
@@ -504,7 +514,7 @@ gh secret set SYNC_PUSH_TOKEN --env main-sync --repo $R   # 入力を求めら�
 `main-sync` の生成表 commit に使う deploy key は次の手順で設定します（鍵は手元で作り、秘密鍵は secret に入れたあと消します）。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 gh repo deploy-key list --repo $R   # 既存の書込み可能な deploy key があれば、下の迂回の対象になる
 ssh-keygen -t ed25519 -N "" -C "hermes-mcs main-sync" -f ./main-sync-key
 gh repo deploy-key add ./main-sync-key.pub --repo $R --allow-write --title "main-sync (DEVELOPMENT.md)"
@@ -527,7 +537,7 @@ gh api repos/$R/rulesets/$id |
 AI のトークン（`contents: write`）ではタグを push できなくなります。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 gh api -X POST repos/$R/rulesets --input - <<'JSON'
 {"name": "release-tags", "target": "tag", "enforcement": "active",
  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},

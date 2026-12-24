@@ -22,6 +22,8 @@ from tailnet_client import owner_login, response, run as _run
 
 # The App Store and standalone app both ship the command inside the bundle; Homebrew's formula puts it on PATH.
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+# launchd starts the resident workspace without Homebrew's bin on PATH, so the formula's command is looked up by path.
+BREW_CLIS = ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale")
 # How long a just-(re)started workspace may take to answer before it is not published.
 POLL_S, POLLS = 0.5, 40
 # Direct HTTPS listens only after the certificate is issued: wait past that bound.
@@ -37,7 +39,7 @@ def tailscale_cli():
     found = shutil.which("tailscale")
     if found:
         return found
-    return APP_CLI if os.access(APP_CLI, os.X_OK) else None
+    return next((cli for cli in (APP_CLI, *BREW_CLIS) if os.access(cli, os.X_OK)), None)
 
 
 def this_mac(cli):
@@ -364,6 +366,7 @@ def _direct_ready(cli, host, socket_path, current):
         print("専用IPでの待ち受けとHTTPS証明書を確認できません。")
         print("初回は証明書の発行に時間がかかります。少し待ってから次を実行してください。")
         print("  mcs setup accounts  （固定URLの表示だけなら mcs setup remote --url）")
+        print("数分待っても変わらない場合は docs/guides/LOCAL_CHAT.md の「接続できないとき」を確認してください。")
         return None
     return local
 
@@ -482,6 +485,8 @@ def command(args, *, services) -> int:
     if cli is None:
         print("Tailscaleが見つかりません。導入後にもう一度実行してください。")
         print("  ./install.sh --with-tailscale  または  https://tailscale.com/download")
+        print("  導入時に --no-llm や --no-services などを付けた場合は、install.sh にも同じ指定を付けてください。"
+              "付けないと、省いた項目も導入されます。")
         return 1
     host, problem = this_mac(cli)
     if problem:

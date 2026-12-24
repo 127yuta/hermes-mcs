@@ -54,6 +54,23 @@ def test_failure_brief_excludes_raw_output_and_is_retired_on_recovery(tmp_path):
     assert not (tmp_path / "data/postinstall-watch/agent-repair-brief.md").exists()
 
 
+def test_failure_brief_names_the_command_that_shows_each_failure(tmp_path):
+    """The probes discard their own output, so the brief is the only lead back to
+    the details: the account-requiring check and the doctor scopes that ran."""
+    results = iter([{"rc": 1}, {"rc": 1, "reason": "services"}])
+    rc = postinstall_watch.run(home=str(tmp_path), repo="/synthetic/repo", once=True,
+                               runner=lambda argv, timeout: next(results),
+                               sleep=lambda _: None, out=lambda _: None)
+    assert rc == 1
+    brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
+    assert "`~/.local/bin/mcs setup check --require-accounts --offline`" in brief
+    assert "`~/.local/bin/mcs doctor --probe services --probe data`" in brief
+    assert "`~/.local/bin/mcs setup postinstall`" in brief
+    assert "`mcs " not in brief
+    # A standalone host passes only without warnings; the brief says so instead of looping.
+    assert "注意が1件でも残る間は正常になりません" in brief
+
+
 @pytest.mark.parametrize("duration,interval", [(float("nan"), 1), (1, float("nan"))])
 def test_nonfinite_budget_rejected(tmp_path, duration, interval):
     assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", duration=duration,
@@ -257,6 +274,8 @@ def test_first_collection_wait_still_fails_at_deadline(tmp_path):
     assert status["healthy"] is False and status["reason"] == "deadline"
     brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
     assert "first_collection_pending" in brief and "deadline" in brief
+    # A wait that ran out names the sign-in to check instead of a repair.
+    assert "`~/.local/bin/mcs setup browser`" in brief
 
 
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):
@@ -399,7 +418,8 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     health = tmp_path / "data" / "health.json"
     health.parent.mkdir(parents=True, exist_ok=True)
     health.write_text(json.dumps({"at": at, "unread_at": at if fetched else None, "last_ok_at": None,
-                                  "overall": "failed", "errors": list(errors), "collection_diagnostics": {
+                                  "overall": "failed" if errors else "degraded",
+                                  "errors": list(errors), "collection_diagnostics": {
                                       "observed_at": at, "errors": error_counts(errors),
                                       "incomplete": incomplete}}))
     collection = setup_doctor._doctor_collection({}, probe=True, home=str(tmp_path))
@@ -419,6 +439,14 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     # past the bounded scan the remaining codes are unknown, so nothing is waited on
     (["unread: session_expired"] * 256 + ["account_mismatch"], False, False),
     (["unread: session_expired"] * 257, False, False),
+    # before the first sign-in there is no browser and no saved token to read a session from
+    (["bootstrap_error"], False, True),
+    (["bootstrap_error", "unread: session_expired"], False, True),
+    (["bootstrap_error"], True, False),
+    # the same doctor bucket holds real connection failures, which no sign-in clears
+    (["bootstrap_error", "unread: network_error"], False, False),
+    (["unread: http_error(status=503)"], False, False),
+    (["bootstrap_error"] * 257, False, False),
 ])
 def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, fetched, waiting):
     report = _pre_login_doctor(tmp_path, errors, fetched=fetched)
@@ -431,3 +459,22 @@ def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, 
     brief = tmp_path / "data/postinstall-watch/agent-repair-brief.md"
     assert brief.exists() is not waiting
     assert ("初回収集の完了待ち" in messages[-1]) is waiting
+
+
+@pytest.mark.parametrize("errors,fetched,waiting", [
+    ([], False, True),                      # a history-only run after a failed first unread fetch
+    ([], True, False),
+    (["deadline_exceeded"], False, False),  # the first import's own backlog keeps passing
+])
+def test_healthy_record_without_an_unread_fetch_waits(tmp_path, errors, fetched, waiting):
+    report = _pre_login_doctor(tmp_path, errors, fetched=fetched)
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result["rc"] == 0
+    messages = []
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", once=True,
+                                 runner=lambda argv, timeout: {"rc": 0} if argv[2] == "check" else result,
+                                 out=messages.append) == int(waiting)
+    assert ("初回収集の完了待ち" in messages[-1]) is waiting
+    status = json.loads((tmp_path / "data/postinstall-watch/status.json").read_text())
+    assert status["healthy"] is not waiting
+    assert not (tmp_path / "data/postinstall-watch/agent-repair-brief.md").exists()

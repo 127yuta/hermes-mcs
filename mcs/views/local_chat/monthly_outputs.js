@@ -78,6 +78,12 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
   if (!scoped) panels.set("changed", ["変更一覧", reload => {
     hc.outputSection = "changed"; return changedSchedules(month, schedule, reload);
   }]);
+  for (const module of hc.meta.modules || []) {
+    const reports = hc.modules[module.name]?.reportOutputs;
+    if (reports) panels.set("reports", ["報告", () => {
+      hc.outputSection = "reports"; return reports(month);
+    }]);
+  }
   hcMain(officePage("outputs", page));
   if (!hc.officeWide) {
     page.append(el("p", "部屋を指定して起動しています。月の実績と統計は、全患者を対象に起動したときに確認できます。", "hc-quiet"));
@@ -184,8 +190,12 @@ function monthReview(month, reload) {
         };
         heading.append(csvBtn);
       }
+      const tasks = review.tallies.tasks;
+      const errands = tasks.done + tasks.planned + tasks.cancelled ?
+        `実施 ${tasks.done}件・予定 ${tasks.planned}件・中止 ${tasks.cancelled}件` : "";
       const facts = el("p", total, "output-totals");
       box.replaceChildren(heading, facts);
+      if (errands) box.append(el("p", `集金・契約などの用件　${errands}（訪問の件数には含みません）`, "hc-quiet"));
       if (review.last_review_at) box.append(el("p", `前回の確認　${postTime(review.last_review_at)}`, "hc-quiet"));
       if (!review.patients.length) {
         box.append(el("p", "この月に訪問の登録はありません。", "state-note"));
@@ -201,7 +211,7 @@ function monthReview(month, reload) {
       const mark = el("button", "月全体の内容を確認", "button", {type: "button"});
       mark.onclick = () => action.submit({op: "monthly-review.mark", body: {month, hash: review.hash, expected_preview: review.revision},
         review: {title: "この月の確認を記録しますか", fields: [["対象月", monthLabel(month)], ["対象", `事業所全体・${review.patients.length}人`],
-          ["訪問", total], ["確認項目", observedCount(review.anomalies.length)]],
+          ["訪問", total], ...(errands ? [["集金・契約などの用件", errands]] : []), ["確認項目", observedCount(review.anomalies.length)]],
         description: "絞り込みにかかわらず、この月の訪問全体に確認記録が残ります。予定や請求の内容は変わりません。", accept: "確認を記録"},
         saved: `${monthLabel(month)}の実績を確認した記録を残しました。`});
       action.controls.append(mark);
@@ -211,3 +221,4 @@ function monthReview(month, reload) {
   load();
   return box;
 }
+officeScreens.register("outputs", {label: "出力・実績", order: 50, show: () => showOutputs()});

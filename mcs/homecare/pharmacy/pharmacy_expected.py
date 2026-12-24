@@ -4,7 +4,6 @@
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 import datetime
-import json
 import statistics
 
 import pharmacy_directions
@@ -58,22 +57,49 @@ def _expected_after(lines, issued_on):
     return expected
 
 
+# A line that cannot be counted either stops its whole prescription (an instruction may have been lost, or a
+# date is out of range: a shorter line from the same day must never stand in) or is only skipped by itself.
+WHOLE_UNKNOWN = frozenset({"unreadable", "out_of_range"})
+
+
+def line_period(line, issued_on, *, for_forecast=False):
+    """One line's period, or its recorded end alone when forecasting the next issue.
+
+    ``mark`` is ``period`` for a counted line with a computable end, ``point`` for a line whose period is not
+    counted (as-needed, topical, injection, other: shown on its issue day), and ``unknown`` with a ``reason``
+    otherwise. The reasons in ``WHOLE_UNKNOWN`` make the whole prescription uncountable; ``no_days`` and
+    ``spacing`` (an interval without an entered end) only skip the line."""
+    if (line["line_kind"] or "") not in _COUNTED_KINDS:
+        return {"mark": "point", "start": issued_on}
+    # The user-entered end is evidence for the next issue, even if the direction is lost.
+    # It cannot reconstruct a course for the timeline or justify drawing a gap.
+    if line.get("unreadable_direction") and not (for_forecast and line["ended_on"]):
+        return {"mark": "unknown", "reason": "unreadable"}
+    try:
+        found = _line_end(line, issued_on)
+    except (ValueError, OverflowError):
+        return {"mark": "unknown", "reason": "out_of_range"}
+    if found is None:
+        return {"mark": "unknown", "reason": "spacing" if _interval_without_end(line) else "no_days"}
+    if found["end"] == datetime.date.max:
+        # Neither date can be inferred safely if a counted period or its following day is out of range.
+        return {"mark": "unknown", "reason": "out_of_range"}
+    return {"mark": "period", "start": line["started_on"] or issued_on, **found}
+
+
 def _counted_ends(lines, issued_on):
     """Every counted line's end with its derivation; uncountable lines (no period) are absent, never zero."""
     ends = []
     for line in lines:
-        if (line["line_kind"] or "") not in _COUNTED_KINDS:
+        found = line_period(line, issued_on, for_forecast=True)
+        if found["mark"] == "point":
             continue
-        try:
-            found = _line_end(line, issued_on)
-        except (ValueError, OverflowError):
-            return None
-        if found:
-            # Neither date can be inferred safely if a counted period or its following
-            # day is out of range. Never substitute a shorter line from the same day.
-            if found["end"] == datetime.date.max:
+        if found["mark"] == "unknown":
+            if found["reason"] in WHOLE_UNKNOWN:
                 return None
-            ends.append({**found, "drug_name": line.get("drug_name") or "", "position": line.get("position")})
+            continue
+        ends.append({"end": found["end"], "derivation": found["derivation"], "days": found["days"],
+                     "drug_name": line.get("drug_name") or "", "position": line.get("position")})
     return ends
 
 
@@ -88,6 +114,25 @@ def _first_runout(ends):
             "prescription_id": owner["prescription_id"], "institution": owner.get("institution") or ""}
 
 
+def _forecast_rows(db, scope, args):
+    """Read the same effective prescriptions and directions for a whole history or one issue day."""
+    where = f"{scope} AND {_FORECAST}"
+    prescriptions = [dict(row, lines=[]) for row in db.execute(
+        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
+        f"FROM pharmacy_prescriptions p WHERE {where} "
+        "ORDER BY patient_id, issued_on, prescription_id", args)]
+    lines = {row["prescription_id"]: row["lines"] for row in prescriptions}
+    for line in db.execute(
+            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
+            "l.direction "
+            "FROM pharmacy_prescription_lines l "
+            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE {where}", args):
+        item = dict(line)
+        pharmacy_directions.read_line(item, allow_unreadable=True)
+        lines[item["prescription_id"]].append(item)
+    return prescriptions
+
+
 def _effective_many(db, patient_ids):
     """The forecasting history of many patients in a constant number of reads: one of prescriptions, one of
     their lines, however many patients are asked for. A temporary issue is not a refill."""
@@ -95,35 +140,16 @@ def _effective_many(db, patient_ids):
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
-    prescriptions = [dict(row) for row in db.execute(
-        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by "
-        f"FROM pharmacy_prescriptions WHERE patient_id IN ({marks}) AND {_FORECAST} "
-        "ORDER BY patient_id, issued_on, prescription_id", ids)]
-    lines = {row["prescription_id"]: [] for row in prescriptions}
-    for line in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
-            "CASE WHEN l.ended_on IS NULL AND json_array_length(l.direction,'$.supplements')>0 "
-            "THEN l.direction END AS direction "
-            "FROM pharmacy_prescription_lines l "
-            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
-        item = dict(line)
-        if item["direction"]:
-            item["direction"] = json.loads(item["direction"])
-        lines[item["prescription_id"]].append(item)
+    prescriptions = _forecast_rows(db, f"p.patient_id IN ({marks})", ids)
     # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
     merges = {row["source_id"]: row["merged_into"] for row in db.execute(
         "SELECT source_id,merged_into FROM pharmacy_rx_sources WHERE merged_into IS NOT NULL")}
     by_patient = {patient_id: [] for patient_id in ids}
     for row in prescriptions:
         source_id = row["source_id"]
-        resolved = merges.get(source_id) or source_id if source_id is not None else None
-        by_patient[row["patient_id"]].append({**row, "lines": lines[row["prescription_id"]], "_source_key": resolved})
+        row["_source_key"] = merges.get(source_id) or source_id if source_id is not None else None
+        by_patient[row["patient_id"]].append(row)
     return by_patient
-
-
-def _effective(db, patient_id):
-    """Use the same history for the next date and the gaps. A temporary issue is not a refill."""
-    return _effective_many(db, [patient_id]).get(patient_id, [])
 
 
 def expected_after(lines, issued_on):
@@ -137,7 +163,14 @@ def expected_next(db, patient_id):
 
     Lines without a period, and as-needed, topical or injection lines, don't count. No expectation without a
     computable line."""
-    return _next(_effective(db, patient_id))
+    # Pick the day from headers, before checking lines. An unreadable or empty last day must
+    # never fall back to an older supply. All hospitals on the selected day count together.
+    patient = int(patient_id)
+    if patient != patient_id:
+        return None
+    scope = ("p.patient_id=:patient AND p.issued_on=("
+             f"SELECT max(issued_on) FROM pharmacy_prescriptions WHERE patient_id=:patient AND {_FORECAST})")
+    return _next(_forecast_rows(db, scope, {"patient": patient}))
 
 
 def _next_detail(prescriptions):
@@ -189,11 +222,8 @@ def _by_source(prescriptions):
 
     The key is the merge-resolved source record; rows whose source was never linked group under their entered
     spelling, marked so the reader can tell a confirmed link from a bare text."""
-    groups = {}
-    for row in prescriptions:
-        groups.setdefault(_source_group_key(row), []).append(row)
     out = []
-    for key, rows in sorted(groups.items()):
+    for key, rows in _source_groups(prescriptions):
         expected, basis = _next_detail(rows)
         if expected is None:
             continue
@@ -208,15 +238,11 @@ def _next(prescriptions):
     return expected
 
 
-def variance(db, patient_id):
+def _variance(prescriptions):
     """The median gap in days between expected and actual prescription dates of the past, per patient.
 
     Pair consecutive issue days. As for the current expectation, the longest counted line
     of the entire earlier day sets its expectation. Needs at least two pairs to say anything."""
-    return _variance(_effective(db, patient_id))
-
-
-def _variance(prescriptions):
     by_day = {}
     for row in prescriptions:  # already ordered by issue day
         by_day.setdefault(row["issued_on"], []).extend(row["lines"])
@@ -236,6 +262,13 @@ def _variance(prescriptions):
     median = statistics.median(gaps)
     return {"pairs": len(gaps), "median_gap": median,
             "label": "早く来ることが多い" if median < -1 else "遅く来ることが多い" if median > 1 else "だいたい見込みどおり"}
+
+
+def _source_groups(prescriptions):
+    groups = {}
+    for row in prescriptions:
+        groups.setdefault(_source_group_key(row), []).append(row)
+    return sorted(groups.items())
 
 
 def _source_group_key(row):
@@ -297,7 +330,7 @@ def _apply_adjustments(result, adjustments):
     return result
 
 
-def _with_width(prescriptions, adjustments=()):
+def _with_width(prescriptions, adjustments=(), *, split=True):
     """Keep live corrections even when the newest supply has no computable end."""
     expected, basis = _next_detail(prescriptions)
     live = _live_adjustments(adjustments, prescriptions) if adjustments else []
@@ -305,7 +338,7 @@ def _with_width(prescriptions, adjustments=()):
         return None
     stats = _variance(prescriptions) if expected is not None else None
     result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"] if basis else None,
-              "by_source": _by_source(prescriptions)}
+              "by_source": _by_source(prescriptions) if split else []}
     if stats:
         try:
             day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
@@ -323,8 +356,38 @@ def expected_with_width(db, patient_id):
 
 def expected_with_width_many(db, patient_ids):
     """The same reading for many patients in a constant number of queries, however many are asked for (#624)."""
+    return _read_many(db, patient_ids, _with_width)
+
+
+def _read_many(db, patient_ids, calculate):
     import pharmacy_supply  # deferred: adjustment writes use expected_after
     histories = _effective_many(db, patient_ids)
     adjustments = pharmacy_supply.uncancelled(db, histories)
-    return {patient_id: _with_width(rows, adjustments.get(patient_id, ()))
+    return {patient_id: calculate(rows, adjustments.get(patient_id, ()))
             for patient_id, rows in histories.items()}
+
+
+def _reception(prescriptions, adjustments):
+    """Keep the patient-wide reading intact. Calculate each source with only its own trend and corrections."""
+    readings = []
+    by_id = {row["prescription_id"]: row for row in prescriptions}
+    by_source = {}
+    for adjustment in adjustments:
+        if row := by_id.get(adjustment["basis_prescription_id"]):
+            by_source.setdefault(_source_group_key(row), []).append(adjustment)
+    for key, rows in _source_groups(prescriptions):
+        reading = _with_width(rows, by_source.get(key, ()), split=False)
+        if not reading or not reading["expected"]:
+            continue
+        correction = reading.get("human_adjustment")
+        owner = by_id[correction["basis_prescription_id"] if correction else reading["basis"]["prescription_id"]]
+        reading["source"] = {field: owner[field] for field in
+                             ("prescription_id", "version", "issued_on", "institution", "department")}
+        reading["source"]["effective_source_id"] = owner["_source_key"]
+        readings.append(reading)
+    return _with_width(prescriptions, adjustments, split=False), readings
+
+
+def reception_many(db, patient_ids):
+    """Read both office lists from the same batch, including patients whose latest source has no date."""
+    return _read_many(db, patient_ids, _reception)

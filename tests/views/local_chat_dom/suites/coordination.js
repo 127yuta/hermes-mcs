@@ -127,11 +127,20 @@ async function checkOrganizationDrafts() {
     sandbox.hcPost = async (op, body) => {writes.push([op, body.id]); return {ok: true};};
     await run("renderOrganizationDirectory")(root, () => true);
     const [first, second] = entries();
+    const search = root.querySelector(".staff-tools").querySelector("input");
+    search.value = "機関2"; search.oninput();
+    assert.equal(first.hidden, true); assert.equal(second.hidden, false);
+    button(root, "検索条件をリセット").click();
+    assert.equal(first.hidden, false); assert.equal(document.activeElement, search);
     first.open = true; first.ontoggle(); await tick();
     assert.doesNotMatch(content(first), /別機関の担当/);
     button(first, "機関情報を編集").onclick();
     const orgForm = first.querySelector(".organization-edit-form");
     const orgName = type(orgForm, "name", "編集中の機関");
+    search.value = "機関2"; search.oninput();
+    assert.equal(first.hidden, false);
+    assert.match(content(root.querySelector(".directory-results")), /編集中の1件/);
+    button(root, "検索条件をリセット").click();
     mismatch = false;
     await button(first, "もう一度読み込む").onclick();
     assert.equal(first.querySelector(".organization-edit-form"), orgForm);
@@ -161,6 +170,7 @@ async function checkOrganizationDrafts() {
     assert.equal(entries()[0], first);
     assert.equal(loadList, 1);
     const register = button(root, "＋ 機関を登録");
+    search.value = "機関2"; search.oninput();
     register.onclick();
     const area = root.querySelector(".hc-adder");
     const create = area.querySelector("form");
@@ -179,10 +189,21 @@ async function checkOrganizationDrafts() {
     assert.equal(area.querySelector("form"), null);
     register.onclick();
     assert.equal(area.querySelector('[name="name"]').value, "");
+    directory.items.push({organization_id: 3, name: "合成機関3", kind: "office", active: true, version: 1});
     await button(root, "関係機関一覧を読み直す").onclick();
     assert.equal(loadList, 2);
     assert.notEqual(entries()[0], first);
     assert.equal(run("hasEditors")(root), false);
+    const restored = root.querySelector(".staff-tools").querySelector("input");
+    assert.equal(restored.value, "機関2");
+    assert.deepEqual(entries().map(row => row.hidden), [true, false, false]);
+    assert.match(content(root.querySelector(".directory-results")), /条件外の関係機関1件/);
+    restored.oninput();
+    assert.equal(entries()[2].hidden, true);
+    const state = root.querySelector(".staff-tools").querySelectorAll("select")[1];
+    state.value = "inactive"; state.onchange();
+    button(root, "検索条件をリセット").click();
+    assert.equal(state.value, "active"); assert.equal(restored.value, "");
   } finally {
     for (const form of run("editingControls")(root)) run("trackEditor")(form, false);
     Object.assign(sandbox, previous);
@@ -228,6 +249,9 @@ async function checkCoordination() {
   const facility = make(patient, row, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
   assert.equal(Boolean(button(facility, "同行の訪問を予定する")), false);
   assert.ok(button(facility, "施設共通の予定を取り下げる"));
+  const restricted = make(patient, {...row, facility_read_only: true}, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
+  assert.match(content(restricted), /合成施設[\s\S]*患者の範囲では、施設共通の予定を変更できません/);
+  assert.equal(restricted.querySelectorAll("button").length, 0);
   assert.equal(Boolean(button(make(patient, personal, {kinds: {house_call: "往診"}}, [], () => {}, () => {}), "同行の訪問を予定する")),
     run("Boolean(hc.modules.pharmacy)"));
 }
@@ -399,6 +423,31 @@ async function checkParticipationCard() {
     details.ontoggle();
     assert.equal(details.querySelectorAll(".item-row").length, 13, "reopening the summary keeps a single list");
     assert.doesNotMatch(content(panel), /未対応|見ていない/);
+    button(details, "対象者を閉じる").click();
+    assert.equal(details.open, false);
+    assert.equal(document.activeElement, details.firstChild);
+
+    const counts = {out_of_scope: 3, incomplete: 2, no_posts: 7, profession_unknown: 1, shared_room: 4};
+    let response = {unlinked: [], narrow: []};
+    sandbox.api = async () => response;
+    const card = run("unlinkedPatientsCard()");
+    panel.append(card);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.match(content(card), /集計に必要な情報が不足/);
+    assert.doesNotMatch(content(card), /0人|undefined|null/);
+    response = {...response, unmeasured: {...counts, incomplete: -1}};
+    await button(card, "もう一度読み込む").onclick();
+    assert.match(content(card), /集計に必要な情報が不足/);
+    response = {...response, unmeasured: counts};
+    await button(card, "もう一度読み込む").onclick();
+    const breakdown = card.querySelector("details");
+    assert.equal(document.activeElement, breakdown.firstChild);
+    assert.match(content(breakdown.firstChild), /集計外 17件.*取得未完了2件/);
+    breakdown.open = true; breakdown.ontoggle(); breakdown.ontoggle();
+    assert.equal(breakdown.querySelectorAll(".participation-reasons").length, 1);
+    assert.match(content(breakdown), /直近の記録なし7件[\s\S]*職種不明1件[\s\S]*共用ルーム4件[\s\S]*閲覧範囲外3件/);
+    assert.equal(breakdown.querySelectorAll(".item-row").length, 0);
+    card.remove();
   } finally {sandbox.api = prior;}
 }
 function checkSelectEnterKeepsForm() {

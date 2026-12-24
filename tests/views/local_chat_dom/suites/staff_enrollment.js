@@ -4,9 +4,56 @@ const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:a
 const {Element, document, sandbox, content, button, tick} = require("../runtime");
 const {direct} = require("../registry");
 
+async function checkFirstStaffFields() {
+  const home = vm.runInContext("hc", sandbox);
+  const snapshot = {...home}, {reviewAction, hcPost} = sandbox;
+  const reviews = [];
+  try {
+    Object.assign(home, {actor: null, resident: false, staff: [], meta: {qualifications: {}}});
+    sandbox.reviewAction = async decision => {reviews.push(decision); return false;};
+    let posts = 0;
+    sandbox.hcPost = async () => {posts++;};
+    const form = sandbox.staffForm(null, () => {}, true).querySelector("form");
+    const field = name => form.querySelector('[name="' + name + '"]');
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const login = field("tailscale_login"), name = field("name"), hint = login.getAttribute("aria-describedby");
+    name.value = "　 "; login.value = "合 成";
+    await submit();
+    assert.equal(reviews.length, 0, "never review an empty administrator name or a malformed login");
+    assert.equal(name.getAttribute("aria-invalid"), "true");
+    assert.equal(login.getAttribute("aria-invalid"), "true");
+    assert.ok(hint && login.getAttribute("aria-describedby").startsWith(hint + " "));
+    const errors = form.querySelector(".form-problems");
+    assert.match(content(errors), /氏名を入力/); assert.match(content(errors), /ログイン名.*3〜254文字/);
+    name.value = "　合成 職員　"; login.value = "a ";
+    await submit();
+    assert.equal(reviews.length, 0);
+    assert.equal(name.getAttribute("aria-invalid"), null);
+    login.value = "";
+    await submit();
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].fields[0][1], "合成 職員");
+    assert.equal(reviews[0].accept, "管理者として登録");
+    assert.equal(login.getAttribute("aria-describedby"), hint);
+    login.value = "SYNTHETIC@EXAMPLE.INVALID";
+    await submit();
+    assert.equal(reviews[1].fields.at(-1)[1], "synthetic@example.invalid");
+    assert.equal(posts, 0);
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async () => {throw Object.assign(Error("合成の重複"), {code: "invalid_fields", fields: ["tailscale_login"]});};
+    await submit();
+    assert.match(content(errors), /ほかの職員に登録されていないか/);
+    assert.equal(login.value, "SYNTHETIC@EXAMPLE.INVALID");
+  } finally {
+    Object.assign(home, snapshot);
+    Object.assign(sandbox, {reviewAction, hcPost});
+  }
+}
+
 async function checkSeriesReassignment() {
   const workspace = vm.runInContext("hc", sandbox);
-  const previous = {staff: workspace.staff, actor: workspace.actor, review: sandbox.reviewAction, post: sandbox.csrfPost};
+  const previous = {staff: workspace.staff, actor: workspace.actor, notice: workspace.notice,
+    review: sandbox.reviewAction, post: sandbox.csrfPost};
   const root = document.createElement("div");
   document.body.append(root);
   const patient = {patient_id: 6, name: "合成対象"};
@@ -50,7 +97,7 @@ async function checkSeriesReassignment() {
     }
   } finally {
     root.remove();
-    workspace.staff = previous.staff; workspace.actor = previous.actor;
+    workspace.staff = previous.staff; workspace.actor = previous.actor; workspace.notice = previous.notice;
     sandbox.reviewAction = previous.review; sandbox.csrfPost = previous.post;
   }
 }
@@ -223,6 +270,12 @@ async function checkStaffSecurityScreens() {
     await form.onsubmit({preventDefault() {}});
     await tick();
     from.value = "2026-12-31";
+    form.oninput();
+    const status = root.querySelector(".audit-results");
+    assert.match(content(status), /2026-12-01〜2026-12-10/);
+    assert.doesNotMatch(content(status), /2026-12-31/);
+    assert.match(csv.textContent, /変更前の1件をCSV出力/);
+    assert.equal(csv.getAttribute("aria-describedby"), status.id);
     csv.onclick();
     const [body, name] = files.at(-1);
     const head = body.replace(/^\uFEFF/, "").split("\r\n")[0];
@@ -249,8 +302,26 @@ async function checkStaffSecurityScreens() {
     assert.match(problem.textContent, /期間（開始）が期間（終了）より後の日付です/);
     assert.equal(from.getAttribute("aria-invalid"), "true");
     from.value = "";
+    form.oninput();
+    assert.equal(problem.hidden, true);
+    assert.equal(from.getAttribute("aria-invalid"), null);
+    assert.match(content(status), /絞り込み/);
     await form.onsubmit({preventDefault() {}});
     assert.equal(problem.hidden, true);
+    const savedOptions = audit.kinds;
+    audit.kinds = [{label: "新しい操作名"}, savedOptions[1]];
+    await form.onsubmit({preventDefault() {}}); await tick();
+    assert.equal(kinds.options[1].textContent, "新しい操作名", "kind labels can change without changing the number of choices");
+    audit.kinds = savedOptions;
+    to.validity = {badInput: true};
+    const partialBefore = reads.length;
+    await root.querySelectorAll("button").find(node => node.textContent === "端末イベント").onclick();
+    assert.equal(reads.length, partialBefore, "an incomplete date must not become an open-ended read on tab change");
+    assert.equal(document.activeElement, to);
+    assert.equal(to.getAttribute("aria-invalid"), "true");
+    to.validity = {badInput: false};
+    await root.querySelectorAll("button").find(node => node.textContent === "監査イベント").onclick();
+    await tick();
     for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先つき/, /daily-visits|contact/]]) {
       await root.querySelectorAll("button").find(node => node.textContent === label).onclick();
       await tick(); await tick();
@@ -263,6 +334,7 @@ async function checkStaffSecurityScreens() {
       ["meeting-answer-document", "document", "照会回答書", "書面"],
       ...[["patient", "患者向け"], ["facility", "施設向け"], ["organization", "関係機関向け"]]
         .map(([key, name]) => ["schedule-" + key, key, "訪問予定表", name]),
+      ["pharmacy.visit-record.chart-text", "chart", "訪問記録の薬歴への写し", "記入のある欄すべて"],
       ["pharmacy.prescription.copy-text", "line", "処方", "1行だけ"]];
     sandbox.api = async () => ({...output, items: kindsOfOutput.map(([report, fieldset]) =>
       ({...output.items[0], report, format: "print", fieldset}))});
@@ -271,12 +343,13 @@ async function checkStaffSecurityScreens() {
     const entries = root.querySelectorAll(".audit-log-row");
     csv.onclick();
     for (const [index, [report, , title, item]] of kindsOfOutput.entries()) {
-      const format = report === "pharmacy.prescription.copy-text" ? "コピー用テキスト" : "印刷";
+      const format = report.startsWith("pharmacy.") ? "コピー用テキスト" : "印刷";
       assert.ok(content(entries[index]).includes(title + "（" + format + "）"));
       assert.ok(content(entries[index]).includes("項目: " + item));
       assert.ok(files.at(-1)[0].includes('"' + [title, format, item].join('","') + '"'));
     }
     assert.match(content(entries.at(-1)), /処方全体: 4行/);
+    assert.match(content(entries.at(-2)), /写した文: 4行/);
     sandbox.api = beforeTypes;
 
     // Rejecting the period also retires the previous tab's rows, export and paging controls.
@@ -317,11 +390,18 @@ async function checkStaffSecurityScreens() {
     form.oninput();
     assert.equal(tab("次へ").disabled, true);
     assert.equal(csv.disabled, false);
+    tab("表示中の条件に戻す").click();
+    assert.equal(from.value, "2026-12-01");
+    assert.equal(tab("次へ").disabled, false);
+    assert.equal(csv.textContent, "表示中の1件をCSV出力");
+    assert.equal(document.activeElement, from);
     from.value = "2026-12-01";
     form.oninput();
     tab("次へ").click();
     await tick(); await tick();
     assert.equal(reads.at(-1)[1].offset, 50);
+    assert.equal(document.activeElement, status);
+    assert.match(content(status), /51〜51件/);
     assert.equal(reads.at(-1)[1].through, output.through);
     assert.equal(reads.at(-1)[1].range, "2026-12-01..2026-12-10");
 
@@ -337,6 +417,7 @@ async function checkStaffSecurityScreens() {
     await tick(); await tick();
     assert.ok(csv.disabled);
     assert.doesNotMatch(content(root), /表示中の1件をCSV出力/);
+    assert.equal(document.activeElement, tab("もう一度読み込む"));
     from.value = "2026-12-02";
     sandbox.api = async (kind, params) => {reads.push([kind, params]); return output;};
     await tab("もう一度読み込む").onclick();
@@ -1060,6 +1141,7 @@ async function checkEnrollmentFromNotification() {
 
 module.exports = [
   direct(checkDeviceGuide),
+  direct(checkFirstStaffFields),
   direct(checkStaffVisitAssignments),
   direct(checkStaffSecurityScreens),
   direct(checkEnrollmentFromNotification),

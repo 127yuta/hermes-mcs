@@ -6,6 +6,7 @@ import pytest
 import clinical_scope
 import clinical_medication_text
 from patient_context_projection import clinical_state_fact
+import post_summary
 import structured_view
 
 
@@ -85,3 +86,33 @@ def test_invalid_drug_anchor_cannot_bind_an_unrelated_source(anchor):
 def test_source_span_must_match_the_supplied_literal_evidence():
     assert not clinical_medication_text.medication_source_dose_unrecorded(
         "架空薬Aの用量は不明です。", "架空薬A", evidence="別の引用", evidence_span=[0, 4])
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("amount", ["15mg分3", "１５ｍｇ、分３", "15 mg, 3回に分けて", "1日あたり15mg"])
+def test_daily_amount_does_not_enter_the_single_dose_field(legacy, amount):
+    body = f"本人は合成薬Aを{amount}で服用中です。"
+    item = {"name": "合成薬A", "dose": "15mg", "freq": "1日3回", "subject": "patient",
+            "status": "current", "action": "none", "negated": False, "evidence": body}
+    original = copy.deepcopy(item)
+    llm, v1 = ({}, {"medications": [item]}) if legacy else ({"meds": [item]}, {})
+    context = (body, None, "patient")
+    confirmed, unverified = structured_view._med_entries(llm, v1, context=context)
+    label = (unverified if legacy else confirmed)[0][0]
+    assert "（1日量 15mg）" in label and label.count("15mg") == 1
+    row, = post_summary._med_rows(llm, v1, context)
+    assert "（1日量 15mg）" in row.fields["display_name"] and "dose" not in row.fields
+    assert row.fields["daily_dose"] == "15mg" and row.fields["dose_scope"] == "daily"
+    if not legacy:
+        assert row.fields["freq"] == "1日3回"
+    fact = clinical_state_fact({"body_text": body}, item, "medications")
+    assert fact["temporal"]["unknown"] is False  # the amount's scope says nothing about whether it is taken
+    assert all(d["key"] != "actual_dose" for d in fact["details"])
+    assert fact["reported"] == item == original
+
+
+def test_division_in_another_clause_cannot_change_the_first_drug():
+    body = "本人は合成薬Aを5mg、合成薬Bを5mg分3で服用中です。"
+    item = {"name": "合成薬A", "dose": "5mg", "evidence": body}
+    assert clinical_medication_text.medication_dose_issue(item, body) is None
+    assert clinical_medication_text.medication_dose_issue({**item, "name": "合成薬B"}, body) == "daily_total"

@@ -8,6 +8,7 @@ import re
 import sqlite3
 import sys
 import time
+import inference_baseline
 import inference_version as inference
 import cloud_client
 import cloud_profile_contract
@@ -32,7 +33,7 @@ import mcs_queries
 import mcs_util
 import extraction_context
 import semantic_qc
-from mcs_queries import (current_extract_pred, json_or_null)
+from mcs_queries import json_or_null
 from mcs_util import HOME, load_config, load_config_checked, loads_dict
 from writer_lock import TX_HOLD_REPORT_S
 
@@ -589,12 +590,7 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
                 "prior_version": prior_meta.get("extract_version"),
                 "facts_lost": len(extract_quality.facts(extract_validation.validate(old, source["body_text"]) or {})
                                   - extract_quality.facts(extract_validation.validate(loads_dict(content) or {}, source["body_text"]) or {}))}
-        previous = ledger.db.execute(
-            "SELECT a.content,a.meta,a.model FROM artifacts a JOIN messages m "
-            "ON m.message_id=a.message_id WHERE a.kind=? AND a.message_id=? "
-            "AND a.project_id=? " + current_extract_pred()
-            + " ORDER BY a.artifact_id DESC LIMIT 1",
-            (KIND, r["message_id"], r["project_id"])).fetchone()
+        previous = inference_baseline.current_extraction(ledger.db, r["project_id"], r["message_id"])
         current_signature = mcs_queries.extraction_input_signature(content, meta, actual_model)
         try:
             previous_signature = mcs_queries.extraction_input_signature(
@@ -619,8 +615,10 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             return _commit_rejected(diagnostic_row, "insert_fence")
         # A trigger can change the occurrence even under our writer reservation.
         # Returning normally here would commit the newly inserted stale result.
-        _verify_atomic_witness(ledger.db, r, [
-            _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)])
+        witnesses = [_artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)]
+        _verify_atomic_witness(ledger.db, r, witnesses)
+        if previous is not None:
+            witnesses.extend(inference_baseline.retain_extraction_tx(ledger.db, r["project_id"], previous))
         import inference_dependency_loss as dependency_loss
         replaced_ids = [row[0] for row in ledger.db.execute(
             "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? "
@@ -663,11 +661,10 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             _cloud_compare_tx(ledger, route="reextract", project_id=r["project_id"],
                 left=set(_comparison_extract(r, loads_dict(content))), right=None,
                 rejected=None, held=None, repairs=None, unit=r["_shadow_unit"], pending=True)
-        witness = _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)
-        _verify_atomic_witness(ledger.db, r, [witness])
+        _verify_atomic_witness(ledger.db, r, witnesses)
         _verify_unique_llm_current(ledger.db, r, cur.lastrowid)
         if result_witness is not None:
-            result_witness.append(witness)
+            result_witness.extend(witnesses)
     if held_prior and result_witness is not None:
         result_witness.extend(hold_witness)
         _verify_atomic_witness(ledger.db, r, result_witness)

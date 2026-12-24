@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,8 +13,10 @@ import secrets
 import time
 
 import error_codes
+import homecare_store
 import llm_operation
 import llm_switch as sw
+import mcs_util
 
 _MUTEX = threading.Lock()
 _JOB = {"state": "idle"}
@@ -43,6 +46,23 @@ def allowed(handler):
     # same as office settings. The acting staff's administrator bar is applied by the screen
     # (staffCanManage), exactly like staff management and every other administrator feature there.
     return True
+
+
+def office(handler):
+    """Bind the board to this installation before reading its health, settings or key presence."""
+    if not allowed(handler):
+        return None
+    server = handler.server
+    try:
+        root = Path(mcs_util.HOME).resolve()
+        data = root / "data"
+        if (data.resolve() != data or Path(server.homecare).resolve() != homecare_store.default_path(root)
+                or Path(server.snapshot).resolve() != data / "snapshots" / "ledger-snapshot.db"
+                or server.tailnet_host and Path(server.access_log_dir).resolve() != data):
+            return None
+        return root
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
 
 
 def profile():
@@ -239,16 +259,48 @@ def sample_host(server):
         return
 
 
-def status(handler):
+def _status_settings(handler, *, progress_only=False):
+    """Authenticate the office and audit before reading either kind of status."""
     if not allowed(handler):
-        return handler._send(403)
+        handler._send(403)
+        return None
     settings = profile()
-    if not viewer(handler.server, settings):
-        return handler._send(403)
+    if progress_only and not settings and not os.path.lexists(sw.ROOT / "restore.json"):
+        # Published counts do not need a switch profile. Bind the snapshot, ledger
+        # and audit directory just as the office activity panel does.
+        authorized = office(handler) is not None
+    else:
+        authorized = viewer(handler.server, settings)
+    if not authorized:
+        handler._send(403)
+        return None
     if not tenant(handler.server, settings):
         settings = {}                   # only the way back is this office's, not what the profile says
     if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
-        return handler._send(503)
+        handler._send(503)
+        return None
+    return settings
+
+
+def progress(handler, query):
+    """Only anonymous totals from the office's published copy. Never probe or start the model."""
+    if _status_settings(handler, progress_only=True) is None:
+        return
+    if query:
+        return handler._error(400, "bad_request")
+    import local_ai_progress
+    try:
+        with handler._view() as view:
+            result = local_ai_progress.report(view, now=time.time())
+    except (OSError, sqlite3.Error, ValueError):
+        return handler._error(503, "snapshot_unavailable")
+    handler._json(200, result)
+
+
+def status(handler):
+    settings = _status_settings(handler)
+    if settings is None:
+        return
     active = "unknown"
     with _MUTEX:
         job = dict(_JOB)

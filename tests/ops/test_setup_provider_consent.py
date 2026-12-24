@@ -52,6 +52,21 @@ def test_consent_matches_selected_provider_and_send_mode(monkeypatch, capsys, bl
     assert cfg == before
 
 
+@pytest.mark.parametrize("provider,original,label", [("openai", "anthropic", "Anthropic"),
+                                                     ("anthropic", "openai", "OpenAI")])
+def test_stopped_new_work_keeps_the_running_unit_disclosure(monkeypatch, capsys, provider, original, label):
+    import external_transfer
+    monkeypatch.setattr(setup_wizard, "ask", lambda *a, **kw: False)
+    monkeypatch.setattr(external_transfer, "status", lambda: {"state": "not_required", "auto_enable": True})
+    cfg = {"cloud_llm": {"provider": provider}}
+    setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={original: True})
+    output = capsys.readouterr().out
+    assert "外部AI追加処理: off /" in output and "患者コンテキストの新規処理では送信しません" in output
+    assert "次の処理回でクラウド送信は再開しません" in output
+    assert "すでに実行中の患者コンテキストに限り" in output and f"開始時の提供元が{label}" in output
+    assert "患者名を含む投稿本文と参考文脈です。匿名化は行いません" in output
+
+
 @pytest.mark.parametrize("choice", [{"provider": "anthropic"}, {"provider_order": ["anthropic"]}])
 def test_existing_context_may_keep_its_original_approved_destination(monkeypatch, capsys, choice):
     import external_transfer

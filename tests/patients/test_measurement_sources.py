@@ -12,6 +12,7 @@ import pytest
 import inference_dependency_loss
 import inference_version
 import mcs_queries
+import clinical_measurements
 import measurement_sources
 import measurement_timeline
 import rollup_source_pages
@@ -138,6 +139,10 @@ def test_lab_source_context_rejects_negation_or_uncertainty_outside_quote():
     "上記の体温は正しくは38.4℃です。", "体温は誤入力です。",
     "その測定値は入力ミスでした。", "体温は正しくはありません。",
     "正しくは38.4℃でした。", "正しくは体温38.4℃です。", "実際は38.4℃です。",
+    "訂正、体温は38.4℃です。", "訂正：体温は38.4℃です。",
+    "訂正、体温は37℃でしたが、発熱したら連絡してください。",
+    "訂正、体温は37℃以上で安定しています。", "訂正、体温は37℃以上です。",
+    "訂正、体温は37℃以上なら連絡、先ほどの体温は誤りです。",
     "血圧の値は誤りです、体温の値も誤りです。",
     "その数値は正しいですが、血圧と体温の値は誤りです。",
     "その数値は正しいですが、家族の数値は誤りで、本人の体温も誤りです。",
@@ -165,6 +170,7 @@ def test_adjacent_correction_never_confirms_a_vital(suffix):
     "血圧の値は誤りです。",
     "家族の体温は誤りです。",
     "家族の体温は正しくは38.4℃です。", "血圧は正しくは120/80です。",
+    "訂正、血圧は120/80です。", "訂正、家族の体温は38.4℃です。",
     "予定は誤入力です。", "体温は誤入力ではありません。", "体温は訂正しません。",
     "正しくは14時でした。", "正しくは血圧120/80 mmHgです。", "正しくは120/80 mmHgです。",
 ])
@@ -174,6 +180,388 @@ def test_adjacent_unrelated_or_negated_correction_preserves_vital(suffix):
                "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
     [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.4}}, 1, True)
     assert invalid == 0 and record["verification"] == "quote_supported"
+
+
+@pytest.mark.parametrize("instruction", [
+    "訂正、体温は37℃以上なら連絡してください。", "訂正：体温は３７℃以上で医師に連絡。",
+    "正しくは37℃を超えたら連絡してください。", "訂正、体温は37℃だったら連絡してください。",
+    "訂正、体温は37℃以上であれば連絡してください。", "訂正、体温は37℃を下回ったら連絡してください。",
+    "訂正、体温は38℃以上の場合は連絡してください。", "訂正：体温は38℃以上なら連絡。",
+    "37℃に訂正しません、体温37℃以上なら連絡。", "連絡基準を訂正、体温37℃以上なら連絡。",
+])
+def test_a_revised_contact_threshold_preserves_the_reading_and_its_source(instruction):
+    body = "体温38℃。" + instruction
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported"
+    assert not measurement_sources._correction_candidate(body)
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {"bt": 38}
+    assert spans == {"bt": (2, 4)}
+
+
+@pytest.mark.parametrize("correction", [
+    "を37℃に訂正", "を37℃へ訂正", "、３７℃ と 訂正", "。37℃に訂正", "。体温は37℃に訂正",
+    "、正しくは37℃に訂正",
+])
+def test_a_reading_corrected_before_a_contact_threshold_stays_retracted(correction):
+    body = "体温38℃" + correction + "、体温37℃以上なら連絡してください。"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+    assert measurement_sources._correction_candidate(body)
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {}
+    assert not spans
+
+
+def test_a_bare_replacement_in_the_next_sentence_must_match_the_measurement():
+    body = "脈拍は72回/分。37℃に訂正、体温37℃以上なら連絡してください。"
+    assert measurement_sources.unretracted_vitals(body, {"hr": 72}) == {"hr": 72}
+
+
+@pytest.mark.parametrize("separator", ["。", "。体温は", "を"])
+@pytest.mark.parametrize(("ending", "keep"), [
+    ("訂正する必要はありません。", True), ("訂正する必要はない。", True), ("訂正はしません。", True),
+    ("訂正不要です。", True), ("訂正の必要がありません。", True), ("訂正しないでください。", True),
+    ("訂正しました。", False), ("訂正する必要があります。", False), ("訂正しないといけません。", False),
+    ("訂正はしませんが、体温は誤りです。", False),
+])
+def test_declining_a_correction_keeps_only_the_actual_reading(separator, ending, keep):
+    body = "体温38℃" + separator + "37℃に" + ending
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    for value in (38, 37):
+        readings = {"bt": value}
+        expected = keep and value == 38
+        [record], invalid = measurement_sources._vitals(message, {"vitals": readings}, 1, True)
+        assert invalid == 0 and (record["verification"] == "quote_supported") is expected
+        spans = {}
+        kept = measurement_sources.unretracted_vitals(body, readings, source_spans=spans)
+        assert kept == (readings if expected else {})
+        assert spans == ({"bt": (2, 4)} if expected else {})
+    assert measurement_sources._correction_candidate(body) is not keep
+
+
+@pytest.mark.parametrize("suffix", ["ではありません。", "は未確認です。", "かもしれません。"])
+def test_declined_change_cannot_confirm_an_uncertain_reading(suffix):
+    body = "体温38℃" + suffix + "37℃に訂正する必要はありません。"
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}) == {}
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+    assert record["evidence"] == "体温38℃" + suffix
+
+
+def test_denied_weight_cannot_discredit_the_temperature_with_the_same_number():
+    body = "体温38℃。体重38kgは未確認です。"
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {"bt": 38}
+    assert spans == {"bt": (2, 4)}
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("", "食事は全量摂取。家族の体温36.5℃は未確認です。"),
+    ("", "家族の2026-09-18測定で体温36.5℃は未確認です。"),
+    ("", "別の患者の体温36.5℃は不明です。"),
+    ("", "妻の体温36.5℃です。"),
+    ("", "家族の体温36.5℃は未確認です。本人の脈拍の値は誤りです。"),
+    ("", "妻の体温36.5℃。食事は全量摂取。連絡の基準値は訂正します。"),
+    ("", "妻の体温36.5℃。本人の体温の連絡基準値は訂正します。"),
+    ("", "妻の体温36.5℃。体温の目標値は未確認です。"),
+    ("", "妻の体温36.5℃。明日も体温を確認します。"),
+    ("", "妻の体温36.5℃。本人の体温は正しいですが、妻の体温は未確認です。"),
+    ("", "妻の体温36.5℃。妻の体温は、まだ未確認です。"),
+    ("", "妻の体温36.5℃。先ほどの妻の検温結果は誤りです。"),
+    ("", "妻の体温36.5℃。本人の検温結果の連絡基準値は訂正します。"),
+    ("", "妻の体温36.5℃。本人の2026-09-18測定で体温は未確認です。"),
+    ("妻の体温36.5℃。", "本人の２０２６／９／１８測定で体温は未確認です。"),
+    ("", "本人の2026年9月18日測定で検温の結果は誤りです。"),
+    ("", "食事は全量摂取。家族の体温36.5℃は誤りです。"),
+    ("母の体温36.5℃は未確認です。", ""),
+])
+def test_repeated_measurement_uses_only_the_patients_evidence(before, after):
+    reading = ("本人は" if before else "本人の") + "2026-09-19測定で体温36.5℃。"
+    body = before + reading + after
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    spans = {}
+    vitals = {"bt": 36.5}
+    assert measurement_sources.unretracted_vitals(body, vitals, source_spans=spans) == vitals
+    start = len(before) + reading.index("36.5")
+    assert spans == {"bt": (start, start + 4)}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": vitals}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported"
+    assert record["subject"] == "patient" and record["measured_on"] == "2026-09-19"
+    assert record["evidence"] == reading
+    assert record["evidence_span"] == (len(before), len(before) + len(reading))
+
+
+@pytest.mark.parametrize("body", [
+    "本人の体温36.5℃は未確認です。家族の体温36.5℃。",
+    "本人の体温36.5℃。食事は全量摂取。本人の体温36.5℃は未確認です。",
+    "本人の体温36.5℃。家族の体温36.5℃。体温36.5℃は未確認です。",
+    "本人の体温36.5℃。家族の体温36.5℃は未確認です。先ほどの本人の値は誤りです。",
+    "本人の体温36.5℃。妻の体温36.5℃は未確認です。先ほどの本人の体温も未確認です。",
+    "本人の体温36.5℃。妻の体温36.5℃。本人の体温は、まだ未確認です。",
+    "本人の体温36.5℃。妻の体温36.5℃。先ほどの本人の値は、誤りです。",
+    "本人の体温36.5℃。妻の体温36.5℃。先ほどの本人の検温結果は誤りです。",
+    "本人の体温36.5℃。妻の体温36.5℃。先ほどの本人の検温の結果は未確認です。",
+    "本人の体温36.5℃。先ほどの本人の検温値は誤りです。",
+    "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。本人の2026/9/19測定で体温は未確認です。",
+    "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。本人の2026/9/31測定で体温は未確認です。",
+    "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。本人の体温の記載は2026/9/18に訂正しました。",
+    "本人の2026-09-19測定で体温36.5℃。本人の2026/9/18測定で先ほどの体温は誤りと判明しました。",
+    "本人の体温36.5℃。妻の体温36.5℃。本人の体温は測定していません。",
+    "本人の体温36.5℃。妻の体温36.5℃。先ほどの実測値を訂正します。",
+    "本人の体温36.5℃。妻の体温36.5℃。連絡の基準値を訂正し、本人の測定結果も未確認です。",
+    "本人の体温36.5℃。妻の体温36.5℃。妻の体温は正しいですが、本人の体温は未確認です。",
+    "本人の体温36.5℃。家族の体温36.5℃。本人の体温は訂正します。",
+    "体温36.5℃。家族の体温36.5℃は未確認です。",
+    "家族の2026-09-19測定で体温36.5℃。家族の体温36.5℃は未確認です。",
+])
+def test_a_repeat_cannot_confirm_an_unassigned_uncertain_or_retracted_reading(body):
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 36.5}, source_spans=spans) == {}
+    assert not spans
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.5}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+
+
+def test_temperature_correction_does_not_also_withdraw_another_vital():
+    body = "本人の体温36.5℃。本人の脈拍72。妻の体温36.5℃。妻の脈拍72。先ほどの本人の検温の結果は誤りです。"
+    assert measurement_sources.unretracted_vitals(body, {"bt": 36.5, "hr": 72}) == {"hr": 72}
+
+
+@pytest.mark.parametrize("body", [
+    "本人の SpO2 88%、血圧の記載は誤りです。",
+    "本人の SpO2 88%、血圧は、誤記です。",
+    "本人の SpO2 88%、血圧120/80の記載は、誤りです。",
+    "本人の SpO2 88%、血圧は、未確認です。",
+    "本人の SpO2 88%、血圧120/80の数値は誤りです。",
+    "本人の SpO2 88%、血圧120/80を130/85に訂正しました。",
+    "本人の SpO2 88%、血圧は未確認です。",
+    "血圧120/80は誤りです、本人の SpO2 88%。",
+    "本人の SpO2 88%、血圧の記載は誤り、脈拍も確認中です。",
+    "本日のSpO2 88%。昨日はSpO2 88%で未確認です。",
+    "本日はSpO2 88%。昨日のSpO2 88%は未確認です。",
+    "今日のSpO2 88%。昨日は、SpO2 88%で未確認です。",
+    "本日の測定でSpO2 88%。昨日のSpO2 88%は未確認です。",
+    "本人のSpO2 88%ならびに 血圧120/80を実測しました。",
+    "本人のSpO2 88%並びに 血圧120/80を実測しました。",
+    "今朝のSpO2 88%、午後の面会も未確認です。",
+    "今朝のSpO2 88%、家族の同意も、未確認です。",
+    "本日のSpO2 88%。昨日の測定でSpO2 88%は未確認です。",
+    "今日の測定でSpO2 88%。昨日の測定でSpO2 88%は未確認です。",
+    "本日の測定ではSpO2 88%。昨日の測定時のSpO2 88%は未確認です。",
+])
+def test_distinct_item_or_day_preserves_the_current_reading_across_consumers(body):
+    import clinical_display
+    import extract_validation
+
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    values = {"spo2": 88}
+    spans = {}
+    assert clinical_display.scoped_vitals(values, (body, None, "patient"), source_spans=spans) == values
+    assert spans == {"spo2": (body.index("88"), body.index("88") + 2)}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported" and record["status"] == "current"
+    assert record["evidence"] == body.split("。", 1)[0] + "。"
+    out = {"vitals": values, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out["urgency"] == "high" and [f["key"] for f in out["vital_flags"]] == ["spo2"]
+    assert out["urgency_evidence"][0] in body
+    if "誤" in body:
+        assert measurement_sources._correction_candidate(body)
+
+
+@pytest.mark.parametrize("body", [
+    "本人のSpO2 88%、その数値は誤りです。",
+    "本人のSpO2 88%、記載は誤りです。",
+    "本人のSpO2 88%、血圧120/80、訂正します。",
+    "本人のSpO2 88%、血圧120/80、未確認です。",
+    "本人のSpO2 88%と 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%ならびに 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%並びに 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%や 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%ならびに、血圧の記載は誤りです。",
+    "本人のSpO2 88%並びに、血圧120/80は誤記です。",
+    "今朝のSpO2 88%、午後のSpO2 98%も誤記です。",
+    "今朝のSpO2 88%、午後のSpO2 98%も未確認です。",
+    "今朝のSpO2 88%、午後のSpO2 98%の記載も未確認です。",
+    "今朝のSpO2 88%、午後の98%も未確認です。",
+    "今朝のSpO2 88%、その記載も、未確認です。",
+    "今朝のSpO2 88%。午後のSpO2 98%も誤記です。",
+    "本人のSpO2 88%、妻のSpO2 98%、訂正します。",
+    "本人のSpO2 88% 妻のSpO2 98%は誤り、本人のSpO2も誤りです。",
+    "本人のSpO2 88%、まだ未確認です。",
+    "本人のSpO2 88%の測定値は未確認です。",
+    "本人のSpO2 88%は測定不能です。",
+    "本人のSpO2 88%と測定できませんでした。",
+    "本人のSpO2 88%は誤りではありませんか？",
+    "本人のSpO2 88%は誤りではないかもしれません。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、目標値です。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値ですか？",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値かもしれません。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値です。ただし実測値は未確認です。",
+    "朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。",
+    "朝のSpO2 88%は未確認です。夕方のSpO2 88%を実測しました。",
+    "朝のSpO2 88%を実測しました。夕方のSpO2 88%は誤記です。",
+    "本人のSpO2 88%, 血圧120/80, 誤記です。",
+    "本人のSpO2 88%と血圧の記載は誤りです。",
+    "本人のSpO2 88%と、血圧の記載は誤りです。",
+    "本人のSpO2 88%、血圧とSpO2の記載は誤りです。",
+    "本人のSpO2 88%、血圧の記載も誤りです。",
+    "本人のSpO2 88%、血圧の記載も未確認です。",
+    "本人のSpO2 88%、血圧は誤り、SpO2も訂正します。",
+    "本人のSpO2 88%を98%に訂正、血圧の記載は誤りです。",
+    "本日のSpO2 88%。昨日は先ほどのSpO2が誤りと判明しました。",
+    "本日のSpO2 88%。昨日の記録によるとSpO2は誤りです。",
+    "本日の測定でSpO2 88%。昨日の測定で先ほどのSpO2が誤りと判明しました。",
+    "本日のSpO2 88%。昨日はSpO2 88%で未確認です。先ほどのSpO2も未確認です。",
+    "本日のSpO2 88%。昨日はSpO2、今日もSpO2 88%は未確認です。",
+])
+def test_joint_or_ambiguous_retraction_cannot_trigger_a_patient_alert(body):
+    import extract_validation
+
+    values = {"spo2": 88}
+    assert measurement_sources.unretracted_vitals(body, values) == {}
+    out = {"vitals": values, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out == {"vitals": values, "urgency": "routine"}
+
+
+@pytest.mark.parametrize("body,quote", [
+    ("本人のSpO2 88% 妻の2026/9/19測定でSpO2 98%は誤記です。", "本人のSpO2 88%"),
+    ("本人のSpO2 88%、2026/9/19測定で、妻の体温36.5℃。", "本人のSpO2 88%"),
+    ("妻の2026/9/19測定でSpO2 98%は誤記です 本人のSpO2 88%。", "本人のSpO2 88%。"),
+    ("本人のSpO2 88% 妻の2026/9/19測定でSpO2 98%測定不能。", "本人のSpO2 88%"),
+])
+def test_measurement_does_not_inherit_a_relatives_date_or_retraction(body, quote):
+    import extract_validation
+
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    out = {"vitals": {"spo2": 88}, "urgency": "routine"}
+    [record], invalid = measurement_sources._vitals(message, out, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported"
+    assert record["evidence"] == quote and record["measured_on"] is None
+    assert body[slice(*record["evidence_span"])] == quote
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out["urgency"] == "high" and out["urgency_evidence"] == [quote]
+
+
+@pytest.mark.parametrize("body,second_day", [
+    ("2026/9/19測定で、本人の体温36.5℃、本人のSpO2 88%。", "2026-09-19"),
+    ("2026/9/19測定で、合成例甲さんの体温36.5℃、患者本人のSpO2 88%。", "2026-09-19"),
+    ("本人の2026/9/19測定で体温36.5℃、本人の2026/9/20測定でSpO2 88%。", "2026-09-20"),
+    ("2026/9/19測定で、本人の体温36.5℃、2026/9/20測定で、本人のSpO2 88%。", "2026-09-20"),
+])
+def test_patient_measurements_share_only_their_own_date_heading(body, second_day):
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    values = {"bt": 36.5, "spo2": 88}
+    records, invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True, patient_name="合成例甲")
+    assert not invalid and len(records) == 2
+    for record in records:
+        record["patient_name"] = "合成例甲"
+        assert record["verification"] == "quote_supported"
+        assert body[slice(*record["evidence_span"])] == record["evidence"]
+    items = measurement_timeline.project_measurements(records, source_complete=True)["items"]
+    assert {r["key"]: (r["measured_on"], r["value"], r["state"]) for r in items} == {
+        "bt": ("2026-09-19", 36.5, "observed"), "spo2": (second_day, 88, "observed")}
+
+
+@pytest.mark.parametrize("body", [
+    "本人のSpO2 88%は誤りではありません。", "本人のSpO2 88%は誤記ではないです。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値です。",
+    "本人のSpO2 88%は誤記ではなく実測値です。",
+])
+def test_explicit_denial_of_an_error_preserves_the_measured_value(body):
+    import extract_validation
+
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    values = {"spo2": 88}
+    assert measurement_sources.unretracted_vitals(body, values) == values
+    [record], invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported"
+    out = {"vitals": values, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out["urgency"] == "high"
+
+
+def test_both_blood_pressure_numbers_share_the_correction_but_not_the_oxygen_reading():
+    body = "本人のSpO2 88%、血圧120/80の記載は誤りです。"
+    values = {"spo2": 88, "sbp": 120, "dbp": 80}
+    assert measurement_sources.unretracted_vitals(body, values) == {"spo2": 88}
+    assert measurement_sources.unretracted_vitals("本人のSpO2 88%、血圧120/80、訂正します。", values) == {}
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("昨日の体温38℃は未確認です。", ""),
+    ("", "昨日の体温38℃は未確認です。"),
+    ("昨日の体温38℃でした。", ""),
+])
+def test_uncertain_historical_value_is_not_the_current_measurement(before, after):
+    import clinical_display
+
+    reading = "本日の体温38℃です。"
+    body = before + reading + after
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    spans = {}
+    assert clinical_display.scoped_vitals({"bt": 38}, (body, None, "patient"), source_spans=spans) == {"bt": 38}
+    offset = len(before) + reading.index("38")
+    assert spans == {"bt": (offset, offset + 2)}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert not invalid and record["verification"] == "quote_supported"
+    assert record["evidence"] == reading and record["status"] == "current"
+
+
+@pytest.mark.parametrize("body", [
+    "昨日の体温38℃でした。今日の体温38℃は未確認です。",
+    "本日の体温38℃です。昨日の記録を調べたところ、本日の体温38℃は未確認です。",
+    "本日の体温38℃です。昨日の記録によれば先ほどの体温は誤りです。",
+    "本日の体温38℃です。昨日の記録によると体温は誤りです。",
+    "本日の体温38℃です。昨日の体温38℃は未確認です。先ほどの本日の体温は誤りです。",
+])
+def test_past_reading_must_not_confirm_a_doubtful_current_one(body):
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}) == {}
+
+
+def test_dated_family_measurement_is_excluded_from_the_patient_history():
+    body = "妻の2026-09-19測定で体温36.5℃。"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    records, invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.5}}, 1, True)
+    assert invalid == 0 and records[0]["subject"] == "family"
+    assert records[0]["verification"] == "unverified"
+    history = measurement_timeline.project_measurements(records, source_complete=False)
+    assert history["items"] == [] and history["coverage"]["excluded_other"] == 1
+
+
+def test_neither_half_of_a_declined_pressure_pair_is_a_measured_value():
+    body = "血圧128/80mmHg。血圧120/75mmHgに訂正する必要はありません。"
+    original = {"sbp": 128, "dbp": 80}
+    assert measurement_sources.unretracted_vitals(body, original) == original
+    assert measurement_sources.unretracted_vitals(body, {"sbp": 120, "dbp": 75}) == {}
+
+
+@pytest.mark.parametrize(("text", "values"), [
+    ("訂正、体温は37℃以上なら連絡。", {"bt": 37}),
+    ("訂正、血圧は160/90mmHg以上なら連絡。", {"sbp": 160, "dbp": 90}),
+    ("訂正、SpO2は92%以下なら連絡。", {"spo2": 92}),
+])
+def test_a_trigger_alone_is_not_a_measured_value(text, values):
+    assert not measurement_sources._correction_candidate(text)
+    assert measurement_sources.unretracted_vitals(text, values) == {}
 
 
 @pytest.mark.parametrize(('target', 'first', 'following'), [
@@ -196,7 +584,7 @@ def test_adjacent_unrelated_or_negated_correction_preserves_vital(suffix):
 ])
 def test_followup_plan_or_diagnosis_does_not_retract_prior_measurement(target, first, following):
     body = first + following
-    assert not measurement_sources._adjacent_measurement_retraction(body, (0, len(first)), target=target)
+    assert not clinical_measurements._adjacent_measurement_retraction(body, (0, len(first)), target=target)
 
 
 @pytest.mark.parametrize(('target', 'first', 'following'), [
@@ -240,7 +628,7 @@ def test_followup_plan_or_diagnosis_does_not_retract_prior_measurement(target, f
 ])
 def test_uncertain_reading_or_broken_instrument_still_holds(target, first, following):
     body = first + following
-    assert measurement_sources._adjacent_measurement_retraction(body, (0, len(first)), target=target)
+    assert clinical_measurements._adjacent_measurement_retraction(body, (0, len(first)), target=target)
 
 
 @pytest.mark.parametrize(('target', 'value', 'following'), [
@@ -467,17 +855,19 @@ def test_different_lab_name_does_not_retract_a_measurement(name, other):
 def test_adjacent_correction_bounds_repeated_target_checks(monkeypatch):
     first = "本人の採血Cr 1.1mg/dLでした。"
     checked = []
-    monkeypatch.setattr(measurement_sources, "source_axes", lambda *_args, **_kwargs: checked.append(1))
+    monkeypatch.setattr(clinical_measurements, "source_axes", lambda *_args, **_kwargs: checked.append(1))
     ordinary = first + "Cr " * 2000 + "を記録しました。"
-    assert not measurement_sources._adjacent_measurement_retraction(ordinary, (0, len(first)), target="Cr")
+    assert not clinical_measurements._adjacent_measurement_retraction(ordinary, (0, len(first)), target="Cr")
     assert checked == []
     uncertain = first + "Cr " * 65 + "は誤りです。"
-    assert measurement_sources._adjacent_measurement_retraction(uncertain, (0, len(first)), target="Cr")
+    assert clinical_measurements._adjacent_measurement_retraction(uncertain, (0, len(first)), target="Cr")
+    assert clinical_measurements._may_correct_patient("数値" * 65 + "は誤りです。",
+                                                    clinical_measurements._MEASUREMENT_REFERENCE)
     oversized = first + "測" * 20001
-    assert measurement_sources._adjacent_measurement_retraction(oversized, (0, len(first)), target="Cr")
-    assert measurement_sources._adjacent_measurement_retraction(
+    assert clinical_measurements._adjacent_measurement_retraction(oversized, (0, len(first)), target="Cr")
+    assert clinical_measurements._adjacent_measurement_retraction(
         first + " " * 20001 + "未確認です。", (0, len(first)), target="Cr")
-    assert measurement_sources._adjacent_measurement_retraction("Cr" + "測" * 20001, (0, 2), target="Cr")
+    assert clinical_measurements._adjacent_measurement_retraction("Cr" + "測" * 20001, (0, 2), target="Cr")
     assert checked == []
 
 

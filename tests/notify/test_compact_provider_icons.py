@@ -1,9 +1,10 @@
 """Reuse existing provider images with concise status and no unused inventory."""
 import sys
 
-from adapters.slack.presentation import _provider_context, _PROVIDERS, render_parts
+from adapters.common.provider_assets import PROVIDER_LOGO_URLS
+from adapters.slack.presentation import _provider_context, render_parts
 
-_JEV_URL = next(url for key, _name, url in _PROVIDERS if key == "jev")
+_JEV_URL = PROVIDER_LOGO_URLS["jev"]
 
 
 def _v4_parts(states, context_progress, text):
@@ -29,7 +30,7 @@ def test_compact_icons_keep_alt_text_and_do_not_claim_running():
                               ["anthropic", "openai", "jev", "local"], ["openai", "jev"], compact=True)
     assert block["elements"][0]["text"] == "1投稿 · ◐ 未完了"
     images = [e for e in block["elements"] if e["type"] == "image"]
-    assert [e["image_url"] for e in images] == [row[2] for row in _PROVIDERS if row[0] in ("openai", "jev")]
+    assert [e["image_url"] for e in images] == [PROVIDER_LOGO_URLS["openai"], _JEV_URL]
     assert [e["alt_text"] for e in images] == ["OpenAI 実行済み", "Jev 処理待ち"]
     assert [e["text"] for e in block["elements"] if e["type"] == "plain_text"] == ["1投稿 · ◐ 未完了", "✓", "⏳"]
 
@@ -80,7 +81,7 @@ def test_aggregate_used_is_not_shown_as_completed():
     visible = ["openai", "jev", "local"]
     header = {"provider_states": states, "visible_providers": visible, "provider_sequence": None,
               "text": "解析完了 · 採用結果の処理順: 不明 · " + processing_route.provider_text(states, visible)}
-    assert "OpenAI ◐" in processing_route.compact_header(header)
+    assert "OpenAI ◐" in processing_route.compact_header_view(header).text
     block = _provider_context(states, "✓ 完了", visible, compact=True)
     marks = [element["text"] for element in block["elements"] if element["type"] == "plain_text"]
     assert marks == ["✓ 完了", "◐", "◐"]
@@ -128,7 +129,7 @@ def test_v4_header_matches_text_compact_header_except_the_jev_name():
               "text": "状況不明 · 👤 10% · Jev 一部実行・一部省略 · 💻 状況未確認"}
     blocks = render_parts(_v4_parts(states, progress, header["text"]), card_kind="thread")
     elements = blocks[0]["elements"]
-    text = processing_route.compact_header(header)
+    text = processing_route.compact_header_view(header).text
     assert text == "? 状況未取得 · 👤 10% · Jev ◐  💻 ?"
     assert [e["text"] for e in elements if e["type"] == "plain_text"] == [
         "? 状況未取得 · 👤 10%", "◐", "💻 ?"]
@@ -240,5 +241,5 @@ def test_partial_mark_matches_for_slack_and_text():
     header = {'provider_states': states, 'visible_providers': visible, 'provider_sequence': None,
               'text': '解析中 · 採用結果の処理順: 不明 · ' + processing_route.provider_text(states, visible)}
     block = _provider_context(states, '解析中', visible, compact=True)
-    assert 'OpenAI ◐' in processing_route.compact_header(header)
+    assert 'OpenAI ◐' in processing_route.compact_header_view(header).text
     assert '◐' in [item.get('text') for item in block['elements']]

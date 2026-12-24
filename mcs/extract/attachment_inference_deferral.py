@@ -71,13 +71,21 @@ LOCAL_DEFER_REASONS = (
     "inference_lock_busy",  # another process held the page-inference lock at admission
     "local_stage_error",    # the local stage raised; the job records it as a failure
     "quality_hold",         # the engine withheld an unverified result
-    "quality_unresolved",   # a completed local repair still left a gap
-    "quality_paused",       # three identical repairs: skip the call, keep the gap visible
-    "save_deferred",        # a returned document did not pass the save path
+    "quality_unresolved",   # a repair finished without a usable answer or left a gap
+    "quality_paused",       # a rejected page or repeated unresolved visits: skip it, keep the gap visible
+    "save_deferred",        # a result or a restart checkpoint could not be saved
     # the page extraction itself returned the deferred sentinel with this engine reason
     *sorted(_LLM_STATUS_CODES),
 )
 KNOWN = frozenset((*LOCAL_DEFER_REASONS, UNCLASSIFIED))
+
+
+class PageDefer(ValueError):
+    """Carry the proven gate code when a page-level write or guard defers."""
+
+    def __init__(self, message, defer_reason):
+        super().__init__(message)
+        self.defer_reason = defer_reason
 
 
 def disk_reason(free, floor):

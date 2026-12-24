@@ -456,7 +456,7 @@ def test_empty_validation_exception_hides_error_text():
 ])
 def test_fact_repaired_cache_hold_does_not_dispatch(monkeypatch, proof, reason):
     previous = {'content': {'synthetic': True}, 'meta': {'repaired': True}}
-    monkeypatch.setattr(facts, 'current_artifact', lambda *_: previous)
+    monkeypatch.setattr(facts, 'current_artifact', lambda *_, min_artifact_id: previous)
     monkeypatch.setattr(facts.semantic_facts, 'cached_facts_plan', lambda *_: (previous, True, False))
     monkeypatch.setattr(facts.semantic_transport, 'inference_contract', lambda: 'current')
     monkeypatch.setattr(facts.v4, '_repaired_projection_producer', lambda *_: proof)
@@ -476,7 +476,7 @@ def test_fact_repaired_cache_hold_does_not_dispatch(monkeypatch, proof, reason):
     ('synthetic-private-detail', 'incomplete', 'fact_extract_incomplete'),
 ])
 def test_fact_extraction_failure_keeps_outcome_and_one_attempt(monkeypatch, failure, outcome, reason):
-    monkeypatch.setattr(facts, 'current_artifact', lambda *_: None)
+    monkeypatch.setattr(facts, 'current_artifact', lambda *_, min_artifact_id: None)
     monkeypatch.setattr(facts.time, 'monotonic', lambda: 1)
     monkeypatch.setattr(facts.semantic_facts, 'cached_facts_plan', lambda *_: (None, False, False))
     monkeypatch.setattr(facts.semantic_transport, 'inference_contract', lambda: None)
@@ -513,7 +513,7 @@ def test_empty_reason_whitelist_precedes_job_diagnostic(failure):
 ])
 def test_fact_cached_rebuild_gate_retains_hold_without_dispatch(monkeypatch, reason, rebuilt, complete):
     previous = {'content': {'synthetic': True}, 'meta': {}}
-    monkeypatch.setattr(facts, 'current_artifact', lambda *_: previous)
+    monkeypatch.setattr(facts, 'current_artifact', lambda *_, min_artifact_id: previous)
     monkeypatch.setattr(facts.semantic_facts, 'cached_facts_plan', lambda *_: (previous, False, False))
     monkeypatch.setattr(facts.semantic_transport, 'inference_contract', lambda: 'current')
     rebuilds = []
@@ -538,7 +538,7 @@ def test_fact_audit_wait_preserves_outcome_and_no_additional_requests(
     doc = {'synthetic': True}
     audit = {'status': 'PENDING', 'evaluated': False, 'findings': []}
     monkeypatch.setattr(facts.semantic_facts, 'doc_hash', lambda *_: 'synthetic-hash')
-    monkeypatch.setattr(facts, 'current_artifact', lambda *_: None)
+    monkeypatch.setattr(facts, 'current_artifact', lambda *_, min_artifact_id: None)
     monkeypatch.setattr(facts.semantic_audit, 'cached_fact_audit', lambda *_: audit if available else None)
     monkeypatch.setattr(facts.semantic_audit, 'canonical_audit_disposition', lambda *_: 'wait')
     monkeypatch.setattr(facts.time, 'monotonic', lambda: 100)
@@ -559,8 +559,14 @@ def test_a_repair_spent_before_a_local_restart_does_not_use_up_the_restarted_doc
     doc = {'synthetic': True}
     audit = {'status': 'NEEDS_REVIEW', 'evaluated': True, 'findings': [{'fact': 'f1', 'code': 'synthetic'}]}
     monkeypatch.setattr(facts.semantic_facts, 'doc_hash', lambda *_: 'synthetic-hash')
-    monkeypatch.setattr(facts, 'current_artifact', lambda *_: {'content': {}, 'meta': {}})
-    monkeypatch.setattr(facts.semantic_store, 'current_row_id', lambda *_: 5)
+
+    def lookup(_db, kind, *_args, min_artifact_id):
+        assert min_artifact_id == restarted_at
+        if kind == facts.KIND_FACT_REPAIR and min_artifact_id is not None and min_artifact_id > 5:
+            return None
+        return {'content': {}, 'meta': {}}
+
+    monkeypatch.setattr(facts, 'current_artifact', lookup)
     monkeypatch.setattr(facts.semantic_audit, 'cached_fact_audit', lambda *_: audit)
     monkeypatch.setattr(facts.semantic_audit, 'canonical_audit_disposition', lambda *_: 'needs_review')
     monkeypatch.setattr(facts.v4, 'record_stage', lambda *_a, **_k: None)

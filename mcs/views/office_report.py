@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 import re
 import sqlite3
 
+import inference_baseline
 from site_time import JST
 from snapshot_access import table_exists
 
@@ -322,6 +323,9 @@ def system(r,db,stamp):
     r.add("通知・期間内の確認操作",("カード",total),("確認までの中央値",UNREAD if unavailable else middle(waits),"時間"),
           *((f"{n}時間以内",UNREAD if unavailable else ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
     kinds = Counter(dict(db.execute("SELECT kind,count(*) FROM artifacts WHERE created_at>=? AND created_at<? GROUP BY kind",(r.lo,r.hi))))
+    # A comparison copy is dated by its own write but is not a new generation.
+    for kind in inference_baseline.KINDS:
+        kinds.pop(kind, None)
     states=Counter(state for state, in db.execute("""SELECT CASE WHEN json_valid(content) THEN json_extract(content,'$.state') END
         FROM artifacts WHERE kind='mcs_stamp_operation_v1' AND created_at>=? AND created_at<?""",(r.lo,r.hi)))
     from extraction_predicates import FACT_KINDS_SQL

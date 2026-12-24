@@ -1,6 +1,7 @@
 """在宅記録などから使う医薬品の共通入口（承認済み辞書の公式コードで検索・照会する）。"""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping
 import re
@@ -8,7 +9,7 @@ import unicodedata
 from typing import NamedTuple
 
 import drug_map
-from mcs_util import search_fold
+from mcs_util import fold_blocks, search_fold
 
 CODE_SYSTEM = "mhlw_medicine"
 
@@ -56,17 +57,20 @@ def _products(dictionary):
 
 
 # Number boundaries also matter within words: 5mg must not find 15mg or 2.5mg.
-_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?|\.[0-9]+")
 _CODE_WORD = re.compile(r"[a-z0-9]+")
 _SEP = "\x1f"
 # A digits-only word shorter than this is a strength ("1" of 1mg), never the head of a code.
 _CODE_HEAD_DIGITS = 4
-# (dictionary sha256, search-file path, its signature) -> rows in the default order
-_INDEX: list = [None, ()]
+# (dictionary sha256, search-file path, its signature) -> products in the default order, keyed by code
+_INDEX: list = [None, {}]
 
 
 _NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
 _GROUPED = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9,])")
+_AMOUNT = re.compile(rf"{_GROUPED.pattern}(?:\.[0-9]+)?|{_NUMBER.pattern}")
+_STRENGTH = re.compile(rf"(?<![0-9.])({_AMOUNT.pattern})"
+                       r"[ \t]*(mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)")
 
 
 def _search_fold(text: str) -> str:
@@ -79,7 +83,121 @@ def _search_fold(text: str) -> str:
 
 def _decimal(number: str) -> str:
     """Ignore trailing fractional zeros without rounding or rewriting codes."""
+    if number.startswith("."):
+        number = "0" + number
     return number.rstrip("0").rstrip(".") if "." in number else number
+
+
+def _strength_spelling(value):
+    return unicodedata.normalize("NFKC", value).casefold()
+
+
+def contains_strength(value: str) -> bool:
+    """Only opt into numeric matching if the user has typed a dose and its unit."""
+    return _STRENGTH.search(_strength_spelling(value)) is not None
+
+
+def _mark_strength(match):
+    number, unit = match.groups()
+    # NUL is not accepted from a search client. Never equate two different units.
+    return "\x00" + _decimal(number.replace(",", "")) + unit
+
+
+def prescription_text(value: str) -> str:
+    """Protect strengths in mixed prescription text without requiring complete dates or IDs."""
+    return _STRENGTH.sub(_mark_strength, _strength_spelling(value))
+
+
+def _original_span(text, key, start, end):
+    """Project the selected normalized strength back to the spelling in the prescription."""
+    base = prefix = offset = matched = 0
+    for pos, block in fold_blocks(text, 256):
+        last = pos + len(block)
+        part = _strength_spelling(text[matched:last])
+        # Adjacent bases (e.g. Hangul Jamo) can also compose. Keep them together.
+        if not key.startswith(part, offset):
+            continue
+        matched = last
+        offset += len(part)
+        if offset <= start:
+            base, prefix = last, offset
+        if offset >= end:
+            break
+
+    # Only measure prefixes in the block(s) containing this strength. NFKC
+    # can expand a unit or compose letters preceding it, changing both offsets.
+    def boundary(target):
+        positions = range(base, matched + 1)
+        return base + bisect_right(positions, target - prefix, key=lambda i: len(_strength_spelling(text[base:i]))) - 1
+
+    a, b = boundary(start), boundary(end)
+    return (a, b) if _strength_spelling(text[a:b]) == key[start:end] else None
+
+
+def prescription_span(text, terms):
+    """Find the original strength in a matching term, including a compound such as 5mg/10mL."""
+    # Keep spaces until after marking so dates or amounts on separate lines cannot merge.
+    original = _strength_spelling(text)
+    spans = []
+
+    def mark(match):
+        spans.append(match.span())
+        return _mark_strength(match)
+
+    key = search_fold(_STRENGTH.sub(mark, original))
+    positions = [at + term.index("\x00") for term in terms if "\x00" in term and (at := key.find(term)) >= 0]
+    if not positions:
+        return None
+    # Each leading marker corresponds to exactly one original match, even for
+    # ５．００㎎ or 1,005mg whose lengths change after normalization.
+    index = key.count("\x00", 0, min(positions))
+    return _original_span(text, original, *spans[index]) if index < len(spans) else None
+
+
+def _amount_key(text: str) -> str:
+    return _AMOUNT.sub(lambda match: "\x00" + _decimal(match[0].replace(",", "")) + "\x00", text)
+
+
+class AmountHighlight:
+    """Every place in a displayed text that a search with whole numbers hits: 5mg never marks part of 15mg."""
+
+    def __init__(self, query):
+        # The words as they were compared: a number typed apart from its unit is one word.
+        self._words = tuple(dict.fromkeys(_STRENGTH.sub(r"\1\2", _strength_spelling(query)).split()))
+
+    def spans(self, text, fold):
+        """Merged [start, end) code-point ranges. ``fold`` is the spelling the caller's field is compared in."""
+        # One character stays one character, so the offsets are still those of the displayed text.
+        flat = "".join(key if len(key := unicodedata.normalize("NFKC", char)) == 1 else char for char in text)
+        pieces, at = [], 0
+        for number in _AMOUNT.finditer(flat):
+            pieces += [(at + start, block) for start, block in fold_blocks(flat[at:number.start()], 1)]
+            pieces.append((number.start(), number[0]))
+            at = number.end()
+        pieces += [(at + start, block) for start, block in fold_blocks(flat[at:], 1)]
+        key, sources = "", []
+        for start, piece in pieces:
+            part = _amount_key(fold(piece))
+            key += part
+            sources += [(start, start + len(piece))] * len(part)
+        found = []
+        for word in filter(None, (_amount_key(fold(word)) for word in self._words)):
+            hit = key.find(word)
+            while hit >= 0:
+                found.append((sources[hit][0], sources[hit + len(word) - 1][1]))
+                hit = key.find(word, hit + len(word))
+        merged = []
+        for start, end in sorted(found):
+            if merged and merged[-1][1] >= start:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return merged
+
+
+def amount_highlight(query):
+    """The highlight of a search that compares whole numbers, or None if the query has no number."""
+    return AmountHighlight(query) if _NUMBER.search(_strength_spelling(query)) else None
 
 
 def _text_key(text: str) -> str:
@@ -98,7 +216,17 @@ class _Row(NamedTuple):
     generic: bool | None
 
 
-def _rows(dictionary) -> tuple:
+def _search_row(product, generic_name=None, *, aliases=(), kana="", codes=(), generic=None):
+    """Use the same number boundaries for a catalog product and a retained name."""
+    name, unit = _search_fold(product.name), _search_fold(product.unit)
+    words = {name, unit, kana, _search_fold(generic_name or ""), *aliases}
+    return _Row(product, generic_name, name, kana,
+                _SEP.join(sorted(_text_key(w) for w in words if w)),
+                frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
+                codes, generic)
+
+
+def _index(dictionary) -> dict[str, _Row]:
     """Each product once with what a word may match, built once per dictionary and search file."""
     import drug_search_file
     where = drug_search_file.path()
@@ -126,18 +254,12 @@ def _rows(dictionary) -> tuple:
         hint = hints.rows.get(code) if hints is not None else None
         price = hint[0].casefold() if same_edition and hint else ""
         kana = _search_fold(hint[1]) if same_edition and hint else ""
-        name = _search_fold(product.name)
-        unit = _search_fold(product.unit)
-        generic_name = generic_names.get(code)
-        words = texts[code] | {name, unit, kana, _search_fold(generic_name or "")}
-        rows.append(_Row(product, generic_name, name, kana,
-                         _SEP.join(sorted(_text_key(w) for w in words if w)),
-                         frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
-                         tuple(sorted(codes[code] | ({price} if price else set()))),
-                         hint[2] if hint else None))
+        rows.append(_search_row(product, generic_names.get(code), aliases=texts[code], kana=kana,
+                                codes=tuple(sorted(codes[code] | ({price} if price else set()))),
+                                generic=hint[2] if hint else None))
     rows.sort(key=lambda row: (row.name, row.product.medicine))
     # keyed by the stat of the file actually read: a file replaced meanwhile rebuilds next time
-    result = tuple(rows)
+    result = {row.product.medicine: row for row in rows}
     _INDEX[:] = [key if hints is None else key[:2] + (hints.signature,), result]
     return result
 
@@ -146,8 +268,11 @@ def _words(query) -> tuple:
     """Keep the folded word for code/head matches and its numeric key for text matches."""
     if not drug_map.valid_text(query) or not _search_fold(query):
         raise ValueError("drug_catalog_query")
+    # Treat a number and its unit as one condition, even with a space. Otherwise
+    # the "5" of 5mL and the "mg" of 15mg together satisfy a query for "5 mg".
+    joined = _STRENGTH.sub(r"\1\2", _strength_spelling(query))
     words = []
-    for part in query.split():
+    for part in joined.split():
         word = _search_fold(part)
         if word and all(word != w for _, w, _ in words):
             kind = ("number" if _NUMBER.fullmatch(word)
@@ -164,7 +289,7 @@ def _with_unit(row, unit):
                         numbers=row.numbers.union(_decimal(n) for n in _NUMBER.findall(folded)))
 
 
-def _matches(row: _Row, words, display_unit=None) -> bool:
+def _matches(row: _Row, words, display_unit=None, *, listed_code="") -> bool:
     """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
     if display_unit:
         product = row.product
@@ -173,13 +298,36 @@ def _matches(row: _Row, words, display_unit=None) -> bool:
             row = _with_unit(row, unit)
     for kind, word, key in words:
         coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
-                 and any(code.startswith(word) for code in row.codes))
+                 and (word in listed_code or any(code.startswith(word) for code in row.codes)))
         if kind == "number":
             if key not in row.numbers and not coded:
                 return False
         elif key not in row.text and not coded:
             return False
     return True
+
+
+def listed_product_matcher(cfg, query):
+    """Match the current name of an already listed product without paging through unrelated drugs.
+
+    Only an approved product with the same code system can supply new names, units and aliases.
+    Otherwise search just the listed name and code. Partial codes follow the adopted-drug list.
+    """
+    words = _words(query)
+    dictionary, state = _dictionary(cfg)
+    index = _index(dictionary) if dictionary is not None else {}
+
+    def match(system, code, name):
+        row = index.get(code) if system == CODE_SYSTEM else None
+        known = row is not None
+        if not known:
+            row = _search_row(drug_map.Product(code, name, "", ""))
+        if not _matches(row, words, listed_code=code.casefold()):
+            return None
+        return {"name": row.product.name, "unit": row.product.unit, "generic_name": row.generic_name,
+                "in_master": known if dictionary is not None else None}
+
+    return match, state
 
 
 def _preferred(value) -> tuple[frozenset, dict] | None:
@@ -201,6 +349,70 @@ def _preferred(value) -> tuple[frozenset, dict] | None:
     return adopted, dict(recent)
 
 
+def reference_matches(dictionary, query, *, check):
+    """Match every word on a single reference identity, including its own names and ID.
+
+    The chat dictionary can have ingredients or classes without a catalog product.
+    Number boundaries apply to strengths, while long codes can be searched in parts.
+    """
+    words = [(word, _text_key(word), kind != "number" or len(word) >= _CODE_HEAD_DIGITS)
+             for kind, word, _ in _words(query)]
+    # Use the dictionary's existing folded index to eliminate unrelated identities.
+    # Numeric words need the full spelling (5.0mg, 5mg and 15mg are distinct keys there).
+    anchor = max((word for word, _, _ in words if not _NUMBER.search(word)), key=len, default="")
+    entries = dictionary.matching(anchor, check=check)[0] if anchor else dictionary.entries
+    for code in sorted(entries):
+        check()
+        entry = entries[code]
+        display = _text_key(_search_fold(entry.display))
+        missing = [term for term in words if term[1] not in display]
+        if missing:
+            identifier = entry.search_id
+            missing = [term for term in missing if not (term[2] and term[0] in identifier)]
+        matched = []
+        for alias in entry.aliases:
+            if not missing:
+                break
+            if alias == entry.display:
+                continue
+            name = _text_key(_search_fold(alias))
+            rest = [term for term in missing if term[1] not in name]
+            if len(rest) < len(missing):
+                matched.append(alias)
+                missing = rest
+        if not missing:
+            yield entry, matched
+
+
+def product_matches(cfg, query, *, check):
+    """Stream approved product matches before any display limit, or None if unavailable."""
+    dictionary, _ = _dictionary(cfg)
+    if dictionary is None:
+        return None
+    return _matching_rows(dictionary, _words(query), check=check)
+
+
+def _matching_rows(dictionary, words, exclude=frozenset(), display_unit=None, check=None):
+    """Share code, strength and unit handling between ranked search and product selection."""
+    for row in _index(dictionary).values():
+        if check:
+            check()
+        product = row.product
+        if product.medicine in exclude:
+            continue
+        if len(words) == 1 and words[0][0] == "text":
+            # A display unit only adds text. Most products retain their dictionary unit.
+            key = words[0][2]
+            if key in row.text:
+                yield row
+            elif display_unit:
+                unit = display_unit(product.medicine, product.unit)
+                if unit and unit != product.unit and key in _with_unit(row, unit).text:
+                    yield row
+        elif _matches(row, words, display_unit):
+            yield row
+
+
 def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None):
     """Return all eligible rows in rank order before pagination."""
     if type(limit) is not int or not 1 <= limit <= 200:
@@ -210,24 +422,7 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
     dictionary, state = _dictionary(cfg)
     if dictionary is None:
         return None, [], ranks, state
-    rows = _rows(dictionary)
-    if len(words) == 1 and words[0][0] == "text":
-        # A display unit only adds text. Most products retain their dictionary unit.
-        key = words[0][2]
-        hits = []
-        for row in rows:
-            product = row.product
-            if product.medicine in exclude:
-                continue
-            if key in row.text:
-                hits.append(row)
-            elif display_unit:
-                unit = display_unit(product.medicine, product.unit)
-                if unit and unit != product.unit and key in _with_unit(row, unit).text:
-                    hits.append(row)
-    else:
-        hits = [row for row in rows if row.product.medicine not in exclude
-                and _matches(row, words, display_unit)]
+    hits = list(_matching_rows(dictionary, words, exclude, display_unit))
     if ranks is not None:
         adopted, recent = ranks
         exact = _search_fold(query)
@@ -299,7 +494,7 @@ def lookup_names(cfg, names) -> dict:
     if wanted:
         dictionary, _ = _dictionary(cfg)
         if dictionary is not None:
-            for row in _rows(dictionary):
+            for row in _index(dictionary).values():
                 key = exact_name_key(row.product.name)
                 if key in wanted:
                     matches.setdefault(key, []).append(_item(dictionary, row.product, row.generic_name))
@@ -319,7 +514,7 @@ def lookup_many(cfg, codes) -> dict:
     if dictionary is None or not wanted:
         return {}
     return {row.product.medicine: {**_item(dictionary, row.product, row.generic_name), "generic": row.generic}
-            for row in _rows(dictionary) if row.product.medicine in wanted}
+            for row in _index(dictionary).values() if row.product.medicine in wanted}
 
 
 def edition(cfg) -> dict:

@@ -20,7 +20,8 @@ import sys
 import time
 import urllib.parse
 
-from llm_operation import RECOVER_WAIT_S, ROOT, Refused, operation
+from llm_operation import (RECOVER_WAIT_S, ROOT, Refused, check_directory, check_model_lock,
+                           open_model_lock, operation)
 
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
@@ -45,18 +46,24 @@ class SwitchBusy(BlockingIOError):
 def guard(path, exclusive=True, wait_s=0):
     """One of the locks taken below ``operation``. ``wait_s`` lets a comparison pass a request that
     only looks in and leaves again; everything else answers at once."""
-    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as handle:
+    path = Path(path)
+    directory = check_directory(path.parent)
+    fd = open_model_lock(path, directory)
+    try:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         deadline = time.monotonic() + wait_s if wait_s else None
         while True:
             try:
-                fcntl.flock(handle, mode | fcntl.LOCK_NB)
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
                 break
             except BlockingIOError as exc:
                 if deadline is None or time.monotonic() >= deadline:
                     raise SwitchBusy("backend busy") from exc
                 time.sleep(RECOVERY_POLL_S)
+        check_model_lock(fd, path, directory)
         yield
+    finally:
+        os.close(fd)
 
 
 def read_profile(preset=None):
@@ -189,7 +196,7 @@ def verified_backend(*, require_idle=True):
 @contextmanager
 def wire(endpoint, body):
     """Never silently retarget a request admitted for a different model."""
-    if not manages(endpoint) or not ROOT.is_dir():
+    if not manages(endpoint) or not os.path.lexists(ROOT):
         yield body
         return
     with guard(ROOT / "lock", False):
@@ -351,8 +358,13 @@ def owns_port(pid):
     lines = result.stdout.splitlines()
     pids = [int(line[1:]) for line in lines if line.startswith("p")]
     names = [line[1:] for line in lines if line.startswith("n")]
-    return (not result.returncode and bool(pids) and set(names) == {"127.0.0.1:8080"}
-            and all(os.getpgid(owner) == pid for owner in pids))
+    for owner in pids:
+        try:
+            if os.getpgid(owner) != pid:
+                return False
+        except ProcessLookupError:
+            return False
+    return not result.returncode and bool(pids) and set(names) == {"127.0.0.1:8080"}
 
 
 def retiring_group():
@@ -364,7 +376,12 @@ def retiring_group():
         return None
     if not text:
         return None                     # an earlier version on a full disk; it then stopped nothing
-    group = int(text)
+    try:
+        group = int(text)
+    except ValueError:
+        raise Refused("invalid retiring group") from None
+    if group <= 1:
+        raise Refused("invalid retiring group")
     # Older than the record: the group it names. Younger: another process got the number since.
     if (started_at(group) or 0) > written + 1:
         return None

@@ -61,7 +61,7 @@ def _source_extract_pred(art: str = "a", msg: str = "m", *,
             f" AND {msg}.body_state IS NOT 'deleted'"
             " AND CASE WHEN " + " AND ".join(guards)
             + " THEN " + " AND ".join(parts) + " ELSE 0 END"
-            + ("" if current_implies_valid else " AND " + valid_meta_pred(f"{art}.meta")))
+            + ("" if current_implies_valid else " AND " + valid_meta_pred(f"{art}.meta", flat=True)))
 
 
 def source_extract_pred(art: str = "a", msg: str = "m", *,
@@ -95,7 +95,7 @@ def _newer_marked_extract(art, msg, inference_target):
         f"THEN json_extract(proof_hold.meta,'$.hash')={msg}.content_hash ELSE 1 END "
         "AND COALESCE(json_extract(proof_hold.meta,'$.invalidated'),0)=0 "
         f"AND ({current_meta_pred('proof_hold.meta', target=inference_target)} "
-        f"OR NOT {valid_meta_pred('proof_hold.meta')}) ELSE "
+        f"OR NOT {valid_meta_pred('proof_hold.meta', flat=True)}) ELSE "
         "(instr(proof_hold.meta,'\"internal_proof_version\"')>0 "
         "OR instr(proof_hold.meta,'\"internal_proof_hash\"')>0 "
         f"OR ({content_marker})) END")
@@ -141,13 +141,17 @@ def qc_source_id(msg: str = "m", *, version: int) -> str:
             f"'$.extract_version')={version})")
 
 
-def current_qc_pred(art: str = "a", msg: str = "m", *, version: int) -> str:
-    """QC belongs to an exact extraction, including same-body re-extraction."""
+def current_qc_pred(art: str = "a", msg: str = "m", *, version: int, pinned_source: str | None = None) -> str:
+    """QC belongs to the exact extraction selected by qc_source_id, even on the same body.
+
+    A join already pinned to that ID may reuse its column. Unary + drops the column's integer
+    affinity, matching the scalar MAX expression: a JSON string containing digits is not an ID.
+    """
     meta = json_or_null(f"{art}.meta")
+    source = qc_source_id(msg, version=version) if pinned_source is None else f"+{pinned_source}.artifact_id"
     return (current_extract_pred(art, msg)
             + f" AND json_extract({meta},'$.extract_version')={version}"
-              f" AND json_extract({meta},'$.source_artifact_id')="
-              f"{qc_source_id(msg, version=version)}")
+              f" AND json_extract({meta},'$.source_artifact_id')={source}")
 
 
 def _projection_pred(art: str, hash_ref: str, *,

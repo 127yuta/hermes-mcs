@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "患者の画面の「患者シート」と「登録内容」を、それぞれのファイルに分ける",
+  "summary": "患者の画面の内部の構成を整理しました。表示・文言・URL・操作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "homecare.js から、患者シートを patient_sheet.js、キーパーソンと登録内容の編集を patient_register.js へ移した。処理の中身は変えていない。"
+  ],
+  "refs": [
+    "#1295",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/patient_sheet.js",
+    "mcs/views/local_chat/patient_register.js"
+  ]
+}

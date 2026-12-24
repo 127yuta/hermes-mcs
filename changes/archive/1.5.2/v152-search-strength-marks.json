@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "処方を単位なしの数字で検索したとき、一致した箇所に印が付くよう修正",
+  "summary": "全体検索で「5」のように単位を付けずに処方を探すと、「15mg」の処方が見つかっても、どこが一致したのか印が付きませんでした。一致した数字に印が付きます。「5mg」のように単位を付けた検索の結果と印は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方・採用薬・薬剤辞書の検索で規格の数字に印を付ける範囲を、検索したサーバー側が決めて返す。画面は受け取った範囲を描くだけにし、数字と単位の規則を画面から外した。",
+    "検索語と受付コードは応答に含めない。検索結果の件数・並び・抜粋は変わらない。",
+    "数字の範囲を返した結果では、検索語の数字を患者ID・MCS ID・職員IDの印に使わない。"
+  ],
+  "refs": [
+    "mcs/medications/drug_catalog.py",
+    "mcs/core/care_search.py",
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "mcs/views/care_search_view.py",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/medications/test_drug_catalog.py",
+    "tests/views/test_care_search.py",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

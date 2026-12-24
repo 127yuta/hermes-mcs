@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "連絡やタスクの入力画面を閉じた後もキーボードで操作を続けられます",
+  "summary": "通知一覧から連絡やタスクの入力画面を開いて閉じると、キーボードの操作位置が通知ボタンに戻ります。スマホの上部から開いた場合は、元の作成ボタンに戻ります。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "入力中に画面の幅が広がり、上部の作成ボタンが隠れた場合は、通知ボタンに戻ります。すでに別の項目へ移動していれば、その位置を保ちます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/notifications.js",
+    "tests/views/local_chat_dom/suites/collab.js"
+  ]
+}

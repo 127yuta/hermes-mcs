@@ -1,10 +1,11 @@
 """検証した手元の地域データだけで住所候補、道路図、方向別の最短時間を求める。"""
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import hashlib
 from heapq import heappop, heappush
 from math import isqrt
 import os
 from pathlib import Path
+import threading
 import time
 import unicodedata
 
@@ -50,19 +51,61 @@ def _metres(a, b):
     return distance_km((a[1], a[0]), (b[1], b[0])) * 1000
 
 
-def nearest(candidates, connected):
-    """The closest road point. Refuse it if any equally close point is not joined to it by the same roads."""
+def nearest(candidates, links):
+    """The closest of [(metres, node)], unless one about as close belongs to a separate road.
+
+    ``links(nodes)`` yields undirected pairs. It is only consulted when the distances cannot decide.
+    """
     if not candidates:
         return None
-    (closest, chosen), *others = sorted(candidates)
-    apart = {node for metres, node in others if metres - closest < 2}
-    joined = [chosen]
-    while joined and apart:
-        node = joined.pop()
-        found = {other for other in apart if connected(node, other)}
-        apart -= found
-        joined.extend(found)
-    return None if apart else chosen
+    candidates.sort()
+    metres, node = candidates[0]
+    rivals = {other for distance, other in candidates[1:] if distance - metres < 2}
+    if rivals:
+        joined = defaultdict(list)
+        for a, b in links({other for _, other in candidates}):
+            joined[a].append(b)
+            joined[b].append(a)
+        reached, pending = {node}, [node]
+        while pending:
+            for other in joined[pending.pop()]:
+                if other not in reached:
+                    reached.add(other)
+                    pending.append(other)
+        if not rivals <= reached:
+            return None
+    return node
+
+
+class Solutions:
+    """Finished searches of recent stop sets, so an expired calculation continues where it stopped.
+
+    Holds road node numbers and costs only. Each set belongs to one map digest.
+    """
+
+    def __init__(self, sets=8, steps=200_000):
+        self._sets, self._steps = sets, steps
+        self._lock = threading.Lock()
+        self._recent = OrderedDict()  # (digest, nodes): {origin: (costs, previous)}
+
+    def of(self, digest, nodes):
+        key = digest, frozenset(nodes)
+        with self._lock:
+            solved = self._recent.setdefault(key, {})
+            self._recent.move_to_end(key)
+            self._trim()
+            return solved
+
+    def add(self, solved, origin, result):
+        with self._lock:
+            solved[origin] = result
+            self._trim()
+
+    def _trim(self):
+        # Long rural routes hold far more steps than a town. Bound the memory, not just the count.
+        while self._recent and (len(self._recent) > self._sets or self._steps < sum(
+                len(previous) for known in self._recent.values() for _, previous in known.values())):
+            self._recent.popitem(last=False)
 
 
 class Region:
@@ -75,6 +118,7 @@ class Region:
         self.edition = _label(payload.get("edition"))
         self.attribution = _label(payload.get("attribution"))
         self.digest = digest
+        self.solutions = Solutions()
         nodes, edges = payload.get("nodes"), payload.get("edges")
         addresses = payload.get("addresses", [])
         if (not isinstance(nodes, list) or not 1 <= len(nodes) <= MAX_NODES
@@ -161,9 +205,8 @@ class Region:
                     metres = _metres(self.nodes[node], location)
                     if metres <= MAX_SNAP_METRES:
                         closest.append((metres, node))
-        # One direction is enough to be neighbours on a road. The route still obeys the direction.
-        return nearest(closest, lambda a, b: any(edge[0] == b for edge in self.outgoing[a])
-                       or any(edge[0] == a for edge in self.outgoing[b]))
+        return nearest(closest, lambda near: (
+            (node, edge[0]) for node in near for edge in self.outgoing[node] if edge[0] in near))
 
     def paths(self, origin, targets, deadline, *, goals=None):
         """One directed Dijkstra traversal. Unreachable stops do not get a guessed speed.
@@ -179,7 +222,7 @@ class Region:
             if costs[node] != (seconds, metres):
                 continue
             if time.monotonic() > deadline:
-                raise ValueError("route_failed")
+                raise ValueError("route_timeout")
             remaining.discard(node)
             for neighbour, duration, distance in self.outgoing[node]:
                 cost = seconds + duration, metres + distance
@@ -211,7 +254,17 @@ class Matrix:
             self._search(node, nodes, goals, deadline)
 
     def _search(self, node, nodes, goals, deadline):
-        costs, previous = self.region.paths(node, nodes, deadline, goals=goals)
+        # A partial search must never stand in for a search from a different starting point.
+        solved = self.region.solutions.of(self.region.digest, nodes)
+        key = node, frozenset(goals)
+        cached = solved.get(key)
+        if cached is not None:
+            self.costs[node], self.previous[node] = cached
+            return
+        if goals == nodes:
+            costs, previous = self.region.paths(node, nodes, deadline)
+        else:
+            costs, previous = self.region.paths(node, nodes, deadline, goals=goals)
         self.costs[node] = costs
         # Keep only predecessors on paths to requested destinations.
         used = {}
@@ -220,6 +273,7 @@ class Matrix:
                 used[target] = previous[target]
                 target = previous[target]
         self.previous[node] = used
+        self.region.solutions.add(solved, key, (costs, used))
 
     def cost(self, start, end):
         return self.costs.get(self.snaps[start], {}).get(self.snaps[end])

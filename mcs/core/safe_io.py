@@ -12,6 +12,7 @@ use it.
 from __future__ import annotations
 
 import errno
+import io
 import json
 import os
 import plistlib
@@ -103,6 +104,31 @@ def create_exclusive(path, mode: int = 0o600, *, dir_fd: int | None = None,
     return os.open(path, flags, mode, dir_fd=dir_fd)
 
 
+def read_bounded(stream, size: int, limit: int) -> bytes:
+    """Read a regular file using its observed size as a hint. The caller rejects results over limit.
+
+    Keep one extra byte to detect growth beyond the limit. The caller owns the opened stream.
+    """
+    if limit < 0:
+        raise ValueError
+    first = min(max(size, 0), limit) + 1
+    raw = stream.read(first)
+    if len(raw) < first or first > limit:
+        return raw
+    # The file grew after fstat (or reports zero size). Never mistake its prefix
+    # for a complete document or allocate the entire unused allowance on growth.
+    with io.BytesIO() as out:
+        out.write(raw)
+        remaining = limit + 1 - len(raw)
+        while remaining > 0:
+            block = stream.read(min(remaining, io.DEFAULT_BUFFER_SIZE))
+            if not block:
+                break
+            out.write(block)
+            remaining -= len(block)
+        return out.getvalue()
+
+
 def read_regular_nofollow(path, limit: int, error, *,
                           check_size: bool = True, with_stat: bool = False):
     """Read at most ``limit + 1`` bytes of a regular file, never following
@@ -119,7 +145,7 @@ def read_regular_nofollow(path, limit: int, error, *,
         st = os.fstat(stream.fileno())
         if not stat.S_ISREG(st.st_mode) or (check_size and st.st_size > limit):
             raise error()
-        raw = stream.read(limit + 1)
+        raw = read_bounded(stream, st.st_size, limit)
         return (raw, st) if with_stat else raw
 
 
@@ -233,7 +259,7 @@ def read_private_bytes(path, limit: int = 16384, *, dir_fd: int | None = None) -
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077
                 or metadata.st_uid != os.getuid() or metadata.st_size > limit):
             raise ValueError
-        raw = stream.read(limit + 1)
+        raw = read_bounded(stream, metadata.st_size, limit)
         if len(raw) > limit:
             raise ValueError
         return raw

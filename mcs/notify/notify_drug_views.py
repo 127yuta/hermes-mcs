@@ -35,6 +35,11 @@ def _medicine_code(text):
     return bool(re.fullmatch(r"(?:mhlw:medicine:\d*|\d{9})", drug_map.fold(text)))
 
 
+def visible_aliases(display, aliases):
+    """Keep receipt codes searchable, but do not print them as alternative names."""
+    return [name for name in aliases if name != display and not _medicine_code(name)]
+
+
 def _drug_kind_label(kind, code):
     label = DRUG_KIND_JA.get(kind, kind)
     if kind == "product" and code.startswith("mhlw:medicine:"):
@@ -284,8 +289,7 @@ def drug_search_view(db, cfg, project_id, query) -> dict:
         text = (f"・{inline_text(item['display'], 60)}"
                 f"（{_drug_kind_label(item['kind'], item['id'])}）")
         matched = item["matching_aliases"]
-        aliases = [a for a in matched if a != item["display"]
-                   and not (item["id"].startswith("mhlw:medicine:") and _medicine_code(a))]
+        aliases = visible_aliases(item["display"], matched)
         if aliases:
             rest = item["matching_alias_count"] - len(matched) + max(0, len(aliases) - 3)
             text += ("\n　一致した別名: " + "、".join(inline_text(a, 40) for a in aliases[:3])

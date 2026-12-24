@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "投稿の訂正後も、訂正前の抽出結果と原典の解析結果を保管",
+  "summary": "投稿を訂正すると、次に抽出し直したときに訂正前の結果が消えることがありました。訂正を取り込むときに、元の抽出結果と完了した原典の解析結果を分割分も含め、比較用に同じ端末へ保管します。",
+  "upgrade": "追加操作は不要です。更新前に失われた結果は復元できません。保管分だけ端末のDBの使用量が増えます。",
+  "details": [
+    "最初に保管した結果を残します。保管した結果は現行の表示や次の推論に使いません。保管を確認できなければ、投稿の変更と旧結果の無効化を取り消します。送信条件、通知、既読化の変更はありません。"
+  ],
+  "refs": ["mcs/core/ledger/ledger_capture.py", "mcs/core/ledger/inference_baseline.py", "mcs/patients/patient_context_refresh_state.py", "mcs/extract/llm/extract_llm_store.py"],
+  "meaning_contract": "unchanged"
+}

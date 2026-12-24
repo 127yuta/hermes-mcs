@@ -18,6 +18,7 @@ from typing import Literal, NotRequired, TypedDict
 from clinical_medication_text import MedicationSurface, fold_surface, medication_surface
 from mcs_queries import current_extract_pred, current_fact_pred
 from mcs_requests import parse_command
+from safe_io import read_bounded
 
 SCHEMA = "mcs-drug-map/1"
 SOURCE_SCHEMA = "mcs-drug-map/2"
@@ -59,6 +60,13 @@ class Entry:
     aliases: tuple[str, ...] = ()
     products: tuple[Product, ...] = ()
     source_codes: tuple[str, ...] = ()
+
+    @property
+    def search_id(self):
+        """Only the official schema guarantees a fixed prefix and ASCII letters/digits."""
+        if self.kind in ("product", "general_name") and self.id.startswith("mhlw:"):
+            return self.id.casefold()
+        return fold(self.id)
 
 
 class Candidate(TypedDict):
@@ -188,17 +196,20 @@ class DrugMap:
                     "generic": "総称のため個別薬剤を確定できません。",
                     "unresolved": "一致する候補はありません。類似名から推定しません。"}[ref["status"]]}
 
-    def matching(self, needle: str) -> tuple[dict, set]:
+    def matching(self, needle: str, *, check=None) -> tuple[dict, set]:
         """Every entry whose folded alias or identifier contains needle, and the ids matched by identifier."""
-        matches, id_matched, seen = {}, set(), set()
+        matches, id_matched = {}, set()
         for alias, entries in self.aliases.items():
-            for entry in entries:
-                if entry.id not in seen:
-                    seen.add(entry.id)
-                    if needle in fold(entry.id):
-                        id_matched.add(entry.id)
-                if entry.id in id_matched or needle in alias:
-                    matches[entry.id] = entry
+            if check:
+                check()
+            if needle in alias:
+                matches.update((entry.id, entry) for entry in entries)
+        for code, entry in self.entries.items():
+            if check:
+                check()
+            if needle in entry.search_id:
+                id_matched.add(code)
+                matches[code] = entry
         return matches, id_matched
 
     def search(self, query: str, *, limit: int = 20) -> dict:
@@ -359,9 +370,11 @@ def load(path: str | Path, *, expected_sha256: str) -> DrugMap | None:
                     raise ValueError("drug_map_private_or_size")
                 identity = (str(path), expected_sha256, info.st_dev, info.st_ino, info.st_size,
                        info.st_mtime_ns, info.st_ctime_ns)
-                if _LOADED[0] == identity:
-                    return _LOADED[1]
-                raw = stream.read(MAX_BYTES + 1)
+                # Another reader can publish a different edition during the comparison.
+                cached_identity, cached = _LOADED
+                if cached_identity == identity:
+                    return cached
+                raw = read_bounded(stream, info.st_size, MAX_BYTES)
         finally:
             os.close(fd)
     except OSError as exc:

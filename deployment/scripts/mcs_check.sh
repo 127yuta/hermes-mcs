@@ -6,7 +6,7 @@
 # states through health_watch.py (stale/failed/collection_incomplete),
 # which delivers its deduped alerts to notify_system_target.
 # Exit 2 = session expired: the MCS notifier already alerts via
-# notify_system_target (deduped) — silent here to avoid 15-min spam.
+# notify_system_target (deduped) — silent here to avoid repeating it every 10 minutes.
 set -u
 PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH

@@ -224,6 +224,17 @@ def test_a_lock_file_that_is_not_ours_alone_is_refused(host, monkeypatch, kind):
     assert not elsewhere.exists() or elsewhere.read_text() == "synthetic"
 
 
+@pytest.mark.parametrize("kind", ["link", "shared"])
+def test_a_model_directory_must_be_local_and_owned_before_lock_creation(host, kind):
+    if kind == "link":
+        host.rename(host.parent / "other")
+        host.symlink_to(host.parent / "other")
+    else:
+        host.chmod(0o770)
+    assert llm_operation.update_refusal() == "llm_operation_unverifiable"
+    assert not (host / "operation").exists()
+
+
 def test_an_error_between_opening_and_locking_closes_the_file(host, monkeypatch):
     def interrupted(*_args):
         raise KeyboardInterrupt

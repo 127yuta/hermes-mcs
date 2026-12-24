@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "昼休憩が取れない日の連絡済みの訪問を時刻表に残し、予定への反映を停止",
+  "summary": "1時間の昼休憩を入れると連絡済みの訪問が外れる場合は、その訪問を残して試算し、地図と時刻表に休憩を確保できないことを表示します。休憩時刻やほかの予定を調整し、再計算するまで訪問予定には反映できません。",
+  "upgrade": "更新後にケアボードを開き直し、作成中の案を再計算してください。",
+  "details": [
+    "訪問ルートの自動提案と「地図・訪問順の試算」が対象です。薬局へ戻る設定と、戻れないときの事業所ごとの選択、手入力した休憩の優先は変わりません。",
+    "休憩を取れる案では、連絡済みの訪問を多く残せる案を優先します。時刻未定や未連絡の訪問を増やすために休憩を外すことはありません。",
+    "地図の下の「時刻表を確認」から「休憩時刻を調整」を押すと、開始時刻の入力欄に移ります。同じ訪問先に複数の予定がある場合は、件数と訪問先の数を分けて表示します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_local_route.py",
+    "mcs/homecare/core/homecare_route_suggestions.py",
+    "mcs/views/local_chat/visit_route.js",
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "mcs/views/local_chat/visit_map.js",
+    "tests/homecare/test_homecare_route_suggestions.py",
+    "tests/views/local_chat_dom/suites/route_planning.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

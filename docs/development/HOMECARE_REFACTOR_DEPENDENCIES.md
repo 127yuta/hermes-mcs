@@ -1,6 +1,6 @@
 # homecare 基盤リファクタリングの依存関係
 
-[#932](https://github.com/yusuketakuma/hermes-mcs/issues/932)（親計画）で版ごとに分解した基盤 issue の依存関係を図と表で示す。
+[#932](https://github.com/127yuta/hermes-mcs/issues/932)（親計画）で版ごとに分解した基盤 issue の依存関係を図と表で示す。
 正本は各 issue の本文と版ラベルで、この文書は俯瞰のための写し。矛盾したときは issue を直し、この文書も同じ PR で更新する。
 
 ## 依存関係の図

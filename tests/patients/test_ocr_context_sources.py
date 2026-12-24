@@ -91,6 +91,169 @@ def test_attachment_coverage_distinguishes_pending_ready_and_opt_out(source_stor
     assert 'original_pruned' not in unknown
 
 
+def _text_pages(led, key, *texts):
+    import attachment_ocr
+    pages = [dict(page=i, engine="pdf_text", text=text, text_hash=attachment_ocr._hash(text))
+             for i, text in enumerate(texts, 1)]
+    _store_pages(led, key, pages, "complete")
+
+
+@pytest.mark.parametrize("hydrate", [True, False])
+def test_source_scan_reuses_validation_but_rechecks_each_page(source_store, monkeypatch, hydrate):
+    import attachment_ocr
+    led, key, result = source_store
+    _text_pages(led, key, "合成の1頁目", "", "合成の3頁目")
+    validated, checked = [], []
+    completed = attachment_ocr._completed
+
+    def counted(document):
+        validated.append(document["artifact_id"])
+        return completed(document)
+
+    def analyze(db, pid, page, **kwargs):
+        checked.append(page)
+        assert original_source_keys.source(db, pid, page)["source_key"] == page
+        return dict(result, ready=page == key)
+
+    monkeypatch.setattr(sys.modules["attachment_extraction"], "current", analyze)
+    with monkeypatch.context() as direct:
+        direct.setattr(mcs_queries, "_can_share_message_reads", lambda db: False)
+        expected = list(mcs_queries.attachment_ocr_sources(led.db, 1, hydrate=hydrate, cfg=OCR_CFG))
+    checked.clear()
+    monkeypatch.setattr(attachment_ocr, "_completed", counted)
+    pages = mcs_queries.attachment_ocr_sources(led.db, 1, hydrate=hydrate, cfg=OCR_CFG)
+    first = next(pages)
+    assert mcs_queries._message_reads.get() is None
+    assert [first, *pages] == expected
+    assert validated == [original_source_keys.parse(key)[1]]
+    assert checked == [key, expected[2]["source_key"]]
+    assert [s["extraction_ready"] for s in expected] == [True, True, False]
+
+
+def test_source_scan_checks_replacement_and_rollback_between_pages(source_store):
+    led, key, _ = source_store
+    artifact = original_source_keys.parse(key)[1]
+    _text_pages(led, key, "合成1", "変更2", "変更3")
+    changed = led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (artifact,)).fetchone()[0]
+    _text_pages(led, key, "合成1", "合成2", "合成3")
+    pages = mcs_queries.attachment_ocr_sources(led.db, 1, cfg=OCR_CFG)
+    with mcs_queries.current_message_read_scope(led.db):
+        outer = mcs_queries._message_reads.get()
+        assert next(pages)["body_text"] == "合成1"
+        assert mcs_queries._message_reads.get() is outer and outer.ocr_document is None
+        led.db.execute("SAVEPOINT replace_page")
+        led.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (changed, artifact))
+        assert next(pages)["body_text"] == "変更2"
+        led.db.execute("ROLLBACK TO replace_page")
+        assert next(pages)["body_text"] == "合成3"
+        led.db.execute("RELEASE replace_page")
+        pages.close()
+        assert mcs_queries._message_reads.get() is outer and outer.ocr_document is None
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE patients SET fetch_state='forbidden' WHERE project_id=1",
+    "UPDATE messages SET body_state='deleted' WHERE message_id=10",
+    "UPDATE attachments SET state='withdrawn' WHERE attachment_id=1",
+    "UPDATE artifacts SET content=replace(content, 'pdf_text', 'not_text') WHERE kind='attachment_ocr_v1'",
+])
+def test_source_scan_drops_unavailable_documents_between_pages(source_store, mutation):
+    led, key, _ = source_store
+    _text_pages(led, key, "合成1", "合成2", "合成3")
+    pages = mcs_queries.attachment_ocr_sources(led.db, 1, cfg=OCR_CFG)
+    assert next(pages)["original_available"]
+    led.db.execute("UPDATE attachments SET state='pruned' WHERE attachment_id=1")
+    assert not next(pages)["original_available"]
+    led.db.execute(mutation)
+    assert list(pages) == []
+    assert mcs_queries._message_reads.get() is None
+
+
+def test_coverage_validates_one_document_but_binds_every_page(source_store, monkeypatch):
+    import attachment_ocr
+    led, key, result = source_store
+    artifact = original_source_keys.parse(key)[1]
+    _text_pages(led, key, "合成の1頁目", "", "合成の3頁目")
+    keys = [f"attachment_ocr:{artifact}:{i}" for i in (1, 2, 3)]
+    originals = {k: original_source_keys.source(led.db, 1, k) for k in keys}
+    reads, checked = [], []
+    latest = attachment_ocr._latest
+
+    def counted(db, source):
+        reads.append(source["attachment_id"])
+        return latest(db, source)
+
+    def analyze(db, pid, page, **kwargs):
+        checked.append(page)
+        record = original_source_keys.source(db, pid, page)
+        assert record == originals[page]
+        record["body_text"] = "caller change"
+        assert original_source_keys.source(db, pid, page) == originals[page]
+        assert mcs_queries._pinned_ocr_document(db, 2, artifact) is None
+        assert mcs_queries._pinned_ocr_document(db, pid, artifact + 1) is None
+        return dict(result, ready=page != keys[2])
+
+    monkeypatch.setattr(sys.modules["attachment_extraction"], "current", analyze)
+    with monkeypatch.context() as direct:
+        direct.setattr(mcs_queries, "_pinned_ocr_document", lambda *args: None)
+        expected = mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+    checked.clear()
+    monkeypatch.setattr(attachment_ocr, "_latest", counted)
+    assert mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG) == expected
+    assert reads == [1] and checked == [keys[0], keys[2]]
+    assert expected["clinical_pending"] == 1 and not expected["complete"]
+    assert mcs_queries._message_reads.get() is None
+
+
+def test_coverage_drops_the_document_on_withdrawal_and_interruption(source_store, monkeypatch):
+    led, key, _ = source_store
+    artifact = original_source_keys.parse(key)[1]
+    scopes = []
+
+    def interrupt(db, pid, page, **kwargs):
+        scopes.append(mcs_queries._message_reads.get())
+        assert mcs_queries._pinned_ocr_document(db, pid, artifact) is not None
+        db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
+        assert original_source_keys.source(db, pid, page) is None
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(sys.modules["attachment_extraction"], "current", interrupt)
+    with mcs_queries.current_message_read_scope(led.db):
+        outer = mcs_queries._message_reads.get()
+        with pytest.raises(RuntimeError, match="interrupted"):
+            mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+        assert mcs_queries._message_reads.get() is outer
+        assert scopes[0].db is None and scopes[0].ocr_document is None
+        assert led.db.in_transaction and original_source_keys.source(led.db, 1, key) is None
+    led.db.rollback()
+    assert original_source_keys.source(led.db, 1, key) is not None
+
+
+@pytest.mark.parametrize("operation", ["coverage", "sources"])
+def test_coverage_witness_replays_its_own_reads_and_detects_withdrawal(source_store, operation):
+    import time
+    import patient_readiness_witness as witness
+    led, _, _ = source_store
+    deadline = time.monotonic() + 60
+    def read(db):
+        if operation == "sources":
+            return list(mcs_queries.attachment_ocr_sources(db, 1, cfg=OCR_CFG))
+        return mcs_queries.attachment_ocr_coverage(db, 1, OCR_CFG)
+
+    expected = read(led.db)
+    with refresh._candidate_reader(led, deadline) as reader:
+        with witness.Recording(reader.db) as recording:
+            assert read(reader.db) == expected
+            proof = recording.seal()
+            assert proof is not None
+    with refresh._candidate_reader(led, deadline) as reader:
+        assert proof.matches(reader.db, deadline, time.monotonic)
+    with led.db:
+        led.db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
+    with refresh._candidate_reader(led, deadline) as reader:
+        assert not proof.matches(reader.db, deadline, time.monotonic)
+
+
 def test_observed_unsupported_is_excluded_but_failed_is_pending(source_store, monkeypatch):
     import attachment_ocr
     led, _, _ = source_store
@@ -151,9 +314,14 @@ def _table_only_page(led, key, monkeypatch=None):
     import attachment_ocr
     pages = [{'page': 1, 'engine': 'yomitoku', 'text': '', 'text_hash': attachment_ocr._hash(''),
               'tables_unrecovered': 1}]
+    _store_pages(led, key, pages, "empty")
+
+
+def _store_pages(led, key, pages, state):
+    import attachment_ocr
     artifact_id = original_source_keys.parse(key)[1]
     doc = json.loads(led.db.execute('SELECT content FROM artifacts WHERE artifact_id=?', (artifact_id,)).fetchone()[0])
-    doc.update(state='empty', pages=pages,
+    doc.update(state=state, pages=pages,
                text_hash=attachment_ocr._hash(json.dumps(pages, ensure_ascii=False, sort_keys=True)))
     with led.db:
         led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), artifact_id))

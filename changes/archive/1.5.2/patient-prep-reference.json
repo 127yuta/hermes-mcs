@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "いつもの調剤方法を作るときに服薬支援を表示",
+  "summary": "薬局の「登録内容」でいつもの調剤方法が未登録のときは、プロフィールの服薬支援を表示します。患者情報と処方履歴の重複した読み込みを減らし、取り消した処方を除いて直近の処方から調剤方法を写せるようにしました。",
+  "details": [
+    "コピー元を探している間に処方履歴が変わったときは、履歴を先頭から読み直すよう案内します。",
+    "操作者を選ぶ前に入力した内容は、最初の操作者を選んだ後も残ります。"
+  ],
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方の追加や変更でコピー元を確認できなくなった場合は、入力中の内容を残し、処方履歴を先頭から読み直せます。",
+    "登録内容を開いたまま操作者を選び直した後も、その操作者の権限を確認してから保存します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/patient_register.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_defaults.js",
+    "mcs/views/local_chat/pharmacy_history.js"
+  ]
+}

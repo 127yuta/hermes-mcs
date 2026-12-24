@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "時間表から職員の予定や施設巡回の詳細へ移動",
+  "summary": "時間表で職員の予定や施設巡回を押すと、一覧でその予定を確認できます。「時間表に戻る」を押すと、入力中の内容を残して元の枠に戻れます。",
+  "details": [
+    "個別の訪問は患者情報を開きます。開始時刻と所要時間が決まっている訪問予定には、終了予定も表示します。翌日に終わる場合は「翌」、時刻を伝えた印がある場合は「時刻連絡済み」と表示します。",
+    "会議の読み込みが後から終わっても、時間表で選んでいた予定にキーボードのフォーカスが残ります。"
+  ],
+  "upgrade": "更新後にケアボードを開き直してください。保存済みの予定は変わりません。",
+  "refs": [
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/homecare.css",
+    "ci/local_chat_scripts.json",
+    "tests/views/local_chat_dom/suites/visits.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

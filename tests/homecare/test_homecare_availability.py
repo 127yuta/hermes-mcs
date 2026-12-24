@@ -143,6 +143,148 @@ def test_visit_preview_and_save_warn_about_meeting_without_patient_details(db, w
     assert preview["warnings"] == saved["warnings"] == expected
 
 
+def test_preview_and_save_show_only_the_conflict_even_for_a_hidden_visit(db, world):
+    import homecare_api
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-12-21"}
+    moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=pid, start_time="09:30"), actor=actor)
+    hidden = dict(base, patient_id=other, note="合成の非公開メモ")
+    homecare_visits.create(db, REGISTRY, dict(hidden, start_time="11:00", planned_minutes=30), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(hidden, start_time="13:00", status="done",
+                           actual_start_time="14:00", actual_end_time="14:30"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(hidden, visit_date="2026-12-20", status="done",
+                           actual_start_time="23:00", actual_end_time="09:15", actual_end_next_day=True), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(hidden, start_time="15:30", status="cancelled"), actor=actor)
+
+    def preview(start, **extra):
+        return homecare_api.read(db, "visit-move-preview", dict(id=str(moving["visit_id"]), start_time=start, **extra),
+                                 registry=REGISTRY, allowed={11})
+
+    overlap = [{"code": "staff_visit_overlap", "label": "担当職員の別の訪問と重なります"}]
+    changes = db.total_changes
+    for start in ("09:15", "09:30", "10:00", "11:30", "13:00", "14:30", "15:30", "none"):
+        assert preview(start)["warnings"] == []
+    for start in ("09:14", "10:01", "11:29", "13:01", "14:29"):
+        assert preview(start)["warnings"] == overlap
+    assert preview("10:01", staff_id="none")["warnings"] == []
+    assert preview("10:30", planned_minutes="30")["warnings"] == []
+    plan = preview("10:30")
+    assert "非公開" not in str(plan) and "範囲外" not in str(plan)
+    assert db.total_changes == changes
+    saved = homecare_api.write(db, "visit.update", {"actor": actor, "id": moving["visit_id"],
+                              "expected_version": moving["version"], "expected_day_token": plan["day_token"],
+                              "values": {"start_time": "10:30"}}, registry=REGISTRY, allowed={11})
+    assert saved["warnings"] == plan["warnings"] == overlap
+    assert saved["record"]["start_time"] == "10:30"
+
+
+@pytest.mark.parametrize("op", ["visit.create", "visit.update"])
+@pytest.mark.parametrize("change", ["visit", "meeting", "working_hours", "adjacent"])
+def test_visit_warning_changes_need_a_fresh_review_without_losing_the_request(db, world, op, change):
+    import homecare_api
+    import homecare_meetings
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    day = "2030-01-02"
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day}
+    values = dict(base, patient_id=pid, start_time="10:30")
+    if op == "visit.create":
+        params = {"patient": str(pid), "visit_date": day, "start_time": "10:30", "staff_id": str(actor)}
+        body = {"actor": actor, "values": values, "request_key": "synthetic-visit-request"}
+    else:
+        old = homecare_visits.create(db, REGISTRY, dict(values, start_time="09:00"), actor=actor)
+        params = {"id": str(old["visit_id"]), "start_time": "10:30"}
+        body = {"actor": actor, "id": old["visit_id"], "expected_version": old["version"],
+                "values": {"start_time": "10:30"}}
+
+    def preview():
+        return homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY, allowed={11})
+
+    def save():
+        return homecare_api.write(db, op, body, registry=REGISTRY, allowed={11})
+
+    plan = preview()
+    assert not plan["warnings"]
+    body.update(expected_day_token=plan["day_token"], expected_warning_token=plan["warning_token"])
+    with homecare_store.transaction(db):
+        if change == "meeting":
+            homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.discharge_conference", "meeting_date": day,
+                                        "start_time": "11:15", "end_time": "11:45", "staff_ids": [actor]}, actor=actor)
+        elif change == "working_hours":
+            availability.set_tx(db, actor, dict(availability.DEFAULTS, start_time="11:00"), expected_version=0, actor=actor)
+        else:
+            start = "11:30" if change == "adjacent" else "11:15"
+            homecare_visits.create(db, REGISTRY, dict(base, patient_id=other, start_time=start, note="非公開"), actor=actor)
+
+    fresh = preview()
+    assert fresh["day_token"] == plan["day_token"]
+    assert "範囲外" not in str(fresh) and "非公開" not in str(fresh) and "11:15" not in str(fresh)
+    if change == "adjacent":
+        assert fresh == plan
+    else:
+        assert fresh["warnings"] and fresh["warning_token"] != plan["warning_token"]
+        before = list(db.iterdump())
+        with pytest.raises(homecare_store.Conflict, match="visit_warnings_changed") as caught:
+            save()
+        assert list(db.iterdump()) == before
+        assert homecare_api.error_body(caught.value) == {
+            "error": "visit_warnings_changed", **({"request_key_unused": True} if op == "visit.create" else {})}
+        body["expected_warning_token"] = fresh["warning_token"]
+    saved = save()
+    assert saved["record"]["start_time"] == "10:30" and saved["warnings"] == fresh["warnings"]
+    if op == "visit.create":
+        assert save() == saved
+    assert db.execute("SELECT count(*) FROM visits WHERE patient_id=?", (pid,)).fetchone()[0] == 1
+
+
+def test_previous_night_preview_rechecks_tomorrows_visit_and_meeting_travel_without_identifying_anyone(db, world):
+    import homecare_api
+    import homecare_meetings
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    day, tomorrow = "2026-12-31", "2027-01-01"
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": tomorrow}
+    moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=pid, start_time="00:25"), actor=actor)
+
+    def preview(time):
+        params = {"id": str(moving["visit_id"]), "visit_date": day, "start_time": time}
+        return homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY, allowed={11})
+
+    old = preview("23:45")
+    assert not any(w["code"].endswith("_overlap") for w in old["warnings"])  # Don't count the visit being moved.
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=other, start_time="00:40"), actor=actor)
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                                    "start_time": "00:50", "end_time": "01:00", "travel_before": 10, "staff_ids": [actor]},
+                                    actor=actor)
+    assert not any(w["code"].endswith("_overlap") for w in preview("23:40")["warnings"])
+    fresh = preview("23:45")
+    assert {w["code"] for w in fresh["warnings"] if w["code"].endswith("_overlap")} == {
+        "staff_visit_overlap", "staff_meeting_overlap"}
+    assert all(text not in str(fresh) for text in ("範囲外", "00:40", "00:50"))
+    body = {"actor": actor, "id": moving["visit_id"], "expected_version": moving["version"],
+            "values": {"visit_date": day, "start_time": "23:45"}, "expected_warning_token": old["warning_token"]}
+    with pytest.raises(homecare_store.Conflict, match="visit_warnings_changed"):
+        homecare_api.write(db, "visit.update", body, registry=REGISTRY, allowed={11})
+    assert homecare_visits.visit(db, moving["visit_id"])["visit_date"] == tomorrow
+    body["expected_warning_token"] = fresh["warning_token"]
+    saved = homecare_api.write(db, "visit.update", body, registry=REGISTRY, allowed={11})
+    assert saved["warnings"] == fresh["warnings"] and saved["record"]["visit_date"] == day
+
+
 def test_patient_visit_preview_counts_new_and_reopened_plans_without_writing(db, world):
     import homecare_api
     actor, pid = world

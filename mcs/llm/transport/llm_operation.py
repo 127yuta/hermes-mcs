@@ -55,21 +55,53 @@ def leftover(root=None) -> str | None:
     return None
 
 
+def check_directory(root):
+    """Require a real directory owned by this user and not writable by others."""
+    info = os.stat(root, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise ValueError("llm_operation_unverifiable")
+    return info
+
+
+def open_model_lock(path, directory):
+    """Open an owned lock through the directory just checked. The caller closes the descriptor."""
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(directory, os.fstat(parent)):
+            raise ValueError("llm_operation_unverifiable")
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        _own_lock_file(fd, path)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def check_model_lock(fd, path, directory):
+    """A wait for another holder may span a directory or file replacement."""
+    if not os.path.samestat(directory, check_directory(path.parent)):
+        raise ValueError("llm_operation_unverifiable")
+    _own_lock_file(fd, path)
+
+
 def hold(root=None, wait_s=0) -> int | None:
     """Take the operation lock and return its descriptor, or None on a host without the directory.
 
     Raises OperationRefused. The mode becomes 0600 only once the lock is ours: earlier versions created
     the file with the umask, and a child that is handed the lock accepts exactly 0600."""
     root = Path(ROOT if root is None else root)
-    if not root.is_dir():
-        if os.path.lexists(root):
-            raise OperationRefused("llm_operation_unverifiable")
-        return None
     path = root / "operation"
     fd = None
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        _own_lock_file(fd, path)
+        try:
+            directory = check_directory(root)
+        except FileNotFoundError:
+            return None
+        fd = open_model_lock(path, directory)
         deadline = time.monotonic() + wait_s
         while True:
             try:
@@ -79,6 +111,7 @@ def hold(root=None, wait_s=0) -> int | None:
                 if time.monotonic() >= deadline:
                     raise OperationRefused("llm_operation_busy") from None
                 time.sleep(POLL_S)
+        check_model_lock(fd, path, directory)
         os.fchmod(fd, 0o600)
         _own_lock_file(fd, path)
         held, fd = fd, None

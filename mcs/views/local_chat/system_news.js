@@ -8,16 +8,21 @@ const NEWS_OFFER_NOTES = {
 };
 
 // 箇条書きの行だけをリストにし、続きの行は同じ項目へつなげる。強調の記号は外す。
-function newsText(text) {
+function newsText(text, releaseUrl) {
   const nodes = [];
   let list = null, last = null;
+  // The existing full release link leads to these guides. Keep other URLs as plain text.
+  const guide = /\[([^\[\]\n]{1,100})\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+)\/blob\/(v\d+\.\d+\.\d+)\/(?:docs\/guides\/[\w-]+|hermes_plugin\/README)\.md\)/g;
   for (const raw of text.split("\n")) {
-    const line = raw.replaceAll("**", "").replaceAll("`", "");
+    const line = raw.replace(guide, (source, label, repo, tag) =>
+      releaseUrl === `${repo}/releases/tag/${tag}` ? `変更履歴の「${label}」` : source)
+      .replaceAll("**", "").replaceAll("`", "");
     if (!line.trim()) {last = null; continue;}
     const bullet = /^- (.*)$/.exec(line);
     if (bullet) {
       if (!list) {list = el("ul"); nodes.push(list);}
-      last = el("li", bullet[1]);
+      last = /^- \*\*.+\*\*\s*$/.test(raw)
+        ? el("li", null, "", el("strong", bullet[1])) : el("li", bullet[1]);
       list.append(last);
     } else if (last || (list && /^\s/.test(line))) {
       const target = last || list.lastElementChild;
@@ -31,32 +36,90 @@ function newsText(text) {
   return nodes;
 }
 
-function newsSection(title, versions, key, {many = false, heading = "h5"} = {}) {
+function newsSection(title, versions, key, {many, heading, url}) {
   const filled = versions.filter(version => version[key]);
   if (!filled.length) return null;
   const box = el("section", null, `news-part news-${key}`, el(heading, title));
   for (const version of filled) {
     if (many) box.append(el("p", `v${version.version}`, "news-version"));
-    box.append(...newsText(version[key]));
+    box.append(...newsText(version[key], url?.endsWith("/releases/tag/v" + version.version) ? url : null));
     if (version.cut?.includes(key)) box.append(el("p", "長いため途中までです。続きは変更履歴の全文にあります。", "hc-quiet"));
   }
   return box;
 }
 
+function newsRelease(item, heading = "h5") {
+  const versions = [...(item.versions || [])].reverse();
+  const target = item.tag?.replace(/^v/, "");
+  const missing = target && !versions.some(version => version.version === target);
+  // A missing target can still have intermediate updates with steps to follow.
+  const many = versions.length > 1 || Boolean(missing);
+  const summaries = versions.filter(version => version.summary).map(version => {
+    const lead = many ? `v${version.version}　` : "";
+    const tail = version.cut?.includes("summary") ? "…（要約の続きは変更履歴の全文にあります）" : "";
+    return el("p", lead + version.summary + tail, "news-summary");
+  });
+  if (missing) summaries.unshift(el("p", `v${target} の変更点を取得できませんでした。変更履歴の全文をご確認ください。`, "state-note"));
+  const options = {many, heading, url: item.url};
+  const before = item.kind === "updated" ? null : newsSection("更新前にご確認ください", versions, "before", options);
+  return {summaries, before, changes: newsChanges(versions, options)};
+}
+
+// The office and developer pages use the same reader. The mandatory checks
+// stay outside this disclosure. Don't build pages of history until requested.
+function newsChanges(versions, options) {
+  const {many} = options;
+  const kinds = [["features", "新機能", "できるようになること"], ["improvements", "改善", "改善した点"],
+    ["fixes", "修正", "直した不具合"], ["notes", "更新時の注意", "更新時の注意"]];
+  const parts = kinds.filter(([key]) => versions.some(item => item[key]));
+  const omitted = versions.filter(item => kinds.some(([key]) => !item[key] && item.cut?.includes(key)));
+  if (!parts.length && !omitted.length) return null;
+  const toggle = el("summary", "変更点と注意を読む");
+  const details = el("details", null, "news-more", toggle);
+  details.ontoggle = () => {
+    if (!details.open) return;
+    details.ontoggle = null;
+    if (omitted.length) {
+      const who = many ? omitted.map(item => "v" + item.version).join("、") + "の" : "";
+      details.append(el("p", who + "変更点の一部を省略しました。変更履歴の全文で確認できます。", "state-note", {role: "status"}));
+    }
+    const sections = parts.map(([key, , title]) => [key, newsSection(title, versions, key, options)]);
+    if (sections.length > 1) {
+      const menu = el("div", null, "news-choices", {role: "group", "aria-label": "表示する変更点"});
+      const buttons = [["all", "すべて"], ...parts].map(([key, name]) => {
+        const button = el("button", name, "button secondary", {type: "button", "aria-pressed": String(key === "all")});
+        button.onclick = () => {
+          for (const choice of buttons) choice.setAttribute("aria-pressed", String(choice === button));
+          for (const [kind, section] of sections) section.hidden = key !== "all" && kind !== key;
+        };
+        return button;
+      });
+      menu.append(...buttons);
+      details.append(menu);
+    }
+    details.append(...sections.map(([, section]) => section));
+    const back = el("button", "変更点の先頭へ", "button secondary", {type: "button"});
+    const goTop = () => {
+      toggle.focus({preventScroll: true});
+      toggle.scrollIntoView({block: "start"});
+    };
+    back.onclick = goTop;
+    const close = el("button", "変更点を閉じる", "button secondary news-close", {type: "button"});
+    close.onclick = () => {details.open = false; goTop();};
+    details.append(el("div", null, "news-end", back, close));
+  };
+  return details;
+}
+
 function newsBody(item) {
-  // The newest version first: it is the one being installed.
-  const versions = [...(item.versions || [])].reverse(), many = versions.length > 1;
-  const summaries = versions.filter(version => version.summary);
+  const {summaries, before, changes} = ["available", "updated"].includes(item.kind)
+    ? newsRelease(item) : {summaries: []};
   const nodes = [
-    ...(summaries.length ? summaries.map(version => el("p", (many ? `v${version.version}　` : "") + version.summary, "news-summary"))
-      : [el("p", item.summary, "news-summary")]),
+    ...(summaries.length ? summaries : [el("p", item.summary, "news-summary")]),
     item.rolled_back ? el("p", "この版は、前回更新したあとに元へ戻した版です。", "news-returned") : null,
-    item.kind === "available" ? newsSection("更新前にご確認ください", versions, "before", {many}) : null,
+    before,
+    changes,
   ];
-  const details = el("details", null, "news-more", el("summary", "変更点と注意を読む"));
-  const parts = [newsSection("できるようになること", versions, "features", {many}),
-    newsSection("直した不具合", versions, "fixes", {many}), newsSection("更新時の注意", versions, "notes", {many})].filter(Boolean);
-  if (parts.length) nodes.push((details.append(...parts), details));
   if (item.manage) nodes.push(el("p", null, "news-link", el("a", "更新の管理を開く", null, {href: "developer"})));
   nodes.push(el("p", null, "news-link", el("a", "変更履歴の全文（GitHub）",
     null, {href: item.url, target: "_blank", rel: "noopener noreferrer"})));

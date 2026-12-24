@@ -27,18 +27,18 @@ import sync_release_notes as sync  # noqa: E402 - development scripts path is in
 
 class ReleaseNotesTest(unittest.TestCase):
     def test_private_repository_images_map_only_pinned_or_versioned_sources(self):
-        base = "https://github.com/yusuketakuma/hermes-mcs/raw/"
+        base = "https://github.com/127yuta/hermes-mcs/raw/"
         for ref in ("refs/tags/v1.1.1", "a" * 40):
             self.assertEqual(notes.repository_image_path(base + ref + "/docs/example.png"),
                              "docs/example.png")
-        asset = "https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.1.1/example.png"
+        asset = "https://github.com/127yuta/hermes-mcs/releases/download/v1.1.1/example.png"
         self.assertEqual(notes.repository_image_path(asset), "docs/releases/v1.1.1/example.png")
         notes.check_release_images(f"![添付]({asset})")
         for target in ("docs/example.png", "https://example.com/example.png",
                        "https://raw.githubusercontent.com/example/public/main/example.png"):
             self.assertIsNone(notes.repository_image_path(target))
         for target in (
-            "https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/v1.1.1/docs/example.png",
+            "https://raw.githubusercontent.com/127yuta/hermes-mcs/v1.1.1/docs/example.png",
             base + "main/docs/example.png", base + "refs/heads/main/docs/example.png",
             base + "refs/tags/v1.1.1/../example.png", base + "refs/tags/v1.1.1/docs//example.png",
             base + "refs/tags/v1.1.1/docs/%2e%2e/example.png",
@@ -47,7 +47,10 @@ class ReleaseNotesTest(unittest.TestCase):
             base + "refs/tags/v1.1.1/docs/example.png#part",
             (base + "refs/tags/v1.1.1/docs/example.png").replace("github.com", "user@github.com"),
             (base + "refs/tags/v1.1.1/docs/example.png").replace("github.com", "github.com:443"),
-            (base + "refs/tags/v1.1.1/docs/example.png").replace("/yusuketakuma", "/%79usuketakuma"),
+            (base + "refs/tags/v1.1.1/docs/example.png").replace("/127yuta", "/%3127yuta"),
+            "https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/v1.1.1/docs/example.png",
+            (base + "refs/tags/v1.1.1/docs/example.png").replace("/127yuta", "/yusuketakuma"),
+            asset.replace("/127yuta", "/yusuketakuma"),
             asset + "?token=synthetic", asset + "#part", asset.replace("/v1.1.1/", "/main/"),
             asset.replace("/example.png", "/../example.png"),
         ):
@@ -56,13 +59,13 @@ class ReleaseNotesTest(unittest.TestCase):
 
     def test_latest_image_gate_preserves_historical_notes_and_checks_export(self):
         old = notes.render([self.item()], "旧版", "旧版の説明です。")
-        raw = "https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/v1.0.7/docs/example.png"
+        raw = "https://raw.githubusercontent.com/127yuta/hermes-mcs/v1.0.7/docs/example.png"
         old = old.replace("### 不具合修正", f"![旧版]({raw})\n\n### 不具合修正")
         new = notes.render([self.item()], "新版", "新版の説明です。")
         text = "## [Unreleased]\n\n## [1.0.8] — 2026-10-01\n\n" + new
         history = "\n## [1.0.7] — 2026-09-29\n\n" + old
         self.assertEqual(notes.check_changelog(text + history), ["1.0.8", "1.0.7"])
-        native = "https://github.com/yusuketakuma/hermes-mcs/raw/refs/tags/v1.0.8/docs/example.png"
+        native = "https://github.com/127yuta/hermes-mcs/raw/refs/tags/v1.0.8/docs/example.png"
         for target in (raw, native, "docs/example.png", "https:docs/image.png", "https:///docs/image.png"):
             bad = text.replace("### 不具合修正", f"![新版]({target})\n\n### 不具合修正") + history
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
@@ -102,6 +105,10 @@ class ReleaseNotesTest(unittest.TestCase):
             notes.validate(self.item() | {"meaning_contract": value})
         with self.assertRaises(ValueError):
             notes.validate(self.item() | {"meaning_contract": "changed"})
+        notes.validate(self.item() | {"stored_results": "invalidated"})
+        for value in ("unchanged", "", None, True, ["invalidated"]):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                notes.validate(self.item() | {"stored_results": value})
 
     def test_deterministic_render_and_upgrade_deduplication(self):
         items = [self.item(), self.item() | {"title": "別の修正"}]
@@ -189,7 +196,7 @@ class ReleaseNotesTest(unittest.TestCase):
                                           "<!-- END GENERATED:release -->\n", encoding="utf-8")
             summary = ("要約の段落です。\n\n| 変更 | 以前 | 今回 |\n|---|---|---|\n"
                        "| 通知 | メニュー | ボタン |\n\n"
-                       "![説明図](https://github.com/yusuketakuma/hermes-mcs"
+                       "![説明図](https://github.com/127yuta/hermes-mcs"
                        "/releases/download/v1.0.8/fig.png)\n")
             fig = root / "docs/releases/v1.0.8"
             fig.mkdir(parents=True)

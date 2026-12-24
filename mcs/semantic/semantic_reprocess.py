@@ -8,6 +8,7 @@ import json
 import math
 import sqlite3
 import time
+from types import SimpleNamespace
 from datetime import datetime
 from site_time import JST
 from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
@@ -584,8 +585,8 @@ def _mark_priority_reviewed(ledger, key, generation):
 def _reprocess_backlog(db, now, project_ids=None):
     """Due reprocess-only jobs the drain can select, counted up to the threshold.
 
-    A legacy notification-free job is never selected, so it is not counted:
-    only the bulk scan re-seeds it, and counting it would stop that scan."""
+    A legacy job that is not a notifiable arrival is never selected, so it is
+    not counted: this pass re-seeds it, and counting it would stop the bulk scan."""
     from semantic_due_selection import _REPROCESS_LAST_SQL, selectable_version_sql
     scope, params = _runnable_scope_sql(project_ids, 'fetch_jobs')
     return db.execute(
@@ -694,7 +695,48 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     return report
 
 
+def _count_map(value, keys=None):
+    """Non-negative int64 counters by name, limited to ``keys`` when given."""
+    return isinstance(value, dict) and all(
+        (isinstance(key, str) if keys is None else key in keys)
+        and type(count) is int and 0 <= count < 2**63 for key, count in value.items())
+
+
 def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
+    """One bounded step of the current round: resume a bookmark, prove patients or walk messages."""
+    run, report = _open_pass(ledger, cfg, limit)
+    if run is None:
+        return report
+    progress = _load_progress(run)
+    if progress is None:
+        return {'status': 'invalid_progress', 'complete': False}
+    changed = any(progress.get(field, 0) != value for field, value in run.epochs.items())
+    proof_changed = progress.get('proof_generation') != run.proof_generation
+    proof_expired = not _reprocess_proof_time_valid(progress, run.now)
+    _apply_source_changes(run, progress, changed)
+    # Finished/waiting rounds are bookmarks, not an instruction to seed the
+    # corpus again. Only a real source, adopted proof or job-state change wakes
+    # a new bounded round. Operational settings grant no fresh attempt budget.
+    if progress['phase'] in ('waiting', 'complete'):
+        report = _resume_bookmark(run, progress, changed, proof_changed or proof_expired)
+        if report is not None:
+            return report
+    if progress['phase'] in ('verify', 'verify_patients') and progress.get('proof_generation') != run.proof_generation:
+        # Finish the bounded round, but never accept mixed-generation proofs.
+        progress.update(dirty=True, complete=False)
+    if progress['phase'] == 'verify_patients':
+        if proof_expired:
+            # Configuration/time changes invalidate accepted patient proofs, not
+            # source enumeration or same-input retry rights.
+            progress.update(patient_cursor=0, patient_counts={},
+                            proof_contract=_REPROCESS_PROOF_CONTRACT, proof_started_at=run.now,
+                            proof_checked_at=run.now, proof_valid_until=None, complete=False)
+        return _verify_patients(run, progress, limit, deadline)
+    return _walk_messages(run, progress, limit, deadline, live)
+
+
+def _open_pass(ledger, cfg, limit):
+    """The inputs one pass is fenced on, or the report that ends it before its progress is read."""
     if type(limit) is not int or not 1 <= limit <= 128:
         raise ValueError('inference_reprocess_limit')
     if ledger.db.in_transaction:
@@ -704,7 +746,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     cfg = copy.deepcopy(cfg)
     scfg, errors = runtime_config(cfg)
     if errors or scfg['mode'] == 'off':
-        return {'status': 'off', 'complete': False}
+        return None, {'status': 'off', 'complete': False}
     generation = runtime.execution_generation(scfg)
     scope_generation = mcs_util.payload_hash(scfg['project_ids'])
     proof_generation = _reprocess_proof_generation(ledger, cfg, scfg)
@@ -712,7 +754,6 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     version = ledger.db.execute('PRAGMA data_version').fetchone()[0]
     changes = ledger.db.total_changes
     original = _sched_state(ledger)
-    old_progress = original.get('inference_reprocess')
     fields = ('source_epoch', 'analysis_epoch', 'job_state_epoch')
     epochs = {field: original.get(field, 0) for field in fields}
     import semantic_intake_hold
@@ -721,17 +762,25 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
         epochs['intake_hold_epoch'] = semantic_intake_hold.hold_epoch(ledger.db)
         epochs['intake_unstored_epoch'] = semantic_intake_unstored.unstored_epoch(ledger.db)
     except sqlite3.Error:
-        return {'status': 'intake_hold_unverified', 'complete': False}
+        return None, {'status': 'intake_hold_unverified', 'complete': False}
     if any(original.get(field + '_invalid') or type(value) is not int
            or not 0 <= value < 2**63 for field, value in epochs.items()):
-        return {'status': 'invalid_source_epoch', 'complete': False}
-    progress = old_progress
-    live_upper = ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
+        return None, {'status': 'invalid_source_epoch', 'complete': False}
+    return SimpleNamespace(
+        ledger=ledger, cfg=cfg, scfg=scfg, generation=generation, scope_generation=scope_generation,
+        proof_generation=proof_generation, now=now, version=version, changes=changes,
+        old_progress=original.get('inference_reprocess'), fields=fields, epochs=epochs), None
+
+
+def _load_progress(run):
+    """A private copy of the saved round, or a new one. None when the saved shape is unusable."""
+    progress = run.old_progress
+    live_upper = run.ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
     if (not isinstance(progress, dict) or not is_current(progress)
-            or progress.get('execution_generation') != generation
-            or progress.get('scope_generation') != scope_generation):
-        progress = {VERSION_KEY: CURRENT_VERSION, 'execution_generation': generation,
-                    'scope_generation': scope_generation, **epochs,
+            or progress.get('execution_generation') != run.generation
+            or progress.get('scope_generation') != run.scope_generation):
+        progress = {VERSION_KEY: CURRENT_VERSION, 'execution_generation': run.generation,
+                    'scope_generation': run.scope_generation, **run.epochs,
                     'upper': live_upper,
                     'cursor': 0, 'seed_cursor': 0, 'phase': 'seed', 'counts': {}}
     counters = {'current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending',
@@ -742,19 +791,19 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             or any(type(progress.get(key)) is not int or not 0 <= progress[key] < 2**63
                    for key in ('cursor', 'upper'))
             or progress['cursor'] > progress['upper']
-            or not isinstance(progress.get('counts'), dict)
-            or any(key not in counters or type(value) is not int or not 0 <= value < 2**63
-                   for key, value in progress['counts'].items())):
-        return {'status': 'invalid_progress', 'complete': False}
+            or not _count_map(progress.get('counts'), counters)):
+        return None
     progress = copy.deepcopy(progress)
     progress.setdefault('seed_cursor', progress['cursor'] if progress['phase'] == 'seed' else progress['upper'])
     if type(progress['seed_cursor']) is not int or not 0 <= progress['seed_cursor'] < 2**63:
-        return {'status': 'invalid_progress', 'complete': False}
-    changed = any(progress.get(field, 0) != value for field, value in epochs.items())
-    proof_changed = progress.get('proof_generation') != proof_generation
-    proof_expired = not _reprocess_proof_time_valid(progress, now)
+        return None
     progress.update(future_upper=live_upper, tail_pending=live_upper > progress['seed_cursor'])
-    progress.update(epochs)
+    return progress
+
+
+def _apply_source_changes(run, progress, changed):
+    """Carry the live epochs into the round, and reopen what a past version or change left open."""
+    progress.update(run.epochs)
     if changed:
         progress.update(dirty=True, complete=False)
     # Older versions could seal a verification that skipped a capped patient
@@ -765,185 +814,203 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     if (progress['phase'] in ('verify_patients', 'waiting', 'complete')
             and isinstance(observed, dict) and observed.get('cap_deferred')):
         progress.update(phase='verify', cursor=0, counts={}, complete=False,
-                        verify_epochs=dict(epochs), proof_generation=proof_generation)
-    # Finished/waiting rounds are bookmarks, not an instruction to seed the
-    # corpus again. Only a real source, adopted proof or job-state change wakes
-    # a new bounded round. Operational settings grant no fresh attempt budget.
-    if progress['phase'] in ('waiting', 'complete'):
-        patient_counts = progress.get('patient_counts')
-        proof_contract = progress.get('proof_contract')
-        if (not isinstance(patient_counts, dict) or any(
-                not isinstance(key, str) or type(value) is not int or not 0 <= value < 2**63
-                for key, value in patient_counts.items())
-                or proof_contract is not None and (type(proof_contract) is not int
-                    or proof_contract != _REPROCESS_PROOF_CONTRACT)):
+                        verify_epochs=dict(run.epochs), proof_generation=run.proof_generation)
+
+
+def _resume_bookmark(run, progress, changed, proof_stale):
+    """Answer from a finished or waiting round; None after starting a new round in ``progress``."""
+    patient_counts = progress.get('patient_counts')
+    proof_contract = progress.get('proof_contract')
+    if (not _count_map(patient_counts)
+            or proof_contract is not None and (type(proof_contract) is not int
+                or proof_contract != _REPROCESS_PROOF_CONTRACT)):
+        return {'status': 'invalid_progress', 'complete': False}
+    if not changed and not progress['tail_pending'] and not proof_stale \
+            and progress.get('proof_contract') == _REPROCESS_PROOF_CONTRACT \
+            and ((progress['phase'] == 'waiting' and progress.get('complete') is False
+                  and progress.get('proof_status') in ('incomplete', 'rollup_freshness_unverified'))
+                 or (progress['phase'] == 'complete' and progress.get('complete') is True
+                     and progress.get('proof_status') == 'current' and patient_counts.get('current', 0) > 0
+                     and progress.get('proof_valid_until') is not None)):
+        if not _reprocess_bookmark_sealed(run.ledger, run.old_progress, run.epochs, run.version, run.changes,
+                                          run.cfg, run.scfg, run.proof_generation):
+            return {'status': 'source_changed', 'complete': False, 'processed': 0}
+        return {'status': progress['phase'], 'processed': 0, **progress}
+    if not changed and not progress['tail_pending'] and progress.get('proof_contract') != _REPROCESS_PROOF_CONTRACT:
+        return _downgrade_unproven(run, progress)
+    upper = run.ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
+    tail = upper > progress['seed_cursor']
+    progress.update(phase='seed' if tail else 'verify',
+                    cursor=progress['seed_cursor'] if tail else 0, upper=upper,
+                    counts={}, dirty=False, verify_epochs=dict(run.epochs), complete=False,
+                    proof_generation=run.proof_generation)
+    return None
+
+
+def _downgrade_unproven(run, progress):
+    """A bookmark sealed without the current proof contract waits; its observations count as unverified."""
+    counts = progress.get('patient_counts')
+    if counts is not None and not _count_map(counts):
+        return {'status': 'invalid_progress', 'complete': False}
+    if isinstance(counts, dict) and counts.get('current', 0):
+        current, unverified = counts['current'], counts.get('rollup_unverified', 0)
+        if current + unverified >= 2**63:
             return {'status': 'invalid_progress', 'complete': False}
-        if not changed and not progress['tail_pending'] and not proof_changed and not proof_expired \
-                and progress.get('proof_contract') == _REPROCESS_PROOF_CONTRACT \
-                and ((progress['phase'] == 'waiting' and progress.get('complete') is False
-                      and progress.get('proof_status') in ('incomplete', 'rollup_freshness_unverified'))
-                     or (progress['phase'] == 'complete' and progress.get('complete') is True
-                         and progress.get('proof_status') == 'current' and patient_counts.get('current', 0) > 0
-                         and progress.get('proof_valid_until') is not None)):
-            if not _reprocess_bookmark_sealed(ledger, old_progress, epochs, version, changes,
-                                             cfg, scfg, proof_generation):
-                return {'status': 'source_changed', 'complete': False, 'processed': 0}
-            return {'status': progress['phase'], 'processed': 0, **progress}
-        if not changed and not progress['tail_pending'] and progress.get('proof_contract') != _REPROCESS_PROOF_CONTRACT:
-            counts = progress.get('patient_counts')
-            if counts is not None and (not isinstance(counts, dict) or any(
-                    not isinstance(key, str) or type(value) is not int or not 0 <= value < 2**63
-                    for key, value in counts.items())):
-                return {'status': 'invalid_progress', 'complete': False}
-            if isinstance(counts, dict) and counts.get('current', 0):
-                current, unverified = counts['current'], counts.get('rollup_unverified', 0)
-                if current + unverified >= 2**63:
-                    return {'status': 'invalid_progress', 'complete': False}
-                counts = dict(counts)
-                counts['rollup_unverified'] = current + unverified
-                counts.pop('current')
-                progress['patient_counts'] = counts
-            reasons = progress.get('waiting_reasons')
-            if reasons is not None and not isinstance(reasons, dict):
-                return {'status': 'invalid_progress', 'complete': False}
-            if isinstance(counts, dict) and counts.get('rollup_unverified', 0):
-                reasons = dict(reasons or {})
-                patients = reasons.get('patients')
-                if patients is not None and (not isinstance(patients, dict) or any(
-                        not isinstance(key, str) or type(value) is not int or not 0 <= value < 2**63
-                        for key, value in patients.items())):
-                    return {'status': 'invalid_progress', 'complete': False}
-                patients = dict(patients or {})
-                patients['rollup_unverified'] = counts['rollup_unverified']
-                reasons['patients'] = patients
-                progress['waiting_reasons'] = reasons
-            stages = progress.get('remaining_stages')
-            stages = list(stages) if isinstance(stages, list) else []
-            if 'rollup_freshness_witness' not in stages:
-                stages.append('rollup_freshness_witness')
-            progress.update(phase='waiting', complete=False,
-                            proof_status='rollup_freshness_unverified',
-                            proof_reason='患者集約の現行性を確認できません',
-                            remaining_stages=stages)
-            # Keep old observations as unverified; the next call evaluates
-            # this same corpus without resetting a job's attempt generation.
-            progress['proof_contract'] = _REPROCESS_PROOF_CONTRACT
-            progress['proof_generation'] = None
-            if progress != old_progress:
-                with _sched_update(ledger) as sched:
-                    if (sched.get('inference_reprocess') != old_progress
-                            or any(sched.get(field, 0) != epochs[field] for field in fields)
-                            or semantic_intake_hold.hold_epoch(ledger.db) != epochs['intake_hold_epoch']
-                            or semantic_intake_unstored.unstored_epoch(ledger.db) != epochs['intake_unstored_epoch']
-                            or ledger.db.execute('PRAGMA data_version').fetchone()[0] != version
-                            or ledger.db.total_changes != changes):
-                        return {'status': 'source_changed', 'complete': False, 'processed': 0}
-                    sched['inference_reprocess'] = progress
-            return {'status': progress['phase'], 'processed': 0, **progress}
-        upper = ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
-        tail = upper > progress['seed_cursor']
-        progress.update(phase='seed' if tail else 'verify',
-                        cursor=progress['seed_cursor'] if tail else 0, upper=upper,
-                        counts={}, dirty=False, verify_epochs=dict(epochs), complete=False,
-                        proof_generation=proof_generation)
-    if progress['phase'] in ('verify', 'verify_patients') and progress.get('proof_generation') != proof_generation:
-        # Finish the bounded round, but never accept mixed-generation proofs.
-        progress.update(dirty=True, complete=False)
-    if progress['phase'] == 'verify_patients' and proof_expired:
-        # Configuration/time changes invalidate accepted patient proofs, not
-        # source enumeration or same-input retry rights.
-        progress.update(patient_cursor=0, patient_counts={},
-                        proof_contract=_REPROCESS_PROOF_CONTRACT, proof_started_at=now,
-                        proof_checked_at=now, proof_valid_until=None, complete=False)
-    if progress['phase'] == 'verify_patients':
-        states = {'current', 'pending', 'held', 'paused', 'failed', 'incomplete', 'excluded',
-                  'terminal_gap', 'repair_pending', 'rollup_unverified'}
-        if (any(type(progress.get(key)) is not int or progress[key] < 0
-                for key in ('patient_cursor', 'patient_upper'))
-                or not isinstance(progress.get('patient_counts'), dict)
-                or any(key not in states or type(value) is not int or value < 0
-                       for key, value in progress['patient_counts'].items())):
+        counts = dict(counts)
+        counts['rollup_unverified'] = current + unverified
+        counts.pop('current')
+        progress['patient_counts'] = counts
+    reasons = progress.get('waiting_reasons')
+    if reasons is not None and not isinstance(reasons, dict):
+        return {'status': 'invalid_progress', 'complete': False}
+    if isinstance(counts, dict) and counts.get('rollup_unverified', 0):
+        reasons = dict(reasons or {})
+        patients = reasons.get('patients')
+        if patients is not None and not _count_map(patients):
             return {'status': 'invalid_progress', 'complete': False}
-        rows = ledger.db.execute('SELECT project_id,fetch_reason FROM patients '
-                                 'WHERE project_id>? AND project_id<=? ORDER BY project_id LIMIT ?',
-                                 (progress['patient_cursor'], progress['patient_upper'], limit)).fetchall()
-        counts = dict(progress['patient_counts'])
-        processed = 0
-        for row in rows:
-            if deadline is not None and time.monotonic() >= deadline:
-                break
-            witness = {}
-            state = _reprocess_patient_state(ledger, row, cfg, scfg, witness)
-            if state == 'current':
-                until = witness.get('valid_until')
-                checked = witness.get('checked_at')
-                if (type(until) not in (int, float) or not math.isfinite(until) or not now < until < 1e12
-                        or type(checked) not in (int, float) or not math.isfinite(checked) or not now <= checked < until):
-                    state = 'rollup_unverified'
-                else:
-                    prior = progress.get('proof_valid_until')
-                    progress['proof_valid_until'] = until if prior is None else min(prior, until)
-                    progress['proof_checked_at'] = max(progress.get('proof_checked_at', now), checked)
-            counts[state] = counts.get(state, 0) + 1
-            progress['patient_cursor'] = row['project_id']
-            processed += 1
+        patients = dict(patients or {})
+        patients['rollup_unverified'] = counts['rollup_unverified']
+        reasons['patients'] = patients
+        progress['waiting_reasons'] = reasons
+    stages = progress.get('remaining_stages')
+    stages = list(stages) if isinstance(stages, list) else []
+    if 'rollup_freshness_witness' not in stages:
+        stages.append('rollup_freshness_witness')
+    progress.update(phase='waiting', complete=False,
+                    proof_status='rollup_freshness_unverified',
+                    proof_reason='患者集約の現行性を確認できません',
+                    remaining_stages=stages)
+    # Keep old observations as unverified; the next call evaluates
+    # this same corpus without resetting a job's attempt generation.
+    progress['proof_contract'] = _REPROCESS_PROOF_CONTRACT
+    progress['proof_generation'] = None
+    if progress != run.old_progress:
+        import semantic_intake_hold
+        import semantic_intake_unstored
+        ledger, epochs = run.ledger, run.epochs
         with _sched_update(ledger) as sched:
-            # Patient proofs are read-only. No local or external writer may
-            # change their inputs before this batch's cursor is adopted.
-            if (sched.get('inference_reprocess') != old_progress
-                    or any(sched.get(field, 0) != epochs[field] for field in fields)
-                    or ledger.db.execute('PRAGMA data_version').fetchone()[0] != version
-                    or ledger.db.total_changes != changes
-                    or _reprocess_proof_generation(ledger, cfg, scfg) != proof_generation):
+            if (sched.get('inference_reprocess') != run.old_progress
+                    or any(sched.get(field, 0) != epochs[field] for field in run.fields)
+                    or semantic_intake_hold.hold_epoch(ledger.db) != epochs['intake_hold_epoch']
+                    or semantic_intake_unstored.unstored_epoch(ledger.db) != epochs['intake_unstored_epoch']
+                    or ledger.db.execute('PRAGMA data_version').fetchone()[0] != run.version
+                    or ledger.db.total_changes != run.changes):
                 return {'status': 'source_changed', 'complete': False, 'processed': 0}
-            actual = {field: sched.get(field, 0) for field in fields}
-            actual['intake_hold_epoch'] = semantic_intake_hold.hold_epoch(ledger.db)
-            actual['intake_unstored_epoch'] = semantic_intake_unstored.unstored_epoch(ledger.db)
-            if any(sched.get(field + '_invalid') or type(value) is not int or not 0 <= value < 2**63
-                   for field, value in actual.items()):
-                return {'status': 'invalid_source_epoch', 'complete': False, 'processed': 0}
-            progress['dirty'] = progress.get('dirty', False) or actual != epochs
-            progress.update(actual)
-            progress['patient_counts'] = counts
-            if processed == len(rows) and (len(rows) < limit or progress['patient_cursor'] >= progress['patient_upper']):
-                messages = progress.get('coverage', {}).get('counts', {})
-                blocked_messages = {key: value for key, value in messages.items()
-                    if value and key in ('pending', 'repair_required', 'held', 'failed', 'paused',
-                                         'body_unavailable', 'empty_body', 'legacy_passed', 'legacy_skipped')}
-                blocked_patients = {key: value for key, value in counts.items() if value and key not in ('current', 'excluded')}
-                upper = ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
-                tail = upper > progress['seed_cursor']
-                progress.update(future_upper=upper, tail_pending=tail)
-                dirty = progress.get('dirty', False) or progress.get('verify_epochs', actual) != actual
-                proof_time_valid = _reprocess_proof_time_valid(progress, time.time())
-                progress['complete'] = bool((counts.get('current', 0) + counts.get('current_skipped', 0))
-                    and not blocked_messages and not blocked_patients
-                    and not tail and not dirty and not actual['intake_unstored_epoch'] and proof_time_valid
-                    and progress.get('proof_valid_until') is not None
-                    and progress.get('proof_generation') == proof_generation)
-                progress['waiting_reasons'] = {'messages': blocked_messages, 'patients': blocked_patients}
-                if actual['intake_unstored_epoch']:
-                    progress['waiting_reasons']['intake_unstored'] = 'present'
-                progress['remaining_stages'] = (['source_or_patient_proof']
-                    if blocked_messages or blocked_patients or tail or dirty else [])
-                unverified = bool(counts.get('rollup_unverified') or not counts or not proof_time_valid)
-                progress['proof_status'] = ('current' if progress['complete'] else
-                    'rollup_freshness_unverified' if unverified else 'incomplete')
-                if unverified:
-                    progress['proof_reason'] = '患者集約の現行性を確認できません'
-                    progress['remaining_stages'].append('rollup_freshness_witness')
-                else:
-                    progress.pop('proof_reason', None)
-                progress['verified_at'] = time.time()
-                if tail or dirty:
-                    progress.update(phase='seed' if tail else 'verify',
-                        cursor=progress['seed_cursor'] if tail else 0, upper=upper,
-                        counts={}, dirty=False, verify_epochs=dict(actual),
-                        proof_generation=proof_generation)
-                else:
-                    progress['phase'] = 'complete' if progress['complete'] else 'waiting'
             sched['inference_reprocess'] = progress
-        return {'status': progress['phase'], 'processed': processed, **progress}
+    return {'status': progress['phase'], 'processed': 0, **progress}
+
+
+def _verify_patients(run, progress, limit, deadline):
+    """Prove one batch of patients read-only, then adopt the cursor if nothing moved meanwhile."""
+    ledger, epochs = run.ledger, run.epochs
+    states = {'current', 'pending', 'held', 'paused', 'failed', 'incomplete', 'excluded',
+              'terminal_gap', 'repair_pending', 'rollup_unverified'}
+    if (any(type(progress.get(key)) is not int or progress[key] < 0
+            for key in ('patient_cursor', 'patient_upper'))
+            or not isinstance(progress.get('patient_counts'), dict)
+            or any(key not in states or type(value) is not int or value < 0
+                   for key, value in progress['patient_counts'].items())):
+        return {'status': 'invalid_progress', 'complete': False}
+    rows = ledger.db.execute('SELECT project_id,fetch_reason FROM patients '
+                             'WHERE project_id>? AND project_id<=? ORDER BY project_id LIMIT ?',
+                             (progress['patient_cursor'], progress['patient_upper'], limit)).fetchall()
+    counts = dict(progress['patient_counts'])
+    processed = _prove_patients(run, progress, rows, counts, deadline)
+    import semantic_intake_hold
+    import semantic_intake_unstored
+    with _sched_update(ledger) as sched:
+        # Patient proofs are read-only. No local or external writer may
+        # change their inputs before this batch's cursor is adopted.
+        if (sched.get('inference_reprocess') != run.old_progress
+                or any(sched.get(field, 0) != epochs[field] for field in run.fields)
+                or ledger.db.execute('PRAGMA data_version').fetchone()[0] != run.version
+                or ledger.db.total_changes != run.changes
+                or _reprocess_proof_generation(ledger, run.cfg, run.scfg) != run.proof_generation):
+            return {'status': 'source_changed', 'complete': False, 'processed': 0}
+        actual = {field: sched.get(field, 0) for field in run.fields}
+        actual['intake_hold_epoch'] = semantic_intake_hold.hold_epoch(ledger.db)
+        actual['intake_unstored_epoch'] = semantic_intake_unstored.unstored_epoch(ledger.db)
+        if any(sched.get(field + '_invalid') or type(value) is not int or not 0 <= value < 2**63
+               for field, value in actual.items()):
+            return {'status': 'invalid_source_epoch', 'complete': False, 'processed': 0}
+        progress['dirty'] = progress.get('dirty', False) or actual != epochs
+        progress.update(actual)
+        progress['patient_counts'] = counts
+        if processed == len(rows) and (len(rows) < limit or progress['patient_cursor'] >= progress['patient_upper']):
+            _close_round(run, progress, counts, actual)
+        sched['inference_reprocess'] = progress
+    return {'status': progress['phase'], 'processed': processed, **progress}
+
+
+def _prove_patients(run, progress, rows, counts, deadline):
+    """Count each patient's proof state and advance the patient cursor. Returns how many were read."""
+    processed = 0
+    for row in rows:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        witness = {}
+        state = _reprocess_patient_state(run.ledger, row, run.cfg, run.scfg, witness)
+        if state == 'current':
+            until = witness.get('valid_until')
+            checked = witness.get('checked_at')
+            if (type(until) not in (int, float) or not math.isfinite(until) or not run.now < until < 1e12
+                    or type(checked) not in (int, float) or not math.isfinite(checked)
+                    or not run.now <= checked < until):
+                state = 'rollup_unverified'
+            else:
+                prior = progress.get('proof_valid_until')
+                progress['proof_valid_until'] = until if prior is None else min(prior, until)
+                progress['proof_checked_at'] = max(progress.get('proof_checked_at', run.now), checked)
+        counts[state] = counts.get(state, 0) + 1
+        progress['patient_cursor'] = row['project_id']
+        processed += 1
+    return processed
+
+
+def _close_round(run, progress, counts, actual):
+    """Judge the finished round: complete, waiting on named reasons, or start again for what arrived."""
+    messages = progress.get('coverage', {}).get('counts', {})
+    blocked_messages = {key: value for key, value in messages.items()
+        if value and key in ('pending', 'repair_required', 'held', 'failed', 'paused',
+                             'body_unavailable', 'empty_body', 'legacy_passed', 'legacy_skipped')}
+    blocked_patients = {key: value for key, value in counts.items() if value and key not in ('current', 'excluded')}
+    upper = run.ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
+    tail = upper > progress['seed_cursor']
+    progress.update(future_upper=upper, tail_pending=tail)
+    dirty = progress.get('dirty', False) or progress.get('verify_epochs', actual) != actual
+    proof_time_valid = _reprocess_proof_time_valid(progress, time.time())
+    progress['complete'] = bool((counts.get('current', 0) + counts.get('current_skipped', 0))
+        and not blocked_messages and not blocked_patients
+        and not tail and not dirty and not actual['intake_unstored_epoch'] and proof_time_valid
+        and progress.get('proof_valid_until') is not None
+        and progress.get('proof_generation') == run.proof_generation)
+    progress['waiting_reasons'] = {'messages': blocked_messages, 'patients': blocked_patients}
+    if actual['intake_unstored_epoch']:
+        progress['waiting_reasons']['intake_unstored'] = 'present'
+    progress['remaining_stages'] = (['source_or_patient_proof']
+        if blocked_messages or blocked_patients or tail or dirty else [])
+    unverified = bool(counts.get('rollup_unverified') or not counts or not proof_time_valid)
+    progress['proof_status'] = ('current' if progress['complete'] else
+        'rollup_freshness_unverified' if unverified else 'incomplete')
+    if unverified:
+        progress['proof_reason'] = '患者集約の現行性を確認できません'
+        progress['remaining_stages'].append('rollup_freshness_witness')
+    else:
+        progress.pop('proof_reason', None)
+    progress['verified_at'] = time.time()
+    if tail or dirty:
+        progress.update(phase='seed' if tail else 'verify',
+            cursor=progress['seed_cursor'] if tail else 0, upper=upper,
+            counts={}, dirty=False, verify_epochs=dict(actual),
+            proof_generation=run.proof_generation)
+    else:
+        progress['phase'] = 'complete' if progress['complete'] else 'waiting'
+
+
+def _walk_messages(run, progress, limit, deadline, live):
+    """Seed or verify the next posts, under the daily and per-patient adoption caps."""
+    ledger, scfg = run.ledger, run.scfg
+    now = run.now
     adopt = primary_verdicts_consumed(scfg)
     cap_state = _reprocess_cap_state(
         progress, now, _reprocess_backlog(ledger.db, now, scfg['project_ids']) if adopt else None)
@@ -958,21 +1025,65 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     if window_wait:
         progress['remaining_stages'] = ['reprocess_cap_window']
         with _sched_update(ledger) as sched:
-            if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
-                                              epochs=epochs, version=version, changes=changes):
+            if not _reprocess_adoption_fences(ledger, sched, old_progress=run.old_progress,
+                                              epochs=run.epochs, version=run.version, changes=run.changes):
                 return {'status': 'source_changed', 'complete': False, 'processed': 0}
             sched['inference_reprocess'] = progress
         return {'status': 'cap_waiting', 'processed': 0, **progress}
     if type(wait_until) in (int, float) and now >= wait_until:
         cap_state['cap_wait_until'] = None
 
-    # Active patients' newest stale semantic jobs are evaluated before the
-    # bulk keyset, but the priority slice may use at most half of this pass's
-    # frame. Adoption removes them from this candidate shape, so no persistent
-    # priority queue is needed; the bulk walk below remains the completeness
-    # backstop for archived patients and anything this bounded slice did not reach.
-    # Summaries a newer summary meaning generation can fix (no-claims stubs)
-    # take this slice first, then active patients' newest jobs.
+    priority = _plan_priority(run, cap_state, adopt, limit, deadline)
+    bulk_limit = 0 if backlog_full else limit - (limit // 2 if priority.planned else 0)
+    resume_filter = cap_state.get('cap_resume_filter')
+    rows = [] if backlog_full else ledger.db.execute(
+        _limits.PLAN_ROW_SQL + 'WHERE m.message_id>? AND m.message_id<=? '
+        # a resume walk reads only the deferred patients, each from its own post
+        + ('AND EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=CAST(m.project_id AS TEXT) '
+           'AND m.message_id>=r.value) ' if resume_filter is not None else '')
+        + 'ORDER BY m.message_id LIMIT ?',
+        (progress['cursor'], progress['upper'],
+         *([json.dumps(resume_filter)] if resume_filter is not None else []), bulk_limit)).fetchall()
+    planned, cap_stopped = _plan_walk(run, progress['phase'], rows, cap_state, priority.states,
+                                      adopt, deadline, live)
+    with _sched_update(ledger) as sched:
+        if not _reprocess_adoption_fences(ledger, sched, old_progress=run.old_progress,
+                                          epochs=run.epochs, version=run.version, changes=run.changes):
+            return {'status': 'source_changed', 'complete': False, 'processed': 0}
+        priority_reviewed = 0
+        for key in priority.review_keys:
+            priority_reviewed += int(_mark_priority_reviewed(ledger, key, run.generation))
+        _record_adoptions(run, progress, cap_state, priority.planned, planned)
+        if (not backlog_full and not cap_stopped and len(planned) == len(rows)
+                and (len(rows) < bulk_limit or progress['cursor'] >= progress['upper'])):
+            _finish_walk(run, progress, cap_state)
+        progress['complete'] = False
+        progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
+        progress['priority_scan'] = _priority_scan(priority, priority_reviewed)
+        progress['remaining_stages'] = (['reprocess_backlog'] if backlog_full
+                                        else ['reprocess_cap_window'] if cap_state.get('cap_wait_until')
+                                        else ['patient_context', 'rollup', 'karte'])
+        sched['inference_reprocess'] = progress
+    processed_keys = {(row['project_id'], row['message_id']) for row, _state, _replay in planned}
+    processed_keys.update((row['project_id'], row['message_id']) for row, _replay in priority.planned)
+    report = {'status': 'cap_waiting' if backlog_full or cap_state.get('cap_wait_until') else progress['phase'],
+              'processed': len(processed_keys), **progress}
+    if priority.planned:
+        report['priority_processed'] = len(priority.planned)
+    return report
+
+
+def _plan_priority(run, cap_state, adopt, limit, deadline):
+    """Choose the replays that go ahead of the bulk walk, without writing anything.
+
+    Active patients' newest stale semantic jobs are evaluated before the
+    bulk keyset, but the priority slice may use at most half of this pass's
+    frame. Adoption removes them from this candidate shape, so no persistent
+    priority queue is needed; the bulk walk remains the completeness
+    backstop for archived patients and anything this bounded slice did not reach.
+    Summaries a newer summary meaning generation can fix (no-claims stubs)
+    take this slice first, then active patients' newest jobs."""
+    ledger, cfg, scfg, generation, now = run.ledger, run.cfg, run.scfg, run.generation, run.now
     priority_limit = limit // 2
     priority_deadline = deadline
     if deadline is not None:
@@ -1000,63 +1111,61 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             db, size, gen, exclude=capped, now=now, project_ids=scfg['project_ids']))
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
-    priority_planned, priority_sources, priority_seen = [], {}, set()
-    priority_states = {}
-    priority_review_keys = []
-    if priority_rows:
-        for row in priority_rows:
-            if priority_deadline is not None and time.monotonic() >= priority_deadline:
-                break
-            if len(priority_planned) >= priority_limit:
-                break
-            key = (row['project_id'], row['parent_id'] or row['message_id'])
-            if key in priority_seen:
+    planned, sources, seen, review_keys = [], {}, set(), []
+    states = {}
+    for row in priority_rows:
+        if priority_deadline is not None and time.monotonic() >= priority_deadline:
+            break
+        if len(planned) >= priority_limit:
+            break
+        key = (row['project_id'], row['parent_id'] or row['message_id'])
+        if key in seen:
+            continue
+        seen.add(key)
+        if 'body_text' not in row.keys():
+            # the active-patient query returns IDs; read this post's body now
+            row = _plan_row(ledger.db, row['project_id'], row['message_id'])
+            if row is None:
                 continue
-            priority_seen.add(key)
-            if 'body_text' not in row.keys():
-                # the active-patient query returns IDs; read this post's body now
-                row = _plan_row(ledger.db, row['project_id'], row['message_id'])
-                if row is None:
-                    continue
-            _state, replay, reasons = _reprocess_row_plan(
-                ledger, row, scfg, cfg, generation, priority_sources, adopt, priority_deadline,
-                recent_since)
-            # A deadline may itself yield 'held' with reasons from an older job.
-            # Leave that candidate untouched until it can be evaluated in full.
-            if priority_deadline is not None and time.monotonic() >= priority_deadline:
-                priority_scan_skip = 'deadline'
-                break
-            if not reasons:
-                # repair_required/failed rows are unresolved evidence, not scan noise.
-                if _state in ('current', 'current_skipped', 'legacy_passed',
-                              'legacy_skipped'):
-                    priority_review_keys.append(
-                        (row['project_id'], row['parent_id'] or row['message_id']))
-                continue
-            daily_limit = scfg.get('reprocess_daily_job_limit', 0)
-            patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
-            if daily_limit and cap_state['cap_total'] >= daily_limit:
-                cap_state['cap_wait_until'] = _reprocess_next_day(now)
-                break
-            if patient_limit and patient_count >= patient_limit:
-                continue
-            priority_planned.append((row, replay))
-            priority_states[row['message_id']] = _state
-            cap_state['cap_total'] += 1
-            cap_state['cap_patients'][row['project_id']] = patient_count + 1
-    bulk_limit = 0 if backlog_full else limit - (priority_limit if priority_planned else 0)
+        _state, replay, reasons = _reprocess_row_plan(
+            ledger, row, scfg, cfg, generation, sources, adopt, priority_deadline,
+            recent_since)
+        # A deadline may itself yield 'held' with reasons from an older job.
+        # Leave that candidate untouched until it can be evaluated in full.
+        if priority_deadline is not None and time.monotonic() >= priority_deadline:
+            priority_scan_skip = 'deadline'
+            break
+        if not reasons:
+            # repair_required/failed rows are unresolved evidence, not scan noise.
+            # A kept summary selected by another member of the thread also
+            # needs no replay. Superseded stubs are excluded by the query.
+            if _state in ('current', 'current_skipped', 'legacy_passed',
+                          'legacy_skipped', 'legacy_kept'):
+                review_keys.append(
+                    (row['project_id'], row['parent_id'] or row['message_id']))
+            continue
+        daily_limit = scfg.get('reprocess_daily_job_limit', 0)
+        patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
+        if daily_limit and cap_state['cap_total'] >= daily_limit:
+            cap_state['cap_wait_until'] = _reprocess_next_day(now)
+            break
+        if patient_limit and patient_count >= patient_limit:
+            continue
+        planned.append((row, replay))
+        states[row["message_id"]] = _state
+        cap_state['cap_total'] += 1
+        cap_state['cap_patients'][row['project_id']] = patient_count + 1
+    return SimpleNamespace(planned=planned, states=states, review_keys=review_keys, candidates=len(priority_rows),
+                           skip=priority_scan_skip, stub_candidates=len(stub_rows), stub_skip=stub_scan_skip)
 
-    resume_filter = cap_state.get('cap_resume_filter')
-    rows = [] if backlog_full else ledger.db.execute(
-        _limits.PLAN_ROW_SQL + 'WHERE m.message_id>? AND m.message_id<=? '
-        # a resume walk reads only the deferred patients, each from its own post
-        + ('AND EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=CAST(m.project_id AS TEXT) '
-           'AND m.message_id>=r.value) ' if resume_filter is not None else '')
-        + 'ORDER BY m.message_id LIMIT ?',
-        (progress['cursor'], progress['upper'],
-         *([json.dumps(resume_filter)] if resume_filter is not None else []), bulk_limit)).fetchall()
+
+def _plan_walk(run, phase, rows, cap_state, priority_states, adopt, deadline, live):
+    """Classify the walk's posts in order. Returns (planned, stopped at the daily cap)."""
+    ledger, scfg = run.ledger, run.scfg
+    import semantic_qc
+    recent_since = run.now - semantic_qc.QC_REALTIME_MAX_AGE_S
+    patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
     planned, sources = [], {}
-    cap_stopped = False
     # Without a reader of the job results the pass still observes coverage
     # but queues nothing; enabling one changes the proof generation and the
     # next round seeds what it then finds outdated.
@@ -1071,94 +1180,85 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
         if row['message_id'] in priority_states:
             planned.append((row, priority_states[row['message_id']], None))
             continue
-        if (progress['phase'] == 'seed' and patient_limit
+        if (phase == 'seed' and patient_limit
                 and cap_state['cap_patients'].get(row['project_id'], 0) >= patient_limit):
             planned.append((row, 'cap_deferred', None))
             continue
         state, replay, reasons = _reprocess_row_plan(
-            ledger, row, scfg, cfg, generation, sources, adopt, row_deadline, recent_since)
+            ledger, row, scfg, run.cfg, run.generation, sources, adopt, row_deadline, recent_since)
         if reasons:
             daily_limit = scfg.get('reprocess_daily_job_limit', 0)
             patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
             if daily_limit and cap_state['cap_total'] >= daily_limit:
-                cap_state['cap_wait_until'] = _reprocess_next_day(now)
-                cap_stopped = True
-                break
+                cap_state['cap_wait_until'] = _reprocess_next_day(run.now)
+                return planned, True
             if patient_limit and patient_count >= patient_limit:
                 planned.append((row, 'cap_deferred', None))
                 continue
             cap_state['cap_total'] += 1
             cap_state['cap_patients'][row['project_id']] = patient_count + 1
         planned.append((row, state, replay))
-    with _sched_update(ledger) as sched:
-        if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
-                                          epochs=epochs, version=version, changes=changes):
-            return {'status': 'source_changed', 'complete': False, 'processed': 0}
-        priority_reviewed = 0
-        for key in priority_review_keys:
-            priority_reviewed += int(_mark_priority_reviewed(ledger, key, generation))
-        for row, replay in priority_planned:
+    return planned, False
+
+
+def _record_adoptions(run, progress, cap_state, priority_planned, planned):
+    """Queue the chosen replays and move the walk cursor. The caller holds the fenced scheduler write."""
+    ledger, generation = run.ledger, run.generation
+    for row, replay in priority_planned:
+        _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
+                         generation, replay[1], replay[0], replay[2], replay[3])
+    for row, state, replay in planned:
+        if state == 'cap_deferred':
+            # Verification can find new work after seeding. Both walks
+            # must keep the first deferred post of each patient.
+            key = str(row['project_id'])
+            resume = cap_state['cap_resume']
+            resume[key] = min(resume.get(key, row['message_id']), row['message_id'])
+        if replay is not None:
             _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
                              generation, replay[1], replay[0], replay[2], replay[3])
-        for row, state, replay in planned:
-            if state == 'cap_deferred':
-                # Verification can find new work after seeding. Both walks
-                # must keep the first deferred post of each patient.
-                key = str(row['project_id'])
-                resume = cap_state['cap_resume']
-                resume[key] = min(resume.get(key, row['message_id']), row['message_id'])
-            if replay is not None:
-                _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
-                                 generation, replay[1], replay[0], replay[2], replay[3])
-            progress['counts'][state] = progress['counts'].get(state, 0) + 1
-            progress['cursor'] = row['message_id']
-            if progress['phase'] == 'seed':
-                progress['seed_cursor'] = row['message_id']
-        if (not backlog_full and not cap_stopped and len(planned) == len(rows)
-                and (len(rows) < bulk_limit or progress['cursor'] >= progress['upper'])):
-            resume = cap_state['cap_resume']
-            if resume:
-                restart = max(0, min(resume.values()) - 1)
-                progress.update(phase='seed', cursor=restart, seed_cursor=restart,
-                                cap_resume_filter=resume, cap_resume={})
-                if patient_limit and all(cap_state['cap_patients'].get(int(key), 0) >= patient_limit
-                                         for key in resume):
-                    # nobody deferred can move before the next JST day
-                    progress['cap_wait_until'] = _reprocess_next_day(now)
-            elif progress['phase'] == 'seed':
-                progress.pop('cap_resume_filter', None)
-                progress['seed_cursor'] = max(progress['seed_cursor'], progress['upper'])
-                progress.update(phase='verify', cursor=0, counts={}, dirty=False, verify_epochs=dict(epochs),
-                                proof_generation=proof_generation)
-            else:
-                progress['coverage'] = {'counts': progress['counts'], 'observed_at': time.time(),
-                                       'upper': progress['upper'], **epochs}
-                progress.update(phase='verify_patients', counts={}, patient_cursor=0, patient_counts={},
-                    proof_contract=_REPROCESS_PROOF_CONTRACT,
-                    proof_started_at=time.time(), proof_checked_at=time.time(), proof_valid_until=None,
-                    patient_upper=ledger.db.execute('SELECT COALESCE(MAX(project_id),0) FROM patients').fetchone()[0])
-        progress['complete'] = False
-        progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
-        priority_scan = {'status': priority_scan_skip or 'ok', 'candidates': len(priority_rows),
-                         'observed_at': time.time()}
-        if stub_rows or stub_scan_skip:
-            priority_scan['stub_candidates'] = len(stub_rows)
-            if stub_scan_skip:
-                priority_scan['stub_status'] = stub_scan_skip
-        if priority_reviewed:
-            priority_scan['reviewed'] = priority_reviewed
-        progress['priority_scan'] = priority_scan
-        progress['remaining_stages'] = (['reprocess_backlog'] if backlog_full
-                                        else ['reprocess_cap_window'] if cap_state.get('cap_wait_until')
-                                        else ['patient_context', 'rollup', 'karte'])
-        sched['inference_reprocess'] = progress
-    processed_keys = {(row['project_id'], row['message_id']) for row, _state, _replay in planned}
-    processed_keys.update((row['project_id'], row['message_id']) for row, _replay in priority_planned)
-    report = {'status': 'cap_waiting' if backlog_full or cap_state.get('cap_wait_until') else progress['phase'],
-              'processed': len(processed_keys), **progress}
-    if priority_planned:
-        report['priority_processed'] = len(priority_planned)
-    return report
+        progress['counts'][state] = progress['counts'].get(state, 0) + 1
+        progress['cursor'] = row['message_id']
+        if progress['phase'] == 'seed':
+            progress['seed_cursor'] = row['message_id']
+
+
+def _finish_walk(run, progress, cap_state):
+    """At the end of a walk: go back for deferred patients, verify what was seeded, or prove patients."""
+    patient_limit = run.scfg.get('reprocess_patient_daily_limit', 0)
+    resume = cap_state['cap_resume']
+    if resume:
+        restart = max(0, min(resume.values()) - 1)
+        progress.update(phase='seed', cursor=restart, seed_cursor=restart,
+                        cap_resume_filter=resume, cap_resume={})
+        if patient_limit and all(cap_state['cap_patients'].get(int(key), 0) >= patient_limit
+                                 for key in resume):
+            # nobody deferred can move before the next JST day
+            progress['cap_wait_until'] = _reprocess_next_day(run.now)
+    elif progress['phase'] == 'seed':
+        progress.pop('cap_resume_filter', None)
+        progress['seed_cursor'] = max(progress['seed_cursor'], progress['upper'])
+        progress.update(phase='verify', cursor=0, counts={}, dirty=False, verify_epochs=dict(run.epochs),
+                        proof_generation=run.proof_generation)
+    else:
+        progress['coverage'] = {'counts': progress['counts'], 'observed_at': time.time(),
+                               'upper': progress['upper'], **run.epochs}
+        progress.update(phase='verify_patients', counts={}, patient_cursor=0, patient_counts={},
+            proof_contract=_REPROCESS_PROOF_CONTRACT,
+            proof_started_at=time.time(), proof_checked_at=time.time(), proof_valid_until=None,
+            patient_upper=run.ledger.db.execute('SELECT COALESCE(MAX(project_id),0) FROM patients').fetchone()[0])
+
+
+def _priority_scan(priority, reviewed):
+    """What the priority slice saw this pass, for health."""
+    scan = {'status': priority.skip or 'ok', 'candidates': priority.candidates, 'observed_at': time.time()}
+    if priority.stub_candidates or priority.stub_skip:
+        scan['stub_candidates'] = priority.stub_candidates
+        if priority.stub_skip:
+            scan['stub_status'] = priority.stub_skip
+    if reviewed:
+        scan['reviewed'] = reviewed
+    return scan
 
 
 @semantic_transport.with_local_model_scope

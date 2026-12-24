@@ -52,10 +52,10 @@ def _progress(percent=73, stage="sources", held=False):
      "09-24〜 · 2投稿 · ✓ 完了 · 👤 — · Jev ✓  💻 ✓"),
 ])
 def test_header_shows_processing_only_when_something_needs_attention(header, expected):
-    assert processing_route.compact_header(header, quiet=True) == expected
+    assert processing_route.compact_header_view(header, quiet=True).text == expected
     # a spec sealed before the decision keeps its whole compact header, so a
     # stored LINE WORKS overflow split still validates after the update
-    assert processing_route.compact_header(header).startswith(
+    assert processing_route.compact_header_view(header).text.startswith(
         "09-24〜 · 2投稿 · " + ("◐" if header["processing_status"] in ("processing", "preparing")
                               else processing_route.COMPACT_STATUS_LABELS[
                                   notify_render.PROCESSING_STATUS_LABELS[header["processing_status"]]][0]))
@@ -68,20 +68,20 @@ def test_v5_quiet_header_keeps_the_sealed_completion_indicators():
     header["extraction_progress"] = extraction
     header["text"] = " · ".join(("09-24〜 · 2投稿", "💬 100%", "👤 73%",
                                  processing_route.provider_text(DONE, ["jev", "local"])))
-    assert processing_route.compact_header(header, quiet=True, display_version=5) == (
+    assert processing_route.compact_header_view(header, quiet=True, display_version=5).text == (
         "09-24〜 · 2投稿 · 💬 100% · 👤 73% · Jev ✓  💻 ✓")
 
 
 def test_a_quiet_header_without_prefix_leaves_no_empty_line_on_any_transport():
     header = _header("complete", prefix="")
-    assert processing_route.compact_header(header, quiet=True) == ""
+    assert processing_route.compact_header_view(header, quiet=True).text == ""
     parts = {"provider_states_version": 4, "processing_display_version": 2, "processing_header_quiet": 1,
              "containers": [{"type": "heading", "text": "💬 合成 花子"}, header],
              "footer": [], "action_rows": []}
     assert notify_render.display_text(parts) == "💬 合成 花子"
     blocks = render_parts(parts, card_kind="thread")
     assert not any(block["type"] == "context" for block in blocks)
-    assert lineworks_cards._provider_box(header, quiet=True) is None
+    assert lineworks_cards._header_nodes(processing_route.sealed_header_view(parts, header)) == []
     sealed = {k: v for k, v in parts.items() if k != "processing_header_quiet"}
     assert "完了" in notify_render.display_text(sealed)
 
@@ -157,4 +157,4 @@ def test_context_wait_reason_keeps_quiet_header_visible():
     progress = _progress(45)
     progress['reason'] = 'cloud'
     header = _header('complete', progress=progress)
-    assert '👤 45% ⏳' in processing_route.compact_header(header, quiet=True)
+    assert '👤 45% ⏳' in processing_route.compact_header_view(header, quiet=True).text

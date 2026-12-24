@@ -495,10 +495,7 @@ def _context_progress_header(db, card, containers, cfg, now, *, refresh=False):
         return containers
     progress = _frozen_context_progress(db, card, cfg, now, refresh=refresh)
     header = headers[0]
-    old = processing_route.provider_text(header['provider_states'], header['visible_providers'],
-                                         header.get('provider_sequence'))
-    prefix = header['text'][:-len(old)].removesuffix(' · ')
-    prefix = prefix.partition(' · 採用結果の処理順: ')[0]
+    prefix = processing_route.header_own_prefix(header)
     visible = [key for key in processing_route.PROVIDERS if key in ('jev', 'local')]
     text = ' · '.join(part for part in (prefix, processing_route.context_progress_text(progress),
         processing_route.provider_text(header['provider_states'], visible)) if part)

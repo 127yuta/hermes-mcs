@@ -18,7 +18,22 @@ DEFAULT_MAX_LENGTH = 500
 CORE_SCHEMA = {
     "core.office.name": {
         "label": "事業所名", "type": "str", "default": "", "max_length": 120,
-        "description": "設定と変更履歴に保存します。ほかの画面や帳票の事業所名には反映されません。",
+        "description": "新しい様式の訪問報告書の見出しに表示します。作成には事業所名が必要です。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.office.address": {
+        "label": "事業所の住所", "type": "str", "default": "", "max_length": 200,
+        "description": "新しい様式の訪問報告書の見出しに事業所の住所を表示します。空欄なら表示しません。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.office.phone": {
+        "label": "事業所の電話番号", "type": "str", "default": "", "max_length": 20,
+        "description": "新しい様式の訪問報告書の見出しに事業所の電話番号を表示します。空欄なら表示しません。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.office.fax": {
+        "label": "事業所のFAX番号", "type": "str", "default": "", "max_length": 20,
+        "description": "新しい様式の訪問報告書の見出しに事業所のFAX番号を表示します。空欄なら表示しません。",
         "admin_only": True, "implemented": True,
     },
     "core.office.lat": {
@@ -72,9 +87,28 @@ CORE_SCHEMA = {
         "clinical": False, "security_sensitive": False, "resident_required": False, "admin_only": True,
         "implemented": True,
     },
+    "core.schedule.lunch_fallback": {
+        "label": "昼休憩に薬局へ戻れないとき", "type": "enum", "default": "shift_return",
+        "enum": ("shift_return", "near_stop"),
+        "description": "昼をまたぐ訪問ルートでは、原則12時〜13時に薬局で休憩します。"
+                       "訪問時刻や帰着期限を守って戻れない場合の対応を選んでください。手入力した休憩があれば優先します。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.generation_horizon_days": {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,
+    },
+    "core.audio.transcription_enabled": {
+        "label": "停止した訪問録音を文字にする", "type": "bool", "default": False,
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.audio.recording_enabled": {
+        "label": "訪問の会話を録音する", "type": "bool", "default": False,
+        "description": "録音の同意を記録した患者の訪問で、スマホなどから導入先のMacへ会話を録れるようにします。"
+                       "切っても、同意の取消しと音声の削除はこれまでどおり行います。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
     },
 }
 
@@ -262,6 +296,11 @@ def office_coordinates(db, registry):
     lat = value(db, registry, "core.office.lat")
     lon = value(db, registry, "core.office.lon")
     return (float(lat), float(lon)) if locations.valid_coordinates(lat, lon) else None
+
+
+def lunch_fallback(db, registry):
+    """Use only the current office's saved choice or its declared default."""
+    return value(db, registry, "core.schedule.lunch_fallback")
 
 
 def history(db, registry, *, limit=50, offset=0):

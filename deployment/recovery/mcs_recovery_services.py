@@ -208,14 +208,15 @@ def _restart_gateway():
     mode = mcs_recovery_core._runtime_mode()
     if mode == "standalone":
         live = _standalone_status()
-        if live is not None:
-            path = Path(mcs_recovery_core.DATA, "standalone-restart.request")
-            value = {"generation": live["generation"], "request_id": uuid.uuid4().hex,
-                     "requested_at": time.time()}
-            try:
-                mcs_recovery_gateway._atomic_json(str(path), value, ".restart.", suffix="")
-            except OSError:
-                return False
+        if live is None:
+            return False
+        path = Path(mcs_recovery_core.DATA, "standalone-restart.request")
+        value = {"generation": live["generation"], "request_id": uuid.uuid4().hex,
+                 "requested_at": time.time()}
+        try:
+            mcs_recovery_gateway._atomic_json(str(path), value, ".restart.", suffix="")
+        except OSError:
+            return False
         return True
     if mode != "hermes":
         return True
@@ -245,7 +246,7 @@ def _restart_lineworks():
     return True
 
 
-def _restart_services(result, gateway, lineworks=True):
+def _restart_services(result, gateway, lineworks=True, *, restart_key=None):
     """= mcs_update.restart_services after the durable bookkeeping of a
     completed recovery. A lost gateway/host restart request is reported,
     never returned as success (the journal is already consumed)."""
@@ -255,8 +256,10 @@ def _restart_services(result, gateway, lineworks=True):
         ok = _restart_lineworks() and ok
     if ok:
         return 0
+    # Publish the completed phase and the retry identity together, even if notification fails.
+    extra = {"restart_key": restart_key} if restart_key else {}
     mcs_recovery_core._report("restart_request_failed", "restart request not saved or started",
-            completed=result)
+                              completed=result, **extra)
     _notify("[MCS] 更新の復旧後に再起動要求を保存・起動できません。"
             "更新記録と稼働プロセスを確認し、常駐プロセスを再起動してください。")
     return 1

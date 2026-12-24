@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "再起動の依頼に失敗しても、復旧が完了した段階を記録",
+  "summary": "単独運用版で更新の復旧後に再起動を依頼できなかったときも、復旧のどの段階まで完了したかを記録に残します。同じ再起動の再試行でもその記録を保ちます。",
+  "upgrade": "設定の変更は不要です。更新後の復旧ツールに適用されます。",
+  "details": [
+    "復旧の完了段階と再起動要求の識別情報を一度に保存します。別の要求には前の記録を引き継ぎません。"
+  ],
+  "refs": [
+    "deployment/recovery/mcs_recover.py",
+    "deployment/recovery/mcs_recovery_services.py"
+  ]
+}

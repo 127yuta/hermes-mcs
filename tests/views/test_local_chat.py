@@ -607,6 +607,8 @@ def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
 
 
 def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
+    import notify_render
+
     row = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
     assert row["body_text"].endswith("体温は37.1℃。看護師へ連絡。")
     tiered = row["summary_lines"]
@@ -614,9 +616,21 @@ def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(s
     zones = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_zones"]
     assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
         ("headline", ["自由文概要"]), ("action", ["看護師へ連絡"]), ("measurements", ["体温 37.1℃"])]
-    carried = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
-    assert any("閾値超過の測定値" in line for line in carried)
+    assert [zone["key"] for zone in zones if zone["supporting"]] == ["measurements"]
+    assert [zone["key"] for zone in zones if zone["is_summary"]] == ["headline"]
+    flagged = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]
+    carried = flagged["summary_lines"]
+    assert any("閾値超過: SpO2 85" in line for line in carried)
+    assert not any(zone["supporting"] for zone in flagged["summary_zones"])
     assert not any(line.startswith("バイタル・測定:") for line in carried)
+    view = mcs_view.View(snapshot)
+    try:
+        for message in (row, flagged):
+            block = notify_render._summary_block(view.db, message["message_id"], progress_by_mid={}, label=False,
+                                                 request_first=True, tiered=True, clarity=True, concise=True)
+            assert message["summary_lines"] == block["text"].splitlines()
+    finally:
+        view.close()
 
 
 def test_cursor_binds_query_patient_and_generation(snapshot):
@@ -845,6 +859,11 @@ def test_headers_forbid_cache_external_resources_and_embedding():
     policies = {item.strip() for item in headers["Content-Security-Policy"].split(";")}
     assert {"base-uri 'none'", "connect-src 'self'"} <= policies
     assert not any("Access-Control" in key for key in headers)
+    # Only the care board page may ask for the microphone (visit recording, #1421); every other answer may not.
+    assert headers["Permissions-Policy"] == "microphone=()"
+    headers.clear()
+    chat.ChatHandler._send(obj, 200, b"synthetic", "text/html; charset=utf-8", (("Permissions-Policy", "microphone=(self)"),))
+    assert headers["Permissions-Policy"] == "microphone=(self)"
 
 
 def test_server_is_loopback_only_and_capability_changes(monkeypatch):
@@ -907,7 +926,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "patient_sheet.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "pharmacy_parts.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_review.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -917,8 +936,11 @@ def test_resident_static_page_preserves_script_and_style_order_with_two_requests
     assert b'<script src="workspace.js" defer></script>' in html
     assert b'<link rel="stylesheet" href="workspace.css">' in html
     assert mime.startswith("text/html") and ("Vary", "Accept-Encoding") in headers
-    js, mime, _ = assets.content("workspace.js", True, [])
+    assert ("Permissions-Policy", "microphone=(self)") in headers
+    assert ("Permissions-Policy", "microphone=(self)") in assets.content("", False, [])[2]
+    js, mime, js_headers = assets.content("workspace.js", True, [])
     assert mime.startswith("text/javascript")
+    assert not any(name == "Permissions-Policy" for name, _ in js_headers)
     assert js == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in _SCRIPT_ORDER)
     css, mime, _ = assets.content("workspace.css", True, [])
     assert mime.startswith("text/css")
@@ -1443,7 +1465,11 @@ def test_main_navigation_prioritizes_daily_work_and_keeps_module_screens_in_menu
     css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
     assert 'const primaryKeys = ["chats", "today", "patients", "collab", "visits"]' in js
     assert "nav-extra" not in js
-    assert "for (const definition of extras) list.append(navButton(definition));" in js
+    assert "const extras = visible.filter(definition => !primary.includes(definition));" in js
+    assert "if (extras.length) box.append(extraScreenMenu(extras));" in js
+    assert "for (const screen of extras)" in js
+    assert "list.append(navButton(screens[0]))" in js
+    assert 'el("div", null, "nav-group-items", screens.map(navButton))' in js
     narrow = re.search(r"@media \(max-width: 899px\) {\s*body:has\(#hc-tools[\s\S]+?\.hc-modes \{ position: fixed", css)
     assert narrow, "small tablets use the same bottom navigation as phones instead of squeezing the patient header"
 
@@ -1503,7 +1529,8 @@ def test_account_menu_actions_restore_keyboard_focus():
 def test_stale_patient_sheet_layout_hooks_are_removed():
     root = Path(__file__).resolve().parents[2]
     sources = "".join((root / name).read_text(encoding="utf-8") for name in (
-        "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/style.css"))
+        "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/patient_sheet.js",
+        "mcs/views/local_chat/patient_register.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/style.css"))
     assert "usesPatientSheet" not in sources
     assert "patientSheet" not in sources
     assert "#viewer-tools { display: grid" not in sources

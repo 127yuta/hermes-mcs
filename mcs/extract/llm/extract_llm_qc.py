@@ -477,20 +477,16 @@ def _qc_flagged_sql(msg: str = "m", val: str = "a.artifact_id", *, version: int 
     a verdict on a superseded artifact never flags."""
     version = _generation(version)
     src = qc_source_id(msg, version=version)
+    # Pin a once, then pick the latest valid audit of that exact extraction. Its primary
+    # key identifies q, so neither the source nor the audit needs a second validity scan.
     return f"""SELECT {val} FROM artifacts a
-        JOIN artifacts q ON q.message_id=a.message_id
-         AND q.kind='extract_qc'
-         {current_qc_pred('q', msg, version=version)}
-         AND q.artifact_id=(SELECT MAX(q2.artifact_id) FROM artifacts q2
+        JOIN artifacts q ON q.artifact_id=(SELECT MAX(q2.artifact_id) FROM artifacts q2
              WHERE q2.kind='extract_qc'
                AND q2.message_id={msg}.message_id
-               {current_qc_pred('q2', msg, version=version)})
-         AND json_extract({json_or_null('q.meta')},'$.source_artifact_id')
-             =a.artifact_id
+               {current_qc_pred('q2', msg, version=version, pinned_source='a')})
          AND json_extract({json_or_null('q.content')},'$.qc')='done'
          AND ({_QC_ACTIONABLE_SQL})
-        WHERE a.kind='{KIND}' AND a.artifact_id={src}
-        ORDER BY q.artifact_id DESC LIMIT 1"""
+        WHERE a.kind='{KIND}' AND a.artifact_id={src}"""
 
 
 def source_revision_sql(msg: str = "m") -> str:
@@ -862,7 +858,9 @@ def _snapshot_repair_qc(db, r):
     return result
 
 
-def _repair_qc_snapshot_feedback(r, snapshot):
+def _repair_qc_snapshot_feedback(r, snapshot, *, published_v12=False):
+    """Verify both records against the reader's generation, never one claimed by the snapshot."""
+    version = 12 if published_v12 else EXTRACT_VERSION
     try:
         keys = {"source_id", "source_binding", "source_project_id", "source_message_id", "source_model", "source_content_hash",
                 "source_meta", "audit_id", "audit_project_id", "audit_message_id", "audit_content", "audit_meta"}
@@ -878,7 +876,8 @@ def _repair_qc_snapshot_feedback(r, snapshot):
                 or not isinstance(snapshot["source_model"], str) or not mcs_util.valid_hash(snapshot["source_content_hash"])
                 or not isinstance(sm, dict) or not isinstance(qm, dict) or not isinstance(content, dict)
                 or sm.get("hash") != r["content_hash"] or qm.get("hash") != r["content_hash"]
-                or sm.get("extract_version") != EXTRACT_VERSION or qm.get("extract_version") != EXTRACT_VERSION
+                or type(sm.get("extract_version")) is not int or sm["extract_version"] != version
+                or type(qm.get("extract_version")) is not int or qm["extract_version"] != version
                 or not inference.is_current(sm, target=_INFERENCE_VERSION)
                 or not inference.is_current(qm, target=_INFERENCE_VERSION)
                 or qm.get("source_artifact_id") != snapshot["source_id"] or content.get("qc") != "done"):

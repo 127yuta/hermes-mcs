@@ -126,3 +126,18 @@ def test_local_judge_needs_no_external_jev_budget_warning(tmp_path):
     cfg = {"semantic": {"mode": "assist", "project_ids": None, "judge": "local"}}
     warnings = environment_diagnostics.cloud_setting_warnings(cfg, tmp_path)
     assert not any("jev_budget_zero" in item for item in warnings)
+
+
+@pytest.mark.parametrize("semantic, continues", [
+    ({"mode": "assist", "project_ids": None}, True),
+    ({"mode": "assist", "project_ids": None, "summary_mode": "off", "loop_mode": "off"}, False),
+    ({"mode": "assist", "project_ids": []}, False),      # no patient is covered
+    ({"mode": "assist", "project_ids": None, "until": "2000-01-01T00:00:00+00:00"}, False),  # jobs are held
+    ({"mode": "assist", "project_ids": None, "until": "2999-01-01T00:00:00+00:00"}, True),
+    ({"mode": "assist"}, False),                         # no patient scope: resolved to off
+    ({"mode": "enforce", "project_ids": [1]}, False),    # not calibrated: resolved to off
+])
+def test_missing_jev_limit_says_analysis_continues_only_when_it_runs(tmp_path, semantic, continues):
+    found = [w for w in environment_diagnostics.cloud_setting_warnings({"semantic": semantic}, str(tmp_path))
+             if "jev_budget_zero" in w]
+    assert len(found) == 1 and ("意味解析はJevなしで続けます" in found[0]) is continues

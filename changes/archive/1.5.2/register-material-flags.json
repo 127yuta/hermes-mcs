@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "患者の登録画面で計画書用の処方明細を重ねて読み込まないように変更",
+  "summary": "患者の登録画面では、計画書に使う病名・処方・保険・担当薬剤師の登録状況だけを確認します。計画書の作成時には従来どおり明細を使います。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "登録状況を取得できなかった場合は、未登録の項目として扱わず、再読込を案内します。",
+    "以前の処方を指定して取得する際に、ほかの職員が処方を更新していないか照合できるようにしました。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_plan_document.py",
+    "mcs/views/local_chat/pharmacy_plans.js",
+    "tests/homecare/test_patient_initial_reads.py",
+    "tests/homecare/test_pharmacy_do_latest.py",
+    "tests/views/local_chat_dom/suites/register_prescriptions.js"
+  ]
+}

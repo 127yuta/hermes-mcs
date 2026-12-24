@@ -26,6 +26,7 @@ import backlog_health
 import ocr_health
 from health_observation import _observation_failure
 import health_heartbeat
+import semantic_reprocess_limits
 import semantic_intake_unstored   # top-level: keep first-import compile out of the deadline-bound tail
 
 HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
@@ -175,10 +176,11 @@ def command_intake_backlog(directory: str, now: float, seconds: float) -> dict:
             "count": count if complete else None}
 
 
-def early_warnings(db, result: dict, free_mb: float | None) -> dict:
+def early_warnings(db, result: dict, free_mb: float | None, *, command_intake: dict | None = None) -> dict:
     """Fixed warning codes plus counts and byte sizes only — no paths,
     names or message text. Informational: overall and state_reasons keep
-    their own rules, so a warning never pages by itself."""
+    their own rules, so a warning never pages by itself. ``command_intake``
+    is the build's command_intake_backlog block; it is not scanned again."""
     data = os.path.join(HOME, "data")
     out: dict = {"warnings": []}
     out["cmd_quarantined"] = quarantined_commands(data)
@@ -186,6 +188,8 @@ def early_warnings(db, result: dict, free_mb: float | None) -> dict:
         out["warnings"].append("cmd_quarantined_unknown")
     elif out["cmd_quarantined"]:
         out["warnings"].append("cmd_quarantined")
+    if command_intake is not None and command_intake["state"] == "unknown":
+        out["warnings"].append("cmd_int_backlog_unknown")
     wal = None
     with suppress(sqlite3.Error, OSError, TypeError, IndexError):
         main = next(r for r in db.execute("PRAGMA database_list") if r[1] == "main")[2]
@@ -495,11 +499,13 @@ def backlog_stalls(db, cfg, now: float, *, marks: dict | None = None,
                                          observation=observation, checkpoint=checkpoint)
 
 
-def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
+def semantic_stall_detail(db, now: float, *, seconds=None, cfg=None) -> dict:
     """Counts that explain a semantic stall (never part of its verdict):
-    pending user-facing vs reprocess-only jobs, and the resident lanes'
-    last-24 h semantic turns that found the run lock busy. None = unread."""
-    from semantic_due_selection import _ARRIVAL_FIRST_SQL
+    pending user-facing and reprocess-only jobs (a job can be neither), the
+    pending jobs no lane ever selects with the age of the oldest, and the resident
+    lanes' last-24 h semantic turns that found the run lock busy. None = unread
+    (``unselectable_oldest_age_s`` is also None when there is no such job)."""
+    from semantic_due_selection import _ARRIVAL_FIRST_SQL, selectable_version_sql
     # one window for every read here: a later read gets only what the earlier ones left
     end = time.monotonic() + (HEALTH_OBSERVATION_S if seconds is None else seconds)
     try:
@@ -520,17 +526,30 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
         turns = None
     try:
         idle = bounded_health_read(db, lambda _check: db.execute(
-            # semantic_reprocess_limits.IDLE_KEY; CASE keeps json_extract off a malformed payload
+            # Keep json_extract off malformed payloads. Read both counters in one snapshot.
             "SELECT " + ", ".join(
-                "CASE WHEN json_valid(payload) THEN "
-                f"json_extract(payload,'$.inference_reprocess_idle.{field}') END"
-                for field in ("passes", "since", "status")) +
+                f"CASE WHEN json_valid(payload) THEN json_extract(payload,'$.{key}.{field}') END"
+                for key, fields in ((semantic_reprocess_limits.IDLE_KEY, ("passes", "since", "status")),
+                                    ("inference_reprocess", ("phase", "cap_wait_until", "cap_backlog")))
+                for field in fields) +
+            ", json_valid(payload)"
             " FROM fetch_jobs WHERE kind='semantic_sched' AND project_id=0 AND message_id=0").fetchone(),
             seconds=end - time.monotonic())
     except Exception:
         idle = False
+    try:
+        stuck, stuck_since = bounded_health_read(db, lambda _check: db.execute(
+            "SELECT COUNT(*),MIN(created_at) FROM fetch_jobs WHERE kind='semantic' "
+            f"AND state='pending' AND NOT {selectable_version_sql()}").fetchone(),
+            seconds=end - time.monotonic())
+    except Exception:
+        stuck = stuck_since = None
     return {"user_facing_pending": user_facing, "reprocess_pending": reprocess,
-            "resident_turns_24h": turns, "reprocess_idle": _reprocess_idle(idle)}
+            "unselectable_pending": stuck,
+            "unselectable_oldest_age_s": (round(max(0.0, now - stuck_since), 1)
+                                          if finite_number(stuck_since) else None),
+            "resident_turns_24h": turns, "reprocess_idle": _reprocess_idle(idle),
+            "reprocess_scan": _reprocess_scan(idle, now, cfg)}
 
 
 def _reprocess_idle(row) -> dict | None:
@@ -544,6 +563,44 @@ def _reprocess_idle(row) -> dict | None:
             or not isinstance(status, str) or re.fullmatch(r"[a-z0-9_]{1,64}", status) is None):
         return None
     return {"passes": passes, "since": since, "status": status}
+
+
+def _reprocess_scan(row, now: float, cfg) -> dict | None:
+    """Whether the whole-ledger reprocess walk is stopped, or walking with or without progress.
+
+    reprocess_idle counts only unexpected zero-progress passes, so its passes 0
+    also covers a walk held by a cap or a full backlog; this names that apart.
+    ``reason`` is a code the pass itself stores. None = unread."""
+    if cfg is not None:
+        import semantic_policy
+        try:
+            scfg, errors = semantic_policy.runtime_config(cfg)
+        except Exception:
+            return None
+        if errors or scfg["mode"] == "off":   # the pass itself stops on either
+            return {"state": "stopped", "reason": "off"}
+    if row is None:
+        return {"state": "not_started", "reason": None}
+    if row is False or not row[6]:
+        return None
+    phase, wait_until, backlog = row[3], row[4], row[5]
+    if phase is None:
+        return {"state": "not_started", "reason": None}
+    if phase in ("waiting", "complete"):   # finished until new input arrives
+        return {"state": "stopped", "reason": phase}
+    if phase not in ("seed", "verify", "verify_patients"):
+        return None
+    if phase != "verify_patients":   # the patient check adopts nothing, so no cap holds it
+        if finite_number(wait_until) and now < wait_until:
+            return {"state": "stopped", "reason": "reprocess_cap_window"}
+        if backlog is not None:
+            return {"state": "stopped", "reason": "reprocess_backlog"}
+    idle = _reprocess_idle(row)
+    if idle is None:
+        return None
+    if idle["passes"]:
+        return {"state": "no_progress", "reason": idle["status"]}
+    return {"state": "running", "reason": None}
 
 
 HEALTH_OBSERVATION_S = 0.25
@@ -1408,7 +1465,12 @@ def build_health(db, result: dict, status: str,
     notify = _notification_section(db, result, cfg, now, remaining)
     incomplete_parts = notify["incomplete_parts"]
     queue_rows = _queue_rows(db, remaining)
-    semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
+    checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
+    semantic_detail = semantic_stall_detail(db, now, seconds=remaining(), cfg=cfg if checked else None)
+    scan = semantic_detail["reprocess_scan"]
+    if not checked and scan is not None and scan["state"] in ("running", "no_progress"):
+        # the unread settings may have switched the lane off since the last pass
+        semantic_detail["reprocess_scan"] = None
     import semantic_unsent_defers
     semantic_detail.update(semantic_unsent_defers.health_detail(
         db, lambda read: bounded_health_read(db, read, seconds=remaining())))
@@ -1417,7 +1479,6 @@ def build_health(db, result: dict, status: str,
     unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)
     free_mb = attachment_free_mb()
     attention = _attention_items(db, now, notify["cards"], remaining)
-    checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
     stall_marks, stalls, stall_check = _stall_marks(db, cfg, now, checked, remaining)
     errors = result.get("errors") or []
     # A mid-tick mcs/ change is a deploy guard, not a fault: skipped
@@ -1426,6 +1487,13 @@ def build_health(db, result: dict, status: str,
     # health or fire a monitoring alert by itself.
     from collection_diagnostics import classify
     recorded_errors = [e for e in errors if e != "code_changed"]
+    # A jobs-only or deferred run checked no unread, so its report keeps naming what the last check
+    # could not collect, as collection() keeps that check's verdict. A failure reports only itself.
+    collected = unread_collected(result, status)
+    kept_errors = recorded_errors if collected else prev_health().get("unread_errors")
+    unread_errors = list(kept_errors) if isinstance(kept_errors, list) else []
+    diagnosed_errors = (recorded_errors if collected or _unread_failed(result, status)
+                        else [*unread_errors, *recorded_errors])
     real_errors = [e for e in recorded_errors if classify(e) not in ("deferred", "reevaluate")]
     shadow_health = _shadow_section(result)
     run = _run_section(db, result, status, now, remaining)
@@ -1517,12 +1585,13 @@ def build_health(db, result: dict, status: str,
         "command_intake": command_intake,
         "at": now,
         "unread_at": unread_at(result, status, now),
+        "unread_errors": unread_errors,
         **coll,
         "semantic_intake_unstored": unstored_state,
         "semantic_intake_diagnostic_unpersisted": diagnostic_unpersisted,
         "semantic_intake_source": source,
         "collection_diagnostics": collection_diagnostics_health(
-            db, recorded_errors, now, seconds=remaining()),
+            db, diagnosed_errors, now, seconds=remaining()),
         "disk_free_mb": round(free_mb) if free_mb is not None else None,
         "disk_low": disk_low,
         "notify": {"state": notify["state"],
@@ -1552,7 +1621,7 @@ def build_health(db, result: dict, status: str,
         # file again has by that act disproved its own stall
         "health_watch": watch,
         "llm_calls_24h": llm_calls_health(notify_spool.data_root(db), now, source, remaining()),
-        **early_warnings(db, result, free_mb),
+        **early_warnings(db, result, free_mb, command_intake=command_intake),
         "errors": list(result.get("errors") or []),
     }
     _recovery_breakdown(db, incomplete_parts, notify["active_part_rows"], cfg, now, remaining)

@@ -343,8 +343,10 @@ else
         skip "Tailscale は導入済みです"
     else
         printf '  固定URL用にTailscaleをインストールしています。サインインは初期設定で行います。\n'
+        printf '  このMacの管理者パスワードを求められたら入力してください。\n'
+        # The cask installs a system package through sudo, which asks only at a terminal.
         (umask 022; brew install --cask tailscale-app) || \
-            die "Tailscaleをインストールできませんでした。Homebrewのエラーを確認し、同じ導入コマンドをもう一度実行してください。固定URLを後回しにする場合は --with-tailscale を外し、--without-tailscale を付けてください"
+            die "Tailscaleをインストールできませんでした。上のHomebrewのエラーを確認してください。管理者パスワードを入力できない実行方法（AIエージェントなど）では、本人がターミナルで brew install --cask tailscale-app を実行してから、同じ導入コマンドをもう一度実行してください。固定URLを後回しにする場合は --with-tailscale を外し、--without-tailscale を付けてください"
         _new="$_new tailscale-app"
     fi
     if [ -n "$_new" ]; then sum "1/6 基本ソフト:     導入済み:$_new"
@@ -365,6 +367,21 @@ if [ -e "$REPO/deployment/sdc-release-lock.json" ] || [ -L "$REPO/deployment/sdc
     locked_dependencies "$LOCK_CHECK_PY" --check-only \
         || die "固定依存の入力を確認できません。既存 SDK と実行環境は保持しました"
 fi
+# A first install runs the same read-only inventory twice: before an unusable
+# Hermes environment is replaced, and before the first config write. A rerun
+# alone clears neither stop, so both name what the person can check.
+# The process inventory matches command lines, so a shell line that chains
+# install.sh with another MCS command is itself seen as a running MCS process.
+FRESH_CONFLICT_HINT="以前の導入の常駐設定（~/Library/LaunchAgents の ai.mcs.*・local.mcs-*・org.mcs.recovery と launchctl list）、Hermes の定期ジョブ（hermes cron list --all）、実行中の MCS の処理（ps）を確認してください。install.sh と同じコマンド行に MCS のコマンド（mcs_standalone・mcs/ops/ を含むものなど）をつなげると、それも実行中の処理として検出されます。その場合は install.sh だけを単独で実行してください。"
+# The inventory names no cause on stdout, so list every reason this mode can meet.
+fresh_unknown_hint() {
+    printf '%s' "実行中の処理と常駐サービスの一覧（ps・launchctl list）を取得できないときに起きます。"
+    if [ "$RUNTIME_MODE" = standalone ] && { [ -e "$HERMES_HOME" ] || [ -L "$HERMES_HOME" ]; }; then
+        printf '%s' "MCS単独接続では Hermes を使いませんが、Hermes のフォルダー（${HERMES_HOME}）が残っていて、その定期ジョブに MCS の登録が無いことを確認できないとき（hermes コマンドが見つからない・応答しない・profiles フォルダーにプロファイルがある）にも起きます。Hermes を使っていなければ、このフォルダーを別の場所へ移してください。使っている場合は hermes cron list --all が応答する状態にしてください。"
+    elif [ "$RUNTIME_MODE" = hermes ]; then
+        printf '%s' "Hermes の定期ジョブの一覧（hermes cron list --all）を取得できないとき、Hermes の profiles フォルダーにプロファイルがあるときにも起きます。"
+    fi
+}
 if [ "$RUNTIME_MODE" = standalone ]; then
     say "【2/6】MCS 単独接続の実行環境"
     mkdir -p "$RUNTIME_HOME"
@@ -564,9 +581,10 @@ if [ "$_fresh_authorized" -eq 1 ] && { [ -e "$VENV" ] || [ -L "$VENV" ]; } \
         case "$_venv_precheck_outcome" in
             clear) ;;
             conflict)
-                die "既存の MCS の処理または登録を検出しました。既存の Hermes 実行環境は保持しています。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+                die "既存の MCS の処理または登録を検出しました。既存の Hermes 実行環境は保持しています。${FRESH_CONFLICT_HINT}競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
             *)
-                die "既存の Hermes 実行環境を確認できないため、処理や登録との競合の有無を確認できません。環境は保持しています。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+                # Without the checkout stage 2 fetches the pinned Hermes again, and the later inventory asks that one.
+                die "既存の Hermes 実行環境を確認できないため、処理や登録との競合の有無を確認できません。環境は保持しています。$(fresh_unknown_hint)この Hermes を使っていない場合は、$HERMES_DIR を別の場所へ移すと、再実行のときに固定版を取得し直します。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
         esac
     fi
 fi
@@ -706,9 +724,9 @@ if [ "$_fresh_authorized" -eq 1 ]; then
         clear)
             ok "既存の処理や登録との競合はありません" ;;
         conflict)
-            die "既存の MCS の処理または登録を検出しました。設定は作成していません。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+            die "既存の MCS の処理または登録を検出しました。設定は作成していません。${FRESH_CONFLICT_HINT}競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
         *)
-            die "既存の処理や登録との競合の有無を確認できません。設定は作成していません。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+            die "既存の処理や登録との競合の有無を確認できません。設定は作成していません。$(fresh_unknown_hint)原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
     esac
 fi
 
@@ -733,7 +751,7 @@ esac
 # Verify the desired target before even the first private config write.
 if recovery_wanted; then
     RECOVERY_PYTHON="$(recovery_runtime_ok "$MCS_PY")" \
-        || die "指定した復旧用 Python の安全性を確認できません。設定は保存していません"
+        || die "復旧用 Python の安全性を確認できません。設定は保存していません。上に表示された理由を確認してください。別の Python を使う場合は --recovery-python <絶対パス> を指定して再実行できます"
 fi
 # Make the private hold durable before an initial config can be published.
 if [ "$_fresh_authorized" -eq 1 ]; then
@@ -1022,9 +1040,12 @@ RUN_LOG_HELPER="$("$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" --helper-path 
 # Wait until the AI server proves a non-empty model list through the same
 # llm_serving probe used by preflight and rerun decisions. The wait only
 # observes; a timeout is a failed start, never a false "started" report.
+LLM_WAIT_SECONDS="${MCS_INSTALL_LLM_WAIT_SECONDS:-300}"
+case "$LLM_WAIT_SECONDS" in *[!0-9]*|'') LLM_WAIT_SECONDS=300 ;; esac
+# The server writes to the unified run log; its launchd plist discards stdout and stderr.
+LLM_WAIT_HINT="${LLM_WAIT_SECONDS}秒待ちました。AI サーバーの出力は $MCS_DATA/mcs.log に残ります。原因を解消してから install.sh を再実行してください。大きいモデルの読み込みが間に合わないだけなら、MCS_INSTALL_LLM_WAIT_SECONDS=900 のように待つ秒数を指定して再実行できます"
 wait_llm_serving() {
-    _wl_seconds="${MCS_INSTALL_LLM_WAIT_SECONDS:-300}"
-    case "$_wl_seconds" in *[!0-9]*|'') _wl_seconds=300 ;; esac
+    _wl_seconds="$LLM_WAIT_SECONDS"
     # Count real elapsed time: the probe itself can take seconds per pass, so
     # incrementing only by the sleep would overrun the configured limit.
     _wl_start="$(date +%s)"
@@ -1163,7 +1184,7 @@ else
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
             wait_llm_serving \
-                || die "AI サーバーは登録されましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+                || die "AI サーバーは登録されましたが /v1/models のモデル一覧を確認できません。$LLM_WAIT_HINT"
             confirm_live_model "$MODEL_NAME" \
                 || die "AI サーバーは登録されましたが、応答したモデル（$(live_model_list)）が導入した $MODEL_NAME と一致しません。ポート8080に別の AI サーバーが残っている可能性があります。lsof -nP -iTCP:8080 -sTCP:LISTEN で確認し、原因を解消してから install.sh を再実行してください"
             LLAMA_MODEL_LIVE="$MODEL_NAME"
@@ -1171,7 +1192,7 @@ else
             sum "4/6 ローカルAI:      AI サーバーを起動"
         elif [ "$_changed" -eq 0 ]; then
             wait_llm_serving \
-                || die "AI サーバーは起動済みですが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+                || die "AI サーバーは起動済みですが /v1/models のモデル一覧を確認できません。$LLM_WAIT_HINT"
             if confirm_live_model "$MODEL_NAME"; then
                 LLAMA_MODEL_LIVE="$MODEL_NAME"
                 skip "AI サーバーは起動済みで、起動設定にも変更はありません"
@@ -1210,7 +1231,7 @@ else
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
             wait_llm_serving \
-                || die "AI サーバーは再起動しましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+                || die "AI サーバーは再起動しましたが /v1/models のモデル一覧を確認できません。$LLM_WAIT_HINT"
             confirm_live_model "$MODEL_NAME" \
                 || die "AI サーバーは再起動しましたが、応答したモデル（$(live_model_list)）が導入した $MODEL_NAME と一致しません。ポート8080に別の AI サーバーが残っている可能性があります。lsof -nP -iTCP:8080 -sTCP:LISTEN で確認し、原因を解消してから install.sh を再実行してください"
             LLAMA_MODEL_LIVE="$MODEL_NAME"
@@ -1459,14 +1480,15 @@ if { [ "$_runtime_switched" -eq 1 ] || [ "$_scope_debt" -eq 1 ]; } && [ "$_confi
 printf '\n切替後の設定では、保存済みの項目は引き継がれます。不足している接続情報だけを確認します。\n'
 else
 printf '\n初期設定で用意するもの\n'
-printf '  薬局で使うMCSのログインIDを用意します。パスワードはMCSのログイン画面で入力します。\n'
+printf '  薬局で使うMCSのログインIDとパスワードを用意します。\n'
+printf '  パスワードは初期設定の非表示の入力欄と、専用ChromeのMCSログイン画面で、本人が入力します。\n'
 printf '  投稿を取り込むには、専用 Chrome の起動・MCS へのログインが必要です。\n'
 if [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf '  職場のTailscaleアカウントと、最初の管理者本人が使うMacかiPhoneを用意します。\n'
     printf '  管理者はケアボードを使う職員や共用PCを登録する人です。\n'
 fi
 printf '  初めての方は「必要な項目だけ設定する」を選んでください。\n'
-printf '  Slack・Discord・LINE WORKSへの通知は任意です。後から追加できます。\n'
+printf '  外部チャットへの通知は任意です。後から追加できます（新しく使う場合の推奨はSlackです）。\n'
 fi
 if [ "$SKIP_SERVICES" -eq 1 ]; then
     printf '\n--no-services のため、サービスを起動する初期設定は後で行います。\n'

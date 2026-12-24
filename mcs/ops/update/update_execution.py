@@ -34,6 +34,7 @@ import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
 import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
+from homecare_staff_login import verified_staff_login  # noqa: E402
 from mcs_requests import read_scheduled_receipt  # noqa: E402
 from mcs_util import HOME, REPO
 from update_policy import REINSTALL_ERRORS  # noqa: E402
@@ -67,6 +68,7 @@ from update_repository import (
 from update_services import (
     _agent_pid,
     _standalone_drainer_problems,
+    pending_restart,
 )
 
 def _commit_order(op: dict) -> tuple:
@@ -94,7 +96,7 @@ def approval_refused(command_id) -> str | None:
     if receipt is None:
         return update_developers.UNVERIFIED
     cfg = update_developers.approval_config()
-    refused = update_developers.approval_refusal(receipt, cfg, row[1])
+    refused = update_developers.approval_refusal(receipt, cfg, row[1], login_of=verified_staff_login)
     if not refused and receipt.get("cmd") in ("ops.update_apply", update_reservation.SCHEDULE,
                                              "ops.update_rollback", update_reservation.UNDO) \
             and update_policy.update_mode(cfg) == "off":
@@ -122,7 +124,7 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
     if rec is None:
         return
     cmd = rec.get("cmd")
-    refused = update_developers.approval_refusal(rec, cfg, at) if cmd in (
+    refused = update_developers.approval_refusal(rec, cfg, at, login_of=verified_staff_login) if cmd in (
         "ops.update_apply", update_reservation.SCHEDULE, update_reservation.UNDO, "ops.update_rollback") else None
     if refused == update_developers.UNVERIFIED:
         raise _ApproverUnverified
@@ -512,6 +514,7 @@ def _apply_record_success(tag: str, command_id: str | None) -> dict:
         state["executed"][command_id] = {"result": "applied",
                                          "at": time.time()}
     _record_attempt(state, tag, "applied")
-    state["stages"] = []
+    latest = (state.get("applied") or [{}])[-1]
+    pending_restart(state, latest.get("sha"))
     journal_store.save_state(STATE_PATH, state)
     return state

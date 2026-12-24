@@ -37,6 +37,12 @@ class VisitTasksTest(VisitMapCase):
         return self.write("visit.create", values=inputs | values,
                           **({"visit_tasks": {"module": "pharmacy", "values": tasks}} if tasks is not None else {}))
 
+    def placement(self, kind):
+        """The placed patients and the reasons for the others, from the proposal staff see."""
+        result = proposals.propose(self.db, self.registry, DAY, [self.a], self.actor, kind)
+        return ([item["patient_id"] for item in result["items"]],
+                [reason["code"] for row in result["unplaceable"] for reason in row["reasons"]])
+
     def check(self, vid):
         return self.read("pharmacy/visit-tasks", visit=vid)
 
@@ -60,6 +66,10 @@ class VisitTasksTest(VisitMapCase):
     def document(self, name, patient=None):
         return files.add(self.db, {"patient_id": patient or self.a, "kind": "document", "title": name},
                          b"%PDF-1.4\n% synthetic " + name.encode("utf-8"), actor=self.clerk)["file_id"]
+
+    def test_delivery_and_errands_do_not_infer_a_purpose(self):
+        for kind in ("pharmacy.delivery", "pharmacy.task.collection"):
+            self.assertEqual(self.appointment(kind)["purposes"], [])
 
     def test_one_visit_can_have_several_marks_and_clerks_can_record_payment_without_clinical_edits(self):
         v = self.appointment("pharmacy.home_visit", staff_id=self.actor,
@@ -103,12 +113,11 @@ class VisitTasksTest(VisitMapCase):
         self.assertEqual(records.get(self.db, "patient", self.a)["status"], "ended")
 
     def test_clerk_collection_is_separate_from_regular_visit_and_uses_no_claim_or_medication_tasks(self):
+        self.save(self.a, EAST)
         first = self.appointment()
         self.assertEqual(self.check(first["visit_id"])["visit_tasks"]["collection"], "pending")
-        self.assertNotIn("already_planned", proposals.check_conditions(
-            self.db, self.registry, self.a, DAY, self.actor, "pharmacy.home_visit"))
-        self.assertIn("already_planned", proposals.check_conditions(
-            self.db, self.registry, self.a, DAY, self.actor, "pharmacy.task.collection"))
+        self.assertEqual(self.placement("pharmacy.home_visit"), ([self.a], []))
+        self.assertEqual(self.placement("pharmacy.task.collection"), ([], ["already_planned"]))
         for method in ("cash", "transfer", "debit", "cashless", "other"):
             changed = self.task(first["visit_id"], method=method)
             self.assertEqual(changed["visit_tasks"]["method"], method)
@@ -126,8 +135,9 @@ class VisitTasksTest(VisitMapCase):
     def test_manual_destination_is_not_guessed_by_print_csv_round_or_route_even_if_pharmacy_is_disabled(self):
         self.save(self.a, EAST)
         kind = "pharmacy.task.bereavement"
-        self.assertEqual(proposals.check_conditions(self.db, self.registry, self.a, DAY, self.actor, kind),
-                         ["manual_destination"])
+        # The same patient, day and staff member are placeable: only the kind keeps the visit out of a proposal.
+        self.assertEqual(self.placement("pharmacy.home_visit"), ([self.a], []))
+        self.assertIn(kind, self.registry.visit_kinds)
         with self.assertRaisesRegex(ValueError, "bad_request"):
             proposals.propose(self.db, self.registry, DAY, [self.a], self.actor, kind)
         with self.assertRaises(records.InvalidFields):
@@ -234,6 +244,53 @@ class VisitTasksTest(VisitMapCase):
         self.assertEqual((len(page["items"]), page["more"], len(more["items"]), more["more"]), (40, True, 1, False))
         self.assertEqual(page["history_revision"], more["history_revision"])
         self.assertEqual(len({r["visit_id"] for r in [*page["items"], *more["items"]]}), 41)
+
+    def test_open_work_totals_cover_every_page_and_count_a_missing_amount_apart(self):
+        def read(**options):
+            return self.read("pharmacy/outstanding-visits", through=DAY, **options)
+
+        for _ in range(41):
+            self.appointment(tasks={"method": "cash", "amount_yen": 100})
+        self.appointment()
+        self.appointment(patient=self.b, tasks={"method": "debit", "amount_yen": 5000})
+        both = self.appointment("pharmacy.home_visit", staff_id=self.actor,
+                                tasks={"collection": "pending", "method": "cash", "amount_yen": 30,
+                                       "prescription": "pending"})["visit_id"]
+        page = read(allowed={11})
+        more = read(allowed={11}, offset=40)
+        self.assertEqual(len(page["items"]), 40)
+        self.assertEqual(page["totals"], {"count": 43, "collections": 43, "amount_yen": 4130, "without_amount": 1})
+        self.assertEqual((more["totals"], more["history_revision"]), (page["totals"], page["history_revision"]))
+        self.assertEqual(read(task="collection", method="debit")["totals"],
+                         {"count": 1, "collections": 1, "amount_yen": 5000, "without_amount": 0})
+        self.assertEqual(read(staff=self.actor)["totals"]["amount_yen"], 30)
+        # A received payment no longer belongs to the sum, even while another task keeps the visit listed.
+        self.task(both, collection="collected")
+        self.assertEqual(read(task="prescription")["totals"],
+                         {"count": 1, "collections": 0, "amount_yen": 0, "without_amount": 0})
+        self.assertEqual(read(allowed=set())["totals"]["count"], 0)
+
+    def test_open_work_on_hold_is_filtered_by_service_day_before_paging(self):
+        def held(**options):
+            return self.read("pharmacy/outstanding-visits", through=DAY, task="hold", **options)
+
+        self.review("applying")
+        self.appointment(patient=self.b, tasks={"method": "cash", "amount_yen": 700})
+        self.appointment("pharmacy.home_visit", staff_id=self.actor)  # on hold, but nothing is left to do
+        late = self.appointment(tasks={"service_on": "2026-11-30", "method": "cash", "amount_yen": 200})["visit_id"]
+        ids = [late, *(self.appointment(tasks={"method": "cash", "amount_yen": 100})["visit_id"] for _ in range(41))]
+        page, more = held(), held(offset=40)
+        self.assertEqual([v["visit_id"] for v in [*page["items"], *more["items"]]], ids)
+        self.assertEqual((page["more"], more["more"]), (True, False))
+        self.assertEqual(page["totals"], {"count": 42, "collections": 42, "amount_yen": 4300, "without_amount": 0})
+        self.assertEqual(held(allowed={11}, scope=f"person:{self.b}")["items"], [])
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            held(method="cash")
+        # Releasing the current period changes no visit, yet a half-read list must be read again.
+        proof = self.proof(start="2026-12-01")
+        self.review("verified", coverage_id=proof["coverage_id"], coverage_version=1, confirmed=True)
+        self.assertEqual([v["visit_id"] for v in held()["items"]], [late])
+        self.assertNotEqual(held()["history_revision"], page["history_revision"])
 
     def test_pending_blocks_both_actions_until_the_card_is_explicitly_checked_for_the_service_period(self):
         vid = self.visit(self.a, "09:00")

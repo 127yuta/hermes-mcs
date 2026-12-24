@@ -1,7 +1,7 @@
 "use strict";
 // ローカルAI: choosing, confirming, following, stopping and recovering a comparison, and its result.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, timers, sandbox, content, find, findAll, button, settle, runTimers, reply, lostAnswers} = require("../runtime");
+const {Element, document, listeners, timers, sandbox, content, find, findAll, button, settle, runTimers, reply, lostAnswers} = require("../runtime");
 const {residentSession} = require("../resident_support");
 const {collected} = require("../registry");
 
@@ -38,20 +38,25 @@ const RESULT = {run: "1-run", recorded: 1800000000, models: [measured(ORIGIN, 0,
     summary: {decision: "review", reason: "candidate_review_pending", positions: [], pending: [2]}}};
 const DONE = {phase: "finished", outcome: "completed", restored: true, published: "result", history: "saved"};
 
+// residentSession() signs in with the token "synthetic"; every screen starts with it.
+const renewToken = () => vm.runInContext('hc.csrf = "renewed"', sandbox);
+
 // One open screen. ``server`` is what the next requests are answered with; every sent body is kept.
 async function screen(check, state = idle()) {
   const prior = {api: sandbox.api, fetch: sandbox.fetch, panel: sandbox.loadModelPanel}, active = document.activeElement;
   const server = {state, found: {candidates: [ORIGIN, B], baseline_reason: null, definitions_broken: false, outdated: [], unchecked: []},
-    plan, answer: () => reply({ok: true}, true, 202), posted: [], panels: 0};
+    plan, answer: () => reply({ok: true}, true, 202), posted: [], tokens: [], panels: 0, reads: 0};
   residentSession();
   sandbox.api = async path => {
     assert.equal(path, "ops/model.runs");
+    server.reads++;
     if (server.state instanceof Error) throw server.state;
     return server.state;
   };
   sandbox.fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     server.posted.push([url, body]);
+    server.tokens.push(options.headers["X-MCS-CSRF"]);
     if (server.wait) await server.wait;
     if (body.action === "inspect") {
       if (server.found instanceof Error) throw server.found;
@@ -61,11 +66,13 @@ async function screen(check, state = idle()) {
   };
   sandbox.loadModelPanel = async () => {server.panels++;};
   const page = {host: new Element("div"), current: true};
+  const dispose = () => page.host.children.forEach(vm.runInContext("modelPolls.cancel", sandbox));
   const open = async () => {
+    dispose();
     page.host = new Element("div");
     document.activeElement = null;
     timers.splice(0);
-    await vm.runInContext("mountLocalAI", sandbox)(page.host, () => page.current);
+    await vm.runInContext("showModelPanels", sandbox)(page.host, () => page.current);
     await settle();
   };
   try {
@@ -76,9 +83,11 @@ async function screen(check, state = idle()) {
       heading: () => page.host.querySelector("h3")});
   } finally {
     page.current = false;
+    dispose();
     timers.splice(0);
     Object.assign(sandbox, {api: prior.api, fetch: prior.fetch, loadModelPanel: prior.panel});
     document.activeElement = active;
+    vm.runInContext('hc.csrf = "synthetic"', sandbox);
   }
 }
 
@@ -97,7 +106,9 @@ const checkChooseConfirmFollowRead = () => screen(async ({server, page, open, te
   assert.equal(find(page.host, node => node.dataset?.candidate === B.candidate).checked, true, "an unchanged choice is kept");
   choose(NEW.candidate);
   assert.equal(sent("start").length + sent("plan").length, 0, "choosing starts nothing");
+  renewToken();
   await press("内容を確認する");
+  assert.deepEqual([server.tokens[0], server.tokens.at(-1)], ["synthetic", "renewed"], "the token is read when a request is sent");
   assert.deepEqual(sent("plan"), [{action: "plan", candidates: [B.candidate, NEW.candidate]}]);
   assert.equal(document.activeElement.textContent, "内容を確認する");
   assert.equal(document.activeElement.tagName, "h4");
@@ -288,8 +299,10 @@ const checkStopWhileReleasing = () => screen(async ({server, page, text, sent}) 
   assert.equal(button(page.host, "元のモデルに復旧"), null, "a change of model is not a failed way back");
   server.answer = () => {server.state = running({phase: "switching", transition: "releasing", cancel_requested: true}); return reply({ok: true}, true, 202);};
   const stop = button(page.host, "中止して元のモデルに戻す");
+  renewToken();
   stop.click(); stop.click();
   await settle();
+  assert.deepEqual(server.tokens, ["renewed"]);
   stop.click();
   await settle();
   assert.deepEqual(sent("cancel"), [{action: "cancel", run: "1-run"}]);
@@ -303,8 +316,10 @@ const checkStopWhileReleasing = () => screen(async ({server, page, text, sent}) 
 const checkRecoveryAgain = () => screen(async ({server, page, text, press, heading}) => {
   assert.equal(heading().textContent, "元のモデルへの復旧が必要です");
   assert.equal(button(page.host, "比較を開始"), null);
+  renewToken();
   await press("元のモデルに復旧");
   assert.deepEqual(server.posted, [["api/ops/model.switch", {target: "recover", confirm: true}]]);
+  assert.deepEqual(server.tokens, ["renewed"]);
   server.state = {...server.state, state: "recovering"};
   await runTimers();
   assert.equal(heading().textContent, "元のモデルに復旧しています");
@@ -383,7 +398,341 @@ const checkClosedToOthers = () => screen(async ({server, text}) => {
   assert.match(text(), /当てはまるかは、確認していません/);
 }, idle({enabled: false, result: RESULT}));
 
+async function checkLLMStatus() {
+  const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox), prior = {...hc};
+  const at = 1800000000, counts = {responded: 9, failed: 2, not_sent: 3, unknown: 1,
+    last_at: at - 10, last_response_at: at - 50};
+  let report = {at, local: {at, counts}, endpoint: {last_success: at - 300, down_since: at - 100},
+    cloud: {at: at - 7200, counts, providers: {anthropic: counts}}, keys: {anthropic: "saved", openai: "missing"},
+    stops: {anthropic: "auth_error"}, policy: {state: "off", providers: [], daily_usd: 0, monthly_usd: 30}};
+  let reads = 0;
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    sandbox.api = async path => {
+      assert.equal(path, "ops/llm.status");
+      reads++;
+      if (report instanceof Error) throw report;
+      return report;
+    };
+    const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
+    await load();
+    const text = () => content(box), update = button(box, "稼働状況を更新");
+    for (const label of ["応答 9件", "失敗 2件", "未送信 3件", "結果不明 1件", "古い集計", "接続障害の記録",
+      "登録済み", "未登録", "認証で停止", "設定で停止", "日 0 USD", "月 30 USD"]) assert.ok(text().includes(label), label);
+    assert.doesNotMatch(text(), /応答あり/);
+    assert.match(content(box.querySelector(".llm-key-overview")), /Anthropic 登録済み.*OpenAI 未登録/s);
+    const [first, second] = box.querySelectorAll(".llm-provider");
+    assert.match(content(first), /未送信 3件.*結果不明 1件/s);
+    assert.match(content(first), /古い集計（2時間前）/);
+    assert.doesNotMatch(content(first), /最終応答/, "a response after publication cannot belong to this sample");
+    assert.match(content(second), /通信記録は未取得/);
+    assert.doesNotMatch(content(second), /応答 0件/);
+    const display = vm.runInContext("llmPolicySummary", sandbox);
+    const all = {state: "on", providers: ["anthropic"], routes: ["patient_context"], scope_count: null, excluded_count: 0};
+    assert.match(content(display(all)), /MCSの送信範囲.*すべてのチャットルーム/s);
+    assert.doesNotMatch(content(display(all)), /除外指定/);
+    const except = {...all, excluded_count: 3};
+    assert.match(content(display(except)), /除外設定のない全チャットルーム.*除外指定.*部屋ID 3件/s);
+    assert.match(content(display({...except, scope_count: 2})), /除外後の2室.*部屋ID 3件/s);
+    assert.match(content(display({...all, scope_count: 7})), /指定した7室/);
+    assert.match(content(display({...all, scope_count: undefined})), /MCSの送信範囲.*未取得/s);
+    const none = {state: "no_scope", providers: [], scope_count: 0, excluded_count: 1};
+    assert.match(content(display(none)), /対象なし.*除外指定.*部屋ID 1件/s);
+    assert.doesNotMatch(content(display(none)), /MCSの送信範囲|新規処理の用途/);
+    assert.match(content(display({...except, scope_count: undefined})), /未取得.*除外指定.*部屋ID 3件/s);
+    assert.doesNotMatch(content(display({...all, excluded_count: -1})), /全チャットルーム|すべてのチャットルーム/);
+    const uncapped = {state: "cost_limit_required", providers: [], daily_usd: null, monthly_usd: null, window_usd: null};
+    assert.match(content(display(uncapped)), /費用上限がなく自動送信を停止.*日 上限なし.*月 上限なし/s);
+    assert.match(content(display({...uncapped, state: "on", providers: ["openai"]})), /送信対象あり.*OpenAI.*月 上限なし/s);
+    assert.match(content(display({state: "no_key", providers: []})), /利用可能なキーなし/);
+    assert.match(content(display({state: "on", providers: ["anthropic"], continuing: ["openai"]})),
+      /Anthropic.*開始時の送信先を継続.*OpenAI/s);
+    assert.match(content(display({state: "unavailable", providers: [], in_flight_only: ["openai"]})),
+      /新規送信先なし.*再開は停止.*実行中の処理に限り.*OpenAI/s);
+    report = {...report, policy: all, stops: null, endpoint: {down_since: at - 100, last_success: at + 60},
+      cloud: {at, counts, providers: {anthropic: counts}}};
+    await update.onclick();
+    assert.match(content(box.querySelector("summary")), /停止状況は未取得/);
+    assert.doesNotMatch(content(box.querySelector("summary")), /送信対象あり/);
+    assert.match(content(box.querySelector(".ai-progress-metric")), /接続障害の記録/);
+    assert.doesNotMatch(content(box.querySelector(".ai-progress-metric")), /最終成功|応答あり/);
+    assert.match(content(box.querySelector(".llm-provider")), /最終応答/);
+    assert.doesNotMatch(content(box.querySelector(".llm-provider")), /古い集計/);
+    box.querySelector("details").open = true;
+    report = {at, local: {at, counts, partial: true}, cloud: null, stops: null, keys: {}, policy: null};
+    await update.onclick();
+    assert.equal(box.querySelector("details").open, true);
+    assert.equal(document.activeElement, update);
+    assert.match(text(), /一部集計/);
+    assert.match(text(), /未取得/);
+    assert.match(content(box.querySelector(".llm-key-overview")), /Anthropic 未取得.*OpenAI 未取得/s);
+    assert.doesNotMatch(text(), /応答 0件|認証で停止/);
+    report = new Error(MARKUP);
+    await update.onclick();
+    assert.match(text(), /稼働状況を取得できません/);
+    assert.doesNotMatch(text(), /onerror/);
+    hc.tenantAdmin = false;
+    await update.onclick();
+    assert.equal(reads, 4);
+  } finally {
+    sandbox.api = savedAPI;
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
+async function checkLLMRegistration() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const original = {reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, api: sandbox.api};
+  let accept = false, key, changed = false, request = 0;
+  const calls = [], value = "sk-" + "synthetic";
+  const policy = {state: "on", providers: ["openai"], routes: ["patient_context"], daily_usd: 2};
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, csrf: "test-only"});
+    sandbox.api = async () => ({keys: {openai: changed ? "saved" : "missing"}, policy});
+    sandbox.reviewAction = async review => {
+      assert.match(review.title, /OpenAIのAPIキーを登録/);
+      assert.match(review.description, /在宅台帳/);
+      assert.match(content(review.controls[1]), accept ? /日 上限なし.*月 上限なし/s : /日 2 USD/);
+      const controls = review.controls.at(-1);
+      key = find(controls, item => item.type === "password");
+      assert.ok(key.required && !key.name && !key.value && key.autocomplete === "new-password");
+      const feedback = controls.querySelector("small");
+      const issues = [];
+      key.setCustomValidity = text => issues.push(text);
+      for (const [input, expected] of [
+        ["sk-ant-" + "synthetic", /Anthropic用/], ["sk-", /先頭部分/],
+        ["sk-wrong provider", /空白/], ["sk-" + "x".repeat(4094), /長すぎ/], ["", /接続テストは行いません/],
+      ]) {
+        key.value = input;
+        key.oninput();
+        assert.match(content(feedback), expected);
+        assert.equal(Boolean(issues.at(-1)), Boolean(input));
+      }
+      key.value = value;
+      key.oninput();
+      assert.equal(issues.at(-1), "");
+      assert.match(content(feedback), /形式が一致.*未保存・接続未確認/);
+      assert.ok(!content(controls).includes(value));
+      const confirm = find(controls, item => item.type === "checkbox");
+      assert.ok(confirm.required);
+      assert.equal(review.collect(), null);
+      if (!accept) return null;
+      confirm.checked = true;
+      return review.collect();
+    };
+    sandbox.csrfPost = async (path, body, token) => {
+      assert.equal(token, "test-only");
+      const step = path.split(".").pop();
+      calls.push(step);
+      const provider = "openai", ticket = "one-review";
+      assert.equal(body.provider, provider);
+      if (step === "preview") {
+        assert.deepEqual(Object.keys(body), ["provider"]);
+        return {ok: true, data: {ticket, provider, reason: "register", current: "missing", policy}};
+      }
+      assert.equal(body.ticket, ticket);
+      assert.equal(key.value, "");
+      if (step === "save") {
+        assert.ok(body.confirm_human === true && body.api_key === value && body.reason === "register");
+        if (calls.filter(call => call === "save").length === 1) return {ok: true, data: {provider, state: "rejected"}};
+        return {ok: false, unknown: true, data: {}};
+      }
+      assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
+      if (++request === 1) return {ok: false, status: 403, data: {}};
+      changed = request === 3;
+      if (changed) {
+        // A different control took focus and was detached by the re-read.
+        listeners.focusin.at(-1)({type: "focusin", target: new Element("button")});
+        document.activeElement = document.body;
+      }
+      return {ok: true, data: {provider, state: changed ? "saved" : "saving"}};
+    };
+    const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
+    await load();
+    const register = button(box, "APIキーを登録");
+    box.querySelector("details").open = true;
+    await register.onclick();
+    assert.equal(key.value, "");
+    assert.deepEqual(calls, ["preview"]);
+    Object.assign(policy, {daily_usd: null, monthly_usd: null, window_usd: null});
+    accept = true;
+    await Promise.all([register.onclick(), register.onclick()]);
+    assert.match(content(box), /保存されませんでした/);
+    assert.ok(!register.hidden && !key.value);
+    await button(box, "APIキーを登録").onclick();
+    assert.match(content(box), /再送せず/);
+    const fetchReport = sandbox.api;
+    sandbox.api = async () => {throw new Error(MARKUP);};
+    await load();
+    assert.match(content(box), /OpenAIのAPIキー.*再送せず.*稼働状況を取得できません/s);
+    assert.doesNotMatch(content(box), /onerror|送信対象あり/);
+    await button(box, "今回の保存結果を確認").onclick();
+    assert.match(content(box), /権限かログイン状態が変わりました。画面を開き直してください/);
+    await button(box, "今回の保存結果を確認").onclick();
+    assert.match(content(box), /まだ保存中/);
+    await button(box, "今回の保存結果を確認").onclick();
+    assert.equal(document.activeElement, document.body, "a receipt must not take focus back from another action");
+    assert.match(content(box), /保存済み・接続未確認/);
+    assert.match(content(box), /稼働状況を取得できません/);
+    assert.equal(register.hidden, true, "a missing status cannot offer a new write");
+    await register.onclick();
+    sandbox.api = fetchReport;
+    await load();
+    assert.equal(box.querySelector("details").open, true);
+    assert.equal(register.hidden, false);
+    assert.match(content(box), /保存済み・接続未確認/);
+    assert.doesNotMatch(content(box), /稼働状況を取得できません/);
+    assert.ok(!content(box).includes(value));
+    hc.tenantAdmin = false;
+    await button(box, "APIキーを変更").onclick();
+    assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result", "result", "result"]);
+  } finally {
+    Object.assign(sandbox, original);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
+async function checkPatientProgress() {
+  const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
+  const prior = {...hc};
+  const patients = {total: 7, paired: 2, unmatched_rooms: 1,
+    posts: {complete: 2, pending: 1, held: 1, incomplete: 2, empty: 1},
+    context: {published: 3, partial: 1, held: 1, failed: 0, dependency_gap: 1, invalid: 0, in_progress: 1, no_record: 0,
+      producers: {local: 1, cloud: 0, mixed: 1, unknown: 1}}};
+  const work = {state: "stale", rooms: 11, computed_at: 1799980000, counts: {initial_pending: 6, delta_pending: 3,
+    history_pending: 4, audit_pending: 7, failed: 0, complete: 3, invalid: 0}};
+  let data = {patients, work, snapshot_at: 1800000000, observed_at: 1800007200}, reads = 0, wait, done;
+  const paths = [];
+  sandbox.api = async path => {
+    paths.push(path);
+    reads++;
+    if (wait) await wait;
+    if (data instanceof Error) throw data;
+    return data;
+  };
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    const make = vm.runInContext("modelProgressPanel", sandbox);
+    let here = true;
+    const {box, load} = make(() => here);
+    const text = () => content(box);
+    await load();
+    const update = button(box, "進捗を更新");
+    assert.match(text(), /人数は2時間前のデータ/);
+    assert.deepEqual(findAll(box, node => node.tagName === "progress").map(node => node.getAttribute("aria-valuetext")),
+      ["2 / 7人", "3 / 7人"]);
+    for (const label of ["一部公開 1人", "再解析保留 1人", "取得未完了 2人", "ローカル 1人", "両方 1人", "作成元不明 1人",
+      "1室は人数に含めていません", "前回の集計が古い", "11室", "根拠の照合待ち", "7室"]) assert.ok(text().includes(label), label);
+    box.querySelector("details").open = true;
+    wait = new Promise(resolve => {done = resolve;});
+    data = {patients: {...patients, posts: null}, work: {state: "missing"}, snapshot_at: 1800000000, observed_at: 1800004800};
+    const reloading = update.onclick();
+    await update.onclick();
+    assert.equal(reads, 2);
+    assert.equal(update.getAttribute("aria-busy"), "true");
+    done();
+    await reloading;
+    assert.equal(document.activeElement, update);
+    assert.equal(box.querySelector("details").open, true);
+    assert.match(text(), /作業集計の記録なし/);
+    assert.doesNotMatch(text(), /人数は.*前のデータ/);
+    assert.match(text(), /未取得/);
+    assert.equal(findAll(box, node => node.tagName === "progress").length, 1);
+    data = new Error(MARKUP);
+    await update.onclick();
+    assert.match(text(), /処理状況を取得できません/);
+    assert.doesNotMatch(text(), /onerror|解析待ち/);
+    data = {patients: {total: 0}, work: null};
+    await update.onclick();
+    assert.match(text(), /集計対象の患者はいません/);
+    assert.doesNotMatch(text(), /0 \/ 0/);
+    data = {patients, work};
+    const late = update.onclick();
+    here = false;
+    await late;
+    assert.doesNotMatch(text(), /解析待ち 1人/);
+    here = true;
+    const revoked = update.onclick();
+    hc.tenantAdmin = false;
+    await revoked;
+    assert.doesNotMatch(text(), /解析待ち 1人/);
+    const before = reads;
+    await make(() => true).load();
+    assert.equal(reads, before);
+    assert.deepEqual([...new Set(paths)], ["ops/model.progress"]);
+  } finally {
+    sandbox.api = savedAPI;
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
+async function checkModelPollVisibility() {
+  const before = new Set(listeners.visibilitychange), hidden = document.hidden;
+  const changed = () => (listeners.visibilitychange || []).filter(f => !before.has(f));
+  const hide = value => {document.hidden = value; for (const f of changed()) f();};
+  try {
+    await screen(async ({server, page}) => {
+      assert.equal(server.reads, 1);
+      hide(true);
+      await runTimers();
+      assert.equal(server.reads, 1, "a hidden comparison sends no polls");
+      hide(false);
+      await runTimers();
+      assert.equal(server.reads, 2, "one new read on return");
+      page.host.children[1].jobEnded();
+      await settle();
+      assert.equal(server.reads, 3, "manual refresh replaces the old timer");
+      await runTimers();
+      assert.equal(server.reads, 4);
+      hide(true);
+      page.current = false;
+      hide(false);
+      await runTimers();
+      assert.equal(server.reads, 4, "a previous screen stays closed");
+      assert.equal(changed().length, 0);
+    });
+  } finally {document.hidden = hidden;}
+}
+
+async function checkModelScreenCancellation() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, original = sandbox.api;
+  const controller = new AbortController(), current = Object.assign(() => !controller.signal.aborted, {signal: controller.signal});
+  const reads = new Map();
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    sandbox.api = (path, args, options) => {
+      reads.set(path, options?.signal);
+      return new Promise((resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error(MARKUP)), {once: true}));
+    };
+    const activity = vm.runInContext("llmStatusPanel", sandbox)(current);
+    const progress = vm.runInContext("modelProgressPanel", sandbox)(current);
+    const models = new Element("div");
+    const loading = Promise.all([activity.load(), progress.load(), vm.runInContext("showModelPanels", sandbox)(models, current)]);
+    assert.deepEqual([...reads.keys()].sort(), ["ops/llm.status", "ops/model.progress", "ops/model.runs", "ops/model.status"]);
+    for (const signal of reads.values()) assert.equal(signal, controller.signal);
+    controller.abort();
+    await loading;
+    for (const host of [activity.box, progress.box, models]) assert.doesNotMatch(content(host), /取得できません|onerror/);
+  } finally {
+    controller.abort();
+    sandbox.api = original;
+    Object.assign(hc, prior);
+  }
+}
+
 module.exports = [
+  collected("LLM稼働状況: 画面を離れたら4つの読み込みを中止", checkModelScreenCancellation),
+  collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),
+  collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
+  collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
+  collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
   collected("ローカルAI: 確認できなかった結果", checkUncheckedResult),

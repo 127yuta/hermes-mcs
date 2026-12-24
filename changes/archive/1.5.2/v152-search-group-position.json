@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "全体検索で種類を絞る前の位置に戻れるように変更",
+  "summary": "種類ごとの結果を確認して「すべての種類に戻る」を押すと、一覧で選んだボタンに戻ります。1種類で100件を超えるときは、一致した件数と表示中の件数が冒頭に並びます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "一覧に戻るだけなら再度の通信は発生しません。再検索に失敗した後に種類を変えても、古い結果が表示されないようにしました。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/search_all.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

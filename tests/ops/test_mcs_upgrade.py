@@ -565,16 +565,21 @@ def test_launcher_never_extracts_a_local_tag_that_origin_disproves(tmp_path, mon
         launcher.main(['--repo', str(repo), '--no-fetch', 'plan', '--to', 'v1.2.0'])
 
 
+def _config_rules(environment):
+    return {key: value for key, value in environment.items()
+            if key.startswith(('GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}
+
+
 def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, monkeypatch):
     launcher = _launcher()
-    monkeypatch.setenv('GIT_CONFIG_COUNT', '1')
-    monkeypatch.setenv('GIT_CONFIG_KEY_0', 'core.hooksPath')
-    monkeypatch.setenv('GIT_CONFIG_VALUE_0', '/tmp/synthetic-hooks')
+    monkeypatch.setenv('GIT_CONFIG_COUNT', '6')
+    monkeypatch.setenv('GIT_CONFIG_KEY_5', 'core.hooksPath')
+    monkeypatch.setenv('GIT_CONFIG_VALUE_5', '/tmp/synthetic-hooks')
     monkeypatch.setenv('GIT_SSH_COMMAND', 'synthetic-ssh')
     monkeypatch.setenv('https_proxy', 'http://127.0.0.1:9')
     env = launcher._git_environment()
-    assert env['GIT_CONFIG_COUNT'] == '0'
-    assert 'GIT_CONFIG_KEY_0' not in env and 'GIT_SSH_COMMAND' not in env and 'https_proxy' not in env
+    assert _config_rules(env) == launcher.RENAMED_ORIGIN_ENV
+    assert 'GIT_SSH_COMMAND' not in env and 'https_proxy' not in env
 
     captured = {}
 
@@ -583,13 +588,10 @@ def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, mo
         captured['env'] = environment
         return subprocess.CompletedProcess(argv, 0, '', '')
 
-    monkeypatch.setenv('GIT_CONFIG_COUNT', '1')
-    monkeypatch.setenv('GIT_CONFIG_KEY_0', 'core.hooksPath')
     monkeypatch.setattr(update_discovery.owned_process, 'run_owned', run)
     update_discovery.git(['status'], checkout=str(tmp_path), environment=dict(os.environ))
     assert captured['argv'][0] == '/usr/bin/git'
-    assert captured['env']['GIT_CONFIG_COUNT'] == '0'
-    assert 'GIT_CONFIG_KEY_0' not in captured['env']
+    assert _config_rules(captured['env']) == update_discovery.RENAMED_ORIGIN_ENV
 
 
 def test_launcher_and_update_git_read_the_named_repository(tmp_path, monkeypatch):

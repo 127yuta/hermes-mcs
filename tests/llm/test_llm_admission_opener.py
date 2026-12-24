@@ -13,6 +13,7 @@ import pytest
 import environment_diagnostics
 import llm_admission as adm
 import llm_admission_opener as opener
+import llm_switch
 import local_llm
 import mcs_util
 
@@ -38,6 +39,8 @@ def server(tmp_path, monkeypatch):
     root = tmp_path / "root"
     (root / "data").mkdir(parents=True)
     monkeypatch.setattr(mcs_util, "HOME", str(root))
+    # The opener looks for a managed model selection there; never the developer's own folder.
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path / "llm-switch")
     monkeypatch.setattr(local_llm, "_BROKERS", {})
     monkeypatch.setenv("MCS_LLM_ADMISSION", state.path)
     monkeypatch.setattr(adm, "_proc_started", lambda pid: "proc:1000")

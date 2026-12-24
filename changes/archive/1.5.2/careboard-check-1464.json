@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "体験版の印刷画面でアイコンの読み込み先を修正",
+  "summary": "サイトの途中の階層で体験版を開いたときも、印刷画面のアイコンを同じ配布先から読み込めます。訪問地図には、内容を確認した九州の道路データを使います。",
+  "upgrade": "利用者の操作は不要です。体験版の配布時に使う道路データは2026年12月23日版です。新しい版は検査を経て切り替えます。",
+  "details": [
+    "本番の画面や業務処理だけを変更した場合も、公開前に体験版を使って操作を確認します。検査用の小さな合成地図は公開しません。",
+    "PyodideとCPythonのライセンス原文をあらかじめ収め、配布のたびに照合します。配布物に含める原文は変わりません。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/demo.js",
+    "scripts/development/careboard_demo/build.py",
+    "scripts/development/careboard_demo/map_input.json",
+    ".github/workflows/careboard-check.yml"
+  ]
+}

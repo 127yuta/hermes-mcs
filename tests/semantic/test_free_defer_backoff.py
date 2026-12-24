@@ -24,6 +24,7 @@ import semantic_llm
 import semantic_runtime as runtime
 from semantic_policy import policy_fingerprint, runtime_config
 import semantic_transport
+import semantic_unsent_defers
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_cloud_testkit import cloud as cloud, rows as rows, snapshot as snapshot
 from semantic_testkit import _FakeJev, _cfg, _ledger, _llm, _message, _patient
@@ -698,10 +699,12 @@ def _refuse_heads(monkeypatch, kind):
                 "repeat_failed" if kind == "settled_repeat" else "repeat_unsettled")
         if kind == "read_locked":
             raise sqlite3.OperationalError("database is locked")
-        return "daily_cap"
+        return ("monthly_cap" if kind.endswith("lasting_stop")
+                else "circuit_open" if kind.endswith("provider_outage")
+                else "provider_monthly_cap" if kind.endswith("provider_cap") else "daily_cap")
 
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
-    if kind == "owned_send_wait":
+    if kind.startswith("owned_"):
         owns = cloud_request_guard.owns_member_request
         monkeypatch.setattr(cloud_request_guard, "owns_member_request", lambda db, **kw: (
             kw.get("target_id") in _CLOUD_HEADS or owns(db, **kw)))
@@ -710,7 +713,7 @@ def _refuse_heads(monkeypatch, kind):
 
 @pytest.mark.parametrize("cloud_only", [True, False])
 @pytest.mark.parametrize("kind", ["settled_repeat", "unsettled_repeat", "read_locked",
-                                  "owned_send_wait"])
+                                  "owned_send_wait", "owned_lasting_stop"])
 def test_real_cloud_unresolved_heads_yield_and_only_settled_repeats_wait(
         cloud, monkeypatch, kind, cloud_only):
     """Through the real run_due, _process_job, backlog_inference and
@@ -718,8 +721,9 @@ def test_real_cloud_unresolved_heads_yield_and_only_settled_repeats_wait(
     replaced: head jobs refused as cloud_unit_unresolved before any
     reservation hand their slot on, in the resident cloud-only lane
     (max_jobs=1) as in the mixed lane, and the tail is done in the same pass.
-    Only a verified repeat of a settled result (success or failure) waits
-    NOT_SENT_BACKOFF_S; a repeat whose earlier result is unsettled, a locked
+    Only a verified repeat of a settled result (success or failure) and an
+    owned member's stop that waiting does not lift (a month's cap, not a
+    day's) wait NOT_SENT_BACKOFF_S; a repeat whose earlier result is unsettled, a locked
     read or an owned member's send wait may clear by itself and keeps the
     minute.
 
@@ -760,7 +764,7 @@ def test_real_cloud_unresolved_heads_yield_and_only_settled_repeats_wait(
     assert out["done"] == 1 and _row(led, tail)["state"] == "done"
     assert sent    # only the tail reached the provider
     assert not [r for r in rows(led, "cloud_usage_reserve") if r["message_id"] in _CLOUD_HEADS]
-    wait = semantic_drain.NOT_SENT_BACKOFF_S if kind == "settled_repeat" else 60
+    wait = semantic_drain.NOT_SENT_BACKOFF_S if kind in ("settled_repeat", "owned_lasting_stop") else 60
     metrics = {m["job_id"]: m for m in out["job_metrics"]}
     for job_id in heads:
         metric, row = metrics[job_id], _row(led, job_id)
@@ -768,12 +772,217 @@ def test_real_cloud_unresolved_heads_yield_and_only_settled_repeats_wait(
         assert metric["retry_reason"] == "cloud_unit_unresolved"
         assert row["state"] == "pending" and row["attempts"] == 0
         assert row["next_try"] == row["updated_at"] + wait
+        if kind == "owned_lasting_stop":
+            # the stop may lift (a new month), so its waits never end the job as failed
+            assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
     if kind == "settled_repeat":
         # a re-seed after an input change makes the hold due again
         led.save_messages([_message(_CLOUD_HEADS[0], body="合成の別本文です。")])
         led.semantic_seed(1, [_CLOUD_HEADS[0]], {"source": "history_import"})
         row = _row(led, heads[0])
         assert row["state"] == "pending" and row["next_try"] <= time.time()
+
+
+@pytest.fixture
+def refused_unowned(cloud, monkeypatch):
+    """Two due heads without a paid unit and a sendable tail behind them, served by the cloud-only lane."""
+    led, cfg, _, _ = cloud
+    cfg.clear()
+    cfg.update({**_cfg("shadow", job_budget_seconds=1260),
+                "cloud_llm": {"mode": "on", "project_ids": [1]}})
+    monkeypatch.setattr(semantic_transport, "llm_chat", _no_local_model)
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+    _answer_every_send(monkeypatch)
+    for mid in (_CLOUD_HEADS[1], _CLOUD_TAIL):
+        led.save_messages([_message(mid)])
+        led.semantic_seed(1, [mid], {"source": "history_import"})
+    snapshot(led)
+
+    def drain():
+        with legacy_cloud_routes():
+            return semantic_drain.run_due(led, cfg, {"errors": []}, time.monotonic() + 1200,
+                                          jev_client=_FakeJev(), lane="backlog",
+                                          max_jobs=1, cloud_only=True)
+    return led, drain
+
+
+@pytest.mark.parametrize("arrival", [True, False])
+def test_an_owned_lasting_stop_never_hides_a_new_arrival(jobs_db, monkeypatch, arrival):
+    """The hour would hide the job from the realtime lane too, which no member hold binds."""
+    held = _job(jobs_db, 100, eligible=arrival)
+    _processor(monkeypatch, code='cloud_unit_unresolved',
+               extra={'unsent_settled': True, 'unsent_stopped': True})
+    _run(jobs_db)
+    row = _row(jobs_db, held)
+    assert row['next_try'] == row['updated_at'] + (60 if arrival else semantic_drain.NOT_SENT_BACKOFF_S)
+
+
+def _asked(seen):
+    """The refused members in the order they were served, one entry per pass."""
+    return [mid for n, mid in enumerate(seen) if n == 0 or seen[n - 1] != mid]
+
+
+def test_unowned_lasting_stop_waits_only_in_the_cloud_lane(refused_unowned, monkeypatch):
+    """Before the hold the refused job's next_try moved, which hid it from the local
+    lanes too, and the cloud-only lane selected the same head again a minute later."""
+    led, drain = refused_unowned
+    seen = _refuse_heads(monkeypatch, "lasting_stop")
+    heads = [_job_id(led, mid) for mid in _CLOUD_HEADS]
+    before = [tuple(_row(led, job_id)) for job_id in heads]
+
+    def local_view():
+        return {row["job_id"] for row in semantic_due_selection._select_due(
+            led, "backlog", ("semantic",), False, 8)[0]}
+    assert set(heads) <= local_view()
+    outs = [drain() for _ in range(3)]
+    assert _asked(seen) == list(_CLOUD_HEADS)              # one refusal each, then the job behind them
+    assert [out["done"] for out in outs] == [0, 0, 1] and outs[0]["deferred"] == 1
+    assert [out.get("send_stops") for out in outs] == [{"monthly_cap": 1}, {"monthly_cap": 1}, None]
+    assert semantic_due_selection._cloud_held_count() == 2
+    assert [tuple(_row(led, job_id)) for job_id in heads] == before
+    assert set(heads) <= local_view()
+    asked = len(seen)
+    for _ in range(3):                             # an idle re-read ranks them, the hold keeps them out
+        drain()
+    assert len(seen) == asked
+    # a row written again is asked again at once
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET updated_at=updated_at+1 WHERE job_id=?", (heads[0],))
+    drain()
+    assert _asked(seen) == [*_CLOUD_HEADS, _CLOUD_HEADS[0]]
+
+
+def test_unowned_lasting_stop_is_asked_again_within_the_hour(refused_unowned, monkeypatch):
+    led, drain = refused_unowned
+    seen = _refuse_heads(monkeypatch, "lasting_stop")
+    drain()
+    ends, _written = semantic_due_selection._cloud_selection_progress["held"][_job_id(led, _CLOUD_HEADS[0])]
+    wait = ends - time.monotonic()
+    ttl = semantic_due_selection._CLOUD_SELECTION_TTL_S
+    assert 0 < wait <= semantic_drain.NOT_SENT_BACKOFF_S - ttl
+    for _ in range(3):
+        drain()
+    held = semantic_due_selection._cloud_selection_progress["held"]
+    held.update({job_id: (0.0, written) for job_id, (_end, written) in held.items()})
+    drain()
+    assert _asked(seen) == [*_CLOUD_HEADS, _CLOUD_HEADS[0]]
+
+
+def _take_over(monkeypatch):
+    """Another provider would take new work over from the stopped one."""
+    monkeypatch.setattr(cloud_policy, "_failover_judge", lambda *args, **kwargs: True)
+
+
+@pytest.mark.parametrize("stop", ["provider_cap", "provider_outage"])
+@pytest.mark.parametrize("owned", [False, True])
+def test_only_a_lasting_stop_of_the_same_provider_takes_the_long_wait(refused_unowned, monkeypatch, owned, stop):
+    """New work keeps the minute: its next pass may send through the other provider. A second
+    refusal by the same provider in the next pass shows that it does not move, yet an outage
+    of that provider may end within minutes."""
+    led, drain = refused_unowned
+    _take_over(monkeypatch)
+    seen = _refuse_heads(monkeypatch, "owned_" + stop if owned else stop)
+    head = _job_id(led, _CLOUD_HEADS[0])
+
+    def only_head_due():
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET next_try=CASE WHEN job_id=? THEN 0 ELSE ? END",
+                           (head, time.time() + 9000))
+        return tuple(_row(led, head))
+    only_head_due()
+    # saves what precedes the refused call, then forgets that pass
+    drain()
+    semantic_due_selection._cloud_selection_progress["refused"].clear()
+    only_head_due()
+    first = drain()
+    row = _row(led, head)
+    assert first["send_stops"] == {"provider_failover": 1} and "stops_held" not in first
+    assert row["next_try"] == row["updated_at"] + 60
+    before = only_head_due()
+    del seen[:]
+    second = drain()
+    row = _row(led, head)
+    assert set(seen) == {_CLOUD_HEADS[0]}
+    assert second["deferred"] == 1 and second["send_stops"] == {"provider_failover": 1}
+    assert second.get("stops_held", 0) == (stop == "provider_cap")
+    if stop == "provider_outage":
+        assert row["next_try"] == row["updated_at"] + 60
+        assert semantic_due_selection._cloud_held_count() == 0
+    elif owned:
+        assert row["next_try"] == row["updated_at"] + semantic_drain.NOT_SENT_BACKOFF_S
+        assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
+    else:
+        assert tuple(row) == before
+        del seen[:]
+        for _ in range(3):
+            drain()
+        assert not seen and semantic_due_selection._cloud_held_count() == 1
+
+
+@pytest.mark.parametrize("preassessed", [False, True])
+def test_an_unowned_lasting_stop_first_ends_a_counted_run_of_unsent_defers(
+        refused_unowned, monkeypatch, preassessed):
+    """The hold writes nothing, so a run left in the payload would go on counting after it."""
+    led, drain = refused_unowned
+    head = _job_id(led, _CLOUD_HEADS[0])
+
+    def only_head_due():
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET next_try=CASE WHEN job_id=? THEN 0 ELSE ? END",
+                           (head, time.time() + 9000))
+
+    if preassessed:
+        # Save the assessment before the lasting stop without creating a cloud-only hold.
+        _refuse_heads(monkeypatch, "daily_wait")
+        only_head_due()
+        assert drain()["job_metrics"][0]["jev_requests"] > 0
+    _refuse_heads(monkeypatch, "lasting_stop")
+    payload = runtime.parse_payload(_row(led, head))
+    payload[semantic_unsent_defers.PAYLOAD_KEY] = {"key": "synthetic-run", "count": 3}
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                       (json.dumps(payload, ensure_ascii=False, sort_keys=True), head))
+    only_head_due()
+    out = drain()
+    metric, = out["job_metrics"]
+    assert metric["job_id"] == head and (metric["jev_requests"] == 0) == preassessed
+    assert out["send_stops"] == {"monthly_cap": 1}
+    row = _row(led, head)
+    assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
+    # A fresh Jev spend still takes the ordinary hourly backoff, even when clearing the counter.
+    wait = 60 if preassessed else semantic_drain.NOT_SENT_BACKOFF_S
+    assert row["state"] == "pending" and row["attempts"] == 0 and row["next_try"] == row["updated_at"] + wait
+    assert semantic_due_selection._cloud_held_count() == 0
+    only_head_due()
+    before = tuple(_row(led, head))
+    assert drain()["stops_held"] == 1
+    assert tuple(_row(led, head)) == before and semantic_due_selection._cloud_held_count() == 1
+
+
+@pytest.mark.parametrize("change", ["provider", "generation", "outcome"])
+def test_only_consecutive_refusals_of_one_input_by_one_provider_count(monkeypatch, change):
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", {})
+    job = {"job_id": 1, "payload": json.dumps({"generation": "g1"})}
+    semantic_due_selection._note_failover_refusal(job, "anthropic")
+    assert semantic_due_selection._failover_refusal(job) == "anthropic"
+    if change == "generation":
+        job = {**job, "payload": json.dumps({"generation": "g2"})}
+    else:
+        semantic_due_selection._note_failover_refusal(job, "openai" if change == "provider" else None)
+    assert semantic_due_selection._failover_refusal(job) != "anthropic"
+
+
+def test_unowned_daily_cap_keeps_the_minute_wait(refused_unowned, monkeypatch):
+    led, drain = refused_unowned
+    seen = _refuse_heads(monkeypatch, "daily_wait")
+    head = _job_id(led, _CLOUD_HEADS[0])
+    drain()                                        # pays the Jev assessment before the refused call
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (head,))
+    drain()
+    row = _row(led, head)
+    assert set(seen) == {_CLOUD_HEADS[0]}
+    assert row["state"] == "pending" and row["next_try"] == row["updated_at"] + 60
 
 
 def test_every_target_of_a_thread_waiting_on_the_worker_waits_an_hour(tmp_path, monkeypatch):

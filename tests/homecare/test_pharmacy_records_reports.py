@@ -1,6 +1,9 @@
 """構造化薬歴と報告: 下書き・確定の権限・必須・訂正版・提供の記録 — 完全合成。"""
+import json
+
 import pytest
 
+import homecare_api
 import homecare_catalog
 import homecare_records
 import homecare_store
@@ -219,6 +222,27 @@ def test_only_one_actual_provision_of_a_confirmed_report(world, monkeypatch):
         provide(result["version"], provided_method="hand")
     saved = records_reports.reports_of_patient(db, pid)[0]
     assert saved["provided_note"] == "合成の記録" and saved["provided_method"] == "fax"
+
+
+def test_a_repeated_provision_reaches_the_screen_as_already_provided(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の記録"},
+                                        actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+        report = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", actor=clerk)
+        report = records_reports.confirm_report_tx(db, REGISTRY, report["report_id"], expected_version=report["version"],
+                                                   actor=pharmacist)
+
+    def provide(version):
+        return homecare_api.write(db, "pharmacy/report.provided", {
+            "actor": clerk, "id": report["report_id"], "expected_version": version,
+            "values": {"provided_method": "fax", "provided_on": "2020-01-01"}}, registry=REGISTRY, allowed=None)["record"]
+
+    provided = provide(report["version"])
+    with pytest.raises(homecare_store.Conflict) as refused:
+        provide(provided["version"])
+    assert homecare_api.error_body(refused.value) == {"error": "already_provided"}
 
 
 def test_field_limits_follow_the_ledger(world):
@@ -465,3 +489,163 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
     assert printed["visit"]["version"] < refreshed["visit"]["version"]
     assert printed["html"] == refreshed["html"] and printed["digest"] == refreshed["digest"]
     assert write("report.provided", refreshed, values=values)["version"] == 3
+
+
+def test_a_field_added_to_the_record_leaves_old_form_reports_as_they_were(world):
+    """訪問記録に欄が増えても、旧い様式の報告の写し・本文・digest・元との違いは11欄のまま。"""
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認",
+                                            "adherence": "合成の服用"}, actor=pharmacist)
+        rec = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"], actor=pharmacist)
+        saved = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "physician", actor=clerk)
+    before = records_reports.render_report_html(db, saved["report_id"])
+    snapshot = db.execute("SELECT snapshot_json FROM pharmacy_reports WHERE report_id=?", (saved["report_id"],)).fetchone()[0]
+    assert set(json.loads(snapshot)) == set(records_reports.REPORT_FIELDS) | {"leftover_none"}
+    with homecare_store.transaction(db):
+        rec = records_reports.correct_tx(db, rec["record_id"],
+                                         {"patient_specific": "合成の確認", "adherence": "合成の服用",
+                                          "contact_team": "合成の連絡", "contact_physician": "合成の提案",
+                                          "adverse_event": "unknown", "leftover_adjustment": "needed"},
+                                         reason="合成の理由", expected_version=rec["version"], actor=pharmacist)
+    assert rec["contact_team"] == "合成の連絡"
+    after = records_reports.render_report_html(db, saved["report_id"])
+    assert before["html"] == after["html"]
+    assert snapshot == db.execute("SELECT snapshot_json FROM pharmacy_reports WHERE report_id=?",
+                                  (saved["report_id"],)).fetchone()[0]
+    with homecare_store.transaction(db):
+        confirmed = records_reports.confirm_report_tx(db, REGISTRY, saved["report_id"], expected_version=1,
+                                                     expected_digest=before["digest"], actor=pharmacist)
+    assert confirmed["status"] == "confirmed"
+    assert (after["fields"], after["digest"], after["source_changed"]) == (before["fields"], before["digest"], False)
+    with homecare_store.transaction(db):
+        fresh = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", actor=clerk)
+    stored = db.execute("SELECT snapshot_json FROM pharmacy_reports WHERE report_id=?", (fresh["report_id"],)).fetchone()
+    assert sorted(json.loads(stored[0])) == sorted((*records_reports.REPORT_FIELDS, "leftover_none"))
+    assert "合成の連絡" not in records_reports.render_report_html(db, fresh["report_id"])["html"]
+
+
+def test_old_editors_preserve_new_fields_and_corrections_keep_the_original(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    extra = {"contact_physician": "合成の提案", "contact_team": "合成の連絡",
+             "adverse_event": "unknown", "leftover_adjustment": "needed"}
+    old = {"patient_specific": "合成の確認"}
+    with homecare_store.transaction(db):
+        draft = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, **extra}, actor=clerk)
+        key = draft["record_id"]
+        edited = records_reports.update_tx(db, key, old, expected_version=1, actor=clerk)
+        confirmed = records_reports.confirm_tx(db, REGISTRY, key, expected_version=2, actor=pharmacist)
+        fixed = records_reports.correct_tx(db, key, {"patient_specific": "合成の再確認"}, reason="合成の訂正",
+                                           expected_version=3, actor=pharmacist)
+        cleared = records_reports.correct_tx(db, key, {**old, **dict.fromkeys(extra, "")}, reason="合成の取消",
+                                             expected_version=4, actor=pharmacist)
+    for row in (draft, edited, confirmed, fixed):
+        assert {k: row[k] for k in extra} == extra
+    assert all(cleared[k] == "" for k in extra)
+    revisions = db.execute("SELECT snapshot_json FROM pharmacy_visit_record_revisions WHERE record_id=?", (key,)).fetchall()
+    assert len(revisions) == 2
+    for revision in revisions:
+        assert extra.items() <= json.loads(revision[0]).items()
+
+
+@pytest.mark.parametrize("key,value", [("adverse_event", "none"), ("adverse_event", False),
+                                       ("leftover_adjustment", "no"), ("leftover_adjustment", None),
+                                       ("contact_team", "あ" * 1001), ("contact_physician", "あ" * 1001)])
+def test_invalid_record_fields_are_refused_before_storage(world, key, value):
+    db, _pharmacist, clerk, pid, visit_id = world
+    with pytest.raises(homecare_records.InvalidFields) as error, homecare_store.transaction(db):
+        records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, key: value}, actor=clerk)
+    assert error.value.fields == [key]
+
+
+def test_memo_request_bound_to_staff_visit_and_success(world):
+    import json
+    import homecare_memos
+    import pharmacy_memo_draft
+
+    db, pharmacist, clerk, patient, visit = world
+    other = homecare_visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": pharmacist,
+        "kind": "pharmacy.home_visit", "visit_date": "2026-12-11", "start_time": "10:00"}, actor=pharmacist)
+    memo = homecare_memos.add(db, visit, "合成メモ", actor=clerk)
+    with homecare_store.transaction(db):
+        homecare_store.audit(db, clerk, "inference.request", memo["memo_id"], None,
+                             {"purpose": pharmacy_memo_draft.CODE})
+        request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    def create(actor, target):
+        return homecare_api.write(db, "pharmacy/visit-record.create",
+            {"actor": actor, "inference_request": request, "values": {"patient_id": patient, "visit_id": target,
+             "patient_specific": "合成確認"}}, registry=REGISTRY, allowed=None)["record"]
+
+    with pytest.raises(homecare_records.InvalidFields):
+        create(clerk, visit)
+    with homecare_store.transaction(db):
+        homecare_store.audit(db, clerk, "inference.result", memo["memo_id"], None,
+                             {"request": request, "state": "done"})
+    for actor, target in ((pharmacist, visit), (clerk, other["visit_id"])):
+        with pytest.raises(homecare_records.InvalidFields):
+            create(actor, target)
+    record = create(clerk, visit)
+    with homecare_store.transaction(db):
+        records_reports.update_tx(db, record["record_id"], record, expected_version=1, actor=clerk,
+                                  inference_request=request)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=2, actor=pharmacist)
+    events = [json.loads(r[0]) for r in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
+    assert [e["inference_request"] for e in events[:2]] == [request, request]
+    assert events[-1]["inference_requests"] == [request]
+
+
+def test_visit_draft_decisions_bound_once_without_text(world):
+    import homecare_memos
+
+    db, actor, other, patient, visit = world
+    memo = homecare_memos.add(db, visit, "合成のメモ", actor=actor)
+
+    def completed(purpose, target):
+        homecare_store.audit(db, actor, "inference.request", target, None, {"purpose": purpose})
+        key = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        homecare_store.audit(db, actor, "inference.result", target, None, {"request": key, "state": "done"})
+        return key
+
+    with homecare_store.transaction(db):
+        first = completed("pharmacy.visit_memo", memo["memo_id"])
+        second = completed("pharmacy.visit_conversation", visit)
+        wrong = completed("pharmacy.visit_conversation", visit + 1)
+        decisions = [{"request": first, "fields": {"storage": "edited"}},
+                     {"request": second, "fields": {"storage": "accepted", "points": "rejected"}}]
+        values = {"visit_id": visit, "patient_id": patient, "patient_specific": "合成の確認", "storage": "合成の本文"}
+        for who, items in ((other, decisions), (actor, [dict(decisions[1], request=wrong)]),
+                           (actor, [decisions[1]] * 2), (actor, [dict(decisions[1], text="混入")]),
+                           (actor, [dict(decisions[0], inserted=True)]),
+                           (actor, [dict(decisions[1], inserted=1)]),
+                           (actor, [dict(decisions[1], inserted=False)]),
+                           (actor, [dict(decisions[1], fields={"interactions": "accepted"})])):
+            with pytest.raises(homecare_records.InvalidFields):
+                records_reports.create_tx(db, values, actor=who, inference_request=items)
+        record = records_reports.create_tx(db, values, actor=actor, inference_request=decisions)
+        records_reports.update_tx(db, record["record_id"], values, expected_version=1, actor=actor,
+                                  inference_request=decisions)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=2, actor=actor)
+    events = [json.loads(r[0]) for r in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
+    assert events[0]["inference_decisions"] == {"pharmacy.visit_memo": decisions[0],
+                                                "pharmacy.visit_conversation": decisions[1]}
+    assert "inference_decisions" not in events[1]
+    assert events[-1]["inference_requests"] == [first, second]
+    assert "合成の本文" not in str(events)
+
+
+def test_declined_draft_does_not_count_as_used(world):
+    db, actor, _, patient, visit = world
+    with homecare_store.transaction(db):
+        homecare_store.audit(db, actor, "inference.request", visit, None, {"purpose": "pharmacy.visit_conversation"})
+        key = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        homecare_store.audit(db, actor, "inference.result", visit, None, {"request": key, "state": "done"})
+        rec = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient, "patient_specific": "合成確認"},
+                                        actor=actor, inference_request=[{"request": key, "fields": {"points": "rejected"}}])
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=actor)
+    events = [json.loads(r[0]) for r in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
+    assert "inference_decisions" in events[0] and "inference_request" not in events[0]
+    assert "inference_requests" not in events[-1]

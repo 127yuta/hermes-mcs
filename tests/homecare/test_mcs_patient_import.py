@@ -24,6 +24,7 @@ import homecare_records as records
 import homecare_scope
 import homecare_store
 import homecare_visits
+from homecare_testkit import old_row
 import ledger
 import local_chat_homecare
 import patient_channels
@@ -131,7 +132,7 @@ class PatientImportTest(unittest.TestCase):
         patient, = records.patient_list(self.db)
         self.assertEqual((patient["name"], patient["status"], patient["phone"], patient["version"]),
                          ("合成 修正", "suspended", "000-0000", 3))
-        self.assertEqual(links.project_of(self.db, pid), 2)
+        self.assertEqual(links.projects_of(self.db, pid), [2, 1])
         reviewed = links.history(self.db, pid)[0]["link_id"]
         links.check_history(self.db, pid, reviewed)
         links.unlink(self.db, pid, 2, actor=staff)
@@ -316,7 +317,7 @@ class PatientImportTest(unittest.TestCase):
         self.assertNotEqual(patient, manual)
         self.assertEqual(links.projects_of(self.db, patient), [1, 2])
         self.assertEqual(len(records.patient_list(self.db)), 2)
-        self.assertIsNone(links.project_of(self.db, manual))
+        self.assertEqual(links.projects_of(self.db, manual), [])
 
     def test_manual_link_pins_only_the_selected_room_before_first_import(self):
         actor = self.staff()
@@ -695,8 +696,7 @@ class PatientImportTest(unittest.TestCase):
         with closing(homecare_store.connect(db_path, [old])) as db:
             actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
             for project in (1, 2):
-                patient = records.create(db, "patient", {"name": "合成 既存", "phone": "000"},
-                                         actor=actor, registry=REGISTRY)["patient_id"]
+                patient = old_row(db, "patients", name="合成 既存", phone="000")
                 links.link(db, patient, project, actor=actor)
             links.unlink(db, 2, 2, actor=actor)
             self.assertEqual(links.current_rows(db, rooms=[room(1, "group", chart=None)]), [])
@@ -719,9 +719,7 @@ class PatientImportTest(unittest.TestCase):
         path = self.root / "previous.db"
         old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
         with closing(homecare_store.connect(path, [old])) as db:
-            actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
-            pid = records.create(db, "patient", {"name": "合成 花子", "phone": "000"},
-                                 actor=actor, registry=REGISTRY)["patient_id"]
+            pid = old_row(db, "patients", name="合成 花子", phone="000")
             db.executemany("INSERT INTO mcs_patient_channels VALUES(?,90,?,?,1.0)",
                            [(1, "medical", pid), (2, "patient", None)])
             before = links.history(db, pid)
@@ -753,7 +751,7 @@ class PatientImportTest(unittest.TestCase):
                 expected = [row for row in current if row["patient_id"] == pid]
                 self.assertEqual(links.current_rows(self.db, patient_id=pid), expected)
                 self.assertEqual(links.projects_of(self.db, pid), [row["project_id"] for row in expected])
-                self.assertEqual(links.project_of(self.db, pid), links.current(self.db).get(pid))
+                self.assertEqual(next(iter(links.projects_of(self.db, pid)), None), links.current(self.db).get(pid))
                 for project in (11, 12, 31, 41, 51):
                     self.assertEqual(links.reserved_rows(self.db, project=project, patient_id=pid),
                                      [row for row in expected if row["project_id"] == project])

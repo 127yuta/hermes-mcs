@@ -65,6 +65,7 @@ def definition_fingerprint(*, target_version=None, inference_target=inference.CU
          for function in (stats_contract.message_scope_sql, stats_contract.resolve_scope,
                           stats_contract.parse_timestamp, extract_quality.completeness_resolved,
                           inference.read_version, inference._valid_version, inference._target_version,
+                          inference._version_path, inference.version_syntax_pred, inference.version_has_nul_pred,
                           mcs_queries.current_meta_pred, mcs_queries.valid_meta_pred,
                           strict_json, valid_hash)]
     contracts.extend((("audit_target_version", _target_version(target_version)),

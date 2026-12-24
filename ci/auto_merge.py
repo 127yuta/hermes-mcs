@@ -61,6 +61,8 @@ class GitHubAPI:
         self.token = token
         self.repo = repo
         self.opener = build_opener(_NoProxy, _NoRedirect)
+        # Per controller only. Keep bytes, not a dictionary a caller could mutate.
+        self._validators: dict[str, tuple[str, bytes]] = {}
 
     def request(self, method: str, path: str, body: dict | None = None):
         path = path.lstrip("/")
@@ -82,20 +84,47 @@ class GitHubAPI:
                 "X-GitHub-Api-Version": API_VERSION,
             },
         )
+        revalidate = method == "GET" and data is None
+        if not revalidate:
+            self._validators.clear()
+        saved = self._validators.pop(url, None)
+        if saved:
+            request.add_header("If-None-Match", saved[0])
         try:
             with self.opener.open(request, timeout=30) as response:
                 payload = response.read()
+                headers = response.headers
         except HTTPError as exc:
-            message = exc.read().decode("utf-8", errors="replace")
-            raise GitHubAPIError(f"GitHub REST {method} {path}: HTTP {exc.code}: {message}") from exc
+            # Every read still goes to GitHub, including the checks immediately
+            # before a merge or retry. Only a validated 304 can reuse an answer.
+            with exc:
+                headers = exc.headers
+                if exc.code == 304 and saved and headers is not None and headers.get("ETag", saved[0]) == saved[0]:
+                    payload = saved[1]
+                else:
+                    message = exc.read().decode("utf-8", errors="replace")
+                    raise GitHubAPIError(f"GitHub REST {method} {path}: HTTP {exc.code}: {message}") from exc
         except URLError as exc:
             raise GitHubAPIError(f"GitHub REST {method} {path}: {exc}") from exc
         if not payload:
             return None
         try:
-            return json.loads(payload)
+            result = json.loads(payload)
         except ValueError as exc:
             raise GitHubAPIError(f"GitHub REST {method} {path}: invalid JSON response") from exc
+        if revalidate and len(payload) <= 256 * 1024:
+            self._remember(url, headers, payload)
+        return result
+
+    def _remember(self, url, headers, payload):
+        """Bound retention to 16 small responses and respect every no-store directive."""
+        if any("no-store" in value.lower() for value in headers.get_all("Cache-Control", [])):
+            return
+        tag = headers.get("ETag", "")
+        if re.fullmatch(r'(?:W/)?"[!#-~]{1,256}"', tag):
+            if len(self._validators) >= 16:
+                del self._validators[next(iter(self._validators))]
+            self._validators[url] = tag, payload
 
     def get(self, path: str):
         return self.request("GET", path)
@@ -500,6 +529,13 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
               "dispatched": [workflow for workflow in POST_MERGE_WORKFLOWS if workflow not in errors]}
     if errors:
         result["reason"] = "; ".join(f"{workflow}: {error}" for workflow, error in errors.items())
+    # GITHUB_TOKEN cannot rely on a second push or workflow_run. Keep this optional check
+    # separate from the existing post-merge reports, including their failure notifications.
+    try:
+        api.post(_repo_path(repo, "actions/workflows/careboard-check.yml/dispatches"),
+                 {"ref": default_branch, "inputs": {"merged_main": "true"}})
+    except (GitHubAPIError, OSError, ValueError):
+        print("warning: could not start the independent care-board check", file=sys.stderr)
     return result
 
 
@@ -869,7 +905,9 @@ def run_controller(api, repo: str, default_branch: str, *, automation_enabled: b
                 results.append({"pr": number, "action": "wait", "reason": "PR head changed"})
                 continue
             _clear_stale_owner_label(api, current, repo)
-            _, review_reason = human_approval(api, current, repo, _sha(current))
+            # This pass only reports outstanding requests. merge_pr checks the
+            # actual approval and permissions again against the current head.
+            _, review_reason = _latest_formal_reviews(api, current, repo)
             if review_reason == "outstanding changes requested":
                 _actionable_notification(api, repo, number, _sha(current), "changes-requested",
                                          f"PR #{number} に未解決の CHANGES_REQUESTED review があります。review を解決してから再評価します。")

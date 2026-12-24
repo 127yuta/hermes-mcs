@@ -12,6 +12,7 @@ import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
 import cloud_inference
+import inference_baseline
 import inference_dependency_loss as dependency_loss
 import patient_context_artifacts as context_artifacts
 from clinical_chunking import PLAN_VERSION
@@ -97,9 +98,8 @@ CALL_SECONDS = 300
 # edit that keeps that output keeps the generation, so stored scans and overviews
 # stay current across releases. tests/patients/test_context_contract_split.py
 # makes every edit of the bound modules state which of the two it is.
-# Scan generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1),
-# so fixes that change what a scan stores have kept generation 5 and recorded its
-# digest again instead of raising it.
+# Scan generation 5 shipped in v1.5.0. Its digest may change only for edits that
+# preserve what a scan stores.
 SCAN_GENERATION = 5
 SUMMARY_GENERATION = 1
 
@@ -352,7 +352,11 @@ def _drop_kept_tx(db, pid):
     rows = _overview_rows(db, pid)
     if len(rows) < 2 or rows[0][2].get("published") is True or rows[1][2].get("published") is not True:
         return False
-    db.execute("DELETE FROM artifacts WHERE artifact_id=?", (rows[1][0],))
+    prior = db.execute("DELETE FROM artifacts WHERE artifact_id=? RETURNING *", (rows[1][0],)).fetchone()
+    if prior is None:
+        raise RuntimeError("patient_context_write_unverified")
+    witness = inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, pid, prior)
+    inference_baseline.verify_tx(db, witness)
     return True
 
 
@@ -394,6 +398,22 @@ def _stored_unit_key(meta, chunk_span):
                      _local_producer(meta), meta["source_occurrence"])
 
 
+# What an audit, its hold or a retry records on a scan row. The rest of the row is the scan's own result.
+_scan_audit_fields = frozenset((
+    "audited", "audited_chunks_sig", "source_quality_audit_key", "source_quality_state",
+    "quality_state", "quality_hold_key", "quality_repeats", "quality_reask_at", "quality_refused_sig",
+    "failure", "failure_breakdown", "failure_at", "held", "attempts", "next_try",
+    "checks", "retry_generation", "retry_model", "same_reason", "same_reason_streak"))
+
+
+def _same_scan(saved, content):
+    """Whether ``content`` only updates the audit state of a completed scan and can be retained in its place.
+
+    A row that now fails or is held is never retained later, so writing one still displaces the scan."""
+    return inference_baseline.scan_completed(content) and all(
+        saved.get(key) == content.get(key) for key in (saved.keys() | content.keys()) - _scan_audit_fields)
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -406,16 +426,39 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
                       + current_meta_pred("meta", target=CURRENT_VERSION)
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.backend_slot') END=?" if kind == SCAN else "")
-                      + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else ""),
+                      + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else "")
+                      + (" RETURNING *" if kind in (KIND, SCAN) else ""),
                       (keep, *kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
                        *([meta["chunk_key"]] if kind == CHUNK else [])))
+    witness = None
+    if kind in (KIND, SCAN):
+        archive = inference_baseline.OVERVIEW if kind == KIND else inference_baseline.SCAN
+        witness = inference_baseline.retain_context_tx(
+            ledger.db, archive, pid, deleted.fetchall(),
+            rewritten=None if kind == KIND else lambda saved: _same_scan(saved, content))
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
+    inference_baseline.verify_tx(ledger.db, witness)
     if write_count is not None:
         if deleted.rowcount < 0:
             raise ValueError("patient_context_source_adoption_changed")
-        write_count[0] += deleted.rowcount + 1
+        write_count[0] += deleted.rowcount + 1 + int(witness is not None and witness["inserted"])
+    elif not _adoption_artifact_matches(ledger.db, artifact_id, kind, pid, mid, content, meta):
+        raise RuntimeError("patient_context_write_unverified")
     return artifact_id
+
+
+def _retire_source_tx(db, pid, scope, params):
+    """Preserve the original rows before retirement changes their metadata."""
+    if not db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    rows = db.execute("SELECT * FROM artifacts " + scope + " ORDER BY artifact_id DESC", params).fetchall()
+    witnesses = inference_baseline.retain_source_tx(db, pid, rows)
+    changed = db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) " + scope, params)
+    if changed.rowcount != len(rows):
+        raise RuntimeError("patient_context_write_unverified")
+    for witness in witnesses:
+        inference_baseline.verify_tx(db, witness)
 
 
 def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
@@ -423,16 +466,13 @@ def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
 
     Local work replaced their paid requests, so their receipts can never verify again. The
     rows stay as invalidated history, like the scan rows of a source that changed."""
-    if not ledger.db.in_transaction:
-        raise RuntimeError("patient_context_source_transaction_required")
-    ledger.db.execute(
-        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+    scope = (
         "WHERE kind IN (?,?) AND project_id=? AND message_id IS ? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? "
         "AND json_extract(meta,'$.source_sig') IS ? AND json_type(meta,'$.provider')='object' "
-        "AND json_extract(meta,'$.invalidated') IS NOT 1 END",
-        (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
+        "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
+    _retire_source_tx(ledger.db, pid, scope, (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
 
 
 def _retire_local_unit_tx(ledger, pid, unit_key):
@@ -440,14 +480,11 @@ def _retire_local_unit_tx(ledger, pid, unit_key):
 
     A local unit is free to run again. The rows stay as invalidated history until the unit's
     next save replaces every row of its key (:func:`_save_source_chunk_tx`)."""
-    if not ledger.db.in_transaction:
-        raise RuntimeError("patient_context_source_transaction_required")
-    ledger.db.execute(
-        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+    scope = (
         "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') IS ? "
-        "AND json_type(meta,'$.provider') IS NULL AND json_extract(meta,'$.invalidated') IS NOT 1 END",
-        (CHUNK, pid, unit_key))
+        "AND json_type(meta,'$.provider') IS NULL AND json_extract(meta,'$.invalidated') IS NOT 1 END")
+    _retire_source_tx(ledger.db, pid, scope, (CHUNK, pid, unit_key))
 
 
 def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta):
@@ -463,9 +500,11 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=?", (CHUNK, pid, unit_key))]
     loss_snapshot = dependency_loss.capture_tx(ledger.db, pid, mid, artifact_ids=replaced_ids,
         **({"source_key": source_key} if isinstance(source_key, str) else {})) if replaced_ids else None
-    ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND "
+    displaced = ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
-        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=?", (CHUNK, pid, unit_key))
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? RETURNING *",
+        (CHUNK, pid, unit_key)).fetchall()
+    witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced)
     replacement_ids = []
     for part in range(parts):
         replacement_ids.append(_replace(ledger, CHUNK, pid,
@@ -474,6 +513,8 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
             {**meta, "unit_key": unit_key, "chunk_key": _digest([unit_key, part])}, mid))
     if loss_snapshot is not None:
         dependency_loss.record_tx(ledger.db, loss_snapshot, replacement_ids=replacement_ids)
+    for witness in witnesses:
+        inference_baseline.verify_tx(ledger.db, witness)
     return replacement_ids
 
 
@@ -720,12 +761,60 @@ def _quality_assessment(scfg):
             "policy": semantic_policy.policy_fingerprint(scfg)}
 
 
+def _cloud_wait_scope(cfg, snapshot):
+    """What every not-sent wait of a patient depends on: the settings, the route and whether the cloud serves it."""
+    return _digest([cfg, snapshot["route"], bool(snapshot.get("_cloud_scan"))])
+
+
+def _cloud_wait_key(scope, unit):
+    """The key a unit's not-sent wait is kept under: another setting or another input is another key."""
+    return _digest([scope, unit])
+
+
+def _valid_cloud_waits(waits):
+    """The well-formed ``{key: [repeats, until]}`` entries of a stored progress row."""
+    return {key: entry for key, entry in (waits.items() if isinstance(waits, dict) else ())
+            if valid_hash(key) and isinstance(entry, list) and len(entry) == 2
+            and type(entry[0]) is int and entry[0] >= 0
+            and type(entry[1]) in (int, float) and 0 <= entry[1] < 2 ** 63}
+
+
+def _cloud_waiting(waits, key, now):
+    """Whether the unit still waits. A time further ahead than any wait (the clock went back) does not hold it."""
+    entry = waits.get(key)
+    return entry is not None and now < entry[1] <= now + SUMMARY_QUALITY_WAIT_MAX_S
+
+
+def _next_cloud_waits(waits, key, now, *, refused):
+    """The stored waits after the unit ``key`` ran: a unit that was not refused waits no longer.
+
+    The first refusal sets no wait, so what the pass itself settled is taken up at once. From the
+    second in a row the unit waits 60 seconds, doubled each time, up to
+    ``SUMMARY_QUALITY_WAIT_MAX_S``. A count is forgotten a day after its wait ended, or when it ends
+    further ahead than any wait (the clock went back). At most 128 are kept: this unit's, whose
+    count could not grow otherwise, and the latest of the others."""
+    waits = {name: entry for name, entry in _valid_cloud_waits(waits).items()
+             if now - 86400 < entry[1] <= now + SUMMARY_QUALITY_WAIT_MAX_S}
+    previous = waits.pop(key, None)
+    kept = dict(sorted(waits.items(), key=lambda item: item[1][1], reverse=True)[:127 if refused else 128])
+    if refused:
+        repeats = previous[0] + 1 if previous is not None else 0
+        wait = min(60 * 2 ** min(repeats - 1, 16), SUMMARY_QUALITY_WAIT_MAX_S) if repeats else 0
+        kept[key] = [repeats, now + wait]
+    return kept
+
+
+def _source_sig(source):
+    """Use a verified recorded signature only in a restored display snapshot."""
+    return source.get("_recorded_sig") or context_plan.source_signature(source)
+
+
 def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))
     scope = context_queries.patient_context_scope(db, pid)
     return _digest([cfg, _quality_assessment_for_config(cfg), scope, binding, source.get("first_seen"),
-                    context_plan.source_signature(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
+                    _source_sig(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
 
 
 def _comparison_context(value, sources, *, facts=None, prefix_ids=()):

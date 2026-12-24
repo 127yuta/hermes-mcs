@@ -295,6 +295,19 @@ def test_idle_cloud_selection_is_kept_and_reads_only_due_rows(cloud, monkeypatch
 
 
 
+def test_cloud_selection_leaves_a_parked_handover_to_the_local_lane(cloud, monkeypatch):
+    """A hand-over the cloud worker cannot answer is not selected again from
+    its reason-code wait; the local lane owns the restart after that wait."""
+    led, _, job, calls = cloud
+    snapshot(led)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET reason_code=?, next_try=0 WHERE job_id=?",
+                       (transport.HANDOVER_REFUSED_REASON, job['job_id']))
+    _clock(monkeypatch)
+    assert _select(led, 10.0) == []
+    assert not calls
+
+
 def test_idle_cloud_selection_selects_a_worker_wait_hand_over(cloud, monkeypatch):
     """A retained idle selection, with no ranked row or accepted candidate
     left, selects a job another lane left for the worker on the next pass

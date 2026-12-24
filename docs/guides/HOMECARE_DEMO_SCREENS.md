@@ -8,7 +8,7 @@
 - 合成宇宙: 施設・ユニット・入居者名は `facility_synthetic.json`、入居者照合例は `resident_matching_cases.json`、個人宅患者名は `visit_schedule_synthetic.json` と同じ記号体系を使います。
 - 画面の対応: 5つの場所は `mcs/views/local_chat/homecare.js` の `hcScreens`（今日・患者・施設・訪問・事業所）に対応します。
 - 行の対応: 「今日」と「訪問」の行は `mcs/views/local_chat/ui_kit.js` の `itemRow` の構成（患者、場所、理由、状態、1つの開く操作）を写した図です。SVG 内の `data-component="item-row"` は実DOMではなく、この対応を示す印です。
-- 詳細の対応: 「今日」の右側は、根拠・分かっていること・見つかっていないこと・操作を並べた説明図です。
+- 詳細の対応: 「今日」の右側は、根拠・分かっていること・見つかっていないこと・操作を1件分まとめた説明用の図です。実際の画面にこの欄はなく、項目を開くと元の投稿や記録の画面に移ります。
 
 ## 必須の状態組み合わせ
 

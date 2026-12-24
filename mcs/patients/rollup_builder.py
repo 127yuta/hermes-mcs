@@ -151,7 +151,10 @@ def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
     from rules_message import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
     reference = None
     if type(reference_ts) in (int, float):
-        reference = datetime.fromtimestamp(reference_ts, JST).date()
+        try:
+            reference = datetime.fromtimestamp(reference_ts, JST).date()
+        except (ValueError, OverflowError, OSError):
+            reference = None
     out, previous = set(), None
     for match in re.finditer(r"(?<!\d)(?:(\d{4})[-－/／年])?(\d{1,2})[-－/／月](\d{1,2})(?!\d)日?", body):
         year, month, day = (int(v) if v else None for v in match.groups())
@@ -214,9 +217,9 @@ def materialized_time_fresh(payload) -> bool:
     if not isinstance(payload, dict):
         return False
     generated, until = payload.get("generated_at"), payload.get("valid_until")
-    if type(generated) not in (int, float) or type(until) not in (int, float):
-        return False
-    return 0 < generated <= rollup_source_pages.time.time() < until
+    # Compare before any float conversion. Never accept a stored expiry beyond the next JST day.
+    return (type(generated) in (int, float) and type(until) in (int, float)
+            and 0 < generated <= rollup_source_pages.time.time() < until <= request_valid_until(generated, ()))
 
 
 def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
@@ -459,9 +462,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             # Context is additive to canonical facts, never a diagnosis or a
             # confirmed current state. Keep every item from the newest report
             # per category; the detail read model retains all prior reports.
-            context_doc = {"patient_context": merged_context(llm, lm, m["body_text"] or "")}
             message_context = {}
-            reported_context = (merged_context(v1, context_doc, m["body_text"] or "")
+            reported_context = (merged_context(v1, llm, m["body_text"] or "", addition=lm)
                                 if m["body_state"] in (None, "full") else [])
             for item in reported_context:
                 message_context.setdefault(item["category"], []).append({
@@ -656,10 +658,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
     for bucket, key, cap in (("current", "medications", 20),
                              ("unverified", "unverified_medications", 20),
                              ("planned", "planned_medications", 10)):
-        rows = [{"name": fact["reported"]["name"], "dose": fact["reported"].get("dose"),
-                 "last": fact["posted_at"],
-                 **{f: fact["reported"][f] for f in ("route", "freq", "prn", "ref") if f in fact["reported"]}}
-                for fact in med_state.values() if _med_bucket(fact, groups[fact["id"]]) == bucket][:cap]
+        rows = _medication_rows(med_state.values(), groups, bucket, cap)
         if rows:
             out[key] = rows
     symptoms = [{"symptom": fact["reported"]["text"], "last": fact["posted_at"]}
@@ -779,6 +778,35 @@ def _symptom_ts(m, v1: dict, lm: dict, facts: dict, *, patient_name=None,
             if artifact_refs is not None and fact["source_ref"]["artifact_id"] is None:
                 fact["temporal"]["unknown"] = True
             facts.setdefault(fact["id"], fact)
+
+
+def _medication_rows(facts, groups, bucket, cap):
+    """Fill the display limit from newest to oldest, after projecting every report.
+
+    Only repeated current regimens share a row. Keep the latest report's own date
+    and dictionary reference together. Plans and uncertain mentions remain separate.
+    """
+    rows, seen = [], []
+    for fact in facts:
+        if _med_bucket(fact, groups[fact["id"]]) != bucket:
+            continue
+        item = fact["reported"]
+        if bucket == "current":
+            # At most 20 keys. Compare stored values directly without normalizing
+            # drug names or assuming every legacy attribute is hashable.
+            regimen = (item["name"], fact.get("dose_scope"), item.get("dose"), item.get("freq"),
+                       item.get("route"), item.get("prn"), item.get("condition"))
+            if regimen in seen:
+                continue
+            seen.append(regimen)
+        row = {"name": item["name"], "dose": item.get("dose"), "last": fact["posted_at"],
+               **{k: item[k] for k in ("route", "freq", "prn", "ref") if k in item}}
+        if fact.get("dose_scope") == "daily":
+            row.update(dose_scope="daily", daily_dose=item["dose"], dose=None)
+        rows.append(row)
+        if len(rows) == cap:
+            break
+    return rows
 
 
 def _med_bucket(fact, group):

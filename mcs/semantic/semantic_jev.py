@@ -127,7 +127,7 @@ def resolve_model(configured=None) -> str | None:
 
 def model_in_use(scfg) -> str:
     """The resolved judge model a semantic config carries: what every judgment record names."""
-    if isinstance(scfg, dict) and scfg.get("judge") == "local":
+    if provider_settings.local_judge_selected(scfg):
         import semantic_local_jev
         return semantic_local_jev.local_model_name(scfg.get("_judge_model"))
     model = scfg.get("model") if isinstance(scfg, dict) else None

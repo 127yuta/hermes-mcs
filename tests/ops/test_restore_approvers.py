@@ -239,13 +239,13 @@ def test_a_malformed_registration_list_holds_even_a_matching_receipt(restore, ba
 
 
 def test_an_independent_restore_never_guesses_a_staff_binding(restore, monkeypatch):
-    import update_developers
+    import homecare_staff_login
     actor = "tailscale:synthetic@example.invalid"
     restore.developers[:] = [{"actor": actor}]
     receipt = restore.approve(actor)
     restore.developers[0]["staff_id"] = 1
     restore.save()
-    monkeypatch.setattr(update_developers, "_read_login", lambda _staff, _path=None: actor.partition(":")[2])
+    monkeypatch.setattr(homecare_staff_login, "_read_login", lambda _staff, _path=None: actor.partition(":")[2])
     assert restore.scan() == receipt["command_id"]
     assert restore.watchdog._consent_for(restore.report) is None
 

@@ -93,6 +93,38 @@ def test_the_confirmed_approval_is_the_one_that_was_shown(screen):
     assert kinds.count("update_preview") == 1 and kinds.count(reservation.SCHEDULE) == 2
 
 
+def test_only_unchanged_release_text_is_skipped_when_reading_update_status(screen, monkeypatch):
+    def set_notes(text, tag="v1.6.0"):
+        update_offer.write(screen.data, update_offer.build(
+            {"tag": "v1.5.2", "sha": HEAD}, target={"tag": tag, "sha": NEXT},
+            versions=[{"version": tag[1:], "summary": "合成のお知らせ", "before": "", "features": "",
+                       "fixes": "", "notes": text, "cut": []}],
+            plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": [], "rollback": "program"}))
+
+    path = "api/developer/update"
+    set_notes("合成の注意")
+    status, first = screen.ask(path)
+    revision = first["offer"]["notes_revision"]
+    assert status == 200 and first["offer"]["versions"][0]["notes"] == "合成の注意"
+    headers = [("X-MCS-Release-Notes", revision)]
+    assert screen.request(path, headers=headers)[0] == 403
+    monkeypatch.setattr(local_chat_update, "_storage", lambda *_: {"free_bytes": 2, "need_bytes": 5})
+    query = f"{path}?command_id={uuid.uuid4()}&payload_hash={'0' * 64}"
+    status, again = screen.ask(query, headers=headers)
+    assert status == 200 and again["offer"]["notes_unchanged"] is True
+    assert again["offer"]["notes_revision"] == revision and "versions" not in again["offer"]
+    assert again["receipt"]["outcome"] == "not_processed" and again["csrf"]
+    assert again["blocked"] == "insufficient_disk" and again["storage"]["free_bytes"] == 2
+    for invalid in ([], headers * 2, [("X-MCS-Release-Notes", "old")]):
+        assert screen.ask(path, headers=invalid)[1]["offer"]["versions"] == first["offer"]["versions"]
+    set_notes("新しい注意")
+    changed = screen.ask(path, headers=headers)[1]["offer"]
+    assert changed["notes_revision"] != revision and changed["versions"][0]["notes"] == "新しい注意"
+    set_notes("合成の注意", "v1.6.1")
+    new = screen.ask(path, headers=headers)[1]["offer"]
+    assert new["notes_revision"] != revision and new["versions"][0]["version"] == "1.6.1"
+
+
 def test_a_version_left_since_the_last_check_is_offered_with_its_warning(screen):
     assert screen.ask("api/developer/update")[1]["offer"]["rolled_back"] is False
     update_journal.save_state(str(screen.data / "update_state.json"), {
@@ -310,6 +342,22 @@ def test_an_undo_the_page_cannot_do_is_refused(updated, monkeypatch, why):
     assert updated.ask(UNDO, _why()) == (409, {"error": expected})
 
 
+def test_undo_rechecks_later_audio_before_accepting_the_confirmation(updated):
+    status, shown = updated.ask(UNDO, _why())
+    assert status == 200
+    directory = updated.data / "homecare_audio"
+    directory.mkdir()
+    segment = directory / ("a" * 32)
+    segment.write_bytes(b"synthetic")
+    undo = updated.ask("api/developer/update")[1]["undo"]
+    assert (undo["reach"], undo["reason"]) == ("none", "rollback_audio_retained")
+    assert updated.ask(CONFIRM, shown) == (409, {"error": "undo_needs_terminal"})
+    assert not list(updated.inbox.iterdir()) and segment.read_bytes() == b"synthetic"
+    segment.unlink()
+    (directory / ".ledger-mark").write_text("restored")
+    assert updated.ask(UNDO, _why())[0] == 200
+
+
 def test_an_undo_that_gives_up_records_shows_how_many_and_needs_its_own_acknowledgement(updated):
     with sqlite3.connect(updated.path) as db, sqlite3.connect(updated.data / "copy.db") as copy:
         db.backup(copy)
@@ -372,8 +420,9 @@ const fetch = async path => {
   return reply(200, page);
 };
 const settle = () => new Promise(done => setTimeout(done, 20));
-vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/developer.js", "utf8"), {$, el, fetch, AbortSignal,
-  fmt: String, newsSection: () => null, location: {hash: ""}, setTimeout: () => 0, clearTimeout() {}});
+const context = {$, el, fetch, AbortSignal, fmt: String, location: {hash: ""}, setTimeout: () => 0, clearTimeout() {}};
+vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/system_news.js", "utf8"), context);
+vm.runInContext(fs.readFileSync("mcs/views/local_chat/developer.js", "utf8"), context);
 (async () => {
   await settle();
   assert.equal($("plan").hidden, false);

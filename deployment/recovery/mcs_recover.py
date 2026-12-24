@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -936,6 +936,182 @@ def _put_back_records(state):
     return state
 
 
+class StandaloneRestart:
+    """Only the last host request is outstanding. Older tools must see a completed journal."""
+
+    @staticmethod
+    def _receipt(state, sha, rollback_tag):
+        applied = state.get("applied") or []
+        if applied and (applied[-1].get("sha") != sha or "release_ref" in applied[-1]):
+            return None
+        if rollback_tag is None:
+            return applied[-1].get("at") if applied else None
+        if isinstance(rollback_tag, str) and rollback_tag:
+            attempt = state.get("attempts", {}).get(rollback_tag)
+            if isinstance(attempt, dict) and attempt.get("result") == "rolled_back":
+                return attempt.get("at")
+        return None
+
+    @staticmethod
+    def _marker(path):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError("update_marker_unverified")
+        return [info.st_dev, info.st_ino, info.st_ctime_ns]
+
+    @classmethod
+    def pending(cls, state, sha, rollback_tag, status, marker):
+        """Bind the intent to a saved apply or to the exact rollback attempt."""
+        receipt = cls._receipt(state, sha, rollback_tag)
+        live = status() or {}
+        generation = live.get("generation")
+        if (type(receipt) not in (int, float) or not 0 < receipt <= time.time() + 2
+                or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)
+                or not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation)):
+            return
+        entry = {"sha": sha, "generation": generation, "at": receipt}
+        if rollback_tag is not None:
+            entry["rollback_tag"] = rollback_tag
+        with suppress(OSError, ValueError):
+            ident = cls._marker(marker)
+            if (ident is not None and live.get("update_in_progress") is True
+                    and isinstance(live.get("update_marker"), dict)):
+                entry["marker"] = ident
+        state["standalone_restart"] = entry
+
+    @classmethod
+    def committed(cls, state):
+        pending = state.get("standalone_restart")
+        if not isinstance(pending, dict) or ("rollback_tag" in pending and not pending["rollback_tag"]):
+            return False
+        if "rollback_tag" not in pending:
+            current = (state.get("applied") or [{}])[-1]
+            cid = current.get("command_id")
+            if cid is not None:
+                receipt = state.get("executed", {}).get(cid) if isinstance(cid, str) else None
+                if not isinstance(receipt, dict) or receipt.get("result") != "applied":
+                    return False
+        return (not state.get("_corrupt") and state.get("applying") is None and not state.get("stages")
+                and not state.get("restore_consent")
+                and isinstance(pending.get("sha"), str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", pending["sha"])
+                and isinstance(pending.get("generation"), str) and re.fullmatch(r"[0-9a-f]{32}", pending["generation"])
+                and type(pending.get("at")) in (int, float) and 0 < pending["at"] <= time.time() + 2
+                and cls._receipt(state, pending.get("sha"), pending.get("rollback_tag")) == pending["at"])
+
+    @classmethod
+    def resume(cls, state, marker, head, status, save):
+        """Under both updater locks, finish only the request, never the saved operation again."""
+        if not cls.committed(state):
+            return False
+        pending = state["standalone_restart"]
+        live = status()
+        expected = pending.get("generation")
+        if not live or pending["sha"] != head or not re.fullmatch(r"[0-9a-f]{32}", live["generation"]):
+            return False
+        try:
+            identity = cls._marker(marker)
+            if identity is not None:
+                # A finished recovery can die between its final save and releasing its own marker.
+                if (live["generation"] != expected or identity != pending.get("marker")
+                        or live["restart_reservation"] is not None):
+                    return False
+                os.unlink(marker)
+                live = status()  # otherwise wait for a fresh heartbeat on the next recovery pass
+                if not live or live.get("generation") != expected:
+                    return False
+            if live["generation"] == expected and live.get("restarting") is not True:
+                if (live.get("restarting") is not False or live.get("update_in_progress") is not False
+                        or live["update_marker"] is not None or live["restart_reservation"] is not None
+                        or os.path.lexists(marker) or not cls._publish(Path(marker).parent, expected)):
+                    return False
+            save({k: v for k, v in state.items() if k != "standalone_restart"})
+            return True
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+            return False
+
+    @staticmethod
+    def key(state):
+        return hashlib.sha256(json.dumps(state["standalone_restart"], sort_keys=True).encode()).hexdigest()[:32]
+
+    @classmethod
+    def report(cls, state, success, report, last):
+        key = cls.key(state)
+        same = last.get("result") == "restart_request_failed" and last.get("restart_key") == key
+        fields = {"restart_key": key}
+        if same and last.get("completed") in ("resumed_done", "resumed"):
+            fields["completed"] = last["completed"]
+        if not success:
+            report("restart_request_failed", "standalone restart handoff unverified", **fields)
+        elif same:
+            report("restart_handoff_completed", "standalone restart handoff completed", **fields)
+
+    @staticmethod
+    def _publish(data, generation):
+        """Respect both request paths. Never replace a user's request or another generation's."""
+        manual = Path(data, "standalone-restart.request")
+        automatic = manual.with_name(manual.name + "." + generation)
+        for path in (manual, automatic):
+            try:
+                previous = _strict_json(_read_regular_bytes(path, 2048, private=True))
+            except FileNotFoundError:
+                continue
+            if (not isinstance(previous, dict) or set(previous) != {"generation", "request_id", "requested_at"}
+                    or any(not isinstance(previous[k], str) or not re.fullmatch(r"[0-9a-f]{32}", previous[k])
+                           for k in ("generation", "request_id"))
+                    or type(previous["requested_at"]) not in (int, float)
+                    or not 0 <= previous["requested_at"] < 1e12):
+                return False
+            if previous["generation"] == generation:
+                age = time.time() - previous["requested_at"]
+                return -2 <= age <= 15
+            if path == automatic:
+                return False
+        # Use the same exclusive generation-specific publication as the host's automatic restarts.
+        request = {"generation": generation, "request_id": uuid.uuid4().hex, "requested_at": time.time()}
+        staging = manual.with_name(".restart." + request["request_id"])
+        try:
+            _atomic_json(staging, request, ".restart.", suffix="")
+            os.link(staging, automatic)
+        finally:
+            with suppress(FileNotFoundError):
+                staging.unlink()
+        return True
+
+
+def _pending_restart(state, sha, rollback_tag=None):
+    state["stages"] = []
+    if mcs_recovery_core._runtime_mode() == "standalone":
+        StandaloneRestart.pending(state, sha, rollback_tag, mcs_recovery_services._standalone_status,
+                                  mcs_recovery_core.MARKER_PATH)
+
+
+def _finish_restart(state, result, plugin_changed):
+    pending = "standalone_restart" in state
+    extra = {"restart_key": StandaloneRestart.key(state)} if pending else {}
+    code = mcs_recovery_services._restart_services(
+        result, mcs_recovery_core._runtime_mode() == "standalone" or bool(plugin_changed), **extra)
+    if not code and pending:
+        mcs_recovery_core._save_state({k: v for k, v in state.items() if k != "standalone_restart"})
+    return code
+
+
+def _record_reverted(state, applied, now):
+    """= update_journal.record_reverted, without importing the checkout during recovery."""
+    reverted = applied[-1]
+    state["applied"] = applied[:-1]
+    state.setdefault("attempts", {})[reverted.get("tag") or "?"] = {"result": "rolled_back", "at": now}
+    cid = reverted.get("command_id")
+    if not reverted.get("sha") or not isinstance(cid, str) or not cid:
+        return
+    receipt = state.get("executed", {}).get(cid)
+    if isinstance(receipt, dict) and receipt.get("result") == "applied" and receipt.get("postcheck") == "pending":
+        receipt["postcheck"] = "rolled_back"
+
+
 def _recover_legacy(if_stale=False):
     mcs_recovery_core._check_recovery_root()
     state = mcs_recovery_core._load_state()
@@ -954,7 +1130,7 @@ def _recover_legacy(if_stale=False):
         return 1
     applying = state.get("applying")
     stages = [s.get("stage") for s in state.get("stages", [])]
-    if not applying and not stages \
+    if not applying and not stages and "standalone_restart" not in state \
             and not os.path.exists(mcs_recovery_core.MARKER_PATH):
         _clear_hold()
         return 0                            # nothing to recover in any provider settings state
@@ -1065,6 +1241,14 @@ def _recover_legacy(if_stale=False):
                 mcs_recovery_core._report("restore_backup_unverified", "schema rollback backup path is missing or invalid")
                 return 1
         if not applying and not stages:
+            if "standalone_restart" in state:
+                success = (mcs_recovery_core._runtime_mode() == "standalone"
+                           and mcs_recovery_core._awaiting_consent() is None
+                           and mcs_recovery_core._unreconciled_restore() is None
+                           and StandaloneRestart.resume(state, mcs_recovery_core.MARKER_PATH, mcs_recovery_core._head(),
+                                                        mcs_recovery_services._standalone_status, mcs_recovery_core._save_state))
+                StandaloneRestart.report(state, success, mcs_recovery_core._report, mcs_recovery_core._last_report())
+                return 0 if success else 1
             mcs_recovery_core._remove_marker()                # orphan — writer is dead
             return 0
         removed = mcs_recovery_core._clean_stale_git_locks()
@@ -1191,13 +1375,12 @@ def _recover_legacy(if_stale=False):
                     # verified later by the main tree's daily check (the
                     # recovery tool itself stays verification-free on purpose)
                     "postcheck": "pending"}
-            state["stages"] = []
+            _pending_restart(state, applied[-1].get("sha") if applied else None)
             mcs_recovery_core._save_state(state)
             mcs_recovery_core._remove_marker()
             mcs_recovery_core._report("resumed_done", "completed bookkeeping after crash")
             mcs_recovery_services._notify("[MCS] 中断された更新の後処理を完了しました")
-            return mcs_recovery_services._restart_services("resumed_done", mcs_recovery_core._runtime_mode() == "standalone" or bool(
-                applied and applied[-1].get("plugin_changed")))
+            return _finish_restart(state, "resumed_done", applied and applied[-1].get("plugin_changed"))
         if not applying:
             # pre-'applying' remnant: nothing was ever mutated
             return _finish(state, "interrupted_pre_merge", removed)
@@ -1358,19 +1541,19 @@ def _recover_legacy(if_stale=False):
             if problems:
                 return escalate("resume incomplete: "
                                 + ",".join(problems))
+            rollback_tag = None
             if applying.get("rollback"):
+                rollback_tag = ""  # no matched rollback receipt must not fall back to an earlier apply
                 applied = state.get("applied") or []
                 if applied and applied[-1].get("sha") == applying.get("prev_sha"):
-                    reverted = applied[-1]
-                    state["applied"] = applied[:-1]
-                    state.setdefault("attempts", {})[reverted.get("tag") or "?"] = {
-                        "result": "rolled_back", "at": time.time()}
+                    rollback_tag = applied[-1].get("tag") or "?"
+                    _record_reverted(state, applied, time.time())
                 result = "rolled_back"
             else:
                 state.setdefault("applied", []).append(applying)
                 result = "applied"
             state["applying"] = None
-            state["stages"] = []
+            _pending_restart(state, applying.get("sha"), rollback_tag)
             state.pop("restore_consent", None)
             cid = applying.get("command_id")
             if cid:
@@ -1380,8 +1563,7 @@ def _recover_legacy(if_stale=False):
             mcs_recovery_core._remove_marker()
             mcs_recovery_core._report("resumed", "post-merge converged after crash")
             mcs_recovery_services._notify("[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました")
-            return mcs_recovery_services._restart_services("resumed", mcs_recovery_core._runtime_mode() == "standalone"
-                                     or bool(applying.get("plugin_changed")))
+            return _finish_restart(state, "resumed", applying.get("plugin_changed"))
         if prev and head == prev:
             if held():
                 # a held restore resolves ONLY through the head==target
@@ -1493,7 +1675,8 @@ def interactive_recovery():
     if held:
         print("データを戻す前の確認で保留した記録があります。通知の対象・失われる可能性のあるデータを担当者と確認してください。")
         print("未承認の場合は、理由と承認記録を残す既存の承認手順を使ってください。以下の実行選択は復元の承認ではありません。既存の承認記録を再確認し、承認条件を満たす場合だけ復旧を進めます。")
-    pending = held or state.get("applying") or state.get("stages") or os.path.exists(mcs_recovery_core.MARKER_PATH)
+    pending = (held or state.get("applying") or state.get("stages") or "standalone_restart" in state
+               or os.path.exists(mcs_recovery_core.MARKER_PATH))
     if not pending:
         print("中断した更新は見つかりませんでした。復旧処理は不要です。")
         print("通知などに問題がある場合は mcs doctor で確認してください。")
@@ -1534,7 +1717,8 @@ def interactive_recovery():
     if result or state.get("_corrupt"):
         print("復旧は完了していません。繰り返し実行せず、担当者に確認を依頼してください。")
         return result or 1
-    if state.get("applying") or state.get("stages") or os.path.exists(mcs_recovery_core.MARKER_PATH):
+    if (state.get("applying") or state.get("stages") or "standalone_restart" in state
+            or os.path.exists(mcs_recovery_core.MARKER_PATH)):
         print("まだ更新記録が残っています。他の処理が動作中の可能性があります。少し待って再確認してください。")
         return 1
     print("中断した更新の処理が終了しました。mcs doctor と通知先の応答で動作を確認してください。")

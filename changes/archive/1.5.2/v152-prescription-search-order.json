@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "処方の検索結果で一致した箇所を先に表示",
+  "summary": "処方の検索で、見出しに出ていない薬の規格などが一致したときは、患者名と日付の下に抜粋を表示します。その下で処方の先頭の薬名も確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "スマホなどの狭い画面でも、検索した規格の数字と単位をできるだけ同じ行に表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

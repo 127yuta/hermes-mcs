@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import sqlite3
 import time
 
 import homecare_conditions
 import homecare_states
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 import pharmacy_directions as directions
 import pharmacy_rp as rp
@@ -143,10 +144,11 @@ def _clean_line(line, bad, where):
 _JSON_FIELDS = ("timings", "direction", "dosage")
 
 
-def _line(row):
+def _line(row, *, for_review=False):
     # Only rows predating Rp entry can contain an as-needed count in the days column.
     line = dict(row)
-    for field in _JSON_FIELDS:
+    directions.read_line(line, allow_unreadable=for_review)
+    for field in ("timings", "dosage"):
         if line[field] is not None:
             line[field] = json.loads(line[field])
     for field in ("one_pack", "mixing"):
@@ -170,21 +172,27 @@ def period_end(started_on, days):
         return None
 
 
-def _with_lines(db, rows):
+def _with_lines(db, rows, *, for_review=False, positions=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
-    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back."""
+    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
+    ``positions`` adds each line's stored position for readers that match lines to groups or bars by it (the
+    timeline); every other reply keeps its shape and digest."""
     rows = [dict(row) for row in rows]
+    for row in rows:
+        # 読み取りの重複を止める鍵は台帳の中だけで使い、画面・監査・再送の答えには出さない。
+        row.pop("read_key", None)
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
     groups = {key: [] for key in ids}
     mixes = {key: [] for key in ids}
     if ids:
         where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
-        for line in db.execute(f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
+        columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
+        for line in db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
                                f"{where}, position", ids):
-            lines[line["prescription_id"]].append({field: value for field, value in _line(line).items()
-                                                   if field != "prescription_id"})
+            decoded = _line(line, for_review=for_review)
+            lines[decoded.pop("prescription_id")].append(decoded)
         by_number = {}
         for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
                                 f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
@@ -202,11 +210,23 @@ def _with_lines(db, rows):
              "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
 
 
-def prescription(db, prescription_id):
+def for_ids(db, ids):
+    """Read selected prescriptions in batches, preserving the same line, group and mix decoding as history."""
+    result = {}
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        rows = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id IN "
+                          "(SELECT value FROM json_each(?))", (json.dumps(batch),))
+        result.update((rx["prescription_id"], rx) for rx in _with_lines(db, rows, for_review=True))
+    return result
+
+
+def prescription(db, prescription_id, *, for_review=False):
+    """Only history and correction may read an explicitly flagged, unusable direction."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return _with_lines(db, [row])[0]
+    return _with_lines(db, [row], for_review=for_review)[0]
 
 
 # Earlier clients omit the check. A supplied null must not bypass it.
@@ -223,27 +243,65 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
     selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
-    selection["differences"] = (pharmacy_copy.compare_course(
-        previous, {"lines": lines, "mixes": prep["mixes"], "prep_groups": prep["prep_groups"]})
-        if previous else [])
+    selection.update(pharmacy_copy.course_details(
+        previous, {"lines": lines, "mixes": prep["mixes"], "prep_groups": prep["prep_groups"]}))
     return source_id, selection
 
 
-def _review_digest(prescription_id, copied_from, row, lines, prep, selection):
-    """Bind the normalized draft and the products still needing manual verification to one review."""
+def _review_digest(prescription_id, copied_from, row, lines, prep, selection, read=None):
+    """Bind the normalized draft and the products still needing manual verification to one review.
+
+    ``read`` is the reviewed conditions of a registration from a medication-notebook code (#1429), with the
+    duplicate warning shown; a draft without one keeps the digest it always had."""
     previous = selection["previous"]
     partner = [previous["prescription_id"], previous["version"]] if previous else None
     reviewed = [prescription_id, copied_from, row, lines, prep, selection["state"], partner,
                 selection["differences"], selection["unchosen"]]
+    if read is not None:
+        reviewed.append(read)
     return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep):
+def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep, read=None):
     if expected is UNREVIEWED:
+        if read is not None:
+            # 読み取りからの登録は、確かめた条件と重複の知らせを必ず確認の digest で受ける。
+            raise InvalidFields(["expected_digest"])
         return
     _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-    if expected != _review_digest(prescription_id, copied_from, row, lines, prep, selection):
+    if expected != _review_digest(prescription_id, copied_from, row, lines, prep, selection, read):
         raise InvalidFields(["expected_digest"])
+
+
+def _line_identity(line):
+    code = line.get("drug_code") or ""
+    return (line.get("code_system") or "", code) if code else ("name", (line.get("drug_name") or "").strip())
+
+
+def duplicate(db, patient_id, institution, department, issued_on, lines):
+    """同じ患者・処方元・交付日・薬の、取り消していない処方（#1429）。無ければ None。
+
+    処方元は登録と同じ処方元の記録（表記のそろえ方と統合）で比べる。薬はコードがあればコードで、無ければ薬の
+    名前で比べ、並び順・数量・用法は見ない。"""
+    wanted_source = sources.group_key(sources.find(db, institution, department), institution or "", department or "")
+    rows = db.execute(f"SELECT prescription_id, issued_on, source_id, institution, department FROM pharmacy_prescriptions "
+                      f"WHERE patient_id=? AND issued_on=? AND {EFFECTIVE} ORDER BY prescription_id DESC",
+                      (patient_id, issued_on)).fetchall()
+    wanted = Counter(_line_identity(line) for line in lines)
+    for row in rows:
+        if sources.group_key(sources.key_of(db, row), row["institution"], row["department"] or "") != wanted_source:
+            continue
+        stored = db.execute("SELECT code_system, drug_code, drug_name FROM pharmacy_prescription_lines "
+                            "WHERE prescription_id=?", (row["prescription_id"],))
+        if Counter(_line_identity(dict(line)) for line in stored) == wanted:
+            return {"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}
+    return None
+
+
+def _read_terms(db, read, row, lines):
+    """確かめた読み取りの条件に、いまの重複の知らせを足す（確認と登録で同じ値）。"""
+    found = duplicate(db, row["patient_id"], row["institution"], row["department"], row["issued_on"], lines)
+    return {**read["terms"], "duplicate": found}, found
 
 
 def _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest):
@@ -258,7 +316,7 @@ def _review_patient(db, patient_id, expected_patient_version, expected_allergies
 def _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                            *, restoring=False, expected_allergies_digest=UNREVIEWED):
     """Check the prescription and the patient reviewed on screen under the same write lock."""
-    before = prescription(db, prescription_id)
+    before = prescription(db, prescription_id, for_review=True)
     state = "effective" if before["voided_at"] is None else "voided"
     if restoring and not homecare_states.allows(TRANSITIONS, state, "effective"):
         raise Conflict("not_voided")
@@ -318,25 +376,48 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
     return copied_from
 
 
+def _read_in_effect(db, key, *, other_than=None):
+    """同じ読み取りの、取り消していない処方があるか。取り消した処方は同じコードで登録し直せる。"""
+    return db.execute(f"SELECT 1 FROM pharmacy_prescriptions WHERE read_key=? AND {EFFECTIVE} AND prescription_id IS NOT ?",
+                      (key, other_than)).fetchone() is not None
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
-              expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED):
-    """The checked prescription creation inside a caller's transaction."""
+              expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None):
+    """The checked prescription creation inside a caller's transaction.
+
+    ``read`` is a registration from a medication-notebook code that ``pharmacy_read_session.verify`` checked:
+    {``terms``, ``dispensed_on``, ``read_key``}. It records the dispensing date and the read mark, and the same
+    block of the same code is never registered twice (``read_registered``)."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
+    if read is not None and values.get("copied_from") is not None:
+        raise InvalidFields(["read"])
     require_actor(db, actor)
     row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
     _review_patient(db, row["patient_id"], expected_patient_version, expected_allergies_digest)
     copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                                      expected_previous_key=expected_previous_key)
-    _review_draft(db, expected_digest, None, copied_from, row, lines, prep)
-    row["entry_method"] = "copy" if copied_from is not None else "manual"
+    terms = None if read is None else _read_terms(db, read, row, lines)[0]
+    _review_draft(db, expected_digest, None, copied_from, row, lines, prep, terms)
+    row["entry_method"] = "read" if read is not None else "copy" if copied_from is not None else "manual"
+    if read is not None:
+        if _read_in_effect(db, read["read_key"]):
+            raise Conflict("read_registered")
+        row["dispensed_on"], row["read_key"] = read["dispensed_on"], read["read_key"]
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
-    prescription_id = db.execute(
-        f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,copied_from,created_at,updated_at) VALUES"
-        f"({','.join('?' * len(row))},?,?,?,?)", (*row.values(), source_id, copied_from, now, now)).lastrowid
+    try:
+        prescription_id = db.execute(
+            f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,copied_from,created_at,updated_at) VALUES"
+            f"({','.join('?' * len(row))},?,?,?,?)", (*row.values(), source_id, copied_from, now, now)).lastrowid
+    except sqlite3.IntegrityError:
+        # 同じ読み取りを別の接続が先に登録した（一意の索引が最後の砦）。
+        if read is not None and _read_in_effect(db, read["read_key"]):
+            raise Conflict("read_registered") from None
+        raise
     _write_lines(db, prescription_id, lines, prep)
     created = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
@@ -372,11 +453,23 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     _write_lines(db, prescription_id, lines, prep)
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
-    if not _same_periods(before["lines"], lines):
+    if any(line.get("unreadable_direction") for line in before["lines"]) or not _same_periods(before["lines"], lines):
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
     after = prescription(db, prescription_id)
+    old_kind = before["prescription_kind"] or "regular"
+    new_kind = after["prescription_kind"] or "regular"
+    if old_kind != new_kind:
+        # Preserve a separately chosen order kind (including partial) and any already started work.
+        pending = db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=? "
+                             "AND status='open' AND content_digest IS NULL AND kind=?", (prescription_id, old_kind)).fetchone()
+        if pending:
+            if db.execute("SELECT 1 FROM pharmacy_dispensing_orders WHERE prescription_id=? AND kind=? "
+                          "AND status<>'cancelled'", (prescription_id, new_kind)).fetchone():
+                raise Conflict("order_exists")
+            db.execute("UPDATE pharmacy_dispensing_orders SET kind=?,updated_at=? WHERE order_id=?",
+                       (new_kind, time.time(), pending[0]))
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
 
@@ -572,12 +665,15 @@ def _check_carry_over(before, values, *, copying=False):
     lines = values.get("lines")
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         return  # _clean reports empty rows and the row limit before any previous instructions can be compared.
-    if any(line["direction"] for line in before["lines"]):
+    unreadable = any(line.get("unreadable_direction") for line in before["lines"])
+    if unreadable or any(line["direction"] for line in before["lines"]):
         # An older editor can echo a code or the daily amount while silently dropping the
         # subdivisions or a site. Only explicit blanks can clear a previously used field.
         for group, keys in (("direction", ("form_name", "supplements")),
                             ("dosage", ("portions", "single", "standard_unit", "conversion"))):
             required = {key for line in before["lines"] for key in keys if (line[group] or {}).get(key)}
+            if unreadable and group == "direction":
+                required.update(keys)
             for line in lines:
                 if not isinstance(line, dict):
                     continue  # the normal field check reports this row
@@ -594,19 +690,23 @@ def _check_carry_over(before, values, *, copying=False):
 
 
 def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
-          expected_version=UNREVIEWED):
+          expected_version=UNREVIEWED, read=None):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
     ``source_id`` is the surviving source of the spelling, None without a spelling, and -1 for a spelling no record
-    has yet (a save would create it, so no earlier prescription shares it)."""
+    has yet (a save would create it, so no earlier prescription shares it). ``read`` is the checked conditions of a
+    registration from a medication-notebook code, as ``create_tx`` takes them: the digest binds them and the
+    ``duplicate`` warning, which only such a draft carries."""
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
+    if read is not None and (prescription_id is not None or values.get("copied_from") is not None):
+        raise InvalidFields(["read"])
     before = None
     if prescription_id is not None:
         if "patient_id" in values or "copied_from" in values:
             raise InvalidFields(["values"])
-        before = prescription(db, prescription_id)
+        before = prescription(db, prescription_id, for_review=True)
         if before["voided_at"] is not None:
             raise ValueError("prescription_voided")
         if expected_version is not UNREVIEWED:
@@ -617,10 +717,11 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                                      expected_previous_key=expected_previous_key)
     source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-    digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection)
+    terms, found = _read_terms(db, read, row, lines) if read is not None else (None, None)
+    digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection, terms)
     return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines,
             "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
-            "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection}
+            "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection, "duplicate": found}
 
 
 def update(db, prescription_id, values, *, expected_version, actor,
@@ -637,7 +738,7 @@ def for_patient(db, patient_id, *, limit=20, offset=0):
     get(db, "patient", patient_id)
     return _with_lines(db, db.execute(
         "SELECT * FROM pharmacy_prescriptions WHERE patient_id=? "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
 def effective_for_patient(db, patient_id, *, limit=20, offset=0):
@@ -645,7 +746,51 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
     get(db, "patient", patient_id)
     return _with_lines(db, db.execute(
         f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
+
+
+def history_headers(db, patient_id):
+    """Every effective prescription header of a patient, oldest first, with the merge-resolved source key.
+
+    Headers only: callers decide which courses to load in full."""
+    return list(db.execute(
+        "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+        "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
+        "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+        f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)))
+
+
+def comparison_partners(headers, ids):
+    """``prescription_id -> (source key, same-source partner id, last earlier regular header)`` for ``ids``.
+
+    ``headers`` come from ``history_headers``. The partner is the newest earlier non-temporary prescription of
+    the same merge-resolved source, the rule pharmacy_copy.select_comparison applies to one prescription; the
+    last header lets the caller say why there is no partner. A temporary prescription gets no entry."""
+    partners = {}
+    latest = {}
+    last = None
+    for row in headers:
+        if row["prescription_kind"] == "temporary":
+            continue
+        key = row["source_key"]
+        if row["prescription_id"] in ids:
+            partners[row["prescription_id"]] = (key, latest.get(key), last)
+        if key is not None:
+            latest[key] = row["prescription_id"]
+        last = row
+    return partners
+
+
+def courses_by_id(db, ids, *, positions=False):
+    """Full prescriptions for review readers (history, timeline), by id; an unusable direction is flagged, not raised.
+
+    ``positions`` as in ``_with_lines``."""
+    if not ids:
+        return {}
+    marks, args = in_values(sorted(ids))
+    rows = db.execute(f"SELECT * FROM pharmacy_prescriptions WHERE prescription_id IN ({marks}) "
+                      "ORDER BY issued_on, prescription_id", args)
+    return {rx["prescription_id"]: rx for rx in _with_lines(db, rows, for_review=True, positions=positions)}
 
 
 def effective_history(db, patient_id, limit):
@@ -655,25 +800,10 @@ def effective_history(db, patient_id, limit):
         f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
     ids = dict.fromkeys(row["prescription_id"] for row in page)
-    partners = {}
-    latest = {}
-    last = None
-    total = 0
     # Scan headers only, including older courses beyond the page boundary.
-    for row in db.execute(
-            "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
-            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
-            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-            f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)):
-        total += 1
-        if row["prescription_kind"] == "temporary":
-            continue
-        key = row["source_key"]
-        if row["prescription_id"] in ids:
-            partners[row["prescription_id"]] = (key, latest.get(key), last)
-        if key is not None:
-            latest[key] = row["prescription_id"]
-        last = row
+    headers = history_headers(db, patient_id)
+    total = len(headers)
+    partners = comparison_partners(headers, ids)
     missing = {prior for _, prior, _ in partners.values() if prior is not None and prior not in ids}
     if missing:
         page.extend(db.execute(
@@ -713,7 +843,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=?,voided_by=?,void_kind=?,void_note=?,superseded_by=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), actor, kind, note, superseded_by, time.time(), prescription_id, expected_version))
-    after = prescription(db, prescription_id)
+    after = prescription(db, prescription_id, for_review=True)
     audit(db, actor, "pharmacy.prescription.void", prescription_id, before, after)
     return after
 
@@ -743,10 +873,14 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor,
     require_actor(db, actor)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     restoring=True)
+    key = db.execute("SELECT read_key FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()[0]
+    if key is not None and _read_in_effect(db, key, other_than=prescription_id):
+        # 取り消した後に同じコードで登録し直した処方がある。戻すと同じ処方が 2 つになる。
+        raise Conflict("read_registered")
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
                "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), prescription_id, expected_version))
-    after = prescription(db, prescription_id)
+    after = prescription(db, prescription_id, for_review=True)
     audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, {**after, "reason": note})
     return after
 
@@ -771,6 +905,8 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     pharmacy_staff.require_pharmacist(db, actor, registry)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
+    if any(line.get("unreadable_direction") for line in before["lines"]):
+        raise directions.UnreadableDirection("invalid_direction")
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)

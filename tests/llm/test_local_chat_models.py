@@ -1,5 +1,6 @@
 """Model management uses fake handlers and synthetic host readings only."""
 import importlib.util
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
@@ -49,6 +50,41 @@ class PanelTests(unittest.TestCase):
         panel.change(self.h, self.body)
         self.assertEqual(self.h._send.call_count, 2)
         self.h._send.assert_called_with(403)
+
+    def test_progress_checks_viewer_and_audit_before_the_snapshot(self):
+        self.h.user["admin"] = False
+        panel.progress(self.h, {})
+        self.h._send.assert_called_once_with(403)
+        self.h.user["admin"] = True
+        with patch.object(panel, "viewer", return_value=False):
+            panel.progress(self.h, {})
+        self.h._send.assert_called_with(403)
+        self.h.server.allowed = frozenset({1})
+        panel.progress(self.h, {})
+        self.h._send.assert_called_with(403)
+        self.h.server.allowed = None
+        self.h._audit.return_value = False
+        panel.progress(self.h, {})
+        self.h._send.assert_called_with(503)
+        self.h._audit.return_value = True
+        panel.progress(self.h, {"patient": ["1"]})
+        self.h._error.assert_called_once_with(400, "bad_request")
+        self.h._view.assert_not_called()
+        self.h._json.assert_not_called()
+
+    def test_progress_is_read_only_and_does_not_probe_the_model(self):
+        view = object()
+        data = {"patients": None, "work": None, "snapshot_at": 50}
+        self.h._view.return_value = nullcontext(view)
+        with patch("local_ai_progress.report", return_value=data) as report, patch.object(sw, "verified_backend") as probe:
+            panel.progress(self.h, {})
+        self.assertIs(report.call_args.args[0], view)
+        self.h._audit.assert_called_once_with("view", "system_status", outcome="ok")
+        self.h._json.assert_called_once_with(200, data)
+        probe.assert_not_called()
+        self.h._view.side_effect = ValueError("synthetic snapshot contents")
+        panel.progress(self.h, {})
+        self.h._error.assert_called_once_with(503, "snapshot_unavailable")
 
     def test_a_patient_scoped_or_readonly_or_ledgerless_launch_never_passes(self):
         self.h.server.allowed = frozenset({101})

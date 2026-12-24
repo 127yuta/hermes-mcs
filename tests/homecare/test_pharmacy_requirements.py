@@ -41,6 +41,16 @@ def test_monthly_count_over_limit_without_exception(world):
     assert result["note"]
 
 
+@pytest.mark.parametrize("month, week, count", [
+    ("2026-02", "2026-02-01", 1), ("2026-01", "2025-12-28", 2), ("0001-01", "0001-01-01", 0)])  # 初日が日曜・木曜・下限
+def test_staff_week_is_the_sunday_week_holding_the_first_of_the_month(world, month, week, count):
+    db, actor, pid = world
+    for day in ("2025-12-28", "2026-01-03", "2026-01-04", "2026-01-31", "2026-02-07"):
+        _done_visit(db, actor, pid, day)
+    staff_week = requirements.check(db, REGISTRY, pid, month)["staff_week"]
+    assert (staff_week["week_start"], staff_week["per_staff"].get(actor, 0)) == (week, count)
+
+
 def test_invalid_month_is_a_field_error(world):
     db, actor, pid = world
     for month in ("", "0000-01", "2026-13"):

@@ -107,13 +107,20 @@ def test_blocking_and_cancelling_need_a_reason_and_bad_input_saves_nothing(world
     assert world.move(row, "onsite", None)["phase"] == "onsite"
 
 
-def test_finishing_marks_the_visit_done_and_opens_the_later_work_once(world):
+def test_existing_dispensing_work_survives_visit_completion(world):
+    row = world.episode("departed", "onsite")
+    old = world.item(row, "audit")
+    world.move(row, "visit_finished")
+    assert world.work(row) == {"entry": "open", "audit": "open", "delivery": "open"}
+    assert world.turn(old, "done")["completed_by"] == world.pharmacist
+
+
+def test_finishing_marks_the_visit_done_and_opens_only_delivery(world):
     row = world.episode("departed", "onsite")
     assert world.work(row) == {"entry": "open"}
     done = world.move(row, "visit_finished")
     assert done["visit_status"] == "done" and done["visit_finished_at"]
-    assert world.work(row) == {"entry": "open", "packaging": "open", "audit": "open", "stapling": "open",
-                               "set": "open", "delivery": "open"}
+    assert world.work(row) == {"entry": "open", "delivery": "open"}
     kinds = [event["kind"] for event in world.db.execute("SELECT kind FROM audit_events ORDER BY event_id")]
     assert kinds.count("visit.update") == 1 and kinds.count("pharmacy.episode.transition") == 3
     assert homecare_history.kind_label("pharmacy.episode.transition") == "薬局の記録の状態の変更"
@@ -234,5 +241,5 @@ def test_a_failure_part_way_leaves_the_visit_and_the_work_untouched(world, monke
     def fail(*_args, **_kwargs):
         raise RuntimeError("synthetic")
 
-    monkeypatch.setattr(episodes, "_open_phase_work", fail)
+    monkeypatch.setattr(episodes, "open_phase_work", fail)
     world.refused("synthetic", world.move, row, "visit_finished", error=RuntimeError)

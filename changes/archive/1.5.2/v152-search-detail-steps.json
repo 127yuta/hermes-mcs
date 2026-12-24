@@ -1,0 +1,11 @@
+{
+  "category": "added",
+  "title": "投稿や添付の検索結果を詳細画面で続けて確認",
+  "summary": "本文・添付の一覧から開ける結果が2件以上あるときは、詳細を閉じずに「前へ」「次へ」で読み進められます。詳細を閉じると、最後に読んだ結果に戻ります。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "一覧で開いている箇所に色を付け、詳細の下に何件目かを表示します。検索語と一致した箇所では、← → キーでも移動できます。",
+    "移動の対象は、一覧に表示した本文と添付です。次の範囲は「続きを検索」を押したときに調べます。移動先の患者と投稿を照合できない場合は、読んでいた投稿を残します。"
+  ],
+  "refs": ["mcs/views/local_chat/app.js", "mcs/views/local_chat/boot.js", "mcs/views/local_chat/index.html", "mcs/views/local_chat/mcs.css", "mcs/views/local_chat/panels.js", "docs/guides/LOCAL_CHAT.md"]
+}

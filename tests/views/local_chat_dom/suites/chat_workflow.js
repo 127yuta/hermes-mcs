@@ -587,6 +587,7 @@ async function checkChatFilters() {
     const bar = () => feedEl().querySelector(".chat-filters");
     const button = key => bar().querySelectorAll(".chat-filter").find(node => node.dataset.filter === key);
     const count = key => button(key).querySelector(".chat-filter-count").textContent;
+    const tally = () => bar().querySelector(".chat-filter-tally").textContent;
     const toggle = feedEl().querySelector(".chat-filter-toggle");
     assert.equal(bar().hidden, true, "the bar starts folded");
     const quick = feedEl().querySelector(".chat-quick-filters");
@@ -606,16 +607,21 @@ async function checkChatFilters() {
     assert.equal(bar().querySelector(".chat-filter-more-row").hidden, true, "the other conditions start folded");
     assert.equal(button("all").getAttribute("aria-pressed"), "true");
     assert.equal(count("action"), "1", "each condition counts its loaded matches");
+    assert.equal(button("action").getAttribute("aria-label"), "依頼　読込み済みの投稿1件");
     assert.equal(count("reply"), "1");
+    assert.equal(tally(), "読込み済み 8件");
+    assert.equal(bar().querySelector(".chat-filter-done").getAttribute("aria-describedby"), bar().querySelector(".chat-filter-tally").id);
     const before = keysOf(posts());
     posts().scrollTop = 77;
     posts().listeners.scroll({});
     // Conditions combine with OR, and a post counts once.
     button("action").onclick();
+    assert.equal(posts().scrollTop, 0, "show the match and undecided counts at the top of a new result");
     button("medication").onclick();
     assert.deepEqual(keysOf(posts()), ["101:1", "101:2"], "either condition keeps a post");
     const note = posts().querySelector(".chat-filter-note");
     assert.match(content(note), /「依頼・薬剤」のいずれかに当たる投稿2件/);
+    assert.equal(tally(), "いずれかに一致 2件\n判定できず 2件");
     assert.match(content(note), /判定できない投稿 2件（解析待ち 1件・本文未取得 1件）/, "undecidable posts are counted apart by reason");
     assert.match(content(note), /削除された投稿1件は絞込みの対象外/, "deleted posts are outside every condition");
     const active = feedEl().querySelector(".chat-filter-active");
@@ -624,10 +630,12 @@ async function checkChatFilters() {
     assert.equal(button("all").getAttribute("aria-pressed"), "false");
     posts().querySelector(".chat-filter-note").querySelector(".chat-filter-undecided").onclick();
     assert.deepEqual(keysOf(posts()), ["101:1", "101:2", "101:3", "101:4"], "undecidable posts can be read on request");
+    assert.equal(tally(), "いずれかに一致 2件\n判定できず 2件も表示");
     // One tap clears everything and returns to where the reader was.
     feedEl().querySelector(".chat-filter-active").querySelector(".chat-filter-clear").onclick();
     assert.deepEqual(keysOf(posts()), before, "clearing shows the whole window again");
     assert.equal(posts().scrollTop, 77, "and returns to the place before filtering");
+    assert.equal(document.activeElement, button("all"), "a hidden reset does not leave the reader on the page body");
     assert.equal(feedEl().querySelector(".chat-filter-active").hidden, true);
     // Clearing in another arrangement restores both unfiltered reading positions.
     const switchView = mode => feedEl().querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === mode).onclick();
@@ -646,14 +654,22 @@ async function checkChatFilters() {
     // The other conditions: three-valued, and a condition nothing loaded can decide is disabled.
     bar().querySelector(".chat-filter-more").onclick();
     assert.equal(bar().querySelector(".chat-filter-more-row").hidden, false);
+    assert.equal(bar().querySelector(".chat-filter-more").getAttribute("aria-controls"), bar().querySelector(".chat-filter-more-row").id);
     assert.equal(count("mention_self"), "1", "自分宛て reads the mention flag");
     assert.equal(count("review"), "1", "要確認 reads urgency.review");
     assert.equal(count("own_station"), "1", "自事業所発 reads the sender's station");
     run('(function(){const cs = chatColumnState.get("feed"); cs.items.forEach(row => delete row.mention_own_station); syncChatFilterBar(cs);})()');
     assert.equal(button("own_station_mention").disabled, true, "no loaded post can say whether it was for the station");
+    assert.equal(count("own_station_mention"), "—", "an unknown count is not a confirmed zero");
+    assert.match(button("own_station_mention").getAttribute("aria-label"), /判定できる情報がありません/);
     assert.match(button("own_station_mention").title, /判定できる情報がありません/);
     run('(function(){const cs = chatColumnState.get("feed"); cs.items.find(row => row.message_id === 6).mention_own_station = false; syncChatFilterBar(cs);})()');
     assert.equal(button("own_station_mention").disabled, false, "one post that can say enables it");
+    assert.equal(count("own_station_mention"), "0");
+    button("medication").onclick();
+    button("review").onclick();
+    assert.match(tally(), /^いずれかに一致 1件\n/, "a post satisfying both conditions counts once");
+    button("all").onclick();
     button("uncovered").onclick();
     assert.deepEqual(keysOf(posts()), ["101:6"], "only a post every condition answers can match none of them");
     assert.match(content(posts().querySelector(".chat-filter-note")), /判定できない投稿 3件（解析待ち 1件・本文未取得 1件・判定に必要な情報なし 1件）/,
@@ -667,7 +683,9 @@ async function checkChatFilters() {
     const status = posts().querySelector(".empty");
     assert.equal(status.hidden, false);
     assert.match(status.textContent, /この範囲で一致なし/, "no match says so in words");
+    toggle.onclick();
     feedEl().querySelector(".chat-filter-active").querySelector(".chat-filter-clear").onclick();
+    assert.equal(document.activeElement, toggle, "return to the visible opener when clearing a folded filter");
   } finally {
     sandbox.api = saved.api;
     run('const feedCol = chatColumnState.get("feed"); if (feedCol) {feedCol.filters = new Set(); feedCol.filtersMore = false;}');
@@ -1056,6 +1074,7 @@ async function checkChatVisitFlow() {
     const held = run('chatOpenButton(3, "合成 三郎")');
     await held.querySelector(".chat-open-chat").onclick();
     assert.match(held.querySelector(".chat-open-note").textContent, /連携を保留/);
+    assert.equal(held.querySelector(".chat-open-note").scrollOptions.block, "nearest");
     // Moving on while the link is read keeps the reader there (same screen re-entered, or the button gone).
     await run('setScreen("patients", {view: "mcs"})');
     for (const leave of ['setScreen("patients", {view: "mcs"})', null]) {
@@ -1070,6 +1089,33 @@ async function checkChatVisitFlow() {
       await flush();
       assert.equal(run("hc.mode"), "patients", `no move to the chats after ${leave ? "moving on" : "the button went"}`);
     }
+    // Neither a task begun on this screen nor the next patient the user scrolled to should be displaced.
+    const prior = document.activeElement, area = run("scroller()"), top = area.scrollTop;
+    for (const move of ["focus", "scroll", "held"]) {
+      const row = document.createElement("div");
+      row.append(sandbox.chatOpenButton(move === "held" ? 3 : 2, "合成 同名", row));
+      const open = row.querySelector(".chat-open-chat");
+      open.focus();
+      release = holdRead("people");
+      const pressed = open.onclick();
+      await flush();
+      if (move === "focus") document.createElement("input").focus();
+      else area.scrollTop += 180;
+      const active = document.activeElement;
+      release();
+      await pressed;
+      await flush();
+      assert.equal(run("hc.mode"), "patients");
+      assert.equal(document.activeElement, active);
+      if (move === "held") {
+        const note = row.querySelector(".chat-open-note");
+        assert.equal(note.parentNode, row);
+        assert.match(note.textContent, /連携を保留/);
+        assert.equal(note.scrollOptions, undefined);
+      }
+    }
+    area.scrollTop = top;
+    document.activeElement = prior;
     const linked = run('chatOpenButton(2, "合成 次郎")');
     await run('setScreen("patients", {view: "mcs"})');
     await linked.querySelector(".chat-open-chat").onclick();

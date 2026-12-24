@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者情報の入力エラーを保存ボタンの横から順に修正",
+  "summary": "患者情報の登録や編集で、エラー一覧にタブ名を表示します。保存ボタンの横にある「入力エラー」を押すと、まだ入力し直していない最初の欄に移ります。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "同じ欄に複数のエラーがあるときは、理由をすべて表示し、1か所と数えます。",
+    "項目の移動では送信しません。入力の条件や保存の手順は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/homecare.css", "docs/guides/LOCAL_CHAT.md"]
+}

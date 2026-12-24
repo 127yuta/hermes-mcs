@@ -1,0 +1,29 @@
+{
+  "category": "fixed",
+  "title": "初回導入が途中で止まっても、表示された案内に従えば完了できるようにする",
+  "summary": "新しいMacへの導入が途中で止まったとき、表示に従えば先へ進めるようにしました。固定URL用のTailscaleの導入はMacの管理者パスワードを求めるため、AIエージェントなど端末のない実行では、本人がターミナルで実行するコマンドを事前確認と失敗時に表示します。既存の処理との競合、一時フォルダからの導入のやり直し、導入後の確認（mcs setup postinstall）の失敗でも、確認する場所と次のコマンドを表示します。--no-llm で導入した環境では、ローカルAIの常駐設定がない注意を表示しなくなります。",
+  "upgrade": "追加操作は不要です。導入済みの環境の収集・通知・既読化の動作は変わりません。--no-llm で導入した環境では、設定確認（mcs setup check）と診断（mcs doctor）から「ローカルAIの常駐設定がありません」の注意が消えます。ローカルAIに接続できないときの表示は変わりません。",
+  "details": [
+    "install.sh の導入前の確認: Tailscale が未導入のとき、導入時に管理者パスワードを求められることを表示する。端末のない実行では、先に本人がターミナルで brew install --cask tailscale-app を実行する対処を表示する。",
+    "Tailscale の導入に失敗したときの表示に、同じ対処を加えた。設定を作る前に止まるため、対処後に同じコマンドを再実行すると続きから進む。",
+    "既存のMCSの処理や登録を検出したとき、確認する場所（~/Library/LaunchAgents、launchctl list、Hermes の定期ジョブ、実行中の処理）を表示する。install.sh と同じコマンド行にMCSのコマンドをつなげると、その行自体が実行中の処理として検出されることも表示する。",
+    "競合の有無を確認できなかったときは、考えられる原因（ps・launchctl list・hermes cron list の一覧を取得できないなど）を表示する。MCS単独接続で Hermes のフォルダーが残っている場合は、その場所も表示する。",
+    "Hermes 連携で、実行できない既存の Hermes 実行環境を置き換える前に行う同じ確認で止まったときも、確認する場所を表示する。競合の有無を確認できなかった場合は、使っていない Hermes の取得済みフォルダー（hermes-agent）を別の場所へ移すと再実行で取得し直すことを表示する。",
+    "「初期設定で用意するもの」の案内を実装に合わせた。MCSのパスワードは、初期設定の非表示の入力欄と専用Chromeのログイン画面の両方で本人が入力する。",
+    "ローカルAIの起動を確認できずに止まったとき、待った秒数、ログの場所（data/mcs.log）、待つ秒数を指定する方法（MCS_INSTALL_LLM_WAIT_SECONDS）を表示する。",
+    "初回導入が終わる前に別の版から scripts/install_local.py を実行すると、導入先の版を使うコマンドを表示し、何も変更せず終了コード2で止まります。表示するコマンドは --dry-run、--check-only、--preflight の指定を保ちます。Hermesの保存先を相対パスで指定した場合も、通常の導入と同じ場所を使います。",
+    "scripts/install_local.py: 履歴を省いて取得した clone（--depth 1）どうしを、同じリモートから取得していれば同じプロジェクトと判定する。これまでは別のプロジェクトと表示していた。",
+    "scripts/install_local.py: Ctrl-C で中断したとき、install.sh が再開方法を表示して終わるまで待つ。",
+    "導入後の修正依頼（agent-repair-brief.md）には、失敗の理由と、PATH の設定前でも使えるコマンドを載せます。設定確認は ~/.local/bin/mcs setup check --require-accounts --offline、診断は ~/.local/bin/mcs doctor --probe services --probe data です。初回収集の待機時間が過ぎたときは、専用Chromeのログインを確認する ~/.local/bin/mcs setup browser を案内します。",
+    "独立動作で --no-llm を選んだ環境では、ローカルAIの常駐設定が無い注意が出なくなるため、ほかに注意が無ければ導入後の確認が正常終了する。",
+    "既定の配置（ソースフォルダーが ~/.mcs）で、ローカルAIのモデル置き場 models/ が git の未追跡ファイルとして表示されないようにした。"
+  ],
+  "refs": [
+    "install.sh",
+    "deployment/install/runtime.sh",
+    "scripts/install_local.py",
+    "mcs/ops/setup/postinstall_watch.py",
+    "mcs/ops/services/service_runtime_gate.py",
+    ".gitignore"
+  ]
+}

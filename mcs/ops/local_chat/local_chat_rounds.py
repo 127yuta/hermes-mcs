@@ -21,7 +21,7 @@ MAX_BATCH_ITEMS = 100
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
 _COMMANDS = ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 REASONS = {
-    "confirmed": "巡回画面で「確認した」を選択",
+    "confirmed": "巡回画面で「確認を記録」を選択",
     "assigned": "巡回画面で「担当する」を選択",
     "deferred_to_summary": "巡回画面で「まとめへ回す」を選択",
     "external_done": "巡回画面で「MCSの外で対応済み」を選択",

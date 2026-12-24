@@ -137,6 +137,7 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                             stage_diagnostic = local_diagnostic
                             local = attachment_inference.run_pending(ledger, cfg, stage='local',
                                 deadline=min(deadline - 5, time.monotonic() + LOCAL_CALL_S), limit=1,
+                                write_deadline=deadline - 5,
                                 **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {}))
                     finally:
                         observed_reason = getattr(notes, 'defer_reason', None)
@@ -329,7 +330,7 @@ def main():
     parser.add_argument("--run", action="store_true", required=True,
                         help="設定で有効にした添付OCRと保存済みページの解析を期限内で進める")
     parser.add_argument("--retry-errors", action="store_true",
-                        help="開始前のOCR失敗と、同じ補正結果が続いて停止したページを1回ずつ再処理する")
+                        help="開始前のOCR失敗と、同じ抜けが続いて停止したページを再処理の対象にする")
     args = parser.parse_args()
     try:
         result = run(None, retry_errors=True) if args.retry_errors else run(None)

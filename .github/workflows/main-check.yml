@@ -29,18 +29,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0   # the published release is the base of the fingerprint check
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.14.0"
           cache-dependency-glob: Makefile
       - name: static gates
         run: make gates
       - name: ruff
         if: ${{ !cancelled() }}   # report both, whichever fails first
         run: make lint
+      # A pull request last tested before a gate existed, or a pair of them, can still move the
+      # value owners approved. Compared with the release, not the previous push: the next push
+      # would pass and close the issue while main still carries the move.
+      - name: approval fingerprint since the published release
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          line=$(python3 ci/published_release.py)
+          tag=${line#tag=}
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::no published release found; the approval fingerprint was not checked"
+            exit 0
+          fi
+          # A release can appear after checkout, while the other checks run.
+          if ! git show-ref --verify --quiet "refs/tags/$tag" &&
+             ! git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"; then
+            echo "::warning::published tag unavailable; the approval fingerprint was not checked"
+            exit 0
+          fi
+          base=$(git merge-base "refs/tags/$tag" HEAD)
+          python3 ci/meaning_contract_gate.py "$base" --since-release
 
   report:
     # One open issue while main fails, closed by the next run that passes. This job can write issues,
@@ -84,7 +108,7 @@ jobs:
             done
           elif [[ -z "$open" ]]; then
             gh issue create --title "ci: 統合後の main の静的検査が失敗している" --label "CI・開発" --label bug --body "$marker
-          main の静的検査（\`make gates\`・\`make lint\`）が失敗しました。マージは止まりません。
+          main の静的検査（\`make gates\`・\`make lint\`・公開版との候補指紋の比較）が失敗しました。マージは止まりません。
 
           - 最初に失敗を見つけた commit: $SHA
           - [実行結果]($RUN_URL)

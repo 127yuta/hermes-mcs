@@ -36,7 +36,8 @@ import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
 from mcs_util import loads_dict
-from clinical_display import item_scope, lab_retracted, medication_display_name, room_subject, scoped_vitals, vital_line
+from clinical_display import (format_vital_line, item_scope, lab_retracted, medication_display_name,
+                              room_subject, scoped_vitals, selected_vitals, vital_line)
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
 from measurement_timeline import measurement_display_dates, measurement_sentence
@@ -184,7 +185,7 @@ def source_rows(db, mids):
     for start in range(0, len(mids), 500):
         chunk = mids[start:start + 500]
         found.update((row[4], row) for row in db.execute(
-            f"SELECT {fields},m.message_id FROM messages m {join} "
+            f"SELECT {fields},m.message_id,m.project_id,m.content_hash,m.posted_at_ts FROM messages m {join} "
             f"WHERE m.message_id IN ({','.join('?' * len(chunk))})", chunk))
     return {mid: (found.get(mid), bool(join)) for mid in mids}
 
@@ -598,23 +599,43 @@ _CARD_DETAIL_LABEL = {"storage_status": "保管状況", "storage_place": "保管
 _CONTEXT_SUBJECT_JP = {**_SUBJECT_JP, "unspecified": "対象者の記載なし"}
 
 
+def _post_records(db, mid, source=None, post=None):
+    """Reuse the detail reader's verified records only within the same chat page and source."""
+    from read_model import message_patient_context
+
+    binding = ("message_id", "project_id", "content_hash", "posted_at_ts")
+    if (post is not None and source is not None and source["body_state"] == "full"
+            and "posted_at_ts" in source.keys() and source["content_hash"]
+            and source["message_id"] == mid
+            and all(source[key] == post.get(key) for key in (*binding, "body_text", "body_state"))):
+        records = post.get("patient_context")
+        if isinstance(records, list) and all(
+                isinstance(item, dict) and isinstance(item.get("source"), dict)
+                and all(item["source"].get(key) == source[key] for key in binding)
+                for item in records):
+            return records
+    row = db.execute("SELECT project_id,message_id,content_hash,body_state,body_text,posted_at_ts "
+                     "FROM messages WHERE message_id=?", (mid,)).fetchone()
+    return message_patient_context(db, dict(row)) if row is not None else []
+
+
 def _pharmacy_detail_lines(db, mid: int, context) -> list[str]:
+    return _pharmacy_lines(_post_records(db, mid), context)
+
+
+def _pharmacy_lines(records, context):
     """One short line per allowed current detail, quoting only its own source value.
 
     ``context`` is the caller's (body, patient name, room default) source read."""
     import patient_context
-    from read_model import message_patient_context, reference_text
-    row = db.execute("SELECT project_id,message_id,content_hash,body_state,body_text,posted_at_ts "
-                     "FROM messages WHERE message_id=?", (mid,)).fetchone()
-    if row is None:
-        return []
+    from read_model import reference_text
     lines = []
-    for item in message_patient_context(db, dict(row)):
+    for item in records:
         scope = _CONTEXT_SUBJECT_JP.get(room_subject(item, context, item.get("evidence"), item.get("subject")))
         for detail in item.get("details") or []:
             label = _CARD_DETAIL_LABEL.get(detail.get("key"))
             if label is None or patient_context.noncurrent_detail(
-                    row["body_text"], detail.get("evidence"), detail.get("value"), key=detail['key'],
+                    context[0], detail.get("evidence"), detail.get("value"), key=detail['key'],
                     subject=item.get('subject')):
                 continue
             # the whole quote: a cut would drop a trailing negation (…していない)
@@ -715,31 +736,44 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
 
 
 def tiered_summary(db, mid: int, *, drug_candidates: bool = True, clarity=False,
-                   concise: bool = False, source=None) -> tuple[list[str], dict | None, tuple]:
+                   concise: bool = False, source=None, chat_post=None) -> tuple[list[str], dict | None, tuple]:
     """``(structured_lines, urgency, zones)`` of the tiered summary. ``zones`` are the
     post_summary_tiers zones behind the lines, each item holding the rows and evidence it stands for;
     empty when the post keeps its legacy lines. ``source`` is the post's ``source_rows`` entry when the
-    caller read its page at once (on the same connection); otherwise it is read here."""
+    caller read its page at once (on the same connection). Only the care board supplies
+    its decorated post. Notifications never take private chat records as extra summary input."""
     return _summary(db, mid, drug_candidates=drug_candidates, plain=True, request_first=True,
-                    grouped=False, tiered=True, clarity=clarity, concise=concise, source=source)
+                    grouped=False, tiered=True, clarity=clarity, concise=concise, source=source, chat_post=chat_post)
 
 
 def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered, clarity=False,
-             concise=False, source=None):
-    v1 = mcs_queries.current_message_extract(db, "extract_v1", mid) or {}
-    selected = mcs_queries.current_message_facts(db, mid)
+             concise=False, source=None, chat_post=None):
+    chat = db is not None and tiered and chat_post is not None
+    if chat:
+        rule, selected, original, extract_version = mcs_queries.current_summary_inputs(db, mid)
+    else:
+        rule = mcs_queries.current_message_extract(db, "extract_v1", mid)
+        selected = mcs_queries.current_message_facts(db, mid)
+        original, extract_version = None, None
+    v1 = rule or {}
     llm = selected or {}
-    if not v1 and not llm:
+    # A verified empty projection can still have additive context. A
+    # rejected selection must not revive a summary from the detail pane.
+    share_context = chat and selected is not None and extract_version == 13
+    if not v1 and not llm and not (share_context and chat_post.get("patient_context")):
         return [], None, ()
     source, joined = (None, False) if db is None else source if source is not None else _source_row(db, mid)
     # without a patients table the urgency read keeps its own source query (and its error)
-    details = clinical_urgency.message_urgency_details(
-        db, mid, facts=selected, rule=v1, **({"source": source} if joined else {}))
+    preloaded = {"source": source} if joined else {}
+    if chat:
+        preloaded["extraction"] = original
+    details = clinical_urgency.message_urgency_details(db, mid, facts=selected, rule=v1, **preloaded)
     urgency = details["source"]
     # Fact artifacts (canonical projections) carry no urgency fields —
     # the extract_llm row behind them holds evidence and vital_flags.
-    ext = (mcs_queries.current_message_extract(db, "extract_llm", mid) or {}) \
-        if urgency or llm else {}
+    if not chat and (urgency or llm):
+        original = mcs_queries.current_message_extract(db, "extract_llm", mid)
+    ext = original or {}
     suffix = ""
     details = {**details, "qc_note": urgency_qc_suffix(db, mid) if urgency == "llm" else ""}
     if urgency == "llm":
@@ -748,7 +782,20 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
             suffix = f" — 根拠:「{details['reasons'][0]}」"  # uncut: the tail may negate or qualify
         suffix += details["qc_note"]
     context = (None, None, "patient") if db is None else _source_context_row(source)
+    records = _post_records(db, mid, source, chat_post) if chat else None
+    # Both the inline summary and the detail pane read one post. A selected
+    # projection still owns all typed fields. Only context is additive.
+    shared = (share_context and bool(context[0])
+              and (bool(records) or any(llm.get(key) for key in (
+                  "requests", "meds", "symptoms", "vitals", "labs", "event_records",
+                  "patient_context", "canonical_facts"))))
     head = _head_ranked(selected, v1, urgency, suffix, context=context, unique_points=tiered)
+    hints = ()
+    if shared:
+        # Also remove free prose from the fallback when all rows are
+        # filtered or the full tier exceeds the card's line limit.
+        hints = tuple(text for rank, text in head if rank == 1)
+        head = [(rank, text) for rank, text in head if rank != 1]
     lines: list[str] = [line for _, line in head]
     if details["held"]:
         lines.append(URGENT_REQUEST_LINE if details["kind"] == "request" else
@@ -759,7 +806,13 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
     # Public source-less views cannot prove a measurement. Direct helpers and
     # nullable-body legacy rows retain their parsed-only compatibility.
     vital_context = ("", patient_name, default) if db is None else context
-    if (line := vital_line(selected, v1, vital_context[0], patient_name=patient_name, default=default)) is not None:
+    checked_vitals = None
+    if (grouped or tiered) and vital_context[0] is not None:
+        checked_vitals = selected_vitals(selected, v1, vital_context)
+        line = format_vital_line(checked_vitals[0])
+    else:
+        line = vital_line(selected, v1, vital_context[0], patient_name=patient_name, default=default)
+    if line is not None:
         lines.append(line)
     vital_flags = llm.get("vital_flags") or ext.get("vital_flags") or []
     flags = [_VFLAG_LABEL.get(f["key"], f["key"]) + f" {f['value']:g}"
@@ -776,7 +829,9 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
         lines.append(line)
     lines.extend(_med_lines(llm, v1, _drug_refs(db, mid) if drug_candidates else (),
                             context=context, multiline=plain))
-    if db is not None:
+    if records is not None:
+        lines.extend(_pharmacy_lines(records, context))
+    elif db is not None:
         lines.extend(_pharmacy_detail_lines(db, mid, context))
     lines.extend(_request_lines(llm, v1, multiline=plain))
     for mp in _items(v1, "med_periods"):
@@ -804,11 +859,13 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
         urgent = [line for line in lines
                   if line not in free_text and line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
-        extract_version = (mcs_queries.current_message_extract_version(db, "extract_llm", mid)
-                           if db is not None else None)
+        if not chat and db is not None:
+            extract_version = mcs_queries.current_message_extract_version(db, "extract_llm", mid)
         frame = post_summary.post_summary_from_documents(
             v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
-            legacy_lines=lines, selected_facts=selected is not None, extract_version=extract_version)
+            legacy_lines=lines, selected_facts=selected is not None, extract_version=extract_version,
+            checked_vitals=checked_vitals, chat_records=records if shared else None,
+            chat_original=original if shared and original is not selected else None)
         if tiered:
             import post_summary_tiers
             # the summary sentence leads; 要点 restates the rows below it, so it only stands in for a missing summary
@@ -824,17 +881,21 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
             point_items = list(dict.fromkeys(
                 point.strip() for point in _items(llm, "points") if isinstance(point, str) and point.strip()))
             tiered_lines, zones = post_summary_tiers.render_tiered(
-                frame, headline, carried=({zone: _concise_lines(found) for zone, found in carried.items()}
+                frame, hints if shared else headline, carried=({zone: _concise_lines(found) for zone, found in carried.items()}
                                            if concise else carried),
                 max_chars=1000, clarity=clarity, point_items=point_items,
-                point_headline=not has_summary, concise=concise)
+                point_headline=not has_summary, concise=concise, chat_body=body if shared else None)
             if not zones:
                 return _concise_lines(lines) if concise else lines, details, ()
             shown_headline = (post_summary_tiers._filtered_point_headline(headline, zones, point_items)
                               if clarity and not has_summary else headline)
-            lead = tuple(post_summary_tiers.TierZone(key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found))
+            if concise:
+                urgent = _concise_lines(urgent)
+            lead = tuple(post_summary_tiers.TierZone(
+                             key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found),
+                             is_summary=key == 'headline' and bool(has_summary))
                          for key, found in (('urgent', urgent), ('headline', shown_headline)) if found)
-            return ((_concise_lines(urgent) if concise else urgent) + tiered_lines), details, lead + zones
+            return urgent + tiered_lines, details, lead + zones
         unsupported = unsupported or any(
             group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
             for group in frame.groups)

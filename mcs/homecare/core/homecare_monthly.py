@@ -34,7 +34,7 @@ def review(db, registry, year_month):
 
     All fact, no billing judgment. Counts cover care visits; the checks and each patient's list keep errands too."""
     start, end = records.month_bounds(year_month)
-    rows = [dict(row) for row in db.execute(
+    rows = [visits.visit_row(row) for row in db.execute(
         "SELECT v.*,p.name AS patient_name,s.name AS staff_name FROM visits v "
         "JOIN patients p USING(patient_id) LEFT JOIN staff s ON s.staff_id=v.staff_id "
         "WHERE v.visit_date>=? AND v.visit_date<=? ORDER BY v.visit_date,v.start_time IS NULL,v.start_time",
@@ -69,13 +69,16 @@ def review(db, registry, year_month):
             seen[key] = row
 
     patients = {}
+    tasks = dict.fromkeys(visits.STATUSES, 0)
     for row in rows:
         entry = patients.setdefault(row["patient_id"], {"patient_id": row["patient_id"], "name": row["patient_name"],
                                                         "planned": 0, "done": 0, "cancelled": 0, "visits": []})
+        if visits.is_errand(row["kind"]):
+            tasks[row["status"]] += 1
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
-                                "start_time": row["start_time"],
+                                "start_time": row["start_time"], "purposes": row["purposes"],
                                 **{field: row[field] for field in visits.ACTUAL_FIELDS}})
     for row in care:
         patients[row["patient_id"]][row["status"]] += 1
@@ -87,7 +90,7 @@ def review(db, registry, year_month):
         staff_counts[staff_key] = staff_counts.get(staff_key, 0) + 1
         staff_names[staff_key] = row["staff_name"] or "未定"
         day = datetime.date.fromisoformat(row["visit_date"])
-        week = (day - datetime.timedelta(days=day.weekday())).isoformat()
+        week = records.week_start(day)
         by_week[week] = by_week.get(week, 0) + 1
         kind_label = registry.visit_kinds.get(row["kind"], row["kind"])
         by_kind[kind_label] = by_kind.get(kind_label, 0) + 1
@@ -130,7 +133,8 @@ def review(db, registry, year_month):
     reviewed = bool(mark and mark["hash"] in (fingerprint, _legacy_fingerprint(rows)))
     report = {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: (entry["name"], entry["patient_id"])),
             "anomalies": anomalies,
-            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind},
+            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind,
+                        "tasks": tasks},
             "ledger_split": {"home": home, "facility": facility, "note": "台帳の区分"},
             "hash": fingerprint,
             "reviewed": reviewed,

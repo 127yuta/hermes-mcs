@@ -138,6 +138,7 @@ from semantic_due_selection import (
     _merge_long_defers as _merge_long_defers,
     _held_cursor_for as _held_cursor_for,
     _class_scope as _class_scope,
+    selectable_version_sql as selectable_version_sql,
     _adopt_pending_arrival as _adopt_pending_arrival,
     _due_lanes as _due_lanes,
     _backlog_commit_reserve as _backlog_commit_reserve,
@@ -149,6 +150,10 @@ from semantic_due_selection import (
     _cloud_selection_identity as _cloud_selection_identity,
     _cloud_selection_memory_guard as _cloud_selection_memory_guard,
     _select_cloud_due as _select_cloud_due,
+    _hold_cloud_job as _hold_cloud_job,
+    _cloud_held_count as _cloud_held_count,
+    _failover_refusal as _failover_refusal,
+    _note_failover_refusal as _note_failover_refusal,
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
     _free_hold_scan_bound as _free_hold_scan_bound,
@@ -265,8 +270,9 @@ class _DrainLock:
     log-only and carry no job identity.
     """
 
-    def __init__(self, ledger, fd, lane, deadline, held_since, out):
+    def __init__(self, ledger, fd, lane, deadline, held_since, out, lock_window=None):
         self.ledger = ledger
+        self.lock_window = lock_window
         self.fd = fd
         self.wait_s = RUN_LOCK_REACQUIRE_S if lane == "backlog" else None
         self.deadline = deadline
@@ -308,8 +314,8 @@ class _DrainLock:
         started, ended, lost = time.monotonic(), None, False
         self._record_hold(started)
         try:
-            with writer_lock.unlocked_transport(self.ledger.db, self.fd, wait_s=self.wait_s,
-                                                deadline=self.deadline):
+            window = self.lock_window or writer_lock.unlocked_transport
+            with window(self.ledger.db, self.fd, wait_s=self.wait_s, deadline=self.deadline):
                 try:
                     return call(*args, **kwargs)
                 finally:
@@ -611,18 +617,41 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
     return status, budget_short
 
 
+def idle_cloud_pass(ledger, cfg: dict) -> dict | None:
+    """The result of a cloud-only pass that has no job to run, else None.
+
+    The cloud worker asks this before it waits for the run lock. The real
+    selector answers on its own read-only connection; what it accepted stays
+    in its progress, so ``run_due`` selects and verifies the same job again
+    under the lock. A read that cannot finish within its few seconds answers
+    None: the pass then runs as if a job were waiting. ``cloud_held`` counts
+    the jobs this lane alone keeps waiting out a refused send."""
+    scfg, _errors = runtime_config(cfg)
+    kinds = drain_kinds(scfg)
+    if kinds:
+        try:
+            if _select_cloud_due(ledger, "backlog", kinds, scfg["extract_qc"] == "annotate", 1,
+                                 deadline=time.monotonic() + 10, isolated=True)[0]:
+                return None
+        except _CloudSelectionIncomplete:
+            return None
+    return {"done": 0, "deferred": 0, "selected": 0, "cloud_held": _cloud_held_count() if kinds else 0}
+
+
 @semantic_transport.with_local_model_scope
 def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
             cfg_path: str | None = None, run_lock_fd=None,
             lane: str | None = None, cloud_only: bool = False,
             prioritize_patients: bool = False, start_by: float | None = None,
-            yield_to_extraction: bool = False) -> dict:
+            yield_to_extraction: bool = False, lock_window=None) -> dict:
     """Drain due semantic jobs inside the tick's remaining budget.
     start_by, when given, ends the window for starting jobs earlier than
     ``deadline``, which still bounds each started job's transports and commit.
     yield_to_extraction (the resident's own extraction could still select work)
     leaves notification-free jobs to a later pass (``_class_scope``).
+    ``lock_window`` replaces ``writer_lock.unlocked_transport`` around each call
+    with a caller's wrapper of it that also measures the window.
     OFF returns before any job creation, external calls, or auto-drain
     (AT-053) — the projection-invalidation maintenance can still run
     first. The caller's shared run lock is held by
@@ -650,7 +679,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
            "progressed": 0,
            # fixed-shape phase timings for the preamble maintenance calls
            "invalidate_s": None, "reprocess_s": None, "reproject_s": None}
-    run_lock = _DrainLock(ledger, run_lock_fd, lane, deadline, held_since, out)
+    run_lock = _DrainLock(ledger, run_lock_fd, lane, deadline, held_since, out, lock_window)
     initial_sched = _drain_preamble(ledger, cfg, scfg, result, out,
                                     deadline=deadline, lane=lane, cloud_only=cloud_only)
     if initial_sched is None:
@@ -851,7 +880,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     continue
                 # The adoption gate returns current rows unchanged.
                 try:
-                    job = _adopt_pending_arrival(ledger, job)
+                    job = _adopt_pending_arrival(ledger, job, out)
                 except ValueError as error:
                     if str(error) != 'semantic_intake_hold_unverified':
                         raise
@@ -1026,6 +1055,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             diagnostics = accounting.diagnostics
             if job_skip is not None:
                 diagnostics["jev_skip_reason"] = job_skip
+            if cloud_only:
+                diagnostics["failover_before"] = _failover_refusal(job)
             job_run_deadline = runtime.job_deadline(scfg, deadline)
             run_lock.job_deadline = job_run_deadline
             llm_failure_seq0 = semantic_transport.llm_failure_state()[0]
@@ -1088,9 +1119,15 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if status is None:
                 continue
             _record_job_defer(out, status, diagnostics)
+            if cloud_only:
+                _note_failover_refusal(job, diagnostics.get("failover_provider"))
             free_hold = _free_hold(job, lane, status, diagnostics,
                                    used, accounting.llm_timing["dispatched"], job_progressed)
             input_wait = free_hold and _hold_waits_for_input(job, diagnostics)
+            if (diagnostics.get("unsent_stopped") is True and payload.get("eligible")
+                    and diagnostics.get("unsent_worker_wait") is not True):
+                # like a parked hand-over: the realtime lane keeps retrying a new arrival
+                input_wait = False
             if input_wait and _input_hold_recordable(diagnostics):
                 try:
                     digest = _input_hold_digest(ledger, job, scfg, policy)
@@ -1115,17 +1152,29 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             congested = (seq1 != llm_failure_seq0 and fail_code == "transport"
                          and isinstance(fail_detail, dict)
                          and fail_detail.get("congested") is True)
-            if _apply_job_status(ledger, token, limit, status, budget_short, out,
-                                 free_hold=input_wait,
-                                 worker_wait=diagnostics.get("unsent_worker_wait") is True,
-                                 parked=diagnostics.get("unsent_parked") is True,
-                                 arrival=bool(payload.get("eligible")),
-                                 runtime_off=diagnostics.get("runtime_off") is True,
-                                 reason_code=runtime.failure_reason_code(diagnostics["code"]),
-                                 congestion=congested,
-                                 unsent_hold=(job["kind"] == JOB_KIND
-                                              and semantic_unsent_defers.counted(status, diagnostics)),
-                                 execution=runtime.execution_generation(scfg)):
+            passed_over = (cloud_only and status in ("deferred", "deferred_backoff")
+                           and diagnostics.get("not_sent") == "cloud_not_sent"
+                           and diagnostics.get("not_sent_stopped") is True
+                           # a counted run of unsent defers ends here: _apply_job_status clears it
+                           and semantic_unsent_defers.PAYLOAD_KEY not in payload
+                           and _hold_cloud_job(job, NOT_SENT_BACKOFF_S))
+            if passed_over or input_wait and diagnostics.get("unsent_stopped") is True:
+                out["stops_held"] = out.get("stops_held", 0) + 1
+            if passed_over:
+                # The refused member holds no paid unit (another member of the job may), so
+                # only this lane waits out the stop: the row stays due as it was for a local lane.
+                out["deferred"] += 1
+            elif _apply_job_status(ledger, token, limit, status, budget_short, out,
+                                   free_hold=input_wait,
+                                   worker_wait=diagnostics.get("unsent_worker_wait") is True,
+                                   parked=diagnostics.get("unsent_parked") is True,
+                                   arrival=bool(payload.get("eligible")),
+                                   runtime_off=diagnostics.get("runtime_off") is True,
+                                   reason_code=runtime.failure_reason_code(diagnostics["code"]),
+                                   congestion=congested,
+                                   unsent_hold=(job["kind"] == JOB_KIND
+                                                and semantic_unsent_defers.counted(status, diagnostics)),
+                                   execution=runtime.execution_generation(scfg)):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,
@@ -1217,7 +1266,9 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
     and ``retry_command_id`` fences a worker that captured the pre-revival
     payload (same mechanism as the human retry command). A revived job is
     pending again, so its failure ``reason_code`` is cleared; the next
-    outcome writes its own."""
+    outcome writes its own. A job of a version the drain never selects
+    (``selectable_version_sql``) would get no attempt: it stays failed with
+    its reason, and is counted in neither result."""
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
     kinds, execution = (JOB_KIND,), None
@@ -1247,7 +1298,9 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
     renewed = ("(? IS NOT NULL AND (CASE WHEN json_valid(payload) THEN "
                f"json_extract(payload,'$.{REVIVE_EXECUTION_KEY}') END) IS NOT ?)")
     where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
-             "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' AND ")
+             "AND json_valid(payload) "
+             "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' "
+             f"AND {selectable_version_sql()} AND ")
     params = (kind, now - REVIVE_COOLDOWN_S)
     if kind == QC_JOB_KIND:
         # an aged-out QC failure is never run again; it must not take the

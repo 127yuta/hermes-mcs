@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "fishでも初回導入を再開するコマンドを実行できるように修正",
+  "summary": "初回導入が止まったとき、fishを使うMacでも、案内に表示された1行をそのまま実行できます。確認だけを指定していた場合は、再開コマンドを実行しても導入に進みません。",
+  "upgrade": "新しい案内を表示するには、前回と同じ引数で scripts/install_local.py をもう一度実行します。すでに導入が完了している場合は作業不要です。",
+  "details": [
+    "括弧で始まっていたコマンドを、sh -c で始まる形に変更しました。導入先や引数は、シェルが読み取る命令と分けて渡します。",
+    "フォルダ名に空白や引用符、バックスラッシュがある場合も、引数と作業場所を保ちます。--dry-run、--preflight、--check-only を指定した場合は確認だけを行います。"
+  ],
+  "refs": [
+    "scripts/install_local.py",
+    "docs/guides/AGENT_START.md",
+    "docs/guides/LOCAL_AGENT_INSTALL.md",
+    "tests/meta/test_install_local.py"
+  ]
+}

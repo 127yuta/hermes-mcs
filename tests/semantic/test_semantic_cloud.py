@@ -893,7 +893,7 @@ def test_selection_failure_preserves_outer_transaction_and_uninstalls_check(clou
     try:
         def fail(*args, **kwargs):
             raise ValueError("synthetic_binding_error")
-        monkeypatch.setattr(inference_dependency_loss, "source_binding", fail)
+        monkeypatch.setattr(inference_dependency_loss, "source_binding_from_columns", fail)
         with pytest.raises(ValueError, match="synthetic_binding_error"):
             with cloud_policy.history_selection_check(led.db) as check:
                 check(1, 1)

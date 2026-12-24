@@ -1,0 +1,26 @@
+{
+  "category": "fixed",
+  "title": "更新のお知らせで読みたい変更点を選べます",
+  "summary": "「システムのお知らせ」と「更新の管理」で、更新時の注意や改善した点を選んで読めます。対象の版の説明を取得できないときは、ほかの版と取り違えないように案内します。",
+  "upgrade": "更新後にケアボードを開き直してください。以前の形式で保存したお知らせも読めます。更新の予約や承認の条件は変わりません。",
+  "details": [
+    "「変更点と注意を読む」で新機能、改善、修正、更新時の注意を絞り込めます。更新前の確認事項は折りたたまず、途中の版の注意も残します。長い説明を省略したときは、変更履歴の全文を案内します。",
+    "複数の更新履歴を表示するときは、変更履歴を一度だけ読みます。ファイルを入れ替えた後は、前の内容を表示しません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/specs/lifecycle-spec.md",
+    "mcs/ops/local_chat/local_chat_news.py",
+    "mcs/ops/update/update_offer.py",
+    "mcs/ops/update/update_policy.py",
+    "mcs/views/local_chat/developer.css",
+    "mcs/views/local_chat/developer.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/system_news.js",
+    "tests/homecare/test_system_news.py",
+    "tests/ops/developer_page_checks.cjs",
+    "tests/ops/test_local_chat_update.py",
+    "tests/ops/test_update_offer.py",
+    "tests/views/system_news_render.cjs"
+  ]
+}

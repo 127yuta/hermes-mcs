@@ -4,6 +4,14 @@ let recordControlId = 0;
 
 // Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
 const changedEditors = new Map(), changedField = new WeakMap();
+const editorLeaveDecisions = new WeakMap();
+// A dialog can be visually closed before its close event resolves the choice. A batch must not
+// send its next write during either part of the decision, even if the first receipt already arrived.
+async function editorCanContinue(control) {
+  const decision = editorLeaveDecisions.get(control);
+  if (decision && await decision) return false;
+  return control.isConnected && changedEditors.has(control);
+}
 // In-memory drafts survive tab switches, but not a page reload.
 const pageDrafts = new Map();
 const closedEditors = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
@@ -44,30 +52,41 @@ function revealEditorField(input) {
     parent.revealField?.();
   }
 }
+function focusChangedEditor(controls) {
+  const first = controls.find(control => control.isConnected);
+  if (!first || first.closest("[inert]")) return;
+  const target = changedField.get(first) || first;
+  revealEditorField(target);
+  first.closest(".hc-adder")?.reveal?.();
+  const row = first.closest(".hc-form-row");
+  if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
+  target.focus();
+}
 async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
-  const drafts = reloading ? [...pageDrafts] : [];
+  // Refreshing one record keeps drafts owned by other screens.
+  const drafts = reloading && root === document.body ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
-  const decision = await reviewAction({
+  const review = reviewAction({
     title: active ? "保存結果を確認しています" : "未保存の入力があります",
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
-    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" : "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
+    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+      reloading ? "更新すると、ここでの入力は失われます。「戻る」で編集を続けられます。" :
+        "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
     accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
+  for (const control of controls) editorLeaveDecisions.set(control, review);
+  let decision;
+  try {decision = await review;}
+  finally {
+    for (const control of controls) if (editorLeaveDecisions.get(control) === review) editorLeaveDecisions.delete(control);
+  }
   if (!decision) {
-    const first = controls.find(control => control.isConnected);
-    if (first && !first.closest("[inert]")) {
-      const target = changedField.get(first) || first;
-      revealEditorField(target);
-      first.closest(".hc-adder")?.reveal?.();
-      const row = first.closest(".hc-form-row");
-      if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
-      target.focus();
-    }
+    focusChangedEditor(controls);
     return false;
   }
   if (!root.isConnected || !current()) return false;
@@ -103,7 +122,9 @@ function guardForm(form, label, onChange = null) {
     delete form.dataset.unsaved;
   };
   const compare = () => {
-    const changed = inputs().filter(input => initial.has(input) ? initial.get(input) !== value(input) : value(input));
+    // Partial numbers and dates can have visible input while the DOM still reports an empty value.
+    const changed = inputs().filter(input => input.validity?.badInput ||
+      (initial.has(input) ? initial.get(input) !== value(input) : value(input)));
     const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
     trackEditor(form, Boolean(first), label);
     onChange?.(Boolean(first));
@@ -152,6 +173,52 @@ function preserveEditors(box, reload, name, failed = false) {
 const directoryKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
   .replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
 
+// An IME can commit text without a final non-composing input event.
+function bindDirectorySearch(search, filter) {
+  let composing = false;
+  search.addEventListener("compositionstart", () => {composing = true;});
+  search.addEventListener("compositionend", () => {composing = false; filter();});
+  search.oninput = event => {if (!composing && !event?.isComposing) filter();};
+  return () => composing;
+}
+
+// Staff and organizations share the same local search. Never hide a draft when the filter changes.
+function directoryResults(search, filters, rows, {label, unit, sync, reveal}) {
+  const count = el("p", null, "hc-quiet", {role: "status"});
+  const reset = el("button", "検索条件をリセット", "text-button", {type: "button"});
+  const update = () => {
+    const key = directoryKey(search.value);
+    let shown = 0, editing = 0, extra = false;
+    for (const row of rows) {
+      const match = row.key.includes(key) && row.matches();
+      const draft = !match && hasEditors(row.card);
+      row.card.hidden = !match && !draft && row.card !== reveal;
+      if (!row.card.hidden) shown++;
+      if (draft) editing++;
+      else if (!match && row.card === reveal) extra = true;
+    }
+    const changed = filters.filter(([field, initial]) => field.value !== initial);
+    reset.hidden = !search.value && !changed.length && !extra;
+    const active = changed.map(([field]) => [...field.options].find(option => option.value === field.value)?.textContent);
+    const summary = shown ? `${shown} / ${rows.length}${unit}を表示` :
+      rows.length ? `条件に合う${label}は0${unit}です。` : `${label}はまだ登録されていません。`;
+    const kept = [editing && `編集中の${editing}${unit}`, extra && `条件外の${label}1${unit}`].filter(Boolean);
+    count.textContent = [...active, summary].join("　") + (kept.length ? `（${kept.join("・")}を含む）` : "");
+    sync?.();
+  };
+  const filter = () => {reveal = null; update();};
+  bindDirectorySearch(search, filter);
+  for (const [field] of filters) field.onchange = filter;
+  reset.onclick = () => {
+    search.value = "";
+    for (const [field, initial] of filters) field.value = initial;
+    filter();
+    search.focus();
+  };
+  update();
+  return el("div", null, "directory-results", count, reset);
+}
+
 // One selected task for this record. Switching with an unsaved editor uses the same guard as leaving the page.
 function recordTasks(content, owner, kind, panels, initial, reload) {
   const nav = el("div", null, `record-subnav ${kind}-nav`, {role: "group", "aria-label": `${owner}の操作`});
@@ -178,7 +245,8 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
   organization: "関係機関", "organization-contact": "機関の担当者",
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
-  absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
+  absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先",
+  staff: "職員", "staff-event": "職員の予定"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -306,13 +374,22 @@ function visitActualText(visit) {
   const end = visit.actual_end_time ? `${visit.actual_end_next_day ? "翌 " : ""}${visit.actual_end_time}` : "（終了は未入力）";
   return `実際 ${visit.actual_start_time}〜${end}`;
 }
-// The server's rule (homecare_visits._require_clinical): a done visit of a kind that requires a qualification
-// is changed only by staff holding it. Without the operator's qualifications in hand nothing is assumed allowed.
+// A selected operator and a signed-in session are separate checks (homecare_api.launch_level).
+function canWriteNonclinical() {
+  return !hc.readOnly && hc.meta?.write_level !== "read_only";
+}
+function canConfirmClinical() {
+  return !hc.readOnly && hc.meta?.write_level === "clinical_confirm";
+}
+function canDraftClinical() {
+  return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
+}
+// A done visit of a restricted kind needs both a session and the qualification (homecare_visits._require_clinical).
 function canChangeDoneVisit(kind) {
   const needed = hc.meta?.done_requires?.[kind];
-  if (!needed?.length) return true;
+  if (!needed?.length) return canWriteNonclinical();
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
-  return Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
+  return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});
@@ -320,6 +397,12 @@ function sameVisitActual(visit, values) {
 }
 
 // Use the field definitions for labels and links. Server field names never become selectors.
+// Match the staff register: empty is optional, whitespace alone is not an identifier.
+function staffLoginIssue(value) {
+  const login = value.trim(), length = [...login].length;
+  return value && (length < 3 || length > 254 || login.includes(" ")) ?
+    "Tailscale のログイン名は空白を入れずに3〜254文字で入力してください。" : "";
+}
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
@@ -337,7 +420,8 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }
-  if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
+  if (key === "tailscale_login") return staffLoginIssue(input.value) ||
+    "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
@@ -348,16 +432,22 @@ function recordIssueText(error, key, input, label) {
   return !input.value?.trim() ? `${label}を入力してください。` : `${label}の長さと内容を確かめてください。`;
 }
 
-function formProblems(form) {
+function formProblems(form, jump = null) {
   const summary = el("div", null, "form-problems", {tabIndex: -1, role: "group"});
   summary.hidden = true;
   const heading = el("strong"), list = el("ul");
   summary.append(heading, list);
   const marked = new Map();
+  if (jump) jump.onclick = () => marked.values().next().value?.link.click();
   function count() {
     summary.hidden = !marked.size;
     heading.textContent = `入力を確認してください（${marked.size}か所）`;
     summary.setAttribute("aria-label", heading.textContent);
+    if (jump) {
+      jump.hidden = !marked.size;
+      jump.textContent = `入力エラー ${marked.size}か所`;
+      jump.setAttribute("aria-label", jump.textContent + "。先頭の項目に移動");
+    }
   }
   function unmark(input) {
     if (!marked.has(input)) return;
@@ -371,7 +461,12 @@ function formProblems(form) {
     for (const input of marked.keys()) unmark(input);
   }
   form.addEventListener("input", event => {
+    const {type, name} = event.target;
     unmark(event.target);
+    // A radio group is one answer: the mark sits on whichever button was refused, not on the one chosen now.
+    if (type === "radio") {
+      for (const input of marked.keys()) if (input.type === "radio" && input.name === name) unmark(input);
+    }
     // A corrected start or next-day mark may resolve an error shown on the end field.
     const group = event.target.closest?.(".visit-actual");
     if (group || (event.target.name === "status" && event.target.value !== "done")) {
@@ -391,7 +486,15 @@ function formProblems(form) {
   function show(problems) {
     clear();
     if (!problems.length) return false;
-    for (const {input, text, prefix = ""} of problems) {
+    for (const {input, text, prefix = "", focusWhenDisabled} of problems) {
+      // One field can fail more than one rule. Keep every explanation under
+      // one target so fixing it leaves neither a stale link nor an orphaned hint.
+      const existing = marked.get(input);
+      if (existing) {
+        existing.message.textContent += " " + text;
+        existing.link.textContent += " " + text;
+        continue;
+      }
       const box = input.closest(".hc-field") || input.parentNode;
       const message = el("span", text, "field-problem"), original = input.getAttribute("aria-describedby");
       const id = `hc-issue-${++recordControlId}`;
@@ -399,14 +502,18 @@ function formProblems(form) {
       input.setAttribute("aria-invalid", "true");
       input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
       box.classList.add("invalid"); box.append(message);
-      const link = el("button", prefix + text, "text-button", {type: "button"});
+      const panel = input.closest(".tabbed-panel");
+      const tab = panel && form.contains(panel) && panel.getAttribute("aria-labelledby");
+      const section = tab && document.getElementById(tab)?.textContent;
+      const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
-        revealEditorField(input);
-        input.focus({preventScroll: true});
-        input.scrollIntoView({block: "center"});
+        const target = input.disabled && focusWhenDisabled ? focusWhenDisabled : input;
+        revealEditorField(target);
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, original});
+      list.append(item); marked.set(input, {box, item, message, original, link});
     }
     count();
     summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
@@ -486,7 +593,9 @@ function field([key, label, type, option], value, form) {
     input.value = value == null ? "" : String(value);
   } else if (type === "select" || type === "organization") {
     input = el("select");
-    for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
+    // An object lists number-like keys first, whatever order it was written in. The blank choice still leads the record ids.
+    const choices = Object.entries(option).sort(([a], [b]) => Boolean(a) - Boolean(b));
+    for (const [choice, text] of choices) {const node = el("option", text); node.value = choice; input.append(node);}
     if (value != null) input.value = String(value);
   } else if (type === "textarea") {input = el("textarea"); input.value = value ?? "";}
   else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}
@@ -519,6 +628,13 @@ function saveRecord(op, body, key, current, patientId = null, matchesReview = nu
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
     if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
+    if (key === "event_id") {
+      const event = body.values;
+      if (!Number.isFinite(record.created_at) || current && current.created_at !== record.created_at ||
+          record.staff_id !== event.staff_id || record.event_date !== event.event_date || record.kind !== event.kind ||
+          record.all_day !== Number(event.all_day) || record.start_time !== (event.start_time || null) ||
+          record.end_time !== (event.end_time || null)) return false;
+    }
     if (["organization.create", "organization-contact.create"].includes(op) && !sameDirectoryValues(record, body.values)) return false;
     if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
     if ((op === "patient.create" || op === "patient.update") && !patientFields(record)) return false;
@@ -551,7 +667,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     const text = dirty ? "未保存の入力があります。" : "";
     if (text !== message.textContent) message.textContent = text;
   });
-  const problems = formProblems(form);
+  const jump = arrange ? el("button", null, "text-button form-problem-jump", {type: "button", hidden: true}) : null;
+  const problems = formProblems(form, jump);
   form.append(problems.summary);
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -568,7 +685,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
-  const actions = arrange ? el("div", null, "patient-create-actions", save, message) : null;
+  const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;
   if (actions) form.append(actions);
   else form.append(save, message);
   form.addEventListener("change", event => {
@@ -662,6 +779,12 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     if (kind === "patient") syncRequirements?.();
     // A successful status change clears the stored times. A failed refresh can
     // leave this editor mounted: never bring those old times back on the next edit.
+    if (kind === "visit") {
+      for (const key of ["request_on", "request_note", "outcome"]) {
+        const input = form.querySelector(`[name="${key}"]`);
+        if (input && Object.hasOwn(current, key)) input.value = current[key] ?? "";
+      }
+    }
     if (kind === "visit" && current.status !== "done") {
       for (const [key, , type] of VISIT_ACTUAL_SPEC) {
         const input = form.querySelector(`[name="${key}"]`);
@@ -681,7 +804,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
 }
 // Comparing never submits a draft. A lost create can reuse a confirmed directory entry,
 // while editing a newer version still requires an explicit save.
-function compareBeforeSaving({form, spec, record, save, message, compare, lock, resetDraft, apply, onSaved, uncertain}) {
+function compareBeforeSaving({form, spec, record, save, message, compare, lock, resetDraft, apply, onSaved, uncertain, fill = null}) {
   const check = el("button", "最新の記録と比べる", "button button-primary", {type: "button"});
   const notice = uncertain ? "保存できたか確認できませんでした。" : "この記録はすでに更新されています。";
   message.textContent = notice + (record ? "入力した内容は残しています。" : "再登録せずに、入力と同じ内容があるか確認できます。");
@@ -717,12 +840,12 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
         resetDraft();
         return;
       }
-      const fill = values => {
+      const write = fill || (values => {
         for (const [key] of spec) form.querySelector(`[name="${key}"]`).value = values[key];
-      };
-      fill(result.saved);
+      });
+      write(result.saved);
       resetDraft();
-      fill(result.values);
+      write(result.values);
       apply(result.record);
       resetDraft.compare();
       check.remove(); save.hidden = false;

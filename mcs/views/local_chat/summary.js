@@ -151,20 +151,34 @@ function appendSummarySlots(rail, records, buttons, previous, onPick) {
 }
 function summaryDigestSection(current) {
   const box = el("section", null, "summary-tool summary-digest");
-  const controls = el("div", null, "summary-tool-bar"), body = el("div", null, "summary-tool-body");
-  let days = 1, loaded = false, seq = 0;
+  const period = el("span", null, "summary-period");
+  const body = el("div", null, "summary-tool-body");
+  let days = 1, loaded = false, loading = false;
+  const reads = panelReads(current.signal);
   const dayButtons = [];
-  async function load(targetDays) {
+  async function load(targetDays, refresh = false) {
+    if (!current() || targetDays === days && (loading || loaded && !refresh)) return;
+    const {current: valid, signal} = reads.begin(current);
     days = targetDays;
+    period.textContent = "直近" + days + "日分";
+    loaded = false;
+    loading = true;
+    reload.setAttribute("aria-disabled", "true");
+    reload.setAttribute("aria-busy", "true");
     for (const [d, btn] of dayButtons) btn.setAttribute("aria-pressed", String(d === days));
-    const turn = ++seq;
     body.replaceChildren(el("p", `直近${days}日分の集計を読み込んでいます…`, "hc-quiet", {role: "status"}));
     let data;
-    try {data = await api("digest", scopeParams({days}));} catch (error) {
-      if (current() && seq === turn) body.replaceChildren(readProblem("横断新着集計を読み込めませんでした。", error, () => load(days)));
+    try {data = await api("digest", scopeParams({days}), {signal});} catch (error) {
+      if (valid()) body.replaceChildren(readProblem("横断新着集計を読み込めませんでした。", error, () => valid() && load(targetDays)));
       return;
+    } finally {
+      if (valid()) {
+        loading = false;
+        reload.removeAttribute("aria-disabled");
+        reload.removeAttribute("aria-busy");
+      }
     }
-    if (!current() || seq !== turn) return;
+    if (!valid()) return;
     loaded = true;
     const parts = data?.parts || {}, nodes = [];
     for (const container of parts.containers || []) {
@@ -193,30 +207,17 @@ function summaryDigestSection(current) {
     if (!nodes.length) nodes.push(el("p", "この期間に集計できる記録はありません。", "empty"));
     body.replaceChildren(...nodes);
   }
-  const dayGroup = el("div", null, "summary-days", {role: "group", "aria-label": "集計日数"});
+  const dayGroup = el("div", null, "summary-days", {role: "group", "aria-label": "集計日数と再集計"});
   for (let d = 1; d <= 7; d++) {
     const btn = el("button", `${d}日`, "button", {type: "button", "aria-pressed": String(d === days)});
     btn.onclick = () => load(d);
     dayButtons.push([d, btn]);
     dayGroup.append(btn);
   }
-  const reload = el("button", "再集計", "button", {type: "button", onclick: () => load(days)});
-  controls.append(el("span", "集計期間（1〜7日）", "hc-quiet"), dayGroup, reload);
-  box.append(el("h2", "横断新着集計"), controls, body);
+  const reload = el("button", "再集計", "button", {type: "button", onclick: () => load(days, true)});
+  dayGroup.append(reload);
+  box.append(el("h2", "横断新着集計", "", period), dayGroup, body);
   return {box, ensureLoaded: () => {if (!loaded) load(days);}};
-}
-
-function searchCoverageText(coverage) {
-  if (!coverage || coverage.range_complete) return "";
-  const parts = [];
-  if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
-  if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
-  if (coverage.body_unavailable) parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
-  if (coverage.ocr_skipped === "disabled") parts.push("添付OCRは設定で無効");
-  else if (coverage.ocr_skipped === "settings") parts.push("添付OCRの設定を確認できません");
-  else if (coverage.ocr_skipped) parts.push("添付OCRの記録を参照できません");
-  else if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
-  return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
 }
 
 // The submitted term owns both its result list and its retry. Editing invalidates them immediately.
@@ -227,7 +228,7 @@ function summarySearchSection(current, {title, className, placeholder, help, emp
   const form = el("form", null, "summary-tool-bar", input, submit);
   const note = text => el("p", text, "hc-quiet", {role: "status"});
   const body = el("div", null, "summary-tool-body", note(help));
-  const reads = sectionRuntime({turn: 0}, "turn");
+  const reads = panelReads(current.signal);
   let composing = false;
   input.addEventListener("compositionstart", () => {composing = true;});
   input.addEventListener("compositionend", () => {composing = false;});
@@ -253,46 +254,6 @@ function summarySearchSection(current, {title, className, placeholder, help, emp
   form.onsubmit = event => {event.preventDefault(); return runSearch();};
   box.append(el("h2", title), form, body);
   return {box};
-}
-
-function summarySearchAllSection(current) {
-  return summarySearchSection(current, {
-    title: "全患者MCS検索", className: "summary-search-all", placeholder: "キーワード（例: 発熱、処方変更）",
-    help: "閲覧範囲内の全患者のMCS投稿を検索します。添付OCRが有効な場合は、読み取った文字も検索します。",
-    empty: "検索キーワードを入力してください。", route: "search-all", params: q => scopeParams({q}),
-    render: renderSummarySearchAll,
-  });
-}
-
-function renderSummarySearchAll(body, data) {
-  const items = data?.items || [];
-  if (data?.scan_interrupted && !items.length) {
-    body.replaceChildren(el("p", "時間内に検索を完了できませんでした。該当する投稿や添付があるかは確認できていません。", "state-note", {role: "status"}),
-      el("p", "患者の範囲を絞るか、患者の投稿画面から検索してください。", "hc-quiet"));
-    return;
-  }
-  const coverage = searchCoverageText(data?.coverage);
-  if (!items.length) {
-    const incomplete = coverage || data?.truncated;
-    const nodes = [el("p", incomplete
-      ? "検索できた範囲では一致する投稿・OCR記録は見つかりませんでした。"
-      : "一致する投稿・OCR記録は見つかりませんでした。", "empty")];
-    if (data?.truncated) {
-      nodes.push(el("p", "上限に達したため、結果は一部です。", "hc-quiet", {role: "status"}));
-    }
-    if (coverage) nodes.push(el("p", coverage, "hc-quiet", {role: "status"}));
-    body.replaceChildren(...nodes);
-    return;
-  }
-  const list = el("ul", null, "summary-rows");
-  for (const item of items) {
-    const badge = chip(item.source === "attachment_ocr" ? "添付OCR" : "投稿", item.source === "attachment_ocr" ? "info" : "");
-    const who = summaryOpen({project_id: item.project_id, message_id: item.message_id, name: item.patient_name}, item);
-    const meta = el("span", [item.sender_name, item.page != null ? `p.${item.page}` : ""].filter(Boolean).join(" · "), "hc-quiet");
-    list.append(el("li", null, "summary-row", badge, el("time", postTime(item.posted_at_ts), "summary-time"), who, meta, el("span", item.excerpt || "", "summary-text")));
-  }
-  const note = el("p", `${items.length}件表示${data.truncated ? "（上限に達したため一部のみ表示）" : ""}`, "hc-quiet", {role: "status"});
-  body.replaceChildren(...(coverage ? [note, el("p", coverage, "hc-quiet", {role: "status"}), list] : [note, list]));
 }
 
 function summaryDrugSearchSection(current) {
@@ -334,7 +295,7 @@ async function showSummaries() {
   layout.append(rail, pane); layout.hidden = true;
   const summaryBox = el("div", null, "summary-mode-box", status, layout);
   const digestSection = summaryDigestSection(current);
-  const searchSection = summarySearchAllSection(current);
+  const searchSection = careSearchSection(current);
   const drugSection = summaryDrugSearchSection(current);
   digestSection.box.hidden = true;
   searchSection.box.hidden = true;
@@ -345,6 +306,7 @@ async function showSummaries() {
     activeMode = mode;
     summaryBox.hidden = mode !== "summaries";
     digestSection.box.hidden = mode !== "digest";
+    if (mode !== "search" && !searchSection.box.hidden) searchSection.reset();
     searchSection.box.hidden = mode !== "search";
     drugSection.box.hidden = mode !== "drugs";
     // New data redraws the screen on its first tab: hold it while another one is open.
@@ -355,8 +317,8 @@ async function showSummaries() {
   function drawModeBar() {
     const strip = tabs([
       ["summaries", "まとめ配信"],
-      ["digest", "横断新着集計（1〜7日）"],
-      ["search", "全患者MCS検索"],
+      ["digest", "横断新着集計"],
+      ["search", "全体検索"],
       ["drugs", "薬剤辞書検索"],
     ], activeMode, switchMode, {label: "まとめ・横断機能の切替"});
     const restoreTabs = captureTabStripFocus(modeBar);
@@ -388,7 +350,7 @@ async function showSummaries() {
       : step && records[(focused >= 0 ? focused : records.indexOf(picked)) + step];
     if (next) {event.preventDefault(); pick(next, {focus: true});}
   };
-  const read = () => api("summaries", scopeParams({cursor}));
+  const read = () => api("summaries", scopeParams({cursor}), {signal: current.signal});
   function append(data) {
     const first = !records.length;
     appendSummarySlots(slots, data.items, buttons, records.at(-1), pick);
@@ -420,4 +382,4 @@ async function showSummaries() {
   }
   await load();
 }
-hcScreens.register("summary", {label: "まとめ配信", order: 70, show: () => showSummaries(), available: () => Boolean(hc.summary), listKind: "none"});
+hcScreens.register("summary", {label: "まとめ配信", order: 70, navGroup: "office", show: () => showSummaries(), available: () => Boolean(hc.summary), listKind: "none"});

@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "手順を読み込めないタスクの誤った完了を防止",
+  "summary": "保存した手順を読み込めないときは、タスク一覧、通知、患者ごとの申し送りにその旨を表示します。手順を確認できるまで、そのタスクの完了と手順の変更を止めます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "タスクの詳細から手順を読み直すと、手順の件数や再読込の結果に操作位置が戻ります。担当や期限の変更、コメントの記入は引き続きできます。",
+    "まとめて完了する場合は、手順を読み込めないタスクを選択から外すと、残りのタスクを操作できます。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_tasks.py", "mcs/homecare/core/homecare_notifications.py", "mcs/views/local_chat/collab.js", "mcs/views/local_chat/collab_feed.js", "mcs/views/local_chat/notifications.js"]
+}

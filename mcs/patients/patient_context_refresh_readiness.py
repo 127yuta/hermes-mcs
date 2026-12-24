@@ -163,6 +163,24 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, *, read=None
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
+def _recorded_publication_snapshot(db, pid, cfg, meta, snapshot, *, read=None):
+    """Read a publication's posts as their scans recorded them, when only the extraction generation rose.
+
+    An unchanged original keeps its published overview: the snapshot is returned only when the
+    recorded signatures reproduce the overview's own source signature exactly."""
+    if (meta.get("published") is not True
+            or (context_artifacts.provenance(meta) or {}).get("backend") != "local"):
+        return None
+    recorded = patient_context_refresh_sources._recorded_source_sigs(db, pid, meta, snapshot, cfg=cfg)
+    if not recorded:
+        return None
+    restored = patient_context_refresh_sources._snapshot(
+        db, pid, cfg, hydrate=False, route=snapshot["route"],
+        source_keys=patient_context_refresh_sources._source_scope(meta.get("source_scope")),
+        read=read, recorded=recorded)
+    return restored if restored["source_sig"] == meta.get("source_sig") else None
+
+
 def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
     """The quality input representations of this snapshot, recomputed without extending stored formats."""
     if (not isinstance(workday_id, str)
@@ -619,7 +637,8 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
         return None
     if current["source_sig"] != meta.get("source_sig"):
         try:
-            current = _legacy_publication_snapshot(db, pid, cfg, doc, meta, current, read=read)
+            current = (_recorded_publication_snapshot(db, pid, cfg, meta, current, read=read)
+                       or _legacy_publication_snapshot(db, pid, cfg, doc, meta, current, read=read))
         except (ValueError, TypeError):
             return None
         if current is None:
@@ -672,7 +691,9 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     for fact in by_id.values():
         fact["view_bucket"] = buckets[fact["id"]]
-    scan_gaps = sum(bool(context_plan.source_usable(source)
+    # Count each post once, including those that are both unreflected and held.
+    recorded = set(current.get("recorded_sources") or ())
+    scan_gaps = sum(bool(key in recorded or context_plan.source_usable(source)
         and (patient_context_refresh_sources._scan_dropped(scans.get(key, {}))
              or scans.get(key, {}).get("failure") or scans.get(key, {}).get("held")))
         for key, source in sources.items())
@@ -791,7 +812,8 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     # have to match; a hash-format change alone never re-arms the same retry.
     if recorded_scope not in snapshots:
         snapshots[recorded_scope] = patient_context_refresh_sources._snapshot(
-            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read)
+            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read,
+            recorded=patient_context_refresh_sources._recorded_sigs(snapshot))
     bound = snapshots[recorded_scope]
     same_sources = tuple(context_plan.source_key(source) for source in bound['sources']) == keys
     if valid_hash(record.get('input_sig')):
@@ -809,7 +831,8 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
                                      cfg if cfg is not None else {}, route="patient_context",
                                      purpose="patient_context"))
         other = patient_context_refresh_sources._snapshot(
-            db, pid, cfg, hydrate=False, route=alternate, source_keys=recorded_scope, read=read)
+            db, pid, cfg, hydrate=False, route=alternate, source_keys=recorded_scope, read=read,
+            recorded=patient_context_refresh_sources._recorded_sigs(snapshot))
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, cloud_inference.CloudFallback):
         return False
     other_sources = tuple(context_plan.source_key(source) for source in other['sources'])
@@ -860,8 +883,10 @@ def _rescan_due(db, pid, cfg, source, scan, route, now=None):
     return None
 
 
-def _rescan_pending(db, pid, cfg, snapshot, scans, now=None):
-    """Lane pendings and source targets of hidden rescans, below ordinary failure/new work."""
+def _rescan_pending(db, pid, cfg, snapshot, scans, now=None, waiting=frozenset()):
+    """Lane pendings and source targets of hidden rescans, below ordinary failure/new work.
+
+    A rescan ``waiting`` after its request was refused before sending is no target yet."""
     pending, targets = {"B": False, "C": False}, {}
     for source in snapshot["sources"]:
         if not context_plan.source_usable(source):
@@ -869,10 +894,48 @@ def _rescan_pending(db, pid, cfg, snapshot, scans, now=None):
         key = context_plan.source_key(source)
         scan = scans.get(key, {})
         due = _rescan_due(db, pid, cfg, source, scan, snapshot["route"], now=now)
-        if due is not None:
+        if due is not None and not (due["lane"] == "B" and key in waiting):
             pending[due["lane"]] = True
             targets[key] = due
     return pending, targets
+
+
+def _overview_wait_unit(snapshot, scan_sig):
+    """What names lane A's unit in the patient's not-sent waits: its input and the scans it reads."""
+    return ["A", snapshot["input_sig"], snapshot.get("source_scope"), scan_sig]
+
+
+def _scan_wait_unit(source, *, rescan):
+    """What names lane B's unit in the patient's not-sent waits: one source as it is now."""
+    return ["B", rescan, context_plan.source_key(source), context_plan.source_signature(source)]
+
+
+def _cloud_waits(cfg, snapshot, progress, now):
+    """The sources whose scan and whose rescan wait after their request was refused before it was
+    sent (``patient_context_cloud_not_sent``), and the running waits that belong to neither."""
+    waits = patient_context_refresh_state._valid_cloud_waits(progress.get("cloud_waits"))
+    left = {key for key in waits if now is not None and patient_context_refresh_state._cloud_waiting(waits, key, now)}
+    if not left:
+        return frozenset(), frozenset(), frozenset()
+    scope = patient_context_refresh_state._cloud_wait_scope(cfg, snapshot)
+    waiting = {False: set(), True: set()}
+    for source in filter(context_plan.source_usable, snapshot["sources"]):
+        for rescan, sources in waiting.items():
+            key = patient_context_refresh_state._cloud_wait_key(scope, _scan_wait_unit(source, rescan=rescan))
+            if key in left:
+                left.remove(key)
+                sources.add(context_plan.source_key(source))
+    return frozenset(waiting[False]), frozenset(waiting[True]), frozenset(left)
+
+
+def _overview_waits(db, pid, cfg, snapshot, left):
+    """Whether one of the waits ``left`` by the sources is the overview's; the stored scans are read
+    only when there is one."""
+    if not left:
+        return False
+    scan_sig = patient_context_refresh_state._scan_sig(db, pid, source_keys=snapshot.get("source_scope"))
+    return patient_context_refresh_state._cloud_wait_key(
+        patient_context_refresh_state._cloud_wait_scope(cfg, snapshot), _overview_wait_unit(snapshot, scan_sig)) in left
 
 
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
@@ -899,12 +962,13 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
     if observed_out is not None:
         observed_out["scans"] = stored
-    scans, required_scans = [], []
+    scans, required_scans, required_keys = [], [], []
     for source in snapshot["sources"]:
         patient_context_refresh_sources._scan_check(db)
         if context_plan.source_usable(source):
             scan = stored.get(context_plan.source_key(source), {})
             scans.append(scan)
+            required_keys.append(context_plan.source_key(source))
             # Local audits and summaries may advance while raw cloud inspection remains due.
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
@@ -986,8 +1050,17 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg),
-               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans),
+    waiting_scans, waiting_rescans, other_waits = frozenset(), frozenset(), frozenset()
+    if not estimate:
+        # A unit the cloud refused before sending waits: its source stays unfinished above, and
+        # its lane goes on with the next source.
+        snapshot["_cloud_scan"] = cloud_scan
+        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now)
+        snapshot["_cloud_waiting"] = waiting_scans
+    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg)
+               and not _overview_waits(db, pid, cfg, snapshot, other_waits),
+               "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
+                        for key, scan in zip(required_keys, required_scans)),
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)
                              # An estimate reads no key and asks nothing: a due question counts as work.
@@ -996,7 +1069,8 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                         for scan in scans)}
     if not estimate:
         snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
-            db, pid, cfg, snapshot, stored, now=now)
+            db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)
+        snapshot["unfinished"] = snapshot["unfinished"] or bool(waiting_rescans)
     return snapshot, progress, pending
 
 

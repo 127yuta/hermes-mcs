@@ -214,6 +214,10 @@ async function checkModuleCheckRules() {
       "職員の予定 10:15〜10:45、終日");
     assert.equal(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["11:00","11:15"]],travel:[[10,5]]}}, {})'),
       "会議 11:00〜11:15（移動 前10分・後5分）");
+    assert.match(run('checkExplanation({rule:"staff_event_overlap", detail:{times:[[null,null]], dates:["2027-01-01"]}}, {})'),
+      /職員の予定 .*1\/1\(金\) 終日/);
+    assert.match(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["00:50","01:00"]], dates:["2027-01-01"], travel:[[10,0]]}}, {})'),
+      /会議 .*1\/1\(金\) 00:50〜01:00（移動 前10分）/);
     assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
     // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
     if (!run("Boolean(hc.modules.pharmacy)")) {
@@ -221,6 +225,7 @@ async function checkModuleCheckRules() {
       return;
     }
     assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
+    assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /医療保険の患者の週の回数は日曜〜土曜[\s\S]*期間内の訪問だけを数えます/);
     assert.equal(explain("pharmacy_no_coverage"), "期間の初日の保険の別が分からず、訪問間隔を判定できません。");
     assert.equal(explain("pharmacy_spacing_medical_weekly"), "週1回までが目安です。");
     assert.equal(explain("pharmacy_spacing_exception"), "週2回までが目安です。");
@@ -833,6 +838,16 @@ async function checkPharmacyExpectationAndCandidates() {
     assert.match(content(review.node), /見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い/);
     assert.doesNotMatch(content(review.node), /読み込めませんでした|訪問前に準備内容を確認/);
     assert.match(content(review.node), /間隔指定のある2件は終了日未入力のため計算外/);
+    const good = {width, expected: sheet.expected_next};
+    width = null;
+    sheet.expected_next = null;
+    sheet.prescription_diff = {state: "unreadable_direction", items: [], evidence: []};
+    review = run("previsitReview")(1, () => true, readPart); await settle();
+    assert.match(content(review.node), /用法を読み取れない処方[\s\S]*見込み日を計算できません[\s\S]*直近の確定記録から/);
+    assert.doesNotMatch(content(review.node), /比較できる処方の記録がありません|計算できる服用期間なし/);
+    assert.ok(button(review.node.querySelector(".previsit-change"), "もう一度読み込む"));
+    width = good.width;
+    sheet.expected_next = good.expected;
     const current = rxPreviousRecord(), previous = rxPreviousRecord({prescription_id: 6});
     sheet.prescription_diff = {state: "no_change", items: [], evidence: [current, previous]};
     review = run("previsitReview")(1, () => true, readPart); await settle();

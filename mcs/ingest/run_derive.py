@@ -1,15 +1,23 @@
 """収集実行の派生段（ルール抽出・リアルタイムLLM抽出・薬剤対応・rollup・signals）を作業期限の内側で進める。"""
+import functools
 import math
 import os
 import time
 
 import extract_validation
 import maintenance
+import writer_lock
 from mcs_util import CONF_PATH, HOME, load_config
-from run_stage_budget import _defer_stage, _require_closed_transaction, _run_stage, _stage_timer
+from run_stage_budget import (RUN_DEADLINE_S, _defer_stage, _lock_window, _require_closed_transaction,
+                              _run_stage, _stage_timer)
 
 REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
 MED_DERIVE_STATE_KIND = "med_ref_derive_state_v1"
+lock_yield_s = 0.5            # one window; waiting writers try the lock every 0.2 s
+# A run_check started by the durable drain's schedule polls for the lock for
+# run_check.LOCK_WAIT_S (150 s, pinned by a test) after its startup; no window opens
+# until this many seconds after that slot.
+rival_start_s = 160.0
 
 
 def _read_med_derive_state(db):
@@ -102,7 +110,7 @@ def _optional_work_deadline(ledger, result, deadline: float,
     return work_deadline
 
 
-def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd):
+def _derive_realtime_llm(ledger, result, deadline, work_deadline, cfg, llm_budget_cap, run_lock_fd):
     """Give this tick's realtime arrivals the bounded local LLM slice."""
     try:
         import extract_llm
@@ -141,7 +149,8 @@ def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run
                     # Existing claim leases exclude in-flight work.
                     oldest_first=False, batch_k=extract_llm._BATCH_K, allow_cloud=False,
                     vital_policy=extract_validation.vital_threshold_policy(cfg), run_lock_fd=run_lock_fd,
-                    lock_deadline=work_deadline)
+                    lock_deadline=work_deadline,
+                    lock_window=functools.partial(_lock_window, result, deadline))
                 if result["extract_llm"].get("gc_error") == "extract_stale_gc_failed":
                     result["errors"].append("extract_llm: extract_stale_gc_failed")
     except Exception as e:
@@ -182,6 +191,140 @@ def _derive_homecare_cooperation(ledger, cfg, work_deadline, path, names):
             db.close()
 
 
+def _derive_rollups(ledger, result, work_deadline, cfg):
+    """Scan for changed patients and rebuild their rollups within this substage's share."""
+    # rebuild rollups for patients whose underlying data changed —
+    # union of touched-this-run + dirty detection (Oracle B23)
+    rollup_timing = {}
+    try:
+        import rollup
+        import rollup_scan
+        touched = set(result.get("extracted_pids", []))
+        touched |= set(result.get("extract_llm", {}).get("pids", []))
+        touched |= set(result.get("drug_map", {}).get("pids", []))
+        # An import that stored no new post changed nothing a rebuild reads:
+        # edited bodies reach it through re-extraction and the dirty scan.
+        for k in ("cmd_imports", "trickle_imports"):
+            touched |= {c["pid"] for c in result.get(k, []) if c.get("new")}
+        scan_start = time.monotonic()
+        # Rollups yield before the remaining signal evaluation slice.
+        rollup_deadline = scan_start + max(0, work_deadline - scan_start) * 2 / 3
+        scan_deadline = scan_start + max(0, rollup_deadline - scan_start) / 2
+        try:
+            scan = rollup_scan.scan_fair_dirty_projects(ledger, cfg=cfg, deadline=scan_deadline,
+                                                   commit_deadline=rollup_deadline)
+        finally:
+            try:
+                elapsed = time.monotonic() - scan_start
+                if math.isfinite(elapsed):
+                    rollup_timing["scan_s"] = round(max(0, elapsed), 3)
+            except Exception:
+                pass  # Observation must not replace a scan failure.
+        touched.difference_update(scan.unknown)
+        import patient_list_stats
+        with _stage_timer(result, "derive_rollup_selection", work_deadline):
+            missing_stats = patient_list_stats.projects_missing_current_rows(
+                ledger.db, patient_list_stats.settings_digest(cfg))
+            rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
+        result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
+                                 "unknown_observed": len(scan.unknown),
+                                 "unknown_reasons": dict(scan.unknown_reasons),
+                                 "rechecked": scan.rechecked,
+                                 "scanned": scan.scanned, "hashed": scan.hashed}
+        if scan.incomplete:
+            if scan.unknown and dict(scan.unknown_reasons) == {"deadline": len(scan.unknown)}:
+                _defer_stage(result, "rollup_scan")
+            else:
+                result["errors"].append("rollup: scan_unknown")
+        source_changed = []
+        source_unknown = []
+        source_unknown_reasons = {}
+        rebuild_start = None
+        try:
+            rebuild_start = time.monotonic()
+            budget = rollup_deadline - rebuild_start
+            if math.isfinite(budget):
+                rollup_timing["rebuild_budget_s"] = round(max(0, budget), 3)
+        except Exception:
+            pass
+        try:
+            result["rollups"] = rollup.rebuild_many(
+                ledger, rebuild_ids, deadline=rollup_deadline, source_changed=source_changed,
+                source_unknown=source_unknown, source_unknown_reasons=source_unknown_reasons,
+                cfg=cfg, timings=rollup_timing)
+        finally:
+            try:
+                elapsed = time.monotonic() - rebuild_start
+                if math.isfinite(elapsed):
+                    rollup_timing["rebuild_s"] = round(max(0, elapsed), 3)
+            except Exception:
+                pass  # Keep the partial counts and the original rebuild outcome.
+        if source_changed:
+            result["rollup_source_changed"] = len(source_changed)
+            result["errors"].append("rollup_source_changed")
+        if source_unknown:
+            result["rollup_source_unknown"] = len(source_unknown)
+            if (not set(source_unknown_reasons) <= {"deadline", "source_unverified"}
+                    or any(type(count) is not int or count <= 0
+                           for count in source_unknown_reasons.values())
+                    or sum(source_unknown_reasons.values()) != len(source_unknown)):
+                source_unknown_reasons = {"source_unverified": len(source_unknown)}
+            result["rollup_source_unknown_reasons"] = source_unknown_reasons
+            if source_unknown_reasons == {"deadline": len(source_unknown)}:
+                _defer_stage(result, "rollup_rebuild")
+            else:
+                result["errors"].append("rollup: source_unknown")
+    except Exception as e:
+        result["errors"].append(f"rollup: {type(e).__name__}")
+    finally:
+        if rollup_timing:
+            result["rollup_timing"] = rollup_timing
+
+
+def _drain_may_wait(now, localtime=time.localtime) -> bool:
+    """Whether wall-clock ``now`` is within ``rival_start_s`` of a durable drain slot.
+
+    The slots come from scheduled_jobs; a missing job or a schedule it cannot place
+    on the clock raises. A drain the standalone host starts late, after an overrun
+    slot, is not seen here."""
+    import scheduled_jobs
+    [schedule] = [cron for name, cron, _script in scheduled_jobs.CRON_JOBS if name == "MCS durable drain"]
+    entries = scheduled_jobs.calendar_entries(schedule)
+    if not entries or not all(0 <= entry.get("Hour", 0) < 24 and 0 <= entry.get("Minute", 0) < 60
+                              for entry in entries):
+        raise ValueError("drain_schedule_invalid")
+    slot = scheduled_jobs.latest_calendar_slots(
+        [("drain", entries)], int(now // 60), int(rival_start_s // 60), localtime).get("drain")
+    return slot is not None and now - slot <= rival_start_s
+
+
+def _rival_may_wait(deadline) -> bool:
+    """Whether a run_check started with this run may still be waiting for the lock."""
+    try:
+        return _drain_may_wait(time.time())
+    except Exception:
+        # Unknown slots: assume one started together with this run.
+        return time.monotonic() - (deadline - RUN_DEADLINE_S) < rival_start_s
+
+
+def _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline) -> bool:
+    """Let waiting writers save between two derive substages; True when the lock was released.
+
+    Losing the lock ends the run without delivery or health, so a window opens only when
+    another holder is unlikely to cost it: a jobs-only run_check started by its schedule
+    has given up waiting, and the whole bounded reacquire still fits before the work
+    deadline. A holder that keeps the lock past that bound (a drain started off its
+    schedule, say) still ends this run, as in the model-call and snapshot windows.
+    RunLockLost passes to run_check unchanged. The caller reads anything that must
+    match the ledger after this returns."""
+    if (run_lock_fd is None or _rival_may_wait(deadline)
+            or work_deadline - time.monotonic() < lock_yield_s + writer_lock.RUN_LOCK_REACQUIRE_S):
+        return False
+    with _lock_window(result, deadline, ledger.db, run_lock_fd, deadline=work_deadline, voluntary=True):
+        time.sleep(lock_yield_s)
+    return True
+
+
 def stage_derive(ledger, result, deadline, cfg=None,
                  llm_budget_cap: float = 90, run_lock_fd=None, finish_deadline=None):
     """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
@@ -189,7 +332,9 @@ def stage_derive(ledger, result, deadline, cfg=None,
     The rule pass supplies pattern-based hints before LLM extraction.
     Each phase leaves time for downstream clinical work. Medication
     mapping walks the ledger by a resumable cursor before rollups and signals.
-    The LLM pass also mints extract_v1 when the rule pass has not."""
+    The LLM pass also mints extract_v1 when the rule pass has not.
+    With ``run_lock_fd`` the run lock is yielded briefly between substages,
+    never between an input fingerprint and the reads it certifies."""
     def transaction_pending():
         _require_closed_transaction(ledger, result)
 
@@ -219,8 +364,9 @@ def stage_derive(ledger, result, deadline, cfg=None,
         result["errors"].append(f"extract: {type(e).__name__}")
 
     transaction_pending()
+    _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
     with _stage_timer(result, "derive_llm", work_deadline):
-        _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd)
+        _derive_realtime_llm(ledger, result, deadline, work_deadline, cfg, llm_budget_cap, run_lock_fd)
 
     transaction_pending()
     import derive_inputs
@@ -286,101 +432,22 @@ def stage_derive(ledger, result, deadline, cfg=None,
         result["errors"].append(f"drug_map: {type(e).__name__}")
 
     transaction_pending()
-    # rebuild rollups for patients whose underlying data changed —
-    # union of touched-this-run + dirty detection (Oracle B23)
-    rollup_timing = {}
-    try:
-        import rollup
-        import rollup_scan
-        touched = set(result.get("extracted_pids", []))
-        touched |= set(result.get("extract_llm", {}).get("pids", []))
-        touched |= set(result.get("drug_map", {}).get("pids", []))
-        # An import that stored no new post changed nothing a rebuild reads:
-        # edited bodies reach it through re-extraction and the dirty scan.
-        for k in ("cmd_imports", "trickle_imports"):
-            touched |= {c["pid"] for c in result.get(k, []) if c.get("new")}
-        scan_start = time.monotonic()
-        # Rollups yield before the remaining signal evaluation slice.
-        rollup_deadline = scan_start + max(0, work_deadline - scan_start) * 2 / 3
-        scan_deadline = scan_start + max(0, rollup_deadline - scan_start) / 2
-        try:
-            scan = rollup_scan.scan_fair_dirty_projects(ledger, cfg=cfg, deadline=scan_deadline,
-                                                   commit_deadline=rollup_deadline)
-        finally:
-            try:
-                elapsed = time.monotonic() - scan_start
-                if math.isfinite(elapsed):
-                    rollup_timing["scan_s"] = round(max(0, elapsed), 3)
-            except Exception:
-                pass  # Observation must not replace a scan failure.
-        touched.difference_update(scan.unknown)
-        import patient_list_stats
-        with _stage_timer(result, "derive_rollup_selection", work_deadline):
-            missing_stats = patient_list_stats.projects_missing_current_rows(
-                ledger.db, patient_list_stats.settings_digest(cfg))
-            rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
-        result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
-                                 "unknown_observed": len(scan.unknown),
-                                 "unknown_reasons": dict(scan.unknown_reasons),
-                                 "rechecked": scan.rechecked}
-        if scan.incomplete:
-            if scan.unknown and dict(scan.unknown_reasons) == {"deadline": len(scan.unknown)}:
-                _defer_stage(result, "rollup_scan")
-            else:
-                result["errors"].append("rollup: scan_unknown")
-        source_changed = []
-        source_unknown = []
-        source_unknown_reasons = {}
-        rebuild_start = None
-        try:
-            rebuild_start = time.monotonic()
-            budget = rollup_deadline - rebuild_start
-            if math.isfinite(budget):
-                rollup_timing["rebuild_budget_s"] = round(max(0, budget), 3)
-        except Exception:
-            pass
-        try:
-            result["rollups"] = rollup.rebuild_many(
-                ledger, rebuild_ids, deadline=rollup_deadline, source_changed=source_changed,
-                source_unknown=source_unknown, source_unknown_reasons=source_unknown_reasons,
-                cfg=cfg, timings=rollup_timing)
-        finally:
-            try:
-                elapsed = time.monotonic() - rebuild_start
-                if math.isfinite(elapsed):
-                    rollup_timing["rebuild_s"] = round(max(0, elapsed), 3)
-            except Exception:
-                pass  # Keep the partial counts and the original rebuild outcome.
-        if source_changed:
-            result["rollup_source_changed"] = len(source_changed)
-            result["errors"].append("rollup_source_changed")
-        if source_unknown:
-            result["rollup_source_unknown"] = len(source_unknown)
-            if (not set(source_unknown_reasons) <= {"deadline", "source_unverified"}
-                    or any(type(count) is not int or count <= 0
-                           for count in source_unknown_reasons.values())
-                    or sum(source_unknown_reasons.values()) != len(source_unknown)):
-                source_unknown_reasons = {"source_unverified": len(source_unknown)}
-            result["rollup_source_unknown_reasons"] = source_unknown_reasons
-            if source_unknown_reasons == {"deadline": len(source_unknown)}:
-                _defer_stage(result, "rollup_rebuild")
-            else:
-                result["errors"].append("rollup: source_unknown")
-    except Exception as e:
-        result["errors"].append(f"rollup: {type(e).__name__}")
-    finally:
-        if rollup_timing:
-            result["rollup_timing"] = rollup_timing
+    yielded = _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
+    with _stage_timer(result, "derive_rollup", work_deadline):
+        _derive_rollups(ledger, result, work_deadline, cfg)
 
     transaction_pending()
+    yielded = _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline) or yielded
     # prospective review candidates — lifecycle-persisted signal_v1
     # artifacts; notify intents only when config signals.notify is set
     try:
         import mcs_signals
         with _stage_timer(result, "derive_signals", work_deadline):
+            # After a window the evaluation takes its own fingerprint, of the inputs it
+            # reads: the older one would make the next run evaluate them all again.
             result["signals"] = mcs_signals.evaluate(
                 ledger, cfg or load_config(CONF_PATH), deadline=work_deadline,
-                scheduled=True, input_fingerprint=input_fingerprint)
+                scheduled=True, input_fingerprint=None if yielded else input_fingerprint)
         result["errors"].extend(
             f"signals: {e}" for e in result["signals"].get("errors") or [])
         if result["signals"].get("detectors_deferred"):
@@ -388,6 +455,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
     except Exception as e:
         result["errors"].append(f"signals: {type(e).__name__}")
     transaction_pending()
+    _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
     try:
         import followup_items
         with _stage_timer(result, "derive_followup_items", work_deadline):

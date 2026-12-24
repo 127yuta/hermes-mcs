@@ -204,12 +204,16 @@ def _source_occurrence(db, source):
         db.execute("RELEASE ocr_source_occurrence")
 
 
-def _latest(db, source):
-    row = db.execute("SELECT artifact_id,project_id,message_id,created_at,CASE WHEN length(content)<=4194304 "
-                     "THEN content END AS content FROM artifacts WHERE kind=? "
-                     "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) "
-                     "THEN json_extract(meta,'$.attachment_id') END=? ORDER BY artifact_id DESC LIMIT 1",
-                     (KIND, source["project_id"], source["message_id"], source["attachment_id"])).fetchone()
+def _latest_row(db, source):
+    return db.execute(
+        "SELECT artifact_id,project_id,message_id,created_at,CASE WHEN length(content)<=4194304 "
+        "THEN content END AS content FROM artifacts WHERE kind=? "
+        "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) "
+        "THEN json_extract(meta,'$.attachment_id') END=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND, source["project_id"], source["message_id"], source["attachment_id"])).fetchone()
+
+
+def _decode_latest(row):
     if row is None:
         return None
     try:
@@ -220,6 +224,10 @@ def _latest(db, source):
         return {"artifact_id": row["artifact_id"], "_invalid": True}
     return {**value, "artifact_id": row["artifact_id"], "project_id": row["project_id"],
             "message_id": row["message_id"], "_recorded_at": row["created_at"]}
+
+
+def _latest(db, source):
+    return _decode_latest(_latest_row(db, source))
 
 
 def _matching(doc, source):
@@ -273,16 +281,45 @@ def _may_have_text(state):
     return state in ("downloaded", "pruned")
 
 
-def current(db, attachment_id, project_id=None):
-    """Read only a current, validated completed attachment source, including retained text."""
+def _retained_source(db, attachment_id, project_id):
     source = _source(db, attachment_id, project_id)
-    if source is None or not _may_have_text(source["state"]):
-        return None
-    doc = _latest(db, source)
+    return source if source is not None and _may_have_text(source["state"]) else None
+
+
+def _verified(source, doc):
     if not _matching(doc, source) or not _completed(doc):
         return None
     return {**doc, "original_available": source["state"] == "downloaded"}
 
+
+def current(db, attachment_id, project_id=None):
+    """Read only a current, validated completed attachment source, including retained text."""
+    source = _retained_source(db, attachment_id, project_id)
+    return _verified(source, _latest(db, source)) if source is not None else None
+
+
+def page_reader(db, attachment_id, project_id):
+    """Borrow a verified document for one page at a time. Never cache permission to read it."""
+    previous = document = None
+
+    def read():
+        nonlocal previous, document
+        source = _retained_source(db, attachment_id, project_id)
+        row = _latest_row(db, source) if source is not None else None
+        if row is None:
+            previous = document = None
+            return None
+        # An artifact number alone misses in-place edits and rolled-back writes.
+        # Bind the entire bounded JSON, but do not retain a second copy across yields.
+        identity = dict(row)
+        raw = identity.pop("content")
+        stamp = (source, identity, _hash(raw)) if type(raw) is str else None
+        if stamp is None or stamp != previous:
+            document = _verified(source, _decode_latest(row))
+            previous = stamp if document is not None else None
+        return document
+
+    return read
 
 
 def rejection_policy(cfg):

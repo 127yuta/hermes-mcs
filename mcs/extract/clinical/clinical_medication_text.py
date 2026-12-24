@@ -117,32 +117,131 @@ def medication_attribute_source(assertion, tail):
     return assertion
 
 
-def medication_source_dose_unrecorded(body, surface, *, evidence=None, evidence_span=None):
-    """Recheck stored dose uncertainty in the source clause bound by its literal evidence."""
+def _stored_medication_clause(body, surface, evidence, evidence_span):
+    """Return the same source clause for both dose checks, respecting explicit occurrence spans."""
     if not isinstance(body, str) or not isinstance(surface, str):
-        return False
+        return None
     anchor = None
     if evidence_span is not None:
         if (not isinstance(evidence_span, (list, tuple)) or len(evidence_span) != 2
                 or any(type(n) is not int for n in evidence_span)
                 or not 0 <= evidence_span[0] < evidence_span[1] <= len(body)
                 or body[evidence_span[0]:evidence_span[1]] != evidence):
-            return False
+            return None
         bound = evidence_span
     elif evidence is not None:
         bound = locate_quote_span(body, evidence) if isinstance(evidence, str) else None
         if bound is None:
-            return False
+            return None
     else:
         bound = None
     if bound is not None:
         inner = locate_quote_span(body[bound[0]:bound[1]], surface)
         if inner is None:
-            return False
+            return None
         anchor = (bound[0] + inner[0], bound[0] + inner[1])
     span = clinical_scope.source_assertion_span(body, surface, anchor=anchor)
-    return bool(span and medication_dose_unrecorded(
-        medication_attribute_source(body[span[0]:span[1]], body[span[1]:]), surface=surface))
+    if span:
+        text, tail = body[span[0]:span[1]], body[span[1]:]
+        # A comma can end the assertion immediately before its own schedule.
+        # Include only the adjacent division, never the next drug or sentence.
+        schedule = re.match(r"[、,，][ \t　]*(?:分[ \t　]*[2-6２-６]|[2-6２-６][ \t　]*(?:分割|回に分け))"
+                            r"[^、,，。．！？!?;；\n]*", tail)
+        if schedule:
+            return text + schedule[0]
+        return medication_attribute_source(text, tail)
+    return None
+
+
+def medication_source_dose_unrecorded(body, surface, *, evidence=None, evidence_span=None):
+    """Recheck stored dose uncertainty in the source clause bound by its literal evidence."""
+    clause = _stored_medication_clause(body, surface, evidence, evidence_span)
+    return bool(clause and medication_dose_unrecorded(clause, surface=surface))
+
+
+def _written_as_daily_total(wanted, prefix, tail, surface=None):
+    """True when the words around an amount state it as the whole day's total, not one administration.
+
+    ``tail`` keeps the source's spaces, so 分3 7日分 is not read as 分37. A tablet count before
+    分N, and an amount written onto the drug name (a product strength), stay undecided."""
+    if re.match(r"1日|一日", wanted):
+        return False  # the value itself already says it is a daily amount
+    if (re.search(r"(?:mg|μg|mcg|g)$", wanted)
+            and re.match(r"\s*(?:[0-9.]+\s*)?(?:錠|カプセル|包)", tail)):
+        return False  # 5mg錠を3錠: a product strength beside its count
+    if re.search(r"(?:(?<![0-9])1日|一日)(?:の)?(?:総量|合計|量)(?:は|が|で|として|:)?$"
+                 r"|(?<![0-9])日量(?:は|が|で|として|:)?$", prefix):
+        return True
+    counted = re.match(r"\s*[、,]?\s*(?:ずつ|(?:を\s*)?[1-9]\s*回(?!\s*(?:に\s*)?分))", tail)  # 1日に5mgを3回
+    if re.search(r"(?:(?<![0-9])1日|一日)(?:あたり|当たり|当り)(?:に|で|:)?$", prefix) and not counted:
+        return True
+    # 10月1日に15mgへ増量 is a calendar date, and 1日に15mgへ変更 may be one.
+    dated = re.match(r"\s*(?:を|へ|に|から|で)?\s*(?:増量|減量|変更|開始|再開|投与開始|処方)", tail)
+    if re.search(r"(?<![0-9月/十週])(?:1日|一日)に?$", prefix) and not counted and not dated:
+        return True
+    if (re.match(r"(?:1回|一回|毎回|各)", wanted)
+            or re.search(r"(?:1回|一回|毎回|各)(?:量)?(?:に|は|が|:)?(?:[0-9.]+(?:mg|μg|mcg|g))?$", prefix)):
+        return False
+    unit = re.search(r"[0-9](mg|μg|mcg|g|ml)?$", wanted)
+    if unit and unit[1] is None:  # a bare number takes the unit the source writes after it
+        written = re.match(r"\s*(mg|μg|mcg|g|ml)", tail)
+        unit, tail = written, tail[written.end():] if written else tail
+    joint = r"\s*(?:を|は)?\s*[、,(]?\s*"
+    if re.match(joint + r"(?:(?:1日|一日)\s*(?:に\s*)?)?[2-6]\s*回\s*(?:に\s*分け|分割|に\s*分割)", tail):
+        return True
+    name = re.sub(r"\s+", "", unicodedata.normalize("NFKC", surface).casefold()) if isinstance(surface, str) else None
+    if name and (re.search(re.escape(name) + r"(?:" + MED_FORMS + r")?$", prefix)
+                 or (prefix + wanted).endswith(name)):
+        return False
+    # 5mg分3か月 and 5mg分3錠 count a supply, so only a word that can follow a dosing schedule qualifies.
+    divided = r"分\s*[2-6](?!か月|\.[0-9])(?=$|\W|[ぁ-ん朝昼夕就眠毎食内服経継処投開変増減追])"
+    return bool(unit and re.match(joint + r"(?:" + divided + r"|[2-6]\s*分割)", tail))
+
+
+def _daily_total(value, assertion, *, surface):
+    """Distinguish a written daily amount from a dose without computing a dose or changing the record."""
+    wanted = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value).casefold())
+    written = unicodedata.normalize("NFKC", assertion).casefold()
+    compact = re.sub(r"\s+", "", written)
+    if not wanted:
+        return False
+    # Map only the ends of matching amounts back to the spaced text. No
+    # regex is compiled from an arbitrarily long value in a stored record.
+    boundary = r"[0-9.]" if wanted[-1] in "0123456789." else r"[a-zμµ/%]"
+    found = False
+    start = seen = end = 0
+    while (at := compact.find(wanted, start)) >= 0:
+        start = at + len(wanted)
+        if at and compact[at - 1] in "0123456789.":
+            continue
+        if re.match(boundary, compact[start:start + 1]):
+            continue
+        while seen < start:
+            seen += not written[end].isspace()
+            end += 1
+        if not _written_as_daily_total(wanted, compact[:at], written[end:], surface):
+            return False
+        found = True
+    return found
+
+
+def medication_dose_issue(item, body):
+    """Review a single-dose field against its own source without changing the stored extraction."""
+    dose, name = item.get("dose"), item.get("name")
+    if not isinstance(dose, str) or not dose.strip():
+        return None
+    span = item.get("evidence_span")
+    if isinstance(item.get("span"), dict):
+        span = [item["span"].get("start"), item["span"].get("end")]
+    quote = item.get("evidence")
+    if body is None and isinstance(quote, str):
+        body, span = quote, None
+    clause = _stored_medication_clause(body, name, quote, span)
+    if clause and medication_dose_unrecorded(clause, surface=name):
+        return "unrecorded"
+    if clause and _daily_total(dose, clause, surface=name):
+        return "daily_total"
+    return None
 
 
 def medication_attribute_supported(key, value, assertion, *, surface=None):

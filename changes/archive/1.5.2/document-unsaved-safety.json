@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "文書の再読込と確定時に未保存の入力を保護",
+  "summary": "文書の更新や通信エラーの案内が出た後に追記した場合は、読み直す前に入力を破棄するか確認します。同じ報告書を別の欄で編集中は確定を止め、個別確定と一括確定の二重送信を防ぎます。確定の結果を待たずに詳細を閉じるときも確認し、結果が分かれば同じ患者の一覧と開いている書面に反映します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "通信が途切れて確定結果が分からないときは、送信を繰り返さずに最新の文書を読み直します。一度読み直しに失敗しても、再試行で確定済みと分かれば同じ文書の表示を更新します。別の画面に残した下書きはそのままです。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/document_editor.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/patient_documents.js",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/views/local_chat/record_forms.js"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "登録した処方から調剤指図を開く待ち時間を短縮",
+  "summary": "登録した処方を調剤ボードで開くとき、対応する指図を一覧と一緒に探します。別の患者や処方を選び直した場合、後から届いた古い結果で選択が変わることを防ぎます。",
+  "upgrade": "更新後にケアボードを開き直してください。",
+  "details": [
+    "一覧の表示範囲外や完了済みの指図も従来の順序で確認し、取消済みは除きます。",
+    "詳細を表示する前に、患者・処方・指図の番号と閲覧範囲を照合します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing.py",
+    "mcs/views/local_chat/pharmacy_dispensing.js"
+  ]
+}

@@ -88,6 +88,22 @@ def test_the_day_schedule_and_the_morning_brief_mark_visits_of_absent_patients(d
     assert [(row["patient_id"], row["absence_kind"]) for row in rows] == [(away, "hospital"), (home, None)]
 
 
+def test_the_days_visits_carry_only_an_absence_covering_that_day(db):
+    actor = _staff(db)
+    patients = [_patient(db, actor, name=f"合成 {label}") for label in ("入院中", "退院済み", "在宅")]
+    made = [_visit(db, actor, patient, f"{9 + at:02}:00") for at, patient in enumerate(patients)]
+    homecare_absences.create(db, {"patient_id": patients[0], "kind": "hospital", "started_on": DAY}, actor=actor)
+    homecare_absences.create(db, {"patient_id": patients[1], "kind": "overnight", "started_on": "2026-06-10",
+                                  "ended_on": "2026-06-15"}, actor=actor)
+    plain, listed = visits.for_day(db, DAY), schedule.visits_for_day(db, DAY)
+    assert [(row["visit_id"], row["absence_kind"]) for row in listed] == [
+        (made[0]["visit_id"], "hospital"), (made[1]["visit_id"], None), (made[2]["visit_id"], None)]
+    # The absence is the only thing the schedule adds to the visits themselves.
+    assert [{key: value for key, value in row.items() if key != "absence_kind"} for row in listed] == plain
+    assert schedule.for_day(db, DAY)["visits"] == listed
+    assert schedule.visits_for_day(db, "2026-06-17") == []
+
+
 def test_an_event_saved_over_planned_visits_warns_with_the_same_overlap_rule(db):
     actor = _staff(db)
     other = _staff(db, actor, name="合成 二")
@@ -198,6 +214,26 @@ def test_a_wrong_event_is_deleted_at_the_version_seen_and_audited(db):
     assert audit["after_json"] is None
     with pytest.raises(ValueError, match="not_found"):
         _write(db, "staff-event.delete", {"actor": actor, "id": made["event_id"], "expected_version": changed["version"]})
+
+
+def test_deleted_events_cannot_be_mistaken_for_new_staff_plans(db):
+    actor = _staff(db)
+    other = _staff(db, actor, name="合成 二")
+    first = _event(db, actor)["record"]
+    last = _event(db, actor, title="合成 打合せ")["record"]
+    stale = {"actor": actor, "id": last["event_id"], "expected_version": last["version"]}
+    _write(db, "staff-event.delete", stale)
+    _write(db, "staff-event.delete", {"actor": actor, "id": first["event_id"], "expected_version": first["version"]})
+    new = _event(db, actor, title="合成 研修", staff_id=other)["record"]
+    following = _event(db, actor, title="合成 休暇", staff_id=other)["record"]
+    for old in (first, last):
+        target = {"actor": actor, "id": old["event_id"], "expected_version": old["version"]}
+        with pytest.raises(ValueError, match="not_found"):
+            _write(db, "staff-event.update", {**target, "values": {"title": "古い画面からの変更"}})
+        with pytest.raises(ValueError, match="not_found"):
+            _write(db, "staff-event.delete", target)
+    assert [event["title"] for event in schedule.events_for_day(db, DAY)] == [new["title"], following["title"]]
+    assert last["event_id"] < new["event_id"] < following["event_id"]
 
 
 def _output(db, actor, **body):

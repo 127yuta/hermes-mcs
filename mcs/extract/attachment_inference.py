@@ -11,6 +11,7 @@ import attachment_ocr
 import attachment_extraction
 import attachment_inference_checkpoints
 import attachment_inference_deferral
+from attachment_inference_deferral import PageDefer
 import cloud_inference
 import cloud_client
 import extract_llm
@@ -40,22 +41,19 @@ _history_snapshot = attachment_extraction.history_snapshot
 _input_binding = attachment_extraction.input_binding
 
 
-def _save(ledger, source, cfg, generation, stage, document, meta, unit=None, local=None, deadline=None):
+def _save(ledger, source, cfg, generation, stage, document, meta, unit=None, local=None, deadline=None,
+          write_deadline=None):
     return attachment_extraction.save(ledger, source, cfg, stage, document, meta, unit, local,
-        write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline))
+        write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline,
+                                write_deadline=write_deadline))
 
 
-def _local_checkpoints(ledger, source, cfg, generation, deadline=None):
+def _local_checkpoints(ledger, source, cfg, generation, deadline=None, retry_failed_before=None,
+                       write_deadline=None):
     return attachment_inference_checkpoints.local_checkpoints(ledger, source, cfg,
-        write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline))
-
-
-class _PageDefer(ValueError):
-    """Carry the proven gate code when a page-level write or guard defers."""
-
-    def __init__(self, message, defer_reason):
-        super().__init__(message)
-        self.defer_reason = defer_reason
+        retry_failed_before=retry_failed_before,
+        write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline,
+                                write_deadline=write_deadline))
 
 
 def _capture_writer_fence(fn):
@@ -94,11 +92,11 @@ def _guard(ledger, source, cfg, generation):
 
     fence_ok, fence_code = _capture_writer_fence(_guard_fence)
     if not fence_ok:
-        raise _PageDefer('attachment_inference_source_changed', fence_code)
+        raise PageDefer('attachment_inference_source_changed', fence_code)
     free = extract_llm.disk_free_mb(ledger.db)
     disk_code = attachment_inference_deferral.disk_reason(free, extract_llm.disk_floor_mb())
     if disk_code is not None:
-        raise _PageDefer('attachment_inference_source_changed', disk_code)
+        raise PageDefer('attachment_inference_source_changed', disk_code)
     if (attachment_ocr.config_error(live)
             or not live.get('attachment_ocr', {}).get('enabled', False)
             or original_source_keys.binding(ledger.db, source['project_id'], source['source_key'])
@@ -111,10 +109,16 @@ def _guard(ledger, source, cfg, generation):
 _WRITE_LOCK_WAIT_S = 60
 
 
-def _write(ledger, source, cfg, generation, fn, *, result=False, deadline=None):
+def _write(ledger, source, cfg, generation, fn, *, result=False, deadline=None, write_deadline=None):
+    """Run one guarded write under the run lock.
+
+    ``deadline`` ends the model call. A later ``write_deadline`` lets a page keep its answer until then,
+    without holding the model."""
     root = attachment_ocr._data_root(ledger)
     wait_s = _WRITE_LOCK_WAIT_S
-    if deadline is not None:
+    if write_deadline is not None and deadline is not None and write_deadline > deadline:
+        wait_s = max(write_deadline - time.monotonic() - 1.0, 0.0)
+    elif deadline is not None:
         wait_s = min(wait_s, max(deadline - time.monotonic() - 1.0, 0.0))
     fd = None
 
@@ -126,7 +130,7 @@ def _write(ledger, source, cfg, generation, fn, *, result=False, deadline=None):
 
     locked, lock_code = _capture_writer_fence(_lock)
     if not locked:
-        raise _PageDefer('attachment_inference_writer_busy', lock_code)
+        raise PageDefer('attachment_inference_writer_busy', lock_code)
     try:
         def _post_lock_fence():
             state = writer_lock.updater_state()
@@ -136,7 +140,7 @@ def _write(ledger, source, cfg, generation, fn, *, result=False, deadline=None):
 
         fence_ok, fence_code = _capture_writer_fence(_post_lock_fence)
         if not fence_ok:
-            raise _PageDefer('attachment_inference_writer_changed', fence_code)
+            raise PageDefer('attachment_inference_writer_changed', fence_code)
         if not result:
             _guard(ledger, source, cfg, generation)
         return fn()
@@ -207,28 +211,32 @@ _CHECKPOINT_KIND = attachment_inference_checkpoints.KIND
 _CHECKPOINT_SCHEMA = attachment_inference_checkpoints.SCHEMA
 
 
-def _local_deferral(ledger, source, cfg, generation, result, meta, deadline):
+def _local_deferral(ledger, source, cfg, generation, result, meta, deadline, write_deadline=None):
     """An unfinished call is not a failed repair, even if it left a candidate."""
     reason = getattr(extract_llm._CALL_NOTES, 'defer_reason', None)
     if result is extract_llm._DEFERRED:
         return attachment_inference_deferral.llm_reason(reason) or attachment_inference_deferral.UNCLASSIFIED
-    if not isinstance(result, dict):
-        return attachment_inference_deferral.UNCLASSIFIED
-    if meta.get('_quality_hold'):
+    if isinstance(result, dict) and meta.get('_quality_hold'):
         return 'quality_hold'
     if reason is None and attachment_inference_checkpoints.record_unresolved(
             ledger, source, cfg, result, meta,
-            write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline)):
+            write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline,
+                                    write_deadline=write_deadline)):
         return 'quality_unresolved'
-    return 'save_deferred'
+    return 'save_deferred' if isinstance(result, dict) else attachment_inference_deferral.UNCLASSIFIED
 
 
-def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_failed_before=None):
-    """Process bounded OCR pages through the existing admission and paid-response recovery."""
+def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_failed_before=None,
+                write_deadline=None):
+    """Process bounded OCR pages through the existing admission and paid-response recovery.
+
+    ``deadline`` ends model calls and page admission. The local stage may wait until a later
+    ``write_deadline`` for the run lock, so an answer already received is not asked for again."""
     counts = {'done': 0, 'deferred': 0}
     if (stage not in ('local', 'cloud') or type(limit) is not int or not 1 <= limit <= 30
             or retry_failed_before is not None and (stage != 'local'
-                or not finite_number(retry_failed_before) or retry_failed_before < 0)):
+                or not finite_number(retry_failed_before) or retry_failed_before < 0)
+            or write_deadline is not None and (stage != 'local' or not finite_number(write_deadline))):
         raise ValueError('attachment_inference_args')
     if attachment_ocr.config_error(cfg) or not cfg.get('attachment_ocr', {}).get('enabled', False):
         return counts
@@ -360,7 +368,9 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                                    'local_artifact_id': local['artifact_id']})
                         _journal_unit(unit, source, cfg)
                     meta = {}
-                    checkpoints = (_local_checkpoints(ledger, source, cfg, generation, deadline=deadline)
+                    checkpoints = (_local_checkpoints(ledger, source, cfg, generation, deadline=deadline,
+                                                      retry_failed_before=retry_failed_before,
+                                                      write_deadline=write_deadline)
                                    if stage == 'local' else {})
                     routing = local_llm.background_scope(root) if stage == 'local' else nullcontext()
                     # Only the reason this page call leaves behind may explain its own deferral.
@@ -371,13 +381,16 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                                                        feedback=attachment_feedback.notes(ledger.db, source), **checkpoints)
                     if (not isinstance(result, dict) or meta.get('_quality_hold')
                             or not _save(ledger, source, cfg, generation, stage, result, meta, unit, local,
-                                     deadline=deadline)):
+                                     deadline=deadline, write_deadline=write_deadline)):
                         if stage == 'local':
-                            code = _local_deferral(ledger, source, cfg, generation, result, meta, deadline)
+                            code = _local_deferral(ledger, source, cfg, generation, result, meta, deadline,
+                                                   write_deadline)
                             defer_reasons[code] = defer_reasons.get(code, 0) + 1
                         counts['deferred'] += 1
                     else:
                         counts['done'] += 1
+                    if stage == 'local' and isinstance(result, dict) and attachment_inference_checkpoints.replayed(meta):
+                        used -= 1  # no model call was needed: the slot is still free for the next page
                 except (cloud_inference.CloudFallback, cloud_client.CloudNotSent, OSError, ValueError, sqlite3.Error) as err:
                     # Paid response uncertainty is retained by the shared unit; never local-fallback or discard.
                     # A permanent cloud loss may instead receipt the page's paid request as

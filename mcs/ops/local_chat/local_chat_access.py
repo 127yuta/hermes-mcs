@@ -39,7 +39,8 @@ def fields(kind, query, project, patients) -> dict:
     A search, or a list narrowed to one patient, still lists the patients: its range cannot be written
     down without the search term, or is that one patient."""
     asked = {name: values[0] for name, values in parse_qs(query or "").items()}
-    if (kind not in CROSS_PATIENT or asked.get("q") or asked.get("project") or asked.get("patient")
+    if (kind not in CROSS_PATIENT or asked.get("q") or (kind == "search-all" and asked.get("group"))
+            or asked.get("project") or asked.get("patient")
             or asked.get("scope", "").startswith("person:")):
         return {"project_id": project, "patients": patients}
     if kind == "homecare.tasks":

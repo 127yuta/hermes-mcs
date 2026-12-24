@@ -18,6 +18,7 @@ import tempfile
 import time
 
 import update_developers
+from homecare_staff_login import staff_login
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE, update_mode
@@ -518,34 +519,15 @@ def _open_signal(db, req: dict, details: dict, *, require_pin: bool) -> tuple:
     The row and its decoded content come back only while that transition is still the open
     signal of ``req['project_id']`` the card showed; ``require_pin`` makes the displayed
     ``expected_signal_artifact_id`` mandatory instead of optional."""
-    row = db.execute(
-        """SELECT artifact_id, project_id, content FROM artifacts
-           WHERE kind='signal_v1' AND json_valid(meta)
-             AND json_extract(meta,'$.key')=?
-           ORDER BY artifact_id DESC LIMIT 1""",
-        (req["signal_key"],)).fetchone()
-    if row is None:
-        return "signal_not_found", details, None, None
-    if row["project_id"] != req["project_id"]:
-        # scope first — another project's row id must never leak
-        return "project_mismatch", details, None, None
-    pinned = req["expected_signal_artifact_id"] if require_pin else req.get("expected_signal_artifact_id")
-    if (require_pin or pinned is not None) and row["artifact_id"] != pinned:
-        # the card pinned the signal row it displayed — a newer signal
-        # transition since then means the human acted on stale content
-        return "signal_changed", {**details, "current_artifact_id": row["artifact_id"]}, None, None
-    try:
-        content = json.loads(row["content"])
-    except (ValueError, TypeError, RecursionError):
-        # Select the latest transition before validating it. An unreadable
-        # latest row must never revive an older open signal.
-        return "signal_corrupt", details, None, None
-    if not isinstance(content, dict):
-        # The payload is a scalar/array — a corrupt
-        # row must reject cleanly, not crash the whole command drain
-        return "signal_corrupt", details, None, None
-    if content.get("state") != "open":
-        return "signal_not_open", {**details, "state": content.get("state")}, None, None
+    from signal_store import pinned_signal
+    error, row, content = pinned_signal(
+        db, req["signal_key"], req["project_id"], req.get("expected_signal_artifact_id"), require_pin=require_pin)
+    if error:
+        if error == "signal_changed":
+            details = {**details, "current_artifact_id": row["artifact_id"]}
+        elif error == "signal_not_open":
+            details = {**details, "state": content.get("state")}
+        return error, details, None, None
     return None, None, row, content
 
 
@@ -943,7 +925,7 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         return "updater_not_deployed", {}
     if not deployed:
         return "updater_not_deployed", {}
-    refused = update_developers.refusal(req, cfg)
+    refused = update_developers.refusal(req, cfg, login_of=staff_login)
     if refused:
         return refused, {}
     if req["cmd"] == update_reservation.CANCEL:
@@ -1003,7 +985,7 @@ def _apply_restore_op_tx(db, req, current) -> tuple[str | None, dict]:
     job_ops spawn the updater so a held rollback converges at once."""
     terminal = update_developers.terminal_restore(req)
     if not terminal:
-        refused = update_developers.refusal(req, update_developers.require_approval_config())
+        refused = update_developers.refusal(req, update_developers.require_approval_config(), login_of=staff_login)
         if refused:
             return refused, {}
     extra = {"cmd": req["cmd"], "scheduled": True,
@@ -1070,6 +1052,9 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] == "ops.settings_apply":
         from settings_ops import apply_tx as settings_apply_tx
         return settings_apply_tx(db, req, filesystem_changes)
+    if req["cmd"] == "ops.log_review":
+        from log_review import apply_tx as log_review_tx
+        return log_review_tx(db, req, current)
     if req["cmd"] == "ops.patient_notify_level_set":
         return _apply_patient_notify_level_tx(db, req, current)
     if req["cmd"] == "ops.scan":

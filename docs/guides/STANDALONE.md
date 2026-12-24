@@ -6,13 +6,13 @@
 
 ## 初めて導入する場合
 
-新規のMacでは、MCS単独でケアボードを使う構成が標準です。Apple siliconを推奨します。事業所のTailscale内で固定URLを開き、職員がパスキーでログインします。既存のHermes設定は維持します。
+新規のMacでは、このMacで動くケアボードをMCS単独で使う構成を推奨します。MacはApple siliconを推奨します。事業所のTailscale内で固定URLを開き、職員がパスキーでログインします。既存のHermes設定は維持します。
 [能力・有効条件と受入の状況](INSTALLATION.md#capabilities-acceptance)は導入ガイドの単一表を参照してください。
 
 [はじめての導入ガイド](EASY_SETUP.md)でMacの準備とリポジトリの取得を済ませ、
 `sh scripts/mcs install --mode standalone`でMCS単独の方式を指定します。方式の選択画面を使う場合は`--mode standalone`を省き、`1)`の推奨を選びます。
-Hermes Agentと連携する導入は`2)`です。独立実行ではHermesを導入せず、
-MCS専用の実行環境が定期処理を担当します。Slack・Discord・LINE WORKSへの通知は任意です。通知先と接続情報を設定するまで外部チャットへの通知は始まりません。
+Hermes Agentと連携する導入は`2)`ですが、新規導入では推奨しません。独立実行ではHermesを導入せず、
+MCS専用の実行環境が定期処理を担当します。外部チャットへの通知は任意で、使う場合の推奨はSlackです。DiscordとLINE WORKSは非推奨ですが、既存の接続はそのまま使えます。通知先と接続情報を設定するまで外部チャットへの通知は始まりません。
 
 [共通CLI](../../mcs/ops/mcs_cli.py)から導入する場合は、取得したリポジトリのルートで
 `sh scripts/mcs install --mode standalone`を使えます。
@@ -42,6 +42,8 @@ sh scripts/mcs install --mode standalone
 
 新規のMacで固定URLを使う場合は「1」（推奨）を選んでください。Tailscaleがない場合に限り、Homebrewでインストールします。「2」を選ぶと後回しにできます。固定URLを使わないと決めている場合は、事前確認と導入の両方に `--without-tailscale` を付けると、この質問を省けます。
 
+HomebrewがTailscaleをインストールするときは、Macの管理者パスワードを求められます。AIエージェントなどターミナル以外から導入する場合は入力できないため、導入の前に本人がターミナルで `brew install --cask tailscale-app` を実行してください。
+
 インストーラー内で設定を終えたら、下の診断へ進みます。後から基本設定を始めるには `~/.local/bin/mcs setup`、固定URLや管理者の登録を再開するには `~/.local/bin/mcs setup accounts` を使います。
 
 [初回の職員登録](EASY_SETUP.md#アカウント初期設定の分岐)では、管理者が専用ChromeでMCSへログインし、事業所のTailscale内に固定URLを設定します。個人端末で氏名とパスキーを登録し、`mcs setup remote --url` で表示したURLをブックマークします。
@@ -63,6 +65,8 @@ installerはHermesを取得・設定せず、独立venvへ[公式SDKの固定バ
 収集・解析は標準ライブラリのみ、接続SDKは独立入口だけが使用します。
 
 ## SlackとDiscordの接続準備
+
+外部チャットを新しく使う場合はSlackを選びます。Discordは非推奨で、下の説明は既存の接続を続ける方向けです。
 
 Slackは[Slack接続設定](INSTALLATION.md#付録b-slack-接続設定hermes-agent-リポジトリより転記)のApp作成・権限を使い、
 Socket Modeを有効にします。Bot tokenとApp-level tokenを非表示入力で登録します。
@@ -124,7 +128,7 @@ CLIのrun/sendは秘密値をargvで受け取らず、環境やHermes profileか
 保留ファイルの状態を確認できます。この確認ではファイルを変更せず、旧版や手動で
 起動したプロセスの停止は確認できません。保留中や状態不明の場合は管理担当者に相談してください。
 
-LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。文章だけの通知（`interactive=off`）でも `notify.lineworks` の接続範囲・認証設定を使い、本体が必要なときに独立アダプターのCLIを呼び出して送信します。文章だけの通知ではアダプターの常駐は不要です。カード・操作を使う場合だけ公開HTTPS Callbackを設定し、独立hostがLINE WORKSアダプターも常駐起動するため、別の常駐アダプターと併用しません。
+LINE WORKSも非推奨です。既存の接続を続ける場合は、[専用手順](LINEWORKS.md)で接続を設定します。文章だけの通知（`interactive=off`）でも `notify.lineworks` の接続範囲・認証設定を使い、本体が必要なときに独立アダプターのCLIを呼び出して送信します。文章だけの通知ではアダプターの常駐は不要です。カード・操作を使う場合だけ公開HTTPS Callbackを設定し、独立hostがLINE WORKSアダプターも常駐起動するため、別の常駐アダプターと併用しません。
 
 ### 患者情報と運用通知の送り先
 
@@ -251,8 +255,15 @@ Slack・Discordの接続設定（Botの操作対象や許可するユーザーID
 ログインのたびに読み込まれて競合するため、MCS管理のサーバーの導入もモデルの移動も行いません。動いているサーバーはそのまま使えます。
 MCS管理のサーバーへ移す場合は、Hermes側の登録を止めて削除してから`install.sh`を再実行してください。
 
+Hermes側のAIサーバーが起動中なら止めます。
+
 ```bash
-launchctl bootout gui/$(id -u)/ai.hermes.llamacpp  # 起動中の場合だけ
+launchctl bootout gui/$(id -u)/ai.hermes.llamacpp
+```
+
+登録を削除して、`install.sh`を再実行します。
+
+```bash
 rm ~/Library/LaunchAgents/ai.hermes.llamacpp.plist
 ./install.sh --mode standalone
 ```
@@ -280,6 +291,11 @@ Hermesへ戻す場合は`./install.sh --mode hermes`、HermesのPythonで`init -
 更新marker中はhostが背景処理を止め、自分のupdaterを維持します。
 更新後はdrainer復帰をlive PIDで検証し、hostが処理・ロック解放後に新コードで再起動します。
 repo外watchdogはhostが停止した場合も復旧を試みます。
+
+更新や巻き戻しの結果を保存した直後に処理が中断すると、常駐プロセスへの再起動要求だけが残る場合があります。
+対応する復旧ツールは対象の版とプロセスの起動世代を照合し、未発行の要求だけを引き継ぎます。旧版の復旧ツールはこの記録を無視します。
+すでに同じ世代への要求が期限を過ぎていれば、自動で上書きしません。
+`restart_request_failed` が出たら、更新を繰り返さず、手順3で稼働状態を確認してください。
 
 独立モード非対応タグへの更新・ロールバックは変更前に拒否します。
 導入前のタグへ戻す必要がある場合、先にHermesモードへ移行してください。

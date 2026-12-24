@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "患者一覧を拡大しても氏名とIDを照合しやすく",
+  "summary": "狭い患者一覧では各行の「患者情報」を矢印で示し、氏名とMCSの別名に使える幅を広げました。読み上げでは行き先をこれまでどおり確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "検索欄の案内は幅に合わせて短くします。氏名、かな、患者ID、閲覧できるMCS IDの検索範囲は変わりません。",
+    "文字を大きくしたときに、対応付けのボタンで最後の1文字だけが次の行に残りにくくしました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js"
+  ],
+  "meaning_contract": "unchanged"
+}

@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "全体検索で探せる薬局の記録の種類を、薬局の画面側で決める形に整理",
+  "summary": "全体検索で選べる種類の名前と並び、選べる範囲、結果を押したときに開く場所は変わりません。職種を足すときに、全体検索の画面を書き換えずに済むようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方・訪問記録・報告書・指導計画・訪問業務・連携・保険・採用薬の名前、記録の番号、開く場所を、hc.modules.pharmacy の search に移した。search_all.js は登録された宣言を読む。",
+    "検索から開いたMCSの依頼の「検索結果に戻る」は、検索側から渡す形にし、ops.js が search_all.js を直接読まないようにした。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/ops.js",
+    "ci/local_chat_scripts.json",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

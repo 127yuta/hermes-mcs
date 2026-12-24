@@ -3,7 +3,9 @@ from collections import defaultdict
 import time
 
 import homecare_files as files
+import homecare_links as links
 import homecare_records as records
+import homecare_scope as scope
 import homecare_store as store
 import homecare_visits as visits
 from mcs_util import positive
@@ -61,7 +63,7 @@ def _open_hold(history, day, proofs):
         if hold["state"] in PENDING and hold["reviewed_on"] <= day and not any(
                 proof["review_id"] > hold["review_id"] and proof["reviewed_on"] >= hold["reviewed_on"]
                 and not _over(proof, hold["reviewed_on"]) for proof in proofs):
-            return hold["state"]
+            return hold["state"], hold["reviewed_on"]
     return None
 
 
@@ -88,7 +90,7 @@ def _day_problem(rows, day):
         if row["state"] == "verified":
             latest.setdefault(row["coverage_id"], row)
     if any(start <= day and (not end or end >= day) for start, end in rows.medical):
-        return _open_hold(rows, day, [row for row in latest.values() if not _proof_change(row)])
+        return _open_hold(rows, day, [row for row in latest.values() if not _proof_change(row)]) or (None, None)
     reason = "outside_period"
     for row in latest.values():
         if row["started_on"] > day or _over(row, day):
@@ -96,29 +98,57 @@ def _day_problem(rows, day):
         if not row["current_start"] or day < row["current_start"]:
             reason = "coverage_changed"
             continue
-        return _open_hold(rows, day, [row]) or _proof_change(row)
-    return reason
+        return _open_hold(rows, day, [row]) or (_proof_change(row), None)
+    return reason, None
 
 
-def flags(rows, day):
-    """An open hold covers every unsettled item. Only a reviewed period can release the service day.
+def _judge(rows, day):
+    """State, hold reason and application date for one service day.
 
+    An open hold covers every unsettled item. Only a reviewed period can release the service day.
     A later certificate does not validate dates before it took effect. Old confirmed periods
     can still be used for a late collection, without applying the new card retroactively.
     """
     current = _decision(rows)
-    state = current["state"] if current else "unrecorded"
-    reason = state if state in PENDING else None
-    if state == "verified":
-        reason = _day_problem(rows, day)
-        if reason in PENDING:
-            state = reason
+    if current is None:
+        return "unrecorded", None, None
+    if current["state"] in PENDING:
+        return current["state"], current["state"], current["reviewed_on"]
+    reason, applied_on = _day_problem(rows, day)
+    return (reason if reason in PENDING else "verified"), reason, applied_on
+
+
+def flags(rows, day):
+    """The billing answer shown on visits and the patient page, and enforced when a payment is recorded."""
+    state, reason, _applied_on = _judge(rows, day)
     return {"state": state, "revision": rows[0]["review_id"] if rows else 0, "reason": reason,
             "no_claim": bool(reason), "collection_hold": bool(reason)}
 
 
 def of_patient(db, patient_id, day):
     return flags(histories(db, [patient_id])[patient_id], day)
+
+
+def holds(db, params, *, allowed):
+    """Patients on hold today, oldest application first. Both visibility filters apply, as in the outstanding list.
+
+    Ended patients stay in: their last collection is still on hold.
+    """
+    actor = records.record_id(params["actor"]) if params.get("actor") is not None else None
+    patients = links.compose_scope(links.in_scope_patient_ids(db, allowed),
+                                   scope.visit_filter(db, params.get("scope", "all"), actor=actor))
+    clause, args = links.patients_clause(patients, "p.patient_id")
+    people = db.execute("SELECT p.patient_id,p.name,p.status FROM patients p WHERE EXISTS "
+                        "(SELECT 1 FROM pharmacy_care_reviews r WHERE r.patient_id=p.patient_id) " + clause, args).fetchall()
+    today = visits.site_today()
+    reviews = histories(db, [person["patient_id"] for person in people])
+    items = []
+    for person in people:
+        _state, reason, applied_on = _judge(reviews[person["patient_id"]], today)
+        if reason:
+            items.append({**dict(person), "reason": reason, "applied_on": applied_on})
+    items.sort(key=lambda row: (row["applied_on"] or today, row["patient_id"]))
+    return {"today": today, "items": items}
 
 
 def panel(db, patient_id):

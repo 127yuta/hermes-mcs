@@ -111,7 +111,7 @@ def review_held(block, key_present, transfer_status) -> bool:
     The local judge sends nothing to TypeSafe, so it is outside this review hold.
     Without a review record every service is allowed, so nothing is held."""
     import external_transfer
-    if isinstance(block, dict) and block.get("judge") == "local":
+    if local_judge(block):
         return False
     if isinstance(block, dict) and "mode" in block:
         wanted = block["mode"] in MODES and block["mode"] != "off"
@@ -297,7 +297,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         from semantic_candidate import candidate_fingerprint
         out['candidate_fingerprint'] = candidate_fingerprint(cfg)
     out["jev_held"] = held   # set after the unknown-field check: never a config key
-    if out["judge"] == "local":
+    if local_judge(out):
         import local_llm
         _endpoint, local_model = local_llm.resolve(cfg)
         out["_judge_model"] = local_model
@@ -329,7 +329,7 @@ def runtime_key_present(cfg, root) -> bool:
 
 def local_judge(scfg: dict) -> bool:
     """Whether Jev-shaped judgments use the local evaluator."""
-    return isinstance(scfg, dict) and scfg.get("judge") == "local"
+    return provider_settings.local_judge_selected(scfg)
 
 
 def judge_meta(scfg: dict) -> dict:

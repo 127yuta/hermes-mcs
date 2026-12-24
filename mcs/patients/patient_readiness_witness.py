@@ -191,7 +191,8 @@ class Recording:
             allowed = database in (None, 'main', 'temp')
         elif action == sqlite3.SQLITE_FUNCTION:
             name = second.lower() if isinstance(second, str) else ''
-            if name not in _FUNCTIONS:
+            # SQLite also reports the JSON read operator used to inspect a version token here.
+            if name != '->' and name not in _FUNCTIONS:
                 self.fail()
             allowed = bool(name) and name != 'load_extension'
         elif action == sqlite3.SQLITE_PRAGMA:

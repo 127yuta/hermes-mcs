@@ -240,23 +240,12 @@ def _notified_post(handler, notification_id):
 
 def _open_signals(db, project_id, message_id):
     """Open signals of this room whose stored evidence cites the notified post, newest generation only."""
-    from signal_store import signal_content, signal_message_ids
-    latest = {}
-    for artifact_id, content_s, meta_s in db.execute(
-            "SELECT artifact_id, content, meta FROM artifacts WHERE kind='signal_v1' AND project_id=? "
-            "ORDER BY artifact_id", (project_id,)):
-        try:
-            meta = json.loads(meta_s)
-        except (ValueError, TypeError, RecursionError):
-            continue
-        key = meta.get("key") if isinstance(meta, dict) else None
-        if isinstance(key, str) and key:
-            latest[key] = (artifact_id, content_s)
+    from signal_store import latest_signal_rows, signal_content, signal_message_ids
     signals = {}
-    for key, (artifact_id, content_s) in latest.items():
-        content = signal_content(content_s, project_id)
+    for key, row in latest_signal_rows(db, project_id=project_id).items():
+        content = signal_content(row["content"], project_id)
         if content is not None and content["state"] == "open" and message_id in signal_message_ids(content):
-            signals[key] = {"artifact_id": artifact_id, "type": content["type"]}
+            signals[key] = {"artifact_id": row["artifact_id"], "type": content["type"]}
     return signals
 
 
@@ -418,19 +407,12 @@ def feedback_confirm(handler, body):
 def verify_feedback_state(payload, view) -> str | None:
     """Confirm-time check that the pinned signal generation or extraction is still the current one."""
     if payload.get("cmd") == "ops.signal_dismiss":
-        row = view.db.execute(
-            "SELECT artifact_id, project_id, content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
-            (payload["signal_key"],)).fetchone()
-        if row is None:
-            return "signal_not_found"
-        if row["artifact_id"] != payload["expected_signal_artifact_id"]:
-            return "signal_changed"
-        from signal_store import signal_content
-        content = signal_content(row["content"], row["project_id"])
-        if content is None or content["project_id"] != payload["project_id"]:
-            return "signal_corrupt"
-        return None if content["state"] == "open" else "signal_not_open"
+        from signal_store import pinned_signal, signal_content
+        error, row, _ = pinned_signal(
+            view.db, payload["signal_key"], payload["project_id"], payload["expected_signal_artifact_id"])
+        if error:
+            return error
+        return None if signal_content(row["content"], row["project_id"]) is not None else "signal_corrupt"
     ref = _extract_ref(view.db, payload["project_id"], payload["message_id"])
     return None if ref is not None and ref["artifact_id"] == payload["artifact_id"] else "extraction_changed"
 

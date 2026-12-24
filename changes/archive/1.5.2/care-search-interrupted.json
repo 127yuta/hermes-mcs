@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "全体検索で時間内に探せなかった種類だけを再検索",
+  "summary": "「検索範囲の詳細」で未完了の種類を押すと、検索語と並び順を保って、その種類だけを検索し直せます。途中でほかの候補を見たいときは「すべての種類に戻る」を押してください。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "検索が時間内に終わらなかったときは、検索語を短くするよう促す案内を出しません。種類を絞った検索に失敗した後は、全体に戻るときにも最新の結果を取得します。",
+    "横向きのスマホでもボタンの高さを確保し、文字を大きくしたときは画面の高さに余裕があれば種類と並び順を縦に並べます。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

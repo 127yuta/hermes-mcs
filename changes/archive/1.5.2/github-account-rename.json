@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "GitHubのアカウント名の変更に対応",
+  "summary": "アカウント名が yusuketakuma から 127yuta に変わりました。旧名のURLから導入したMacでも、新しい版の確認と更新は新しい名前のURLで行います。取得元のURLに認証情報を含めている場合だけは、手動で直す必要があります。導入の案内とリンクも新しい名前に直しました。",
+  "upgrade": "通常の更新では操作は不要です。旧名のURLに認証情報が含まれている場合は、取得元を管理する担当者にアカウント名の変更を依頼してください。手元で git fetch する場合は、更新手引き（docs/guides/UPGRADE_AGENT.md）の「2. 起動役の取得と計画」にあるコマンドを使ってください。",
+  "details": [
+    "更新の確認と取得で使う git に、旧名のURLを新しい名前のURLとして扱う設定（insteadOf）を渡す。https、git@、ssh:// の3つの形に対応する。ソースフォルダにある git の設定は書き換えない。",
+    "公開版の確認は転送を拒否する。読み替えなければ、旧名のURLから導入したMacでは新しい版を知らせられない。",
+    "旧名のURLに認証情報を含めている場合は自動で読み替えない。取得元や認証情報を画面や作業記録に出さず、GitHubのアカウント名だけを直す。",
+    "scripts/install_local.py: 履歴を省いて取得した clone どうしを比べるとき、旧名と新しい名前のURLを同じ取得元として扱う。",
+    "install.sh: Hermes の取得元も新しい名前に直した。固定した版は変わらない。",
+    "v1.5.1までの変更履歴とリリースノートのリンクは、公開時の名前のまま残す。"
+  ],
+  "refs": [
+    "install.sh",
+    "mcs/ops/update/update_discovery.py",
+    "scripts/mcs_upgrade.py",
+    "scripts/install_local.py",
+    "docs/guides/UPGRADE_AGENT.md"
+  ]
+}

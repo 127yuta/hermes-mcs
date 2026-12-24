@@ -5,7 +5,8 @@ from contextlib import nullcontext
 from functools import wraps
 import mcs_util
 from mcs_util import strict_json
-from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, is_current, valid_meta_pred
+from inference_version import (CURRENT_VERSION, VERSION_KEY, current_meta_pred, is_current,
+                               version_has_nul_pred, version_syntax_pred)
 import provider_registry
 import semantic_audit
 import semantic_jev as jev
@@ -133,7 +134,7 @@ def _empty_claims(run, t):
 _PRIOR_AUDIT_SCOPE = (
     "CASE WHEN json_valid(meta) AND json_type(meta)='object' "
     "AND json_type(meta,'$.fingerprint')='text' "
-    "AND (" + valid_meta_pred('meta') + ")=1 "
+    "AND (" + version_syntax_pred('meta') + ")=1 "
     "THEN CASE WHEN json_extract(meta,'$.fingerprint')=? "
     "AND (" + current_meta_pred('meta') + ")=1 "
     "AND (CASE WHEN json_type(meta,'$.policy_fingerprint')='text' "
@@ -145,9 +146,11 @@ _PRIOR_AUDIT_SCOPE = (
 
 def _prior_audit_bound(run, t):
     """Whether the latest audit of this input is the one this pass read as its prior audit (or none exists)."""
+    # A truncated version proves no exclusion. Check completeness separately from
+    # the published scope expression, which is part of the approval fingerprint.
     prior_row = run.ledger.db.execute(
         "SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-        f"AND {_PRIOR_AUDIT_SCOPE} ORDER BY artifact_id DESC LIMIT 1",
+        f"AND ({version_has_nul_pred('meta')} OR {_PRIOR_AUDIT_SCOPE}) ORDER BY artifact_id DESC LIMIT 1",
         (KIND_AUDIT, run.pid, t.mid, run.fp, run.policy)).fetchone()
     if prior_row is None:
         return True
@@ -448,7 +451,9 @@ def _repair(run, t):
             return False
         raise
     if summary2 is not None and summary2.get("_input_oversize") is not True:
-        if not empty_repair and repair_producer.get('providers') in [[name] for name in provider_registry.CLOUD_PROVIDERS]:
+        providers = repair_producer.get('providers')
+        if (not empty_repair and isinstance(providers, list)
+                and any(name in provider_registry.CLOUD_PROVIDERS for name in providers)):
             repair_producer = _cloud_repair_producer(
                 run, t, summary2, repair_producer, repair_id, repair_answers, repair_parts)
         t.summary = summary2

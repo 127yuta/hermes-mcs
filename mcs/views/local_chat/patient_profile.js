@@ -300,9 +300,8 @@ function reportedPatientAlerts(sections) {
 }
 function patientAlerts(patient, sections, reported = reportedPatientAlerts(sections)) {
   const lines = [], primary = patient.conditions?.find(row => row.primary_flag && !row.ended_on);
-  const allergies = allergyLines(patient.allergies);
   if (patient.caution_note) lines.push(["注意事項", patient.caution_note]);
-  if (allergies.length) lines.push(["アレルギー・副作用", allergies.join("　／　")]);
+  lines.push(...allergySummaryRows(patient.allergies));
   lines.push(...reported.values());
   if (primary) lines.push(["主な病名", primary.name]);
   if (!lines.length) return null;

@@ -1,7 +1,7 @@
 "use strict";
 // The resident screen's session: expiry, renewal, the shared workstation, sign-out and the connection band.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, timers, sandbox, content, runTimers, buttonTexts} = require("../runtime");
+const {Element, document, timers, sandbox, realApi, content, runTimers, buttonTexts} = require("../runtime");
 const {residentSession} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -10,6 +10,8 @@ async function checkResidentExpiry() {
   const {fetch, location, window} = sandbox, {title, documentElement} = document;
   const paths = [];
   residentSession();
+  // These checks stub fetch below api(). A partial run may arrive directly from the chat stub.
+  sandbox.api = realApi;
   const saved = run("state.generation");
   try {
     document.documentElement = {hidden: false};
@@ -64,6 +66,35 @@ async function checkResidentExpiry() {
     run("state").generation = saved;
   }
 }
+async function checkClosedStartup() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), snapshot = {...home}, closing = run("closingSession");
+  const {api, watchResidentSession, patientUnavailable, fail, loadSections} = sandbox;
+  const attempts = [];
+  try {
+    run("closingSession = false");
+    sandbox.api = async path => {
+      attempts.push(path);
+      return {homecare: true, resident: true, user: {staff_id: 1, name: "合成 職員"}};
+    };
+    // An invalid shared clock closes and empties the document during the initial session read.
+    sandbox.watchResidentSession = () => run("closingSession = true");
+    sandbox.loadSections = () => attempts.push("sections");
+    sandbox.patientUnavailable = () => attempts.push("error page");
+    sandbox.fail = () => attempts.push("message");
+    await run("initHomecare()");
+    assert.deepEqual(attempts, ["session"], "nothing more is mounted or read after the screen closes");
+    run("closingSession = false");
+    sandbox.api = async () => {run("closingSession = true"); throw Error("synthetic closed session");};
+    await run("initHomecare()");
+    assert.deepEqual(attempts, ["session"], "a late error must not redraw the closed workspace");
+  } finally {
+    Object.assign(home, snapshot);
+    Object.assign(sandbox, {api, watchResidentSession, patientUnavailable, fail, loadSections});
+    run("closingSession = " + closing);
+  }
+}
+
 async function checkWriteDestinations() {
   const run = code => vm.runInContext(code, sandbox);
   const {fetch} = sandbox;
@@ -682,6 +713,7 @@ async function checkConnectionBand() {
 module.exports = [
   direct(checkWriteDestinations),
   direct(checkResidentExpiry),
+  direct(checkClosedStartup),
   direct(checkFirstSnapshotProbe),
   direct(checkResidentRenewal),
   direct(checkSharedWorkstation),

@@ -338,6 +338,211 @@ def _repair_run(routed, monkeypatch, tmp_path, repair_vitals, *, new_contract=Fa
     return led, row, context, result, meta, qc_id, prior, chunks, sends
 
 
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("with_qc", [False, True])
+def test_published_gen12_repair_replays_both_paid_answers_only_for_display(
+        routed, monkeypatch, tmp_path, partial, with_qc):  # noqa: F811
+    """Simulate the shipped writer, then require both settled requests under the current reader."""
+    import extract_llm_context
+    import extract_llm_errors
+    import extract_llm_historical
+    import extract_llm_progress
+    import extract_llm_prompts
+    import extract_llm_proofs
+    import extract_llm_qc
+    import extract_quality
+    import extract_schema
+    import extract_validation
+    import mcs_queries
+    import patient_context_plan
+
+    head, schema = extract_llm_historical.published_scan_input_v12()
+    validate = extract_validation.validate
+    issues = extract_quality.completeness_issues
+
+    def written(*args, **kwargs):
+        kwargs["published_v12"] = True
+        return validate(*args, **kwargs)
+
+    def remaining(*args, **kwargs):
+        kwargs["published_v12"] = True
+        return issues(*args, **kwargs)
+
+    def answer(_request, doc):
+        # Gen 13 additionally checks the symptom label's own denial. That new
+        # check must not rewrite or reclassify the old sealed answer on read.
+        doc["symptoms"].append({"text": "軟便なし", "evidence": "軟便なし", "negated": False,
+                                "status": "ongoing", "subject": "patient"})
+        if partial:
+            doc["summary"] = "合成の未確認項目を含む要約"
+            doc["patient_context"] = [{"category": "observations", "subject": "patient", "details": [],
+                                       "text": "本人の血圧120/80です。", "evidence": "本人の血圧120/80です。"}]
+        return doc
+
+    with monkeypatch.context() as old:
+        for part in (worker, extract_llm_context, extract_llm_errors, extract_llm_prepare, extract_llm_progress,
+                     extract_llm_proofs, extract_llm_provider, extract_llm_qc, extract_llm_resident,
+                     extract_llm_selection, extract_llm_source_contract, extract_llm_store):
+            old.setattr(part, "EXTRACT_VERSION", 12)
+        old.setattr(extract_llm_context, "_PROMPT_HEAD", head)
+        old.setattr(extract_llm_prompts, "_PROMPT_HEAD", head)
+        old.setattr(extract_llm_prompts, "_REPAIR_HEAD", extract_llm_historical.published_repair_head_v12())
+        old.setattr(extract_schema, "SCHEMA", schema)
+        old.setattr(extract_validation, "validate", written)
+        old.setattr(extract_quality, "completeness_issues", remaining)
+        body = "本人に発熱と咳があります。軟便なし。本人の血圧120/80です。"
+        if partial:
+            body += "本人の脈拍72%。"
+        led, row, context, result, meta, qc_id, prior, chunks, sends = _repair_run(
+            routed, old, tmp_path, {"sbp": 120, "dbp": 80}, new_contract=True, plain=not with_qc, answer_hook=answer,
+            body=body)
+        assert (qc_id is not None) is with_qc
+        fix = {"qc": qc_id, "applied": True} if with_qc else None
+        assert not result["symptoms"][-1].get("unverified")
+        assert worker._commit_extraction_atomic(led, row, json.dumps(result, ensure_ascii=False), context,
+            meta, fix, None, tuple(chunks), check_current=False, expected_prior=prior) == "written"
+        [final] = _current_artifacts(led)
+        if partial:
+            scanned = next(mcs_queries.patient_context_sources(led.db, 1, mid=1))
+            assert scanned["extraction_partial"] == {"chunks": 1, "remaining_hint_candidates": 1}
+            assert scanned["items"] and not scanned["derived_summaries"] and result["summary"]
+            original = patient_context_plan.source_signature(scanned)
+
+    source = led.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
+    assert extract_validation.validate(result, source["body_text"])["symptoms"][-1]["unverified"]
+    content, stored = json.loads(final["content"]), json.loads(final["meta"])
+    assert stored["extract_version"] == 12 and "__mcs_internal_proof_v1" in content
+
+    def matches():
+        writes = led.db.total_changes
+        ok = extract_llm_progress.retained_scan_input_matches(led.db, 1, 1, final, content, stored)
+        assert led.db.total_changes == writes and len(sends) == 2
+        return ok
+
+    assert matches()
+    assert worker.progress_for_message(led.db, source, model=final["model"])["state"] == "attention"
+    if with_qc:
+        proof = content["__mcs_internal_proof_v1"]
+        snapshot = proof["qc"]
+        assert snapshot["audit_id"] == qc_id
+        assert extract_llm_qc._repair_qc_snapshot_feedback(row, snapshot) is None
+        for side in ("source_meta", "audit_meta"):
+            assert snapshot[side]["extract_version"] == 12
+            snapshot[side]["extract_version"] = 13
+            stored["internal_proof_hash"] = mcs_util.payload_hash(proof)
+            assert not matches()
+            snapshot[side]["extract_version"] = 12
+        stored["internal_proof_hash"] = mcs_util.payload_hash(proof)
+        assert matches()
+    if partial:
+        current = next(mcs_queries.patient_context_sources(led.db, 1, mid=1))
+        assert patient_context_plan.source_signature(current) != original
+        assert mcs_queries.retained_scan_signature(
+            led.db, current, None, scan_id=final["artifact_id"] + 1,
+            input_matches=extract_llm_progress.retained_scan_input_matches) == original
+        assert not mcs_queries.selected_artifact_proof_valid(
+            led.db, final["artifact_id"], material=True, allow_partial=True)
+    first, repair = led.db.execute(
+        "SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_result' ORDER BY artifact_id").fetchall()
+    for entry, field in ((first, "logical_request_fp"), (first, "answer_text_sha256_v1"),
+                         (repair, "logical_request_fp"), (repair, "answer_text_sha256_v1")):
+        led.db.execute("SAVEPOINT damage_paid_proof")
+        led.db.execute("UPDATE artifacts SET meta=json_set(meta, ?, ?) WHERE artifact_id=?",
+                       ("$." + field, "a" * 64, entry[0]))
+        assert not matches()
+        led.db.execute("ROLLBACK TO damage_paid_proof")
+        led.db.execute("RELEASE damage_paid_proof")
+    assert matches()
+
+
+def test_retained_split_validates_its_piece_and_whole_body_under_the_same_generation():
+    import extract_validation
+
+    piece = "軟便なし。医師へ、血圧を確認してください。"
+    body = "合成記録。" + piece
+    claim = {"symptoms": [{"text": "軟便なし", "evidence": "軟便なし", "negated": False,
+                           "status": "ongoing", "subject": "patient"}],
+             "requests": [{"to": "医師", "kind": "request", "action": "血圧を確認", "evidence": "血圧を確認してください"}]}
+    old = extract_validation.validate_piece(claim, piece, body, source_offset=body.index(piece), published_v12=True)
+    assert not old["symptoms"][0].get("unverified")
+    assert old["requests"][0]["to"] is None and old["_evidence_dropped"] == 1 and "_details_dropped" not in old
+    current = extract_validation.validate_piece(claim, piece, body, source_offset=body.index(piece))
+    assert current["symptoms"][0]["unverified"] and current["requests"][0]["to"] == "医師"
+
+
+def test_retained_repair_cues_keep_the_historical_unit_reading():
+    from unittest.mock import patch
+
+    import extract_quality
+    import rules_message
+
+    body = "本人の脈拍72%。"
+    hints = rules_message.extract_message(body, "")
+    assert hints["vitals"] == {"hr": 72}
+    assert not extract_quality.completeness_issues({}, hints, body)
+    previous, = extract_quality.completeness_issues({}, hints, body, published_v12=True)
+    assert "hr=72" in previous
+    with patch.object(extract_quality, "_thin_cue_coverage_enabled", return_value=True):
+        assert not extract_quality.is_thin({}, body)
+        assert extract_quality.is_thin({}, body, published_v12=True)
+
+
+def test_retained_fewshot_reconstructs_selected_generation_12_examples():
+    import extract_llm_historical
+    import extract_llm_prompts
+
+    head, _ = extract_llm_historical.published_scan_input_v12()
+    spec, rest = head.split("例1:\n", 1)
+    expected = spec + "例1:\n" + rest.split("例2:\n", 1)[0] + "例10:\n" + rest.split("例10:\n", 1)[1]
+    assert extract_llm_prompts._prompt_head([1, 10], published_v12=True) == expected
+    assert extract_llm_prompts._prompt_head([1, 10]) != expected
+    with pytest.raises(ValueError, match="prompt_example_ids"):
+        extract_llm_prompts._prompt_head([1, 1], published_v12=True)
+
+
+def test_only_a_retained_repair_uses_the_original_generation_12_prefix():
+    from hashlib import sha256
+    import extract_llm_historical
+    import extract_llm_prompts
+
+    old = extract_llm_historical.published_repair_head_v12()
+    assert sha256(old.encode()).hexdigest() == "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77"
+    args = (None, ["合成の指摘"], {"symptoms": []})
+    current = extract_llm_prompts._repair_prompt(*args)
+    archived = extract_llm_prompts._repair_prompt(*args, published_v12=True)
+    assert current != archived and current.startswith(extract_llm_prompts._REPAIR_HEAD)
+    assert archived == old + current.removeprefix(extract_llm_prompts._REPAIR_HEAD)
+
+
+def test_named_threshold_replays_locally_without_sealing_the_registration(routed, monkeypatch, tmp_path):  # noqa: F811
+    import extract_llm_proofs
+    import extract_validation
+
+    body = "本人に発熱と咳があります。本人の血圧120/80です。合成例甲さんの2026-09-19測定でSpO2 88%。"
+    led, row, context, result, meta, _, prior, chunks, sends = _repair_run(
+        routed, monkeypatch, tmp_path, {"sbp": 120, "dbp": 80, "spo2": 88}, new_contract=True,
+        plain=True, body=body)
+    led.ensure_patient(1)
+    with led.db:
+        led.db.execute("UPDATE patients SET patient_name='合成 例甲' WHERE project_id=1")
+    policy = extract_validation.vital_threshold_policy({"vital_urgency": {"mode": "high"}})
+    row["_proof_vital_policy"] = policy
+    extract_llm_proofs._apply_bound_vital_policy(led.db, row, result, policy)
+    assert result["urgency"] == "high" and result["vital_flags"][0]["key"] == "spo2"
+    assert worker._commit_extraction_atomic(
+        led, row, json.dumps(result, ensure_ascii=False), context, meta, None, None,
+        tuple(chunks), check_current=False, expected_prior=prior) == "written"
+    final, = _current_artifacts(led)
+    assert "合成 例甲" not in final["content"] + final["meta"]
+    inline = json.loads(final["content"])["__mcs_internal_proof_v1"]
+    assert inline["vital_policy"] == policy and set(policy) == {"mode", "thresholds"}
+    assert extract_llm_proofs._verify_inline_extract_proof(led.db, row, context, result, inline)
+    with led.db:
+        led.db.execute("UPDATE patients SET patient_name='合成例乙' WHERE project_id=1")
+    assert not extract_llm_proofs._verify_inline_extract_proof(led.db, row, context, result, inline)
+    assert len(sends) == 2
+
+
 def test_partial_repair_still_commits_as_terminal_unresolved(routed, monkeypatch, tmp_path):  # noqa: F811
     """A won repair that leaves hint gaps is a legal terminal state: the commit
     must not be rejected, progress stays attention, and nothing reselects."""

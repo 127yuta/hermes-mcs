@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "全体検索で別の候補を確認するときの再入力を省略",
+  "summary": "記録を開いた後、画面上部の「再検索」から直前の検索語、種類、並び順でもう一度検索できます。前回開いた記録を特定できたときは、その行に戻ります。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "再検索では、閲覧できる範囲を改めて確認します。記録の順番が変わっても、同じ位置にある別の記録には印を付けません。",
+    "再検索の条件は画面内で最長2分間だけ保持します。タブが非表示になったとき、操作者や患者の範囲を変えたとき、検索画面を閉じたときに消えます。検索語はURLや閲覧記録に残しません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/homecare/core/homecare_search.py",
+    "tests/views/test_care_search.py",
+    "mcs/views/local_chat/search_all.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

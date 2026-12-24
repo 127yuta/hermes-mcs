@@ -2,6 +2,7 @@
 import sqlite3
 from urllib.parse import parse_qs, urlencode
 
+from homecare_records import record_id
 import local_chat_access
 import local_chat_homecare
 import mcs_requests
@@ -133,14 +134,10 @@ def _external_payload(handler, view, body):
                 or body.get("signal_key") != row["signal_key"] \
                 or not positive(body.get("expected_signal_artifact_id")):
             raise ValueError("bad_target")
-        latest = view.db.execute(
-            "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
-            (row["signal_key"],)).fetchone()
-        if latest is None:
-            raise ValueError("signal_not_found")
-        if latest["artifact_id"] != body["expected_signal_artifact_id"]:
-            raise ValueError("signal_changed")
+        from signal_store import pinned_signal
+        error, _, _ = pinned_signal(view.db, row["signal_key"], row["project_id"], body["expected_signal_artifact_id"])
+        if error:
+            raise ValueError(error)
         fields.update(target_kind="signal", signal_key=row["signal_key"],
                       expected_signal_artifact_id=body["expected_signal_artifact_id"])
     elif row["kind"] == "task":
@@ -213,23 +210,11 @@ def external_preview(handler, body):
 
 def verify_external_state(payload, view) -> str | None:
     """Confirm-time target state check with the same fixed errors as command application."""
-    import json
     target = payload.get("target_kind")
     project_id = payload.get("project_id")
     if target == "signal":
-        row = view.db.execute(
-            "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
-            (payload["signal_key"],)).fetchone()
-        if row is None:
-            return "signal_not_found"
-        if row["artifact_id"] != payload["expected_signal_artifact_id"]:
-            return "signal_changed"
-        try:
-            content = json.loads(row["content"])
-        except (ValueError, TypeError, RecursionError):
-            return "signal_corrupt"
-        return None if isinstance(content, dict) and content.get("state") == "open" else "signal_not_open"
+        from signal_store import pinned_signal
+        return pinned_signal(view.db, payload["signal_key"], project_id, payload["expected_signal_artifact_id"])[0]
     if target == "task":
         row = view.db.execute("SELECT status,revision FROM requests WHERE request_id=? AND project_id=?",
                               (payload["request_id"], project_id)).fetchone()
@@ -425,24 +410,27 @@ def read(handler, query):
     if not handler.server.tailnet_host or handler.user is None:
         handler._send(404)
         return
-    parts = parse_qs(query)
     try:
-        project = int((parts.get("project") or [""])[0])
+        parts = parse_qs(query, keep_blank_values=True, max_num_fields=10)
+        project = record_id(local_chat_homecare.one_param(parts, "project"))
+        requested = local_chat_homecare.one_param(parts, "request_id")
+        request_id = record_id(requested) if requested is not None else None
+        status = local_chat_homecare.one_param(parts, "status") or None
+        cursor = local_chat_homecare.one_param(parts, "cursor") or None
     except ValueError:
-        project = 0
+        handler._error(400, "bad_request")
+        return
     error = project_error(handler.server, project)
     if error is not None:
         handler._error(400, error)
         return
-    status = (parts.get("status") or [None])[0] or None
-    cursor = (parts.get("cursor") or [None])[0] or None
     try:
         local_chat_homecare.refresh_import(handler.server)
         with handler._view() as view:
             view.separate_projects = local_chat_homecare.channel_exclusions(
                 getattr(handler.server, "homecare", None), view=view, allowed=handler.server.allowed, project=project)
             projects = patient_channels.view_projects(view, handler.server.allowed, project)
-            result = view.read("requests", project=project, status=status, cursor=cursor,
+            result = view.read("requests", project=project, request_id=request_id, status=status, cursor=cursor,
                                **({"channel_projects": projects} if len(projects) > 1 else {}))
     except ValueError as exc:
         handler._error(400, fixed_code(exc))
@@ -509,8 +497,7 @@ def read_all(handler, query):
             sql = (
                 "SELECT r.request_id, r.project_id, p.patient_name, r.source_message_id, r.title, "
                 "r.assignee, r.due_date, r.status, r.revision, r.created_at, r.updated_at, "
-                "CASE WHEN m.message_id IS NULL THEN 'source_missing' "
-                "WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state "
+                f"{mcs_requests.SOURCE_STATE_SQL} AS source_state "
                 "FROM requests r "
                 "JOIN patients p ON p.project_id = r.project_id "
                 "LEFT JOIN messages m ON m.message_id = r.source_message_id AND m.project_id = r.project_id "

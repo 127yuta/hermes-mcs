@@ -17,12 +17,13 @@ PROVIDER_RECEIPT_PAGE = 64
 PROVIDER_RECEIPT_PAGE_BYTES = 2 * 1024 * 1024
 
 
-def _provider_input(row):
+def _provider_input(row, *, meta=None):
     # The local model decides only locally produced rows (_chunk_candidates),
     # so it is no input here: a cloud chunk is bound by its own receipt.
     try:
         import cloud_policy
-        meta = mcs_util.strict_json(row["meta"])
+        if meta is None:
+            meta = mcs_util.strict_json(row["meta"])
         content = mcs_util.strict_json(artifact_content.json_text(row["content"]))
         proof = meta["provider_provenance"]
         provider = proof.get("provider")
@@ -106,10 +107,7 @@ def _cached_provider(db, row):
 
 
 def ended_cloud_chunk(db, row):
-    """Whether a stored cloud chunk's own paid facts request is proven replaced by local work.
-
-    Neither side reuses such a chunk: its receipt no longer proves an answer (_cached_provider).
-    Anything unproven is False."""
+    """Whether the chunk's own paid facts request is proven replaced by local work."""
     try:
         import cloud_request_guard
         prepared = _provider_input(row)
@@ -119,6 +117,50 @@ def ended_cloud_chunk(db, row):
         reservation = (None if artifact_id is None
                        else cloud_request_guard.ended_facts_reservation(db, artifact_id))
         return reservation is not None and _provider_from_reservation(row, prepared, reservation) is not None
+    except sqlite3.Error as error:
+        if fatal_read_error(error):
+            raise
+        return False
+
+
+def allows_local_restart(db, row, fingerprint, local_model):
+    """Can this row be kept apart from a local restart of the same source?"""
+    try:
+        meta = mcs_util.strict_json(row["meta"])
+        source = meta.get("source_fingerprint") if isinstance(meta, dict) else None
+        if not isinstance(source, str) or not source.strip() or not fingerprint:
+            return False
+        if source != fingerprint:
+            return True
+        model = row["model"]
+        if not isinstance(model, str) or not model.strip():
+            return False
+        other_model = not extraction_provenance.local_producer_current(None, model, local_model)
+        if "provider_provenance" not in meta:
+            # Legacy local rows predate proofs. A paid request or a conflicting
+            # producer is not evidence of an older local row.
+            return (other_model and not meta.get("inference_requests")
+                    and meta.get("actual_model") in (None, model) and "actual_contract" not in meta)
+        prepared = _provider_input(row, meta=meta)
+        if prepared is None:
+            return False  # a broken binding no longer proves even the model on this row
+        if prepared[1] == "local":
+            return True
+        artifact_id = _provider_reservation_id(db, row, prepared[3])
+        if artifact_id is None:
+            return False
+        import cloud_policy
+        try:
+            cloud_policy.reservation_evidence(db, artifact_id)
+        except ValueError:
+            # A bound but unverified result is judged as local by _read_cached_chunks.
+            # Neither side can reuse one of another model.
+            return other_model or ended_cloud_chunk(db, row)
+        # A settled result is either live or contradicts the chunk. Neither
+        # permits a restart, even if the configured local model changed.
+        return False
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return False
     except sqlite3.Error as error:
         if fatal_read_error(error):
             raise

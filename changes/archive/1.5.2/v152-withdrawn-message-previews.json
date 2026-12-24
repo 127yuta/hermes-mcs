@@ -1,0 +1,20 @@
+{
+  "category": "security",
+  "title": "アーカイブした連絡や返信の本文が通知から読める問題を修正",
+  "summary": "アーカイブした連絡と返信は、既読の通知も含めて全体検索と通知一覧から消えます。個別連絡の宛先から外れると、非表示にしていた通知も閲覧・復元できません。",
+  "details": [
+    "編集で宛先に加わったときの通知も対象です。同じスレッドにあるほかの返信は、引き続き確認できます。",
+    "再通知の直前にも、現在の宛先やアーカイブの状態を確かめます。開いている通知一覧は、未読件数に変化がなくても次の定期確認で更新します。"
+  ],
+  "upgrade": "更新後はケアボードを開き直してください。過去の通知にも適用されます。既読の記録は残り、台帳の移行は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_messages.py",
+    "mcs/homecare/core/homecare_notifications.py",
+    "mcs/homecare/core/homecare_search.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/views/local_chat/notifications.js",
+    "tests/homecare/test_homecare_notifications.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "全体検索で見つかった種類と件数を一覧で確認",
+  "summary": "画面に収まらない種類があるときは「5種類を展開」のように表示します。押すと、横にスクロールせずに種類を選べます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "キーボードで表示領域が狭くなったときも一覧を開けます。種類を絞ってから同じ結果に戻ると、一覧の開閉状態と選んだ位置が戻ります。開閉だけでは再検索しません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

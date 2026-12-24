@@ -14,7 +14,7 @@ import homecare_store
 import homecare_tasks
 import homecare_visits
 import local_chat_homecare as hc
-from homecare_notification_testkit import REGISTRY, _setup_tenant, _sqlite_work, patient
+from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient
 from homecare_notification_testkit import db as db  # noqa: F401
 
 
@@ -64,6 +64,49 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     notices = homecare_notifications.listing(db, actor=me)["items"]
     assert not any(item["quick_task"] for item in notices)
     assert [item["notification_id"] for item in notices if not item["read"]] == [reminder, clipped["notification_id"]]
+
+
+@pytest.mark.parametrize("stored", [
+    "{", "{}", "[null]", '["合成"]', '[{"id":1,"text":"合成","done":1}]',
+    '[{"id":1,"text":"合成","done":false,"done":true}]',
+])
+def test_unreadable_steps_are_not_an_empty_task(db, stored):
+    author, me, _other, pid = _setup_tenant(db)
+
+    def assign(title, steps):
+        return homecare_tasks.create(
+            db, {"title": title, "patient_id": pid, "assignee_staff_id": me, "checklist": steps},
+            actor=author)["task_id"]
+
+    ready = assign("合成の通常タスク", [])
+    task = assign("合成の手順あり", ["合成項目"])
+    db.execute("PRAGMA ignore_check_constraints=ON")
+    try:
+        db.execute("UPDATE tenant_tasks SET checklist_json=? WHERE task_id=?", (stored, task))
+    finally:
+        db.execute("PRAGMA ignore_check_constraints=OFF")
+    notices = homecare_notifications.listing(db, actor=me)["items"]
+    for rows in (homecare_notifications.patient_brief(db, pid, actor=me)["tasks"],
+                 homecare_tasks.listing(db, actor=me)["items"], [row["quick_task"] for row in notices]):
+        assert {row["task_id"]: row["checklist_total"] for row in rows} == {ready: 0, task: None}
+        assert all("task_steps" not in row and "checklist_json" not in row for row in rows)
+    assert [row["task_id"] for row in homecare_tasks.listing(db, actor=me, query="通常タスク")["items"]] == [ready]
+    with pytest.raises(homecare_store.Conflict):
+        homecare_api._write_task_update(
+            db, {"task_id": task, "actor": me, "notification_id": notices[0]["notification_id"],
+                 "values": {"version": 1, "status": "done"}}, "task.update", SimpleNamespace(allowed=None))
+    for values in ({"status": "done"}, {"checklist": []}):
+        with pytest.raises(homecare_records.InvalidFields):
+            homecare_tasks.update(db, task, {"version": 1, **values}, actor=me)
+    with pytest.raises(homecare_records.InvalidFields):
+        _saved(homecare_tasks.toggle_check_tx, db, task, 1, True, actor=me, version=1)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.bulk_update(db, [{"task_id": tid, "version": 1} for tid in (ready, task)],
+                                   {"status": "done"}, actor=me)
+    assert len(homecare_tasks.listing(db, actor=me, status="active")["items"]) == 2
+    edited = homecare_tasks.update(db, task, {"version": 1, "title": "合成の変更"}, actor=me)
+    assert edited["version"] == 2 and edited["checklist_total"] is None
+    assert db.execute("SELECT checklist_json FROM tenant_tasks WHERE task_id=?", (task,)).fetchone()[0] == stored
 
 
 def test_only_current_visible_assignment_notice_can_update_the_task(db):
@@ -199,7 +242,7 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     assert [t["task_id"] for t in msg_detail["linked_tasks"]] == [task["task_id"]]
 
     # Toggle checklist item 1 done
-    toggled = homecare_tasks.toggle_check(
+    toggled = _saved(homecare_tasks.toggle_check_tx,
         db, task["task_id"], task["checklist"][0]["id"], True, actor=s2, version=task["version"])
     assert toggled["checklist_done"] == 1
 
@@ -257,6 +300,7 @@ def test_patient_summary_limits_and_task_counters_respect_the_patient_and_scope(
         filtered = homecare_tasks.listing(db, actor=me, patient_id=pid, query="該当なし", allowed_projects=scope)
         assert filtered["items"] == [] and filtered["counts"] == counts["counts"]
     page = homecare_tasks.listing(db, actor=me, patient_id=pid, allowed_projects={101})
+    assert page["bulk_limit"] == homecare_tasks.MAX_BULK_ITEMS
     assert len(page["items"]) == 1 and page["items"][0]["comment_count"] == len(page["items"][0]["comments"]) == 1
     assert homecare_tasks.listing(db, actor=me)["counts"]["mine_open"] == 2
 

@@ -112,10 +112,10 @@ def _unsent(state) -> bool:
 
 
 def _reverifiable(state) -> bool:
-    """A created channel whose check stopped at a read (the channel or its members). An explicit rerun
-    reads again: the record keeps its ID, so no second create is sent."""
+    """A created channel whose check stopped at a read. An explicit rerun reads again: the record keeps
+    its ID, so no second create is sent."""
     return (state['state'] == 'blocked' and state['record']['id'] is not None
-            and state.get('reason') in ('slack_setup_channel_unverified', 'slack_setup_members_unverified'))
+            and state.get('reason') in channels.REREADABLE)
 
 
 def prepare(root, cfg):

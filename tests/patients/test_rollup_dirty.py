@@ -159,6 +159,60 @@ def test_reobservation_does_not_call_the_heavy_builder(db, monkeypatch):
     assert _content(db) == before
 
 
+def test_each_change_dirties_only_its_patient_and_a_rebuild_clears_it(db, monkeypatch):
+    now = [1_790_000_000.0]
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
+    _setup(db, now)
+    db.ensure_patient(2)
+    db.save_messages([_message(mid=2, project_id=2, body='別の合成投稿', posted_at='2026-09-20T10:00:00+09:00')])
+    first, second = (row[0] for row in db.db.execute(
+        "SELECT content_hash FROM messages ORDER BY message_id"))
+
+    def write(sql, params=()):
+        with db.db:
+            db.db.execute(sql, params)
+
+    steps = (
+        ('new patient', lambda: None, (2,)),
+        ('extraction added', lambda: db.artifact_add(
+            'extract_v1', '{"symptoms": []}', project_id=2, message_id=2, meta={'hash': second}), (2,)),
+        # A direct rewrite moves no stamp: only the full source hash can see it.
+        ('extraction rewritten in place', lambda: write(
+            """UPDATE artifacts SET content='{"symptoms": ["合成"]}' WHERE kind='extract_v1' AND project_id=2"""), (2,)),
+        ('body rewritten in place', lambda: write(
+            "UPDATE messages SET body_text='直接書き換えた合成投稿' WHERE message_id=1"), (1,)),
+        ('extraction invalidated', lambda: write(
+            "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+            "WHERE kind='extract_v1' AND project_id=1"), (1,)),
+        ('extraction valid again', lambda: write(
+            "UPDATE artifacts SET meta=? WHERE kind='extract_v1' AND project_id=1",
+            (json.dumps({'hash': first}),)), (1,)),
+        ('clock past every expiry', lambda: now.__setitem__(0, now[0] + 2 * 86400), (1, 2)),
+        ('patient removed', lambda: (write("DELETE FROM messages WHERE project_id=2"),
+                                     write("DELETE FROM patients WHERE project_id=2")), ()),
+    )
+    for name, change, expected in steps:
+        change()
+        scan = rollup_scan.scan_dirty_projects(db)
+        assert (name, scan.dirty, scan.unknown) == (name, expected, ())
+        now[0] += 1
+        rollup.rebuild_many(db, scan.dirty)
+        now[0] += 1
+        after = rollup_scan.scan_dirty_projects(db)
+        assert (name, after.dirty, after.unknown) == (name, (), ())
+        assert after.hashed == after.scanned == (1 if name == 'patient removed' else 2)
+
+
+def test_only_patients_with_current_markers_are_hashed(db, monkeypatch):
+    now = [1_790_000_000.0]
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
+    _setup(db, now)
+    db.ensure_patient(2)  # No rollup yet: dirty without reading its sources.
+    scan = rollup_scan.scan_dirty_projects(db)
+    assert scan.dirty == (2,)
+    assert (scan.scanned, scan.hashed) == (2, 1)
+
+
 def test_unrefreshed_ids_are_a_capped_staleness_heuristic():
     day = 86400
     now = 1_790_000_000.0

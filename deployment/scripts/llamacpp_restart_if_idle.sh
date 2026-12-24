@@ -247,10 +247,18 @@ def reload_definition(label, model):
 
 
 def own_lock_file(fd, path):
+    check_model_directory()
     held, named = os.fstat(fd), os.stat(path, follow_symlinks=False)
     if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid() or held.st_nlink != 1
             or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
         raise OSError("model_operation_lock_unverifiable")
+
+
+def check_model_directory():
+    directory = os.stat(MODEL_DIR, follow_symlinks=False)
+    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o022:
+        raise OSError("model_operation_lock_unverifiable")
+    return directory
 
 
 def model_operation():
@@ -258,11 +266,21 @@ def model_operation():
 
     Returns the descriptor (None on a host without the model switch) and why the restart is skipped
     this time, or None. The commands started here do not get the descriptor."""
-    if not os.path.lexists(MODEL_DIR):
-        return None, None
     path = os.path.join(MODEL_DIR, "operation")
+    fd = None
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            directory = check_model_directory()
+        except FileNotFoundError:
+            return None, None
+        parent = os.open(MODEL_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(directory, os.fstat(parent)):
+                raise OSError("model_operation_lock_unverifiable")
+            fd = os.open("operation", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o600, dir_fd=parent)
+        finally:
+            os.close(parent)
         own_lock_file(fd, path)
         for attempt in range(OPERATION_WAIT + 1):
             if attempt:
@@ -277,6 +295,8 @@ def model_operation():
         os.fchmod(fd, 0o600)
         own_lock_file(fd, path)
     except OSError:
+        if fd is not None:
+            os.close(fd)
         return None, "the model-operation lock cannot be verified"
     for name in ("restore.json", "pending"):
         if os.path.lexists(os.path.join(MODEL_DIR, name)):

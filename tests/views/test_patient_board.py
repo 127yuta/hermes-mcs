@@ -236,6 +236,10 @@ def test_board_status_names_the_next_planned_visit_beyond_the_seven_days(tmp_pat
                 hc.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
                            "VALUES(?,?,?,?,?,?,?)",
                            (patient["patient_id"], "core.visit", visit_date, status, "", 1000.0, 1000.0))
+            # A collection today counts as neither a care-visit mark nor the next care visit.
+            hc.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                       "VALUES(?,?,?,?,?,?,?)",
+                       (patient["patient_id"], "pharmacy.task.collection", "2026-11-03", "planned", "", 1000.0, 1000.0))
         snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
         view = mcs_view.View(snap)
         try:
@@ -243,6 +247,7 @@ def test_board_status_names_the_next_planned_visit_beyond_the_seven_days(tmp_pat
             first = found["items"][0]
             # the past visit inside the window stays a cell mark; the status names the nearest future one
             assert [row["kind"] for row in first["days"][-3]["marks"]] == ["visit"]
+            assert "visit" not in [row["kind"] for row in first["days"][-1]["marks"]]
             assert first["status"] == "緊急1・次回訪問 11/14"
         finally:
             view.close()

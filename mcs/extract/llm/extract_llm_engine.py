@@ -9,6 +9,7 @@ import cloud_inference
 import local_llm
 import extract_validation
 import extract_quality
+from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 from extraction_provenance import (
     provider_evidence as _provider_evidence,
     EvidenceLeaf as _EvidenceLeaf,
@@ -69,7 +70,7 @@ def _call_prompt(prompt, thead, piece, start, body, piece_hints,
                  medication_hints, *, private, reference=None):
     """Compose one piece's dispatch prompt — the single source both the
     engine call and the migration's financial guard must share."""
-    hint = _hint_block(piece_hints) if piece_hints else ""
+    hint = _hint_block(piece_hints, body=piece) if piece_hints else ""
     if reference is None:
         reference = _piece_reference(body, start, len(piece))
     scoped = prompt + reference + (_HINT_HEAD + hint + _HINT_TAIL if hint else "")
@@ -228,8 +229,7 @@ def _replay_record(result, record, piece_hints, piece):
     expected = _hint_coverage(result, piece_hints, piece)
     if not isinstance(record, dict):
         return None if expected["state"] == "unresolved" else expected
-    if record.get("state") == "hint_gaps_resolved" and any(
-            result.get(field) for field in ("_items_dropped", "_evidence_dropped")):
+    if record.get("state") == "hint_gaps_resolved" and any(result.get(field) for field in LOSS_COUNTERS):
         record = {**record, "state": "unresolved"}
     # Terminal history cannot prove an unused repair. Only an explicitly
     # pending candidate may enter the repair path after a recorded attempt.
@@ -422,6 +422,7 @@ def llm_extract(body: str, *, context: str | None = None,
     if meta_out is not None:
         meta_out["completeness"] = {}
         meta_out.pop("completeness_chunks", None)
+        meta_out.pop("_local_rejected_pair", None)
 
     def children(key, piece, start, remaining):
         parts = plan_chunks(piece, splits[key])
@@ -476,7 +477,7 @@ def llm_extract(body: str, *, context: str | None = None,
             return None
         if cached is not None:
             # Revalidating a checkpoint cannot erase a previous validation loss.
-            for counter in ("_items_dropped", "_evidence_dropped"):
+            for counter in DROP_COUNTERS:
                 if type(cached.get(counter)) is int and cached[counter] >= 0:
                     value[counter] = max(value.get(counter, 0), cached[counter])
         if not context:
@@ -657,7 +658,7 @@ def llm_extract(body: str, *, context: str | None = None,
         local = provider is None and repair_client is None
         medication_reference = extraction_medications.block(medication_hints, body, start, piece, private=local)
         repair_prompt = _repair_prompt(
-            posted_at, issues, document, piece_hints, reference, medication_reference,
+            posted_at, issues, document, piece_hints, reference, medication_reference, body=piece,
             **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
         scope = (_repair_scope(head, first_prompt, document, issues, piece_prior, piece_slot)
                  if local else contextlib.nullcontext())
@@ -705,6 +706,12 @@ def llm_extract(body: str, *, context: str | None = None,
             candidate = replacement
             piece_providers.append(repair_provider)
             bump("repair_wins")
+        elif (meta_out is not None and candidate is None and replacement is None
+                and local and not quality_status and piece_providers == ["local"] and repair_provider == "local"
+                and _response_has_required_fields(document) and _response_has_required_fields(repair_document)):
+            # Both local answers arrived and failed validation. Neither is a candidate we can
+            # checkpoint. Distinguish this from a missing reply or an interrupted follow-up.
+            meta_out["_local_rejected_pair"] = "page" if piece == body else "piece"
         if repair_document is None or repair_document is _DEFERRED:
             state = "dispatch_unknown"
         elif replacement is None or extract_quality.completeness_issues(candidate, piece_hints, piece):

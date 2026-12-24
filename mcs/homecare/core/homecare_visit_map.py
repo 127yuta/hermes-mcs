@@ -81,6 +81,14 @@ def patient_ids(db, actor, day, patient_scope, allowed):
     return links.compose_scope(links.in_scope_patient_ids(db, allowed), selected)
 
 
+def planned(db, registry, day, staff_id, patients, *, manual=False):
+    """The day's planned appointments in scope. ``manual`` selects those whose place is agreed each time instead."""
+    return [row for row in visits.for_day(db, day)
+            if row["status"] == "planned" and (row["kind"] in registry.manual_destinations) == manual
+            and (patients is None or row["patient_id"] in patients)
+            and (staff_id is None or row["staff_id"] == (None if staff_id == "none" else staff_id))]
+
+
 def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits", additions=()):
     """Read within the caller's snapshot. Only a visible resident can introduce a facility."""
     require_access(db, registry, actor)
@@ -89,12 +97,7 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
         raise ValueError("bad_request")
     patients = patient_ids(db, actor, day, patient_scope, allowed)
     by_patient = defaultdict(list)
-    for row in visits.for_day(db, day):
-        if (row["status"] != "planned" or row["kind"] in registry.manual_destinations
-                or patients is not None and row["patient_id"] not in patients):
-            continue
-        if staff_id is not None and row["staff_id"] != (None if staff_id == "none" else staff_id):
-            continue
+    for row in planned(db, registry, day, staff_id, patients):
         by_patient[row["patient_id"]].append(row)
     for row in additions:
         if row["kind"] in registry.manual_destinations:
@@ -150,18 +153,23 @@ def map_version(items, base, region):
     return version((visible, base, region.digest if region else None))
 
 
-def _overview(db, registry, settings, items):
+def overview(db, registry, settings, items):
+    """Everything the map shows except its road lines, which ``draw`` adds once the ledger is released."""
     base = origin(db, registry, settings)
     region = getattr(settings, "region", None)
-    points = [i["position"] for i in items.values() if i["position"]]
-    if base:
-        points.append(base)
-    drawing, partial = region.drawing(points) if region else ([], False)
-    return {"items": [_summary(item) for item in items.values()], "origin": base, "roads": drawing,
-            "map_version": map_version(items, base, region),
-            "roads_partial": partial, "state": getattr(settings, "state", "unconfigured"),
+    return {"items": [_summary(item) for item in items.values()], "origin": base,
+            "lunch_fallback": homecare_settings.lunch_fallback(db, registry),
+            "map_version": map_version(items, base, region), "state": getattr(settings, "state", "unconfigured"),
             "departure": getattr(settings, "depart", 32400),
             "attribution": region.attribution if region else None, "edition": region.edition if region else None}
+
+
+def draw(shown, settings):
+    """Add the road lines around the points of an overview. No ledger read."""
+    region = getattr(settings, "region", None)
+    points = [p for p in (*(item["position"] for item in shown["items"]), shown["origin"]) if p]
+    lines, partial = region.drawing(points) if region else ([], False)
+    return {**shown, "roads": lines, "roads_partial": partial}
 
 
 def _candidates(db, item, settings):
@@ -188,7 +196,7 @@ def _detail(db, settings, item, day, allowed):
     members = item["members"]
     marks, args = store.in_values([p["patient_id"] for p in members])
     rows = db.execute(
-        f"SELECT patient_id,MIN(visit_date) FROM visits WHERE patient_id IN ({marks})"
+        f"SELECT patient_id,MIN(visit_date) FROM {visits.CARE_VISITS} WHERE patient_id IN ({marks})"
         " AND status='planned' AND visit_date>=? GROUP BY patient_id", (*args, day))
     upcoming = dict(rows)
     teams = defaultdict(list)
@@ -256,30 +264,43 @@ def background(db, body, op, ctx):
         return ctx.map_downloads.files.drawing(db, body.get("generation"), body.get("bounds"))
 
 
+def _requested(db, body, ctx):
+    return targets(db, ctx.registry, body.get("actor"), body.get("date"), allowed=ctx.allowed,
+                   patient_scope=body.get("patient_scope", "all"), staff_id=body.get("staff"),
+                   population=body.get("population", "visits"))
+
+
+def _map(db, body, op, ctx):
+    """Verify the map file before, and pick its lines after, the short transaction that authorizes and audits."""
+    actor = body.get("actor")
+    with routing(db, ctx, actor) as (settings, display):
+        with store.transaction(db):
+            if getattr(settings, "recheck", None):
+                settings.recheck()
+            items = _requested(db, body, ctx)
+            result = overview(db, ctx.registry, settings, items)
+            store.audit(db, actor, op, actor, None, {"places": len(items)})
+        if display:
+            result["background"] = display
+        return draw(result, settings)
+
+
 def handle(db, body, op, ctx):
     """Every view, detail and change reauthorizes in the same transaction as its minimal audit."""
-    day, actor = body.get("date"), body.get("actor")
+    if op == "route.map":
+        return _map(db, body, op, ctx)
+    actor, key = body.get("actor"), body.get("target")
     with store.transaction(db):
-        items = targets(db, ctx.registry, actor, day, allowed=ctx.allowed,
-                        patient_scope=body.get("patient_scope", "all"), staff_id=body.get("staff"),
-                        population=body.get("population", "visits"))
-        if op == "route.map":
-            with routing(db, ctx, actor) as (settings, display):
-                result = _overview(db, ctx.registry, settings, items)
-                if display:
-                    result["background"] = display
-            record = {"places": len(items)}
+        items = _requested(db, body, ctx)
+        if not isinstance(key, str) or key not in items:
+            raise ValueError("project_not_allowed")
+        item = items[key]
+        if op == "route.location":
+            result = _detail(db, ctx.route_settings, item, body["date"], ctx.allowed)
+        elif op == "route.location.save":
+            result = _save(db, ctx.route_settings, item, body, ctx.allowed)
         else:
-            key = body.get("target")
-            if not isinstance(key, str) or key not in items:
-                raise ValueError("project_not_allowed")
-            item = items[key]
-            if op == "route.location":
-                result = _detail(db, ctx.route_settings, item, day, ctx.allowed)
-            elif op == "route.location.save":
-                result = _save(db, ctx.route_settings, item, body, ctx.allowed)
-            else:
-                raise ValueError("bad_request")
-            record = {"facility_id": item["facility_id"]} if item["facility_id"] else {"patient_id": item["patient_id"]}
+            raise ValueError("bad_request")
+        record = {"facility_id": item["facility_id"]} if item["facility_id"] else {"patient_id": item["patient_id"]}
         store.audit(db, actor, op, actor, None, record)
     return result

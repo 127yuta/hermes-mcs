@@ -414,7 +414,7 @@ def test_repaired_document_does_not_revive_spent_repair_for_a_new_profile(
 
     document = {'synthetic': True}
     previous = {'content': document, 'meta': {'repaired': True}}
-    monkeypatch.setattr(semantic_drain, 'current_artifact', lambda *_: previous)
+    monkeypatch.setattr(semantic_drain, 'current_artifact', lambda *_, min_artifact_id=None: previous)
     monkeypatch.setattr(semantic_fact_stages, 'current_artifact', semantic_drain.current_artifact)
     for _module in (semantic_job_run, semantic_job_assessment, semantic_job_summary, semantic_job_promotion):
         monkeypatch.setattr(_module, 'current_artifact', semantic_drain.current_artifact)

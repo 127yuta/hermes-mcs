@@ -344,11 +344,12 @@ class GovernedExporter:
                 self._audit("deliver", "sent_ack_unknown", envelope_id=eid,
                             auth_id=auth["auth_id"], reason=type(exc).__name__)
                 return {"status": "held", "reason": "ack_unknown", "envelope_id": eid}
-            if self._valid_rejection(ack, self._journal(eid)):
+            outcome = self._receive_outcome(ack, self._journal(eid))
+            if outcome == "rejected":
                 self._set_journal(eid, "rejected")
                 self._audit("deliver", "rejected", envelope_id=eid)
                 return {"status": "rejected", "envelope_id": eid}
-            if not self._valid_ack(ack, self._journal(eid)) \
+            if outcome != "acked" \
                     or not sink.matches(eid, envelope["records_sha256"], export_contract.export_intent_hash(envelope)):
                 self._audit("deliver", "sent_ack_unknown",
                             envelope_id=eid, auth_id=auth["auth_id"])
@@ -427,6 +428,15 @@ class GovernedExporter:
             and ("records_sha256" not in receipt
                  or receipt["records_sha256"] == entry.get("records_sha256"))
 
+    @classmethod
+    def _receive_outcome(cls, receipt, entry):
+        """A bound decision only. Invalid evidence is neither acceptance nor rejection."""
+        if cls._valid_rejection(receipt, entry):
+            return "rejected"
+        if cls._valid_ack(receipt, entry):
+            return "acked"
+        return None
+
     def import_receipts(self, path, sink: LocalSink):
         """Reconcile manually supplied JSON/NDJSON receipts; never send."""
         source = Path(path)
@@ -446,24 +456,35 @@ class GovernedExporter:
                 receipts.extend(export_contract.parse_receipt(line) for line in lines)
         results = []
         with self._locked():
-            # Bind every receipt before applying any: a bundle is all or nothing.
-            for receipt in receipts:
-                prior = self._journal(receipt["envelope_id"])
-                _require_sink_binding(prior, sink, "receipt_journal_mismatch")
+            # Inspect all decisions before applying any. Neither file order nor the direction
+            # of a conflict may decide the outcome of a pending handoff.
+            decisions = {}
+            checked = []
             for receipt in receipts:
                 eid = receipt["envelope_id"]
                 prior = self._journal(eid)
+                _require_sink_binding(prior, sink, "receipt_journal_mismatch")
                 kind = receipt.get("kind", "delete" if "deleted_at" in receipt else "receive")
+                outcome = self._receive_outcome(receipt, prior) if kind == "receive" else None
+                checked.append((receipt, kind, outcome))
+                # A terminal rejection stays rejected even on a late acceptance.
+                if outcome and prior["status"] != "rejected":
+                    if eid not in decisions:
+                        existing = self._receive_outcome(sink.ack(eid), prior)
+                        decisions[eid] = {existing} if existing else set()
+                        if prior["status"] == "acked":
+                            decisions[eid].add("acked")
+                    decisions[eid].add(outcome)
+            for receipt, kind, outcome in checked:
+                eid = receipt["envelope_id"]
+                prior = self._journal(eid)
                 if kind == "receive":
-                    if self._valid_rejection(receipt, prior) \
-                            and self._valid_ack(sink.ack(eid), prior):
-                        # Conflicting evidence never overwrites an accepted receipt.
+                    if outcome and len(decisions.get(eid, ())) > 1:
                         self._audit("reconcile", "receipt_conflict", envelope_id=eid)
                         results.append({"status": "held", "reason": "receipt_conflict",
                                         "envelope_id": eid})
                         continue
-                    valid = self._valid_ack(receipt, prior) \
-                        or self._valid_rejection(receipt, prior)
+                    valid = outcome is not None
                     folder = "acks"
                 else:
                     valid = prior["status"] in ("delete_held", "withdrawn")
@@ -510,13 +531,14 @@ class GovernedExporter:
                 return {"status": "withdrawn", "envelope_id": envelope_id}
             self._audit("reconcile", "delete_held", envelope_id=envelope_id)
             return {"status": "delete_held", "envelope_id": envelope_id}
-        if self._valid_rejection(sink.ack(envelope_id), prior):
+        outcome = self._receive_outcome(sink.ack(envelope_id), prior)
+        if outcome == "rejected":
             self._set_journal(envelope_id, "rejected")
             _discard_settled(sink, envelope_id)
             self._audit("reconcile", "rejected", envelope_id=envelope_id)
             return {"status": "rejected", "envelope_id": envelope_id}
-        if sink.matches(envelope_id, prior.get("records_sha256"), prior.get("intent_sha256")) \
-                and self._valid_ack(sink.ack(envelope_id), prior):
+        if outcome == "acked" and sink.matches(
+                envelope_id, prior.get("records_sha256"), prior.get("intent_sha256")):
             self._set_journal(envelope_id, "acked")
             _discard_settled(sink, envelope_id)
             self._audit("reconcile", "acked_by_sink_state",

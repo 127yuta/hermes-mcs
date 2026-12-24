@@ -335,7 +335,7 @@ def test_updater_and_installer_agree_on_pins():
     assert current and current[1] == mcs_update.HERMES_PIN
     # The CI hermes-integration lane must test the Hermes that users install.
     workflow = (root / ".github/workflows/ci.yml").read_text()
-    ci = re.findall(r"repository: yusuketakuma/hermes-agent\s+ref: ([0-9a-f]{40})", workflow)
+    ci = re.findall(r"repository: 127yuta/hermes-agent\s+ref: ([0-9a-f]{40})", workflow)
     assert ci == [mcs_update.HERMES_PIN]
 
 

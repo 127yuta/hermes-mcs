@@ -1,5 +1,4 @@
-/* Shared workspace. Controls sit beside their results. Below 900px the directory is a drawer.
-   The main navigation moves to the bottom below 700px. */
+/* Shared workspace. The directory is a drawer. Main navigation moves to the bottom below 900px. */
 :root {
   --font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", sans-serif;
   --fs-xs: .75rem;
@@ -160,11 +159,14 @@ body:not([data-mode="chats"], [data-view="mcs"]) #reader-age,
 body:is([data-mode="chats"], [data-view="mcs"]):not(.list-open) .sidebar .stale-band { display: none; }
 /* Collection/analysis trouble is snapshot-wide. It stays visible above whichever workspace the reader is in,
    including a phone chat column whose sidebar is closed. */
-.pipeline-band { margin: 6px var(--gutter) 0; display: flex; align-items: flex-start; gap: 8px; padding-right: 4px; }
+.pipeline-band { margin: 6px var(--gutter) 0; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 0 12px; padding-right: 4px; }
 .pipeline-band[hidden] { display: none; }
-.pipeline-band > p { margin: 0; flex: 1 1 auto; min-width: 0; padding-top: 2px; }
+.pipeline-band > p { margin: 0; min-width: 0; padding-top: 2px; }
+.pipeline-band-actions { display: flex; flex-wrap: wrap; gap: 0 14px; margin-block: -6px; }
+.pipeline-band-actions .text-button { color: var(--warn-ink); text-decoration: underline; text-underline-offset: .2em; }
+@media (max-width: 899px) { .pipeline-band-actions { grid-area: 2 / 1 / auto / -1; margin-block: 0 -6px; } }
 /* The close control keeps the band's warning ink and reaches the touch size of the other controls. */
-.pipeline-band-close { flex: none; display: inline-grid; place-items: center; width: var(--control); height: var(--control); margin: -6px -2px -6px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--warn-ink); cursor: pointer; }
+.pipeline-band-close { grid-area: 1 / -2; display: inline-grid; place-items: center; width: var(--control); height: var(--control); margin: -6px -2px -6px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--warn-ink); cursor: pointer; }
 .pipeline-band-close:hover { background: color-mix(in srgb, var(--warn-line) 22%, transparent); }
 .pipeline-band-close:focus-visible { outline: 2px solid var(--warn-ink); outline-offset: 1px; }
 /* Shared PC: the lock warning floats above the grid; the countdown is visual only (resident_session.js). */
@@ -281,7 +283,7 @@ button.chip:hover { filter: brightness(.96); }
 .review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: 10px; flex-wrap: wrap; }
 .review-actions button { min-height: 44px; white-space: normal; text-wrap: balance; }
-@container review (max-width: 16rem) {
+@container review (max-width: 18rem) {
   .action-review .kv { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .action-review .kv > div { display: grid; gap: 2px; }
   .action-review .kv dt { max-width: none; }
@@ -309,6 +311,45 @@ button.chip:hover { filter: brightness(.96); }
 .local-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #65e3be; }
 .hc-tools[hidden] ~ .local-badge { margin-left: auto; }
 .hc-tools { display: contents; }
+.bar-search {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 7px;
+  min-width: 44px; min-height: 44px; padding: 5px 12px; border-radius: 8px;
+  font-size: var(--fs-sm); font-weight: 650; color: white; background: var(--nav-hover);
+}
+.bar-search .icon { color: var(--nav-light); }
+/* Toggling 検索 / 再検索 must not wrap the operator onto a new row. */
+.bar-search span { min-inline-size: 3em; }
+.bar-search[data-resume] { box-shadow: inset 0 0 0 2px var(--nav-light); }
+.bar-search:is(:hover, :active, :focus-visible) { background: var(--nav-light); color: #0c403a; }
+.bar-search:is(:hover, :active, :focus-visible) .icon { color: currentColor; }
+@media (min-width: 900px) and (max-width: 1199px) {
+  .app-bar {
+    --search-reserve: 44px;
+  }
+  .bar-search { padding: 5px; }
+  .bar-search span { display: none; }
+}
+@media (max-width: 899px) {
+  .bar-search { gap: 4px; padding-inline: 7px; }
+}
+@media (max-width: 699px) {
+  .bar-search { flex-direction: column; gap: 2px; padding: 3px 4px; font-size: var(--fs-xs); }
+  .bar-search .icon { width: 18px; height: 18px; }
+}
+.hc-create {
+  display: none; align-items: stretch; flex: none; border-radius: 8px;
+  background: var(--nav-hover); color: white; box-shadow: inset 0 0 0 1px #75b9ad;
+}
+.hc-create button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 44px; min-height: 44px;
+  padding: 5px 11px; font-size: var(--fs-sm); font-weight: 650; white-space: nowrap; line-height: 1.25;
+}
+.hc-create button:first-child { border-radius: 8px 0 0 8px; }
+.hc-create button + button { border-left: 1px solid #75b9ad; border-radius: 0 8px 8px 0; }
+.hc-create .icon { width: 17px; height: 17px; color: var(--nav-light); }
+.hc-create button:is(:hover, :focus-visible, :active) { background: var(--nav-light); color: #0c403a; }
+.hc-create button:is(:hover, :focus-visible, :active) .icon { color: inherit; }
+.hc-create button:focus-visible { position: relative; z-index: 1; }
 .app-bar:has(#viewer-tools:not([hidden])) { flex-wrap: wrap; }
 #viewer-tools { position: relative; flex: 1 1 17em; display: flex; justify-content: flex-end; min-width: 0; font-size: var(--fs-sm); }
 #viewer-name { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 16em; min-height: 44px; padding: 5px 8px; border: 1px solid #83a4ae; border-radius: var(--radius-sm); list-style: none; cursor: pointer; background: var(--nav-hover); }
@@ -356,9 +397,21 @@ button.chip:hover { filter: brightness(.96); }
    the left edge, where right-aligning the popup to the button cuts it off. */
 .nav-other summary, .patient-filters summary { list-style: none; }
 .nav-other summary::-webkit-details-marker, .patient-filters summary::-webkit-details-marker { display: none; }
-.nav-other-list { --focus: #075fcc; position: absolute; right: 0; top: calc(100% + 8px); z-index: 45; min-width: min(11rem, 100%); max-width: 100%; max-height: 55dvh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #00000029; }
-.nav-other-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
-.nav-other-list button:hover, .nav-other-list button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
+.nav-other-list {
+  --focus: #075fcc; position: absolute; right: 0; top: calc(100% + 8px); z-index: 45;
+  width: min(16rem, 100%); max-height: 55dvh; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 6px;
+  padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink);
+  box-shadow: 0 12px 36px #00000029;
+}
+.nav-other-list :is(button, summary) { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
+.nav-other-list :is(button, summary):hover, .nav-other-list button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
+.nav-group > summary { font-weight: 650; cursor: pointer; }
+.nav-group > summary .icon:last-child { margin-inline-start: auto; width: 16px; height: 16px; }
+.nav-group[open] > summary .icon:last-child { transform: rotate(180deg); }
+.nav-group[open] > summary, .nav-group:has([aria-current="page"]) > summary { color: var(--accent-ink); }
+.nav-group-items { margin: 0 0 6px 21px; padding-inline-start: 6px; border-inline-start: 2px solid var(--line); }
+.nav-group-items .icon { display: none; }
+.nav-group-items button[aria-current="page"] { font-weight: 650; }
 .hc-scope { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-xs); }
 .hc-account { position: relative; flex: none; min-width: 0; color: white; }
 .hc-account-summary {
@@ -378,7 +431,8 @@ button.chip:hover { filter: brightness(.96); }
   padding: 8px; border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #00000029;
 }
-.hc-actor { display: grid; gap: 6px; margin: 0; padding: 6px 6px 10px; font-size: var(--fs-xs); font-weight: 650; color: var(--ink-2); }
+.hc-actor, .account-identity { display: grid; gap: 6px; margin: 0; padding: 6px 6px 10px; font-size: var(--fs-xs); font-weight: 650; color: var(--ink-2); }
+.account-identity strong { color: var(--ink); font-size: var(--fs); overflow-wrap: anywhere; }
 .hc-actor select { width: 100%; min-height: 44px; padding: 7px 10px; border-color: var(--line-strong); background: var(--bg); color: var(--ink); font-size: var(--fs-sm); }
 .account-menu-divider { height: 1px; margin: 0 0 6px; background: var(--line); }
 .hc-account-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); font-weight: 600; }
@@ -426,19 +480,33 @@ body[data-list-kind="none"] .workspace { grid-column: 1 / -1; }
 body[data-directory] .workspace { grid-column: 1 / -1; }
 .side-head, .sidebar-heading { display: flex; align-items: center; gap: 9px; }
 .side-head { min-height: 32px; justify-content: space-between; padding: 0 4px; }
+.sidebar-heading { flex-wrap: wrap; row-gap: 2px; }
+.sheet-close, #patient-count { white-space: nowrap; }
 #patient-count:not(:empty) { padding: 2px 7px; border-radius: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); background: #dfe9ec; }
+@container patient-list (max-width: 14rem) {
+  .side-head, .sidebar-heading { column-gap: 5px; }
+  .side-head { padding-inline: 0; }
+  .sidebar-heading { font-size: var(--fs); }
+  #patient-count:not(:empty), .sheet-close { padding-inline: 4px; }
+  .sheet-close .icon { display: none; }
+}
 .sheet-close, .patients-toggle { display: none; }
 body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .patients-toggle { display: inline-flex; flex-shrink: 0; }
 body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .sheet-close { display: inline-flex; }
 
-#patient-form { display: flex; align-items: center; gap: 8px; margin: 0; position: relative; }
-.patient-search-box { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; }
+#patient-form { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; position: relative; }
+.patient-search-box { flex: 1 1 min(100%, 12rem); min-width: 0; position: relative; display: flex; align-items: center; }
+#patient-moved { flex: 1 0 100%; margin: 4px 0; }
 #partial-id-option { display: flex; align-items: center; gap: 5px; min-height: 44px; cursor: pointer; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 550; }
 #partial-id { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 #partial-id-option:has(:checked) { color: var(--accent-ink); }
 #patient-search { width: 100%; min-height: 44px; padding: 8px 46px 8px 12px; font-size: var(--fs-sm); }
-.search-submit { position: absolute; right: 1px; display: grid; place-items: center; height: 42px; width: 44px; border-radius: var(--radius-sm); color: var(--accent); }
-.search-submit:hover { background: var(--bg-hover); }
+.patient-search-box:has(#clear-patient-search:not([hidden])) input { padding-inline-end: 90px; }
+#patient-search::-webkit-search-cancel-button { appearance: none; }
+.search-submit, #clear-patient-search { position: absolute; right: 1px; display: grid; place-items: center; height: 44px; width: 44px; border-radius: var(--radius-sm); color: var(--accent); }
+#clear-patient-search { right: 45px; color: var(--muted); }
+.patient-search-box button:hover { background: var(--bg-hover); }
+.patient-search-box button:focus-visible { outline-offset: -4px; }
 body:not([data-list-kind="mcs"], [data-list-kind="unified"]) .patient-filters { display: none; }
 .patient-filters {
   font-size: var(--fs-sm); border: 1px solid var(--line); border-radius: var(--radius-sm);
@@ -459,6 +527,7 @@ body[data-list-kind="mcs"] .sidebar .directory-count:not(:empty) {
 /* Keep a paging error beside its retry button even when the drawer itself scrolls. */
 .sidebar .directory-count:has(~ .sidebar-more:not([hidden])) { order: 1; color: var(--danger); }
 #patients { flex: 1 0 9rem; overflow-y: auto; margin: 0 -8px; padding: 4px 8px; border-top: 1px solid var(--line); }
+#patients > .empty button { min-height: 44px; margin: 3px; }
 .patient { display: flex; align-items: start; width: 100%; gap: 8px; padding: 9px 10px; margin: 3px 0; border: 1px solid transparent; border-radius: 9px; text-align: left; line-height: 1.5; }
 .patient:hover { background: var(--bg-hover); }
 .patient.selected { color: var(--accent-ink); border-color: #91c9ba; background: #e1f5ef; }
@@ -532,15 +601,25 @@ body:not([data-view="mcs"]) .mcs-only { display: none !important; }
 
 /* Main document and detail */
 .content { display: flex; flex: 1; min-height: 0; }
-main { flex: 1; min-width: 0; overflow: auto; padding: 14px var(--gutter) 24px; scroll-padding-block-end: 12px; }
+/* The base for hidden text (.sr-only): without it, text far down the column stretches the page itself. */
+main { position: relative; flex: 1; min-width: 0; overflow: auto; padding: 14px var(--gutter) 24px; scroll-padding-block-end: 12px; }
 main:focus-visible { outline-offset: -3px; }
 .side-status, .detail.open { width: var(--aside-w); flex-shrink: 0; overflow: auto; border-left: 1px solid var(--line); background: var(--bg-soft); }
 .side-status:empty, .content:has(.detail.open) .side-status, .detail { display: none; }
 .detail.open { display: block; }
 body:has([aria-modal="true"]) { overflow: hidden; }
 [aria-modal="true"] { overscroll-behavior: contain; }
-@media (min-width: 700px) {
+@media (min-width: 900px) {
   .hc-modes { flex: 1 1 0; container: main-navigation / inline-size; }
+  .app-bar:has(.hc-tools:not([hidden])) { container: app-bar / inline-size; flex-wrap: wrap; row-gap: 4px; }
+  /* Give navigation the first line at larger text sizes. Keep scope and operator together. */
+  @container app-bar (max-width: 60rem) {
+    /* Allow for the mark, both gaps and either the icon or the labelled search button. */
+    .hc-modes { flex-basis: calc(100% - 96px - var(--search-reserve, calc(50px + 2.5rem))); justify-content: space-evenly; }
+    .app-bar .brand span { display: none; }
+    .app-bar .notif-bell, .app-bar .notif-bell[hidden] + .hc-scope-bar { margin-left: auto; }
+    .app-bar .hc-account-summary { max-width: 45vw; }
+  }
 }
 @container main-navigation (max-width: 70rem) {
   .hc-modes > button, .nav-other > summary { gap: 5px; padding: 5px 9px; }
@@ -565,12 +644,14 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-width: 1019px) {
   .app-bar { gap: 10px; }
-  .hc-modes > button, .nav-other > summary { padding: 7px 8px; }
-  .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
   .hc-tools[hidden] ~ .local-badge { display: inline-flex; }
+}
+@container main-navigation (max-width: 32rem) {
+  .hc-modes > button, .nav-other > summary { min-width: 44px; padding-inline: 5px; gap: 3px; white-space: normal; flex-wrap: wrap; }
 }
 @media (max-width: 899px) {
   :root { --control: 44px; }
+  .app-bar { flex-wrap: wrap; container: app-bar / inline-size; }
   .app-bar .hc-scope { position: relative; }
   .app-bar .hc-scope > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .app-bar .scope-choice { flex: 0 1 auto; min-width: 6rem; max-width: 12rem; }
@@ -635,10 +716,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .read-page[data-view="mcs"] :is(.page-sub, .patient-context) { max-height: none; overflow: visible; }
   :root:has(> .read-page[data-view="mcs"]) { scroll-padding-block-start: var(--patient-heading); }
   .read-page[data-view="mcs"] #detail * { scroll-margin-block: 10px; }
-  /* Touch tablets (boot.js): the navigation and bell stay above the name. */
-  .read-page[data-view="mcs"].pin-site #site-header { position: sticky; top: 0; z-index: 11; }
-  .read-page[data-view="mcs"].pin-site .page-head { top: var(--head-top); }
 }
+/* boot.js reserves room for the toolbar only while it fits above the name. */
+.read-page[data-view="mcs"].pin-site #site-header { position: sticky; top: 0; z-index: 11; }
+.read-page[data-view="mcs"].pin-site .page-head { top: var(--head-top); }
 @media (min-width: 900px) and (min-height: 601px) {
   .read-page[data-view="mcs"] :is(.side-status, .detail.open:not([aria-modal])) {
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
@@ -655,19 +736,38 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   :where(button, select, input, textarea, summary, a, [tabindex]) { scroll-margin-block: 6px 8px; }
   #sidebar *, #detail *, [aria-modal="true"] * { scroll-margin-block: 10px; }
 }
+/* A wrapped account button can start on the left. Keep its menu inside the usable viewport. */
+@media (max-width: 899px), (max-height: 600px) {
+  .hc-account-menu, .viewer-menu {
+    --menu-top: clamp(8px, 100dvh - var(--mobile-nav-height) - min(12rem, 304px), var(--site-height) + 6px);
+    position: fixed; top: var(--menu-top); right: 8px;
+    max-height: calc(100dvh - var(--mobile-nav-height) - var(--menu-top) - 8px);
+    overflow: auto; overscroll-behavior: contain;
+  }
+}
 @media (max-width: 899px) {
   body:has(#hc-tools:not([hidden])) { padding-bottom: var(--mobile-nav-height); }
   :root:has(#hc-tools:not([hidden])) { scroll-padding-block-end: calc(var(--mobile-nav-height) + 6px); }
   .hc-modes { position: fixed; z-index: 40; inset: auto 0 0; min-height: calc(var(--bar-h) + env(safe-area-inset-bottom)); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); flex-wrap: nowrap; justify-content: space-evenly; gap: 0; background: var(--bg); border-top: 1px solid var(--line); }
   .hc-modes :focus-visible { --focus: #075fcc; outline-offset: -2px; }
-  .hc-modes > button, .nav-other { flex: 1; min-width: 0; }
-  .hc-modes > button, .nav-other > summary { font-size: var(--fs-xs); color: var(--muted); padding: 4px 0; gap: 3px; white-space: normal; line-height: 1.25; overflow-wrap: normal; word-break: keep-all; }
+  .hc-modes > button, .nav-other { flex: 1; min-width: max(44px, 2em); }
+  .hc-modes > button, .nav-other > summary {
+    align-content: center; flex-flow: row wrap; gap: 1px 3px; padding: 2px 0;
+    color: var(--muted); font-size: var(--fs-xs); line-height: 1.25; white-space: normal; word-break: keep-all;
+  }
+  .hc-modes > button:first-child { min-width: max(44px, 4em); }
+  .hc-modes > button:where(.nav-collab) { flex-grow: 1.65; min-width: 6em; }
+  .nav-other { min-width: max(44px, 2.25rem); }
+  .hc-modes > button .nav-label { order: 1; flex-basis: 100%; }
   .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--bg-hover); }
   .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
   .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 19px; height: 19px; }
-  .nav-other > summary { width: 100%; height: 100%; }
-  .nav-other-list { top: auto; right: 4px; bottom: calc(100% + 10px); min-width: min(11rem, 94vw); }
-  .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
+  .nav-other > summary { width: 100%; height: 100%; flex-direction: column; }
+  .nav-other-list {
+    top: auto; right: 4px; bottom: calc(100% + 10px); width: min(17rem, 94vw);
+    max-height: min(24rem, calc(100dvh - 100% - 20px));
+  }
+  .nav-badge { min-width: 17px; padding: 0; background: none; font-size: 0; white-space: nowrap; }
   .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
 }
 @media (max-height: 600px) and (min-width: 900px) {
@@ -682,30 +782,17 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-width: 699px) {
   :root { --head-h: 46px; --gutter: 8px; }
-  body:has(#hc-tools:not([hidden])) { padding-bottom: var(--mobile-nav-height); }
-  :root:has(#hc-tools:not([hidden])) { scroll-padding-block-end: calc(var(--mobile-nav-height) + 6px); }
   .brand span { display: inline; }
   .app-bar:has(#hc-tools:not([hidden])) .brand span { display: none; }
   .brand-mark { width: 26px; height: 26px; }
   .brand { font-size: var(--fs); gap: 6px; }
-  .app-bar { justify-content: space-between; flex-wrap: wrap; padding-block: 2px; min-height: 48px; container: app-bar / inline-size; }
+  .app-bar { justify-content: space-between; padding-block: 2px; min-height: 48px; }
   .hc-account { margin-left: auto; }
   .hc-account-summary { max-width: min(11rem, 44vw); }
   .app-bar .hc-scope-bar { flex: 1 1 0; min-width: 5.5rem; }
   .app-bar .hc-scope { flex: 1 1 0; min-width: 0; }
   .app-bar .scope-choice { width: 100%; min-width: 0; max-width: none; }
   .scope-choice { min-height: 44px; font-size: 1rem; }
-  .hc-modes { position: fixed; z-index: 40; inset: auto 0 0; min-height: calc(var(--bar-h) + env(safe-area-inset-bottom)); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); flex-wrap: nowrap; justify-content: space-evenly; gap: 0; background: var(--bg); border-top: 1px solid var(--line); }
-  .hc-modes :focus-visible { --focus: #075fcc; outline-offset: -2px; }
-  .hc-modes > button, .nav-other { flex: 1; min-width: 0; }
-  .hc-modes > button, .nav-other > summary { font-size: var(--fs-xs); color: var(--muted); padding: 4px 0; gap: 3px; white-space: normal; line-height: 1.25; overflow-wrap: normal; word-break: keep-all; }
-  .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--bg-hover); }
-  .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
-  .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 19px; height: 19px; }
-  .nav-other > summary { width: 100%; height: 100%; }
-  .nav-other-list { top: auto; right: 4px; bottom: calc(100% + 10px); min-width: min(11rem, 94vw); }
-  .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
-  .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
   .page-head { container: patient-bar / inline-size; min-height: var(--head-h); padding-block: 1px; gap: 2px 5px; border-bottom: 1px solid var(--line); }
   .page-head .button { padding: 4px 8px; }
   .page-sub .page-meta { flex: 1 1 auto; }
@@ -737,13 +824,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes > button, .nav-other > summary { font-size: .75rem; }
   .page-head { gap: 1px 4px; }
   .page-head .button { padding: 4px 5px; }
-  .nav-badge { max-width: 100%; white-space: normal; }
 }
 @media (max-width: 899px) {
   :root { --bar-h: 52px; }
   .hc-modes { padding-block: 2px calc(2px + env(safe-area-inset-bottom)); }
-  .hc-modes > button, .nav-other > summary { flex-direction: column; min-height: 44px; padding-block: 2px; gap: 1px; }
-  .hc-modes > .nav-collab { flex-grow: 1.65; }
   .page-head .button, .board-options > summary { min-width: 44px; min-height: 44px; }
   .heading-actions:has(> .patient-tabs) { flex: 1 1 8rem; }
   .page-sub:has(.patient-tabs) > .page-meta { flex-basis: 100%; }
@@ -753,7 +837,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .page-head #refresh .icon { display: block; }
   .page-head #board-expand .icon { display: none; }
   .page-head #board-expand { padding-inline: 5px; }
-  body[data-mode="visits"] .page-title .patient-id { text-wrap: balance; }
   .page-sub .patient-tabs .tab { padding-inline: 7px; }
 }
 @container app-bar (max-width: 31rem) {
@@ -761,25 +844,85 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   #viewer-name { margin-right: auto; }
   #viewer-name .icon { display: none; }
 }
-@container app-bar (max-width: 17rem) {
-  .hc-modes:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
-  .hc-modes > button, .nav-other > summary { justify-content: center; min-height: 44px; padding: 3px 1px; flex-direction: row; flex-wrap: wrap; }
+/* Keep the full native choices available. The short default value needs much less space than a unit name. */
+.app-bar .hc-scope-bar[data-filtered="false"] { flex: none; min-width: 0; }
+.app-bar .hc-scope-bar[data-filtered="false"] .scope-choice { width: auto; min-width: 0; }
+.app-bar .hc-scope-bar[data-filtered="true"] .scope-choice { border-color: #65e3be; }
+.app-bar .scope-choice { min-height: 44px; }
+@media (max-width: 899px) {
+  .hc-create { display: flex; margin-left: auto; }
+  .app-bar:has(.hc-create:not([hidden])) { justify-content: flex-start; }
+  .app-bar .hc-account { margin-left: auto; }
+}
+@media (max-width: 699px) {
+  .app-bar { gap: 5px; }
+  .app-bar:has(.hc-create:not([hidden])) .hc-account { margin-left: 0; }
+  .hc-create button { flex-direction: column; gap: 2px; padding: 3px 8px; font-size: var(--fs-xs); }
+  .hc-create .icon { width: 18px; height: 18px; }
+  .app-bar .scope-choice, .app-bar .hc-account-summary { gap: 3px; padding-inline: 6px; font-size: var(--fs-sm); }
+  .app-bar .hc-scope-bar { min-width: 64px; max-width: 10rem; }
+  .app-bar .hc-account { flex: 1 1 0; min-width: 56px; max-width: fit-content; }
+  .app-bar .hc-account-summary { max-width: min(11rem, 100%); }
+}
+@media (max-width: 479px) {
+  .app-bar .hc-create button { padding-inline: 5px; }
+  .app-bar .scope-icon, .app-bar .account-chevron { display: none; }
+  .app-bar #hc-account-name {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.2; text-wrap: balance;
+  }
+  .app-bar .hc-account-summary { max-width: min(30vw, 100%); }
+}
+@container app-bar (min-width: 21.51rem) and (max-width: 24rem) {
+  .app-bar:has(.hc-create:not([hidden])) .hc-account-summary { justify-content: center; text-align: center; }
+  .app-bar:has(.hc-create:not([hidden])) .hc-account-summary .icon { display: none; }
+}
+@container app-bar (max-width: 21.5rem) {
+  .app-bar .hc-create { flex: 1 0 auto; }
+  .app-bar .hc-create button { flex: auto; }
+  .app-bar #hc-scope-bar, .app-bar #hc-account { flex: 1 1 47%; min-width: 0; max-width: none; }
+  .app-bar #hc-scope-bar, .app-bar #hc-scope-bar .hc-scope, .app-bar #hc-scope-bar .scope-choice { align-self: stretch; }
+  .app-bar #hc-scope-bar .scope-choice, .app-bar #hc-account .hc-account-summary { width: 100%; max-width: none; }
+  .app-bar #hc-account-name { margin-right: auto; }
+}
+@container app-bar (max-width: 14rem) {
+  .app-bar .hc-create button { padding-inline: 2px; }
+  .app-bar .bar-search { padding-inline: 2px; }
+  .app-bar #hc-scope-bar { flex-basis: 32%; }
+}
+/* Keep the number in the icon row when the two no longer fit side by side. */
+@container app-bar (max-width: 26rem) {
+  .hc-modes > button:has(.nav-badge) .icon { display: none; }
+}
+/* Six destinations need 304px at normal size, including 44px touch targets and the bar insets. */
+@container app-bar (width < max(304px, 19rem)) {
+  .hc-modes:has(> :nth-child(4)) { display: grid; grid-template-columns: 1.68fr 1.52fr 1fr; gap: 2px; }
+  .hc-modes:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hc-modes > button, .nav-other > summary { min-width: 44px; padding: 3px 0; display: block; text-align: center; }
   .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
-  .hc-modes > button .nav-badge { position: static; }
+  .hc-modes > button .nav-badge { display: inline-block; margin-inline-start: 2px; vertical-align: middle; }
+  .nav-badge::after { padding-inline: 2px; }
 }
 /* Give short screens a row back when the labels fit. Counts can wrap separately. */
 @media (max-width: 699px) and (max-height: 480px) {
-  @container app-bar (min-width: 13.75rem) {
-    .hc-modes:has(> :nth-child(4)) { display: flex; gap: 0; }
-    .hc-modes > button, .nav-other { flex: 1 1 auto; min-width: min-content; }
-    .hc-modes > button, .nav-other > summary { flex-flow: row wrap; white-space: nowrap; }
+  @container app-bar (width >= max(304px, 19rem)) {
+    .hc-modes > button, .nav-other { flex-basis: auto; }
+    .hc-modes > button, .nav-other > summary { display: block; text-align: center; }
     .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
-    .hc-modes > button .nav-badge { position: static; }
+    .hc-modes > button .nav-badge { display: inline-block; margin-inline-start: 2px; vertical-align: middle; }
   }
 }
 @container patient-bar (max-width: 25rem) {
   .page-head .patients-toggle { min-width: 44px; min-height: 44px; padding-inline: 6px; }
   .patients-toggle .icon { display: none; }
+}
+/* Keep the schedule title and the date together when they no longer fit between the controls. */
+@container patient-bar (width < 20.5rem) {
+  body[data-mode="visits"] .page-head > .page-title {
+    order: -1; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between;
+  }
+  body[data-mode="visits"] .page-title h1 { flex: none; line-height: 1.3; }
+  body[data-mode="visits"] .page-title .patient-id { text-align: end; text-wrap: balance; line-height: 1.26; }
 }
 @container patient-bar (max-width: 18rem) {
   #refresh-label {

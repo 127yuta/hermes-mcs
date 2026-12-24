@@ -98,6 +98,98 @@ def _created(ledger, reservation):
                              (reservation["reservation_id"],)).fetchone()[0]
 
 
+def _summary_prompt(signature):
+    return json.dumps({"instruction": "synthetic", "reports": [{"id": "1"}],
+                       "source_identity": {"signature": signature}}, ensure_ascii=False)
+
+
+def _summary_request(*, prompt=None):
+    body = _body(_summary_prompt("a" * 64) if prompt is None else prompt)
+    return dict(route="patient_context", project_id=1, message_id=None, unit_key="summary",
+                request_factory=lambda: (cloud_request_guard._request_identity(
+                    policy._cfg(CFG), body, route="patient_context", project_id=1, message_id=None,
+                    unit_key="summary", owner={"workday_id": "synthetic", "source_sig": "a" * 64},
+                    selection=None, input_binding=None), body))
+
+
+def _source_repair(ledger, *, prompt="synthetic repair", case=None):
+    unit = "b" * 64
+    owner = {"repair_input_key": "c" * 64, "unit_key": unit}
+    if case == "other_owner":
+        owner["unit_key"] = "d" * 64
+    if case == "own_unit":
+        unit = owner["unit_key"] = "summary"
+    if case == "unsigned":
+        owner = {"unit_key": unit}
+    return policy.usage_reserver(ledger, CFG, route="patient_context", project_id=1, message_id=None,
+        unit_key=unit, owner=owner, input_binding=BINDING)(_body(prompt), 2)
+
+
+def test_a_completed_source_repair_neither_blocks_nor_gets_replaced_by_a_different_summary(ledger):
+    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE, answer_finish_reason_v1="stop")
+    before = _financial(ledger)
+    for allow in (False, True):
+        assert cloud_request_guard.guard_local_fallback(ledger, **_summary_request(), allow_supersede=allow) == []
+    ledger.db.execute("BEGIN IMMEDIATE")
+    assert cloud_request_guard.supersede_local_tx(ledger, **_summary_request()) == []
+    ledger.db.commit()
+    assert _dispositions(ledger) == [] and _financial(ledger) == before
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("same_prompt", "repeat_success"), ("legacy", "repeat_success"), ("other_owner", "repeat_success"),
+    ("unsigned", "repeat_success"), ("own_unit", "repeat_success"), ("missing", "result_missing"),
+    ("timeout", "repeat_unsettled"), ("validation", "repeat_failed"),
+    ("length", "repeat_success"), ("unknown_finish", "repeat_success"),
+])
+def test_a_local_summary_holds_on_same_unproven_or_unsettled_history(ledger, case, reason):
+    prompt = _summary_prompt("a" * 64) if case == "same_prompt" else "synthetic repair"
+    previous = _source_repair(ledger, prompt=prompt, case=case)
+    if case == "timeout":
+        _settle(ledger, previous, "timeout", "timeout")
+    elif case == "unknown_finish":
+        _settle(ledger, previous, "http_200", usage=USAGE)
+    elif case != "missing":
+        _settle(ledger, previous, "http_200", usage=USAGE,
+                answer_finish_reason_v1="length" if case == "length" else "stop")
+    if case == "legacy":
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
+                              "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
+    if case == "validation":
+        ledger.db.execute("BEGIN IMMEDIATE")
+        cloud_usage_record.record_validation_failure_tx(
+            ledger, previous, failure_reason="patient_context_invalid_response")
+        ledger.db.commit()
+    before = _financial(ledger)
+    for allow in (False, True):
+        refused = _refusal(lambda: cloud_request_guard.guard_local_fallback(
+            ledger, **_summary_request(), allow_supersede=allow))
+        assert refused.history_refusal == reason
+    assert _dispositions(ledger) == [] and _financial(ledger) == before
+
+
+@pytest.mark.parametrize("prompt", ["synthetic", _summary_prompt("f" * 64)])
+def test_a_source_repair_cannot_release_an_unverified_summary(ledger, prompt):
+    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE, answer_finish_reason_v1="stop")
+    refused = _refusal(lambda: cloud_request_guard.guard_local_fallback(ledger, **_summary_request(prompt=prompt)))
+    assert refused.history_refusal == "repeat_success" and _dispositions(ledger) == []
+
+
+def test_a_separate_repair_never_hides_a_paid_answer_to_the_summary(ledger):
+    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE, answer_finish_reason_v1="stop")
+    old = "e" * 64
+    paid = policy.usage_reserver(ledger, CFG, route="patient_context", project_id=1, message_id=None,
+        unit_key="summary", owner={"source_sig": old})(_body(_summary_prompt(old)), 2)
+    _settle(ledger, paid, "http_200", usage=USAGE)
+    before = _financial(ledger)
+    refused = _refusal(lambda: cloud_request_guard.guard_local_fallback(ledger, **_summary_request()))
+    assert refused.history_refusal == "repeat_success"
+    assert cloud_request_guard.guard_local_fallback(
+        ledger, **_summary_request(), allow_supersede=True) == [paid["reservation_id"]]
+    assert _dispositions(ledger) == [] and _financial(ledger) == before
+
+
 @pytest.mark.parametrize("history", [False, True])
 def test_supersede_requires_caller_transaction(ledger, history):
     if history:

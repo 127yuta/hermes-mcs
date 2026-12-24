@@ -4,6 +4,7 @@ import json
 import os
 import semantic_policy
 import cloud_backlog_codes
+import inference_baseline
 import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
@@ -205,27 +206,35 @@ def _save_unit(u, fd):
     return None
 
 
+def _guard_refused(u, reason):
+    """The result of a pass whose save a paid-history guard refused: nothing was saved, and the
+    record still names the lane, and whether it was a rescan, like one that reached its save."""
+    return {"status": "deferred", "done": 0, "reason": reason, "lane": u.lane,
+            **({"rescan": True} if u.rescan else {}), "guard_error": u.guard_error,
+            **({"cloud_refusal": u.cloud_refusal} if u.cloud_refusal is not None else {}),
+            **_history_fields(u)}
+
+
 def _recheck_guards(u):
     """In the save transaction, check again the paid-history guards and the quality proofs the result relies on.
 
     Returns the pass's result after a rollback when one of them refuses, else None."""
     import extract_llm
     ledger, cfg, pid, snapshot, result = u.ledger, u.cfg, u.pid, u.snapshot, u.result
-    if u.lane == 'A':
+    # A unit this same guard already refused holds no result: only its wait is saved.
+    if u.lane == 'A' and not (u.result is None and u.deferred_reason == "patient_context_cloud_not_sent"):
         try:
             u.guard_summary_sources()
         except patient_context_refresh_state.Deferred:
             ledger.db.rollback()
-            return {"status": "deferred", "done": 0, "reason": "patient_context_cloud_not_sent",
-                    "guard_error": u.guard_error}
+            return _guard_refused(u, "patient_context_cloud_not_sent")
     for check in u.local_checks:
         # Read-only here: nothing is recorded as replaced before every check below passed.
         try:
             u.guard_local_input(*check[:3], allow=check[3])
         except patient_context_refresh_state.Deferred as refused:
             ledger.db.rollback()
-            return {"status": "deferred", "done": 0, "reason": str(refused),
-                    "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
+            return _guard_refused(u, str(refused))
     if u.quality_current is not None:
         with patient_context_refresh_state.capture_quality_detail() as detail:
             fenced = u.quality_current()
@@ -362,8 +371,7 @@ def _record_replacements(u):
             u.guard_local_input(*check[:3], allow=check[3], recorded=True)
     except patient_context_refresh_state.Deferred as refused:
         ledger.db.rollback()
-        return {"status": "deferred", "done": 0, "reason": str(refused),
-                "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
+        return _guard_refused(u, str(refused))
     if u.lane == "B" and u.replaced and not u.rescan:
         # The source's cloud scan cites receipts that are now ended: it can never
         # verify again, and would shadow the local scan once the cloud route returns.
@@ -437,6 +445,7 @@ def _save_records(u):
         if not failure:
             for key in _SUMMARY_QUALITY_WAIT_KEYS:
                 progress.pop(key, None)
+    _save_cloud_wait(u)
     if failure and chosen:
         # A scan's retry is bound to the occurrence it ran for, like its checkpoint: a cloud
         # attempt that started from the original keeps no cursor, and its attempts still count.
@@ -502,6 +511,26 @@ def _save_records(u):
     return None
 
 
+def _save_cloud_wait(u):
+    """Lanes A/B: keep how long a unit refused before sending waits, in the patient's progress row only.
+
+    The stored scans and the overview are not touched; a unit that ran drops its wait, and one
+    deferred for another reason keeps its count."""
+    if u.lane == "C" or u.cloud_wait_unit is None:
+        return
+    refused = u.deferred_reason == "patient_context_cloud_not_sent"
+    if not refused and (u.deferred_reason is not None or "cloud_waits" not in u.progress):
+        return
+    scope = patient_context_refresh_state._cloud_wait_scope(u.cfg, u.snapshot)
+    waits = patient_context_refresh_state._next_cloud_waits(
+        u.progress.get("cloud_waits"), patient_context_refresh_state._cloud_wait_key(scope, u.cloud_wait_unit),
+        max(u.now, patient_context_refresh_state.time.time()), refused=refused)
+    if waits:
+        u.progress["cloud_waits"] = waits
+    else:
+        u.progress.pop("cloud_waits", None)
+
+
 _SUMMARY_QUALITY_WAIT_KEYS = ("quality_hold_key", "quality_repeats", "quality_wait_until")
 
 
@@ -547,9 +576,10 @@ def _save_audit_hold(u):
     refused = patient_context_refresh_sources._current_scans(
         ledger.db, pid, [source], u.snapshot["route"], cfg=cfg).get(
             context_plan.source_key(source), {}).get("_quality_block") == "rejected"
+    # An unknown, or a deferral of a begun repair, that no plain retry changes.
+    waits = quality in ("unknown", "deferred") and u.source_quality_unknown_held
     key = patient_context_refresh_sources._source_quality_state_key(
-        ledger.db, pid, cfg, source, saved["_chunks_sig"],
-        unknown=quality == "unknown" and u.source_quality_unknown_held)
+        ledger.db, pid, cfg, source, saved["_chunks_sig"], unknown=waits)
     prior = saved.get("quality_repeats")
     repeats = (0 if quality == "pending" else
                prior + 1 if saved.get("quality_hold_key") == key and saved.get("quality_state") == quality
@@ -561,8 +591,7 @@ def _save_audit_hold(u):
                                  or patient_context_refresh_state.quality_refused(quality) else None),
          "quality_hold_key": key,
          "quality_repeats": repeats,
-         "quality_reask_at": (u.source_quality_reask_at
-                              if quality == "unknown" and u.source_quality_unknown_held else None),
+         "quality_reask_at": u.source_quality_reask_at if waits else None,
          "next_try": u.now + (0 if quality == "pending" else wait)}
     if u.rescan:
         content["rescan_state"] = "held" if patient_context_refresh_state.quality_refused(quality) else "complete"
@@ -726,6 +755,11 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
         ledger.db, pid, source["message_id"], artifact_ids=old_chunk_ids,
         **({"source_key": key} if isinstance(key, str) else {})) if old_chunk_ids else None
     writes_before = ledger.db.total_changes
+    active = ledger.db.execute("SELECT * FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
+        (active_row[0], patient_context_refresh_state.SCAN, pid)).fetchone()
+    if active is None:
+        raise ValueError("patient_context_source_adoption_changed")
+    witnesses = inference_baseline.retain_source_tx(ledger.db, pid, [active, *old_chunks])
     cur = ledger.db.execute(
         "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
         (active_row[0],))
@@ -738,7 +772,10 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
         if cur.rowcount != len(old_chunk_ids):
             raise ValueError("patient_context_source_adoption_changed")
     if adoption_writes is not None:
-        adoption_writes[0] += ledger.db.total_changes - writes_before
+        expected = 1 + len(old_chunk_ids) + sum(row["inserted"] for row in witnesses)
+        if ledger.db.total_changes - writes_before != expected:
+            raise ValueError("patient_context_source_adoption_changed")
+        adoption_writes[0] += expected
 
     hidden_chunks = patient_context_refresh_sources._rescan_chunk_entries(ledger.db, pid, source, result)
     spans = _hidden_chunk_spans(hidden_chunks)
@@ -783,6 +820,8 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
          context_plan.source_key(source)))
     if adoption_writes is not None:
         adoption_writes[0] += ledger.db.total_changes - writes_before
+    for witness in witnesses:
+        inference_baseline.verify_tx(ledger.db, witness)
     u.promoted_chunk_ids = replacement_ids
     return scan_id, patient_context_refresh_state.SCAN, scan_content_out, scan_meta_out, True
 

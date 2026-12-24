@@ -18,9 +18,14 @@ ALLOWED = {("core.suggestion", "pending", "adopted"), ("core.suggestion", "pendi
            ("core.visit", "planned", "done"), ("core.visit", "planned", "cancelled"),
            ("core.visit", "done", "planned"), ("core.visit", "done", "cancelled"),
            ("core.visit", "cancelled", "planned"), ("core.visit", "cancelled", "done"),
+           ("core.document", "draft", "confirmed"), ("core.document", "draft", "discarded"),
+           ("core.document", "confirmed", "correcting"), ("core.document", "correcting", "confirmed"),
            ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective"),
            ("pharmacy.visit_record", "draft", "confirmed"), ("pharmacy.report", "draft", "confirmed"),
            ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft"),
+           *(("pharmacy.inquiry", *change) for change in (
+               ("draft", "sent"), ("draft", "withdrawn"), ("sent", "withdrawn"),
+               ("sent", "reflected"), ("sent", "partial"), ("sent", "rejected"))),
            *(("pharmacy.episode", *change) for change in (
                ("planned", "departed"), ("planned", "cancelled"), ("departed", "onsite"), ("departed", "blocked"),
                ("departed", "cancelled"), ("onsite", "visit_finished"), ("onsite", "blocked"), ("blocked", "planned"),

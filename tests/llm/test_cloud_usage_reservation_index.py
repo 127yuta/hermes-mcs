@@ -229,7 +229,9 @@ def test_paid_result_save_waits_out_a_busy_writer(monkeypatch):
         error.sqlite_errorcode, error.sqlite_errorname = getattr(sqlite3, name), name
         return error
 
-    calls = []
+    calls, waits = [], []
+    monkeypatch.setattr(cloud_inference.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(cloud_inference.time, "sleep", waits.append)
 
     def save(failures, error):
         calls.append(1)
@@ -241,6 +243,7 @@ def test_paid_result_save_waits_out_a_busy_writer(monkeypatch):
     calls.clear()
     assert cloud_inference._save_result(lambda: save(99, busy())) == 'saved'
     assert len(calls) == 100  # a bounded writer hold is waited out; the paid answer is not dropped
+    assert waits and all(0 < wait <= 0.25 for wait in waits)
     calls.clear()
     with pytest.raises(sqlite3.OperationalError):     # any other storage failure is not retried
         cloud_inference._save_result(lambda: save(99, busy('SQLITE_CORRUPT')))

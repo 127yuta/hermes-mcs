@@ -10,6 +10,7 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import patient_context_quality_controller
+from mcs_util import safe_error_code
 
 
 # Why a paid answer was unusable after the unit's own validation: recorded against that answer's
@@ -59,16 +60,37 @@ def _quality_unavailable_detail(exc):
 
 
 def _guard_refusal_code(error):
-    """A cloud error's fixed kind, else the exception type name — never its text."""
+    """The fixed code of a refused guard, never its text.
+
+    A paid-history refusal names itself: its kind (``budget_exceeded``) is the one a spent cap
+    has too. Then a cloud error's declared detail or its kind, a registered ``ValueError`` code,
+    else the exception type name."""
     import cloud_client
-    kind = getattr(error, "kind", None)
-    return kind if isinstance(error, cloud_client.CloudError) and isinstance(kind, str) \
-        else type(error).__name__
+    import cloud_inference
+    import cloud_request_guard
+    if not isinstance(error, cloud_client.CloudError):
+        return safe_error_code(error)
+    refusal = getattr(error, "history_refusal", None)
+    if type(refusal) is str and refusal in cloud_request_guard.HISTORY_REFUSALS:
+        return refusal
+    detail, kind = getattr(error, "detail", None), getattr(error, "kind", None)
+    if type(detail) is str and detail in cloud_inference._HISTORY_CLOUD_REASONS:
+        return detail
+    return kind if isinstance(kind, str) else type(error).__name__
 
 
 def _elapsed_ms(since):
     """Whole milliseconds on this module's clock since ``since`` (pass timing, observation only)."""
     return int((patient_context_refresh_state.time.monotonic() - since) * 1000)
+
+
+def _restart_checkpoint(saved, *, rescan):
+    """Switch producers without carrying their cursor, facts or failures across the boundary.
+
+    The active scan a hidden rescan compares against is independent of the new producer.
+    Both the success and failure writers need that binding to recognize the next checkpoint.
+    """
+    return {key: saved[key] for key in ("base_chunks_sig", "base_dropped") if key in saved} if rescan else {}
 
 
 class _Unit:
@@ -131,7 +153,7 @@ class _Unit:
         # Lane A: the key of the input an unsettled overview check was given on, read before the run
         # lock (``_work_overview``); the save binds the check's wait to it.
         self.summary_quality_key = None
-        # When a held unknown's unanswered request may be asked once more, if it may.
+        # When a held unknown's unanswered request, or a stopped repair, may be tried once more, if it may.
         self.source_quality_reask_at = None
         self.write_proof = claim.selected_proof
         self.readiness_state = "verified"
@@ -146,6 +168,8 @@ class _Unit:
         self.replaced = []
         # The latest paid answer of each validation-failed cloud generation step.
         self.validation_failures = []
+        # What a not-sent wait of this unit is kept under (``patient_context_refresh_state._cloud_wait_key``).
+        self.cloud_wait_unit = None
         self.selected_source = None
         self.selected_occurrence = None
         self.rescan = False
@@ -690,7 +714,7 @@ class _Unit:
         # A checked local fallback keeps its own cursor; a cloud attempt starts from the original.
         pinned = bool(saved and saved.get("_source_meta", {}).get("local_fallback") is True)
         use_cloud = mode == "on" and not pinned
-        local_saved = dict(saved) if saved and not saved.get("_provider_contract") else None
+        local_saved = saved if saved and not saved.get("_provider_contract") else None
         # Cloud work the unit held before this attempt; its own new reservation must not count.
         progress = self.cloud_progress(unit_key, mid, saved)
         history = progress or self.cloud_history(unit_key, mid, saved)
@@ -710,9 +734,9 @@ class _Unit:
         if use_cloud:
             self.provider = provider = self.cloud_for(unit_key, mid)
             try:
-                reset = bool(saved and not saved.get("_provider_contract"))
+                reset = bool(local_saved)
                 if reset:
-                    saved.clear()
+                    self.saved = _restart_checkpoint(saved, rescan=self.rescan)
                 value = fn(provider, reset)
                 self.guard_provider(provider)
                 self.cloud_route(provider)
@@ -786,7 +810,7 @@ class _Unit:
             if verdict == "defer":
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_deferred:" + code)
         if local_saved:
-            saved.update(local_saved)
+            self.saved = local_saved
             if saved.get("complete"):
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_pending")
         if self.rescan and not ((pinned or mode == "off") and verdict == "local"):
@@ -799,6 +823,10 @@ class _Unit:
             self.guard_local_input(unit_key, mid, prompt, allow=allow)
             self.local_route()
         reset = bool(saved and saved.get("_provider_contract"))
+        if reset:
+            # A failed local attempt is also saved from self.saved. It must not resume a
+            # partial cloud answer under the local producer after a guarded fallback.
+            self.saved = _restart_checkpoint(saved, rescan=self.rescan)
         value = fn(None, reset, local_guard=guard_local)
         self.local_route()
         self.estimated_unit = mode == "dry_run"
@@ -821,6 +849,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         hydrated = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, source_keys=source_keys)
         if hydrated["source_sig"] != snapshot["source_sig"]:
             return None, {"status": "source_changed", "done": 0, **stats}
+        hydrated["_cloud_scan"] = snapshot.get("_cloud_scan")
         snapshot = hydrated
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
     meta = {"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "workday_id": workday_id}

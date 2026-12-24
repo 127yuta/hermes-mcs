@@ -744,7 +744,7 @@ def _archive_dispatch(ledger, ev, cfg, res):
         res["failed"] += 1
         return
     began = progress.get("sending")
-    if began is not None or not _archive_close_unsent(ledger, ev):
+    if began is not None or _has_sent_progress(ev) or not _archive_close_unsent(ledger, ev):
         hold_event(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False)
         res["uncertain"] = res.get("uncertain", 0) + 1
         return
@@ -871,7 +871,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     if not exe_ok and not any(
             card_route(e)
             or notify_sender.hermes_free(cfg, notify_sender.target(cfg, e["kind"])) for e in due):
-        res["skipped"] = len(due)
+        res["skipped"] += len(due)
         return res
     for event_index, ev in enumerate(due):
         if deadline is not None and time.monotonic() >= deadline:

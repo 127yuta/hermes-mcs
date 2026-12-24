@@ -16,7 +16,9 @@ installed Python 3.14. Standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -27,6 +29,7 @@ import tempfile
 RUNTIME_ROOT = "~/.mcs"                     # mcs_util.HOME default; never moved
 FALLBACK_SOURCE = "~/.local/share/hermes-mcs"  # when ~/.mcs holds data but no checkout
 RECORDED_REPO = "~/.mcs-recovery/repo_path"  # written by install.sh stage 6
+PROGRESS = "data/install_progress.json", 4096  # install.sh's own stage record under RUNTIME_ROOT, max bytes
 RUNTIME_ENTRIES = {"config.json", "data", "venv", ".env"}
 # Finder metadata macOS adds to empty folders, by name: (header, max bytes).
 # Only matching files may occupy a new installation directory.
@@ -42,6 +45,14 @@ class Refused(Exception):
 
 class DataOnly(Refused):
     """The folder holds MCS settings/data but no checkout."""
+
+
+class Unfinished(Refused):
+    """Another version's checkout whose install stopped before its end."""
+
+    def __init__(self, dest, message):
+        super().__init__(message)
+        self.dest = dest
 
 
 def _git(path, *args, check=True):
@@ -67,21 +78,36 @@ def _is_checkout(path):
     return result.returncode == 0 and os.path.realpath(result.stdout.strip()) == os.path.realpath(path)
 
 
+def _head(path, limit, count):
+    """The first bytes of a regular file of at most limit bytes, never through a link; else None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        return os.read(fd, count) if stat.S_ISREG(info.st_mode) and info.st_size <= limit else None
+    finally:
+        os.close(fd)
+
+
 def _companion(path, name):
     """A regular file whose name, size and header match Finder metadata."""
     header, limit = OS_COMPANIONS.get(name, APPLEDOUBLE if name.startswith("._") else (None, 0))
-    if header is None:
-        return False
+    return header is not None and _head(os.path.join(path, name), limit, len(header)) == header
+
+
+def _stopped_midway(root):
+    """install.sh's record says an install run, not an update, has not reached its end.
+
+    config.json is written before the later stages, so its presence alone does not mean installed."""
+    name, limit = PROGRESS
     try:
-        fd = os.open(os.path.join(path, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
+        record = json.loads(_head(os.path.join(root, name), limit, limit) or b"null")
+    except (ValueError, RecursionError):
         return False
-    try:
-        info = os.fstat(fd)
-        return (stat.S_ISREG(info.st_mode) and info.st_size <= limit
-                and os.read(fd, len(header)) == header)
-    finally:
-        os.close(fd)
+    return (isinstance(record, dict) and record.get("version") == 1
+            and record.get("status") == "running" and record.get("invocation") == "install")
 
 
 def _content(path):
@@ -91,6 +117,26 @@ def _content(path):
 
 def _roots(path):
     return set(_git(path, "rev-list", "--max-parents=0", "HEAD").split())
+
+
+def _origin(path):
+    """The fetch remote, without the optional endings of one and the same URL and
+    under the current name of the GitHub account, which was renamed on 2026-12-24."""
+    url = _git(path, "remote", "get-url", "origin", check=False).rstrip("/")
+    url = url[:-4] if url.endswith(".git") else url
+    return re.sub(r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)yusuketakuma/",
+                  r"\g<1>127yuta/", url)
+
+
+def _same_project(source, dest):
+    """A clone without history ends at its own boundary commit, so two of them share
+    no root even for one project; only then does the remote they came from decide."""
+    if _roots(source) & _roots(dest):
+        return True
+    if not any(_git(path, "rev-parse", "--is-shallow-repository") == "true" for path in (source, dest)):
+        return False
+    origin = _origin(source)
+    return bool(origin) and origin == _origin(dest)
 
 
 def environment():
@@ -166,12 +212,25 @@ def _judge(source, dest, notes):
     if _is_checkout(dest):
         dest_head, source_head = _git(dest, "rev-parse", "HEAD"), _git(source, "rev-parse", "HEAD")
         if dest_head != source_head:
-            if not _roots(source) & _roots(dest):
+            if not _same_project(source, dest):
                 raise Refused(f"{dest} は別のプロジェクトのソースフォルダです")
+            versions = f"（導入先 {dest_head[:8]} / 取得元 {source_head[:8]}）"
             # Running the destination's own (other-version) install.sh would leave the
             # requested version uninstalled; versions change only through the target updater.
-            raise Refused(f"{dest} は導入済みで、取得元と版が違います（導入先 {dest_head[:8]} / 取得元 "
-                          f"{source_head[:8]}）。ここでは導入も版の変更もしません。"
+            # The updater works on a finished installation: only the destination's own
+            # installer can finish what it started.
+            root = os.path.expanduser(RUNTIME_ROOT)
+            if not os.path.lexists(os.path.join(root, "config.json")):
+                raise Unfinished(dest, f"{dest} は初回導入の途中で止まっていて（設定は未作成）、取得元と版が違います"
+                                       f"{versions}。ここでは導入も版の変更もしません。導入先の版のまま、"
+                                       "導入先の install.sh で続きを行ってください。版を変える場合は、導入が完了してから "
+                                       "docs/guides/UPGRADE_AGENT.md の手順を使います")
+            if _stopped_midway(root):
+                raise Unfinished(dest, f"{dest} の導入は途中の段階で止まった記録があり、取得元と版が違います"
+                                       f"{versions}。ここでは導入も版の変更もしません。導入が実行中なら終わるまで待ち、"
+                                       "終わっていれば導入先の版のまま、導入先の install.sh で続きを行ってください。"
+                                       "版を変える場合は、導入が完了してから docs/guides/UPGRADE_AGENT.md の手順を使います")
+            raise Refused(f"{dest} は導入済みで、取得元と版が違います{versions}。ここでは導入も版の変更もしません。"
                           "docs/guides/UPGRADE_AGENT.md の手順で移行先の版の更新ツールを使ってください")
         return "reuse", dest
     entries = _content(dest)
@@ -226,6 +285,26 @@ def clone(source, dest):
         raise
 
 
+def _run_installer(argv, **kwargs):
+    """Run install.sh to its own exit status.
+
+    Ctrl-C reaches install.sh through the terminal too, and its traps print how to
+    resume. subprocess.run would kill it 0.25 s later, before that report."""
+    process = subprocess.Popen(argv, **kwargs)
+    while True:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            continue
+
+
+def _terminal_command(args):
+    """Quote the printed arguments for both POSIX shells and fish."""
+    # shlex quotes any word with a backslash. In fish even a single-quoted
+    # backslash can escape its neighbour or the closing quote. Quote it outside.
+    return shlex.join(args).replace("\\", "'\\\\'")
+
+
 class _Parser(argparse.ArgumentParser):
     def format_usage(self):
         return super().format_usage().replace("usage: ", "使い方: ", 1)
@@ -247,6 +326,9 @@ def main(argv=None, source=None):
     parser.add_argument("--dry-run", action="store_true",
                         help="計画だけを表示し、何も書き込まない（既存の置き場所を使うときは install.sh --dry-run も実行。新しく複製する場合は複製の計画だけ）")
     args, passthrough = parser.parse_known_args(argv)
+    install_args = (["--dry-run"] if args.dry_run else []) + passthrough
+    preflight = any(flag in passthrough for flag in ("--preflight", "--check-only"))
+    read_only = args.dry_run or preflight
     source = source or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     env = environment()
     print(f"実行場所: {env['platform']} / ホーム {env['home']}")
@@ -254,8 +336,8 @@ def main(argv=None, source=None):
         print("参考: サンドボックスの環境変数があります（" + ", ".join(env["sandbox_hints"]) + "）")
     problems = local_problems(env)
     if problems:
-        command = shlex.join(["python3", os.path.join(source, "scripts", "install_local.py"),
-                              *(argv if argv is not None else sys.argv[1:])])
+        command = _terminal_command(["python3", os.path.join(source, "scripts", "install_local.py"),
+                                     *(argv if argv is not None else sys.argv[1:])])
         print("この環境はユーザーの Mac のローカル実行ではない可能性があるため、導入しません:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
@@ -264,6 +346,15 @@ def main(argv=None, source=None):
         return 3
     try:
         action, dest, notes = plan(source, args.dest)
+    except Unfinished as error:
+        print(f"install_local: {error}", file=sys.stderr)
+        print("導入先で確認だけを行うコマンド:" if read_only else "続きを行うコマンド:", file=sys.stderr)
+        # Run the directory change in sh even when the terminal uses fish.
+        # Only fixed text is shell code. Pass the checkout and flags as positional arguments.
+        resume = 'cd "$1" && shift && MCS_ROOT="$HOME/.mcs" exec sh ./install.sh "$@"'
+        command = _terminal_command(["sh", "-c", resume, "sh", error.dest, *install_args])
+        print(f"  {command}", file=sys.stderr)
+        return 2
     except Refused as error:
         print(f"install_local: {error}", file=sys.stderr)
         return 2
@@ -275,20 +366,15 @@ def main(argv=None, source=None):
         print(f"注意: {note}")
     sys.stdout.flush()   # keep this summary ahead of install.sh output
     child_env = {**os.environ, "MCS_ROOT": os.path.abspath(os.path.expanduser(RUNTIME_ROOT))}
-    preflight = any(flag in passthrough for flag in ("--preflight", "--check-only"))
-    if args.dry_run or preflight:
-        if action == "clone":
-            # install.sh plans against its own location; the clone does not exist yet.
-            if preflight:
-                print("導入前の確認は未実施です。保管先にプログラムがないため確認できません。"
-                      "プログラムを配置した後に、同じ確認コマンドを実行してください。"
-                      "この操作では配置も変更も行っていません。", file=sys.stderr)
-                return 2
-            print("確認のみ: プログラムはまだ配置していません。配置後の詳細な確認は導入時に行います")
-            return 0
-        return subprocess.run(["sh", os.path.join(dest, "install.sh"),
-                               *(["--dry-run"] if args.dry_run else []), *passthrough],
-                              cwd=dest, env=child_env).returncode
+    if read_only and action == "clone":
+        # install.sh plans against its own location; the clone does not exist yet.
+        if preflight:
+            print("導入前の確認は未実施です。保管先にプログラムがないため確認できません。"
+                  "プログラムを配置した後に、同じ確認コマンドを実行してください。"
+                  "この操作では配置も変更も行っていません。", file=sys.stderr)
+            return 2
+        print("確認のみ: プログラムはまだ配置していません。配置後の詳細な確認は導入時に行います")
+        return 0
     if action == "clone":
         try:
             clone(source, dest)
@@ -300,8 +386,8 @@ def main(argv=None, source=None):
                   "途中の作業フォルダは削除しました。原因を直して再実行してください", file=sys.stderr)
             return 4
         print(f"ソースフォルダを作成しました: {dest}", flush=True)
-    return subprocess.run(["sh", os.path.join(dest, "install.sh"), *passthrough],
-                          cwd=dest, env=child_env).returncode
+    return _run_installer(["sh", os.path.join(dest, "install.sh"), *install_args],
+                          cwd=dest, env=child_env)
 
 
 if __name__ == "__main__":

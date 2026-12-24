@@ -15,6 +15,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_devices as devices
 import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
@@ -146,7 +147,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 58), ("pharmacy", 30)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 66), ("pharmacy", 48)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -405,6 +406,22 @@ def test_a_stored_birth_date_out_of_range_does_not_block_other_edits(db):
     assert error.value.fields == ["birth_date"]
 
 
+def test_the_sex_is_male_female_or_left_unregistered(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    assert row["sex"] is None  # 未登録のまま、どちらかに決め込まない
+    after = records.update(db, "patient", row["patient_id"], {"sex": "female"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert after["sex"] == "female"
+    cleared = records.update(db, "patient", row["patient_id"], {"sex": ""},
+                             expected_version=2, actor=me["staff_id"], registry=REGISTRY)
+    assert cleared["sex"] is None
+    with pytest.raises(records.InvalidFields) as error:
+        records.update(db, "patient", row["patient_id"], {"sex": "other"},
+                       expected_version=3, actor=me["staff_id"], registry=REGISTRY)
+    assert error.value.fields == ["sex"]
+
+
 def test_update_checks_version_merges_fields_and_audits(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
@@ -448,13 +465,37 @@ def test_staff_cannot_lock_themselves_out_and_logins_are_unique(db, change):
     assert error.value.fields == ["tailscale_login"]
 
 
+def _peer(login):
+    return SimpleNamespace(key="d" * 64, owner="a" * 64, label="synthetic", login=login, personal_owner=False)
+
+
 def test_a_lone_administrator_adds_a_first_login_then_reaches_resident_mode(db):
     me = first_staff(db)
     assert me["tailscale_login"] is None
     saved = records.update(db, "staff", me["staff_id"], {"tailscale_login": "Admin@example.invalid"},
                            expected_version=1, actor=me["staff_id"], registry=REGISTRY)
     assert saved["tailscale_login"] == "admin@example.invalid"
-    assert records.staff_for_login(db, "admin@example.invalid")["staff_id"] == me["staff_id"]
+    peer = _peer("admin@example.invalid")
+    devices.approve(db, peer, shared=False)
+    assert devices.policy(db, peer).staff_id == me["staff_id"]
+
+
+def test_a_personal_device_needs_an_active_staff_member_with_its_login(db):
+    me = first_staff(db, tailscale_login="admin@example.invalid")
+    member = staff(db, me["staff_id"], tailscale_login="member@example.invalid")
+    peer, other = _peer("member@example.invalid"), _peer("other@example.invalid")
+    with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+        devices.approve(db, other, shared=False)
+    devices.approve(db, peer, shared=False)
+    assert devices.policy(db, peer).staff_id == member["staff_id"]
+    with pytest.raises(ValueError, match="device_not_approved"):  # the approved node under another login
+        devices.policy(db, other)
+    records.update(db, "staff", member["staff_id"], {"active": False}, expected_version=1, actor=me["staff_id"],
+                   registry=REGISTRY)
+    with pytest.raises(ValueError, match="device_not_approved"):
+        devices.policy(db, peer)
+    with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+        devices.approve(db, peer, shared=False)
 
 
 def test_care_team_roles_need_the_declared_qualification_and_hand_over(db):
@@ -540,7 +581,7 @@ def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db
     mcs = [{"project_id": 11, "patient_name": "合成　花子"}, {"project_id": 12, "patient_name": "合成 花"}]
     assert [row["project_id"] for row in links.candidates(db, one["patient_id"], mcs)] == [11]
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
-    assert links.project_of(db, one["patient_id"]) == 11 and links.patient_of(db, 11) == one["patient_id"]
+    assert links.projects_of(db, one["patient_id"]) == [11] and links.patient_of(db, 11) == one["patient_id"]
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, two["patient_id"], 11, actor=me["staff_id"])
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
@@ -557,7 +598,7 @@ def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db
     with pytest.raises(homecare_store.Conflict, match="not_linked"):
         links.unlink(db, two["patient_id"], 11, actor=me["staff_id"])
     links.unlink(db, one["patient_id"], 11, actor=me["staff_id"], reason="合成の取り違え")
-    assert links.project_of(db, one["patient_id"]) is None
+    assert links.projects_of(db, one["patient_id"]) == []
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
     assert [row["action"] for row in links.history(db, one["patient_id"])] == ["link", "unlink", "link"]  # newest first
     for statement in ("UPDATE patient_mcs_links SET project_id=99", "DELETE FROM patient_mcs_links",
@@ -642,7 +683,7 @@ def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links
     assert result["linked"] == 2
     assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
         (True, None), (False, "already_linked"), (True, None)]
-    assert links.project_of(db, one["patient_id"]) == 11
+    assert links.projects_of(db, one["patient_id"]) == [11]
     assert links.residents_of(db, 13) == [two["patient_id"]]
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
     three = patient(db, me["staff_id"], name="合成 次郎")
@@ -685,6 +726,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "write_level": "clinical_confirm",
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS),
@@ -1350,7 +1392,7 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
                                     {"patient": target["patient_id"], "project": "1", "reason": "合成修正"}, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
-    assert links.project_of(db, target["patient_id"]) == 1
+    assert links.projects_of(db, target["patient_id"]) == [1]
     db.close()
     (tmp_path / "access_log").chmod(0o700)
 
@@ -1370,9 +1412,12 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
 
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
+    assert chat.FILES["patient_sheet.js"][0] == "patient_sheet.js"
+    assert chat.FILES["patient_register.js"][0] == "patient_register.js"
     assert chat.FILES["clinical.js"][0] == "clinical.js"
     assert chat.FILES["patient_profile.js"][0] == "patient_profile.js"
     assert chat.FILES["visit_memos.js"][0] == "visit_memos.js"
+    assert chat.FILES["visit_audio.js"][0] == "visit_audio.js"
     assert chat.FILES["series.js"][0] == "series.js"
     assert chat.FILES["absences.js"][0] == "absences.js"
     assert chat.FILES["coordination.js"][0] == "coordination.js"
@@ -1383,6 +1428,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["facility_residents.js"][0] == "facility_residents.js"
     assert chat.FILES["facilities.js"][0] == "facilities.js"
     assert chat.FILES["round_planner.js"][0] == "round_planner.js"
+    assert chat.FILES["office_screens.js"][0] == "office_screens.js"
     assert chat.FILES["staff.js"][0] == "staff.js"
     assert chat.FILES["urgent.js"][0] == "urgent.js"
     assert chat.FILES["suggestions.js"][0] == "suggestions.js"
@@ -1401,7 +1447,7 @@ def test_register_script_is_served_and_never_builds_html():
                                                         "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
     map_script = (chat.ASSETS / "visit_map.js").read_text()
     assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "patient_sheet.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
@@ -1413,7 +1459,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
     assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js")
+    pharmacy_scripts = ("pharmacy_parts.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_review.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_visit_choices.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
         module_js = (chat.ASSETS / name).read_text()
@@ -1476,6 +1522,23 @@ def test_days_count_a_week_of_visits_by_status_in_one_read(db, monkeypatch):
     assert week == {"days": [
         {"date": "2026-11-30", **zero, "planned": 2, "cancelled": 1}, {"date": "2026-12-01", **zero, "done": 1},
         *({"date": f"2026-12-0{n}", **zero} for n in range(2, 6)), {"date": "2026-12-06", **zero, "planned": 1}]}
+    visits.create(db, REGISTRY, visit_values(row["patient_id"], visit_date="2026-11-30"), actor=me["staff_id"])
+    params = chat.hc._read_params("days", "from=2026-11-30&view=staff")
+    queries.clear()
+    db.set_trace_callback(queries.append)
+    try:
+        split = homecare_api.read(db, "days", params, registry=REGISTRY, mcs_patients=lambda: [])["days"]
+    finally:
+        db.set_trace_callback(None)
+    assert len([q for q in queries if q.lstrip().upper().startswith("SELECT")]) == 1
+    member = str(me["staff_id"])
+    assert split[0] == {"date": "2026-11-30", "planned": 3, "done": 0, "cancelled": 1,
+                        "by_staff": {member: {"planned": 2, "cancelled": 1}, "none": {"planned": 1}}}
+    assert split[1]["by_staff"] == {member: {"done": 1}}
+    assert split[2]["by_staff"] == {}
+    badge = homecare_api.read(db, "days", {**params, "view": "badge"}, registry=REGISTRY, mcs_patients=list)
+    assert badge["days"] == [{"date": "2026-11-30", "planned": 3, "done": 0, "cancelled": 1}]
+    assert visits.week(db, "9999-12-31", days=1) == [{"date": "9999-12-31", **zero}]
     for bad in ({}, {"from": "2026-02-30"}, {"from": "2026/11/30"}, {"from": ["2026-11-30"]},
                 {"from": "9999-12-30"}):  # a week running past the last representable day
         with pytest.raises(ValueError, match="bad_request"):
@@ -1499,6 +1562,8 @@ def test_week_counts_follow_the_patient_scope_including_an_empty_scope(db):
 
     assert first_day("home") == {"date": day, "planned": 2, "done": 1, "cancelled": 1}
     assert first_day("mine", actor=str(actor)) == {"date": day, "planned": 2, "done": 1, "cancelled": 0}
+    assert first_day("mine", actor=str(actor), view="staff")["by_staff"] == {str(actor): {"planned": 2, "done": 1}}
+    assert first_day("facility:1", view="staff")["by_staff"] == {}
     assert first_day("facility:1") == {"date": day, "planned": 0, "done": 0, "cancelled": 0}
     with pytest.raises(ValueError, match="actor_required"):
         first_day("mine")
@@ -2066,12 +2131,6 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps(cfg))
     monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
-
-    def load_config(path):
-        assert path == conf
-        return json.loads(conf.read_text())
-
-    monkeypatch.setattr(mcs_util, "load_config", load_config)
     body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
             "generation_id": "published-1"}
     # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
@@ -2161,7 +2220,9 @@ def test_resident_stamp_after_rename_error_keeps_one_checkable_command(server, t
     cookie, staff = enroll_session(server)
     actor = f"homecare:{staff['staff_id']}"
     cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [actor]}}
-    monkeypatch.setattr(mcs_util, "load_config", lambda *a, **k: cfg)
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps(cfg))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
     results = tmp_path / "cmd_results"
     results.mkdir()
     sync = safe_io.fsync_dir
@@ -2213,8 +2274,16 @@ def test_resident_stamp_cancel_binds_to_displayed_post_and_own_stamp(tmp_path):
         db.close()
 
 
-def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch):
-    """A config write in progress is a temporary 503, not a dropped connection or a permission denial."""
+@pytest.mark.parametrize("raw, reason, code, error", [
+    ('{"provider_settings":{}}', "config_unreadable", 503, "config_unreadable"),
+    ("{", "config_unreadable", 503, "config_unreadable"),
+    ("[]", "config_unreadable", 503, "config_unreadable"),
+    ("", "config_unreadable", 503, "config_unreadable"),
+    ("{}", "sending_disabled", 403, "stamp_not_allowed"),
+    (None, "sending_disabled", 403, "stamp_not_allowed"),
+])
+def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch, raw, reason, code, error):
+    """Unreadable settings leave the session intact and cause a 503 before admission."""
     import mcs_util
     snapshot = tmp_path / "ledger-snapshot.db"
     _stamp_snapshot(snapshot)
@@ -2224,13 +2293,17 @@ def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, m
     server.cmd_int = intake
     server.access_log_dir = tmp_path
     server.tailnet_host = TAILNET
-    cookie, staff = enroll_session(server)
-    monkeypatch.setattr(mcs_util, "load_config",
-                        lambda *a, **k: (_ for _ in ()).throw(mcs_util.ProviderSettingsUnreadable("synthetic")))
+    cookie, _ = enroll_session(server)
+    conf = tmp_path / "config.json"
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
+    if raw is not None:
+        conf.write_text(raw)
+    status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
+    assert status == 200 and json.loads(data)["stamps"] == reason
     body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
             "generation_id": "published-1"}
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
-    assert status == 503 and json.loads(data)["error"] == "config_unreadable"
+    assert status == code and json.loads(data)["error"] == error
     assert list(intake.iterdir()) == []
 
 

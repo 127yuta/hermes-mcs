@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "会計の読取りが上限に達しても、クラウド処理のほかの項目を表示する",
+  "summary": "`mcs cloud-llm plan`・`estimate`・`log`・`compare` で、当月の会計の読取りが上限に達してもほかの項目を表示します。上限や読取り失敗で止まった場合は、未確認の項目に理由を付けます。件数や日別の履歴を確認できれば費用の目安も表示します。`plan`・`estimate`・`log` では `--full` で読取りの上限を広げられます。費用上限や送信可否の判定、集計値は変わりません。",
+  "upgrade": "追加操作は不要です。既定の実行時間の上限は、全体で5秒から45秒に変わります（項目ごとに5秒以上）。会計を確認できないときは `mcs cloud-llm plan --full` を使ってください（最長5分）。",
+  "details": [
+    "件数と量の上限（既定は10万件・16MiB、`--full` は20万件・640MiB）を項目ごとに数える。余った時間は後の項目に回す。",
+    "未確認の項目の理由を `section_reasons` に、`log`・`compare` で履歴を確認できなかった理由を `observation.log_reason` に出す。既存の `interrupted_section`・`incomplete_reason` は、最初に止まった項目を示す。",
+    "読取りの停止を伴わず会計記録の内容を検証できない場合は、これらの項目を付けず、`accounting.pricing_unverified` が `true` になる。",
+    "原典修復の記録が大きすぎて読めない場合も `state` を `partial` とし、理由 `value_too_large` を出す。",
+    "台帳は読取り専用で開き、時間の上限は `--full` でも有限。"
+  ],
+  "refs": [
+    "mcs/ops/cloud_cli.py",
+    "mcs/ops/diagnostics/cloud_observation.py",
+    "tests/ops/test_cloud_cli.py"
+  ]
+}

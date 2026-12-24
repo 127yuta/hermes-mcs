@@ -5,6 +5,9 @@ const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: 
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
+// Shared wording for collaboration tasks and the corresponding visit work states.
+const TASK_STATUSES = {open: "未着手", in_progress: "進行中", done: "完了", cancelled: "取消"};
+const TASK_PRIORITIES = {low: "低", normal: "通常", high: "高", urgent: "緊急"};
 // Enter in a select chooses from that control; it must not accidentally submit the long form around it.
 document.addEventListener("keydown", event => {
   if (event.key === "Enter" && event.target instanceof HTMLSelectElement && event.target.form) event.preventDefault();
@@ -14,10 +17,12 @@ const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け
 const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], ["phone", "電話", "tel"],
   ["roles", "役割（複数選べます）", "keyperson-roles"], ["note", "連絡しやすい時間など"]];
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
+// 未登録は null のまま保存し、どちらかに決め込まない。
+const PATIENT_SEX = {"": "未登録", male: "男性", female: "女性"};
 // The patient form is grouped by meaning; the flat spec is what is read back and sent.
 const PATIENT_GROUPS = [
   ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"],
-    ["status", "利用状態", "select", PATIENT_STATUS]]],
+    ["sex", "性別", "select", PATIENT_SEX], ["status", "利用状態", "select", PATIENT_STATUS]]],
   ["連絡先", [["phone", "本人電話", "tel"], ["preferred_contact", "優先連絡先", "select", CONTACTS],
     ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["contact_note", "連絡しやすい時間など"]]],
   ["訪問先", [["postal_code", "郵便番号"], ["address", "住所"], ["residence", "施設・部屋"],
@@ -30,6 +35,11 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
   auth_required: "この操作は常駐ログインが必要です",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
+  visit_warnings_changed: "注意事項が変わったため、保存していません。入力内容はそのままです。もう一度確認してください。",
+  audio_not_allowed: "この訪問はいま録音できません。同意の記録と訪問の予定を確かめてください。手入力はこのまま使えます。",
+  audio_out_of_order: "録音の途中で通信が途切れました。届いていない区間があります。",
+  audio_too_long: "この訪問の録音は合わせて60分までです。",
+  audio_busy: "ほかの訪問を録音しています。止めてから始めてください。",
   billing_on_hold: "保険請求と自己負担金の回収を保留しています。患者の保険情報と対象日を確認してください。",
   visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
@@ -44,7 +54,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   disk_full: "保存する場所の空きが足りません。いらないファイルを減らしてからやり直してください。",
   unknown_setting: "その設定はありません。",
   module_disabled: "その設定の機能はいま使われていません。",
-  resident_required: "この設定は、事業所の画面からしか変えられません。",
+  resident_required: "この画面では、この設定を変更できません。職員認証付きのケアボードを開いて変更するか、管理者に依頼してください。",
   reason_required: "理由を入力してください。",
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
@@ -63,15 +73,28 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
   batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。読み直して確かめてください。",
   route_unavailable: "訪問ルートの設定を確認してください。", route_failed: "端末内で計算を完了できませんでした。訪問先を絞るか、移動時間を手入力してください。",
+  route_busy: "ほかのルートを計算中です。少し待ってから、もう一度押してください。",
+  route_timeout: "道路の計算が時間内に終わりませんでした。もう一度押すと、続きから計算します。",
+  route_plan_expired: "案の出発時刻を過ぎました。入力した条件はそのままで、もう一度計算してください。",
+  urgent_already_booked: "この患者には、この日の訪問予定がすでにあります。その予定の担当か時刻を変えてください。",
+  payload_too_large: "対象の件数が多すぎます。職員か患者の範囲を絞ってください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
   allergy_rows_exist: "この種類に登録があります。「確認してなし」は保存していません。最新の内容を読み直してください。",
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
+// These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
+const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
+const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...ROUTE_LOOKUPS, "visit-proposal.preview",
+  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview",
+  // A recording sends a piece every second; none of its writes changes a count.
+  "audio.start", "audio.piece", "audio.stop"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
-async function hcPost(op, body, {quiet = false, verify = null} = {}) {
+async function hcPost(op, body, {quiet = false, verify = null, signal = null} = {}) {
   const upload = op === "file.upload", view = hc.view, actor = hc.actor;
-  const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
+  // Only route lookups can be abandoned. Keep receiving receipts for saves and confirmed plans.
+  const options = signal && ROUTE_LOOKUPS.has(op) ? {signal} : {binary: upload};
+  const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, options);
   if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
     throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
       {code: "outcome_unknown", fields: []});
@@ -90,15 +113,16 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   if (!quiet && view === hc.view && actor === hc.actor && !closingSession) {
     showNotice(warningText(data.record, data.warnings || []));
   }
-  // Fetching background roads is a read-only POST. Panning must not supersede pending counts.
-  if (op !== "session.signout" && op !== "route.background") navBadgesStale();
+  // Panning a map or trying another route must not supersede pending counts either.
+  if (!COUNTS_KEPT.has(op)) navBadgesStale();
   return data;
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
 // saved closes or redraws, so the note lives on the page (and is re-attached when the screen is rebuilt) until closed.
+const conflictingEvent = row => `${row.event_date ? dayLabel(row.event_date) + "の" : ""}「${row.title}」（${row.label}）`;
 const WARNING_TEXT = {
-  visit_overlap: row => `${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`,
-  staff_unavailable: row => `担当職員に「${row.title}」（${row.label}）が入っています`,
+  visit_overlap: row => `${row.visit_date ? dayLabel(row.visit_date) + " " : ""}${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`,
+  staff_unavailable: row => `担当職員に${conflictingEvent(row)}が入っています`,
   patient_has_visit: row => `${row.patient_name}には、この日にほかの訪問も登録されています`};
 function visitWarning(row) {
   if (Object.hasOwn(WARNING_TEXT, row.code)) return WARNING_TEXT[row.code](row);
@@ -112,13 +136,23 @@ function warningText(record, warnings) {
 }
 function noticeBar() {
   const box = el("div", null, "hc-notice state-note"), close = el("button", "閉じる", "text-button"); close.type = "button";
-  box.dataset.tone = hc.notice.tone;
+  const notice = hc.notice, action = notice.action;
+  box.dataset.tone = notice.tone;
   box.setAttribute("role", "status"); close.onclick = () => {hc.notice = null; box.remove();};
-  box.append(el("span", hc.notice.text), close);
+  box.append(el("span", notice.text));
+  if (action?.current()) {
+    const open = el("button", action.label, "text-button", {type: "button"});
+    open.onclick = () => {
+      if (box.isConnected && hc.notice === notice && action.current()) return action.run();
+    };
+    box.classList.add("has-action");
+    box.append(open);
+  }
+  box.append(close);
   return box;
 }
-function showNotice(text, tone = "warn") {
-  hc.notice = text ? {text, tone} : null;
+function showNotice(text, tone = "warn", action = null) {
+  hc.notice = text ? {text, tone, action} : null;
   hc.page?.querySelector(".hc-notice")?.remove();
   if (text) hc.page?.prepend(noticeBar());
 }
@@ -133,11 +167,21 @@ function plannedVisitKinds() {
 }
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
+// The contact flag belongs to this appointment, never to the whole round or to the patient.
+function confirmedTimeLabel(visit) {
+  return visit.status === "planned" && visit.start_time && (visit.time_confirmed === 1 || visit.time_confirmed === true)
+    ? "時刻連絡済み" : "";
+}
+function appendConfirmedTime(container, visit) {
+  const label = confirmedTimeLabel(visit);
+  if (label) container.append(chip(label, "info"));
+}
 const WEEKDAYS = "日月火水木金土";
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 const dayOf = date => new Date(`${date}T00:00:00Z`);
 // The office works in Japan time; dates are calendar days, so they are computed in UTC to avoid the browser's zone.
-const siteToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+const siteDateTime = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
+const siteToday = () => siteDateTime().slice(0, 10);
 const shiftDay = (date, days) => {const day = dayOf(date); day.setUTCDate(day.getUTCDate() + days); return day.toISOString().slice(0, 10);};
 function monthDates(date, step = 0) {
   const day = dayOf(date);
@@ -179,9 +223,13 @@ function ledgerIdentity(name, id) {
 }
 // In one list, two patients of one name carry their patient IDs; everyone else is named alone.
 function sameNameLabels(rows, nameOf = row => row.name) {
-  const count = new Map();
-  for (const row of rows) count.set(nameOf(row), (count.get(nameOf(row)) || 0) + 1);
-  return row => count.get(nameOf(row)) > 1 ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
+  const first = new Map(), shared = new Set();
+  for (const row of rows) {
+    const name = nameOf(row);
+    if (!first.has(name)) first.set(name, row.patient_id);
+    else if (first.get(name) !== row.patient_id) shared.add(name);
+  }
+  return row => shared.has(nameOf(row)) ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
 }
 // A patient whose care ended may still hold planned visits; they are shown, never silently dropped.
 function endedPatientVisits(status, count) {
@@ -195,7 +243,17 @@ async function refreshAfterWrite(reload, saved = true) {
   try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を読み直せませんでした。更新して確認してください。"} : error);}
 }
 
+// A write started from one patient's screen goes on only while the screen still shows that patient, in the scope and as
+// the operator it began with. A change of the assignment keeps unsaved input (preserveEditors), but stops these writes.
+function patientWriteGuard(patientId) {
+  const inScope = careScopeGuard();
+  return () => inScope() && hc.patient === patientId && scopeAllowsPatient(patientId);
+}
+const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、操作を止めました。変更はありません。";
+
 // One write per decision. A lost response or stale version leaves only the read-back action available.
+// ``submit(decision, {guard})``: a guard (patientWriteGuard) is checked before the review, after it and before the
+// answer is drawn; a write that has committed by then is only left undrawn.
 function recordActions(label, reload, refreshScope = null) {
   const readCurrent = !refreshScope ? reload : async () => {
     if (!await refreshScope()) return reload();
@@ -208,8 +266,10 @@ function recordActions(label, reload, refreshScope = null) {
     message.focus();
   };
   let busy = false;
-  const submit = async decision => {
+  const submit = async (decision, {guard = null, pending = null, onDetached = null} = {}) => {
     if (busy || controls.disabled || !box.isConnected) return;
+    const allowed = () => !guard || guard();
+    if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     busy = true;
@@ -226,6 +286,7 @@ function recordActions(label, reload, refreshScope = null) {
         }
         controls.inert = false;
         if (!box.isConnected || actor !== hc.actor) return;
+        if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
         message.textContent = request.notice || "";
         if (request.notice) {
           if (request.stale) {controls.disabled = true; readBack();}
@@ -233,12 +294,22 @@ function recordActions(label, reload, refreshScope = null) {
         }
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
-      const choice = await reviewAction(review);
+      const choice = await reviewAction({...review, owner: box});
+      if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
+      if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
+      const blocked = request.blocked?.();
+      if (blocked) {message.textContent = blocked; message.focus(); return;}
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
       box.closest("form")?.setAttribute("aria-busy", "true");
+      // An operation beside the editing form needs its own leave guard, even for an unchanged draft.
+      if (pending) {
+        message.setAttribute("aria-busy", "true");
+        trackEditor(message, true, pending);
+      }
       let data;
+      const release = request.hold?.();
       try {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true, verify: request.verify});
       } catch (error) {
@@ -246,23 +317,40 @@ function recordActions(label, reload, refreshScope = null) {
         if (refreshScope && error.code === "outcome_unknown" && !closingSession) {
           await refreshAfterWrite(refreshScope, false);
         }
+        if (pending && error.code === "outcome_unknown" && !await editorCanContinue(message)) {
+          if (actor === hc.actor && allowed()) onDetached?.();
+          return;
+        }
         if (!box.isConnected || actor !== hc.actor) return;
+        if (request.onReviewChanged && ["version_conflict", "check_required"].includes(error.code)) {
+          const notice = await request.onReviewChanged();
+          if (!box.isConnected || actor !== hc.actor) return;
+          controls.disabled = false;
+          message.textContent = notice;
+          message.focus();
+          return;
+        }
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
-          "already_confirmed", "not_confirmed", "already_provided"].includes(error.code) ||
+          "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
         else controls.disabled = false;
         return;
-      }
+      } finally {release?.();}
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();
-      if (!box.isConnected || actor !== hc.actor) {
+      const attached = (!pending || await editorCanContinue(message)) && box.isConnected;
+      if (!attached || actor !== hc.actor || !allowed()) {
+        if (!attached && actor === hc.actor && allowed()) onDetached?.(data);
         // The assignment can commit after navigation. Invalidate the reading scope even then.
         if (refreshScope) await refreshAfterWrite(refreshScope);
+        if (box.isConnected && actor === hc.actor) {
+          message.textContent = "記録しました。表示する患者や範囲が変わったため、画面には反映していません。";
+        }
         return;
       }
       if (onResult) {
@@ -283,6 +371,10 @@ function recordActions(label, reload, refreshScope = null) {
       message.textContent = saved || "保存しました。";
       await refreshAfterWrite(readCurrent);
     } finally {
+      if (pending) {
+        trackEditor(message, false);
+        message.removeAttribute("aria-busy");
+      }
       box.closest("form")?.removeAttribute("aria-busy");
       controls.inert = false;
       busy = false;
@@ -294,6 +386,27 @@ function recordActions(label, reload, refreshScope = null) {
     }
   };
   return {box, controls, message, submit};
+}
+
+// A reviewed text goes to the clipboard. When the browser refuses, the text is shown read-only to select by hand.
+// The output was recorded before the text arrived, so both messages say so. Shared by the prescription copy and the
+// visit record's chart copy (#1418).
+async function copyOrSelect(text, {area, message, label, done, fallback, onClose = null, current = () => true}) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (!current()) return false;
+    message.textContent = done;
+    return true;
+  } catch {
+    if (!current() || !area.isConnected || !area.getClientRects().length) return false;
+    const field = el("textarea", null, "copy-selectable", {readOnly: true, rows: 6, value: text});
+    const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
+    close.onclick = () => {area.replaceChildren(); onClose?.();};
+    area.replaceChildren(reviewField(label, field), close);
+    message.textContent = fallback;
+    field.focus(); field.select();
+    return false;
+  }
 }
 
 // ---------- Shared layout: expandable record tables and "＋ …" forms ----------
@@ -317,6 +430,8 @@ function expandRow(cells, makeForm, span, onToggle) {
     if (open && !holder.firstChild) holder.append(makeForm());
     formRow.hidden = !open; row.classList.toggle("open", open); toggle.setAttribute("aria-expanded", String(open));
     if (onToggle) onToggle(open);
+    // A recording or a sound in the row stops when the row closes, not at the next tick of its watch.
+    if (!open && typeof audioRecheck === "function") audioRecheck();
   };
   const pair = document.createDocumentFragment(); pair.append(row, formRow);
   pair.open = () => {if (formRow.hidden) row.onclick({target: row});};
@@ -337,7 +452,11 @@ function adder(label, makeForm, open = false) {
   };
   const close = () => {area.replaceChildren(); show(false);};
   area.reveal = () => show(true);
-  button.onclick = () => show(area.hidden);
+  button.onclick = () => {
+    show(area.hidden);
+    // Only a deliberate open moves focus. Mounting a saved draft must not interrupt typing elsewhere.
+    if (!area.hidden) area.firstChild?.focusEntry?.();
+  };
   show(open);
   return {button, area, close};
 }
@@ -346,12 +465,31 @@ function sectionAdder(label, makeForm, reload) {
   let generation = 0;
   const add = adder(label, () => {
     const opened = ++generation;
-    return makeForm(async () => {
-      const refreshed = await reload();
+    return makeForm(async record => {
+      const refreshed = await reload(record);
       if (opened === generation && refreshed !== false) add.close();
     });
   });
   return add;
+}
+// A register link is valid only for the same patient, row type and record. A
+// repeated label, a row position, or another table's identical ID is not a match.
+function registerRecordKey(row, field) {
+  const id = row[field];
+  return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(row.patient_id) && row.patient_id > 0
+    ? [row.patient_id, field, id].join(":") : null;
+}
+function registerRecord(node, row, field) {
+  const key = registerRecordKey(row, field);
+  // expandRow returns a fragment containing the summary row and its editor.
+  const entry = node.firstElementChild?.matches("tr") ? node.firstElementChild : node;
+  if (key && entry) entry.dataset.registerRecord = key;
+  return node;
+}
+function registerCard(title, nodes, ready, actions = []) {
+  const section = card(title, nodes, {wide: true, actions});
+  section.registerReady = ready;
+  return section;
 }
 // A register section: a wide card whose list redraws itself after a write; "＋ …" opens a new-record form above the list.
 // fill(body, reload, initial, addForm) can reuse data from the initial read; reload re-reads it after an existing record is saved and leaves the add form
@@ -365,14 +503,29 @@ function registerSection(title, fill, add = null) {
     // A section can mark its create entries (e.g. to keep new registration off narrow screens).
     if (add.cls) {addForm.button.className += " " + add.cls; addForm.area.className += " " + add.cls;}
   }
-  fill(body, reload, true, addForm);
-  return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
+  const ready = fill(body, reload, true, addForm);
+  return registerCard(title, addForm ? [addForm.area, body] : [body], ready, addForm ? [addForm.button] : []);
 }
-function historyPages(list, first, render, fetchPage, label, current, reload = null) {
+function historyPages(list, first, render, fetchPage, label, current, reload = null, field = null) {
   const box = el("div", null, "hc-more");
   const feedback = el("div"), more = el("button", label, "load-more");
+  const start = list.children.length;
   list.append(...first.items.map(item => render(item)));
   if (!first.more) return box;
+  let pinned = null;
+  if (field) {
+    // Keep a single older hit above the regular history. It counts towards the
+    // server offset only when the reader reaches its page, with no second editor.
+    list.dataset.historyField = field;
+    list.showOlderRecord = async ({id, key}, active) => {
+      const page = await fetchPage(0, id);
+      if (!active() || !current() || !list.isConnected || page.more !== false ||
+          page.items?.length !== 1 || registerRecordKey(page.items[0], field) !== key) return false;
+      list.insertBefore(render(page.items[0]), list.children[start] || null);
+      pinned = key;
+      return true;
+    };
+  }
   let shown = first.items.length;
   box.append(feedback, more);
   listContinuation({more, feedback, valid: current}, () => fetchPage(shown), page => {
@@ -389,7 +542,8 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
     // A visit expands into two table rows. Count records for the API, but
     // locate the first new row in the list after its fragment has been inserted.
     const offset = list.children.length;
-    list.append(...page.items.map(item => render(item)));
+    const items = pinned ? page.items.filter(row => registerRecordKey(row, field) !== pinned) : page.items;
+    list.append(...items.map(item => render(item)));
     shown += page.items.length;
     if (!page.more) more.remove();
     const entry = list.children[offset];
@@ -402,13 +556,19 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
 // ---------- Screens ----------
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
+const hcViewReads = sectionRuntime(hc, "view");
 function hcScreen() {
+  closePrintSheet();
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
   shell.openList(false);
-  const turn = ++hc.view;
+  return hcTurn();
+}
+function hcTurn() {
+  const {current, signal} = hcViewReads.begin();
   hc.patientIdentity = null;
-  return () => turn === hc.view;
+  // Only reads tied to this view opt into cancellation. Writes keep their receipts.
+  return Object.assign(current, {signal});
 }
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
 function focusOperator() {
@@ -441,81 +601,6 @@ function markPatient(patientId) {
     button.classList.toggle("selected", picked); button.setAttribute("aria-current", picked ? "page" : "false");
   }
 }
-// The same registry supplies deep links, keyboard tabs and the compact screen picker.
-const OFFICE_SECTIONS = new Map([
-  ["staff", ["職員", showStaff]], ["suggestions", ["候補", showSuggestions]], ["checks", ["予定チェック", showScheduleChecks]],
-  ["urgent", ["急な訪問", showUrgentStaffing]], ["outputs", ["出力・実績", showOutputs]], ["stats", ["統計", showStats]],
-  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
-]);
-function localAIAllowed() {
-  if (!hc.enabled || hc.readOnly || hc.localAI !== true) return false;
-  // The resident bar is the verified session's administrator flag; the local workspace has no
-  // session, so it applies the same bar to the acting staff member, exactly like staff management.
-  return hc.resident ? hc.tenantAdmin === true : staffCanManage();
-}
-
-async function showLocalAI() {
-  if (!localAIAllowed()) return showOffice({section: "settings"});
-  const current = hcScreen();
-  closeDetail();
-  markPatient(null);
-  shell.heading("ローカルAI", "稼働状況・モデルの切替と比較");
-  const models = el("div");
-  hcMain(officePage("local-ai", models));
-  await mountLocalAI(models, current);
-}
-
-function officeSection(key) {
-  const requested = key || hc.officeSection;
-  if (requested === "local-ai" && !localAIAllowed()) return "settings";
-  if (requested === "stats" && !hc.officeWide) return "outputs";
-  return OFFICE_SECTIONS.has(requested) ? requested : "staff";
-}
-function officePage(current, ...nodes) {
-  const page = el("div", null, "office-page");
-  const choices = [...OFFICE_SECTIONS].filter(([key]) => officeSection(key) === key).map(([key, [label]]) => [key, label]);
-  const go = async key => {
-    if (key === current) return;
-    const focus = () => {
-      if (hc.mode !== "office" || hc.officeSection !== key || document.activeElement !== document.body) return;
-      const root = hc.page?.querySelector(".office-page");
-      const compact = root?.querySelector(".office-switch select");
-      const target = compact?.getClientRects().length ? compact : root?.querySelector('.tab[aria-selected="true"]');
-      target?.focus({preventScroll: true});
-    };
-    const moving = setScreen("office", {section: key});
-    focus();
-    await moving;
-    focus();
-  };
-  const strip = tabs(choices, current, go, {label: "事業所の画面", controls: "office-content"});
-  const select = pickList(choices);
-  select.value = current;
-  select.onchange = () => {
-    const next = select.value;
-    select.value = current;  // The current name stays put if a draft prevents navigation.
-    return go(next);
-  };
-  const picker = el("label", null, "office-switch", el("span", "事業所"), select);
-  const body = el("div", null, "office-content", {id: "office-content", role: "tabpanel",
-    "aria-label": OFFICE_SECTIONS.get(current)[0]}, ...nodes);
-  page.append(strip, picker, body);
-  return page;
-}
-function officeLoading(key) {
-  const name = OFFICE_SECTIONS.get(key)[0];
-  hcMain(officePage(key, el("p", `${name}を読み込んでいます…`, "state-note is-loading", {role: "status"})));
-}
-function officeReadProblem(key) {
-  const [name, reload] = OFFICE_SECTIONS.get(key);
-  hcMain(officePage(key, readProblem(`${name}を読み込めませんでした。`, null, reload)));
-}
-
-function showOffice(options = {}) {
-  hc.officeSection = officeSection(options.section);
-  return OFFICE_SECTIONS.get(hc.officeSection)[1]();
-}
-
 // One renderer for the directory and its compact sidebar. The register deliberately
 // exposes only the existence of a link. Only the unified response supplies a visible room ID.
 const DIRECTORY_STATES = {both: "連携済み", ledger: "ケアボードのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外", held: "MCS連携保留"};
@@ -525,7 +610,7 @@ function directoryState(person) {
   if (person.mcs_state === "on_hold") return "held";
   return person.project_id == null ? "ledger" : "both";
 }
-function patientChoice(person, unified) {
+function patientChoice(person, unified, onChoose) {
   const id = person.patient_id, picked = id != null ? id === hc.patient : person.project_id === hc.infoProject;
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
   button.type = "button";
@@ -552,14 +637,15 @@ function patientChoice(person, unified) {
   if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
   if (person.activity) {
     const {latest_at, message_count, waiting} = person.activity;
+    if (waiting !== undefined && waiting !== 0) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, "warn"));
     if (latest_at != null) notes.append(chip(`最終投稿 ${shortDate(latest_at)}`, "muted"));
     else if (message_count) notes.append(chip("投稿日時不明", "muted"));
-    if (waiting !== undefined) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, waiting ? "warn" : "muted"));
   }
-  const action = el("span", hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報",
-    "patient-go", icon("chevron"));
+  const destination = hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報";
+  const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
   button.onclick = () => {
+    onChoose?.();
     const opening = id == null ? openRoomInfo(person)
       : ledgerPatientScreen() ? showHcPatient(id) : openPatient(id);
     $("patient-name").focus({preventScroll: true});
@@ -589,9 +675,12 @@ const DIRECTORY_CHUNK = 48;
 function continuePatientRows(next) {
   function resume(deadline) {
     const until = batchNow() + 6;
+    // The browser measures variable-height rows after this callback. Bound
+    // that work too, even when building the elements themselves is fast.
+    let batches = 0;
     do {
       if (!next()) return;
-    } while (batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
+    } while (++batches < 4 && batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
     continuePatientRows(next);
   }
   if (typeof requestIdleCallback === "function") requestIdleCallback(resume, {timeout: 150});
@@ -610,32 +699,53 @@ function patientDirectoryIndex(rows, unified) {
     return {person, ids, names};
   });
 }
+function directoryReader(source = state.generation) {
+  const current = careScopeGuard();
+  return () => current() && source === state.generation && !pendingSnapshotGeneration;
+}
 // Keep the existing search on a trip into a patient record. A return to the full
 // directory still refreshes the data. No name or search term goes into the URL.
 function patientListTransition(screen, options) {
   if (screen !== "patients" || hc.mode !== "patients" || !hc.enabled || options.invalidTarget || closingSession) return {};
   const directory = $("patients").querySelector(".directory-feedback")?.directory;
-  if (!directory?.unified || !directory.current() || !directory.sameReader()) return {};
+  if (!directory?.unified || !directory.current() || !directory.canReturn()) return {};
+  const position = {filter: directory.filter(), indexed: directory.indexed};
   if (options.openRoom || options.openInfo || options.fromPatient || options.section === "board") {
+    // A new operator's explicit choice can retain the filter, never the previous operator's rows.
+    if (!directory.sameReader()) return {position};
     return {keep: !$("patients").getAttribute("aria-busy") && directory.matches($("patient-search").value.trim())};
   }
   if (options.patient != null || options.project != null || options.section || options.newPatient || options.item) return {};
-  return {position: {patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project,
-    filter: directory.filter(), indexed: directory.indexed}};
+  return {position: {...position, patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project}};
 }
 function returnToDirectoryRow(target) {
-  // A reader may already have started typing or scrolling while the next batch was being drawn.
-  const active = document.activeElement;
-  if (!target || !document.body.dataset.directory || scroller().scrollTop > 2 ||
-      (active && active !== document.body && active !== $("patient-name"))) return;
+  if (!target || !document.body.dataset.directory || !canFocusCareReturn()) return;
+  shell.fitReadingArea?.();
   target.focus({preventScroll: true});
-  target.scrollIntoView({block: "center", inline: "nearest"});
+  target.scrollIntoView({block: patientRowBlock(target, "center"), inline: "nearest"});
+}
+function previousDirectoryEntry(rows, position) {
+  const matches = rows.filter(person => person.patient_id === position.patient &&
+    (position.project == null || person.project_id === position.project && visibleChannel(person) &&
+      ["both", "mcs"].includes(directoryState(person))));
+  return matches.length === 1 ? matches[0] : null;
+}
+function directoryReturnNote(position, clearFilter) {
+  const label = position.patient == null ? "先ほどのMCSの部屋" : "先ほどの患者";
+  const message = clearFilter ? `「${DIRECTORY_STATES[position.filter]}」には${label}が含まれません。` :
+    label + "をこの一覧で確認できません。検索条件と表示範囲を確認してください。";
+  const note = el("div", null, "directory-return", {id: "directory-return"}, el("p", message, "state-note", {role: "status"}));
+  if (clearFilter) note.append(el("button", "連携状態を「すべて」にして移動", "button", {type: "button", onclick: clearFilter}));
+  return note;
 }
 function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null} = {}) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
-  const source = state.generation, actor = hc.actor;
+  const source = state.generation, loadedFor = directoryReader(source);
+  // The operator may have been chosen after the directory loaded. Bind the trip to the actual click.
+  let chosenBy = loadedFor;
+  const choose = () => {chosenBy = directoryReader(source);};
   const index = query ? null : patientDirectoryIndex(loaded, unified);
   let rows = loaded, text = query, confirmed = Boolean(query), partialId = partialPatientId(query);
   function groupRows() {
@@ -648,15 +758,15 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     }
   }
   groupRows();
-  const entry = person => patientChoice(person, unified);
+  const entry = person => patientChoice(person, unified, choose);
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
   const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index, filter: () => pick.value || "all",
-    sameReader: () => actor === hc.actor && source === state.generation && !pendingSnapshotGeneration,
+    sameReader: loadedFor, canReturn: () => chosenBy(),
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
-  const reset = clearPatientSearch(() => query ? loadHcPatients() : preview(""));
+  const reset = clearPatientSearch(() => preview(""));
   const mounted = [];
   let shown = [], generation = 0;
   function updateCount(which) {
@@ -676,13 +786,20 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     updateCount(directory.filter());
     return true;
   }
-  const show = which => {
+  const canResume = () => document.body.dataset.directory && directory.sameReader() &&
+    directory.matches($("patient-search").value.trim());
+  const show = (which, locate = false) => {
     if (!current()) return;
+    dismissDirectoryReturn();
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
     pick.value = which;
     filters.dataset.filtered = String(which !== "all");
     const matches = groups.get(which) || [];
     const visible = matches.length, turn = ++generation;
+    const resume = (turn === 1 || locate) && (position?.patient != null || position?.project != null) &&
+      canResume() && canFocusCareReturn();
+    const previous = resume && previousDirectoryEntry(rows, position);
+    const excluded = previous && which !== "all" && directoryState(previous) !== which;
     let keep = 0;
     while (keep < mounted.length && shown[keep] === matches[keep]) ++keep;
     while (mounted.length > keep) mounted.pop().remove();
@@ -700,15 +817,23 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           items.some(item => item.getAttribute("aria-current") === "page") && !$("patients").scrollTop) {
         revealSidebarPatient();
       }
-      if (position && turn === 1 && directory.matches($("patient-search").value.trim())) {
-        const row = people.findIndex(person => person.patient_id === position.patient &&
-          (position.project == null ? position.patient != null : person.project_id === position.project));
-        if (row >= 0) returnToDirectoryRow(items[row]);
+      if (previous && !excluded) {
+        const row = people.indexOf(previous);
+        if (row >= 0 && canResume()) returnToDirectoryRow(items[row]);
       }
       return mounted.length < visible;
     }
     if (mounted.length < visible && next()) continuePatientRows(next);
     updateCount(which);
+    if (resume && (excluded || !previous && visible)) {
+      const locatePrevious = () => {
+        if (!current() || turn !== generation || !canResume()) return;
+        $("patient-name").focus({preventScroll: true});
+        scroller().scrollTop = 0;
+        show("all", true);
+      };
+      $("patients").prepend(directoryReturnNote(position, excluded ? locatePrevious : null));
+    }
     empty.hidden = visible > 0;
     if (!visible) {
       if (which !== "all" && rows.length) {
@@ -719,18 +844,10 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           mounted[0]?.focus();
         };
         empty.replaceChildren(el("p", `「${DIRECTORY_STATES[which]}」に該当する患者はいません。`), include);
-      } else {
-        const ids = unified ? "患者ID・MCS ID" : "患者ID";
-        const hint = hasIdTerm(text) ? (partialId ? `${ids}を確認してください。` : "IDの一部で探すには「ID部分一致」を選んでください。")
-          : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
-        empty.replaceChildren(el("p", text ? "条件に合う患者が見つかりません。" + hint
-          : "この範囲に該当する患者はいません。"));
-      }
+      } else empty.replaceChildren(...patientNoResults(text, unified ? "unified" : "hc", partialId));
       if (text) empty.append(reset);
     } else if (empty.firstChild) empty.replaceChildren();
-    if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
-      $("patients").scrollIntoView({block: "start", inline: "nearest"});
-    }
+    if (!locate) revealDirectorySearch(turn > 1);
   };
   // The callback belongs to these rows. Replacing the list also discards the index.
   function preview(value) {
@@ -793,7 +910,9 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
 async function loadHcPatients({searchMode, position = null} = {}) {
+  shell.loadDirectory = null;
   const unified = hc.enabled && hc.mode === "patients";
+  const returning = position && directoryReader();
   const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
   // Returning to an indexed directory refreshes that same scoped list once.
   // Apply the current text locally instead of needing a second GET on the next edit.
@@ -829,17 +948,20 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       return false;
     }
     let imported, mcsUnavailable = false;
-    const rows = await readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
+    const reading = readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
       onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;}});
+    if (unified) hc.peopleRead = reading;
+    const rows = await reading;
     if (request !== hc.request) return;
     const typed = search.value.trim();
     if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
+      const resume = returning?.() ? position : null;
       const unchanged = typed === initial && partialPatientId(typed) === initialPartial;
-      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || position?.filter,
-        position: unchanged ? position : null});
+      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || resume?.filter,
+        position: unchanged ? resume : null});
     }
     $("patients").querySelector(".directory-import")?.remove();
     $("patients").querySelector(".directory-mcs-state")?.remove();
@@ -862,7 +984,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     $("patients").replaceChildren(readProblem("患者一覧を読み込めませんでした。", error, loadHcPatients), ...directoryActions(true));
     return false;
   } finally {
-    if (request === hc.request) $("patients").removeAttribute("aria-busy");
+    if (request === hc.request) {
+      hc.peopleRead = null;
+      $("patients").removeAttribute("aria-busy");
+    }
   }
 }
 // Other modules use a care-board-only picker. The patient screen always uses the shared directory.
@@ -888,8 +1013,9 @@ function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
 function invalidatePatient() {
-  ++hc.view;
-  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
+  closePrintSheet();
+  hcViewReads.cancel();
+  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = hc.chartOrigin = null;
   stopPatientReads();
   hc.patient = null; closeDetail(); markPatient(null);
   shell.heading("患者を確認できません");
@@ -900,10 +1026,13 @@ function invalidatePatient() {
 function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
   const current = hcScreen();
+  if (patientId !== hc.patient) hc.chartOrigin = null;
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     return invalidatePatient();
   }
+  // Other tabs may use room links for actions on a post, even without opening the drawer.
+  if (tab !== "edit") shell.loadDirectory?.();
   if (patientId == null) stopPatientReads();
   else startPatientReads({defer: patientId !== hc.patient});
   hc.patient = patientId; hc.patientSection = null; hc.infoProject = null; closeDetail(); markPatient(patientId);
@@ -919,6 +1048,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
+  const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -927,7 +1057,9 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section)));
   }).then(() => {
-    if (current() && hc.patient === patientId) onShown?.(tab);
+    if (follow && !follow() || !current() || hc.patient !== patientId) return;
+    if (tab === "edit" && section) focusRegisterSection(hc.page?.querySelector(`[data-register-section="${section}"]`));
+    onShown?.(tab);
   });
 }
 function modulePatientTabs() {
@@ -1007,6 +1139,15 @@ function patientHeading(patient, tab, projectId = null) {
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   chips.push(...facilityReturnAction(patient.patient_id));
+  const origin = patientChartOrigin(patient_id);
+  if (origin) {
+    const current = () => patientChartOrigin(patient_id) === origin;
+    const visit = origin.screen === "visits";
+    chips.push(restrictToActor(el("button", visit ? "訪問予定に戻る" : "お知らせに戻る",
+      visit ? "button schedule-return" : "button notice-return", {
+      type: "button", onclick: () => current() && setScreen(origin.screen),
+    }), current));
+  }
   const actions = [];
   if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
     for (const task of [false, true]) actions.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
@@ -1071,7 +1212,11 @@ function showPatientTimeline(patientId, room, current, first) {
 // `answer` is the whole sheet when the caller has read it already.
 async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false, answer = null) {
   const params = {patient: patientId};
-  if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
+  // A dated visit opens its own day. Only the unfiltered history can reuse the bundled page.
+  if (tab === "edit") {
+    params.register = "1";
+    if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
+  } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
@@ -1082,7 +1227,9 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     primary,
     tab === "profile" ? loadProfileFields() : null,
   ]);
-  if (!current()) return;
+  if (current()) return drawPatientData(data, {patientId, tab, current, section, schema, pending, fullSheet});
+}
+async function drawPatientData(data, {patientId, tab, current, section = "", schema = null, pending = null, fullSheet = false}) {
   if (data.patient?.patient_id !== patientId) return invalidatePatient();
   if (data.clinical_restricted) {
     if (tab === "sheet") return drawPatient(patientId, "edit", current);
@@ -1106,7 +1253,6 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
   if (!current()) return;
   hcMain(content);
   hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
-  if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
 async function newPatient(current) {
   shell.heading("新しい患者", "患者情報");
@@ -1121,747 +1267,6 @@ async function newPatient(current) {
   hc.page.reloadForActor = () => showHcPatient(null);
 }
 
-// ---------- キーパーソン ----------
-// The active key persons in contact order; the ledger keeps ended rows but the screens order by actives.
-function keypersonEntries(patient) {
-  return (patient.keypersons || []).filter(row => row.active).sort((a, b) => a.contact_order - b.contact_order);
-}
-function keypersonNode(row) {
-  return withPhone(personText(row.name, row.relation) || "キーパーソン（氏名未登録）", row.phone);
-}
-// The first person is the contact; when there are several, opening the entry lists everyone in order.
-function keypersonContact(patient) {
-  const entries = keypersonEntries(patient);
-  if (!entries.length) return null;
-  if (entries.length === 1) return keypersonNode(entries[0]);
-  const detail = el("details", null, "hc-keypersons"), summary = el("summary");
-  summary.append(keypersonNode(entries[0]));
-  detail.append(summary);
-  entries.forEach((row, index) => {
-    const line = el("p", null, "hc-keyperson-line");
-    line.append(el("span", `${index + 1}番 `, "hc-quiet"), keypersonNode(row));
-    const roles = (row.roles || []).map(code => KEYPERSON_ROLES[code] || code);
-    if (roles.length) line.append(el("span", `（${roles.join("・")}）`, "hc-quiet"));
-    detail.append(line);
-  });
-  return detail;
-}
-// Rows you can add to inside the patient registration form; collect() reads the filled rows in order.
-// Inputs are prefixed so they never collide with the patient's own fields.
-function keypersonsEditor() {
-  const box = el("fieldset", null, "hc-group hc-keyperson-editor"), grid = el("div");
-  const add = el("button", null, "button", {type: "button"}, icon("plus"), el("span", "キーパーソンを追加"));
-  const hint = el("p", null, "hc-quiet", {role: "status"});
-  box.append(el("legend", "キーパーソン"), hint, grid, add,
-    actionHelp("キーパーソン", "連絡する順に追加します。優先連絡先に選ぶと、1番の人の電話番号を使います。"));
-  let preferred = false, submitted = [];
-  function renumber() {
-    const rows = [...grid.children];
-    rows.forEach((line, index) => {
-      line.firstChild.textContent = `連絡順　${index + 1}番`;
-      const drop = line.querySelector("button"), first = preferred && index === 0;
-      drop.setAttribute("aria-label", `キーパーソン${index + 1}番を外す`);
-      drop.disabled = first && rows.length === 1;
-      requiredField(line.querySelector('[name="kp-phone"]'), first);
-    });
-    add.disabled = rows.length >= 10;
-    hint.textContent = (preferred ? "1番の人の氏名と電話番号が必要です。" : "")
-      + (add.disabled ? "登録できるのは10人までです。" : "");
-  }
-  function addRow(focus) {
-    if (add.disabled) return;
-    const line = el("fieldset", null, "hc-keyperson-row hc-group-fields", el("legend"));
-    for (const item of KEYPERSON_FORM) {
-      const node = field(item, null, "keyperson");
-      if (item[2] !== "keyperson-roles") node.querySelector("input").name = `kp-${item[0]}`;
-      line.append(node);
-    }
-    const drop = el("button", "この人を外す", "text-button", {type: "button"});
-    drop.onclick = () => {
-      const next = line.nextElementSibling;
-      line.remove(); renumber();
-      box.dispatchEvent(new Event("change", {bubbles: true}));
-      (next?.querySelector('[name="kp-name"]') || add).focus();
-    };
-    line.append(drop); grid.append(line); renumber();
-    if (focus) line.querySelector('[name="kp-name"]').focus();
-  }
-  add.onclick = () => addRow(true);
-  function prefer(enabled) {
-    preferred = enabled;
-    if (preferred && !grid.firstChild) addRow(false);
-    else renumber();
-  }
-  function collect(form, values) {
-    const issues = [], entries = [];
-    submitted = [];
-    for (const line of grid.children) {
-      const entry = formValues(line, KEYPERSON_FORM, "kp-");
-      const hasValue = Object.values(entry).some(value => Array.isArray(value) ? value.length : value.trim());
-      if (!hasValue && !preferred && grid.children.length === 1) continue;
-      entries.push(entry); submitted.push(line);
-      const prefix = `キーパーソン${entries.length}番　`;
-      if (!entry.name.trim()) issues.push({prefix, input: line.querySelector('[name="kp-name"]'), text: "氏名を入力してください。"});
-      if (preferred && entries.length === 1 && !entry.phone.trim()) {
-        issues.push({prefix, input: line.querySelector('[name="kp-phone"]'), text: "優先連絡先の電話番号を入力してください。"});
-      }
-    }
-    if (entries.length) values.keypersons = entries;
-    return issues;
-  }
-  return {node: box, collect, prefer, row: index => submitted[index - 1]};
-}
-// One patient's key persons on the ledger tab: add rows, edit, reorder by one step, deactivate. No row is deleted.
-function contactLabel(row, position = null) {
-  if (!row) return "登録なし";
-  const name = personText(row.name, row.relation) || "氏名未登録";
-  return el("span", null, "review-contact", el("span", position ? `${position}番　${name}` : name),
-    el("bdi", row.phone || "電話未登録"));
-}
-function contactChange(patient, entries, index, shift) {
-  const row = entries[index], next = [...entries];
-  const remove = !shift;
-  if (remove) next.splice(index, 1);
-  else [next[index], next[index + shift]] = [next[index + shift], next[index]];
-  const preferred = patient.preferred_contact === "keyperson";
-  const fields = [patientRef(patient)];
-  if (index || !remove) fields.push(["対象", contactLabel(row, index + 1)]);
-  if (entries[0] !== next[0]) {
-    if (preferred && !/[0-9０-９]/.test(next[0]?.phone || "")) {
-      return {notice: next.length ? "1番の人に電話番号が必要です。先に繰り上がる人の電話番号を登録してください。" :
-        "この人が優先連絡先です。電話番号のある人を追加するか、基本情報で優先連絡先を変更してください。"};
-    }
-    fields.push(["現在の1番", contactLabel(entries[0])], ["変更後の1番", contactLabel(next[0])]);
-  } else fields.push(["変更後の1番", contactLabel(next[0])]);
-  if (!remove) fields.push(["変更後の順番", el("ol", null, "review-contacts",
-    next.map((item, i) => el("li", null, "", contactLabel(item, i + 1))))]);
-  const impact = preferred && entries[0] !== next[0] ? "1番の人が優先連絡先になります。" : "";
-  const expected_contacts = {preferred: patient.preferred_contact, order: entries.map(item => [item.keyperson_id, item.version])};
-  return {
-    op: remove ? "keyperson.deactivate" : "keyperson.reorder",
-    body: remove ? {id: row.keyperson_id, expected_version: row.version, expected_contacts} :
-      {patient: patient.patient_id, keypersons: next.map(item => item.keyperson_id), expected_contacts},
-    review: {title: remove ? "キーパーソンの登録を終了しますか" : "連絡する順番を変えますか", fields,
-      description: impact + (remove ? "連絡先の一覧から外れます。記録は残ります。" : ""), accept: remove ? "登録を終了" : "順番を変更"},
-    saved: remove ? "キーパーソンの登録を終了しました。" : "連絡する順番を変更しました。",
-  };
-}
-function renderKeypersons(patient, contacts, reload) {
-  const entries = keypersonEntries({keypersons: contacts}), ended = contacts.filter(row => !row.active);
-  const rows = entries.map((row, index) => {
-    const title = el("h4", null, "", chip(`${index + 1}番`, index ? "muted" : "info"), keypersonNode(row));
-    const item = el("article", null, index ? "contact-entry" : "contact-entry contact-first", title);
-    const roles = (row.roles || []).map(code => KEYPERSON_ROLES[code] || code);
-    if (roles.length) item.append(el("p", roles.join("・"), "hc-quiet"));
-    if (row.note) item.append(el("p", row.note, "hc-note"));
-    const edit = adder("編集", () => {
-      const form = recordForm("keyperson", KEYPERSON_FORM, row, reload);
-      if (!index) requiredField(form.querySelector('[name="phone"]'), patient.preferred_contact === "keyperson");
-      return form;
-    });
-    const actions = recordActions(`${index + 1}番の連絡先の操作`, reload);
-    const change = (amount, text) => {
-      const btn = el("button", text, "text-button", {type: "button"});
-      btn.onclick = () => actions.submit(() => contactChange(patient, entries, index, amount));
-      actions.controls.append(btn);
-    };
-    actions.controls.append(edit.button);
-    if (index) change(-1, "1つ前へ");
-    if (index < entries.length - 1) change(1, "1つ後へ");
-    change(0, "登録を終了");
-    item.append(actions.box, edit.area);
-    return item;
-  });
-  if (!entries.length) rows.push(el("p", "現在のキーパーソンは未登録です。", "hc-quiet"));
-  if (entries.length === 10) rows.push(el("p", "登録上限の10人に達しました。", "hc-quiet"));
-  if (ended.length) rows.push(el("details", null, "clinical-history", el("summary", `登録を終了した人　${ended.length}人`),
-    ended.map(row => el("p", personText(row.name, row.relation) || "氏名未登録"))));
-  return rows;
-}
-function keypersonSection(patient, current) {
-  return patientRecordSection(patient, current, {key: "keypersons", title: "キーパーソン", label: "＋ キーパーソンを登録する",
-    render: renderKeypersons, limit: entries => entries.filter(row => row.active).length >= 10,
-    sync: (saved, latest) => {saved.preferred_contact = latest.preferred_contact;},
-    makeForm: saved => recordForm("keyperson", KEYPERSON_FORM, null, saved, {fixed: {patient_id: patient.patient_id}})});
-}
-
-// ---------- 訪問時の情報 ----------
-function preferredContact(patient, keyperson = keypersonContact(patient)) {
-  const preferred = patient.preferred_contact;
-  // The preferred contact is the entry it names, never another entry's number: 施設・その他 alone use contact_phone.
-  return preferred === "patient" ? withPhone("本人", patient.phone)
-    : preferred === "keyperson" ? keyperson || el("span", "キーパーソン 未登録", "hc-quiet")
-    : CONTACTS[preferred] ? withPhone(CONTACTS[preferred], patient.contact_phone) : null;
-}
-function contactPairs(patient) {
-  const preferred = patient.preferred_contact, keyperson = keypersonContact(patient);
-  const reach = preferredContact(patient, keyperson);
-  const place = [patient.postal_code && `〒${patient.postal_code}`, patient.address].filter(Boolean).join(" ");
-  const residency = patient.current_residency;
-  const placeRows = residency?.label
-    ? [["今の入居先", residency.label], ["本人の住所", place]]
-    : [["住所", [place, patient.residence].filter(Boolean).join("\n")]];
-  return [...placeRows, ["優先連絡先", reach],
-    ["本人電話", preferred !== "patient" && patient.phone ? telLink(patient.phone) : null],
-    ["キーパーソン", preferred !== "keyperson" ? keyperson : null],
-    ["連絡しやすい時間", patient.contact_note], ["アクセス", patient.access_note]];
-}
-function visitItem(visit, big = false) {
-  const item = el("div", null, big ? "sheet-visit sheet-visit-next" : "sheet-visit"), head = el("div", null, "sheet-visit-head");
-  head.append(el("span", big ? longDay(visit.visit_date) : dayLabel(visit.visit_date), "sheet-visit-date"));
-  const actual = visitActualText(visit);
-  if (visit.start_time) head.append(el("span", actual ? `予定 ${visit.start_time}` : visit.start_time, "sheet-visit-time"));
-  head.append(visitChip(visit));
-  if (visit.time_confirmed && visit.status === "planned") head.append(chip("時刻連絡済み", "info"));
-  item.append(head);
-  if (actual) item.append(el("p", actual, "visit-actual-time"));
-  item.append(el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
-  if (visit.note) item.append(el("p", visit.note, "hc-note"));
-  return item;
-}
-
-// Only show what the visit audit captured. In particular, notes never appear in this history.
-function visitChangeValue(label, value) {
-  if (value == null || value === "") return "登録なし";
-  if (label === "種類") return kindLabel(value);
-  if (label === "状態") return VISIT_STATUS[value] || value;
-  if (label === "担当") return `職員ID ${value}`;
-  if (label === "患者") return `患者ID ${value}`;
-  if (label === "巡回") return `巡回番号 ${value}`;
-  if (label === "訪問時刻の連絡済み") return value ? "連絡済み" : "印なし";
-  return String(value);
-}
-function visitHistoryEntry(item) {
-  const when = item.visit_date ? visitWhen(item) : null;
-  const row = el("details", null, "visit-change");
-  const head = el("summary", null, "",
-    el("b", item.kind_label),
-    el("span", [when, `訪問番号 ${item.entity_id}`].filter(Boolean).join(" ・ ")),
-    el("span", [postTime(item.at), item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
-  row.append(head);
-  row.ontoggle = () => {
-    if (!row.open || row.childElementCount > 1) return;
-    const changes = [];
-    const names = {series_id: "繰り返し番号", staff_name: "担当者名"};
-    for (const part of item.fields) {
-      if (["created_at", "visit_id"].includes(part.field)) continue;
-      if (item.kind === "visit.create" && !part.changed && (part.after == null || part.after === "")) continue;
-      const title = names[part.field] || part.field;
-      const value = visitChangeValue(part.field, part.after);
-      const before = visitChangeValue(part.field, part.before);
-      changes.push([title, part.changed ? (item.kind === "visit.create" ? "記入あり" : "変更あり") :
-        item.kind === "visit.create" ? value : `${before} → ${value}`]);
-    }
-    for (const batch of item.batches || []) changes.push(["まとめ操作", `${batch.kind_label}（操作番号 ${batch.batch_id}）`]);
-    row.append(changes.length ? kv(changes) : el("p", "変更項目の記録はありません。", "hc-quiet"));
-  };
-  return row;
-}
-function historyCard(patientId, current) {
-  const title = "訪問予定の変更履歴";
-  const box = el("div");
-  const show = async () => {
-    box.replaceChildren(el("p", "変更履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
-    try {
-      const first = await api("hc/history/patient", {patient: patientId});
-      if (!current() || !box.isConnected) return;
-      const list = el("div", null, "visit-changes");
-      if (!first.items.length) {
-        box.replaceChildren(el("p", "訪問予定の変更履歴はまだありません。", "hc-quiet", {role: "status"}));
-        return;
-      }
-      const pages = historyPages(list, first, visitHistoryEntry,
-        offset => api("hc/history/patient", {patient: patientId, offset, through: first.through}),
-        "以前の変更を表示", current);
-      box.replaceChildren(list, pages);
-      if (document.activeElement === document.body) list.querySelector("summary").focus({preventScroll: true});
-    } catch (error) {
-      if (current() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
-    }
-  };
-  const button = el("button", null, "text-button", {type: "button", onclick: () => {
-    button.hidden = true;
-    show();
-  }}, icon("list"), el("span", "履歴を読む"));
-  box.classList.add("sheet-history");
-  return card(title, [box], {actions: [button]});
-}
-
-async function drawSheet(data, current, pending, full) {
-  const {patient, sheet_revision: revision} = data;
-  const id = patient.patient_id, {actor, scope, scopeResolved, user} = hc;
-  if (!full && (!revision || !Number.isSafeInteger(patient.version))) return invalidatePatient();
-  const layout = sheetOverview(data, current);
-  const {grid} = layout;
-  hcMain(grid);
-  hc.page.reloadForActor = () => showHcPatient(id, "sheet");
-  if (full) return completeSheet(layout, data, current, pending);
-  const loading = el("div", null, "sheet-loading card");
-  const sections = hc.modules.pharmacy?.sheet ? "訪問・処方・書類" : "訪問・担当・書類";
-  layout.overview.append(loading);
-  const active = () => current() && grid.isConnected && !closingSession && hc.patient === id &&
-    actor === hc.actor && user === hc.user && scope === hc.scope && scopeResolved === hc.scopeResolved;
-  async function read() {
-    if (!active()) return;
-    if (loading.contains(document.activeElement)) $("patient-name").focus({preventScroll: true});
-    loading.replaceChildren(
-      el("p", sections + "を読込中…", "hc-quiet is-loading", {role: "status"}),
-      el("span", null, "skel-line skel-line-body", {"aria-hidden": "true"}),
-      el("span", null, "skel-line skel-line-short", {"aria-hidden": "true"}));
-    const collabRead = typeof readPatientCollab === "function" ? readPatientCollab(id) : null;
-    let details;
-    try {
-      details = await patientApi("hc/sheet", scopeParams({patient: id, part: "details"}));
-    } catch (error) {
-      if (!active()) return;
-      if (patientScopeDenied(error)) return invalidatePatient();
-      loading.replaceChildren(readProblem(sections + "を取得できませんでした。", null, read));
-      return;
-    }
-    if (!active()) return;
-    if (details?.patient?.patient_id !== id || details.clinical_restricted || !scopeAllowsPatient(id)) {
-      return invalidatePatient();
-    }
-    const linked = data.mcs?.project_id != null || details.mcs?.project_id != null;
-    if (details.sheet_revision !== revision || details.patient.version !== patient.version ||
-        details.mcs?.kind !== data.mcs?.kind || linked && !sameChannel(details.mcs, data.mcs)) {
-      // The two reads crossed a write or a new room snapshot. Rebuild from one consistent read, once.
-      hc.patientIdentity = null;
-      shell.heading("患者情報を再確認中…", "", [], [], `患者ID ${id}`);
-      hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
-      return drawPatient(id, "sheet", current, "", null, true);
-    }
-    loading.remove();
-    completeSheet(layout, {...details, patient}, current, pending, collabRead);
-  }
-  return read();
-}
-
-// When the shown sheet was read. Coming back to a sheet left open past SHEET_STALE_MS reads it again in place,
-// so a sheet open since the morning never passes for current; an open editor or dialog keeps what is on screen.
-// The shown sheet stays until the new one has arrived: without a connection it is all the reader has.
-const SHEET_STALE_MS = 5 * 60 * 1000;
-// A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
-const sheetDetailsKey = node => `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
-function sheetDetailsState(root) {
-  return new Map([...root.querySelectorAll("details")].map(node => [sheetDetailsKey(node), node.open]));
-}
-function restoreSheetDetails(root, state) {
-  for (const node of root.querySelectorAll("details")) {
-    const key = sheetDetailsKey(node);
-    if (state.has(key) && node.open !== state.get(key)) node.open = state.get(key);
-  }
-}
-function sheetStamp(patientId, current) {
-  const readAt = Date.now();
-  const stamp = el("p", null, "hc-quiet sheet-stamp"), failed = el("span", null, "", {role: "status"});
-  let reading = false;
-  stamp.reread = async ({automatic = false} = {}) => {
-    const live = () => current() && stamp.isConnected && hc.patient === patientId && !(automatic && sheetInUse());
-    if (reading || !live()) return;
-    // The reconnect reads the screen again by itself once the server answers.
-    if (automatic && connection.lost) {connection.missedRead = true; return;}
-    reading = true;
-    failed.textContent = "";
-    let answer = null;
-    try {answer = await patientApi("hc/sheet", scopeParams({patient: patientId}));}
-    catch (error) {
-      if (!live()) return;
-      if (error?.code === "connection_failed" || error?.name === "TimeoutError" || error?.status >= 500) {
-        failed.textContent = "読み直せませんでした。前に読み込んだ内容を表示しています。";
-        return;
-      }
-      // Any other answer is a refusal: the ordinary read below takes the sheet away and says why.
-    } finally {reading = false;}
-    if (!live()) return;
-    const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
-    showHcPatient(patientId, "sheet", "", () => {
-      const sheet = hc.page?.querySelector(".hc-sheet");
-      if (sheet) restoreSheetDetails(sheet, sections);
-      scroller().scrollTop = top;
-    }, answer);
-  };
-  const again = el("button", "読み直す", "text-button");
-  bindReadButton(again, () => stamp.reread());
-  stamp.stale = () => Date.now() - readAt >= SHEET_STALE_MS;
-  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`), again, failed);
-  return stamp;
-}
-// The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
-// A later page of the MCS records counts too, as in chatReadingHistory: the redraw would return it to the first.
-// So does an open visit history, which the redraw would close.
-const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
-  document.querySelector('dialog[open], [aria-modal="true"]') || hc.page?.querySelector(".visit-changes") ||
-  [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
-document.addEventListener?.("visibilitychange", () => {
-  if (document.hidden) return;
-  const stamp = hc.page?.querySelector(".sheet-stamp");
-  if (stamp?.stale()) stamp.reread({automatic: true});
-});
-function sheetOverview(data, current) {
-  const patient = data.patient, grid = el("div", null, "cards hc-sheet");
-  const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
-  const alerts = patientAlerts(patient, sections, reported);
-  if (alerts) grid.append(alerts);
-  // Jump within the checked patient sheet without starting any more reads.
-  const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
-  const jump = (label, target) => {
-    const button = el("button", label, "chip chip-link", {type: "button"});
-    button.onclick = () => {
-      if (!current() || !target.isConnected) return;
-      const heading = target.querySelector("h3") || target;
-      heading.tabIndex = -1;
-      heading.focus({preventScroll: true});
-      target.scrollIntoView({block: "start"});
-    };
-    jumps.append(button);
-  };
-  grid.append(jumps, sheetStamp(patient.patient_id, current));
-  grid.append(...patientProfileSections(patient, sections, reported));
-  const overview = el("div", null, "sheet-overview");
-  const go = (section, label) => el("button", label, "text-button",
-    {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
-  const contact = contactPairs(patient);
-  const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
-  const contactCard = card("連絡と訪問先", contacts, {actions: [
-    !contacts.length ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
-  ].filter(Boolean)});
-  overview.append(contactCard);
-  grid.append(overview);
-  jump("連絡先", contactCard);
-  return {grid, overview, go, jump};
-}
-
-function completeSheet({grid, overview, go, jump}, data, current, pending, collabRead) {
-  const {patient} = data;
-  const visits = [];
-  if (data.next_visits.length) {
-    visits.push(el("h4", "次の予定"));
-    const ended = endedPatientVisits(patient.status, data.next_visits.length);
-    if (ended) visits.push(ended);
-    data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
-  }
-  if (data.recent_visits.length) {
-    visits.push(el("h4", "最近の実施"));
-    for (const visit of data.recent_visits) visits.push(visitItem(visit));
-  }
-  const missing = [!data.next_visits.length && "予定", !data.recent_visits.length && "実施記録"].filter(Boolean);
-  const visitCard = card("訪問", visits, {actions: [
-    ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
-    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
-  ]});
-  overview.append(visitCard);
-  const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
-    : el("p", "事業所の担当未登録", "hc-quiet");
-  const teamNotes = [team];
-  if (data.professionals?.length) teamNotes.push(el("h4", "連携する他職種"), professionalSummary(data.professionals));
-  overview.append(card("担当と連携", teamNotes, {actions: [
-    go("team", "担当職員"), go("organizations", "関係機関"),
-    actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
-  ]}));
-  const conversations = mcsCard(data.mcs, current, patient.patient_id, pending);
-  grid.append(conversations);
-  if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
-  jump("訪問", visitCard);
-  if (typeof patientCollabCard === "function") {
-    const collab = patientCollabCard(patient, current, collabRead);
-    if (collab) grid.append(collab);
-  }
-  const related = el("div", null, "sheet-related");
-  for (const [name, part] of Object.entries(data.modules)) {
-    if (!hc.modules[name]?.sheet) continue;
-    const section = hc.modules[name].sheet(part, go);
-    if (name === "pharmacy") jump("処方", section);
-    related.append(section);
-  }
-  const tools = el("div", null, "sheet-tools",
-    filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
-  related.append(tools);
-  grid.append(related);
-}
-// A facility group room is shared by its residents: it is never drawn as one person's own room.
-const groupLabel = residents => Number.isSafeInteger(residents) ? `施設グループ（入居者${residents}名）` : "施設グループ";
-// A room whose MCS name has not been read yet is still named, never shown as "null".
-const roomName = room => room?.patient_name || "名称を確認できない部屋";
-function mcsCard(link, current, patientId, pending) {
-  const ids = channelIds(link);
-  if (!ids.length || !ids.every(scopeAllowsProject)) return card("MCS のやりとり", [el("p", link.on_hold
-    ? "MCSでこの患者の部屋を確認できないため、連携を保留しています。"
-    : "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
-  const open = el("button", "MCSの投稿・背景を開く", "button"); open.type = "button";
-  open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
-  const brief = el("div", null, "sheet-brief", el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
-  sheetBrief(brief, link, current, patientId, pending);
-  const group = link.kind === "facility_group";
-  const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
-  if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
-  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
-}
-function readSheetBrief(patient, project, section, page) {
-  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
-}
-async function sheetBrief(box, link, current, patientId, pending) {
-  // The two requests may straddle a room reassignment or a completed visit.
-  const matches = result => {
-    if (!result?.data) return false;
-    // The render names its rooms only for a paired channel; an absent key is the single room.
-    const rendered = {project_id: link.project_id};
-    if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
-    return result.patient_id === patientId && result.mcs &&
-      sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
-      sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
-  };
-  const rooms = channelIds(link);
-  const validPanel = panel => Array.isArray(panel?.items) &&
-    panel.items.every(item => item && typeof item === "object" &&
-      (!Object.hasOwn(item, "project_id") || rooms.includes(item.project_id))) &&
-    (panel.notes == null || Array.isArray(panel.notes));
-  const result = await (pending?.project === link.project_id ? pending.result : readSheetBrief(patientId, link.project_id));
-  if (!current() || !box.isConnected) return;
-  const data = matches(result) ? result.data : null;
-  if (!Array.isArray(data?.sections) || !data.sections.length || data.since !== link.since ||
-      !data.sections.every(section => section?.key && validPanel(section))) {
-    box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null,
-      () => current() && openPatientTab(patientId, "sheet")));
-    return;
-  }
-  const grid = el("div", null, "brief-grid");
-  // The visit panels share coverage for a single read. Signals have their own
-  // status. Keep room-specific warnings and any new notes on the page they concern.
-  const panels = data.sections.filter(section => section.key !== "signals");
-  const common = new Set(panels.length > 1 ? panels[0].notes?.filter(note =>
-    panels.every(section => section.notes?.includes(note))) : []);
-  box.replaceChildren();
-  if (common.size) box.append(panelNotes(common));
-  box.append(grid);
-  // Posts open from the timeline: the sheet does not carry the chat's selected patient.
-  const changes = data.since == null ? "直近7日の変化" : "前回の訪問からの変化";
-  const unlinked = view => ({...view, title: view.key === "changes" ? changes : view.title,
-    notes: view.key === "signals" ? view.notes : view.notes?.filter(note => !common.has(note)),
-    items: view.items.map(item => ({...item, message_id: null}))});
-  for (const section of data.sections) {
-    // Later pages come from the same snapshot route, counted from the same last visit.
-    const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {
-      target.dataset.page = page;
-      const next = await readSheetBrief(patientId, link.project_id, section.key, page);
-      if (!current() || !target.isConnected) return;
-      if (!matches(next) || next.data?.section !== section.key ||
-          !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
-          next.data.panel?.page !== page || !validPanel(next.data.panel)) {
-        delete target.dataset.page;
-        target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null,
-          () => current() && openPatientTab(patientId, "sheet")));
-        return;
-      }
-      show(target, {...next.data.panel, key: section.key});
-    }));
-    const target = el("div", null, "brief-item"); show(target, section); grid.append(target);
-  }
-}
-
-// ---------- 患者情報を編集 ----------
-// Keep every section mounted. Moving through the index must not discard a draft or request new data.
-function focusRegisterSection(section) {
-  const target = section?.querySelector("h3");
-  if (!target) return;
-  target.tabIndex = -1;
-  target.focus({preventScroll: true});
-  target.scrollIntoView({block: "start"});
-  // Sections above this one finish reading independently. Keep the chosen
-  // heading in view only until the reader interacts or leaves the register.
-  if (!globalThis.ResizeObserver) return;
-  const register = target.closest(".hc-register");
-  if (!register) return;
-  const top = target.getBoundingClientRect().top;
-  const changes = new AbortController();
-  const stop = () => {observer.disconnect(); changes.abort();};
-  const observer = new ResizeObserver(() => {
-    if (!target.isConnected || document.activeElement !== target) return stop();
-    if (Math.abs(target.getBoundingClientRect().top - top) > 1) target.scrollIntoView({block: "start"});
-  });
-  const options = {signal: changes.signal, capture: true, passive: true};
-  for (const event of ["pointerdown", "touchstart", "wheel", "keydown"]) document.addEventListener(event, stop, options);
-  target.addEventListener("blur", stop, options);
-  observer.observe(register);
-}
-function registerIndex(groups) {
-  const page = el("div", null, "hc-register");
-  const menu = el("details", null, "ledger-index");
-  const rows = el("nav", null, "ledger-links", {"aria-label": "登録内容の目次"});
-  const toggle = el("summary", null, "", icon("list"), el("span", "登録内容の目次"));
-  menu.append(toggle, rows); page.append(menu);
-  let size = 0;
-  const returnToIndex = () => {
-    menu.open = true;
-    toggle.focus({preventScroll: true});
-    toggle.scrollIntoView({block: "start"});
-  };
-  menu.ontoggle = () => {
-    if (menu.open) toggle.scrollIntoView({block: "start"});
-  };
-  menu.onkeydown = event => {
-    if (event.key === "Escape" && menu.open) {
-      event.preventDefault(); event.stopPropagation(); menu.open = false; toggle.focus();
-    }
-  };
-  for (const [title, entries] of groups) {
-    if (!entries.length) continue;
-    const links = el("div", null, "ledger-group", el("strong", title));
-    for (const section of entries) {
-      const label = section.querySelector("h3").textContent.replace(/（.*）$/, "");
-      const button = el("button", label, "ledger-link", {type: "button"});
-      button.onclick = () => {
-        menu.open = false;
-        focusRegisterSection(section);
-      };
-      links.append(button);
-      const back = el("button", null, "ledger-back text-button", {type: "button", "aria-label": `${label}から目次に戻る`},
-        icon("list"), el("span", "目次"));
-      back.onclick = returnToIndex;
-      const entry = el("div", null, "ledger-section", section, size ? back : null);
-      page.append(entry); size++;
-    }
-    rows.append(links);
-  }
-  toggle.append(el("span", `${size}項目`, "ledger-size"), icon("chevron"));
-  return page;
-}
-// Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
-function patientFields(row) {
-  if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
-  const values = {};
-  for (const [key, , type, options] of PATIENT_FORM) {
-    const value = row[key] === null && key === "birth_date" ? "" : row[key];
-    if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
-    values[key] = value.replace(/\r\n?/g, "\n");
-  }
-  return values;
-}
-
-function patientDifferences(before, saved, draft, spec = PATIENT_FORM) {
-  const node = el("div", null, "patient-differences"), values = {...saved}, choices = [];
-  for (const [key, label, type, options] of spec) {
-    const keys = Array.isArray(key) ? key : [key];
-    const read = row => Array.isArray(key) ? keys.map(field => row[field]) : row[key];
-    const patch = row => Object.fromEntries(keys.map(field => [field, row[field]]));
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    if (same(read(draft), read(saved))) continue;
-    const show = value => {
-      if (!value || Array.isArray(value) && !value.length) return "（空欄）";
-      if (typeof type === "function") return type(value);
-      if (type === "multi") return value.map(code => options[code]).join("・");
-      return type === "select" ? options[value] : value;
-    };
-    const local = !same(read(draft), read(before)), remote = !same(read(saved), read(before));
-    const item = el("fieldset", null, "patient-difference", el("legend", label.replace(/（必須）$/, "")));
-    if (local && remote) {
-      item.firstChild.textContent += "（選択必須）";
-      // A change on both devices has no default. Selecting a label chooses the whole value, including a deletion.
-      const group = el("div", null, "difference-choices");
-      for (const [source, title, row] of [["saved", "保存済み", saved], ["draft", "この画面の入力", draft]]) {
-        const radio = el("input", null, "", {type: "radio", name: `compare-${keys[0]}`, value: source, required: true});
-        choices.push({radio, patch: patch(row)});
-        group.append(el("label", null, "", radio, el("span", null, "", el("strong", title), el("span", show(read(row))))));
-      }
-      item.append(group);
-    } else {
-      if (local) Object.assign(values, patch(draft));
-      item.append(el("strong", local ? "入力を残す" : "保存済みの内容に更新"), el("span", show(read(values))));
-    }
-    node.append(item);
-  }
-  return {node, values, choices};
-}
-
-async function compareBasicInfo(record, draft, active) {
-  const id = record.patient_id, before = patientFields(record);
-  if (!active() || !scopeAllowsPatient(id)) return null;
-  const {patient} = await api("hc/patient", {patient: id});
-  if (!active() || !scopeAllowsPatient(id)) return null;
-  const saved = patient && patientFields(patient);
-  if (!before || !saved || patient.patient_id !== id || !Number.isSafeInteger(patient.version)
-      || patient.version < record.version || (patient.version === record.version && JSON.stringify(before) !== JSON.stringify(saved))) {
-    throw new Error("invalid patient version");
-  }
-  const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
-  if (!values || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
-}
-
-async function confirmPatientDifferences(record, {node, values, choices}, title) {
-  const changed = node.children.length > 0;
-  const description = changed ? (choices.length ? `両方で変更した${choices.length / 2}項目は、使う内容を選んでください。` : "") +
-    "入力欄に反映したあと、「保存」を押すまで記録は変わりません。" :
-    `${title}は最新の記録と同じです。もう一度保存する必要はありません。`;
-  const accepted = await reviewAction({title: changed ? `${title}の違いを確認` : "保存済みの内容と一致しました",
-    fields: [patientRef(record)], description, controls: changed ? [node] : [], accept: changed ? "入力欄に反映" : "確認しました",
-    collect: () => {
-      if (choices.some(({radio}) => !radio.validity.valid)) return null;
-      for (const {radio, patch} of choices) if (radio.checked) Object.assign(values, patch);
-      return true;
-    }});
-  return accepted ? values : null;
-}
-
-// Only the exact first page can use the response prepared for this render. Pagination,
-// edits and retries always read again. No patient data is held across screen changes.
-function registerReader(pages) {
-  const initial = new Map(Object.entries(pages || {}).map(([route, page]) => ["hc/" + route, page]));
-  return (route, values = {}) => {
-    const page = initial.get(route);
-    initial.delete(route);
-    const fields = Object.entries(values).filter(([, value]) => value != null && value !== "");
-    if (page?.params && page.data && Object.keys(page.params).length === fields.length &&
-        fields.every(([key, value]) => page.params[key] === String(value))) return Promise.resolve(page.data);
-    return api(route, values);
-  };
-}
-
-function registerView(patientId, data, current) {
-  const readPart = registerReader(data.register);
-  // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
-  const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
-    if (!current()) return;
-    await loadHcPatients();
-    if (current()) {
-      Object.assign(data.patient, saved);
-      const first = keypersonBody.querySelector('.contact-first [name="phone"]');
-      if (first) requiredField(first, saved.preferred_contact === "keyperson");
-      patientHeading(saved, "edit", data.mcs.project_id);
-    }
-  }, {groups: PATIENT_GROUPS, compare: (record, draft, active) =>
-    compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
-  const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
-  const organizations = organizationSection(data.patient, current, data.mcs, readPart);
-  const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
-  const visits = patientVisitSection(data.patient, current, "訪問", readPart);
-  const reloadVisits = visits.reload;
-  let reloadAbsences = null;
-  let periodRead = 0;
-  const absences = registerSection("入院・外泊・休止", (box, reload, initial) => {
-    const turn = ++periodRead;
-    reloadAbsences = reload;
-    return patientAbsences(box, patientId, reload, () => current() && turn === periodRead, initial ? data : null, () => reloadVisits?.());
-  }, {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)});
-  const preferences = preferenceSection(data.patient, current, readPart);
-  const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.(), readPart);
-  const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
-  const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
-    {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
-  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient)
-    .map(module => [module.label, hc.modules[module.name].patient(patientId, current, readPart)]);
-  const keypersonBody = keypersonSection(data.patient, current);
-  const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
-  basic.dataset.registerSection = "basic";
-  team.dataset.registerSection = "team";
-  organizations.dataset.registerSection = "organizations";
-  return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, organizations, link]],
-    ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
-    ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
-    ...parts,
-  ]);
-}
 // CSV comes back as bytes to download; the print list comes back as rows the page lays out itself (no server-built page).
 async function hcOutput(body) {
   const {ok, unknown, reply} = await csrfPostRaw("api/hc/output", {...body, actor: hc.actor}, hc.csrf);
@@ -1899,15 +1304,18 @@ function showPrintPreview(label, trigger, ...parts) {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault(); close.click();
   };
-  close.onclick = () => {
+  // A screen change shuts the sheet without the "close" event: whoever opened it must not redraw over the new screen.
+  sheet.shut = ({navigating = false} = {}) => {
     document.removeEventListener("keydown", escape);
     window.removeEventListener?.("afterprint", restore);
     restorePrintAddress();
     setModal(sheet, false);
     sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
+    if (navigating) return;
     if (trigger?.isConnected) trigger.focus();
     sheet.dispatchEvent?.(new Event("close"));
   };
+  close.onclick = () => sheet.shut();
   document.addEventListener("keydown", escape);
   window.addEventListener?.("afterprint", restore);
   tools.append(again, close);
@@ -1916,6 +1324,8 @@ function showPrintPreview(label, trigger, ...parts) {
   setModal(sheet, true); close.focus();
   return sheet;
 }
+// No paper outlives the screen beneath it: a later patient or scope must not inherit the earlier patient's sheet.
+function closePrintSheet() {hc.printSheet?.shut({navigating: true});}
 function printSheet(result, staffName, patientScope, trigger) {
   const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});
   for (const values of result.rows) {
@@ -1943,6 +1353,10 @@ function scopeLabel() {
 // ---------- Screen registry and hash navigation ----------
 const hcScreens = {
   items: {},
+  navGroups: new Map([
+    ["care", ["訪問・在宅連携", "visits"]],
+    ["office", ["事業所・配信・運用", "office"]],
+  ]),
   register(key, definition) {
     if (this.items[key]) throw new Error(`duplicate screen: ${key}`);
     this.items[key] = {nav: true, available: () => true, listKind: "none", ...definition, key};
@@ -1980,10 +1394,12 @@ const pickList = pairs => {const select = el("select"); for (const [value, text]
 
 hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.enabled ? "unified" : "mcs"});
-hcScreens.register("facilities", {label: "施設", order: 60, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
-hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
+hcScreens.register("visits", {label: "訪問", order: 50,
+  show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget,
+    visitTarget: options.checkTarget || options.todayTarget, checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
   available: () => hc.enabled, listKind: "hc"});
-hcScreens.register("office", {label: "事業所", order: 80, show: showOffice, available: () => hc.enabled});
+hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 
 const LEGACY_MODE_MAP = {
   mcs: {screen: "patients", view: "mcs"}, pharmacy: {screen: "patients", view: "register"},
@@ -2106,16 +1522,54 @@ function navButton(definition) {
   const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
   if (definition.key === "collab") button.classList.add("nav-collab");
-  button.textContent = definition.label.replace("・", "・\u200b");
-  button.prepend(icon(primaryIcons[definition.key] || "notes"));
+  button.append(icon(primaryIcons[definition.key] || "notes"), el("span", definition.label.replace("・", "・\u200b"), "nav-label"));
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
-  button.onclick = () => {
-    const shown = setScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
-    $("patient-name").focus({preventScroll: true});
-    return shown;
-  };
+  button.onclick = () => openMenuScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
   return button;
+}
+// Group only the screens that passed the registry's visibility checks. A single choice stays one tap away.
+function extraScreenMenu(extras) {
+  const labels = hcScreens.navGroups;
+  const groups = new Map();
+  for (const screen of extras) {
+    const key = labels.has(screen.navGroup) ? screen.navGroup : screen;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(screen);
+  }
+  const other = el("details", null, "nav-other"), summary = el("summary", "その他");
+  summary.prepend(icon("more"));
+  const list = el("div", null, "nav-other-list");
+  let currentGroup = null;
+  for (const [key, screens] of groups) {
+    const current = screens.some(screen => screen.key === hc.mode);
+    if (current) summary.setAttribute("aria-current", "page");
+    if (screens.length === 1) {
+      list.append(navButton(screens[0]));
+      continue;
+    }
+    const [label, symbol] = labels.get(key);
+    const toggle = el("summary", null, "", icon(symbol), el("span", label), icon("chevron"));
+    const group = el("details", null, "nav-group", {name: "hc-nav-group", open: current}, toggle,
+      el("div", null, "nav-group-items", screens.map(navButton)));
+    if (current) currentGroup = group;
+    bindDisclosureEscape(group);
+    list.append(group);
+  }
+  other.append(summary, list);
+  other.addEventListener("toggle", event => {
+    if (!other.open) return;
+    if (event.target === other) {
+      // Browsing another group without navigating must not hide the current page on re-open.
+      for (const group of list.querySelectorAll(".nav-group")) group.open = group === currentGroup;
+      list.scrollTop = 0;
+    }
+    // On a short screen the previous group's collapse can leave the new title above the menu.
+    if (list.scrollHeight <= list.clientHeight) return;
+    const group = list.querySelector(".nav-group[open]");
+    if (group) list.scrollTop = group.offsetTop - list.firstElementChild.offsetTop;
+  }, true);
+  return other;
 }
 function renderScreenNav() {
   const box = $("hc-modes");
@@ -2126,15 +1580,7 @@ function renderScreenNav() {
   const primary = visible.length <= 5 ? visible : primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
   const extras = visible.filter(definition => !primary.includes(definition));
   for (const definition of primary) box.append(navButton(definition));
-  if (extras.length) {
-    const other = el("details", null, "nav-other"), summary = el("summary", "その他");
-    summary.prepend(icon("more"));
-    const list = el("div", null, "nav-other-list");
-    if (extras.some(definition => definition.key === hc.mode)) summary.setAttribute("aria-current", "page");
-    for (const definition of extras) list.append(navButton(definition));
-    other.append(summary, list);
-    box.append(other);
-  }
+  if (extras.length) box.append(extraScreenMenu(extras));
   markMode(hc.mode);
   if (!hc.navLoaded) refreshNavBadges();
 }
@@ -2143,16 +1589,20 @@ function accountDisplayName() {
   if (hc.user?.name) return hc.user.name;
   if (hc.actor) {
     const person = hc.staff.find(staff => staff.staff_id === hc.actor);
-    if (person) return person.name;
+    if (person) return staffOptionLabel(person);
   }
   return "操作者";
 }
 
 function updateAccountMenu() {
+  checkCareSearchScope();
   const account = $("hc-account");
   if (!account) return;
   const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
   account.hidden = !hc.enabled || viewer;
+  const create = $("hc-create");
+  create.hidden = !create.dataset.bound || account.hidden || hc.readOnly ||
+    !(hc.actor || !hc.resident && hc.staff.some(person => person.active));
   const name = accountDisplayName();
   $("hc-account-name").textContent = name;
   account.querySelector("summary")?.setAttribute("aria-label", name === "操作者" ? "操作者と設定" : `${name}: 操作者と設定`);
@@ -2160,6 +1610,13 @@ function updateAccountMenu() {
   const actor = $("hc-actor");
   const row = actor?.closest("label");
   if (row) row.hidden = Boolean(hc.resident);
+  const identity = $("hc-current-staff");
+  identity.hidden = account.hidden || !(hc.resident && hc.user?.name);
+  identity.replaceChildren();
+  if (!identity.hidden) {
+    const id = hc.user.staff_id;
+    identity.append(el("span", Number.isSafeInteger(id) ? `利用中の職員　職員ID ${id}` : "利用中の職員"), el("strong", name));
+  }
   const shared = typeof isSharedPC === "function" && isSharedPC();
   $("account-login").hidden = shared || !(hc.resident && hc.user && hc.device);
   const logout = $("account-logout");
@@ -2172,13 +1629,8 @@ function updateAccountMenu() {
 }
 
 function openMenuScreen(key, options) {
-  const shown = setScreen(key, options);
-  const view = hc.view, focus = document.activeElement;
-  Promise.resolve(shown).then(() => {
-    if (view === hc.view && hc.mode === key && document.activeElement === focus) {
-      $("patient-name").focus({preventScroll: true});
-    }
-  }, fail);
+  const shown = setScreen(key, {...options, focusHeading: true});
+  Promise.resolve(shown).catch(fail);
   return shown;
 }
 function installAccountMenu() {
@@ -2194,6 +1646,41 @@ function installAccountMenu() {
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
 let pendingBadges = null;
+const badgeReads = sectionRuntime(hc, "navRequest");
+function boardReadScope() {
+  const scope = careScopeGuard(), nav = hc.navRequest, generation = state.generation, date = siteToday();
+  return () => scope() && nav === hc.navRequest && generation === state.generation && date === siteToday();
+}
+// A badge and its first page, or two consecutive views, can share a request.
+// A departing reader releases its screen without cancelling a live reader.
+function sharedBoardRead(read) {
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  let waiting = 0, finished = false;
+  const answer = (async () => {
+    try {return await read(controller?.signal);}
+    finally {finished = true;}
+  })();
+  return async signal => {
+    waiting++;
+    let leave;
+    try {
+      if (!signal?.addEventListener) return await answer;
+      const left = new Promise(resolve => {
+        leave = () => resolve(null);
+        if (signal.aborted) leave();
+        else signal.addEventListener("abort", leave, {once: true});
+      });
+      return await Promise.race([answer, left]);
+    } finally {
+      if (leave) signal.removeEventListener?.("abort", leave);
+      waiting--;
+      if (!waiting && !finished) controller?.abort();
+    }
+  };
+}
+function readVisitCounts(from, view, signal) {
+  return api("hc/days", scopeParams({from, view}), {signal});
+}
 function navBadgesStale() {
   // A write can finish before the initial counts. Supersede those reads too.
   if (hc.navLoaded || pendingBadges) refreshNavBadges(true);
@@ -2212,21 +1699,22 @@ function refreshNavBadges(options = false) {
   const force = options === true || Boolean(options?.force);
   const followups = options?.followups !== false;
   if (!force && pendingBadges?.current()) return pendingBadges.done;
-  const request = ++hc.navRequest, {user, scope, scopeResolved, actor} = hc;
-  const current = () => request === hc.navRequest && !closingSession && user === hc.user &&
-    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
+  const {user, scope, scopeResolved, actor} = hc;
+  const {current, signal} = badgeReads.begin(() => !closingSession && user === hc.user &&
+    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor));
   // The landing screen may join the matching request only while it is in flight.
   const from = hc.enabled ? siteToday() : null;
   const scopeTurn = scopeRequest;
   const todayPage = !force && hc.mode === "today";
   const todayKind = hc.todayKind || "";
-  const pending = {current, from, todayPage, todayKind};
+  const inScope = careScopeGuard();
+  const pending = {current, from, todayPage, todayKind, canShare: boardReadScope()};
   pendingBadges = pending;
   async function update(key, read, total) {
     let data, count = null;
     try {
-      pending[key] = read();
-      data = await pending[key];
+      pending[key] = sharedBoardRead(read);
+      data = await pending[key](signal);
       if (data) count = total(data);
     } catch {}  // No honest number on a failed read.
     pending[key] = null;
@@ -2236,8 +1724,17 @@ function refreshNavBadges(options = false) {
     renderNavBadges(key);
   }
   const tasks = [];
-  if (followups) tasks.push(update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), followupTotal));
-  tasks.push(update("visits", () => from && api("hc/days", scopeParams({from})), data => {
+  if (followups) tasks.push(update("today", signal => api("followups",
+    scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"}), {signal}), followupTotal));
+  tasks.push(update("visits", async signal => {
+    if (!from) return null;
+    // Let a week opened in the same turn claim this request before sending a single-day badge read.
+    await Promise.resolve();
+    // A badge refresh can arrive in this turn too. The week still needs its own answer.
+    if (!current() && !(pending.visitView === "staff" && inScope())) return null;
+    pending.visitView ||= "badge";
+    return readVisitCounts(from, pending.visitView, signal);
+  }, data => {
     const today = data.days?.[0];
     return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
   }));
@@ -2264,7 +1761,7 @@ function scopeNote(text = "", quiet = false) {
   note.hidden = !text;
 }
 function invalidateNavBadges() {
-  ++hc.navRequest;
+  badgeReads.cancel();
   pendingBadges = null;
   hc.navLoaded = false;
   hc.navCounts = {today: null, visits: null};
@@ -2394,7 +1891,8 @@ async function refreshAssignments() {
   if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
-    ++hc.view;
+    closePrintSheet();
+    hcViewReads.cancel();
     stopPatientReads();
     if (hc.mode === "patients") await loadHcPatients();
   } else await redraw();
@@ -2408,6 +1906,7 @@ function installScope(scope, resolved) {
     hc.assignmentRevision = (hc.assignmentRevision || 0) + 1;
   }
   hc.scope = scope; hc.scopeResolved = resolved;
+  checkCareSearchScope();
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
   select.value = scope;
@@ -2428,6 +1927,20 @@ function showOutsideUrgent(data) {
   const note = incomplete ? `（MCSの投稿に未取得がある部屋 ${incomplete}件）` : "";
   if (!urgent && incomplete) return scopeNote("範囲外の緊急は未確定" + note);
   scopeNote(`範囲外の緊急 ${urgent}件` + note, !urgent);
+}
+// Whether the acting staff member may use this office's notices, messages and tasks now.
+function notifEnabled() {
+  return Boolean(hc.enabled && hc.actor && !hc.readOnly && (typeof closingSession === "undefined" || !closingSession));
+}
+// A shortcut belongs to the operator and scope that produced it, even while the destination reloads.
+function careScopeGuard() {
+  const {scope, scopeResolved, actor, user, enabled, readOnly, assignmentRevision} = hc;
+  return () => !closingSession && hc.actor === actor && hc.user === user && hc.scope === scope &&
+    hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
+    hc.assignmentRevision === assignmentRevision;
+}
+function canFocusCareTarget() {
+  return !document.hidden && (document.activeElement === document.body || document.activeElement === $("patient-name"));
 }
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.projects.includes(Number(project)));
@@ -2509,26 +2022,44 @@ function linkReviewForm(patients, current, loadTime) {
   const confirm = el("button", "選んだ内容を確認", "button button-primary"); confirm.type = "button";
   confirm.setAttribute("aria-describedby", timing.id);
   const form = el("div", null, "hc-link-confirm", el("label", null, "", el("span", "対応付けの理由（任意）"), reason), confirm);
+  const firstConflict = el("button", "重複した行へ移動", "text-button hc-link-jump", {type: "button"});
   // Never offer the same batch after success (even partial), or after an uncertain reply.
   let sending = false, settled = false;
   const chosen = () => items.filter(item => item.action === "link" && item.room);
+  function showConflict(item) {
+    if (!item?.tr.isConnected || !current() || sending || settled) return;
+    // Land on the identity, never on a control that could change a decision.
+    item.tr.tabIndex = -1;
+    focusReadingStart(item.tr);
+  }
   function redraw() {
     if (sending || settled) return;
     const selected = chosen(), count = selected.length;
     const rejected = items.filter(item => item.action === "reject").length;
-    const seen = new Set(), duplicate = new Set();
-    for (const {room} of selected) {
-      if (seen.has(room.project_id)) duplicate.add(room.project_id);
-      seen.add(room.project_id);
+    const byRoom = new Map();
+    for (const item of selected) {
+      const id = item.room.project_id;
+      if (!byRoom.has(id)) byRoom.set(id, []);
+      byRoom.get(id).push(item);
     }
+    const duplicate = [...byRoom.values()].filter(rows => rows.length > 1);
     for (const item of items) {
-      const conflict = item.action === "link" && duplicate.has(item.room.project_id);
-      item.note.textContent = conflict ? "同じMCS IDを別の患者にも選んでいます。" : "";
+      item.note.replaceChildren();
+      item.tr.classList.remove("link-conflict");
     }
-    message.textContent = duplicate.size ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
+    // Visit only the rows sharing this MCS ID, in their current display order.
+    for (const rows of duplicate) rows.forEach((item, i) => {
+      const next = rows[(i + 1) % rows.length];
+      item.tr.classList.add("link-conflict");
+      item.note.append("同じMCS IDを別の患者にも選んでいます。", el("button", `患者ID ${next.patient} の行へ`,
+        "text-button hc-link-jump", {type: "button", onclick: () => showConflict(next)}));
+    });
+    firstConflict.hidden = !duplicate.length;
+    firstConflict.onclick = () => showConflict(duplicate[0]?.[0]);
+    message.textContent = duplicate.length ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
       : count > 200 ? "一度に対応付けられるのは200件までです。選ぶ人数を減らしてください。" : "";
     summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${items.length - count - rejected} 件`;
-    confirm.disabled = !count || count > 200 || duplicate.size > 0;
+    confirm.disabled = !count || count > 200 || duplicate.length > 0;
     timing.hidden = confirm.disabled;
   }
   const lock = locked => {
@@ -2598,7 +2129,7 @@ function linkReviewForm(patients, current, loadTime) {
       message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
     }
   };
-  return [table, summary, timing, form, message];
+  return [table, summary, timing, form, message, firstConflict];
 }
 
 async function showLinkReview() {
@@ -2637,13 +2168,14 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+const PARTICIPATION_PAGE_SIZE = 10;
 function participationList(rows, title, describe) {
   const section = el("section", null, "hc-participation-section", el("h3", `${title} ${rows.length}人`));
   const list = el("div", null, "hc-card-list"), more = el("button", null, "text-button", {type: "button"});
   let offset = 0;
   function appendPage() {
     const start = offset;
-    for (const row of rows.slice(start, start + 10)) {
+    for (const row of rows.slice(start, start + PARTICIPATION_PAGE_SIZE)) {
       const name = `${row.name}（患者ID ${row.patient_id}）`;
       list.append(itemRow({...row, patient_name: name}, {
         meta: [row.kana, describe(row)].filter(Boolean).join(" · "),
@@ -2661,31 +2193,59 @@ function participationList(rows, title, describe) {
   return section;
 }
 function unlinkedPatientsCard() {
-  const host = el("div", null, "hc-participation");
+  const host = el("div", null, "hc-participation", el("span", "MCSの連携状況を確認中…", "hc-quiet", {role: "status"}));
+  const reasons = {incomplete: "取得未完了", no_posts: "直近の記録なし", profession_unknown: "職種不明",
+    shared_room: "共用ルーム", out_of_scope: "閲覧範囲外"};
+  const validRows = rows => Array.isArray(rows) && rows.every(row =>
+    Number.isSafeInteger(row?.patient_id) && row.patient_id > 0 && typeof row.name === "string");
+  const replace = (...nodes) => {
+    const restore = holdFocus(host);
+    // The scoped list can be ready before the participation counts.
+    const browser = $("patient-browser"), active = document.activeElement;
+    const anchor = browser?.contains(active) ? visibleListAnchor(browser, [active], node => node) : null;
+    host.replaceChildren(...nodes);
+    anchor?.restore(active, scroller());
+    restore(host.querySelector("summary") || host.querySelector("button"));
+  };
   const load = async () => {
-    host.replaceChildren(el("span", "MCSの連携状況を確認中…", "hc-quiet"));
     try {
       const data = await api("hc/participation");
       if (!host.isConnected) return;
+      const counts = data?.unmeasured;
+      if (!validRows(data?.unlinked) || !validRows(data?.narrow) ||
+          !data.narrow.every(row => row.profession && Number.isSafeInteger(row.posts) && row.posts > 0) ||
+          !Object.keys(reasons).every(key => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)) {
+        throw new Error("集計に必要な情報が不足しています。");
+      }
       const unlinked = scopedRows(data.unlinked, "patient"), narrow = scopedRows(data.narrow, "patient");
-      const counts = data.unmeasured;
-      const missing = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"],
-        [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
-        .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
-      const expandable = unlinked.length || narrow.length;
+      const missing = Object.keys(reasons).filter(key => counts[key] > 0);
+      const describe = key => reasons[key] + counts[key] + "件";
+      const individuals = unlinked.length || narrow.length;
+      const expandable = individuals || missing.length > 1;
       host.classList.toggle("participation-empty", !expandable && !missing.length);
       const summary = el(expandable ? "summary" : "div", null, "participation-summary",
         chip(`MCS未連携 ${unlinked.length}人`, unlinked.length ? "warn" : "muted"),
         chip(`投稿が1職種 ${narrow.length}人`, narrow.length ? "warn" : "muted"));
       // The API reports exclusions for the entire directory, without identifiers to re-filter by unit.
-      if (missing.length) summary.append(el("span", `${hc.scope === "all" ? "" : "全体の"}集計外　${missing.join("・")}`));
+      const outside = hc.scope === "all" ? "集計外" : "全体の集計外";
+      if (missing.length) {
+        const total = missing.reduce((n, key) => n + counts[key], 0);
+        const note = missing.length === 1 ? describe(missing[0]) :
+          total + "件" + (counts.incomplete ? "（うち" + describe("incomplete") + "）" : "");
+        summary.append(el("span", outside + " " + note, "participation-missing"));
+      }
       const help = actionHelp("MCSの連携状況",
         `MCS未連携は、MCSと対応付けていない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
-      if (!expandable) {host.replaceChildren(summary, help); return;}
-      summary.append(el("span", "対象者", "participation-label", icon("chevron")));
+      if (!expandable) {replace(summary, help); return;}
+      const label = individuals ? (missing.length > 1 ? "対象者・内訳" : "対象者") : "内訳";
+      summary.append(el("span", null, "participation-label", el("span", label), icon("chevron")));
       const details = el("details", null, "", summary);
+      bindDisclosureEscape(details);
       details.ontoggle = () => {
         if (!details.open || details.children.length > 1) return;
+        if (missing.length > 1) details.append(el("div", null, "participation-reasons",
+          el("strong", outside + "の内訳"), missing.map(key => el("span", describe(key)))));
+        if (!individuals) return;
         const groups = el("div", null, "participation-groups");
         if (unlinked.length) groups.append(participationList(unlinked, "MCS未連携", patient => {
           const visit = patient.next_visit;
@@ -2694,10 +2254,16 @@ function unlinkedPatientsCard() {
         if (narrow.length) groups.append(participationList(narrow, "投稿が1職種", patient =>
           `直近${data.window_days || 30}日　${patient.profession}のみ ${patient.posts}件`));
         details.append(groups);
+        if (unlinked.length + narrow.length > PARTICIPATION_PAGE_SIZE) {
+          details.append(el("button", "対象者を閉じる", "text-button", {type: "button", onclick: () => {
+            details.open = false;
+            summary.focus();
+          }}, icon("chevron")));
+        }
       };
-      host.replaceChildren(details, help);
+      replace(details, help);
     } catch (error) {
-      host.replaceChildren(readProblem("MCSの連携状況を取得できませんでした。", error, load));
+      if (host.isConnected) replace(readProblem("MCSの連携状況を取得できませんでした。", error, load));
     }
   };
   load();
@@ -2954,8 +2520,7 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    sectionReads.context.cancel(); clearTimeline();
-    $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
+    clearTimeline(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");
@@ -2979,7 +2544,7 @@ async function showPatientsScreen(options = {}) {
   if (hc.patientSection === "board") return showPatientBoard();
   if (hc.patientSection === "links") return showLinkReview();
   if (options.newPatient) return showHcPatient(null);
-  if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section);
+  if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section, options.onShown);
   showDirectory();
 }
 function preparePatientScreen(options) {
@@ -3008,6 +2573,16 @@ function setScreen(key, options = {}) {
   key = resolved.screen; options = resolved.options;
   const {keep, position} = patientListTransition(key, options);
   const definition = resolved.definition || hcScreens.definition(key);
+  // Only this trip into the same chart has a way back. An explicit date or search takes precedence.
+  const origin = hc.mode === "patients" && patientChartOrigin(hc.patient);
+  if (origin && origin.screen === key) {
+    if (key === "today") options.noticeTarget = origin;
+    if (key === "visits" && !options.date && !options.searchTarget && !options.checkTarget && !options.todayTarget) {
+      options.date = origin.date;
+      options.chartTarget = origin;
+    }
+  }
+  hc.chartOrigin = key === "patients" && options.chartOrigin?.screen === hc.mode ? options.chartOrigin : null;
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   const previousPatient = hc.patient;
   const leavingChats = hc.mode === "chats" && key !== "chats";
@@ -3021,6 +2596,9 @@ function setScreen(key, options = {}) {
   ++state.patientRequest; ++hc.linkRequest; hcScreen();
   livePatientSearch.cancel(); stopPatientListRead(); stopPatientReads();
   state.project = null; closeDetail();
+  // A notification may show the MCS reader before its patient has been verified.
+  sectionReads.context.cancel(); $("patient-context").replaceChildren();
+  if (state.sideProject != null) loadSideStatus();
   scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
@@ -3030,20 +2608,23 @@ function setScreen(key, options = {}) {
   state.openPatient = null; state.patients = [];
   if (!keep) {
     ++hc.request;
+    hc.peopleRead = null;
     $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = ""; $("more-patients").hidden = true;
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
     $("patients").removeAttribute("aria-busy");
   } else markPatient(hc.patient);
-  document.body.dataset.listKind = kind;
   const sortPick = $("patient-sort");
-  if (["activity", "name"].includes(sortPick.value)) sortPick.value = kind === "unified" ? "name" : "activity";
+  if (document.body.dataset.listKind !== kind && ["activity", "name"].includes(sortPick.value)) {
+    sortPick.value = kind === "unified" ? "name" : "activity";
+  }
+  document.body.dataset.listKind = kind;
   const search = $("patient-search");
   clearSearchError(search);
   if (options.openRoom && !hc.enabled) search.value = "";
   search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
   syncPatientIdOption();
-  search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
+  search.placeholder = search.dataset.fullHint = kind === "mcs" ? "患者名・MCS ID" :
     kind === "unified" ? "氏名・かな・患者ID・MCS ID" : "氏名・かな・患者ID";
   search.setAttribute("aria-label", search.placeholder + "で検索");
   if (hc.enabled || hc.summary) renderScreenNav();
@@ -3051,13 +2632,25 @@ function setScreen(key, options = {}) {
   // A reload must not turn an unverified patient shortcut into an independent room link.
   else if (!options.invalidTarget) writeScreenHash({project: options.linked || options.info ? null : project});
   let listed;
+  shell.loadDirectory = null;
   if (kind === "mcs" && !options.item) {
     const reading = key !== "chats";
     listed = loadPatients(false, {project: reading ? project : null,
       selection: !reading || options.invalidTarget ? "none" : "first"});
   }
-  else if (!keep && (kind === "hc" || kind === "unified")) listed = loadHcPatients({position}).catch(fail);
+  else if (!keep && (kind === "hc" || kind === "unified")) {
+    const load = () => loadHcPatients({position}).catch(fail);
+    // A direct register link verifies its own patient. Fetch the hidden directory only on demand.
+    if (kind === "unified" && view === "unified" && hc.patient != null && options.tab === "edit") {
+      hc.people = [];
+      shell.loadDirectory = load;
+    } else listed = load();
+  }
+  // The MCS reader and the chat deck replace the panel directly, without mounting an hcMain page.
+  if (view === "mcs" || key === "chats") hc.page = null;
   const shown = definition.show({...options, project});
+  // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
+  if (options.focusHeading) $("patient-name").focus({preventScroll: true});
   // A unified directory is independent of the explicit room verified by openRoomTarget.
   // A linked action must run as soon as that room opens, before a later action can replace it.
   // In an MCS-only list the list read itself selects the room, so it must still finish first.
@@ -3090,12 +2683,22 @@ async function loadNotification(item) {
 // A notification opened in the current tab, or Back to its previous screen, only
 // changes the fragment. Our own replaceState calls never emit hashchange.
 function watchScreenLinks() {
+  installCareSearch();
   globalThis.addEventListener?.("hashchange", event => {
     if (event.newURL === location.href) restoreScreenFromHash({sameTab: true}).catch(fail);
   });
 }
 async function restoreScreenFromHash({sameTab = false} = {}) {
-  if (closingSession || printReturn) return;
+  if (closingSession) return;
+  // 「戻る」 while a sheet is open closes the sheet and stays: the address returns to the screen still shown beneath.
+  // A reread (「更新」, a restored connection) leaves an open sheet as it is.
+  if (printReturn) {
+    if (sameTab) {
+      if (hc.printSheet) hc.printSheet.shut();
+      else restorePrintAddress();
+    }
+    return;
+  }
   const params = hashParams();
   if (sameTab && !["item", "screen", "mode", "project", "patient", "id"].some(key => params.has(key))) return;
   const {screen, options} = hashScreenRequest(params);
@@ -3112,12 +2715,15 @@ async function restoreScreenFromHash({sameTab = false} = {}) {
   }
   return setScreen(screen, options);
 }
-function openPatientRoom(patient, room, target = "") {
+function linkedRoom(patient, room, target = "") {
   // Mirror the server's omission: a single room carries no project_ids key at all, so channelIds
   // can tell an omitted key apart from a corrupt one.
   const linked = {patient, target, project_id: room.project_id, kind: room.link_kind || room.kind};
   if (Object.hasOwn(room, "project_ids")) linked.project_ids = room.project_ids;
-  return openMcs(room.project_id, linked);
+  return linked;
+}
+function openPatientRoom(patient, room, target = "") {
+  return openMcs(room.project_id, linkedRoom(patient, room, target));
 }
 async function readPatientRoom(linked) {
   // This is a patient shortcut, not an independent MCS room selection. The link may have changed.
@@ -3133,8 +2739,21 @@ function openMcs(projectId, linked = null) {
   return setScreen("patients", {view: "mcs", project: projectId, linked, openRoom: true});
 }
 // Patient links always open the same information shown from the directory.
-function openPatient(patientId) {
-  return setScreen("patients", {patient: patientId, fromPatient: true});
+function openPatient(patientId, {back, ...options} = {}) {
+  if (back) options.chartOrigin = {...back, patientId, current: careScopeGuard()};
+  return setScreen("patients", {...options, patient: patientId, fromPatient: true});
+}
+function patientChartOrigin(patientId) {
+  const origin = hc.chartOrigin;
+  return origin && origin.patientId === patientId && origin.current() ? origin : null;
+}
+function awaitingChartReturn(origin) {
+  return origin.current() && canFocusCareReturn();
+}
+function canFocusCareReturn() {
+  // setScreen starts at the top. A touch scroll or a text selection need not move focus.
+  return canFocusCareTarget() && scroller().scrollTop < 2 &&
+    globalThis.getSelection?.()?.isCollapsed !== false;
 }
 // The selected screen is shown by style and exposed to assistive technology.
 function markMode(mode) {
@@ -3179,6 +2798,7 @@ async function initHomecare() {
   try {
     const sent = Date.now();
     const session = await api("session");
+    if (closingSession) return;
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.visitMap = session.visit_map === true;
     hc.routeState = session.route_state;
@@ -3194,6 +2814,8 @@ async function initHomecare() {
       hc.personalViewer = session.personal_viewer;
       hc.device = session.device || null;
       watchResidentSession(sent);
+      // On a shared workstation the initial idle limit can close and clear the document immediately.
+      if (closingSession) return;
     }
     const tools = $("viewer-tools");
     tools.hidden = !(hc.readOnly && hc.resident && hc.user);
@@ -3243,7 +2865,6 @@ async function initHomecare() {
     watchScreenLinks();
     $("hc-tools").hidden = false;
     installAccountMenu();
-    updateAccountMenu();
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
@@ -3255,6 +2876,8 @@ async function initHomecare() {
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));
       const change = () => {
         $("hc-actor").value = next;
+        dismissDirectoryReturn();
+        hc.chartOrigin = null;
         hc.actor = next ? Number(next) : null;
         updateAccountMenu();
         // Another operator: the chat deck forgets what the previous one read and saved.
@@ -3267,12 +2890,16 @@ async function initHomecare() {
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || !keepInput && (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
+      // Switching the operator also rebuilds the shared messages and tasks, including open editors.
+      const rebuild = !keepInput && ["office", "visits", "collab"].includes(hc.mode);
+      if (reloadPatient || rebuild && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }
       change();
     };
+    installQuickCreate();
+    updateAccountMenu();
     if (typeof startNotificationCenter === "function") startNotificationCenter();
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {
@@ -3296,7 +2923,12 @@ async function initHomecare() {
         await Promise.all([opening, choices]);
       } else await opening;
     }
+    // A ledger screen reads nothing that carries the collection status. The counts name the generation, so ask once
+    // now instead of leaving a failed collection unsaid until the first minute's check.
+    await pendingBadges?.done;
+    if (state.generation && !state.pipeline) await checkSnapshotGeneration();
   } catch (error) {
+    if (closingSession) return;
     patientUnavailable("画面を開けませんでした", "「更新」で読み直してください。");
     fail(error);
   }

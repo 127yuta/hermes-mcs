@@ -10,6 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 
+import inference_baseline
 import initial_import_state
 from message_observations import only_field_errors
 from mcs_util import RETRY_LATER_4XX, html_to_text, loads_dict, valid_hash
@@ -690,6 +691,8 @@ class LedgerCaptureMixin:
                        if changes.source_may_change else None)
         old_support = (dependency_loss.support_binding(self.db, m.project_id, m.message_id)
                        if changes.support_may_change else None)
+        old_extract = (inference_baseline.current_extraction(self.db, m.project_id, m.message_id)
+                       if changes.source_may_change else None)
         old_origin = None
         old_dependencies = None
         if changes.source_may_change and valid_hash(existing["content_hash"]):
@@ -705,6 +708,7 @@ class LedgerCaptureMixin:
         ocr_dependencies = (attachment_ocr.capture_dependencies_tx(self.db, message_id=m.message_id)
                             if changes.source_may_change else [])
 
+        witnesses = []
         self._write_message_tx(m, now, posted_ts, body_text, chash)
         self._save_message_metadata(m, source="capture", now=now, body_changed=changes.body_edited)
         if changes.source_may_change and old_binding != dependency_loss.source_binding(
@@ -719,11 +723,15 @@ class LedgerCaptureMixin:
                 dependency_loss.record_tx(self.db, old_dependencies)
             elif old_origin is not None:
                 dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
-            self._invalidate_message_derivatives_tx(m.message_id, m.project_id)
+            if old_extract is not None:
+                witnesses.extend(inference_baseline.retain_extraction_tx(self.db, m.project_id, old_extract))
+            witnesses.extend(self._invalidate_message_derivatives_tx(m.message_id, m.project_id))
         if existing is not None and (changes.body_edited or (
                 m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state)):
             initial_import_state.dirty_source_tx(self.db, m.project_id, m.message_id, now)
         attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
+        for witness in witnesses:
+            inference_baseline.verify_tx(self.db, witness)
         return int(existing is None)
 
     def _write_message_tx(self, m, now, posted_ts, body_text, chash):
@@ -822,10 +830,13 @@ class LedgerCaptureMixin:
             "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
         # Intake often has only thread projections. Avoid a no-op UPDATE
         # of the artifact store for every member of those same threads.
-        if self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
-                           (message_id, project_id)).fetchone():
-            self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
-                            + invalidation_scope, (message_id, project_id))
+        if not self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
+                               (message_id, project_id)).fetchone():
+            return []
+        witnesses = inference_baseline.retain_message_tx(self.db, project_id, message_id)
+        self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+                        + invalidation_scope, (message_id, project_id))
+        return witnesses
 
     def _save_message_metadata(self, m, *, source, now, body_changed=False) -> bool:
         metadata = {k: v for k, v in getattr(m, "metadata", {}).items()

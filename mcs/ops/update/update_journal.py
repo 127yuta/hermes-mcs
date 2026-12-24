@@ -34,6 +34,19 @@ def default_state() -> dict:
             "executed": {}, "applying": None}
 
 
+def record_reverted(state, applied, now):
+    """Retire only the confirmed rollback's pending check, preserving both command receipts."""
+    reverted = applied[-1]
+    state["applied"] = applied[:-1]
+    state.setdefault("attempts", {})[reverted.get("tag") or "?"] = {"result": "rolled_back", "at": now}
+    cid = reverted.get("command_id")
+    if not reverted.get("sha") or not isinstance(cid, str) or not cid:
+        return
+    receipt = state.get("executed", {}).get(cid)
+    if isinstance(receipt, dict) and receipt.get("result") == "applied" and receipt.get("postcheck") == "pending":
+        receipt["postcheck"] = "rolled_back"
+
+
 def release_ref_digest(reference):
     if not valid_release_ref(reference):
         raise ValueError('invalid_release_reference')

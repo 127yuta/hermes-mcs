@@ -516,3 +516,19 @@ def test_pipeline_status_names_a_room_gone_from_mcs_apart_from_a_fetch_gap(tmp_p
         assert local_chat_view._pipeline_status(view)["collection_state"] == "partial"
     finally:
         view.close()
+
+
+def test_kept_snapshot_parts_stay_bounded_within_one_generation(tmp_path):
+    """Each launch scope keeps its own snapshot part. The limit applies to them all, so old ones are dropped."""
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    view = mcs_view.View(_publish(tmp_path, build))
+    try:
+        for project in range(1, 8):
+            local_chat_view._pipeline_status(view, {project})
+        kept = [key[0] for key in local_chat_view._CACHE[view.meta["generation_id"]] if type(key) is tuple]
+        for group in ("pipeline-snapshot", "pipeline-status"):
+            assert 1 <= sum(name.startswith(group) for name in kept) <= 4
+    finally:
+        view.close()

@@ -459,16 +459,20 @@ def latest_artifact_row(db, kind: str, project_id, message_id):
                       (kind, project_id, message_id)).fetchone()
 
 
-def current_artifact(db, kind: str, message_id: int, fp: str, policy=None, *, include_model=False):
+def current_artifact(db, kind: str, message_id: int, fp: str, policy=None, *,
+                     include_model=False, min_artifact_id=None):
     """Latest artifact of `kind` for `message_id` whose meta fingerprint
     still matches the live input — older generations stay recorded as
     history but are never 'current' (AT-035/056). An interpretation result
     is current only while its producer is accepted (producer_current); the
-    latest matching row decides, never an older one behind it."""
+    latest matching row decides, never an older one behind it. A restart
+    boundary applies to that same matching row, including its policy."""
     found = _latest_matching(db, kind, message_id, fp, policy)
     if found is None:
         return None
     r, meta = found
+    if min_artifact_id is not None and r["artifact_id"] < min_artifact_id:
+        return None
     if not producer_current(kind, r["model"] if "model" in r.keys() else None, meta):
         return None
     content = loads_dict(artifact_content.json_text(r["content"]))

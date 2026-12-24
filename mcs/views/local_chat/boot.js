@@ -37,15 +37,19 @@ $("board-expand").onclick = () => {
   $("board-expand").focus({preventScroll: true});
 };
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.target?.closest?.("dialog[open]")) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
-  if (document.body.classList.contains("list-open")) shell.openList(false);
-  else if ($("detail").classList.contains("open")) closeDetailByReader();
+  if (document.body.classList.contains("list-open")) {
+    // Closing the drawer must not also clear a native search field behind it.
+    if (event.target === $("patient-search")) event.preventDefault();
+    shell.openList(false);
+  } else if ($("detail").classList.contains("open")) closeDetailByReader();
   else if (typeof chatEscape === "function" && chatEscape(event)) return;
   else if (document.body.classList.contains("board-reading") && !document.querySelector('dialog[open], [aria-modal="true"]')
-      && !event.target.closest("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
+      && !event.target?.closest?.("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
@@ -57,11 +61,11 @@ $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
-function togglePatientContext() {
+function togglePatientContext({expand = false} = {}) {
   const context = $("patient-context");
   const details = context.querySelector(".context-records");
-  if (details?.dataset.compact) {
-    details.open = !details.open;
+  if (details && (expand || details.dataset.compact)) {
+    details.open = expand || !details.open;
     if (!details.open) return;
   }
   const target = context.querySelector(".context-brief, summary, button") || context;
@@ -151,7 +155,9 @@ function recordHeading(title, identity) {
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
     const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
     const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
-    const short = Boolean(longSheetName || tall && (wrapped(title) || wrapped(identity)));
+    // Folding only shortens the title. A date or ID wrapping on its own stays
+    // fully visible and does not need a disclosure over a single-line title.
+    const short = Boolean(longSheetName || tall && wrapped(title));
     group.classList.toggle("short-heading", short);
     if (!short && document.activeElement === display) title.focus({preventScroll: true});
     display.hidden = !short;
@@ -164,7 +170,7 @@ function recordHeading(title, identity) {
 const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 1199px) and (min-height: 601px) and (any-pointer: coarse)");
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "reader-age", "pipeline-band", "view-bar"].map($);
-  const directoryTools = $("directory-tools"), patientForm = $("patient-form");
+  const directoryTools = $("directory-tools"), patientForm = $("patient-form"), patientSearch = $("patient-search");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
@@ -174,41 +180,72 @@ if (globalThis.ResizeObserver) {
     const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
-    for (const strip of [tabs, $("timeline-panel").querySelector(".profile-tabs")]) {
-      if (!strip || strip.scrollWidth <= strip.clientWidth) continue;
-      const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
-      if (selected) revealTab(strip, selected, 8);
+    const panel = $("timeline-panel");
+    for (const strip of [tabs, panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+      if (!strip) continue;
+      if (strip.scrollWidth > strip.clientWidth) {
+        const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
+        if (selected) revealTab(strip, selected, 8);
+      }
+      strip.updateSelectionLabel?.();
     }
     // Keep just the patient tabs below the name. The demographics above them
     // can scroll away, and short windows need space to read more than a few lines.
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // Preserve the full accessible label even when only the shorter hint fits beside the search button.
+    if (body.dataset.listKind === "unified" && patientSearch.dataset.fullHint && patientSearch.offsetWidth) {
+      const hintWidth = (patientSearch.offsetWidth - 60) / font; // 12px + 46px padding and the border.
+      const hint = hintWidth < 7.5 ? "氏名・ID" : hintWidth < 14.5 ? "氏名・かな・ID" : patientSearch.dataset.fullHint;
+      if (patientSearch.placeholder !== hint) patientSearch.placeholder = hint;
+    }
     const measured = blocks.map(node => node === blocks[1] ? Math.max(node.offsetHeight, node.scrollHeight || 0) : node.offsetHeight);
     const room = innerHeight - measured.reduce((sum, height) => sum + height, 0);
     const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);
-    // A tablet's navigation and bell sit above the name, so they stay too. On a
-    // touch screen, the record tabs and search stay below the name.
-    const site = $("site-header").offsetHeight, stuck = flow && touchTablet?.matches ? site : 0;
-    const controls = reading && (compact || stuck) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
+    // On phones keep search and compose within reach only if at least half the
+    // visible screen is left for the record. Count both rows of a wrapped header.
+    const site = $("site-header").offsetHeight, tablet = touchTablet?.matches;
+    const controls = reading && (compact || tablet) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
     const height = controls ? controls.offsetHeight - prefix : 0;
+    const viewport = globalThis.visualViewport;
+    const visible = viewport?.scale === 1 ? Math.min(innerHeight, viewport.height) : innerHeight;
+    const fits = compact && visible - site - heading - height - navHeight >= Math.max(16 * font, visible / 2);
+    const stuck = flow && (tablet || fits) ? site : 0;
     const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
-      if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
+      if (rootStyle.getPropertyValue(name) === value + "px") return false;
+      rootStyle.setProperty(name, value + "px");
+      return true;
     };
     setHeight("--mobile-nav-height", navHeight);
     setHeight("--site-height", site);
+    // The keyboard can cover the inline composer without resizing its scroll area.
+    const inset = Math.max(0, Math.round(innerHeight - visible - Math.max(0, viewport?.offsetTop || 0)));
+    const insetChanged = setHeight("--keyboard-inset", inset);
+    if (insetChanged && inset && document.activeElement?.closest(".collab-form"))
+      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+    // A modal search owns its own viewport. Leave the directory behind it in place.
+    const keyboard = directoryKeyboardOpen() && !document.activeElement?.closest('dialog, [aria-modal="true"]');
+    body.classList.toggle("directory-keyboard", Boolean(keyboard));
+    const shortDirectory = Boolean(keyboard && visible - heading < 14 * font && !$("patient-filters").open);
+    body.classList.toggle("short-directory", shortDirectory);
+    const fixedHeading = shortDirectory && scroller() !== panel ? 0 : heading;
     // Offsets from the top of the viewport: the name row, then the pinned rows below it.
     setHeight("--head-top", stuck);
-    setHeight("--name-height", stuck + heading);
-    setHeight("--patient-heading", stuck + heading + (pinned ? height : 0));
-    body.classList.toggle("pin-site", Boolean(stuck));
+    setHeight("--name-height", stuck + fixedHeading);
+    setHeight("--patient-heading", stuck + fixedHeading + (pinned ? height : 0));
+    if (body.classList.contains("pin-site") !== Boolean(stuck)) {
+      keepReadingPosition(() => body.classList.toggle("pin-site", Boolean(stuck)));
+    }
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
-    const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
+    const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
+      innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font));
     body.classList.toggle("pin-directory", Boolean(pinTools));
-    setHeight("--directory-pin", pinTools ? toolsHeight : 0);
+    const pinChanged = setHeight("--directory-pin", pinTools ? toolsHeight : 0);
+    if (keyboard && (insetChanged || pinChanged)) revealDirectorySearch();
     for (const row of [bar, sub]) {
       if (row.classList.contains("pinned") === (pinned === row)) continue;
       keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));
@@ -261,6 +298,8 @@ if (globalThis.ResizeObserver) {
     headingText.observe($(id), {childList: true});
   }
   window.addEventListener("resize", () => {resizing = true; scheduleFit();});
+  // An on-screen keyboard can shrink only the visual viewport.
+  globalThis.visualViewport?.addEventListener("resize", scheduleFit);
 }
 function clearSearchError(input = $("message-search")) {
   if (input.getAttribute("aria-invalid") === "true") {
@@ -312,35 +351,54 @@ const livePatientSearch = bindDebouncedSearch($("patient-search"),
   () => listedQuery != null && samePatientQuery(listedQuery) ? listedQuery : null,
   () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : loadHcPatients({searchMode: "input"}),
   {delay: 120, enabled: remotePatientPreview});
-// Arrow keys move focus only. Opening a record still takes a separate click or Enter.
-$("patient-browser").addEventListener("keydown", event => {
-  if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      livePatientSearch.composing() || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const list = $("patients"), search = $("patient-search"), down = event.key === "ArrowDown";
-  if (list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&
+// Clearing text is an edit, not a submission: keep the other filters and
+// never open a patient merely because one row remains.
+clearPatientSearch(() => previewPatientSearch() ?? livePatientSearch(), $("clear-patient-search"));
+bindDisclosureEscape($("patient-filters"), $("patient-browser"));
+// A late refresh or a reflow can put a different row under a finger. Match the
+// exact control, without retaining a detached row or any of its patient data.
+{
+  const list = $("patients"), notice = $("patient-moved");
+  let pressed = null;
+  list.addEventListener("pointerdown", event => {
+    if (event.isPrimary === false) return;
+    pressed = new WeakSet([event.target.closest("button") || list]);
+  }, true);
+  list.addEventListener("pointercancel", event => {if (event.isPrimary !== false) pressed = null;}, true);
+  list.addEventListener("click", event => {
+    const start = pressed, button = event.target.closest("button");
+    pressed = null;
+    if (!button) return;
+    // Keyboard and assistive activation have no pointer sequence.
+    if (!start || start.has(button) || (!event.detail && !event.pointerType)) {notice.hidden = true; return;}
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    notice.hidden = false;
+    notice.focus({preventScroll: true});
+    notice.scrollIntoView({block: "nearest"});
+  }, true);
+}
+bindDirectoryArrows($("patient-browser"), (current, down) => {
+  const list = $("patients"), search = $("patient-search");
+  if (livePatientSearch.composing() || list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&
       (listedQuery == null || !samePatientQuery(listedQuery)))) return;
-  let target;
-  if (event.target === search && down) target = list.querySelector(".patient");
-  else if (list.contains(event.target) && event.target.matches(".patient")) {
-    const row = down ? event.target.nextElementSibling : event.target.previousElementSibling;
-    if (row?.matches(".patient")) target = row;
-    else if (!down) target = search;
+  if (current === search && down) return list.querySelector(".patient");
+  if (list.contains(current) && current.matches(".patient")) {
+    const row = down ? current.nextElementSibling : current.previousElementSibling;
+    if (row?.matches(".patient")) return row;
+    if (!down) return search;
   }
-  if (!target) return;
-  event.preventDefault();
-  target.focus({preventScroll: true});
-  target.scrollIntoView({block: "nearest", inline: "nearest"});
-});
+}, patientRowBlock);
 $("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
 $("patient-form").onsubmit = event => {
   event.preventDefault();
   if (event.isComposing || livePatientSearch.composing()) return;
   livePatientSearch.cancel();
-  // Explicit Search can dismiss a software keyboard without selecting a
-  // patient. Keep focus inside the drawer and leave the query intact.
+  // An explicit Search can release the keyboard in the drawer and in the full directory.
+  // Keep the query intact and never focus a patient just because only one match remains.
   const input = $("patient-search"), sidebar = $("sidebar");
-  if (document.activeElement === input && sidebar.contains(input) &&
-      (sidebar.classList.contains("fit-viewport") || globalThis.matchMedia?.("(pointer: coarse)").matches)) {
+  if (document.activeElement === input && (sidebar.contains(input) || document.body.dataset.directory) &&
+      (sidebar.classList.contains("fit-viewport") || directoryKeyboardOpen() || globalThis.matchMedia?.("(pointer: coarse)")?.matches)) {
     $("patient-form").querySelector(".search-submit").focus({preventScroll: true});
   }
   return submitPatientSearch();
@@ -358,6 +416,15 @@ $("clear-search").onclick = () => leaveRequestPage(() => {
 });
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetailByReader;
+$("detail").addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.defaultPrevented || event.repeat ||
+      event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      $("detail-hits").hidden || !event.target.matches("mark, #close-detail, #hit-previous, #hit-next")) return;
+  const button = $(event.key === "ArrowLeft" ? "hit-previous" : "hit-next");
+  if (button.getAttribute("aria-disabled") !== "false") return;
+  event.preventDefault();
+  button.click();
+});
 $("refresh").onclick = () => leaveEditors(document.body, () => {
   // The chat deck keeps its columns, positions and reading state across a refresh.
   if (hc.mode === "chats" && typeof refreshChatDeck === "function") {refreshChatDeck(); return;}
@@ -365,10 +432,12 @@ $("refresh").onclick = () => leaveEditors(document.body, () => {
 }, {reloading: true});
 function applyPatientFilters() {
   const kind = document.body.dataset.listKind;
-  if (kind === "unified") loadHcPatients({searchMode: "input"});
-  else if (kind === "mcs") loadPatients(false, {selection: "none"});
+  let read;
+  if (kind === "unified") read = loadHcPatients({searchMode: "input"});
+  else if (kind === "mcs") read = loadPatients(false, {selection: "none"});
   else return;
   writeScreenHash();
+  return read;
 }
 for (const id of ["patient-sort", "patient-filter", "patient-station"]) $(id).onchange = applyPatientFilters;
 $("reset-filters").onclick = () => {

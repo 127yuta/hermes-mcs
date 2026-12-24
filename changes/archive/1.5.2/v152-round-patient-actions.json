@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "施設巡回で患者ごとの操作をまとめました",
+  "summary": "巡回中の患者名と操作を同じまとまりで表示します。狭い画面では患者名の下に「用件・集金」「タスク作成」「チャットを開く」を並べ、文字を大きくすると縦に切り替えます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "キーボードで前の患者に戻ったときに、固定した日付の下に氏名が隠れにくくなりました。",
+    "訪問の「用件・集金」と「タスク作成」の読み上げ名に患者名、患者IDと訪問日時を加えました。巡回内で同じ患者の訪問が重複する場合は訪問番号も読み上げます。",
+    "利用できる操作、タスク作成時に引き継ぐ訪問、集金の記録方法に変更はありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/pharmacy_visit_tasks.js",
+    "mcs/views/local_chat/homecare.css"
+  ],
+  "meaning_contract": "unchanged"
+}

@@ -7,6 +7,44 @@ const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2Post, a
 const {direct, collected} = require("../registry");
 
 // ---------- 波3 (C5: A2-18・A2-19・A3-1〜A3-10, #1061〜#1072): focus, entries and small gaps, each run through collectCheck ----------
+function checkChatAnchorLayout() {
+  const frames = [], previous = sandbox.requestAnimationFrame;
+  const posts = new Element("div"), card = new Element("article");
+  card.className = "post";
+  card.dataset.message = "101:7";
+  document.body.append(posts);
+  posts.append(card);
+  const cs = {postsEl: posts}, anchor = {message: card.dataset.message, delta: -14};
+  let before = 146;
+  posts.getBoundingClientRect = () => ({top: 91});
+  card.getBoundingClientRect = () => ({top: 91 + before - posts.scrollTop});
+  const restore = a1Run("chatRestoreAnchor");
+  try {
+    sandbox.requestAnimationFrame = callback => frames.push(callback);
+    for (const mode of ["layout", "scroll", "touch", "remount", "hide"]) {
+      before = 146;
+      cs.postsEl = posts;
+      cs.el = new Element("section");
+      assert.equal(restore(cs, anchor), true);
+      assert.equal(posts.scrollTop, 160);
+      frames.shift()();
+      before += 93; // a preceding card acquired its actual height
+      if (mode === "scroll") posts.scrollTop = 164;
+      if (mode === "touch") a1Run("chatUserMoved")(cs);
+      if (mode === "remount") cs.postsEl = new Element("div");
+      if (mode === "hide") cs.el.classList.add("chat-col-hidden");
+      frames.shift()();
+      assert.equal(posts.scrollTop, mode === "layout" ? 253 : mode === "scroll" ? 164 : 160, mode);
+      assert.equal(frames.length, 0);
+      assert.equal(cs.pendingAlign, null);
+    }
+  } finally {
+    posts.remove();
+    if (previous === undefined) delete sandbox.requestAnimationFrame;
+    else sandbox.requestAnimationFrame = previous;
+  }
+}
+
 async function checkChatColumnWidth() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -742,6 +780,17 @@ async function checkChatC5EntriesEverywhere() {
     filters.listeners.keydown(escape);
     assert.equal(filters.hidden, true);
     assert.equal(document.activeElement, toggle);
+    toggle.onclick({detail: 0});
+    assert.equal(document.activeElement.dataset.filter, "all");
+    filters.listeners.keydown({...escape, keyCode: 229});
+    assert.equal(filters.hidden, false, "a composing Escape is for the input method");
+    filters.querySelector(".chat-filter-done").onclick();
+    assert.equal(filters.hidden, true);
+    assert.equal(document.activeElement, phone.querySelector(".chat-col-posts"));
+    toggle.onclick();
+    toggle.listeners.keydown(escape);
+    assert.equal(filters.hidden, true);
+    assert.equal(document.activeElement, toggle);
     const expand = phone.querySelector(".chat-read-toggle");
     const name = phone.querySelector(".chat-col-title-button");
     assert.equal(expand.hidden, false);
@@ -866,4 +915,5 @@ module.exports = [
   collected("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder),
   collected("A3-10 checkChatC5Wording", checkChatC5Wording),
   direct(checkChatColumnWidth),
+  direct(checkChatAnchorLayout),
 ];

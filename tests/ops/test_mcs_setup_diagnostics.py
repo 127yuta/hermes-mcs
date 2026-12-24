@@ -45,7 +45,9 @@ def test_check_explicit_jev_mode_without_private_key_is_a_warning(monkeypatch):
     monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack", "semantic": {"mode": "shadow", "project_ids": [1]}})
-    assert any("no_api_key" in w for w in warnings)
+    assert [w for w in warnings if "no_api_key" in w] == [
+        "TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。意味解析はJevなしで続けます。"
+        "Jevでも確認する場合だけ、キーを登録してください。エラーコード: no_api_key"]
     assert not any("no_api_key" in e for e in errors)
 
 
@@ -703,6 +705,17 @@ def test_check_runtime_nothing_installed_only_warns(monkeypatch, tmp_path):
     assert any("org.mcs.recovery" in w and "未導入" in w
                for w in warnings)
     assert any("ローカルAIの常駐設定がありません" in w for w in warnings)
+
+
+def test_check_runtime_accepts_an_ai_server_the_install_left_to_the_operator(monkeypatch, tmp_path):
+    """--no-llm records that the AI server runs elsewhere, so its missing agent is
+    the recorded choice. The recovery watchdog was not declined and still warns."""
+    _runtime_darwin(monkeypatch, tmp_path)
+    errors, warnings = service_runtime_gate.check_runtime(
+        {'hermes_bin': '/x', 'install_args': ['--no-llm']}, paths=mcs_setup._service_paths())
+    assert errors == []
+    assert not any("ローカルAIの常駐設定がありません" in w for w in warnings)
+    assert any("org.mcs.recovery" in w and "未導入" in w for w in warnings)
 
 
 def test_check_runtime_recovery_watchdog(monkeypatch, tmp_path):

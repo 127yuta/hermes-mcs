@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "処方の受付を開くと患者名と注意事項から確認できるように",
+  "summary": "処方の受付を開いたときは、患者名やアレルギーなどを確認してから入力に進めます。長い処方を表で見るときも、目次の下に列の見出しが残ります。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "入力欄と確認欄が縦に並ぶ場合は、入力欄の後に登録ボタンが出ます。「確認欄へ」と「処方日へ戻る」で、保存せずに移動できます。",
+    "画面の幅が699px以下の場合は、これまでどおり新規登録の操作を隠します。登録時の確認や権限の条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/homecare.js", "docs/guides/LOCAL_CHAT.md"]
+}

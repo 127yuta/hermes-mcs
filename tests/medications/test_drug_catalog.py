@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 import drug_catalog
+from mcs_util import search_fold
 from medications_testkit import DOCUMENT, _source_document
 
 
@@ -63,6 +64,22 @@ def test_lookup_by_code_and_unknown(tmp_path):
     cfg = _cfg(tmp_path, _with_products())
     assert drug_catalog.lookup(cfg, "900000001")["name"] == "架空製品錠5mg"
     assert drug_catalog.lookup(cfg, "999999999") is None
+
+
+def test_listed_product_matches_only_its_own_approved_metadata(tmp_path):
+    cfg = _cfg(tmp_path, _with_products())
+    find, status = drug_catalog.listed_product_matcher(cfg, "架空ブランド 5mg")
+    assert status == "active"
+    assert find("mhlw_medicine", "900000002", "旧名")["unit"] == "錠"
+    assert find("mhlw_material", "900000002", "旧名") is None
+    assert find("mhlw_medicine", "900000001", "架空ブランド 5mg") is None
+    unapproved = _cfg(tmp_path, _with_products(), approved=False)
+    find, status = drug_catalog.listed_product_matcher(unapproved, "5mg")
+    assert status == "unapproved"
+    assert find("mhlw_medicine", "900000002", "旧名") is None
+    assert find("mhlw_medicine", "900000002", "合成 2.5mg") is None
+    assert find("mhlw_medicine", "900000002", "合成 5.0mg") == {
+        "name": "合成 5.0mg", "unit": "", "generic_name": None, "in_master": None}
 
 
 def test_product_without_metadata_keeps_its_official_code(tmp_path):
@@ -145,6 +162,17 @@ def test_search_units_of_identically_named_products_and_compound_strengths(tmp_p
     assert _codes(drug_catalog.search(cfg, "見本液 0.50%")) == ["900000114"]
     assert drug_catalog.search(cfg, "見本液 5%") == []
     assert len(drug_catalog.lookup_names(cfg, ["見本液"])["見本液"]) == 4
+
+
+def test_spaces_join_a_strength_to_its_own_unit_and_preserve_leading_decimal_points(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([
+        ("900000121", "架空液15mg/5mL"), ("900000122", "架空液5mg/10mL"),
+        ("900000123", "架空液.5mg"), ("900000124", "架空液0.50mg")]))
+    for query in ("5 mg", "５　ｍｇ", "5.00 mg", "架空液5 mg/10 mL"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000122"], query
+    assert _codes(drug_catalog.search(cfg, "5 ml")) == ["900000121"]
+    for query in (".5mg", "0.5 mg", "．５０ｍｇ"):
+        assert sorted(_codes(drug_catalog.search(cfg, query))) == ["900000123", "900000124"], query
 
 
 def test_a_number_shorter_than_four_digits_is_a_strength_never_a_code_head(tmp_path):
@@ -260,3 +288,20 @@ def test_grouped_strength_requires_complete_thousands(tmp_path):
         assert _codes(drug_catalog.search(cfg, query)) == ["900000001"]
     assert drug_catalog.search(cfg, "150mg") == []
     assert drug_catalog.search(cfg, "500") == []
+
+
+@pytest.mark.parametrize("query,text,marked", [
+    ("5mg", "合成15mg・2.5mg・５．０ｍｇ・5mg/10mL", ["５．０ｍｇ", "5mg"]),
+    ("5 mg", "𠮷薬５．００㎎", ["５．００㎎"]),
+    ("5mg/10ml", "合成液５ｍｇ／１０ｍＬ", ["５ｍｇ／１０ｍＬ"]),
+    ("1,005mg", "合成1005mg 005mg", ["1005mg"]),
+    (".5g", "合成０．５g 5g", ["０．５g"]),
+    ("ｶﾞﾗｽ 5", "見本ガラス15・ｶﾞﾗｽ5", ["ガラス", "ｶﾞﾗｽ5"]),
+    ("5mg", "合成15mg", []), ("5mg", "", [])])
+def test_highlight_marks_whole_amounts_in_the_displayed_spelling(query, text, marked):
+    found = drug_catalog.amount_highlight(query).spans(text, search_fold)
+    assert [text[start:end] for start, end in found] == marked
+
+
+def test_a_search_without_a_number_has_no_amount_highlight():
+    assert drug_catalog.amount_highlight("合成錠") is None

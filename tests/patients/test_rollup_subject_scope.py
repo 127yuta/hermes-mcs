@@ -251,6 +251,30 @@ def test_scope_prefix_scans_stay_within_the_sentence(heading_scans, monkeypatch)
     assert clinical_scope.source_axes(conditional, start, start + len("受診"))[1] == "conditional"
 
 
+def test_sentence_index_matches_each_prefix_including_decimal_and_enumeration_boundaries():
+    body = "昨日の体温38.5℃；今朝は37．8℃、1. 本人に確認。2.5錠; 1．症状なし！\n体温36.昨日も同じ。"
+    marks = clinical_scope._scope_puncts(body)
+    for stops, separators in ((marks.sentences, r"[。！？!?;；\n]"), (marks.measurements, r"[。！？!?\n]")):
+        for start in range(len(body)):
+            expected = max((m.end() for m in re.finditer(
+                rf"{separators}|{clinical_scope._PERIOD_BREAK}", body[:start])), default=0)
+            assert clinical_scope._sentence_start(body, start, stops) == expected
+
+
+def test_one_person_scan_serves_distinct_generations_names_and_signature_rules():
+    body = "担当看護師：合成さん\n本人は咳あり。合成さんの血圧は120/80。"
+    start = body.index("血圧")
+    clinical_scope._owner_spans.cache_clear()
+    clinical_scope._scope_events.cache_clear()
+    for version in (11, 12, 13):
+        for provider_fields in (False, True):
+            for name, expected in ((None, "unknown"), ("合成", "patient")):
+                assert clinical_scope._source_scope_axes(
+                    body, start, start + 2, patient_name=name, provider_fields=provider_fields,
+                    axis_version=version)[0] == expected
+    assert clinical_scope._owner_spans.cache_info().misses == 1
+
+
 def test_unlocated_item_stops_at_first_non_patient_clause(monkeypatch):
     original, calls = clinical_scope.patient_source_scope, []
 

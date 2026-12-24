@@ -39,6 +39,130 @@ def test_span_scope_inherits_person_and_qualifiers_without_reporter_mask(body, q
     assert clinical_scope.patient_source_scope(body, start, start + len(quote)) == scope
 
 
+@pytest.mark.parametrize("body", [
+    "妻の２０２６／９／１９測定でＳｐＯ２ ８８％。",
+    "合成例乙さんの２０２６／９／１９測定でＳｐＯ２ ８８％。",
+    "昨日はＳｐＯ２ ８８％でした。",
+    "本人のＳｐＯ２ ８８％なら連絡してください。",
+    "本人のＳｐＯ２ ９８％で安定。",
+    "本人のＳｐＯ２ ８８％は誤記です。",
+])
+def test_full_width_cue_alone_cannot_release_a_held_high(body):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    facts = {"urgency": "high", "urgency_evidence": [body[-25:]]}
+    details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
+    assert details["source"] is None and details["held"] and details["verdict"] == "unclear"
+
+
+@pytest.mark.parametrize("body,clinical", [
+    ("ＳｐＯ２ ８８％は誤記です、書類を至急確認してください。", False),
+    ("ＳｐＯ２＝８８％は誤記です、書類を至急確認してください。", False),
+    ("血圧の記載は誤りです、書類を至急確認してください。", False),
+    ("本人が呼吸困難です、至急確認してください。", True),
+    ("本人の呼吸がない、至急確認してください。", True),
+    ("本人の呼吸数は、未確認です、書類を至急確認してください。", False),
+    ("本人の呼吸の記録がありません、書類を至急確認してください。", False),
+    ("本人の呼吸停止はありません、書類を至急確認してください。", False),
+    ("SpO2 88%は未確認です、書類を至急確認してください。", False),
+    ("SpO2 88%の記録は未確認です、書類を至急確認してください。", False),
+    ("SpO2 88%は測定不能です、書類を至急確認してください。", False),
+    ("SpO2は、88%は誤記です、書類を至急確認してください。", False),
+    ("SpO2 88%、血圧120/80、訂正します、書類を至急確認してください。", False),
+    ("血圧120/80は誤記です、書類を至急確認してください。", False),
+    ("ＳｐＯ２ ８８％、書類を至急確認してください。", True),
+    ("SpO2 88%は誤記です、本人が急変、至急確認してください。", True),
+])
+def test_urgent_request_requires_an_independent_or_confirmed_clinical_cue(body, clinical):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    rule = rules_message.extract_message(body, "2026-09-20")
+    assert rule["urgency"] == "high"
+    for origin, facts in (("rule", {}), ("llm", {"urgency": "high", "urgency_evidence": [body]})):
+        details = clinical_urgency.message_urgency_details(
+            object(), 1, facts=facts, rule=rule, source=source, extraction=None)
+        assert details["source"] == (origin if clinical else None)
+        assert details["kind"] == ("clinical" if clinical else "request")
+        assert details["held"] == (origin == "llm" and not clinical)
+        assert details["reasons"] and details["reasons"][0] in body
+
+
+@pytest.mark.parametrize("body,quote", [
+    ("本人のＳｐＯ２ ８８％は誤記です。", "ＳｐＯ２"),
+    ("本人のＳｐＯ２ ８８％は誤記です。", "ＳｐＯ２ ８８％"),
+    ("本人のＳｐＯ２＝８８％は誤記です。", "ＳｐＯ２"),
+    ("本人のSpO2 = 88%は未確認です。", "SpO2 = 88%"),
+    ("本人のSpO2 88%ならびに、血圧の記載は誤りです。", "本人のSpO2 88%ならびに、血圧の記載は誤りです。"),
+    ("今朝のSpO2 88%、午後のSpO2 98%も誤記です。", "今朝のSpO2 88%"),
+    ("今朝のSpO2 88%、午後のSpO2 98%も、誤記です。", "今朝のSpO2 88%"),
+    ("今朝のSpO2 88%、午後のSpO2 98%も未確認です。", "今朝のSpO2 88%"),
+    ("本人のSpO2 88%。先ほどのSpO2は誤記です。", "SpO2 88%"),
+    ("本人のSpO2 88%、未確認です。", "SpO2 88%"),
+    ("本人のＳｐＯ２ ９８％で安定。", "ＳｐＯ２"),
+    ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。", "朝のSpO2 88%"),
+    ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。", "SpO2 88%"),
+    ("朝のSpO2 88%、夕方のSpO2 88%は両方とも誤記です。", "朝のSpO2 88%"),
+    ("朝のSpO2 88%と、夕方のSpO2 88%は誤記です。", "朝のSpO2 88%"),
+    ("朝のSpO2 88%を実測しました。夕方の記録で先ほどのSpO2が誤記と判明しました。", "朝のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。先ほどの数値を訂正します。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。先ほどの記録を訂正します。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。先ほどの値に誤りがありました。", "夕方のSpO2 88%"),
+    ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。体温36℃。先ほどのSpO2は誤記です。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。夕方の分を訂正します。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。88%は未確認です。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。これも誤記です。", "夕方のSpO2 88%"),
+])
+def test_short_urgency_evidence_does_not_hide_a_retraction(body, quote):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    facts = {"urgency": "high", "urgency_evidence": [quote]}
+    details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
+    assert details["source"] is None and details["held"] and details["verdict"] == "unclear"
+
+
+@pytest.mark.parametrize("body,confirmed", [
+    ("本人の呼吸がありません。", True),
+    ("本人の自発呼吸なし。", True),
+    ("本人の呼吸がない。呼吸数は未確認です。", True),
+    ("本人の呼吸がない。血圧の記載は誤りです。", True),
+    ("本人の呼吸がない場合は連絡してください。", False),
+    ("本人の呼吸がないかもしれません。", False),
+    ("本人の呼吸がありませんか？", False),
+    ("本人の呼吸がないわけではありません。", False),
+    ("本人の呼吸がない。先ほどの記載は誤りです。", False),
+    ("昨日は本人の呼吸がない。", False),
+    ("母の呼吸がない。", False),
+    ("本人の無呼吸なし。", False),
+    ("本人の呼吸数がありません。", False),
+    ("本人の呼吸数は未確認です。", False),
+    ("本人の呼吸数は正常です。", False),
+    ("本人の呼吸困難なし。", False),
+    ("本人の呼吸停止の記録は誤りです。", False),
+])
+def test_breathing_report_uses_the_source_predicate_even_for_a_short_quote(body, confirmed):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    for quote in (body, body.split("。")[0]):
+        facts = {"urgency": "high", "urgency_evidence": [quote]}
+        details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
+        assert details["source"] == ("llm" if confirmed else None)
+        assert details["held"] == (not confirmed)
+    if body.count("呼吸") == 1:
+        assert clinical_urgency.clinical_urgency_quote("呼吸", body=body) is confirmed
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("本人のＳｐＯ２ ９８％で安定 妻の２０２６／９／１９測定でＳｐＯ２ ８８％。", None),
+    ("本人のＳｐＯ２＝９８％で安定 妻の２０２６／９／１９測定でＳｐＯ２＝８８％。", None),
+    ("本人のＳｐＯ２ ８８％ 妻の２０２６／９／１９測定でＳｐＯ２ ９８％で安定。", "本人のＳｐＯ２ ８８％"),
+    ("妻の２０２６／９／１９測定でＳｐＯ２ ９８％で安定 合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。",
+     "合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。"),
+])
+def test_a_dated_owner_starts_a_new_urgency_reason_even_without_punctuation(body, expected):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    facts = {"urgency": "high", "urgency_evidence": [body]}
+    details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
+    assert details["source"] == ("llm" if expected else None)
+    assert details["reasons"] == ([expected] if expected else [])
+    assert details["held"] is (expected is None)
+
+
 def test_known_patient_name_resolves_named_compound_but_unknown_name_does_not():
     body = "架空花子さんご本人が意識を失っています。"
     start, end = body.index("意識"), len(body)
@@ -98,6 +222,7 @@ def test_request_and_patient_sign_across_sentences_keep_independent_source_scope
     ("本人の発熱はありません。", "clinical", None),
     ("本人の意識がない。", "clinical", "llm"),
     ("本人の呼吸がない。", "clinical", "llm"),
+    ("本人の呼吸がない。先ほどの呼吸の記載を訂正します。", "clinical", None),
     ("本人は呼びかけに反応がありません。", "clinical", "llm"),
     ("本人は呼びかけても反応がない。", "clinical", "llm"),
     ("本人は刺激に対する反応を認めません。", "clinical", "llm"),

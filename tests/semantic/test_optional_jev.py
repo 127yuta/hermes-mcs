@@ -566,6 +566,19 @@ def test_off_cause_follows_the_semantic_config_decision(semantic, key, held, cau
     assert semantic_policy.off_cause(cfg, key_present=key, transfer_status=status) == cause
 
 
+@pytest.mark.parametrize("semantic, local", [
+    ({"judge": "local"}, True), ({"mode": "off", "judge": "local"}, True), ({"judge": "jev"}, False),
+    ({}, False), (None, False), ("local", False), ({"judge": ["local"]}, False)])
+def test_configured_and_resolved_settings_agree_on_the_local_judge(semantic, local):
+    import cloud_policy
+    import semantic_policy
+
+    cfg = {"semantic": semantic}
+    assert cloud_policy.semantic_kept_local(cfg) is semantic_policy.local_judge(semantic) is local
+    resolved, _errors = semantic_policy.semantic_config(cfg, transfer_status=lambda: {"state": "not_required", "auto_enable": True})
+    assert semantic_policy.local_judge(resolved) is local
+
+
 def test_local_judge_is_available_without_external_key_budget_or_review():
     import semantic_policy
     cfg = {"semantic": {"mode": "assist", "project_ids": [1], "judge": "local",

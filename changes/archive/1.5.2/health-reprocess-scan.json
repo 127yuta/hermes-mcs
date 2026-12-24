@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "意味解析の全件再解析が止まっている理由を health に表示",
+  "summary": "意味解析の全件再解析が、上限や実行待ちの多さで止まっているのか、動いているのに進んでいないのかを `health.json` で区別できます。`semantic_jobs.reprocess_scan` に状態と理由の固定コードを出します。これまでの `reprocess_idle` は、上限で止まっている間も `passes=0` でした。再解析の動作、通知の条件、既存の項目は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "状態は `stopped`（停止中）・`running`（進行中）・`no_progress`（動いているが0件）・`not_started`（記録なし）。読めなかったときと、設定を読み込めず進行中かどうかを判断できないときは `null`。",
+    "停止の理由は `reprocess_backlog`（実行待ちが上限以上。最近の投稿の優先分は続く）・`reprocess_cap_window`（1日の上限）・`waiting`・`complete`（新しい入力待ち）・`off`。`no_progress` の理由は直近の走査の状態コード。",
+    "監視用の状態出力（`status_snapshot.py`）に、この状態と理由、ローカルへ引き継げず待つ件数、試行に数えない保留の件数を加えた。"
+  ],
+  "refs": [
+    "mcs/ingest/health_report.py",
+    "mcs/ops/status_fields.json"
+  ]
+}

@@ -13,7 +13,7 @@ const running = extra => state({blocked: "in_progress", reservation: {command_id
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
 async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
-  const page = {nodes: {}, reads: [], paths: [], timers: new Map(), now: 0, focused: null,
+  const page = {nodes: {}, reads: [], paths: [], notes: [], timers: new Map(), now: 0, focused: null,
     answers: {[SESSION]: [200, session], [UPDATE]: update}};
   const node = () => ({children: [], listeners: {}, elements: {start: {value: "now"}}, value: "",
     focus() { page.focused = this; }, append() {}, addEventListener(name, run) { this.listeners[name] = run; },
@@ -21,8 +21,9 @@ async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
   const $ = id => page.nodes[id] ||= node();
   const el = (tag, text, cls, ...rest) => Object.assign(node(), {tag, text, children: rest.flat(9)});
   // An answer is [status, body], null for no connection, or a promise of one. A string body is sent as it is.
-  const fetch = async path => {
+  const fetch = async (path, options) => {
     const route = path.split("?")[0];
+    page.notes.push(options?.headers?.["X-MCS-Release-Notes"]);
     page.paths.push(path);
     page.reads.push(route);
     const answer = await page.answers[route];
@@ -31,9 +32,11 @@ async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
     return {ok: status === 200, status, text: async () => text, json: async () => JSON.parse(text)};
   };
   let last = 0;
-  vm.runInNewContext(source, {$, el, fetch, AbortSignal, fmt: String, newsSection: () => null, location: {hash: ""},
+  const context = {$, el, fetch, AbortSignal, fmt: String, location: {hash: ""},
     setTimeout: (run, delay) => { page.timers.set(++last, {run, at: page.now + delay}); return last; },
-    clearTimeout: id => page.timers.delete(id)});
+    clearTimeout: id => page.timers.delete(id)};
+  vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/system_news.js", "utf8"), context);
+  vm.runInContext(source, context);
   page.$ = $;
   page.count = route => page.reads.filter(path => path === route).length;
   page.pass = async seconds => {
@@ -132,6 +135,149 @@ const checks = {
     const shown = words(page.$("confirm-rows")).join("|");
     assert.match(shown, /v1\.6\.0/);
     assert.match(shown, /プログラムだけを戻せます/);
+    assert.equal(page.$("accept").disabled, true);
+    assert.match(page.$("confirm-warning").textContent, /戻って直す/);
+    await page.press("accept");
+    assert.equal(page.count(`${UPDATE}/confirm`), 0);
+    await page.press("back");
+    assert.equal(page.$("plan").hidden, false);
+    assert.equal(page.focused, page.$("review"));
+  },
+  async "space and a fresh check do not disturb the release the reader has open"() {
+    const page = await open();
+    const content = page.$("release").children;
+    const data = state({storage: {free_bytes: 20 * 1024 ** 3, need_bytes: 3 * 1024 ** 3}});
+    data.offer.checked_at = 55;
+    await page.answer([200, data], 60);
+    assert.equal(page.$("release").children, content);
+    assert.match(page.$("update-storage").textContent, /20\.0 GB.*3\.0 GB/);
+    data.offer.versions = [{version: "1.6.0", notes: "合成の注意", cut: []}];
+    await page.answer([200, data], 60);
+    assert.notEqual(page.$("release").children, content);
+  },
+  async "only reuse notes from this release and retry a mismatched read in full"() {
+    const key = "a".repeat(64);
+    const full = state();
+    full.offer.notes_revision = key;
+    full.offer.versions = [{version: "1.6.0", notes: "合成の注意", cut: []}];
+    const page = await open({update: [200, full]});
+    const compact = state({blocked: "insufficient_disk"});
+    compact.offer.notes_revision = key;
+    compact.offer.notes_unchanged = true;
+    delete compact.offer.versions;
+    const release = page.$("release").children;
+    await page.answer([200, compact], 60);
+    assert.equal(page.notes.at(-1), key);
+    assert.equal(page.$("release").children, release);
+    assert.equal(page.$("plan").hidden, true);
+    compact.offer.tag = "v1.8.0";
+    await page.answer([200, compact], 60);
+    assert.deepEqual(page.notes.slice(-2), [key, undefined]);
+    assert.match(page.said(), /接続を待っています/);
+    assert.equal(page.$("release").children, release);
+    full.offer.tag = "v1.8.0";
+    full.offer.notes_revision = "b".repeat(64);
+    full.offer.versions = [{version: "1.8.0", notes: "変更後の注意", cut: []}];
+    await page.answer([200, full]);
+    assert.notEqual(page.$("release").children, release);
+    assert.equal(page.$("plan").hidden, false);
+    await page.answer([200, full], 60);
+    assert.equal(page.notes.at(-1), full.offer.notes_revision);
+    await page.press("plan", "submit");
+    assert.equal(page.notes.at(-1), undefined);
+  },
+  async "retained or unverified visit audio blocks undo until a fresh review is possible"() {
+    for (const [reason, message] of [
+      ["rollback_audio_retained", /訪問の録音が残っています.*期限後に音声を削除/],
+      ["rollback_audio_unverified", /訪問の録音の保管状況を確認できません/],
+    ]) {
+      const page = await open({update: [200, state({undo: UNDO})]});
+      page.$("undo").open = true;
+      page.answers[`${UPDATE}/undo`] = [200, {payload: {cmd: "ops.update_undo", tag: UNDO.tag, not_after: 1,
+        reason: "合成の確認"}, payload_hash: "h"}];
+      await page.press("undo-form", "submit");
+      assert.equal(page.$("accept").disabled, false);
+      await page.answer([200, state({undo: {...UNDO, reach: "none", reason}})], 60);
+      assert.equal(page.$("undo").hidden, false);
+      assert.match(page.$("undo-lead").textContent, message);
+      assert.equal(page.$("undo-form").hidden, true);
+      assert.equal(page.$("confirm").hidden, true);
+      assert.equal(page.$("accept").disabled, true);
+      await page.press("accept");
+      assert.equal(page.count(`${UPDATE}/confirm`), 0);
+
+      await page.answer([200, state({undo: UNDO})], 60);
+      assert.doesNotMatch(page.$("undo-lead").textContent, message);
+      assert.equal(page.$("undo-form").hidden, false);
+      assert.equal(page.$("undo-review").disabled, false);
+      assert.equal(page.$("accept").disabled, true, "a cleared block must not revive an old confirmation");
+      await page.press("undo-form", "submit");
+      assert.equal(page.count(`${UPDATE}/undo`), 2);
+      assert.equal(page.$("confirm").hidden, false);
+      assert.equal(page.$("accept").disabled, false);
+    }
+  },
+  async "a newer loss count requires another look before an undo"() {
+    const undo = {...UNDO, reach: "homecare", lost: {events: 2, since: 1, until: 2}};
+    const page = await open({update: [200, state({undo})]});
+    page.answers[`${UPDATE}/undo`] = [200, {payload: {cmd: "ops.update_undo", tag: undo.tag, not_after: 1,
+      reason: "合成の確認"}, lost: undo.lost, payload_hash: "h"}];
+    await page.press("undo-form", "submit");
+    assert.equal(page.$("accept").disabled, false);
+    await page.answer([200, state({undo: {...undo, lost: {events: 4, since: 1, until: 4}}})], 60);
+    assert.equal(page.$("accept").disabled, true);
+    await page.press("accept");
+    assert.equal(page.count(`${UPDATE}/confirm`), 0);
+    await page.press("back");
+    assert.equal(page.focused, page.$("undo-review"));
+    assert.match(page.$("undo-loss-count").textContent, /4件/);
+  },
+  async "only one confirmation runs and a pending receipt survives a missed read"() {
+    const page = await open();
+    let preview, enqueue;
+    page.answers[`${UPDATE}/preview`] = new Promise(done => { preview = done; });
+    await page.press("plan", "submit");
+    await page.press("plan", "submit");
+    await page.press("undo-form", "submit");
+    assert.equal(page.count(`${UPDATE}/preview`), 1);
+    assert.equal(page.count(`${UPDATE}/undo`), 0);
+    preview([200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0", start: "now", not_after: 1,
+      reason: "導入先の了承: 合成"}, payload_hash: "h"}]);
+    await flush();
+    page.answers[`${UPDATE}/confirm`] = new Promise(done => { enqueue = done; });
+    await page.press("accept");
+    await page.press("back");
+    await page.press("accept");
+    assert.equal(page.$("back").disabled, true);
+    assert.equal(page.$("confirm").hidden, false);
+    page.answers[UPDATE] = [503, {error: "status_unavailable"}];
+    enqueue([200, {receipt: {command_id: "r", payload_hash: "h", outcome: "queued"}}]);
+    await flush();
+    assert.match(page.situation(), /受付結果を確認/);
+    assert.equal(page.$("confirm").hidden, true);
+    assert.equal(page.$("plan").hidden, true);
+    await page.press("accept");
+    await page.answer([200, state()]);  // reply interrupted before the receipt
+    assert.match(page.situation(), /受付結果を確認/);
+    await page.answer([200, {...state(), receipt: {outcome: "rejected", error: "reservation_window_passed"}}]);
+    assert.match(page.failed(), /時刻が過ぎました/);
+    assert.equal(page.$("plan").hidden, false);
+    assert.equal(page.$("review").disabled, false);
+    assert.equal(page.count(`${UPDATE}/confirm`), 1);
+    assert.deepEqual(page.paths.slice(-3), Array(3).fill(`${UPDATE}?command_id=r&payload_hash=h`));
+  },
+  async "a refusal cannot resubmit an expired preview when the same offer is read again"() {
+    const page = await open();
+    page.answers[`${UPDATE}/preview`] = [200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0",
+      start: "now", not_after: 1, reason: "導入先の了承: 合成"}, payload_hash: "h"}];
+    await page.press("plan", "submit");
+    page.answers[`${UPDATE}/confirm`] = [409, {error: "reservation_window_passed"}];
+    await page.press("accept");
+    assert.equal(page.$("accept").disabled, true);
+    assert.match(page.failed(), /時刻が過ぎました/);
+    await page.press("accept");
+    assert.equal(page.count(`${UPDATE}/confirm`), 1);
+    assert.equal(page.$("back").disabled, false);
   },
   async "a failed undo is still reported after the relay's 502"() {
     const page = await leave();

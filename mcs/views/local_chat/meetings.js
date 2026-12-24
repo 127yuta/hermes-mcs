@@ -1,6 +1,7 @@
 "use strict";
 // The schedule can be open before a patient is selected. Load the directory only on demand.
-function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} = {}) {
+// exclude hides rows the caller already holds; refresh applies it again.
+function scheduledPatientPicker(label, {activeOnly = true, exclude = () => false, changed = () => {}} = {}) {
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
   const pick = pickList([["", "患者を選択"]]), message = el("span", null, "hc-quiet", {role: "status"});
   const retry = el("button", "もう一度読み込む", "text-button", {hidden: true}), note = el("span", null, "", message, " ", retry);
@@ -14,13 +15,14 @@ function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} =
   function filter() {
     if (!people) return;  // Unread is not "no match".
     const key = directoryKey(search.value);
-    const available = people.filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) &&
+    const available = people.filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) && !exclude(p) &&
       (!activeOnly || p.status === "active") && directoryKey([p.name, p.kana, p.patient_id].join(" ")).includes(key));
-    const placeholder = !activeOnly ? "患者を選択" : available.length ? "選択なし" : "該当する患者がいません";
+    const none = key ? "該当する患者がいません" : "選べる患者がいません";
+    const placeholder = !available.length ? none : activeOnly ? "選択なし" : `患者を選択（${available.length}人）`;
     pick.replaceChildren(el("option", placeholder, "", {value: ""}),
       ...available.map(row => el("option", patientRef(row)[1] + (row.status === "ended" ? "・終了" : ""), "", {value: String(row.patient_id)})));
     pick.disabled = !available.length;
-    message.textContent = !available.length ? "該当する患者がいません。" : "";
+    message.textContent = available.length ? "" : none + "。";
   }
   async function load() {
     if (loading || people || !pick.isConnected) return;
@@ -28,21 +30,28 @@ function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} =
     const actor = hc.actor, scope = hc.scope, view = hc.view;
     try {
       const rows = await readPatientRows();
-      if (pick.isConnected && sameReader(actor) && scope === hc.scope && view === hc.view && !closingSession) {
-        people = rows; retry.hidden = true; filter();
-      }
+      if (!pick.isConnected || closingSession) return;
+      if (!sameReader(actor) || scope !== hc.scope || view !== hc.view) throw new Error("表示の条件が変わりました。");
+      people = rows; retry.hidden = true; filter();
     } catch {if (pick.isConnected) {message.textContent = "患者を読み込めませんでした。"; retry.hidden = false;}}
     finally {loading = false;}
   }
   search.oninput = () => {const selected = pick.value; filter(); if (selected) changed(0);};
+  // Enter moves on to the matches instead of submitting the form around the picker.
+  search.onkeydown = event => {if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); pick.focus();}};
   pick.onchange = () => changed(Number(pick.value));
-  return {pick, fields, note, load, selected: () => people?.find(row => row.patient_id === Number(pick.value)),
+  return {search, pick, fields, note, load, refresh: filter,
+    selected: () => people?.find(row => row.patient_id === Number(pick.value)),
     reset() {search.value = ""; filter();}};
 }
 
 const MEETING_TRAVEL = [["travel_before", "会場へ移動（分）", "number"], ["travel_after", "会場から移動（分）", "number"]];
 function meetingTravelText(row) {
   return row.travel_before || row.travel_after ? "会議前 " + (row.travel_before || 0) + "分・会議後 " + (row.travel_after || 0) + "分" : "";
+}
+function meetingTravelTotal(row) {
+  const minutes = (row.travel_before || 0) + (row.travel_after || 0);
+  return minutes ? `移動 ${minutes}分` : "";
 }
 function meetingTravelValues(values) {
   for (const [name] of MEETING_TRAVEL) values[name] = Number(values[name] || 0);
@@ -60,11 +69,13 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   const place = el("input", null, "", {type: "text", maxLength: 100, autocomplete: "off"});
   const prefix = "day-conference-" + date + "-" + (staffId || 0);
   const attendance = field(["staff_ids", "出席する職員", "attendees"], staffId ? [staffId] : [], prefix);
+  const attendees = [...attendance.querySelectorAll("input")];
   const travel = el("div", null, "map-tools", MEETING_TRAVEL.map(spec => field(spec, null, prefix)));
   initMeetingTravel(travel);
+  const [before, after] = MEETING_TRAVEL.map(([name]) => travel.querySelector(`[name="${name}"]`));
   const actions = recordActions("会議の予定を登録", reload);
   const box = el("details", null, "map-times day-conference", el("summary", "カンファレンス・担当者会議を追加"),
-    el("div", null, "map-tools", el("label", "会議の種類", "hc-field", kind), ...patient.fields),
+    el("div", null, "map-tools conference-patient", el("label", "会議の種類", "hc-field", kind), ...patient.fields),
     patient.note, el("div", null, "map-tools", el("label", "開始", "hc-field", start), el("label", "終了", "hc-field", end),
       el("label", "開催場所", "hc-field", place)), travel, attendance,
     el("p", dayLabel(date) + "の出席者の時間を確保します。移動は入力した分だけ加えます。会議は訪問予定とは別に保存します。", "hc-quiet"),
@@ -72,14 +83,41 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   box.ontoggle = () => {if (box.open) return patient.load();};
   const add = el("button", "会議の予定を確認", "button", {type: "button"});
   actions.controls.append(add);
-  const draft = guardForm(box, "会議の予定");
-  add.onclick = () => {
-    const row = patient.selected(), staff = [...attendance.querySelectorAll("input:checked")].map(node => Number(node.value));
-    if (!row || !staff.length || !start.value || !end.value || end.value <= start.value) {
-      actions.message.textContent = "患者と出席する職員を選び、開始から終了までの時刻を入力してください。";
-      actions.message.focus(); return;
+  const problems = formProblems(box);
+  box.firstElementChild.after(problems.summary);
+  box.addEventListener("input", ({target}) => {
+    if (target === start) {
+      const begin = slotMinute(start.value);
+      if (slotMinute(end.value) > begin) problems.unmark(end);
+      if (Number(before.value) <= begin) problems.unmark(before);
     }
-    if ([...travel.querySelectorAll("input")].some(input => !input.reportValidity())) return;
+    if (target === end && Number(after.value) <= 1440 - slotMinute(end.value)) problems.unmark(after);
+    if (attendees.includes(target) && target.checked) problems.unmark(attendees[0]);
+  });
+  const draft = guardForm(box, "会議の予定");
+  box.fillSlot = (ids, begin, finish) => {
+    if (!ids.every(id => attendees.some(field => Number(field.value) === id))) return null;
+    problems.clear();
+    for (const input of attendees) input.checked = ids.includes(Number(input.value));
+    start.value = begin; end.value = finish;
+    draft.compare();
+    return kind;
+  };
+  add.onclick = () => {
+    const row = patient.selected(), staff = attendees.filter(input => input.checked).map(input => Number(input.value));
+    const errors = [], begin = slotMinute(start.value), finish = slotMinute(end.value);
+    if (!row) errors.push({input: patient.pick, focusWhenDisabled: patient.search, text: "対象の患者を選んでください。"});
+    if (!Number.isInteger(begin)) errors.push({input: start, text: "会議の開始時刻を入力してください。"});
+    if (!Number.isInteger(finish)) errors.push({input: end, text: "会議の終了時刻を入力してください。"});
+    else if (finish <= begin) errors.push({input: end, text: "終了時刻は開始時刻より後にしてください。"});
+    if (Number(before.value) > begin) errors.push({input: before, text: "会場への移動が前日にかかります。"});
+    if (Number(after.value) > 1440 - finish) errors.push({input: after, text: "会場からの移動が翌日にかかります。"});
+    if (!staff.length) {
+      if (!attendees.length) attendance.tabIndex = -1;
+      errors.push({input: attendees[0] || attendance, text: attendees.length ?
+        "出席する職員を1人以上選んでください。" : "出席できる職員がいません。職員の登録を確認してください。"});
+    }
+    if (problems.show(errors) || !before.reportValidity() || !after.reportValidity()) return;
     const values = {...meetingTravelValues(formValues(travel, MEETING_TRAVEL)), kind: kind.value,
       meeting_date: date, start_time: start.value, end_time: end.value,
       place: place.value.trim(), staff_ids: staff};
@@ -261,7 +299,7 @@ function meetingEntry(patient, meeting, refresh) {
     }));
   }
   entry.append(actions.box, edit.area);
-  return entry;
+  return registerRecord(entry, meeting, "meeting_id");
 }
 
 function meetingSection(patient, current, reloadAbsences, reloadVisits, readPart = api) {

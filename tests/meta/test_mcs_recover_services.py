@@ -238,16 +238,28 @@ def test_standalone_recovery_restores_drainers_and_requests_restart(rec, monkeyp
     Path(rec.mcs_recovery_core.MARKER_PATH).write_text("marker")
     assert rec.mcs_recovery_services._restart_drainers() == []
     assert not Path(rec.mcs_recovery_core.MARKER_PATH).exists()
-    rec.mcs_recovery_services._restart_gateway()
+    assert rec.mcs_recovery_services._restart_gateway() is True
     path = Path(rec.mcs_recovery_core.DATA, "standalone-restart.request")
     assert json.loads(path.read_text())["generation"] == value["generation"]
     assert path.stat().st_mode & 0o777 == 0o600
 
 
-def test_standalone_recovery_does_not_restart_an_unverified_host(rec):
-    _standalone_recovery(rec)
-    Path(rec.mcs_recovery_core.DATA, "standalone-status.json").unlink()
-    rec.mcs_recovery_services._restart_gateway()
+@pytest.mark.parametrize("missing", [True, False])
+def test_standalone_recovery_does_not_restart_an_unverified_host(rec, monkeypatch, missing):
+    status = _standalone_recovery(rec)
+    path = Path(rec.mcs_recovery_core.DATA, "standalone-status.json")
+    if missing:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(dict(status, updated_at=time.time() - 30)))
+    reports, notices = [], []
+    monkeypatch.setattr(rec.mcs_recovery_core, "_report",
+                        lambda kind, message, **info: reports.append((kind, info)))
+    monkeypatch.setattr(rec.mcs_recovery_services, "_notify", notices.append)
+    assert rec.mcs_recovery_services._restart_gateway() is False
+    assert rec.mcs_recovery_services._restart_services("resumed_done", True, lineworks=False) == 1
+    assert reports == [("restart_request_failed", {"completed": "resumed_done"})]
+    assert len(notices) == 1 and "再起動" in notices[0]
     assert not Path(rec.mcs_recovery_core.DATA, "standalone-restart.request").exists()
 
 

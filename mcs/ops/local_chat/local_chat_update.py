@@ -9,6 +9,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
+import homecare_audio_retention
 import homecare_store
 import local_backup
 import local_chat_notifications
@@ -101,6 +102,10 @@ def _undo(server, data_dir, pair) -> dict | None:
         return undo
     if server.homecare and os.path.realpath(server.homecare) != os.path.realpath(homecare_store.default_path(checkout)):
         return {**undo, "reach": "unverified"}  # the checks read only the standard home-care ledger
+    if undo.get("audio_retention") is not True:
+        blocked = homecare_audio_retention.legacy_rollback_blocker(data_dir)
+        if blocked:
+            return {**undo, "reach": "none", "reason": blocked}
     if undo["reach"] == "homecare":
         if update_offer.recovery_tool_outdated(checkout):       # asked now: reinstalling it is the remedy
             return {**undo, "reach": "none", "reason": "recovery_tool_outdated"}
@@ -136,6 +141,15 @@ def read(handler, csrf):
         return
     try:
         answer = _public(_situation(handler))
+        # Only release text may be reused. Authorization, current reservations,
+        # storage, undo impact, CSRF and any receipt are read on every request.
+        offer = answer["offer"]
+        if offer.get("versions"):
+            revision = mcs_util.payload_hash([offer["tag"], offer["versions"]])
+            offer["notes_revision"] = revision
+            if handler.headers.get_all("X-MCS-Release-Notes") == [revision]:
+                del offer["versions"]
+                offer["notes_unchanged"] = True
     except (OSError, ValueError, sqlite3.Error):
         handler._error(503, "status_unavailable")
         return

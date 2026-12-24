@@ -50,7 +50,7 @@ except ImportError:
     _release_legacy_scope = None  # Preserve diagnostic startup; never reload from a switched tree.
 
 
-def _load_gateway_restart():
+def _load_gateway_restart(*, with_standalone=False):
     """Capture the independent restart helper before apply/rollback changes
     the tree. An older launcher's copy lacks the helper's support files, so
     the installed checkout's helper is the fallback. A missing/broken helper
@@ -59,14 +59,15 @@ def _load_gateway_restart():
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     for root in dict.fromkeys(os.path.realpath(path) for path in (here, REPO)):
         try:
-            return runpy.run_path(os.path.join(
-                root, "deployment", "recovery", "mcs_recover.py"))["request_gateway_restart"]
+            helpers = runpy.run_path(os.path.join(root, "deployment", "recovery", "mcs_recover.py"))
+            gateway = helpers["request_gateway_restart"]
+            return (gateway, helpers.get("StandaloneRestart")) if with_standalone else gateway
         except Exception:  # noqa: BLE001 — any load failure is the same "unavailable"
             continue
-    return None
+    return (None, None) if with_standalone else None
 
 
-_request_gateway_restart = _load_gateway_restart()
+_request_gateway_restart, _standalone_restart = _load_gateway_restart(with_standalone=True)
 
 
 try:
@@ -493,12 +494,23 @@ def _restore_writer_hold_marker() -> dict | None:
     return notify_spool.restore_writer_hold(DATA)
 
 
+def _needs_recovery(state):
+    return bool(state.get("applying") or state.get("stages") or "standalone_restart" in state)
+
+
 def _hold_after_interrupt(interrupt: BaseException) -> None:
     """An interrupt (KeyboardInterrupt, SystemExit) left a non-terminal journal: restore the
     update marker while the caller still holds run.lock, which run_check re-reads under that
     lock. A failed restore (or a second interrupt) is noted on the original interrupt, which
     the caller re-raises; SIGTERM, SIGHUP/terminal closure, SIGKILL and power loss are not covered."""
     try:
+        # The terminal save may have landed before the caller set its in-memory flag.
+        # Do not re-freeze a committed update with only the host restart outstanding.
+        if _standalone_restart is not None:
+            with suppress(OSError, ValueError, TypeError, RecursionError):
+                if (_standalone_restart.committed(journal_store.load_state(STATE_PATH))
+                        and _restore_writer_hold_marker() is None):
+                    return
         _ensure_recovery_marker()
     except BaseException as error:
         interrupt.add_note("update_marker_restore_failed:" + type(error).__name__)

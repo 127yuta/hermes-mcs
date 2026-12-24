@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "時間表で担当の列に移動",
+  "summary": "訪問予定の時間表で、見ている時間帯を保ったまま担当の列に移動できます。職員の絞り込み、印刷、CSVの対象は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "会議の出席者に同姓同名の職員がいるとき、列見出しの職員IDが二重に表示される不具合を直しました。",
+    "狭い画面や拡大表示で予定を追加するボタンと時間表を読みやすくし、キーボードで移動した先の予定が固定の見出しに隠れにくくなりました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

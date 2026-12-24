@@ -50,6 +50,28 @@ async def _verified_identity(client, binding):
     return identity, None
 
 
+OPERATOR_CHECK_SECONDS = 5
+
+
+async def _unknown_operator(client, users):
+    """Whether Slack says that one of the operators does not exist, asked before a channel is made.
+
+    Slack invites nobody when one ID is wrong, and nobody could open the private
+    channel left behind. Any other refusal (no users:read, an outage) ends the
+    questions and leaves the answer to the invite, and so does a slow Slack: many
+    operators must not use up the time of the create itself."""
+    async def ask():
+        for user in users:
+            answer = await _call(client, 'users_info', user=user)
+            if answer.get('ok') is not True:
+                return answer.get('error') in ('user_not_found', 'user_not_visible')
+        return False
+    try:
+        return await asyncio.wait_for(ask(), timeout=OPERATOR_CHECK_SECONDS)
+    except TimeoutError:
+        return False
+
+
 async def _provision(client, state, record, users, identity, binding, deadline, persist):
     """Create (once) and verify one channel record of ``state``, inviting the operators.
 
@@ -61,6 +83,8 @@ async def _provision(client, state, record, users, identity, binding, deadline, 
         persist()
         return False
     if record['state'] == 'pending':
+        if await _unknown_operator(client, users):
+            return stop('blocked', 'slack_setup_operators_required')
         record['state'] = 'creating'
         persist()  # write-before-send: unknown never creates again
         response = await _call(client, 'conversations_create', name=record['name'], is_private=True)

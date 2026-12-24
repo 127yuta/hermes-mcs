@@ -30,6 +30,7 @@ function closeResidentScreen(reason = "expired") {
   // Even with an unsaved editor, a revoked screen must not stay visible behind
   // a leave-page prompt or be printable while the registration page loads.
   document.documentElement.hidden = true;
+  if (typeof checkCareSearchScope === "function") checkCareSearchScope();
   if (typeof collabState !== "undefined") collabState.pendingReplies.clear();
   hideConnectionWait();
   document.title = "職員認証 | ケアボード";

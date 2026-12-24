@@ -416,6 +416,88 @@ function checkStateChips() {
     assert.equal(Boolean(button(footer, "詳細・返信 1件")), !detailed);
   }
 }
+async function checkAttachmentNavigation() {
+  const run = code => vm.runInContext(code, sandbox), api = sandbox.api, prior = run("state.project");
+  const previousFocus = document.activeElement;
+  const source = {project_id: 101, message_id: 12, body_state: "full", body_complete: true, body_text: "合成の本文",
+    attachments: [{state: "failed", count: 2}], reply_count: 0, stored_replies: 0, patient_context: []};
+  const file = n => ({name: "合成の添付" + n, state: "failed", error: "download_failed", attachment_id: n});
+  const detail = document.getElementById("detail"), host = document.createElement("div");
+  const body = document.getElementById("detail-content"), parent = body.parentNode;
+  detail.append(body);
+  document.body.append(host);
+  const trigger = row => {
+    const post = run("post")(row);
+    host.append(post);
+    return post.querySelector(".post-attachments");
+  };
+  const reads = [];
+  try {
+    run("state.project = 101");
+    sandbox.api = async (kind, params) => {
+      assert.equal(params.project, 101);
+      reads.push([kind, params.message]);
+      if (kind === "evidence") return {message: source};
+      if (kind === "thread") return {items: []};
+      assert.equal(kind, "attachments");
+      return params.cursor ? {items: [file(2)]} : {items: [file(1)], next_cursor: "2"};
+    };
+    assert.equal(trigger({...source, body_state: "deleted"}), null);
+    assert.equal(trigger({...source, attachments: null}), null);
+    const opener = trigger({...source, parent_id: 12, message_id: 13});
+    assert.equal(opener.tagName, "button");
+    assert.match(opener.getAttribute("aria-label"), /添付 2件.*取得失敗 2.*13/);
+    await opener.onclick();
+    assert.ok(reads.some(([kind, id]) => kind === "attachments" && id === 13));
+    assert.ok(!reads.some(([kind, id]) => kind === "attachments" && id === 12));
+    const info = document.getElementById("message-info");
+    assert.equal(opener.getAttribute("aria-expanded"), "true");
+    assert.equal(document.activeElement.textContent, "添付 · 返信 13");
+    const more = button(info, "添付をさらに表示");
+    more.focus();
+    await more.onclick();
+    assert.equal(document.activeElement.textContent, "合成の添付2");
+    assert.equal(more.hidden, true);
+    run("closeDetailByReader()");
+    assert.ok(document.activeElement === opener);
+    assert.equal(opener.getAttribute("aria-expanded"), "false");
+    const direct = trigger(source), before = reads.length;
+    await trigger({...source, project_id: 999}).onclick();
+    assert.equal(reads.length, before, "a different room never enters the attachment reader");
+    let done;
+    sandbox.api = async kind => kind === "evidence" ? {message: source} : new Promise(resolve => {done = resolve;});
+    const loading = direct.onclick();
+    await tick();
+    assert.equal(document.activeElement.textContent, "添付 · 投稿 12");
+    document.getElementById("close-detail").focus();
+    detail.scrollTop = 124;
+    done({items: [file(3)]});
+    await loading;
+    assert.notEqual(document.activeElement.textContent, "添付 · 投稿 12", "a late read cannot interrupt scrolling");
+    let failing = true;
+    sandbox.api = async kind => {
+      if (kind === "evidence") return {message: source};
+      if (failing) throw new Error("合成の取得失敗");
+      return {items: [file(4)]};
+    };
+    await direct.onclick();
+    const retry = button(document.getElementById("message-info"), "もう一度読み込む");
+    assert.ok(retry && document.activeElement === retry);
+    failing = false;
+    await retry.onclick();
+    assert.equal(document.activeElement.textContent, "添付 · 投稿 12");
+    assert.match(content(document.getElementById("message-info")), /合成の添付4/);
+  } finally {
+    run("closeDetail()");
+    run("state").project = prior;
+    sandbox.api = api;
+    document.activeElement = previousFocus;
+    body.remove();
+    parent?.append(body);
+    host.remove();
+  }
+}
+
 async function checkPostNavigation() {
   // 投稿を開く keeps the open detail live until the new post has loaded; a failure leaves it usable.
   vm.runInContext("state.project = 101; document.getElementById('error').textContent = ''", sandbox);
@@ -512,6 +594,76 @@ async function checkDetailCancellation() {
     Object.assign(sandbox, previous);
   }
 }
+async function checkSearchSteps() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const state = run("state"), api = sandbox.api, saved = {project: state.project, openPatient: state.openPatient, search: state.search};
+  const bar = byId("detail-hits"), prev = byId("hit-previous"), next = byId("hit-next"), position = byId("hit-position");
+  const first = {source: "chat", message_id: 11, project_id: 101, text: "合成の本文"};
+  const attachment = {source: "attachment_ocr", message_id: 12, project_id: 102, artifact_id: 6,
+    page: 1, source_span: [0, 2], excerpt: ["", "合成", "の添付"]};
+  const row = {project_id: 101, message_id: 11, body_text: "合成の本文", body_state: "full", stored_replies: 0,
+    reply_count: 0, patient_context: [], attachments: []};
+  const reads = [];
+  let respond;
+  try {
+    state.project = 101;
+    state.openPatient = {project_id: 101, project_ids: [101, 102]};
+    const search = state.search = run("searchResults")("合成");
+    sandbox.api = async (kind, {project, message}) => {
+      if (kind === "attachments") return {items: [{message_id: 12, state: "downloaded", attachment_id: 1,
+        ocr: {state: "complete", artifact_id: 6, pages: [1, 2].map(page => ({page, text: "合成" + page}))}}]};
+      assert.equal(kind, "evidence");
+      reads.push([project, message]);
+      return respond ? new Promise(resolve => {respond = resolve;}) : {message: {...row, project_id: project, message_id: message}};
+    };
+    const page = items => run("addSourceResults")(search, {state: "searched", items, notes: []});
+    page([first, {text: "参照先なし"}]);
+    const open = button(search.list, "投稿を開く");
+    await open.onclick();
+    assert.equal(bar.hidden, true);
+    page([attachment, {...attachment, page: 2}]);
+    assert.equal(bar.hidden, false);
+    assert.equal(position.textContent, "検索結果 1 / 3");
+    assert.equal(prev.disabled, true);
+    assert.deepEqual(reads, [[101, 11]], "paging and highlighting do not prefetch evidence");
+    respond = true;
+    const load = next.onclick();
+    await next.onclick();
+    assert.deepEqual(reads, [[101, 11], [102, 12]], "one lookup of the actual linked room");
+    respond({message: {...row, message_id: 12}});
+    await load;
+    assert.match(position.textContent, /照合できません/);
+    assert.equal(open.getAttribute("aria-expanded"), "true");
+    assert.match(content(byId("detail-content")), /合成の本文/);
+    respond = null;
+    await next.onclick();
+    assert.match(content(byId("detail-position")), /MCS ID 102[\s\S]*添付 1ページ/);
+    assert.equal(open.getAttribute("aria-expanded"), "false");
+    await next.onclick();
+    assert.match(content(byId("detail-position")), /添付 2ページ/);
+    assert.equal(position.textContent, "検索結果 3 / 3");
+    assert.equal(next.disabled, true);
+    await prev.onclick();
+    assert.equal(position.textContent, "検索結果 2 / 3");
+    const selected = state.detailOpener, stale = next.onclick;
+    respond = true;
+    const closing = prev.onclick();
+    run("closeDetailByReader()");
+    assert.equal(selected.scrollOptions.block, "nearest");
+    respond({message: row});
+    await closing;
+    assert.equal(bar.hidden, true);
+    assert.equal(byId("detail-content").children.length, 0);
+    const count = reads.length;
+    run("stopPostSearch()");
+    await stale();
+    assert.equal(reads.length, count);
+  } finally {
+    run("closeDetail()");
+    Object.assign(state, saved);
+    sandbox.api = api;
+  }
+}
 async function checkSideStatus() {
   // いまの状況: up to five items per card, a short failure line, and nothing drawn for a patient no longer selected.
   const rail = document.getElementById("side-status");
@@ -583,6 +735,16 @@ async function checkReviewFixes() {
   panel.getBoundingClientRect = () => ({top: 380 - page.scrollTop});
   run("showPanelStart()");
   assert.equal(page.scrollTop, 224);
+  // A short panel must start below the site toolbar as well as the name and tabs.
+  const site = byId("site-header");
+  site.offsetHeight = 52;
+  document.body.classList.add("pin-site");
+  run("showPanelStart()");
+  assert.equal(page.scrollTop, 172);
+  run("showLatestPost()");
+  assert.equal(page.scrollTop, 352);
+  document.body.classList.remove("pin-site");
+  delete site.offsetHeight;
   controls.classList.remove("pinned");
   run("showPanelStart()");
   assert.equal(page.scrollTop, 280);
@@ -664,13 +826,20 @@ async function checkReviewFixes() {
   assert.equal(document.activeElement, byId("close-detail"), "the outside press restores the drawer's opener");
   run("shell.openList(true)");
   byId("patient-search").focus();
-  listeners.keydown.forEach(handler => handler({key: "Escape"}));
+  const exitList = {key: "Escape", target: byId("patient-search"), preventDefault() {this.defaultPrevented = true;}};
+  listeners.keydown.forEach(handler => handler({...exitList, keyCode: 229}));
+  assert.equal(document.body.classList.contains("list-open"), true, "do not close under an IME");
+  listeners.keydown.forEach(handler => handler(exitList));
+  assert.equal(exitList.defaultPrevented, true, "a native search field must not clear on the same Escape");
   assert.equal(document.body.classList.contains("list-open"), false); assert.equal(byId("workspace").inert, false);
   assert.equal(byId("site-header").inert, false);
   assert.equal(byId("sidebar").role, undefined);
   assert.equal(byId("sidebar")["aria-modal"], undefined);
   assert.equal(byId("patients-toggle")["aria-expanded"], "false");
   assert.equal(document.activeElement, byId("close-detail"), "the sheet hands focus back to its opener");
+  const insideDialog = {key: "Escape", target: {closest: selector => selector === "dialog[open]"}};
+  listeners.keydown.forEach(handler => handler(insideDialog));
+  assert.equal(byId("detail").classList.contains("open"), true, "Escape closes only the dialog above a detail");
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(byId("detail").classList.contains("open"), false);
   assert.equal(document.activeElement, opener, "the detail hands focus back to its opener");
@@ -1097,6 +1266,21 @@ function checkPostSummaryFrame() {
   assert.equal(detail.children[2].className, "post-original");
   assert.equal(detail.children[2].open, false);
   assert.match(render({...row, body_text: "🙂合成"}).querySelector(".post-original").children[0].title, /原文（3字）/);
+  assert.equal(original.querySelector(".post-fold"), null);
+  for (const body_text of ["🙂".repeat(200), "合成\n\n一行目\r\n　\n二行目\n三行目\n四行目\n五行目"]) {
+    const card = render({...row, body_text, body_complete: true, summary_state: "pending", summary_lines: []});
+    const source = card.querySelector(".post-original"), toggle = source.firstElementChild;
+    assert.equal(source.querySelector(".post-length").textContent, Array.from(body_text).length + "字");
+    assert.equal(source.querySelector(".post-body").textContent, body_text);
+    if (body_text.includes("\n")) assert.equal(card.querySelector(".post-preview-text").textContent, "合成\n一行目\n二行目…");
+    source.open = true;
+    const fold = button(source, "原文を閉じる");
+    assert.equal(fold.type, "button");
+    fold.onclick();
+    assert.equal(source.open, false);
+    assert.equal(document.activeElement, toggle);
+    assert.equal(source.scrollOptions.block, "nearest");
+  }
   for (const status of ["pending", "failed", "attention", "unknown"]) {
     const pending = render({...row, summary_state: status, summary_state_label: null, summary_lines: []});
     assert.equal(pending.querySelector(".post-original").open, false);
@@ -1217,6 +1401,7 @@ module.exports = [
   direct(checkReplyRecords),
   direct(checkOrphanReply),
   direct(checkReplyDetailSelection),
+  direct(checkAttachmentNavigation),
   direct(checkDatePagination),
   direct(checkPatientContext),
   direct(checkSupersededReadsAbort),
@@ -1226,6 +1411,7 @@ module.exports = [
   direct(checkPostSummaryFrame),
   direct(checkPostSummaryZones),
   direct(checkPostNavigation),
+  direct(checkSearchSteps),
   direct(checkSideStatus),
   direct(checkReviewFixes),
   direct(checkTabRow),

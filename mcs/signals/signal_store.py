@@ -17,13 +17,18 @@ def _insert(db, key, sig):
          json.dumps({"key": key, "type": sig["type"]}), time.time()))
 
 
-def signal_content(content_s, stored_pid):
-    """Validate a stored lifecycle row before reading or extending it."""
+def _document(content_s):
     try:
         content = json.loads(content_s)
     except (ValueError, TypeError, RecursionError):
         return None
-    if not isinstance(content, dict):
+    return content if isinstance(content, dict) else None
+
+
+def signal_content(content_s, stored_pid):
+    """Validate a stored lifecycle row before reading or extending it."""
+    content = _document(content_s)
+    if content is None:
         return None
     pid = content.get("project_id")
     detected = content.get("detected_at", 0)
@@ -37,25 +42,129 @@ def signal_content(content_s, stored_pid):
     return content
 
 
-def latest_signal_states(db):
-    # Keep a tombstone for an unreadable latest row. Falling back to an
-    # older open row could revive a dismissed signal or duplicate a notice.
-    latest = {}
-    for pid, content_s, meta_s in db.execute(
-            "SELECT project_id, content, meta FROM artifacts "
-            "WHERE kind=? ORDER BY artifact_id", (ARTIFACT_KIND,)):
-        try:
-            meta = json.loads(meta_s)
-        except (ValueError, TypeError, RecursionError):
+# JSON's null, numeric and container keys cannot identify a transition. Keep such rows
+# in filtered reads too: a later unkeyed dismissal must not reveal an older open signal.
+_SIGNAL_KEY = """CASE WHEN json_valid(meta) THEN
+    CASE WHEN json_type(meta,'$.key')='text' THEN NULLIF(json_extract(meta,'$.key'),'') END END"""
+
+
+def _transition_scope(raw, stored_pid):
+    """Determine which room and detector could be affected, without accepting a lifecycle state."""
+    doc = _document(raw) or {}
+    pid, kind = doc.get("project_id"), doc.get("type")
+    if type(pid) is not int or pid <= 0 or stored_pid is not None and pid != stored_pid:
+        return stored_pid, None
+    return pid, kind if isinstance(kind, str) and kind else None
+
+
+def _ambiguous(aid, pid, raw, uncertain):
+    if pid is not None and pid not in uncertain:
+        return False
+    pid, kind = _transition_scope(raw, pid)
+    room = uncertain.get(pid)
+    if not room:
+        return False
+    for detector in (None, kind) if kind else room:
+        if detector not in room:
             continue
-        key = meta.get("key") if isinstance(meta, dict) else None
-        if isinstance(key, str) and key:
-            latest[key] = (content_s, pid)
-    # parse in place so each raw document is freed as its parsed form
-    # replaces it, instead of holding both copies of every signal
-    for key in latest:
-        latest[key] = signal_content(*latest[key])
-    return latest
+        last, content, distinct = room[detector]
+        # Identical unkeyed replays do not change a state. A different transition
+        # in between still blocks it, including a dismissal followed by a replay.
+        if aid < (distinct if raw == content else last):
+            return True
+    return False
+
+
+def _iter_latest_rows(db, keys=None, *, project_id=None, project_ids=None):
+    """Keep the last stored transition for each requested key, including unreadable states.
+
+    A transition without a usable key makes *older* states in the same room uncertain.
+    When its content still identifies a signal type, only that type is affected. A later
+    valid row stands on its own. Never infer a key from evidence, timestamps, or text.
+    """
+    sql = "SELECT artifact_id, " + _SIGNAL_KEY + " AS signal_key FROM artifacts WHERE kind=?"
+    args = [ARTIFACT_KIND]
+    selection = ""
+    if keys is not None:
+        selected = [key for key in keys if isinstance(key, str) and key]
+        if not selected:
+            return
+        # Keep unkeyed rows in the scan without evaluating the JSON expression twice.
+        # Only this predicate uses the fallback; a missing key never becomes a stored key.
+        selection = " WHERE COALESCE(signal_key, ?) IN (SELECT value FROM json_each(?))"
+        args.extend((selected[0], json.dumps(selected)))
+
+    uncertain = {}
+    # Read the content only after grouping. Preserve original key order, and do not
+    # merge the unkeyed transitions: each can mark a different room or detector.
+    # Snapshot exports accept only SELECT and read-only PRAGMA statements.
+    rows = f"""SELECT a.artifact_id, a.project_id, a.content, latest.signal_key
+               FROM (
+                   SELECT signal_key, min(artifact_id) AS first_id, max(artifact_id) AS last_id
+                   FROM ({sql}) AS transitions{selection}
+                   GROUP BY signal_key, CASE WHEN signal_key IS NULL THEN artifact_id END
+               ) AS latest JOIN artifacts a ON a.artifact_id=latest.last_id"""
+    if project_id is not None:
+        # Resolve the key before scoping the content. A later foreign row is not permission
+        # to fall back to an older matching room on the notification screen.
+        rows += " WHERE a.project_id=?"
+        args.append(project_id)
+    elif project_ids is not None:
+        # Legacy rows may name their room only inside the document. Check those after decoding.
+        rows += " WHERE a.project_id IS NULL OR a.project_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(list(project_ids)))
+    # Resolve all unkeyed transitions first, in storage order. Then each keyed row
+    # is final as it arrives, even when its first occurrence predates a dismissal.
+    for aid, pid, raw, key in db.execute(rows + " ORDER BY latest.signal_key IS NOT NULL, latest.first_id", args):
+        if key is not None:
+            if uncertain and _ambiguous(aid, pid, raw, uncertain):
+                raw = None
+            yield key, {"artifact_id": aid, "project_id": pid, "content": raw}
+            continue
+        pid, kind = _transition_scope(raw, pid)
+        if pid is not None:
+            room = uncertain.setdefault(pid, {})
+            previous, content, distinct = room.get(kind, (0, None, 0))
+            room[kind] = (aid, raw, distinct if content == raw else previous)
+
+
+def latest_signal_rows(db, keys=None, *, project_id=None):
+    """Resolve each requested key to its latest row, including unreadable states."""
+    return dict(_iter_latest_rows(db, keys, project_id=project_id))
+
+
+def pinned_signal(db, key, project_id, expected, *, require_pin=True):
+    """Check authority before the pin. Older command rows can have state but no other details."""
+    row = latest_signal_rows(db, [key]).get(key) if isinstance(key, str) else None
+    if row is None:
+        return "signal_not_found", None, None
+    if row["project_id"] != project_id:
+        return "project_mismatch", None, None
+    if (require_pin or expected is not None) and row["artifact_id"] != expected:
+        return "signal_changed", row, None
+    content = _document(row["content"])
+    if content is None or content.get("project_id", project_id) != project_id:
+        return "signal_corrupt", None, None
+    if content.get("state") != "open":
+        return "signal_not_open", None, content
+    return None, row, content
+
+
+def iter_latest_signal_states(db, *, project_ids=None):
+    """Read one current state at a time, optionally scoped to the visible rooms."""
+    if project_ids is not None:
+        project_ids = frozenset(project_ids)
+        if not project_ids:
+            return
+    for key, row in _iter_latest_rows(db, project_ids=project_ids):
+        state = signal_content(row["content"], row["project_id"])
+        if project_ids is None or state is None or state["project_id"] in project_ids:
+            yield key, state
+
+
+def latest_signal_states(db):
+    """Keep unreadable keys as None so later evaluation cannot reopen or notify them."""
+    return dict(iter_latest_signal_states(db))
 
 
 def signal_message_ids(sig):
@@ -101,21 +210,14 @@ def _signal_tier(sig_cfg, stype):
 
 
 def open_signal_rows(db, keys):
-    """signal_keys -> [(key, latest content)] for keys still open. The
-    send path's member check and the digest-rescue path share this —
-    'open' is always the latest artifact row's state, never the frozen
-    payload's."""
+    """Only open members in caller order, for sending and digest recovery."""
+    wanted = [key for key in keys if isinstance(key, str) and key]
+    latest = latest_signal_rows(db, wanted)
     out = []
-    for k in keys:
-        if not isinstance(k, str) or not k:
-            continue
-        row = db.execute(
-            """SELECT project_id, content FROM artifacts
-               WHERE kind='signal_v1'
-                 AND CASE WHEN json_valid(meta) THEN
-                     json_extract(meta,'$.key')=? ELSE 0 END
-               ORDER BY artifact_id DESC LIMIT 1""", (k,)).fetchone()
-        s = signal_content(row["content"], row["project_id"]) if row else None
-        if isinstance(s, dict) and s.get("state") == "open":
-            out.append((k, s))
+    for key in wanted:
+        row = latest.get(key)
+        if row:
+            signal = signal_content(row["content"], row["project_id"])
+            if signal is not None and signal["state"] == "open":
+                out.append((key, signal))
     return out

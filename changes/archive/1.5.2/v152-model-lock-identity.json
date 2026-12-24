@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "モデルの切替中にロックの保存先が変わったら処理を中断",
+  "summary": "ローカル推論や受付再開の前に、モデル切替と同じ場所で待ち合わせていることを確認します。保存先のリンク切れや、待機中にロックファイルが入れ替わったことを検出した場合は、推論を始めません。",
+  "upgrade": "通常は操作不要です。モデル切替用のフォルダーには、所有者だけが書き込める実フォルダーを使ってください。切替を使わない環境にフォルダーを作る必要はありません。",
+  "details": ["比較処理やモデル登録時にも同じ確認を行います。モデルや保存済みの結果、クラウドへの送信条件は変わりません。"],
+  "refs": ["mcs/llm/transport/llm_operation.py", "mcs/llm/transport/llm_switch.py", "mcs/llm/admission/llm_admission_opener.py"],
+  "meaning_contract": "unchanged"
+}

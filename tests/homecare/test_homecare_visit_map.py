@@ -104,8 +104,52 @@ class VisitMapCase(unittest.TestCase):
                   confirmed=True, expected_version=detail["version"])
         return fid
 
+    def person(self, name, point):
+        pid = records.create(self.db, "patient", {"name": name, "address": "合成住所9", "phone": "000"},
+                             actor=self.actor, registry=self.registry)["patient_id"]
+        self.save(pid, point)
+        return pid
+
+    def residence(self, *patients, point=EAST):
+        """Everyone lives at one confirmed facility on the day."""
+        fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
+        for pid in patients:
+            facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
+                                       actor=self.actor)
+        target = {"target": f"f-{fid}", "population": "patients"}
+        self.call("route.location.save", **target, purpose="entrance", position=point, confirmed=True,
+                  expected_version=self.call("route.location", **target)["version"])
+        return fid
+
+    def errand(self, pid, kind="pharmacy.task.bereavement", day=DAY, start=None):
+        """A collection after a death has no routable home; other errands do."""
+        return visits.create(self.db, self.registry, {"patient_id": pid, "kind": kind, "visit_date": day,
+                             "start_time": start, "staff_id": self.actor, "planned_minutes": 15},
+                             actor=self.actor)["visit_id"]
+
 
 class VisitMapTest(VisitMapCase):
+    def test_return_display_is_a_usable_deadline_even_with_fractional_minutes(self):
+        self.visit(self.a, minutes=15)
+        self.save(self.a, EAST)
+        # The last two edges take 17 minutes plus a fraction. Start at 09:00 and
+        # spend 5 minutes driving out and 15 at the visit.
+        for extra, shown in ((1, "09:38"), (59, "09:38"), (0, "09:37")):
+            with self.subTest(extra=extra):
+                region = synthetic_region()
+                region["edges"][2][2] += extra
+                self.region_file.write_text(json.dumps(region), encoding="utf-8")
+                digest = hashlib.sha256(self.region_file.read_bytes()).hexdigest()
+                self.settings = self.configure({"mode": "local", "origin": BASE, "region_sha256": digest})
+                result = self.plan(depart_time="09:00")
+                self.assertEqual(result["totals"]["elapsed_seconds"], 37 * 60 + extra)
+                self.assertEqual(result["return_at"], shown)
+                self.assertEqual(result["legs"][-1]["arrival"], shown)
+                self.assertTrue(self.plan(depart_time="09:00", return_by=shown)["ready"])
+                if extra:
+                    self.assertFalse(self.plan(depart_time="09:00", return_by="09:37")["ready"])
+
     def test_directed_legs_service_walk_wait_return_and_audit(self):
         a = self.visit(self.a, "09:40", minutes=25)
         b = self.visit(self.b)
@@ -211,6 +255,13 @@ class VisitMapTest(VisitMapCase):
         self.assertFalse(short["stops"])
         self.assertEqual(len(short["excluded"]), 2)
         self.assertIsNone(short["return_at"])
+        # A long final leg does not describe the way home from the first stop.
+        # Keep the actual failure, even if that invented leg would finish too late.
+        late = self.plan(**{**params, "travel_minutes": [8, 15, 720]}, return_by="11:30")
+        self.assertEqual({r["visit_id"]: r["reason"] for r in late["excluded"]},
+                         {b: "missing_return", a: "return_limit"})
+        self.assertFalse(late["ready"])
+        self.assertEqual((late["stops"], late["legs"], late["return_at"]), ([], [], None))
         self.save(self.a, NORTH)
         with self.assertRaisesRegex(ValueError, "version_conflict"):
             self.plan(**params)
@@ -358,23 +409,83 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual(check(25), set())
         self.assertEqual(check(26), {"outside_working_hours", "after_preferred_hours"})
 
+    def test_day_comparison_counts_actuals_and_travel_without_returning_private_visits(self):
+        self.call("staff-event.create", values={"staff_id": self.clerk, "event_date": DAY,
+                  "kind": "core.leave", "all_day": True, "title": "合成休暇"})
+        self.call("meeting.create", patient=self.a, values={"kind": "core.care_team_meeting", "meeting_date": DAY,
+                  "staff_ids": [self.actor], "start_time": "11:00", "end_time": "11:45", "travel_before": 10, "travel_after": 20})
+        visits.create(self.db, self.registry, {"staff_id": self.actor, "patient_id": self.a,
+                      "visit_date": "2026-12-20", "kind": "pharmacy.home_visit", "status": "done",
+                      "actual_start_time": "23:40", "actual_end_time": "09:15", "actual_end_next_day": True}, actor=self.actor)
+        visits.update(self.db, self.registry, self.visit(self.a, "11:00"), {"status": "done", "actual_start_time": "09:45",
+                      "actual_end_time": "10:20"}, actor=self.actor, expected_version=1)
+        self.visit(self.b, "14:15", minutes=45)
+
+        def read(**params):
+            return homecare_api.read(self.db, "free-slots", dict(day=DAY, minutes="5", **params),
+                                     registry=self.registry, allowed=set())
+
+        standard = read()["slots"]["staff"]
+        self.assertNotIn(self.clerk, standard)
+        self.assertEqual(standard[self.actor][0]["start"], "09:00")
+        reply = read(compare="1")
+        self.assertTrue(reply["compare"])
+        staff = reply["slots"]["staff"]
+        self.assertEqual(staff[self.clerk], [])
+        self.assertEqual([(w["start"], w["end"]) for w in staff[self.actor]],
+                         [("09:15", "09:45"), ("10:20", "10:50"), ("12:05", "14:15"), ("15:00", "18:00")])
+        for window in staff[self.actor]:
+            self.assertEqual(set(window), {"date", "start", "end", "minutes"})
+        self.assertNotIn("合成", str(reply))
+        self.assertEqual(reply["days"], 1)
+        week = read(compare="1", days="7")
+        self.assertEqual(week["days"], 7)
+        self.assertNotIn("合成", str(week))
+        for person, windows in week["slots"]["staff"].items():
+            self.assertEqual([w for w in windows if w["date"] == DAY], staff[person])
+            self.assertEqual([w["date"] for w in windows if w["date"] != DAY],
+                             ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"])
+            for window in windows:
+                self.assertEqual(set(window), {"date", "start", "end", "minutes"})
+        for days in ("", "0", "-1", "2", "08", "999", "week"):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                read(compare="1", days=days)
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            homecare_api.read(self.db, "free-slots", dict(day="9999-12-26", minutes="5", compare="1", days="7"),
+                              registry=self.registry, allowed=set())
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            read(compare="1", kind="pharmacy.home_visit")
+
     def test_timed_facility_stop_occupies_the_sum_of_visits_in_all_planners(self):
         fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
                                          actor=self.actor)["facility_id"]
+        members = {}
         for pid, minutes in ((self.a, 15), (self.b, 35)):
             facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
                                        actor=self.actor)
-            self.visit(pid, "09:00", minutes=minutes)
+            members[pid] = self.visit(pid, "09:00", minutes=minutes)
         target = f"f-{fid}"
         self.call("route.location.save", target=target, purpose="entrance", position=EAST, confirmed=True,
                   expected_version=self.call("route.location", target=target)["version"])
         self.assertEqual(self.plan()["stops"][0]["service_seconds"], 50 * 60)
         slots = schedule.free_slots(self.db, self.registry, DAY, 15)["staff"][self.actor]
         self.assertEqual(slots[0]["start"], "09:50")
+        moving = homecare_api.read(self.db, "visit-move-slots", {"id": str(members[self.a])},
+                                    registry=self.registry, allowed={11})
+        self.assertEqual(moving["slots"]["staff"][self.actor][0]["start"], "09:35")
+        self.assertEqual(moving["slots"]["minutes"], 15)
+
+        def warnings():
+            preview = homecare_api.read(self.db, "visit-move-preview", {"id": str(members[self.a])},
+                                        registry=self.registry, allowed={11})
+            return [row["code"] for row in preview["warnings"]]
+
+        self.assertNotIn("staff_visit_overlap", warnings())
         findings = []
         homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
         self.assertFalse(findings)
         self.visit(self.b, "09:49", minutes=15)
+        self.assertIn("staff_visit_overlap", warnings())
         homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
         self.assertEqual(len(findings), 1)
         self.assertEqual(len(findings[0]["visits"]), 3)
@@ -435,6 +546,34 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual(schedule.booked_minutes(self.db, self.actor, DAY), [(540, 600)])
         self.assertFalse(schedule.event_warnings(self.db, self.registry, group[0]))
         self.assertFalse(self.call("staff-event.create", values=event)["warnings"])
+
+    def test_overnight_round_warns_in_both_orders_using_the_whole_stop_and_only_visible_names(self):
+        fid = facilities.create_facility(self.db, {"name": "合成巡回", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
+        for pid in (self.a, self.b):
+            facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
+                                       actor=self.actor)
+        tomorrow = "2026-12-22"
+        event = {"staff_id": self.actor, "event_date": tomorrow, "kind": "core.meeting", "title": "合成会議",
+                 "start_time": "00:45", "end_time": "01:10"}
+        self.call("staff-event.create", values=event)
+        self.call("visit.create", values={"kind": "pharmacy.home_visit", "patient_id": self.a,
+                                           "visit_date": tomorrow, "start_time": "00:40", "staff_id": self.actor})
+        self.call("meeting.create", patient=self.a, values={"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                  "staff_ids": [self.actor], "start_time": "01:05", "end_time": "01:20", "travel_before": 10})
+        made = self.call("round.create", values={"facility_id": fid, "staff_id": self.actor, "round_date": DAY,
+                         "start_time": "23:00", "kind": "pharmacy.home_visit", "patient_ids": [self.a, self.b]})
+        by_code = {w["code"]: w for w in made["warnings"]}
+        self.assertEqual(set(by_code), {"staff_unavailable", "staff_visit_overlap", "staff_meeting_overlap"})
+        self.assertEqual(by_code["staff_unavailable"]["event_date"], tomorrow)
+        warnings = self.call("staff-event.create", values=event, allowed={12})["warnings"]
+        self.assertEqual([(w["visit_date"], w["start_time"], w["title"]) for w in warnings], [(DAY, "23:00", "合成 <患者> 2")])
+        self.assertNotIn("合成 <患者> 1", str(warnings))
+        touching = event | {"start_time": "01:00"}
+        self.assertFalse(self.call("staff-event.create", values=touching, allowed={12})["warnings"])
+        self.visit(self.b)  # Yesterday's untimed visit is not carried forward.
+        leave = dict(staff_id=self.actor, event_date=tomorrow, kind="core.leave", title="合成休暇", all_day=True)
+        self.assertEqual(self.call("staff-event.create", values=leave, allowed={12})["warnings"], warnings)
 
     def test_staff_event_warning_replay_rechecks_every_patient_after_unlink(self):
         for patient in (self.a, self.b):
@@ -511,8 +650,9 @@ class VisitMapTest(VisitMapCase):
                     stay = b
                 stop, = plan["stops"]
                 self.assertEqual((stop["visit_ids"], stop["visits"]), ([stay], 1))
-                self.assertEqual((stop["arrival"], stop["finish"]), ("09:45", "11:45"))
-                self.assertEqual(stop["service_seconds"], 2 * 3600)
+                minutes = 60 if condition == "absent" else 120
+                self.assertEqual((stop["arrival"], stop["finish"]), ("09:45", "10:45" if minutes == 60 else "11:45"))
+                self.assertEqual(stop["service_seconds"], minutes * 60)
                 self.assertEqual(plan["totals"]["blocked_seconds"], 0)
 
     def test_shared_stop_is_an_estimate_when_a_hidden_booking_has_no_duration(self):
@@ -582,14 +722,14 @@ class VisitMapTest(VisitMapCase):
     def test_errand_elsewhere_at_the_same_time_is_not_part_of_the_facility_stop(self):
         self.facility(self.a, self.b)
         vid = self.visit(self.a, "10:00")
-        visits.create(self.db, self.registry, {"patient_id": self.b, "kind": "pharmacy.task.bereavement",
-                      "visit_date": DAY, "start_time": "10:00", "staff_id": self.actor}, actor=self.actor)
-        self.assertEqual([(r["visit_id"], r["reason"]) for r in self.plan()["excluded"]], [(vid, "window")])
+        other = self.errand(self.b, start="10:00")
+        self.assertEqual([(r["visit_id"], r["reason"]) for r in self.plan()["excluded"]],
+                         [(other, "manual_destination"), (vid, "window")])
 
     def test_two_calculations_run_in_turn_and_a_long_wait_is_refused(self):
         self.visit(self.a)
         self.save(self.a, EAST)
-        real = homecare_local_route._calculate
+        real = homecare_local_route.calculate
         entered, resume = threading.Event(), threading.Event()
         self.addCleanup(resume.set)
         started, answers = [], []
@@ -608,12 +748,12 @@ class VisitMapTest(VisitMapCase):
             finally:
                 db.close()
 
-        with patch.object(homecare_local_route, "_calculate", slow):
+        with patch.object(homecare_local_route, "calculate", slow):
             workers = [threading.Thread(target=request) for _ in range(2)]
             workers[0].start()
             self.assertTrue(entered.wait(5))
             with patch.object(homecare_local_route, "_WAIT_SECONDS", .01), \
-                    self.assertRaisesRegex(ValueError, "route_failed"):
+                    self.assertRaisesRegex(ValueError, "route_busy"):
                 self.plan()
             workers[1].start()
             workers[1].join(.2)
@@ -627,10 +767,145 @@ class VisitMapTest(VisitMapCase):
         with patch.object(homecare_local_route, "_WAIT_SECONDS", .01):
             self.assertTrue(self.plan()["ready"])
 
+    def test_people_at_the_same_stop_never_block_each_other(self):
+        fid = self.residence(self.a, self.b)
+        a, b = self.visit(self.a, "10:00", minutes=15), self.visit(self.b, "10:00", minutes=35)
+        limited = self.call("route.plan", staff=self.actor, allowed={11})
+        self.assertTrue(limited["ready"])
+        stop, = limited["stops"]
+        self.assertEqual((stop["visit_ids"], stop["visits"], stop["service_seconds"]), ([a], 1, 50 * 60))
+        self.assertEqual(limited["targets"], 1)
+        self.assertNotIn("合成 <患者> 2", str(limited))
+        homecare_absences.create(self.db, {"patient_id": self.b, "started_on": DAY, "kind": "hospital"}, actor=self.actor)
+        plan = self.plan()
+        self.assertEqual([(s["visit_ids"], s["service_seconds"]) for s in plan["stops"]], [([a], 15 * 60)])
+        self.assertEqual([(r["visit_id"], r["reason"]) for r in plan["excluded"]], [(b, "absent")])
+        # Without any stop there, the time stays reserved. A visit whose place is agreed each time never joins the stop.
+        site = ("site", fid, "10:00")
+        self.assertEqual(schedule.around_stops(self.db, self.registry, self.actor, DAY, {}, tolerance=15),
+                         ({}, [(600, 650)]))
+        self.errand(self.a, start="10:00")
+        self.assertEqual(schedule.around_stops(self.db, self.registry, self.actor, DAY, {site: {a}}, tolerance=15),
+                         ({}, [(600, 615)]))
+
+    def test_every_visit_is_kept_when_one_order_fits_them_all(self):
+        # Filling the idle start of the day with the untimed visit would push the second booking out.
+        first = self.visit(self.a, "09:30", minutes=65)
+        self.save(self.a, EAST)
+        second = self.visit(self.person("合成 三郎", EAST), "10:30", minutes=30)
+        untimed = self.visit(self.person("合成 四郎", EAST), minutes=40)
+        plan = self.plan()
+        self.assertTrue(plan["ready"])
+        self.assertEqual([(s["id"], s["arrival"]) for s in plan["stops"]],
+                         [(first, "09:15"), (second, "10:20"), (untimed, "10:50")])
+
+    def test_excluded_rows_identify_the_visit_and_what_took_its_time(self):
+        a, b = self.visit(self.a, "10:00"), self.visit(self.b, "10:00")
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        visits.update(self.db, self.registry, a, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        rows = {r["visit_id"]: r for r in self.plan()["excluded"]}
+        self.assertEqual(rows[b], {"visit_id": b, "key": f"p-{self.b}", "reason": "window", "patient_id": self.b,
+                                   "patient_name": "合成 <患者> 2", "kind": "pharmacy.home_visit", "start_time": "10:00",
+                                   "time_confirmed": False,
+                                   "conflict": {"type": "visit", "name": "合成 <患者> 1", "start_time": "10:00"}})
+        self.assertTrue(rows[a]["time_confirmed"])
+        self.assertEqual(rows[a]["conflict"]["name"], "合成 <患者> 2")
+        visits.update(self.db, self.registry, b, {"status": "cancelled"}, actor=self.actor, expected_version=1)
+        self.assertTrue(self.plan()["ready"])
+        schedule.create(self.db, self.registry, {"staff_id": self.actor, "title": "合成の会議名", "event_date": DAY,
+                        "kind": "core.meeting", "start_time": "09:50", "end_time": "10:40"}, actor=self.actor)
+        plan = self.plan()
+        self.assertEqual([(r["reason"], r["conflict"]) for r in plan["excluded"]], [("window", {"type": "commitment"})])
+        self.assertNotIn("合成の会議名", str(plan))
+
+    def test_a_clash_names_the_time_shown_for_the_other_visit(self):
+        kept = self.visit(self.a, "09:30", minutes=65)
+        self.save(self.a, EAST)
+        lost = self.visit(self.b, "10:00", minutes=30)
+        self.save(self.b, NORTH)
+        visits.update(self.db, self.registry, kept, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        rows = {row["visit_id"]: row["conflict"] for row in self.plan()["excluded"]}
+        # Both bookings drop out of the plan, so each is named by its booked time and not by a trial's.
+        self.assertEqual((rows[lost]["start_time"], rows[kept]["start_time"]), ("09:30", "10:00"))
+
+    def test_a_clash_with_an_untimed_visit_that_also_dropped_out_is_not_named(self):
+        early = self.visit(self.a, minutes=60)
+        self.save(self.a, EAST)
+        booked = self.visit(self.b, "09:30", minutes=60)
+        self.save(self.b, NORTH)
+        self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start,preferred_end) VALUES(?,?,?)",
+                        (self.a, "09:00", "10:15"))
+        version = self.plan()["version"]
+        plan = self.plan(order=[early, booked], version=version)
+        rows = {row["visit_id"]: row["conflict"] for row in plan["excluded"]}
+        self.assertIsNone(rows[booked])
+
+    def test_a_promised_time_outside_the_wish_is_kept_and_pointed_out(self):
+        vid = self.visit(self.a, "09:40", minutes=20)
+        self.save(self.a, EAST)
+        self.assertFalse(self.plan()["stops"][0]["outside_preference"])
+        self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start) VALUES(?,?)", (self.a, "14:00"))
+        self.assertEqual(self.plan()["excluded"][0]["reason"], "window")
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        for column, value in (("preferred_start", "14:00"), ("preferred_start", ""), ("preferred_weekdays", "1")):
+            self.db.execute(f"UPDATE patient_preferences SET {column}=?", (value,))
+            stop, = self.plan()["stops"]
+            self.assertEqual((stop["arrival"], stop["outside_preference"]), ("09:40", bool(value)))
+
+    def test_visits_without_a_fixed_place_are_counted_but_not_located(self):
+        a = self.visit(self.a)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        errand = self.errand(self.b, start="09:30")
+        plan = self.plan()
+        self.assertEqual((plan["targets"], plan["placed"], plan["ready"]), (2, 1, False))
+        row, = plan["excluded"]
+        self.assertEqual((row["visit_id"], row["reason"], row["key"], row["start_time"], row["conflict"]),
+                         (errand, "manual_destination", None, "09:30", None))
+        self.assertEqual(plan["unscheduled"] + plan["unlocated"], [])
+        self.assertNotIn("合成住所2", str(plan))
+        self.assertEqual([s["arrival"] for s in plan["stops"] if s["id"] == a], ["09:50"])
+        self.assertEqual(self.call("route.plan", staff=self.actor, allowed={11})["targets"], 1)
+
+    def test_a_full_house_and_a_timeout_are_told_apart_from_a_failed_route(self):
+        self.visit(self.a)
+        self.save(self.a, EAST)
+        with patch.object(homecare_local_route, "_WAIT_SECONDS", .01), homecare_local_route.calculation():
+            with self.assertRaisesRegex(ValueError, "route_busy"):
+                self.plan()
+        self.assertTrue(self.plan()["ready"])
+        real = homecare_local_route.calculate
+        with patch.object(homecare_local_route, "calculate", lambda data, settings, options, _: real(
+                data, settings, options, 0)), self.assertRaisesRegex(ValueError, "route_timeout"):
+            self.plan(mode="manual")
+
+    def test_next_visit_on_the_map_is_a_care_visit(self):
+        self.errand(self.a, kind="pharmacy.task.collection")
+        visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.home_visit",
+                                               "visit_date": "2026-12-28"}, actor=self.actor)
+        self.assertEqual(self.call("route.location", target=f"p-{self.a}")["members"][0]["next"], "2026-12-28")
+
+    def test_map_lines_are_chosen_without_holding_the_ledger(self):
+        self.visit(self.a)
+        self.save(self.a, EAST)
+        held = []
+
+        def drawing(points):
+            held.append(self.db.in_transaction)
+            self.assertEqual(set(points), {tuple(EAST), tuple(BASE)})
+            return [], True
+
+        with patch.object(self.settings.region, "drawing", drawing):
+            for allowed in (None, {11}):  # a restricted launch does not hold it either
+                self.assertTrue(self.call(allowed=allowed)["roads_partial"])
+        self.assertEqual(held, [False, False])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM audit_events WHERE kind='route.map'").fetchone()[0], 2)
+
     def test_change_while_computing_rejected_and_audit_failure_does_not_return_route(self):
         self.visit(self.a)
         self.save(self.a, NORTH)
-        real = homecare_local_route._calculate
+        real = homecare_local_route.calculate
 
         def changed(*args):
             self.assertFalse(self.db.in_transaction)
@@ -638,7 +913,7 @@ class VisitMapTest(VisitMapCase):
             self.db.execute("UPDATE patients SET address='合成住所5' WHERE patient_id=?", (self.a,))
             return result
 
-        with patch.object(homecare_local_route, "_calculate", changed), self.assertRaisesRegex(ValueError, "version_conflict"):
+        with patch.object(homecare_local_route, "calculate", changed), self.assertRaisesRegex(ValueError, "version_conflict"):
             self.plan()
         self.assertFalse(self.db.execute("SELECT 1 FROM audit_events WHERE kind='route.plan'").fetchone())
         self.save(self.a, EAST)
@@ -848,6 +1123,8 @@ class VisitMapTest(VisitMapCase):
         partial = matrix([*points, tuple(BRANCH)], start=points[1])
         self.assertEqual((partial.costs, partial.previous), (plain.costs, plain.previous))
         self.assertIsNone(partial.cost(points[1], tuple(BRANCH)))
+        complete = matrix([*points, tuple(BRANCH)])
+        self.assertEqual(complete.cost(tuple(BRANCH), tuple(BRANCH)), (0, 0))
 
     def test_legacy_settings_and_mixed_settings_never_send(self):
         old = {"openrouteservice_key": "synthetic-0000", "origin_address": "合成住所"}

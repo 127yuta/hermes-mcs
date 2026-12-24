@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 import fcntl
 import json
@@ -14,6 +15,7 @@ from mcs_util import loads_dict
 from stats_math import finite_number
 from site_time import JST
 
+wait_observer = ContextVar("slot_wait_observer", default=None)
 SLOTS = (0, 1, 2)
 POLL_S = 0.05
 # A slot that stays busy after its request died (never confirmed idle)
@@ -42,10 +44,13 @@ def seconds_until_day() -> float:
 
 def _open(directory, name):
     fd = safe_io.open_lock_file(Path(directory) / name)
-    info = os.fstat(fd)
-    if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise OSError("llm_slot_lock_untrusted")
+    except BaseException:
         os.close(fd)
-        raise OSError("llm_slot_lock_untrusted")
+        raise
     return fd
 
 
@@ -62,10 +67,12 @@ def _available(directory):
     try:
         for slot in SLOTS:
             fd = _open(directory, f"llm_slot_{slot}.lock")
-            if _try(fd):
-                free[slot] = fd
-            else:
-                os.close(fd)
+            try:
+                if _try(fd):
+                    free[slot] = fd
+            finally:
+                if slot not in free:
+                    os.close(fd)
         return free
     except BaseException:
         for fd in free.values():
@@ -124,7 +131,7 @@ def _cooling(directory) -> set:
 
 @contextmanager
 def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots=None,
-         legacy_path=None):
+         legacy_path=None, reserve_realtime=False):
     """Hold one physical slot until the existing transport finishes its turn.
 
     Waiting RT holds a shared intent lock. Under the short allocation lock,
@@ -132,6 +139,9 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
     This preserves the legacy transport's timeout handling. Completion-unknown
     protection, when enabled, remains owned by the admission broker.
     """
+    observer = wait_observer.get()
+    if observer is not None:
+        started = time.monotonic()
     gate = _open(directory, "llm_schedule.lock")
     intent = active = legacy = slot_fd = None
     chosen = None
@@ -161,10 +171,13 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                         rt_waiting = not _try(intent)
                         if not rt_waiting:
                             fcntl.flock(intent, fcntl.LOCK_UN)
-                    allowed = SLOTS if realtime or night() else (1, 2)
+                    allowed = SLOTS if realtime or (night() and not reserve_realtime) else (1, 2)
                     ready = not rt_active if realtime else not rt_waiting or rt_active
                     order = (0, 1, 2) if realtime else tuple(
                         dict.fromkeys((preferred, 1, 2, 0)))
+                    # A night borrower may already hold slot zero. Leave another slot for arrivals.
+                    if reserve_realtime and len(free.keys() - unavailable) <= 1:
+                        ready = False
                     if ready:
                         chosen = next((slot for slot in order
                                        if slot in allowed and slot in free and slot not in unavailable), None)
@@ -180,6 +193,8 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                     break
             time.sleep(POLL_S if deadline is None else min(
                 POLL_S, max(0.0, deadline - time.monotonic())))
+        if observer is not None:
+            observer(time.monotonic() - started)
         if chosen is None:
             yield None
             return

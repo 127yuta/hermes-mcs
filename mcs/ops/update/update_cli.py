@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import time
 import uuid
 from contextlib import suppress
@@ -49,6 +50,7 @@ from update_lifecycle_context import (
     _call_legacy,
     _enqueue_notice,
     _legacy_entry,
+    _needs_recovery,
     _notify_or_defer,
     _record_executed,
     _release_legacy_hold,
@@ -156,7 +158,7 @@ def _settle_unstarted(picked, reason="開始前の確認で止まりました。
         return                          # another updater runs; the approval still ends with its window
     try:
         state = journal_store.load_state(STATE_PATH)
-        if (state.get("_corrupt") or state.get("applying") or state.get("stages")
+        if (state.get("_corrupt") or _needs_recovery(state)
                 or picked["command_id"] in state.get("executed", {}) or _restore_hold_active()):
             return
         undo = bool(picked.get("rollback"))
@@ -200,7 +202,7 @@ def cmd_check() -> int:
         cfg = mcs_util.load_config()
         mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
     except mcs_util.ProviderSettingsUnreadable:
-        if state.get("applying") or state.get("stages"):
+        if _needs_recovery(state):
             return recover_interrupted()    # recovery verifies the settings under the locks
         print("提供元の設定を確認できないため、更新の確認を保留しました。設定を確認してから、もう一度実行してください。")
         return 2
@@ -233,7 +235,7 @@ def cmd_check() -> int:
                 # fetch objects first: the ancestry test and the notes need them
                 _git(["fetch", "--tags", "origin"], timeout=T_FETCH)
             newer = _tag_is_newer(tag, sha, cur_sha)   # objects present now
-        if state.get("applying") or state.get("stages"):
+        if _needs_recovery(state):
             # an interrupted/held update owns the journal — check must
             # defer to recovery AFTER releasing update.lock (a
             # consent-held restore re-enters here via spawn_detached
@@ -281,7 +283,13 @@ def cmd_check() -> int:
                     state.pop("pending_notices")
             pendings, consumed = scan_pending_approvals(state)
             for cid, result in consumed:
-                approval = update_reservation.approved(LEDGER, cid) if result == "expired" else {}
+                if result == "expired":
+                    try:
+                        approval = update_reservation.approved(LEDGER, cid)
+                    except sqlite3.Error:
+                        continue
+                else:
+                    approval = {}
                 undo = approval.get("cmd") == update_reservation.UNDO
                 if approval and not undo and approval.get("target_sha") == cur_sha:
                     result = "already_applied"      # somebody applied this very version since the approval

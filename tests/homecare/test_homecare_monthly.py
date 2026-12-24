@@ -187,7 +187,8 @@ def test_counts_cover_care_visits_while_checks_and_lists_keep_errands(world):
     assert (entry["done"], entry["planned"], entry["cancelled"]) == (1, 0, 0)
     assert result["tallies"] == {
         "by_staff": {"合成 職員": 1}, "by_staff_detail": [{"staff_id": actor, "name": "合成 職員", "count": 1}],
-        "by_week": {"2026-03-09": 1}, "by_kind": {REGISTRY.visit_kinds["pharmacy.home_visit"]: 1}}
+        "by_week": {"2026-03-09": 1}, "by_kind": {REGISTRY.visit_kinds["pharmacy.home_visit"]: 1},
+        "tasks": {"done": len(errands), "planned": 1, "cancelled": 1}}
     assert (result["ledger_split"]["home"], result["ledger_split"]["facility"]) == (1, 0)
     # An overdue or unassigned errand still needs attention, and its row is there to name it.
     assert [(item["code"], item["visit_id"]) for item in result["anomalies"]] == [
@@ -240,3 +241,31 @@ def test_a_mark_saved_in_the_version_based_form_still_confirms_the_month(world):
     homecare_visits.update(db, REGISTRY, rows[0]["visit_id"], {"start_time": "11:00"},
                            expected_version=rows[0]["version"], actor=actor)
     assert monthly.review(db, REGISTRY, "2026-03")["changed_since_review"]
+
+
+def test_errands_are_counted_apart_from_visits_and_leave_the_confirmation_intact(world):
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+
+    def book(kind, status, start_time):
+        return homecare_visits.create(db, REGISTRY, {
+            "patient_id": pid, "staff_id": actor, "kind": kind, "visit_date": day, "start_time": start_time,
+            "status": status}, actor=actor)
+
+    book("pharmacy.home_visit", "done", "09:00")
+    before = monthly.review(db, REGISTRY, day[:7])
+    assert before["tallies"]["tasks"] == {"planned": 0, "done": 0, "cancelled": 0}
+    monthly.mark_reviewed(db, day[:7], before["hash"], actor=actor)
+    book("pharmacy.task.collection", "done", "11:00")
+    book("pharmacy.task.collection", "planned", "12:00")
+    book("pharmacy.task.contract", "cancelled", "13:00")
+
+    after = monthly.review(db, REGISTRY, day[:7])
+    entry, = after["patients"]
+    assert (entry["done"], entry["planned"], entry["cancelled"]) == (1, 0, 0)
+    assert after["ledger_split"] == before["ledger_split"]
+    assert after["tallies"] == {**before["tallies"], "tasks": {"planned": 1, "done": 1, "cancelled": 1}}
+    assert len(entry["visits"]) == 4
+    assert [a["code"] for a in after["anomalies"]] == ["same_day_overlap", "same_day_overlap"]
+    assert after["reviewed"] and not after["changed_since_review"]
+    assert after["hash"] == before["hash"]

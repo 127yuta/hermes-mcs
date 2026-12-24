@@ -328,9 +328,18 @@ def check_runtime(cfg: dict, *, paths: ServicePaths) -> tuple[list[str], list[st
         elif installed:
             lp = os.path.join(paths.agents_dir, f'{installed[0]}.plist')
             errors.append(f'ローカルAIの常駐処理{installed[0]}は導入済みですが読み込まれておらず、AIは停止しています。起動方法: `launchctl bootstrap gui/{uid} {lp}`')
-        else:
+        elif not _llm_agent_declined(cfg):
             warnings.append('ローカルAIの常駐設定がありません（' + ' / '.join(contract.LLAMA_LABELS) + '）。local_llm.urlの接続先で独自に管理している場合は問題ありません。それ以外は' + install_fix('手順4', paths=paths))
     return (errors, warnings)
+
+
+def _llm_agent_declined(cfg: dict) -> bool:
+    """Whether the installer was told to leave the AI server to the operator (--no-llm).
+
+    Then a missing agent is the recorded choice, not a finding. Reaching the
+    server is still probed by check_llm."""
+    args = cfg.get('install_args')
+    return isinstance(args, list) and '--no-llm' in args
 
 
 def recovery_hold(root: str) -> str | None:

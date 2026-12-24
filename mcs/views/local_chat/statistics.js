@@ -50,15 +50,25 @@ function staffOverview(load, date) {
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
     el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数えます。", "hc-quiet")];
   const over = load.over_weekly_guide;
+  const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
   if (Array.isArray(over)) {
     const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
     const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
-    parts.push(el("p", target ? `週40件の確認は${target}が対象です。予定チェックとは数え方が異なる場合があります。` :
-      "週40件の確認対象は未取得です。", "hc-quiet"));
-    if (over.length) parts.push(el("p", "週40件を超えた職員　" +
+    // The fee rules set the week of this check, so its days can differ from the table's.
+    const periods = load.weekly_guide_periods;
+    const weeks = Array.isArray(periods) && periods.every(pair => Array.isArray(pair) && pair.length === 2
+      && Number.isFinite(dayOf(pair[0]).valueOf()) && shiftDay(pair[0], 0) === pair[0] && shiftDay(pair[0], 6) === pair[1])
+      ? periods.map(([from, to]) => `${dayLabel(from)}〜${dayLabel(to)}`).join("、") : "";
+    if (over.length) guide.append(el("p", "週40件を超えた職員　" +
       over.map(person => `${person.name}（職員ID ${person.staff_id}）${observedCount(person.week_count)}`).join("、"), "hc-caution"));
+    else if (target && weeks && load.items?.length) guide.append(el("p", "40件を超えた職員はいません。"));
+    const scope = target ? `週40件の確認は${target}が対象です。` : "週40件の確認対象は未取得です。";
+    const dates = weeks ? `${weeks}の実施と予定を数えます。` : "確認期間は未取得です。";
+    guide.append(el("p", scope + dates + "予定チェックとは数え方が異なる場合があります。", "hc-quiet"));
+    parts.push(guide);
   } else if (load.items?.length) {
-    parts.push(el("p", "週40件の確認結果は未取得です。", "hc-quiet"));
+    guide.append(el("p", "週40件の確認結果は未取得です。", "hc-quiet"));
+    parts.push(guide);
   }
   return card("職員の負荷", parts);
 }
@@ -146,18 +156,30 @@ function overviewCards(data) {
     collabOverview(data.collaboration)];
 }
 
-function statsLookup(title, cards) {
+function statsLookup(title, sections) {
   // Choosing only selects: arrow keys walk the list without the focus jumping away. The button moves.
-  const select = pickList([["", "見たい分類を選ぶ"], ...cards.map(([name], i) => [String(i), name])]);
+  const cards = [...sections].map(section => ({section, heading: section.querySelector("h3")}));
+  const select = pickList([["", "見たい分類を選ぶ"], ...cards.map(({heading}, i) => [String(i), heading.textContent])]);
   select.id = `stats-lookup-${++recordControlId}`;
   const go = el("button", "移動", "button", {type: "button", onclick: () => {
-    if (!select.value) {select.focus(); return;}
-    const [, section] = cards[Number(select.value)];
-    const heading = section.querySelector("h3") || section;
-    heading.tabIndex = -1; heading.focus();
+    const item = select.value && cards[Number(select.value)];
+    if (!item) {select.focus(); return;}
+    const {section, heading} = item;
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
     section.scrollIntoView?.({block: "start"});
   }});
-  return el("div", null, "stats-lookup", el("label", title, "", {htmlFor: select.id}), select, go);
+  const menu = el("div", null, "stats-lookup", el("label", title, "", {htmlFor: select.id}), select, go);
+  cards.forEach(({section, heading}, index) => {
+    const back = el("button", null, "text-button stats-back no-print", {type: "button",
+      "aria-label": `${heading.textContent}から${title}へ戻る`, onclick: () => {
+        select.value = String(index);
+        select.focus({preventScroll: true});
+        menu.scrollIntoView?.({block: "start"});
+      }}, icon("list"), el("span", "分類へ"));
+    section.querySelector(".card-head").append(back);
+  });
+  return menu;
 }
 
 async function showStats() {
@@ -172,10 +194,13 @@ async function showStats() {
   }
   const pages = [["台帳", ledger], ["MCS", chat], ["期間比較・月報", period]];
   const buttons = [];
+  const opened = [];
   const activate = index => {
     hc.statsView = index;
     pages.forEach(([, section], n) => {section.hidden = n !== index; buttons[n].setAttribute("aria-pressed", String(n === index));});
-    if (index === 2) period.startReport();
+    if (index === 2) return period.startReport();
+    // Keep both the in-flight read and the user's table selection when switching tabs.
+    return opened[index] ??= readers[index]();
   };
   for (const [name, panel] of pages) {
     const i = buttons.length;
@@ -185,26 +210,61 @@ async function showStats() {
     root.append(panel);
   }
   hcMain(officePage("stats", root));
-  const load = async (panel, route, label, fill) => {
-    panel.replaceChildren(el("p", `${label}を読み込んでいます…`, "hc-quiet", {role: "status"}));
-    try {
-      const data = await api(route, {});
-      if (current()) fill(data);
-    } catch (error) {
-      if (current()) panel.replaceChildren(readProblem(`${label}を読み込めませんでした。閲覧範囲と公開状況を確認してください。`, error,
-        () => load(panel, route, label, fill)));
-    }
+  const load = (panel, route, label, build) => {
+    panel.replaceChildren(el("p", `${label}の統計を読み込んでいます…`, "hc-quiet", {role: "status"}));
+    let problem = null, partial = "";
+    const read = async () => {
+      try {
+        const data = await api(route, {});
+        if (!current()) return;
+        const {caption, grid, missing = ""} = build(data);
+        // A partial-read warning belongs above the index. Only actual tables are destinations.
+        const lookup = statsLookup(label + "の分類", grid.querySelectorAll(".card"));
+        const before = panel.querySelector(".stats-lookup")?.querySelector("select");
+        const selected = before && [...before.options].find(option => option.value === before.value)?.textContent;
+        const select = lookup.querySelector("select");
+        const match = [...select.options].find(option => option.textContent === selected);
+        if (match) select.value = match.value;
+        const focus = document.activeElement;
+        const onRetry = problem?.contains(focus);
+        partial = missing;
+        problem = missing ? readProblem(missing, null, read) : null;
+        panel.replaceChildren(el("p", caption, "hc-quiet"), ...[problem, lookup, grid].filter(Boolean));
+        if (!panel.hidden && (onRetry || before === focus)) {
+          const target = onRetry && problem ? problem.querySelector("button") : select;
+          target.focus({preventScroll: true});
+          target.scrollIntoView?.({block: "nearest"});
+        }
+      } catch (error) {
+        if (!current()) return;
+        if (error?.status === 403) {
+          // The reader may have lost access since a partial result. Do not leave the old table visible.
+          panel.replaceChildren(readProblem(`${label}の統計は現在の接続では表示できません。閲覧できる範囲を確認してください。`, null, null));
+          return;
+        }
+        if (partial && problem) {
+          problem.problemLabel.textContent = partial + " 再取得に失敗したため、前回の集計を表示しています。";
+          return;
+        }
+        const restore = problem?.contains(document.activeElement);
+        problem = readProblem(`${label}の統計を読み込めませんでした。閲覧範囲と公開状況を確認してください。`, error, read);
+        panel.replaceChildren(problem);
+        if (restore && !panel.hidden) problem.querySelector("button").focus();
+      }
+    };
+    return read();
   };
-  activate(hc.statsView || 0);
-  await Promise.all([load(ledger, "hc/stats", "台帳の統計", data => {
-    ledger.replaceChildren(el("p", `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`, "hc-quiet"),
-      el("div", null, "stats-grid", ...overviewCards(data)));
-  }), load(chat, "ops/statistics", "MCSの統計", data => {
-    const grid = mcsStatsCards(data);
-    const cards = [...grid.children].map(node => [node.querySelector("h3").textContent, node]);
-    chat.replaceChildren(el("p", "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"),
-      statsLookup("MCSの分類", cards), grid);
-  })]);
+  const readers = [() => load(ledger, "hc/stats", "台帳", data => ({
+    caption: `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`,
+    grid: el("div", null, "stats-grid", ...overviewCards(data)),
+  })), () => load(chat, "ops/statistics", "MCS", data => {
+    const unreadable = Array.isArray(data.counts.unavailable_modules) ? data.counts.unavailable_modules : [];
+    const missing = data.homecare_stats_unavailable ? "台帳から取得する集計を読み込めませんでした。"
+      : unreadable.length ? `${unreadable.map(row => row.label || row.module).join("、")}の集計を読み込めませんでした。` : "";
+    return {caption: "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。",
+      grid: mcsStatsCards(data), missing};
+  })];
+  await activate(pages[hc.statsView] ? hc.statsView : 0);
 }
 
 function mcsStatsCards(data) {
@@ -284,11 +344,6 @@ function mcsStatsCards(data) {
       ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
       ["読取不能な記録", "malformed"]]));
-  // A failed module read names itself in the counts; its missing numbers must not read as zeros or absent tables.
-  const unreadable = Array.isArray(c.unavailable_modules) ? c.unavailable_modules : [];
-  if (unreadable.length) {
-    grid.prepend(el("p", `取得できなかった集計があります: ${unreadable.map(row => row.label || row.module).join("、")}。そのモジュールの項目は集計できていません。`, "state-note card-wide", {role: "status"}));
-  }
   return grid;
 }
 
@@ -309,20 +364,56 @@ function periodReport(current) {
   const value = pickList([]);
   const choice = reviewField("絞り込み", value);
   choice.hidden = true;
+  const candidates = el("div", null, "period-candidates");
+  const dateIssue = el("p", "", "field-problem", {role: "alert", hidden: true});
+  dateIssue.id = `period-issue-${++recordControlId}`;
+  function checkDates() {
+    const incomplete = [start, end].find(day => !day.value || day.validity?.badInput);
+    const outside = [start, end].find(day => day.value.length !== 10 || day.value < day.min || day.value > day.max);
+    const reversed = end.value < start.value;
+    const tooLong = dayOf(end.value) - dayOf(start.value) > 365 * 86400000;
+    const invalid = incomplete || outside || ((reversed || tooLong) && end);
+    const label = invalid === start ? "開始日" : "終了日";
+    dateIssue.textContent = incomplete ? `${label}の年月日をすべて入力してください。` :
+      outside ? `${label}は2001年から2098年の範囲で指定してください。` :
+        reversed ? "終了日は開始日と同じ日か、それより後の日付にしてください。" :
+          tooLong ? "開始日を含めて366日以内の期間を指定してください。" : "";
+    dateIssue.hidden = !invalid;
+    for (const input of [start, end]) {
+      if (input === invalid) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", dateIssue.id);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    }
+    return invalid;
+  }
   const run = el("button", "集計する", "button button-primary", {type: "button"});
   let choices = {}, seq = 0, options = 0, indexed = null, initialized = false;
-  const invalidate = () => {seq++; output.replaceChildren(); run.disabled = Boolean(filter.value && !value.value);};
+  const ready = () => {
+    run.removeAttribute("aria-busy");
+    run.removeAttribute("aria-disabled");
+    run.disabled = Boolean(filter.value && !value.value);
+  };
+  const invalidate = () => {
+    seq++; output.replaceChildren(); ready();
+    if (!dateIssue.hidden) checkDates();
+  };
   preset.onchange = () => {
-    invalidate();
     const [, a, b] = ranges[Number(preset.value)];
     if (a) {start.value = a; end.value = b;}
     else start.focus();
+    invalidate();
   };
   start.onchange = end.onchange = start.oninput = end.oninput = () => {invalidate(); preset.value = String(ranges.length - 1);};
   compare.onchange = value.onchange = invalidate;
   const changeFilter = async () => {
     const kind = filter.value, token = ++options;
-    choice.hidden = !kind; value.replaceChildren();
+    // A period edit invalidates the report, but not the subject choices or their retry action.
+    if (!candidates.contains(document.activeElement)) candidates.replaceChildren();
+    choice.hidden = !kind; value.replaceChildren(); value.value = "";
     invalidate();
     if (!kind) return;
     value.append(el("option", "候補を取得中…", "", {value: ""}));
@@ -334,6 +425,7 @@ function periodReport(current) {
       else if (kind === "facility") rows = (await api("hc/facilities")).items;
       else {
         if (!choices[kind] && indexed) await indexed;
+        if (!current() || token !== options) return;
         if (!choices[kind]) {
           const result = await api("ops/statistics.period", {start: today, end: today, compare: "previous"});
           if (!current() || token !== options) return;
@@ -352,28 +444,36 @@ function periodReport(current) {
         value.append(el("option", name, "", {value: String(optVal)}));
       });
       value.disabled = !rows.length;
-      if (!rows.length) output.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet"));
+      const restore = candidates.contains(document.activeElement);
+      candidates.replaceChildren();
+      if (!rows.length) candidates.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet", {role: "status"}));
+      if (restore && !panel.hidden) (rows.length ? value : filter).focus();
     } catch (error) {
       if (current() && token === options) {
         value.replaceChildren(el("option", acquisitionLabel("not_fetched"), "", {value: ""}));
-        output.replaceChildren(readProblem("集計対象を取得できませんでした。", error, changeFilter));
+        const restore = candidates.contains(document.activeElement);
+        const problem = readProblem("集計対象を取得できませんでした。", error, changeFilter);
+        candidates.replaceChildren(problem);
+        if (restore && !panel.hidden) problem.querySelector("button").focus();
       }
     }
   };
   filter.onchange = changeFilter;
   run.onclick = async () => {
+    if (run.getAttribute("aria-busy") === "true" || run.disabled) return;
     const from = start.value, until = end.value, kind = filter.value, id = value.value;
-    const invalid = !from || from < "2001-01-01" || from > "2098-12-31" ? start :
-      !until || until < from || until > "2098-12-31" || dayOf(until) - dayOf(from) > 365 * 86400000 ? end :
-        kind && !id ? value : null;
+    const invalid = checkDates();
     if (invalid) {
-      const hint = invalid === value ? "対象を選んでください。" : "2001〜2098年の範囲で開始日から366日以内の期間を指定してください。";
-      output.replaceChildren(el("p", hint, "state-note", {role: "alert"}));
-      invalid.focus?.();
+      invalid.focus({preventScroll: true});
+      invalid.scrollIntoView?.({block: "center"});
       return;
     }
+    if (kind && !id) {value.focus(); return;}
     const token = ++seq;
-    run.disabled = true; output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
+    if (output.contains(document.activeElement)) run.focus({preventScroll: true});
+    run.setAttribute("aria-busy", "true");
+    run.setAttribute("aria-disabled", "true");
+    output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("ops/statistics.period", {start: from, end: until, compare: compare.value, filter: kind, value: id});
       if (!current()) return;
@@ -381,12 +481,18 @@ function periodReport(current) {
       if (seq !== token) return;
       const detail = kind ? value.selectedOptions?.[0]?.textContent : "";
       renderPeriod(output, data, kind, detail);
+      if (!panel.hidden && document.activeElement === run) {
+        const heading = output.querySelector(".period-heading");
+        heading.tabIndex = -1;
+        heading.focus({preventScroll: true});
+        heading.scrollIntoView?.({block: "start"});
+      }
     } catch (error) {
       if (current() && token === seq) output.replaceChildren(readProblem("集計できません。期間と閲覧範囲を確認してください。", error, () => run.onclick()));
-    } finally {if (token === seq) run.disabled = false;}
+    } finally {if (token === seq) ready();}
   };
   controls.append(reviewField("対象期間", preset), reviewField("比較期間", compare), reviewField("開始日", start),
-    reviewField("終了日", end), reviewField("集計対象", filter), choice, run);
+    reviewField("終了日", end), dateIssue, reviewField("集計対象", filter), choice, candidates, run);
   panel.append(el("h2", "期間比較・月報・CSV"), controls, output);
   panel.startReport = () => {
     if (initialized) return;
@@ -421,6 +527,8 @@ function renderPeriod(output, data, filter, detail = "") {
     for (const node of [...tables.children]) {
       if (node.classList?.contains("no-print")) continue;
       const cloned = node.cloneNode(true);
+      // Favorites also show the registering staff member's name beside the button.
+      for (const actions of cloned.querySelectorAll(".card-actions")) actions.remove();
       for (const hidden of cloned.querySelectorAll(".no-print")) hidden.remove();
       for (const button of cloned.querySelectorAll("button")) button.remove();
       copy.append(cloned);
@@ -549,8 +657,9 @@ function renderPeriod(output, data, filter, detail = "") {
     staffBox.classList.add("no-print");
     tables.append(staffBox);
   }
-  const cards = groups.flatMap(group => group.cards);
-  if (cards.length) output.append(statsLookup("月報の分類", cards));
+  // Use the rendered order (including pinned sections) and keep links bound to the same cards after reordering.
+  const sections = tables.querySelectorAll(".card");
+  if (sections.length) output.append(statsLookup("月報の分類", sections));
   output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}, selected.series_coverage || {}), tables,
     el("p", "「対象なし」は数える対象がない値（割合の分母が0件など）、「取得できない」は記録を読めなかった値です。差はどちらかが数値でないときは「計算できない」です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
 }
@@ -668,3 +777,4 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
     el("p", "週・月・四半期では、取得範囲を確認できた項目に限り、記録のない区分を「記録なし（0件として扱っています）」と示します。期間の一部だけを含む区分には、含む日付を添えます。長い期間は月や四半期に切り替えると複数月の傾向を追えます。", "hc-quiet"), list);
   return box;
 }
+officeScreens.register("stats", {label: "統計", order: 60, show: () => showStats(), available: () => Boolean(hc.officeWide), fallback: "outputs"});

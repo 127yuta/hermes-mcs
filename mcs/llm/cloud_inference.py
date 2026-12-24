@@ -203,15 +203,21 @@ def _after_send_code(metadata):
 
 def _save_result(save):
     """Wait out a busy writer: until this write lands, the answer already paid
-    for exists only in memory, and giving up loses it for good. Each try already
-    waits the connection's busy timeout; saving is idempotent, and the writer's
-    own bounded hold is what bounds this loop."""
+    for exists only in memory, and giving up loses it for good. Some lock
+    conflicts return immediately despite SQLite's busy timeout. Space only
+    those attempts out. The retry is an idempotent save, never another send."""
+    delay = 0.01
     while True:
+        started = time.monotonic()
         try:
             return save()
         except sqlite3.OperationalError as error:
             if not _sqlite_busy(error):
                 raise
+            remaining = delay - (time.monotonic() - started)
+            if remaining > 0:
+                time.sleep(remaining)
+            delay = min(0.25, delay * 2)
 
 
 def reservation_may_hold_paid_work(db, row):
@@ -613,6 +619,9 @@ class CloudInferenceUnit:
         # a paid answer discarded after sending (mode off mid-flight) keeps stage pre_send with
         # possibly_sent true; its verdict is the same.
         self.refusal = None
+        # The stop a pre-send refusal was named from: a ``provider_failover`` hides whether its
+        # provider's own stop clears by itself. Read only next to that refusal.
+        self.provider_stop = None
         # ``changed`` proves the unit's input changed; without it every denial closes the unit.
         self._changed = changed
         self._denial_proven = False
@@ -685,7 +694,7 @@ class CloudInferenceUnit:
                     detail = error.detail if type(error.detail) is str else None
                     code = (detail if detail in cloud_send_admission.PRE_SEND_VERDICTS
                             else error.kind if error.kind == "pricing_unverified" else "unknown")
-                    refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]))
+                    refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]), stop=code)
                 raise
         self.reserve = lambda body, timeout: (reserve_dispatch or dispatch)(lambda: reserve(body, timeout))
 
@@ -712,6 +721,9 @@ class CloudInferenceUnit:
     def _bind_profile(self, cfg, pin, selection, history):
         """Prefer paid history to caller choices. Distribute only new work."""
         route, purpose = self.route, self.purpose
+        # Paid history or a caller's pin keeps every later pass on this provider too;
+        # the pin new work takes from its distribution below does not.
+        self.provider_fixed = history is not None or pin is not None
         history_selection = None
         if history is not None and history[0] == "pinned":
             pin = history[1]
@@ -751,15 +763,17 @@ class CloudInferenceUnit:
         self.pin, self.selection = pin, resolved
         return settings, key, history_selection
 
-    def _refuse(self, stage, code):
+    def _refuse(self, stage, code, *, stop=None):
         if stage == "after_send" and code is None:
             self.refusal = None   # a clean answer
+            self.provider_stop = None
             return
         # A sent attempt carries the outcome of its call; a later pre-send stop in the same
         # call (a retry refused at reservation) does not replace it.
         if stage != "after_send" and self.refusal is not None and self.refusal[0] == "after_send":
             return
-        self.refusal = (stage, code if code in cloud_send_admission.REFUSAL_CODES else "unknown")
+        self.refusal = (stage, code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown")
+        self.provider_stop = stop if type(stop) is str and stop in cloud_send_admission.REFUSAL_CODES else None
 
     def _observe_attempt(self, metadata):
         """Remember a possible send even if owner dispatch or the accounting write fails."""
@@ -978,7 +992,7 @@ class CloudInferenceUnit:
         answer["reused_response"] = True
         self.possibly_sent = True
         self._unresolved = False
-        self.refusal = None
+        self.refusal = self.provider_stop = None
         # Adoption and validation each use the last reservation of their list.
         reservation = evidence['reservation']
         for history in (self.completed_reservations, self.answered_reservations):
@@ -1015,7 +1029,7 @@ class CloudInferenceUnit:
 
         blocked = self.dispatch(send_block_reason, result=True)
         if blocked:
-            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))
+            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")), stop=blocked)
             # Only a history-checked fresh request may use caller local fallback.
             self.commit_guard()
             _send_blocked(blocked)
@@ -1039,7 +1053,7 @@ class CloudInferenceUnit:
         is sent as structured output when the selected profile sends schemas."""
         observation = ({'recovery_path': 'unknown'}
                        if self.route == 'reextract' and self.message_id is not None else None)
-        self.refusal = None
+        self.refusal = self.provider_stop = None
         try:
             http_deadline = min(self.deadline, deadline) - COMMIT_MARGIN
             if time.monotonic() >= http_deadline:

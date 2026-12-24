@@ -12,6 +12,7 @@ import homecare_mcs_context
 import homecare_modules
 import homecare_records as records
 import homecare_store
+from homecare_testkit import old_row
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 ROOMS = [{"project_id": 11, "patient_name": "合成 花子", "project_type": "patient"},
@@ -78,7 +79,7 @@ def test_an_ended_link_is_not_current_anywhere(db):
     one = _patient(db, me)
     links.link(db, one, 11, actor=me)
     links.unlink(db, one, 11, actor=me, reason="合成の取り違え")
-    assert links.current_rows(db) == [] and links.link_of(db, one) is None and links.patient_of(db, 11) is None
+    assert links.current_rows(db) == [] and links.projects_of(db, one) == [] and links.patient_of(db, 11) is None
     assert _read(db, "linked", project="11") == {"kind": "patient_room", "patient": None, "patients": []}
     assert _read(db, "patient", patient=str(one))["mcs"] == {"project_id": None, "patient_name": None, "kind": None}
     assert homecare_mcs_context.projects(db, [11], on_date="2026-10-01") == {}
@@ -116,7 +117,7 @@ def test_unlinking_one_group_member_keeps_the_others_and_the_kind_in_history(db)
     for patient in (one, two):
         links.link(db, patient, 13, actor=me, kind="facility_group")
     links.unlink(db, one, 13, actor=me, reason="合成の退去")
-    assert links.residents_of(db, 13) == [two] and links.link_of(db, one) is None
+    assert links.residents_of(db, 13) == [two] and links.projects_of(db, one) == []
     assert [(row["action"], row["kind"]) for row in links.history(db, one)] == [
         ("unlink", "facility_group"), ("link", "facility_group")]
     links.link(db, one, 11, actor=me)
@@ -152,14 +153,14 @@ def test_links_made_before_link_kinds_become_patient_rooms(tmp_path):
         shutil.copy(source, folder / source.name)
     old = homecare_store.connect(path, [dataclasses.replace(homecare_modules.CORE, migrations=folder)])
     me = _staff(old)
-    one, two = _patient(old, me), _patient(old, me, name="合成 太郎", kana="ゴウセイ タロウ")
+    one, two = (old_row(old, "patients", name=name, phone="000") for name in ("合成 花子", "合成 太郎"))
     old.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,reason,actor_staff_id,at) VALUES"
                 f"({one},11,'link','',{me},1),({two},12,'link','',{me},2),({two},12,'unlink','合成',{me},3)")
     old.close()
     db = homecare_store.connect(path, REGISTRY.modules)
     try:
         assert links.current_rows(db) == [{"patient_id": one, "project_id": 11, "action": "link", "kind": "patient_room"}]
-        assert links.patient_of(db, 11) == one and links.link_of(db, two) is None
+        assert links.patient_of(db, 11) == one and links.projects_of(db, two) == []
         assert {row["kind"] for row in links.history(db, two)} == {"patient_room"}
     finally:
         db.close()

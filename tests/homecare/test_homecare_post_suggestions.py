@@ -1,4 +1,6 @@
 """MCS の部屋の投稿からの訪問の候補（#706） — 完全合成。MCS の側の読取りはスタブを注入する。"""
+import json
+
 import pytest
 
 import homecare_catalog
@@ -238,3 +240,16 @@ def test_visit_post_coverage(world, monkeypatch, fetch, floor, expected):
         assert result["made"] == 1
     finally:
         source.close()
+
+
+def test_a_visit_report_never_proposes_an_errand_as_done(world):
+    db, actor, pid = world
+    visit = _visit(db, actor, pid, "2026-01-08")
+    visits.create(db, REGISTRY, {"patient_id": pid, "visit_date": "2026-01-08", "kind": "pharmacy.task.collection",
+                                 "staff_id": actor}, actor=actor)
+    _link(db, pid, actor)
+    posts = {"state": "ok", "posts": [{"id": 55, "date": "2026-01-08", "text": "薬剤師が訪問し、実施しました"}]}
+    result = post_suggestions.generate(db, REGISTRY, upto_day="2026-01-10", room_posts=lambda *a: posts, actor=actor)
+    assert (result["overdue"], result["examined"], result["made"]) == (1, 1, 1)
+    row, = db.execute("SELECT evidence_json FROM suggestions").fetchall()
+    assert json.loads(row["evidence_json"])["visit_id"] == visit["visit_id"]

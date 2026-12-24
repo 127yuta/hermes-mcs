@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "月報の印刷からお気に入りの登録者名を除外",
+  "summary": "「期間比較・月報」で「月報を印刷」を押したときに、お気に入りを登録した職員の名前が印刷用の月報に残る問題を修正しました。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "画面ではこれまでどおり登録者を確認できます。集計CSVにも登録者の名前は含めません。すでに印刷や保存をした月報は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/statistics.js", "tests/views/local_chat_dom/suites/operations_ux.js"]
+}

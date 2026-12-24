@@ -3,7 +3,6 @@ import json
 import time
 from datetime import datetime, timedelta
 
-import homecare_visits
 import patient_channels
 from local_chat_vocabulary import ITEM_KINDS
 from site_time import JST
@@ -113,6 +112,7 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
             add_mark(day_marks, row["kind"], row["count"], refs)
     next_visits, upcoming = {}, {}
     if homecare_db is not None:
+        import homecare_visits
         # An unlinked resident can have a scheduled visit even when there are no MCS rooms.
         for patient_id, visit in homecare_visits.next_planned(homecare_db, days[-1]).items():
             if patient_ids is None or patient_id in patient_ids:

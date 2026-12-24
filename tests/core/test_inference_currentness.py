@@ -167,12 +167,16 @@ def test_python_kind_map_rejects_version_drift_without_losing_pending_state():
     (json.dumps({VERSION_KEY:'123456789012345.1234567890123456'}),'123456789012345.1234567890123456'),
     (json.dumps({VERSION_KEY:'1.01'}),None), (json.dumps({VERSION_KEY:'.1'}),None),
     (json.dumps({VERSION_KEY:'1.'}),None), (json.dumps({VERSION_KEY:'-1.0'}),None),
+    (json.dumps({VERSION_KEY:'1.0\x00'}),None), (json.dumps({VERSION_KEY:'0.1\x00extra'}),None),
+    (json.dumps({VERSION_KEY:'1.0','extra':'x\x00y'}),'1.0'),
+    (json.dumps({'extra':'x\x00y'}),'0.1'),
 ])
 def test_valid_version_sql_agrees_with_python_without_promoting_any_version_to_current(db, raw, expected):
     aid = _add(db,'extract_llm')
     db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?',(raw,aid))
-    value = db.execute('SELECT '+valid_meta_pred()+' FROM artifacts a').fetchone()[0]
-    assert type(value) is int and value==int(expected is not None)
+    for flat in (False, True):
+        value = db.execute('SELECT '+valid_meta_pred(flat=flat)+' FROM artifacts a').fetchone()[0]
+        assert type(value) is int and value==int(expected is not None)
     assert read_version(_decode(raw))==expected
 
 

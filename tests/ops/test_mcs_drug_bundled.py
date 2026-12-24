@@ -162,9 +162,9 @@ def test_printed_setup_command_is_one_shell_argument(capsys):
     mcs_drug._bundled_display("install-bundled", {
         "edition": importer.EDITION, "rows": 1, "entries": 1, "approved": True,
         "held": None, "state": "written", "path": path, "sha256": "a" * 64})
-    line = [row for row in capsys.readouterr().out.splitlines() if "mcs_setup.py" in row][0]
+    line = [row for row in capsys.readouterr().out.splitlines() if "mcs setup init" in row][0]
     argv = shlex.split(line)
-    assert argv[:4] == ["python3", "mcs/ops/mcs_setup.py", "init", "--set"] and len(argv) == 5
+    assert argv[:4] == ["~/.local/bin/mcs", "setup", "init", "--set"] and len(argv) == 5
     key, value = argv[4].split("=", 1)
     assert key == "drug_map" and json.loads(value) == {"path": path, "sha256": "a" * 64}
 

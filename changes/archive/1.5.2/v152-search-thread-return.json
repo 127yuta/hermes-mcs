@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "全体検索から一致した返信やコメントを直接表示",
+  "summary": "連絡の返信やタスクのコメントを選ぶと、該当する行へ移動して印を付けます。MCSの投稿詳細や印の横にある「検索結果に戻る」から別の候補を確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "検索後に該当する返信やコメントを確認できなくなった場合は、その旨を表示します。読み込み中に別の入力欄へ移ると、入力を続けられます。",
+    "患者名や投稿者名だけで一致したMCSの投稿を開いたときに、投稿本文の照合に失敗したと表示される誤りを直しました。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/search_all.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

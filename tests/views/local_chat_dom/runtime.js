@@ -11,19 +11,22 @@ function reconnect(node) {
   node.isConnected = connectByParent ? Boolean(node.parentNode?.isConnected) : true;
   for (const child of node.children || []) reconnect(child);
 }
+const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 class Element {
-  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = !connectByParent; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
+  constructor(tag) {this.tagName = tag; if (tag === "input") this.checked = false; this.children = []; this.className = ""; this.textContent = ""; this.hidden = this.inert = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {setProperty(name, value) {this[name] = String(value);}, removeProperty(name) {delete this[name];}}; this.isConnected = !connectByParent; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; reconnect(node); this.children.push(node);}}}
   prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) {item.parentNode = this; reconnect(item);} this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
+  get childElementCount() {return this.children.filter(node => node.tagName !== "#text").length;}
   get firstElementChild() {return this.children[0];}
   get lastElementChild() {return this.children[this.children.length - 1] || null;}
   get firstChild() {return this.children[0];}
   get lastChild() {return this.children[this.children.length - 1] || null;}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
+  get previousElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) - 1] || null;}
   remove() {if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; this.isConnected = false;}
   after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; reconnect(node); siblings.splice(siblings.indexOf(this) + 1, 0, node);}
-  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode; reconnect(node);} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
+  before(...nodes) {for (const node of nodes) if (node !== this) this.parentNode?.insertBefore(node, this);}
   insertBefore(node, ref) {
     if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node);
     node.parentNode = this;
@@ -37,9 +40,11 @@ class Element {
   get parentElement() {return this.parentNode || null;}
   get id() {return this._id ?? "";}
   set id(value) {this._id = value; nodes.set(value, this);}
-  setAttribute(name, value) {this[name] = value;}
-  getAttribute(name) {return this[name] ?? null;}
-  removeAttribute(name) {delete this[name];}
+  // A data-* attribute and dataset are one value, as in a browser.
+  // inert is a reflected boolean, as in a browser: code sets either the property or the attribute.
+  setAttribute(name, value) {this[name] = name === "inert" || value; if (name.startsWith("data-")) this.dataset[dataKey(name)] = String(value);}
+  getAttribute(name) {if (name === "inert") return this.inert ? "" : null; return name.startsWith("data-") ? this.dataset[dataKey(name)] ?? null : this[name] ?? null;}
+  removeAttribute(name) {if (name === "inert") this.inert = false; else delete this[name]; if (name.startsWith("data-")) delete this.dataset[dataKey(name)];}
   removeEventListener(type, handler) {
     const handlers = this.handlers?.[type];
     if (handlers?.delete(handler) && !handlers.size) delete this.listeners[type];
@@ -61,11 +66,19 @@ class Element {
   matches(selector) {
     if (selector === "[name]") return this.name != null;
     if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
+    if (selector.endsWith("[open]")) return Boolean(this.open) && this.matches(selector.slice(0, -6));
     const attr = selector.match(/^(.*?)\[data-([a-z-]+)="([^"]*)"\]$/);
     if (attr) {
       const key = attr[2].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       if (this.dataset?.[key] !== attr[3]) return false;
       selector = attr[1];
+      if (!selector) return true;
+    }
+    // Only aria-* presence ([aria-expanded]): other presence selectors ([hidden], [inert]) keep their old answer.
+    const aria = selector.match(/^(.*?)\[(aria-[a-z]+)\]$/);
+    if (aria) {
+      if (this.getAttribute(aria[2]) == null) return false;
+      selector = aria[1];
       if (!selector) return true;
     }
     return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
@@ -102,7 +115,7 @@ class StubEvent {
 }
 const nodes = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
+const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener(type, handler) {if (listeners[type]) listeners[type] = listeners[type].filter(callback => callback !== handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}

@@ -123,6 +123,7 @@ def test_audit_definition_binds_target_version():
 
 @pytest.mark.parametrize('module_name,function', [
     ('inference', 'read_version'), ('inference', '_valid_version'),
+    ('inference', '_version_path'), ('inference', 'version_syntax_pred'), ('inference', 'version_has_nul_pred'),
     ('inference', '_target_version'), ('mcs_queries', 'current_meta_pred'),
     ('mcs_queries', 'valid_meta_pred'), ('audit', 'strict_json'), ('audit', 'valid_hash'),
 ])

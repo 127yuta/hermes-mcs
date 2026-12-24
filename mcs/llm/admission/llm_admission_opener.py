@@ -40,10 +40,40 @@ def _listener_pids(endpoint: str) -> set[int]:
             if line[:1] == "p" and line[1:].isdigit()}
 
 
+def _idle_for_reopen(endpoint, deadline):
+    """Only an identified, stable Strata selection may use a single serial slot."""
+    import environment_diagnostics
+    import llm_operation
+    import llm_switch
+    import local_llm
+    from mcs_util import strict_json
+
+    if not llm_switch.manages(endpoint) or not os.path.lexists(llm_switch.ROOT):
+        return local_llm._slots_idle(endpoint, deadline)
+    try:
+        with llm_switch.guard(llm_switch.ROOT / "lock", exclusive=False):
+            if llm_operation.leftover(llm_switch.ROOT) or llm_switch.evaluation_owner.get():
+                return False
+            if not os.path.lexists(llm_switch.ROOT / "active"):
+                return local_llm._slots_idle(endpoint, deadline)
+            with llm_switch.guard(llm_switch.ROOT / "serial"):
+                model = llm_switch.selected_model(endpoint, None)
+                status, _, raw = local_llm.bounded_request(
+                    local_llm.probe_urls(endpoint)[0], "GET", None, 2, deadline)
+                # The diagnostics matcher binds preset, active marker and live model.
+                # Reject duplicate JSON keys before its compatibility parser runs.
+                if (not model or status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES
+                        or not isinstance(strict_json(raw.decode("utf-8")), dict)
+                        or not environment_diagnostics._strata_model_matches(endpoint, model, raw)):
+                    return False
+                return local_llm._slots_idle(endpoint, deadline, managed_serial=True)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        return False
+
+
 def _unproven(broker, endpoint: str) -> str | None:
     """Fixed reason why the backend is not proven empty, or None when it is."""
     import environment_diagnostics
-    import local_llm
     fenced_until = broker.fenced_until()
     if fenced_until is None:
         return "closed_at_unknown"
@@ -61,7 +91,7 @@ def _unproven(broker, endpoint: str) -> str | None:
             return "clock_unverified"
         if started <= fenced_until:
             return "server_not_restarted"
-    if not local_llm._slots_idle(endpoint, time.monotonic() + SLOTS_TIMEOUT_S):
+    if not _idle_for_reopen(endpoint, time.monotonic() + SLOTS_TIMEOUT_S):
         return "server_busy"
     return None
 
@@ -80,7 +110,10 @@ def run(cfg: dict) -> dict | None:
     state_dir = local_llm.admission_state_dir()
     if llm_admission.recorded_state(path, state_dir) == "open":
         return {"state": "open"}
-    endpoint, _model = local_llm.resolve(cfg)
+    try:
+        endpoint, _model = local_llm.resolve(cfg)
+    except (OSError, ValueError, RuntimeError):
+        return {"state": "closed", "reason": "server_busy"}
     # Before the broker joins: a switch closes the previous store at once and
     # counts the requests it admitted against this one.
     llm_admission.claim_store(state_dir, path)

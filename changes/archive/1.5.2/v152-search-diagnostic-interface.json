@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "検索のエラー記録と患者概況の参照処理を修正",
+  "summary": "全体検索で長文を区切る長さに問題があるとき、診断にエラーの種類を残せます。検索結果や保存済みの解析結果、患者概況の表示条件は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "エラーには検索語や本文を含めず、ケアボード用の固定コードだけを記録します。解析候補の承認に使うコード一覧は変更していません。",
+    "以前に作成した概況を表示できるかどうかは、ほかの抽出結果と同じ窓口から公開時の入力を照合して判断します。"
+  ],
+  "refs": [
+    "mcs/core/error_codes.py",
+    "mcs/core/mcs_queries.py",
+    "mcs/extract/llm/extract_llm.py",
+    "tests/core/test_error_code_registry.py"
+  ]
+}

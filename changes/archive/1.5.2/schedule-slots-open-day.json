@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "訪問予定の空き時間の部品が、予定画面の関数を直接呼ばないようにする",
+  "summary": "訪問予定の「空き時間」で別の日を選んだときの移動を、予定画面から渡す形に整理しました。表示・並び・操作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "schedule_slots.js から schedule.js の changeScheduleDay への参照をなくし、日を移る処理を dayAvailability の引数で受け取るようにした。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule_slots.js",
+    "mcs/views/local_chat/schedule.js"
+  ]
+}

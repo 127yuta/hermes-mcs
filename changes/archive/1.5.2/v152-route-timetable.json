@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "訪問ルートの帰着時刻を直し、各訪問の移動時間と内訳を見やすく",
+  "summary": "訪問ルートの帰着予定に秒の端数があるときは、次の分に切り上げて表示します。表示された帰着時刻を期限に指定しても、端数のために同じ案が期限を超えることはありません。訪問先が複数あるときは、到着・出発などの内訳を1件ずつ、または全件まとめて開けます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "帰路と休憩で事業所に戻る時刻、出発から帰着までの表示を分単位で切り上げた。訪問順、予定の登録、期限の判定、秒単位の集計は変えていない。",
+    "自動提案と通常の試算で一覧の表示をそろえた。移動時間と注意事項は常に表示し、内訳の開閉では再計算や通信をしない。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_local_route.py",
+    "mcs/views/local_chat/visit_route.js",
+    "mcs/views/local_chat/visit_map.css",
+    "mcs/views/local_chat/homecare.css",
+    "ci/local_chat_scripts.json",
+    "tests/homecare/test_homecare_visit_map.py",
+    "tests/views/local_chat_dom/suites/route_planning.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

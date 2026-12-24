@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "台帳の集計に失敗してもMCSの取得済みの統計を表示",
+  "summary": "「事業所」の「統計」で台帳の一部を読み込めなかったときも、取得できたMCSの集計と分類を引き続き確認できます。画面に取得できなかった範囲を表示し、その場で読み直せます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "再取得に失敗したときは、前回の集計を表示していることをお知らせします。再取得後も選択した分類があれば、その分類を選んだ状態に戻ります。"
+  ],
+  "refs": ["mcs/views/local_chat/statistics.js", "mcs/ops/local_chat/local_chat_system.py", "mcs/homecare/core/homecare_statistics.py"]
+}

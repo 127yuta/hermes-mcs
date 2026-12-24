@@ -1,0 +1,30 @@
+{
+  "category": "changed",
+  "title": "検索結果から患者の記録を直接開けます",
+  "summary": "会議や処方、訪問記録、報告書、計画、保険、連携の検索結果から、その患者の該当する記録に移動できます。「検索結果に戻る」でほかの候補も確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "処方、連携依頼、直接連絡、インシデントの古い履歴は、選んだ1件だけを追加で読み込みます。履歴をさらに表示しても同じ記録は重なりません。",
+    "閲覧できる範囲で患者と記録の種類、番号が一致する1件を確認します。記録を特定できないときや取得に失敗したときは、その旨を表示します。",
+    "読み込み中にスクロールや別の操作を始めると、自動で移動しません。検索から開くだけで編集や保存は行いません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/meetings.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_insurance.js",
+    "mcs/views/local_chat/pharmacy_plans.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "mcs/views/local_chat/pharmacy_reports.js",
+    "mcs/views/local_chat/search_all.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

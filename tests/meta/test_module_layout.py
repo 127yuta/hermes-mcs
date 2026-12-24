@@ -116,7 +116,6 @@ CORE_UPWARD_IMPORTS = {
     'provider_settings_write': {'cloud_policy'},
     'quarantine_bootstrap': {'release_quarantine'},
     'scheduled_jobs': {'backup_config'},
-    'update_developers': {'homecare_store'},
     'writer_lock': {'environment_diagnostics', 'notify_spool'},
 }
 
@@ -142,6 +141,57 @@ def test_core_does_not_gain_new_upward_feature_imports():
         if upward:
             actual[path.stem] = upward
     assert actual == CORE_UPWARD_IMPORTS
+
+
+def _import_time_modules(body):
+    """The modules a module body imports while it loads: not inside a function, nor for type checking only."""
+    for node in body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if isinstance(node, ast.Import):
+            yield from (alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            yield node.module.split('.')[0]
+        elif isinstance(node, ast.If) and 'TYPE_CHECKING' in ast.unparse(node.test):
+            yield from _import_time_modules(node.orelse)
+        else:
+            yield from _import_time_modules([child for child in ast.iter_child_nodes(node)
+                                             if isinstance(child, ast.stmt | ast.ExceptHandler | ast.match_case)])
+
+
+def _import_cycles(sources):
+    """Groups of modules that reach each other through import-time imports."""
+    graph = {name: set(_import_time_modules(ast.parse(source).body)) & (sources.keys() - {name})
+             for name, source in sources.items()}
+
+    def reached(start):
+        seen, pending = set(), list(graph[start])
+        while pending:
+            name = pending.pop()
+            if name not in seen:
+                seen.add(name)
+                pending.extend(graph[name])
+        return seen
+
+    reach = {name: reached(name) for name in graph}
+    return {frozenset(other for other in reach[name] if name in reach[other])
+            for name in graph if name in reach[name]}
+
+
+def test_import_cycles_ignore_deferred_and_typing_imports():
+    assert _import_cycles({
+        'a': 'import b', 'b': 'try:\n    from c import x\nexcept ImportError:\n    x = None', 'c': 'import a',
+        'd': 'import e', 'e': 'def f():\n    import d',
+        'g': 'import h', 'h': 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import g',
+        'i': 'import a',
+    }) == {frozenset({'a', 'b', 'c'})}
+
+
+def test_modules_do_not_gain_import_time_cycles():
+    sources = {path.stem: path.read_text() for path in (ROOT / 'mcs').rglob('*.py')
+               if path.name not in ('_mcs_path.py', '__init__.py')}
+    # The cloud profile now registers its judge with the policy. No reciprocal import is needed.
+    assert _import_cycles(sources) == set()
 
 
 @pytest.mark.parametrize('first', ['extract', 'clinical_values'])

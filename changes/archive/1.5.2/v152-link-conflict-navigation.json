@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "同じMCS IDを選んだ患者の行へ移動できます",
+  "summary": "「MCSの対応付け」で同じMCS IDを複数の患者に選んだときは、警告の下にある患者IDのボタンで相手の行に移れます。一覧の下の「重複した行へ移動」からも確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "同じMCS IDを選んだ行だけを一覧の順にたどれます。移動しても選択内容は変わらず、追加の通信や保存も行いません。",
+    "重複を解消するまで確認に進めません。一度に200件までの上限と、保存前に操作者が内容を確認する手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

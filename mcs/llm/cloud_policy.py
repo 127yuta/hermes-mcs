@@ -15,6 +15,7 @@ from anthropic_client import AnthropicError, MODEL
 from anthropic_client import MAX_TOKENS as MAX_TOKENS, validate_usage as validate_usage
 import openai_client  # noqa: F401  existing callers read cloud_policy.openai_client
 import provider_registry
+from provider_settings import local_judge_selected
 
 from cloud_usage_accounting import (
     PRICE_VERSION as PRICE_VERSION,
@@ -28,6 +29,7 @@ from cloud_usage_accounting import (
     JST as JST,
     KINDS as KINDS,
     ROUTES as ROUTES,
+    accounted_routes as accounted_routes,
     OPENAI_PRICE_VERSION as OPENAI_PRICE_VERSION,
     OPENAI_PRICE_CHECKED_ON as OPENAI_PRICE_CHECKED_ON,
     OPENAI_PRICE_VALID_UNTIL as OPENAI_PRICE_VALID_UNTIL,
@@ -195,7 +197,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
             out["provider_profiles"] = {name: dict(mapping) for name, mapping in value.items()}
     routes = block.get("routes", list(ROUTES))
     if (not isinstance(routes, list)
-            or any(not isinstance(r, str) or r not in ROUTES for r in routes)):
+            or any(not isinstance(r, str) or r not in accounted_routes() for r in routes)):
         errors.append("config: cloud_llm_routes_invalid")
     else:
         out["routes"] = sorted(set(routes))
@@ -626,7 +628,7 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
 
 def send_route(route):
     """Routes still permitted to create new cloud requests."""
-    return route == "patient_context"
+    return route in ("patient_context", "homecare")
 
 
 # Set by the pool for its stored-message backlog workers only.
@@ -672,8 +674,7 @@ def semantic_kept_local(cfg):
 
     Send, worker and display decisions share it; the semantic contract
     (semantic_planned) does not, so a judge change never renames past answers."""
-    block = cfg.get("semantic") if isinstance(cfg, dict) else None
-    return isinstance(block, dict) and block.get("judge") == "local"
+    return local_judge_selected(cfg.get("semantic") if isinstance(cfg, dict) else None)
 
 
 def semantic_planned(cfg):

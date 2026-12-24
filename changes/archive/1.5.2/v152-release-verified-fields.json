@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "公開状態が不明な版の更新案内を保留",
+  "summary": "GitHubから受け取った情報に同じ項目が重複している場合や、下書き・先行版の区別を読み取れない場合は、自動確認でも端末からの更新でも候補の選択を保留します。",
+  "upgrade": "設定は不要です。公開状態を確認できなかったときは、時間を置いてもう一度確認してください。",
+  "details": ["先行版を含める設定でも、下書きと先行版を示す項目の両方を確認します。未公開のタグや下書きと確認できた場合は、従来どおり次の候補を調べます。"],
+  "refs": ["mcs/ops/update/update_discovery.py", "scripts/mcs_upgrade.py", "tests/ops/test_update_offer.py"]
+}

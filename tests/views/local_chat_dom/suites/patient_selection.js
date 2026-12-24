@@ -37,11 +37,30 @@ async function checkMcsData() {
   const names = complete.querySelector(".stamp-actors");
   assert.ok(!names.open);
   assert.match(content(names), /押した人[\s\S]*いいね[\s\S]*合成 医師/);
+  assert.equal(content(names.querySelector(".stamp-people-label")), "押した人");
+  assert.equal(content(names.querySelector(".stamp-people-preview")).trim(), "合成 医師");
+  const withPeople = (items, own = false, extra = {}) => run("post")({...row, sender_self: own,
+    stamps: {...row.stamps, counts: [{emoji: "👍", count: items.filter(item => !own || !item.self).length}],
+      actors: {...row.stamps.actors, state: "complete", items}, ...extra}}).querySelector(".stamp-actors");
+  const me = {emoji: "👍", name: "合成 本人", self: true}, person = row.stamps.actors.items[0];
+  const together = withPeople([me, person]);
+  assert.match(content(together.querySelector(".stamp-people-preview")), /合成 医師[\s\S]*ほか1件/);
+  assert.doesNotMatch(content(withPeople([me, person], true)), /本人|ほか1件/);
+  assert.equal(content(withPeople([me]).querySelector(".stamp-people-preview")).trim(), "自分");
+  assert.equal(content(withPeople([{...person, name: null}]).querySelector(".stamp-people-preview")).trim(), "氏名不明");
+  assert.equal(withPeople([person], false, {refresh_failed: true}).querySelector(".stamp-people-preview"), null);
+  const many = withPeople(Array.from({length: 16}, (_, i) => ({...person, name: "合成 " + i})));
+  assert.ok(!many.open && !many.querySelector(".stamp-names"));
+  many.open = true;
+  many.ontoggle();
+  assert.equal(many.querySelectorAll(".stamp-person").length, 16);
+  assert.equal(many.ontoggle, null);
   for (const detail of [true, false]) {
     const stale = run("post")({...row, stamp_line: "スタンプ 👍1 合成 医師 · 押した人 古い情報",
       stamps: {...row.stamps, refresh_failed: true}}, detail);
     const people = stale.querySelector(".stamp-actors"), status = content(stale.querySelector(".post-footer"));
     assert.ok(people && !people.open);
+    assert.equal(people.querySelector(".stamp-people-preview"), null);
     assert.match(content(people), /合成 医師/);
     assert.doesNotMatch(status, /合成 医師/);
     assert.match(status, /押した人 古い情報/);
@@ -56,6 +75,7 @@ async function checkMcsData() {
         actors: {...row.stamps.actors, observed_at: 1793498400, state: "complete", count_mismatch: true}}}, detailed);
       const list = mixed.querySelector(".stamp-actors");
       assert.ok(list && !list.open);
+      assert.equal(list.querySelector(".stamp-people-preview"), null);
       assert.match(content(mixed.querySelector(".post-footer")), /内訳と記録が一致しません/);
       assert.match(content(list), /件数の取得[\s\S]*09:00[\s\S]*押した人[\s\S]*11:00[\s\S]*合成 医師/);
       assert.equal(list.querySelector("summary").querySelectorAll(".stamp-image").length, counts.length);
@@ -66,6 +86,7 @@ async function checkMcsData() {
     const footer = missing.querySelector(".post-footer");
     assert.ok(footer.querySelector(".stamp-good"));
     const countsOnly = footer.querySelector(".stamp-actors");
+    assert.equal(countsOnly.querySelector(".stamp-people-preview"), null);
     assert.ok(!countsOnly.open && countsOnly.classList.contains("post-primary"));
     assert.doesNotMatch(content(countsOnly.querySelector("summary")), /09:00/);
     assert.match(content(countsOnly.querySelector("summary")), /スタンプの取得時刻[\s\S]*いいね/);
@@ -559,6 +580,29 @@ async function checkMcsData() {
   assert.ok(find(listed, node => node.tagName === "table"));
   assert.match(listedText, /理由: MCS がエラーを返しました/); assert.match(listedText, /理由: 理由を判別できません/);
   assert.doesNotMatch(listedText, /http_error|synthetic_new_reason|理由コード/);
+  const regTarget = {dataset: "observation_values", index: 4, row: 201, project: 101, generation: "fixture", match: 201};
+  const regData = {snapshot: {generation_id: "fixture"}, dataset_index: 4, row_start: 200, collection_enabled: true,
+    datasets: [{dataset: "observation_values", label: "合成の測定値", state: "stale", historical: true,
+      item: {name: "合成項目", unit: "単位"}, rows_total: 415, rows: [
+        {issued_at: "2026-10-02", scalar: 29}, {issued_at: "2026-10-01", scalar: 30}]}]};
+  const matches = run("sameRegisteredRow");
+  assert.ok(matches(regTarget, regData, 101));
+  for (const change of [{project: 102}, {generation: "old"}, {index: 2}, {row: 199}, {row: 202}, {dataset: "observation_items"}]) {
+    assert.ok(!matches({...regTarget, ...change}, regData, 101));
+  }
+  const turns = [];
+  const slice = run("renderRegistered")(regData, target => turns.push(target), regTarget);
+  const chosen = slice.querySelector("tbody").children[1];
+  assert.ok(chosen.classList.contains("registered-match"));
+  assert.equal(chosen.getAttribute("aria-current"), "true");
+  assert.ok(!slice.querySelector("tbody").children[0].classList.contains("registered-match"));
+  assert.match(content(chosen), /合成項目 · 単位 · 過去の記録[\s\S]*30/);
+  assert.doesNotMatch(content(chosen), /2026-10-02/);
+  const press = label => find(slice, node => node.tagName === "button" && node.textContent.includes(label)).onclick();
+  press("一致した行へ");
+  assert.equal(document.activeElement, chosen);
+  press("前のページ"); press("次のページ"); press("全項目に戻る");
+  assert.deepEqual(turns.map(t => t && [t.row, t.index, t.match]), [[199, 4, 201], [202, 4, 201], null]);
   // 10. The open patient is remembered by #project=N and found even off the first page.
   sandbox.location.hash = "#project=205";
   run("state.patients = [{project_id: 1}]");
@@ -715,10 +759,49 @@ async function checkInfoRoomFirstPage() {
   } finally {Object.assign(sandbox, previous);}
 }
 
+async function checkPreviousPatientPanels() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, location: sandbox.location};
+  const context = byId("patient-context"), rail = byId("side-status");
+  const cleared = () => {
+    assert.equal(run("state.sideProject"), null);
+    assert.equal(context.children.length, 0);
+    assert.equal(rail.children.length, 0);
+  };
+  let rejectItem;
+  try {
+    sandbox.api = async kind => {
+      if (kind === "patients") return {items: [{project_id: 11, heading: "合成 十一", message_count: 1}]};
+      if (kind === "context") return {sections: [{label: "病名", items: [{subject: "patient", text: "合成疾患A"}]}],
+        side: {signals: {items: [{text: "合成シグナルA"}]}, replies: {items: []}}};
+      if (kind === "item") return new Promise((resolve, reject) => {rejectItem = reject;});
+      return {project_id: 11, items: []};
+    };
+    await run("openMcs(11)");
+    await new Promise(setImmediate);
+    assert.match(content(context), /合成疾患A/);
+    assert.match(content(rail), /合成シグナルA/);
+    await run('setScreen("collab")');
+    assert.equal(run("hc.mode"), "collab");
+    assert.ok(run("hc.page?.isConnected"));
+    cleared();
+    sandbox.location = {hash: "#item=" + "a".repeat(32)};
+    const opening = run("restoreScreenFromHash()");
+    assert.equal(run("hc.page"), null, "the MCS reader has released the previous contact page");
+    assert.match(content(byId("timeline-status")), /照合しています/);
+    cleared();
+    rejectItem(new Error("合成の通知取得失敗"));
+    await opening;
+    assert.match(content(byId("timeline-status")), /合成の通知取得失敗/);
+    cleared();
+  } finally {Object.assign(sandbox, previous);}
+}
+
 async function checkOpenMcsPatientSelection() {
   await checkIncrementalSearch();
   await checkPatientRoomShortcut();
   await checkInfoRoomFirstPage();
+  await checkPreviousPatientPanels();
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const p11 = {project_id: 11, heading: "合成 十一", message_count: 1}, p22 = {project_id: 22, heading: "合成 二十二", message_count: 1}, p33 = {project_id: 33, heading: "合成 三十三", message_count: 1};
   const shortcut = ({patient, project, shortcut}) => {
@@ -756,6 +839,9 @@ async function checkOpenMcsPatientSelection() {
   await run('setMode("pharmacy")');
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.equal(document.body.dataset.listKind, "unified");
+  const sort = byId("patient-sort"), previousSort = sort.value;
+  sort.value = "activity";
+  await sort.onchange();
   const firstChoice = byId("patients").querySelector(".hc-patient");
   const checking = inside(card);
   await inside(secondCard);
@@ -763,6 +849,9 @@ async function checkOpenMcsPatientSelection() {
   resolveRoom({items: [p22]}); await checking;
   assert.equal(run("state.project"), 33);
   assert.equal(byId("patients").querySelector(".hc-patient"), firstChoice, "keep one scoped directory in the room");
+  assert.equal(sort.value, "activity", "a kept list and its sort control must agree");
+  assert.equal(byId("filter-state").textContent, "1");
+  sort.value = previousSort;
   assert.equal(search.value, "合成");
   assert.equal(run("hc.patient"), 133);
   assert.ok(button(byId("heading-actions"), "患者情報へ戻る"));
@@ -1127,6 +1216,20 @@ async function checkIncrementalSearch() {
     assert.equal(run("state.project"), null, "a single live match never opens a patient");
     assert.equal(document.activeElement, patient);
     edit(patient, "旧"); await tick();
+    const clear = byId("clear-patient-search");
+    assert.equal(clear.hidden, false);
+    clear.focus();
+    await clear.onclick();
+    assert.equal(clear.hidden, true);
+    assert.equal(document.activeElement, patient);
+    assert.equal(patient.value, "");
+    assert.ok(pending[0].signal.aborted, "the cleared query no longer owns the list");
+    pending.shift().resolve({items: [], next_cursor: "obsolete"});
+    await tick();
+    assert.deepEqual(calls.splice(0), [["patients", "旧"], ["patients", ""]]);
+    assert.equal(run("state.project"), null, "clearing the search cannot open the only candidate");
+    assert.ok(list.querySelector(".patient"), "a late empty response cannot erase the restored list");
+    edit(patient, "旧"); await tick();
     edit(patient, "新"); edit(patient, "新規"); await tick();
     assert.deepEqual(calls.splice(0), [["patients", "旧"], ["patients", "新規"]]);
     assert.ok(pending[0].signal.aborted);
@@ -1137,6 +1240,42 @@ async function checkIncrementalSearch() {
     edit(patient, "");
     assert.deepEqual(calls.splice(0), [["patients", ""]], "clearing restores the list immediately");
     await tick();
+    {
+      const api = sandbox.api, sort = byId("patient-sort"), initial = sort.value;
+      const station = byId("patient-station"), filter = byId("patient-filter"), attempted = [];
+      const hash = sandbox.location.hash;
+      sandbox.api = async (kind, params) => {
+        attempted.push([kind, params.q, params.partial_id, params.sort, params.filter, params.station]);
+        return {items: params.filter ? [] : [{project_id: 101, heading: "合成 候補", message_count: 1}], next_cursor: null};
+      };
+      try {
+        sort.value = "name"; filter.value = "waiting"; station.value = "合成";
+        edit(patient, "０１"); await tick();
+        assert.match(content(list), /ステーション.*絞り込んでいます/);
+        const action = button(list, "IDの一部で探す");
+        patient.listeners.compositionstart();
+        await action.onclick();
+        assert.equal(attempted.length, 1, "ignore a recovery action during composition");
+        patient.listeners.compositionend(); await tick();
+        await action.onclick();
+        assert.equal(byId("partial-id").checked, true);
+        assert.equal(document.activeElement, byId("partial-id"));
+        await button(list, "絞り込みを解除").onclick();
+        assert.deepEqual(attempted, [
+          ["patients", "０１", undefined, "name", "waiting", "合成"],
+          ["patients", "０１", 1, "name", "waiting", "合成"],
+          ["patients", "０１", 1, "name", undefined, undefined],
+        ]);
+        assert.equal(patient.value, "０１");
+        assert.equal(run("state.project"), null);
+        assert.match(content(list), /合成 候補/);
+        assert.equal(button(list, "絞り込みを解除"), null);
+        edit(patient, ""); await tick();
+      } finally {
+        sandbox.api = api; sandbox.location.hash = hash; sort.value = initial;
+        station.value = filter.value = "";
+      }
+    }
     edit(patient, "０１");
     byId("partial-id").checked = true;
     await byId("partial-id").onchange();
@@ -1245,7 +1384,7 @@ async function checkScreenRegistryAndHash() {
   assert.equal(document.body.dataset.view, "");
   const expectedModes = ["チャット", "今日", "患者", "連絡・タスク", "訪問"];
   const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
-  assert.deepEqual(navButtons.filter(node => !node.className).map(node => node.textContent.replace(/\u200b/g, "")), expectedModes);
+  assert.deepEqual(navButtons.map(button => button.querySelector(".nav-label").textContent.replace(/\u200b/g, "")), expectedModes);
   assert.equal(byId("hc-scope-bar").parentElement, byId("hc-tools"), "the reading scope is one of the global controls");
   const globalControls = byId("hc-tools").children;
   assert.ok(globalControls.indexOf(byId("hc-modes")) < globalControls.indexOf(byId("hc-scope-bar")), "scope follows navigation");
@@ -1253,6 +1392,8 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("hc-actor").closest("label").parentElement.className, "hc-account-menu", "operator choice lives in the account menu");
   run('hc.resident = true; hc.user = {staff_id: 2, name: "合成 看護師"}; hc.device = {mode: "personal"}; updateAccountMenu()');
   assert.equal(byId("hc-account-name").textContent, "合成 看護師");
+  assert.equal(byId("hc-current-staff").hidden, false);
+  assert.match(content(byId("hc-current-staff")), /利用中の職員　職員ID 2\n合成 看護師/);
   assert.equal(byId("account-login").hidden, false, "personal devices keep login settings in the account menu");
   assert.equal(byId("account-logout").hidden, false, "signed-in staff can always find logout in the account menu");
   assert.equal(byId("account-logout").children.at(-1).textContent, "ログアウト");
@@ -1260,6 +1401,8 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("account-logout").children.at(-1).textContent, "職員切替", "shared terminals label the same lock action honestly");
   assert.equal(byId("account-login").hidden, true, "shared terminals keep one staff-switch action rather than duplicate login settings");
   run('hc.resident = false; hc.user = null; hc.device = null; updateAccountMenu()');
+  assert.equal(byId("hc-current-staff").hidden, true);
+  assert.doesNotMatch(content(byId("hc-current-staff")), /合成 看護師/);
   const disabledBefore = byId("hc-actor").disabled;
   byId("hc-actor").disabled = false;
   byId("board-expand").click();
@@ -1278,6 +1421,52 @@ async function checkScreenRegistryAndHash() {
   const extraKeys = overflow ? overflow.querySelectorAll("button").map(node => node.screenKey) : [];
   assert.deepEqual(navButtons.map(node => node.screenKey), ["chats", "today", "patients", "collab", "visits"], "secondary screens never crowd the top-level bar");
   assert.ok(!run('hcScreens.items["pharmacy.episode"]') || extraKeys.includes("pharmacy.episode"), "module screens stay reachable");
+  {
+    const definitions = run("hcScreens.visible()");
+    assert.deepEqual([...extraKeys].sort(), Array.from(definitions, d => d.key)
+      .filter(key => !navButtons.some(button => button.screenKey === key)).sort(), "all and only visible destinations exactly once");
+    const groups = overflow.querySelectorAll(".nav-group");
+    const keys = group => group.querySelectorAll("button").map(button => button.screenKey);
+    assert.ok(groups.every(group => keys(group).length > 1 && !group.open));
+    if (extraKeys.includes("pharmacy.episode")) {
+      assert.deepEqual(keys(groups[0]), ["facilities", "pharmacy.episode", "pharmacy.cooperation"]);
+      assert.deepEqual(keys(groups[1]), ["pharmacy.office", "pharmacy.dispensing", "pharmacy.adopted", "pharmacy.usage-presets"]);
+      assert.match(content(groups[1].querySelector("summary")), /薬局・処方/);
+    } else {
+      assert.doesNotMatch(content(overflow), /薬局・処方/);
+      assert.ok(!extraKeys.some(key => key.startsWith("pharmacy.")));
+      assert.equal(overflow.querySelector(".nav-other-list").firstElementChild.screenKey, "facilities");
+    }
+    const selected = run("hc.mode"), active = extraKeys.includes("pharmacy.adopted") ? "pharmacy.adopted" : "office";
+    const menu = run("extraScreenMenu"), destinations = definitions.filter(d => extraKeys.includes(d.key));
+    run(`hc.mode = "${active}"`);
+    const open = menu(destinations), selectedGroup = open.querySelectorAll(".nav-group").find(group => group.open);
+    assert.equal(open.querySelector("summary").getAttribute("aria-current"), "page");
+    if (active === "pharmacy.adopted" || extraKeys.some(key => key === "summary" || key === "operations")) {
+      assert.ok(selectedGroup);
+      assert.ok(keys(selectedGroup).includes(active));
+      open.open = true;
+      const escape = {key: "Escape", preventDefault() {}, stopPropagation() {}};
+      selectedGroup.listeners.keydown({...escape, isComposing: true});
+      assert.equal(selectedGroup.open, true);
+      selectedGroup.listeners.keydown(escape);
+      assert.equal(selectedGroup.open, false);
+      assert.equal(open.open, true, "Escape leaves the other groups reachable");
+      assert.equal(document.activeElement, selectedGroup.querySelector("summary"));
+      const another = open.querySelectorAll(".nav-group").find(group => group !== selectedGroup);
+      if (another) another.open = true;
+      open.listeners.toggle({target: another || selectedGroup});
+      assert.equal(selectedGroup.open, false, "browsing another group does not immediately reveal the current screen");
+      open.open = false; open.listeners.toggle({target: open});
+      open.open = true; open.listeners.toggle({target: open});
+      assert.equal(selectedGroup.open, true, "opening the menu again reveals the current screen");
+      if (another) assert.equal(another.open, false);
+    }
+    run(`hc.mode = "${selected}"`);
+    const one = menu([destinations[0], {key: "sample", label: "追加画面"}]);
+    assert.deepEqual(keys(one), [destinations[0].key, "sample"]);
+    assert.equal(one.querySelectorAll(".nav-group").length, 0, "a single destination has no extra step");
+  }
   const path = require("node:path");
   const markup = fs.readFileSync(path.join(path.dirname(process.argv[2]), "index.html"), "utf8");
   assert.doesNotMatch(markup, /hc-patient-view|統合一覧/);
@@ -1339,7 +1528,12 @@ async function checkScreenRegistryAndHash() {
   await run('setScreen("visits", {date: "2026-12-04"})');
   const initialWide = run("hc.officeWide");
   run("hc.officeWide = true");
-  await run('setScreen("office", {section: "closing"})');
+  byId("account-settings").focus();
+  const opening = run('openMenuScreen("office", {section: "closing"})');
+  assert.equal(document.activeElement, byId("patient-name"), "leave the closing menu when navigation starts");
+  byId("refresh").focus();
+  await opening;
+  assert.equal(document.activeElement, byId("refresh"), "a delayed screen never takes back focus");
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
   assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "navigation also works without a staff session");
@@ -1440,6 +1634,7 @@ async function checkScreenRegistryAndHash() {
   await run("initHomecare()");
   assert.equal(run("hc.mode"), "office");
   sandbox.location.hash = "";
+  sandbox.api = realApi;
 }
 
 module.exports = [

@@ -31,7 +31,7 @@ def render_block(changelog):
         links = (f"[今回の変更と更新時の注意](docs/releases/v{version}/changelog-{version}.md)"
                  " · [全変更履歴](CHANGELOG.md)")
     return (f"対象版 **v{version}**。{links} · "
-            "[GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)")
+            "[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)")
 
 
 def render(readme, changelog):

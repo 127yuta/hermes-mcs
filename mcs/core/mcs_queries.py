@@ -74,6 +74,7 @@ class _MessageReads:
         self.db = db
         self.stamp = _message_read_stamp(db)
         self.cache = {}
+        self.ocr_document = None
         self.empty_extraction_messages = set()
         self.bytes = 0
 
@@ -81,6 +82,7 @@ class _MessageReads:
         self.db = None
         self.stamp = None
         self.cache.clear()
+        self.ocr_document = None
         self.empty_extraction_messages.clear()
         self.bytes = 0
 
@@ -110,10 +112,17 @@ class _MessageReads:
             self.bytes += cost
 
 
+def _can_share_message_reads(db):
+    # A readiness witness must observe its own SQL. Its authorizer also
+    # deliberately excludes the schema probe used to stamp a shared read.
+    return (isinstance(db, sqlite3.Connection) and not _proof_read_active.get()
+            and getattr(db, "read_witness", None) is None)
+
+
 @contextmanager
 def current_message_read_scope(db):
     """Share current documents only within one borrowed, bounded read snapshot."""
-    if not isinstance(db, sqlite3.Connection) or _proof_read_active.get():
+    if not _can_share_message_reads(db):
         yield
         return
     # Leave a row pending even for an empty table. Closing this statement ends
@@ -631,10 +640,7 @@ def source_patient_context(db, message, *, by_kind=None, art_rows=None,
         return []
     art_rows, by_kind, body = inputs
     v1, llm, addition = _selected_context_documents(art_rows, by_kind)
-    items = merged_context(v1, llm, body)
-    if addition is not None:
-        items = merged_context({"patient_context": items}, addition, body)
-    return items
+    return merged_context(v1, llm, body, addition=addition)
 
 
 def _scan_item(item):
@@ -851,8 +857,39 @@ def current_message_extract_meta(db, kind: str, mid: int) -> dict | None:
 
 def current_message_extract_version(db, kind: str, mid: int) -> int | None:
     """The integer extraction generation of the current extraction artifact, when recorded."""
-    meta = current_message_extract_meta(db, kind, mid)
+    return _extract_version(current_message_extract_meta(db, kind, mid))
+
+
+def _extract_version(meta):
     return meta.get('extract_version') if isinstance(meta, dict) and type(meta.get('extract_version')) is int else None
+
+
+def current_summary_inputs(db, mid):
+    """Read rule, selected facts, original LLM and its generation under one source fence.
+
+    Use the regular SQL selectors verbatim. An unshadowed LLM result supplies
+    facts, urgency, flags and the generation with one proof. A failed proof
+    never falls back to another document. No decision survives this call.
+    """
+    extract = current_message_artifact_query(field='artifact_id')
+    facts = current_message_artifact_query(field='artifact_id', facts=True)
+    db.execute('SAVEPOINT current_summary_inputs')
+    try:
+        rule, selected, original = db.execute(
+            f'SELECT ({extract}), ({facts}), ({extract})', ('extract_v1', mid, mid, 'extract_llm', mid)).fetchone()
+        documents = {}
+        version = None
+        for aid in dict.fromkeys((rule, selected, original)):
+            if aid is None or not selected_artifact_proof_valid(db, aid):
+                continue
+            row = db.execute('SELECT content,meta FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()
+            if row is not None:
+                documents[aid] = _message_document(row[0])
+                if aid == original:
+                    version = _extract_version(loads_dict(row[1]))
+        return documents.get(rule), documents.get(selected), documents.get(original), version
+    finally:
+        db.execute('RELEASE current_summary_inputs')
 
 
 def message_extraction_candidates(db, message_ids):
@@ -889,7 +926,7 @@ def current_message_extract(db, kind: str, mid: int) -> dict | None:
 
 def _current_message_document(db, params, *, facts):
     scope = _message_reads.get()
-    if (scope is not None and scope.db is db and not _proof_read_active.get()
+    if (scope is not None and scope.db is db and _can_share_message_reads(db)
             and ((facts and len(params) == 1 and type(params[0]) is int)
                  or (not facts and len(params) == 2
                      and type(params[0]) is str and type(params[1]) is int))
@@ -1007,17 +1044,22 @@ def attachment_context_items(document, source):
 
 
 def _attachment_ocr_keys(db, pid, mid):
-    from attachment_ocr import current
+    import attachment_ocr
 
     params = (pid, mid) if mid is not None else (pid,)
     for row in db.execute(
             "SELECT a.attachment_id FROM attachments a JOIN messages m ON m.message_id=a.message_id "
             "WHERE m.project_id=? " + ("AND m.message_id=? " if mid is not None else "")
             + "ORDER BY m.message_id,a.attachment_id", params):
-        document = current(db, row["attachment_id"], project_id=pid)
+        aid = row["attachment_id"]
+        read = attachment_ocr.page_reader(db, aid, pid) if _can_share_message_reads(db) else None
+        document = read() if read else attachment_ocr.current(db, aid, project_id=pid)
         if document is not None:
-            for page in document["pages"]:
-                yield f"attachment_ocr:{document['artifact_id']}:{page['page']}"
+            # Keep the original key set even if the document changes between yields.
+            keys = [f"attachment_ocr:{document['artifact_id']}:{page['page']}" for page in document["pages"]]
+            del document
+            for key in keys:
+                yield key, read
 
 
 def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
@@ -1035,13 +1077,18 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
     if external and (not original_source_keys.valid(mid)
                      or original_source_keys.parse(mid)[0] != "attachment_ocr"):
         return
-    keys = (mid,) if external else _attachment_ocr_keys(db, pid, mid)
-    for key in keys:
-        record = original_source_keys.source(db, pid, key)
-        if record is None:
-            continue
-        analysis = (None if record["empty"] else
-                    attachment_extraction.current(db, pid, key, **({"cfg": cfg} if cfg is not None else {})))
+    keys = ((mid, None),) if external else _attachment_ocr_keys(db, pid, mid)
+    for key, read in keys:
+        # Borrow the document only for synchronous reads of this page. Neither a
+        # SQLite read anchor nor a context variable may stay active across yield.
+        with _ocr_document_scope(db, read) as document:
+            if read and document is None:
+                continue
+            record = original_source_keys.source(db, pid, key)
+            if record is None:
+                continue
+            analysis = (None if record["empty"] else
+                        attachment_extraction.current(db, pid, key, **({"cfg": cfg} if cfg is not None else {})))
         ready = bool(analysis and analysis.get("ready") is True)
         # Readiness is signed on its own: ready with no items differs from pending.
         record["extraction_ready"] = record["empty"] or ready
@@ -1062,6 +1109,61 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
         if not hydrate:
             record.pop("body_text")
         yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
+
+
+def _ocr_read_scope(db):
+    scope = _message_reads.get()
+    return scope if scope is not None and scope.db is db and _can_share_message_reads(db) else None
+
+
+def _pinned_ocr_document(db, pid, artifact_id):
+    """Borrow only the one verified document already being read by this synchronous operation."""
+    scope = _ocr_read_scope(db)
+    doc = scope.ocr_document if scope is not None else None
+    if doc is not None and doc["project_id"] == pid and doc["artifact_id"] == artifact_id and scope.current():
+        return doc
+    return None
+
+
+@contextmanager
+def _ocr_document_scope(db, read):
+    if read is None:  # Direct lookup or proof recording. Do not lend a document.
+        yield None
+        return
+    with current_message_read_scope(db):
+        document = read()
+        scope = _ocr_read_scope(db)
+        if scope is not None:
+            scope.ocr_document = document
+        yield document
+
+
+def current_ocr_document(db, pid, attachment_id):
+    """Use one validated OCR document for a synchronous, source-bound page scan."""
+    import attachment_ocr
+    return _ocr_document_scope(db, lambda: attachment_ocr.current(db, attachment_id, project_id=pid))
+
+
+def _attachment_page_status(db, pid, attachment_id, cfg):
+    """Read and verify the whole OCR document once. Evidence and readiness remain per page."""
+    import attachment_extraction
+    import attachment_ocr
+    import original_source_keys
+
+    with current_ocr_document(db, pid, attachment_id) as document:
+        if document is None:
+            return attachment_ocr.view(db, attachment_id, project_id=pid, cfg=cfg), None, []
+        identity = []
+        ready = True
+        for page in document["pages"]:
+            key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
+            analysis = None if not page["text"].strip() else attachment_extraction.current(db, pid, key, cfg=cfg)
+            page_ready = not page["text"].strip() or bool(analysis and analysis.get("ready") is True)
+            ready = ready and page_ready
+            identity.append([key, original_source_keys.binding(db, pid, key), page_ready,
+                             analysis.get("result_hash") if analysis else None])
+        status = {"state": document["state"], "tables_unrecovered": attachment_ocr.tables_unrecovered(document["pages"])}
+        return status, ready, identity
 
 
 def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
@@ -1086,8 +1188,6 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     identities = []
     unrecovered = 0
     if result["mode"] == "on" and table_exists(db, "attachments"):
-        import attachment_extraction
-        import original_source_keys
         for row in db.execute("SELECT a.attachment_id,a.state,a.sha256,a.bytes,a.downloaded_at "
                 "FROM attachments a JOIN messages m ON m.message_id=a.message_id "
                 "WHERE m.project_id=? AND a.state IS NOT 'withdrawn' "
@@ -1096,8 +1196,7 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                 + "ORDER BY a.attachment_id",
                 (pid, mid) if mid is not None else (pid, json.dumps(message_ids)) if message_ids is not None else (pid,)):
             result["total"] += 1
-            document = attachment_ocr.current(db, row["attachment_id"], project_id=pid)
-            status = attachment_ocr.view(db, row["attachment_id"], project_id=pid, cfg=cfg)
+            status, ready, pages = _attachment_page_status(db, pid, row["attachment_id"], cfg)
             state = status["state"]
             identity = [row["attachment_id"], "retained" if row["state"] in ("downloaded", "pruned") else row["state"],
                         row["sha256"], row["bytes"], row["downloaded_at"], state]
@@ -1111,19 +1210,12 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                     identity.extend([status["artifact_id"], status["proof"], policy])
             else:
                 result["eligible"] += 1
-                if document is None:
+                if ready is None:
                     result["pending"] += 1
                 else:
                     result["ocr_complete"] += 1
-                    unrecovered += attachment_ocr.tables_unrecovered(document["pages"])
-                    ready = True
-                    for page in document["pages"]:
-                        key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
-                        analysis = None if not page["text"].strip() else attachment_extraction.current(db, pid, key, cfg=cfg)
-                        page_ready = not page["text"].strip() or bool(analysis and analysis.get("ready") is True)
-                        ready = ready and page_ready
-                        identity.append([key, original_source_keys.binding(db, pid, key), page_ready,
-                                         analysis.get("result_hash") if analysis else None])
+                    unrecovered += status["tables_unrecovered"]
+                    identity.extend(pages)
                     result["clinical_pending"] += int(not ready)
             identities.append(identity)
         result["complete"] = not (result["pending"] or result["clinical_pending"])
@@ -1148,6 +1240,23 @@ def _derived_summary_proof_valid(db, row, fresh, *, material=False, proof_cache=
                            allow_partial=allow_partial)
 
 
+def _scan_summary(row, *, allow_partial, content=None, meta=None):
+    """Partial material can supply verified items but never a post's summary prose."""
+    if allow_partial and row[2] == "extract_llm":
+        import extract_quality
+
+        if meta is None:
+            meta = loads_dict(row[5]) or {}
+        if not extract_quality.completeness_resolved(meta):
+            return None
+    if content is None:
+        content = loads_dict(row[3]) or {}
+    text = content.get("summary")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return {"kind": row[2], "artifact_id": row[1], "text": text}
+
+
 def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
                                material=False, proof_cache=None, allow_partial=False):
     summaries = []
@@ -1155,6 +1264,9 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
     fresh_checked = False
     for row in sorted(rows, key=lambda row: (row[2], row[1])):
         if row[2] not in ("extract_v1", "extract_llm"):
+            continue
+        summary = _scan_summary(row, allow_partial=allow_partial)
+        if summary is None:
             continue
         if row[2] == "extract_llm":
             if not fresh_checked:
@@ -1168,19 +1280,10 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
                         # A changed, rolled-back or failed read disables the aggregate's
                         # exclusion for the rest of this generator; it never revives.
                         proof_state[0] = None
-            meta = loads_dict(row[5]) or {}
-            import extract_quality
-            # A partially accepted extraction never contributes prose: its summary
-            # may mention items the incomplete completeness proof could not confirm.
-            if (allow_partial and not extract_quality.completeness_resolved(meta)
-                    or not _derived_summary_proof_valid(
-                        db, row, fresh, material=material, proof_cache=proof_cache,
-                        allow_partial=allow_partial)):
+            if not _derived_summary_proof_valid(db, row, fresh, material=material, proof_cache=proof_cache,
+                                                allow_partial=allow_partial):
                 continue
-        text = (loads_dict(row[3]) or {}).get("summary")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        summaries.append({"kind": row[2], "artifact_id": row[1], "text": text})
+        summaries.append(summary)
     scfg = _semantic_summary_config(db, cfg, message["project_id"], message["parent_id"] or message["message_id"])
     if scfg is not None:
         import semantic_policy
@@ -1438,25 +1541,9 @@ def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None, candidates=None):
     return source
 
 
-def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
-                            material=True, allow_partial=None, _snapshot_read=False):
-    """Read original records with current derived summaries as supplemental inputs.
-
-    ``material`` (default) applies the adoption proof: an exact selected
-    extraction stays usable while only thin or upgrade work is scheduled.
-    ``material=False`` checks marked rows against the progress-complete
-    witness and accepts unmarked rows without a proof."""
-    from patient_context import context_items, extract_context, project_context_items
-    allow_partial = material if allow_partial is None else bool(allow_partial)
-    extractions = {}
-    seen = set()
-    try:
-        # Recording must observe each proof query; the stamp's schema PRAGMA
-        # is intentionally outside its authorizer contract.
-        proof_state = [_message_read_stamp(db) if db.in_transaction
-                       and getattr(db, "read_witness", None) is None else None]
-    except sqlite3.Error:
-        proof_state = [None]
+def _context_extractions(db, pid, mid):
+    """Latest selected rows by post and kind, in the same order for both snapshot readers."""
+    extractions, seen = {}, set()
     for row in db.execute(
             "SELECT a.message_id,a.artifact_id,a.kind,a.content,a.model,a.meta FROM artifacts a "
             "JOIN messages m ON m.message_id=a.message_id WHERE m.project_id=? "
@@ -1470,6 +1557,62 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
             continue
         seen.add((row[0], row[2]))
         extractions.setdefault(row[0], []).append(row)
+    return extractions
+
+
+def retained_scan_signature(db, source, cfg, *, scan_id, input_matches):
+    """Check the original scan input with one retained extraction, for display only.
+
+    Do not adopt the old row or return its contents. All other inputs, including
+    the current semantic summary and any v4 context, must still reproduce the scan.
+    ``input_matches`` is the extraction area's check of that retained row; the caller
+    supplies it so this reader does not depend on the extraction pipeline.
+    """
+    from patient_context_plan import source_signature
+
+    mid = source["message_id"]
+    rows = _context_extractions(db, source["project_id"], mid).get(mid, [])
+    retained = next((r for r in rows if r["kind"] == "extract_llm"), None)
+    if retained is None or retained["artifact_id"] >= scan_id:
+        return None
+    try:
+        content, meta = strict_json(retained["content"]), strict_json(retained["meta"])
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (not isinstance(content, dict) or not isinstance(meta, dict)
+            or not input_matches(db, source["project_id"], mid, retained, content, meta)):
+        return None
+    current = [r for r in rows if r["kind"] != "extract_llm"]
+    by_kind = extraction_kind_map(current, source["content_hash"], db=db, material=True, allow_partial=True)
+    v1, _, addition = _selected_context_documents(current, by_kind)
+    summaries = _context_derived_summaries(db, source, current, cfg, material=True, allow_partial=True)
+    summary = _scan_summary(retained, allow_partial=True, content=content, meta=meta)
+    if summary is not None:
+        # _context_derived_summaries sorts extract_llm before extract_v1.
+        summaries.insert(0, summary)
+    return source_signature({**source,
+        "extraction_sig": context_items_signature([(doc or {}).get("patient_context") for doc in (v1, content, addition)]),
+        "derived_summary_sig": derived_summaries_signature(summaries)})
+
+
+def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
+                            material=True, allow_partial=None, _snapshot_read=False):
+    """Read original records with current derived summaries as supplemental inputs.
+
+    ``material`` (default) applies the adoption proof: an exact selected
+    extraction stays usable while only thin or upgrade work is scheduled.
+    ``material=False`` checks marked rows against the progress-complete
+    witness and accepts unmarked rows without a proof."""
+    from patient_context import context_items, extract_context, project_context_items
+    allow_partial = material if allow_partial is None else bool(allow_partial)
+    try:
+        # Recording must observe each proof query; the stamp's schema PRAGMA
+        # is intentionally outside its authorizer contract.
+        proof_state = [_message_read_stamp(db) if db.in_transaction
+                       and getattr(db, "read_witness", None) is None else None]
+    except sqlite3.Error:
+        proof_state = [None]
+    extractions = _context_extractions(db, pid, mid)
     # The aggregate already applied current_extract_pred's newer-marked
     # exclusion; reuse it only while this connection provably sees the
     # same committed state it had before the aggregate ran.

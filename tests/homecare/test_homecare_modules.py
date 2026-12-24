@@ -1,4 +1,5 @@
 """Synthetic-only module list, its start-up checks, the system audit allow-list and the inner write guards."""
+from dataclasses import replace
 from pathlib import Path
 import re
 import shutil
@@ -178,6 +179,12 @@ def test_the_system_audit_writes_only_the_kinds_its_actor_declares(db):
         homecare_modules.Module("nursing", "合成職種", system_actors={"nursing.job": homecare_modules.SystemActor("合成", ())})
 
 
+@pytest.mark.parametrize("first_day", [-1, 7, "6", True])
+def test_a_module_week_starts_on_a_weekday(first_day):
+    with pytest.raises(ValueError, match="starts on no weekday"):
+        homecare_modules.Module("synthetic", "合成", week_first_day=first_day)
+
+
 def test_a_staff_audit_row_never_carries_a_system_code(db):
     me = first_staff(db)
     for actor in ("core.import", None, True, 1.0):
@@ -306,9 +313,24 @@ def test_inner_team_functions_check_their_input(db):
 _PROFESSION = re.compile(r"薬剤師|薬局")
 
 
+def test_opening_settings_must_belong_to_the_module_and_be_boolean():
+    module = REGISTRY.module("pharmacy")
+    for kind, key in (("nursing.note", "pharmacy.report.document_form"),
+                      ("pharmacy.visit_report", "pharmacy.report.footer_note"),
+                      ("pharmacy.visit_report", "core.audio.recording_enabled")):
+        with pytest.raises(ValueError, match="opening setting"):
+            replace(module, document_open_settings={kind: key})
+
+
 PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
                    "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
-                   "billing_on_hold", "visit_settled", "bad_transition", "episode_closed")
+                   "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
+                   "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
+                   "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
+                   "residual_duplicate", "residual_recounted",
+                   "office_profile_missing", "report_form_disabled", "report_form_replaced",
+                   "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
+                   "read_rows", "read_registered")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)
@@ -331,7 +353,7 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
 
 def test_core_screen_text_and_names_do_not_name_a_profession():
     script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
-                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
+                     for name in ("homecare.js", "patient_sheet.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
     strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
     assert [text for text in strings if _PROFESSION.search(text)] == []
     assert not _PROFESSION.search(str(homecare_profile_fields.PAGES))

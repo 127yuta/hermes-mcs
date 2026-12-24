@@ -4,7 +4,6 @@ import json
 import sys
 import time
 import inference_version as inference
-import bounded_http
 import provider_registry
 import cloud_policy
 import cloud_inference
@@ -139,7 +138,7 @@ def _probe_format(deadline: float | None = None,
     return mode
 
 
-def _leaf_record(meta, r, evidence, content):
+def _leaf_record(meta, r, evidence, content, *, extract_version=None):
     digest = _provider_result_hash(content)
     if (evidence is None or digest is None
             or not _evidence_matches_route(evidence, meta["actual_model"], r.get("_provider_contract"))):
@@ -148,7 +147,8 @@ def _leaf_record(meta, r, evidence, content):
             "source_binding": r["_source_binding"], "context": meta["context"],
             "piece_sha256": meta["piece_sha256"], "chunk": meta["chunk"],
             "chunk_size": meta["chunk_size"], "plan_version": meta["plan_version"],
-            "extract_version": EXTRACT_VERSION, "inference_version": _INFERENCE_VERSION,
+            "extract_version": EXTRACT_VERSION if extract_version is None else extract_version,
+            "inference_version": _INFERENCE_VERSION,
             "model": meta["actual_model"], "provider_contract": r.get("_provider_contract"),
             **({"protected_prior_ref": meta["protected_prior_ref"]}
                if "protected_prior_ref" in meta else {}),
@@ -696,14 +696,10 @@ def _llm_call(prompt: str, deadline: float | None = None,
 def _slots_busy(deadline: float | None) -> dict | None:
     """/slots -> {id: is_processing}, or None when the probe fails."""
     try:
-        status, _headers, raw = _opener_request(
-            local_llm.probe_urls(_resolved_llm()[0])[1], "GET", None, 2, deadline)
-        if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
-            return None
-        return {s.get("id"): bool(s.get("is_processing"))
-                for s in json.loads(raw.decode("utf-8"))}
+        endpoint = _resolved_llm()[0]
     except Exception:
         return None
+    return local_llm.slot_activity(endpoint, deadline, request=_opener_request)
 
 
 def pinned_slot_busy(deadline: float | None = None) -> bool:

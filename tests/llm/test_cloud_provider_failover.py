@@ -769,12 +769,14 @@ def test_only_proven_unsent_reservations_release_the_distributed_provider(world,
     db, _, _, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
     first = unit()
     assert first.selection["provider"] == "openai"
+    assert first.provider_fixed is False          # its pin comes from the distribution of new work
     reservation = first.reserve(first.client.body("synthetic prompt", first.selection["max_tokens"], None), 30)
     if settled:
         first.result(reservation, _result(reservation, "not_sent", None))
     _cap_only(monkeypatch, "openai", "provider_daily_cap")
     resumed = unit()
     assert resumed.selection["provider"] == ("anthropic" if settled else "openai")
+    assert resumed.provider_fixed is not settled
     assert not openai_calls and not anthropic_calls
 
 
@@ -794,6 +796,7 @@ def test_unverifiable_context_pin_holds_the_unit_without_replacing_it(world, mon
             dispatch=lambda fn, **kw: fn(), input_binding="synthetic-input")
 
     first = unit()
+    assert first.provider_fixed is True           # the caller's own pin
     first.reserve(first.client.body("synthetic prompt", first.selection["max_tokens"], None), 30)
     assert unit().pin == pin
     damaged = {**pin, "quality_repair": {**pin["quality_repair"], "provider": bad}}

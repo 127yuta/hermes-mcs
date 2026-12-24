@@ -342,6 +342,38 @@ def _refused_for_good(provider, local_repair):
     return refusal is not None and local_repair is not None and local_repair(refusal=refusal) == 'local'
 
 
+def _repair_result_due(db, unit_id):
+    """Whether the reserved request of the stored repair unit may still get its result recorded."""
+    import cloud_request_guard
+    row = db.execute("SELECT r.created_at,r.meta FROM artifacts u JOIN artifacts r "
+                     "ON r.artifact_id=json_extract(u.meta,'$.reservation_artifact_id') WHERE u.artifact_id=?",
+                     (unit_id,)).fetchone()
+    return row is not None and not cloud_request_guard._result_stale(row, loads_dict(row["meta"]) or {}, None)
+
+
+def _repair_stop(provider, result_due):
+    """The code of the stop that kept a begun repair from being sent, when time alone does not end it, else None.
+
+    Before a send the shared ``lasting_stop`` decides, so a stop that clears by itself (a rate
+    limit, a daily cap, a suspected account stop's cooldown) is not one. A cloud header keeps
+    its provider, so a ``provider_failover`` (another provider takes new work) never sends it:
+    the stop of its own provider behind that code (``provider_stop``) decides. What a request
+    met after it was sent is not one either: its outcome is still open. Nor is a missing
+    result while ``result_due()`` holds: the process that sent it may still record it."""
+    import cloud_send_admission
+    refusal = getattr(provider, 'refusal', None)
+    if refusal is None or refusal[0] == 'after_send':
+        return None
+    stage, code = refusal
+    if code in ('result_missing', 'cloud_result_missing') and result_due():
+        return None
+    if stage == 'pre_send':
+        lasting = cloud_send_admission.lasting_stop(refusal, provider_stop=getattr(provider, 'provider_stop', None))
+    else:
+        lasting = cloud_send_admission.classify_refusal(stage, code, progress=True) == 'local'
+    return code if lasting else None
+
+
 # Input-deterministic scan refusals inside a paid repair dispatch: the same
 # bound inputs can never produce a different outcome, so retrying only spends.
 # nightly_* is the pre-rename spelling of the same persisted codes.
@@ -530,8 +562,9 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         _note('admission')
         return 'deferred', None
     slot = [reserved_units[0]['artifact_id'] if reserved_units else None]
+    slot_spent = False
     def on_reserved(owner, reservation, artifact_id):
-        nonlocal header
+        nonlocal header, slot_spent
         if (owner is not ledger or not owner.db.in_transaction or not current(1) or not repair_fence(1)
                 or not patient_context_quality_receipts._quality_owns(owner.db, pid, identity['input_key'], claim)
                 or other_spent(owner.db)
@@ -543,6 +576,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         if (header is None) != (actual is None) or header and actual != header:
             raise ValueError('patient_context_source_repair_changed')
         if any(row['meta']['unit_key'] == unit_key for row in patient_context_refresh_sources._source_repair_units(owner.db, pid, repair_key)):
+            slot_spent = True
             raise ValueError('patient_context_source_repair_spent')
         writes = 0
         if actual is None:
@@ -584,6 +618,14 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         owner={'repair_input_key':repair_key,'unit_key':unit_key},
         purpose='quality_repair', selection=selection, pin=unit_pin,
         input_binding=patient_context_refresh_state._digest(origin))
+    def not_sent():
+        """A repair may be bound between parts, before the next slot is reserved.
+        Only a reserved part can have an outstanding answer."""
+        if header is None and slot[0] is None:
+            return 'deferred', None
+        code = _repair_stop(provider, lambda: slot[0] is not None and _repair_result_due(ledger.db, slot[0]))
+        status = 'deferred' if slot[0] is None else 'unknown'
+        return status, ({'repair_stopped': code} if slot_spent or code is not None else None)
     try:
         response = []
         result = _scan(cfg, source, saved, workday_id, deadline, admit, provider=provider,
@@ -594,19 +636,19 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         provider.commit_guard()
     except patient_context_refresh_state.Deferred:
         _note('repair_dispatch')
-        return ('unknown' if slot[0] is not None else 'deferred'), None
+        return not_sent()
     except (cloud_inference.CloudFallback, cloud_client.CloudNotSent):
         if header is None and slot[0] is None and _refused_for_good(provider, local_repair):
             return local_step()   # nothing was reserved: the commit checks that again
         _note('repair_dispatch')
-        return ('unknown' if slot[0] is not None else 'deferred'), None
+        return not_sent()
     except ValueError as exc:
         # Input-deterministic refusals cannot succeed on retry; each retry is
         # a paid dispatch, so hold until the bound source/config/policy changes.
         _note('repair_dispatch')
         if str(exc) in _SOURCE_REPAIR_HELD_CODES:
             return 'held', None
-        return ('unknown' if slot[0] is not None else 'deferred'), None
+        return not_sent()
     if slot[0] is None or not current():
         return 'unknown', None
     units = patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key)
@@ -1257,9 +1299,7 @@ def _quality_scope(st):
 
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
-    requested_judge = cfg.get("semantic") if isinstance(cfg, dict) else None
-    local_requested = isinstance(requested_judge, dict) and requested_judge.get("judge") == "local"
-    if cloud_policy.stopped(ledger) and not local_requested:
+    if cloud_policy.stopped(ledger) and not cloud_policy.semantic_kept_local(cfg):
         _note("cloud_stopped")
         return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
     st.key = semantic_jev.api_key()

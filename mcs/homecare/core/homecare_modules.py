@@ -5,11 +5,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
+import homecare_inference_contract as inference_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
 from homecare_tables import TABLES as CORE_TABLES
+
+VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "医師の指示",
+                "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
+                "core.cause.phone": "電話", "core.cause.discharge": "退院", "core.cause.other": "その他"}
 
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
@@ -39,8 +45,10 @@ class SystemActor:
 class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
-    ``api`` is the module's own routes under api/hc/<name>/: an object with ``read(db, route, params)``,
-    ``write(db, op, body, *, actor)`` and, when it has a part of the visit sheet, ``sheet(db, patient_id)``.
+    ``api`` is the module's own routes under api/hc/<name>/: an object with
+    ``read(db, route, params, *, registry, mcs_patients, allowed)``,
+    ``write(db, op, body, *, actor, registry, staff_id, allowed)`` and, when it has a part of the visit sheet,
+    ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
 
     ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
@@ -91,18 +99,23 @@ class Module:
     # ``<name>_...`` (findings are stored by it), so this slot is checked for that prefix rather than ``<name>.``.
     check_rules: dict[str, str] = field(default_factory=dict)
     # Typed document kinds the module declares (#1101): a tuple of homecare_document_contract.Schema, every
-    # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions;
-    # creation and confirmation paths are the later document issues' work.
+    # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions.
     documents: tuple = ()
     api: object = None
     statistics: object = None
     # These errands need an explicitly arranged destination. Do not assume the patient's usual address.
     manual_destinations: tuple[str, ...] = ()
+    # Keep all existing positional fields stable. The fee rules set the first weekday (date.weekday(), #1342).
+    week_first_day: int = 0
+    visit_purposes: dict[str, str] = field(default_factory=dict)
+    urgent_kinds: tuple[str, ...] = ()
+    # Creation only. Existing documents keep their schema and lifecycle after the switch is turned off.
+    document_open_settings: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
             raise ValueError(f"bad module name: {self.name}")
-        declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
+        declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions)
@@ -113,12 +126,16 @@ class Module:
         for code in self.unavailable_events:
             if not code.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        if type(self.week_first_day) is not int or not 0 <= self.week_first_day <= 6:
+            raise ValueError(f"{self.name} declares a week that starts on no weekday")
         if not set(self.manual_destinations) <= set(self.visit_kinds):
             raise ValueError("unknown manual destination kind")
         if not set(self.unavailable_events) <= set(self.event_kinds):
             raise ValueError(f"{self.name} marks an event kind it does not declare as unavailable")
         if any(not actor.kinds for actor in self.system_actors.values()):
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
+        if not set(self.urgent_kinds) <= set(self.visit_kinds):
+            raise ValueError(f"{self.name} marks an undeclared kind as urgent")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
@@ -138,6 +155,12 @@ class Module:
                 raise ValueError(f"{self.name} declares a document that is not a schema")
             if not isinstance(schema.kind, str) or not schema.kind.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a document kind outside its namespace: {schema.kind}")
+        if not isinstance(self.document_open_settings, dict):
+            raise ValueError(f"{self.name} requires a mapping of document opening settings")
+        for kind, key in self.document_open_settings.items():
+            if (kind not in {schema.kind for schema in self.documents} or not isinstance(key, str)
+                    or self.settings.get(key, {}).get("type") != "bool"):
+                raise ValueError(f"{self.name} requires its own document kind and boolean opening setting")
 
 
 CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
@@ -145,14 +168,30 @@ CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "c
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
+              visit_purposes={"core.purpose.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
               event_kinds={"core.leave": "休み", "core.meeting": "会議", **CONFERENCES,
                            "core.training": "研修", "core.other": "その他"},
               meeting_kinds=CONFERENCES,
               unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
-                             "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
+                             "core.suggestions": SystemActor("候補の作成", ("suggestion.",)),
+                             "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
+                             "core.audio_retention": SystemActor("録音の保存期限",
+                                                                 ("audio.delete", "audio.purged", "settings.update"))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
+
+
+def _is_drafter(drafter):
+    """A document drafter's shape: a tuple of evidence readers (each has a code and can observe a row), the two
+    steps, and ``candidates`` and ``header`` only as callables."""
+    sources = getattr(drafter, "sources", None)
+    return (isinstance(sources, tuple)
+            and all(isinstance(getattr(source, "code", None), str) and callable(getattr(source, "observe", None))
+                    for source in sources)
+            and all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
+            and all(getattr(drafter, step, None) is None or callable(getattr(drafter, step))
+                    for step in ("candidates", "header")))
 
 
 class Registry:
@@ -177,6 +216,9 @@ class Registry:
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
+        self.visit_purposes = {k: v for m in (*modules, CORE) for k, v in m.visit_purposes.items()}
+        self.purpose_labels = {k: v for m in self.bundled for k, v in m.visit_purposes.items()}
+        self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
@@ -207,6 +249,71 @@ class Registry:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
+                for declared in schema.fields:
+                    if declared.qualification and declared.qualification not in known_qualifications:
+                        raise ValueError(f"{schema.kind} requires an unknown qualification for {declared.item}")
+        # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
+        purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
+        for module in self.bundled:
+            for kind, drafter in self._drafters_of(module).items():
+                if kind not in {schema.kind for schema in module.documents} or kind not in module.drafters:
+                    raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
+                if not _is_drafter(drafter):
+                    raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
+                code = getattr(drafter, "candidate_purpose", None)
+                if code is not None and (not isinstance(code, str) or code not in purposes[module.name]
+                                         or not callable(getattr(drafter, "candidates", None))):
+                    raise ValueError(f"{kind} requires its own module's inference purpose and candidate function")
+        self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
+        self.document_drafters = {kind: drafter for module in self.modules
+                                  for kind, drafter in self._drafters_of(module).items()}
+        self.document_reviews = {}
+        for module in self.bundled:
+            reviews = getattr(module.api, "DOCUMENT_REVIEWS", {})
+            if not isinstance(reviews, dict):
+                raise ValueError(f"{module.name} requires a dict of document reviews")
+            for kind, provider in reviews.items():
+                if kind not in {schema.kind for schema in module.documents} or not callable(provider):
+                    raise ValueError(f"{module.name} requires a review function for its own document kind")
+                if module in self.modules:
+                    self.document_reviews[kind] = provider
+        # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
+        for module in self.bundled:
+            self._refuse_bad_checks(module)
+        self.document_checks = {**document_checks.CORE_CHECKS, **{
+            name: check for module in self.modules for name, check in self._checks_of(module).items()}}
+
+    @staticmethod
+    def _drafters_of(module):
+        return getattr(module.api, "DRAFTERS", None) or {}
+
+    @staticmethod
+    def _checks_of(module):
+        declared = getattr(module.api, "DOCUMENT_CHECKS", None)
+        return {} if declared is None else declared
+
+    def _refuse_bad_checks(self, module):
+        """Refuse a malformed check of the module, and a schema of it that names a check nobody registered."""
+        own = self._checks_of(module)
+        if not isinstance(own, dict):
+            raise ValueError(f"{module.name} requires a dict of document checks")
+        for name, check in own.items():
+            # 項目が挙げられる名前（<module>.<name>）だけを登録できる。形の違う名前は、どの項目からも呼べない。
+            if not document_contract.is_qualified_name(name) or not name.startswith(module.name + "."):
+                raise ValueError(f"{module.name} declares a document check that is not a name in its namespace: {name}")
+            if not callable(check):
+                raise ValueError(f"{name} is not a callable document check")
+        for schema in module.documents:
+            for name in (name for declared in schema.fields for name in declared.checks):
+                if name not in document_checks.CORE_CHECKS and name not in own:
+                    raise ValueError(f"{schema.kind} names an unregistered check: {name}")
+
+    def document_schema(self, kind, version):
+        """The schema for writing a document: known to the contract and declared by an enabled module."""
+        schema = self.document_contract.schema(kind, version)
+        if not any(schema is declared for module in self.modules for declared in module.documents):
+            raise ValueError("module_disabled")
+        return schema
 
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
@@ -214,6 +321,8 @@ class Registry:
                 "qualifications": self.qualifications,
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
                           for code, role in self.roles.items()},
+                "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,
+                "urgent_kinds": sorted(self.urgent_kinds), "visit_causes": VISIT_CAUSES,
                 "visit_kinds": self.visit_kinds,
                 "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},

@@ -1,5 +1,6 @@
 """Every fixed code that runtime code raises as a ValueError message is in error_codes (AST scan)."""
 import ast
+import hashlib
 import re
 from pathlib import Path
 
@@ -54,7 +55,9 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
     import patient_context_refresh_state as refresh
     from error_codes import HOMECARE_ERROR_CODES, SHARED_ERROR_CODES
 
-    assert {"bad_route_data", "billing_on_hold", "visit_settled"} <= HOMECARE_ERROR_CODES
+    assert {"bad_route_data", "billing_on_hold", "block_size_must_be_positive", "route_plan_expired",
+            "route_timeout", "urgent_already_booked",
+            "visit_settled", "visit_warnings_changed"} <= HOMECARE_ERROR_CODES
     assert SHARED_ERROR_CODES.isdisjoint(HOMECARE_ERROR_CODES)
     for code in HOMECARE_ERROR_CODES:
         assert code in KNOWN_ERROR_CODES
@@ -67,11 +70,24 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
 def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
     import mcs_util
     import patient_context_refresh_state as refresh
-    from error_codes import HOMECARE_ERROR_CODES, UPDATE_ERROR_CODES
+    from error_codes import HOMECARE_ERROR_CODES, INGEST_ERROR_CODES, UPDATE_ERROR_CODES
 
     assert {"bad_transition", "episode_closed"} <= HOMECARE_ERROR_CODES
     assert {"agreed_on_required", "agreed_with_required", "developer_login_invalid",
-            "model_lock_missing", "update_offer_too_large"} <= UPDATE_ERROR_CODES
-    for code in UPDATE_ERROR_CODES:
+            "model_lock_missing", "release_unconfirmed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
+    assert "drain_schedule_invalid" in INGEST_ERROR_CODES
+    for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES:
         assert mcs_util.safe_error_code(ValueError(code)) == code
         assert refresh.bounded_quality_detail(code) == "unclassified"
+
+
+def test_ledger_and_care_board_codes_do_not_restale_the_analysis_approval():
+    """The shared set is read into ``candidate_fingerprint``: a code added there voids every stored candidate."""
+    from error_codes import SHARED_ERROR_CODES
+
+    # Keep the vocabulary adopted by v1.5.1, including its five existing stamp codes.
+    digest = hashlib.sha256("\n".join(sorted(SHARED_ERROR_CODES)).encode()).hexdigest()
+    assert digest == "a2459b9e2124329431485b0ac9905b63436eb2e4f64ca1f62ba7b35a11f9d0bf", (
+        "SHARED_ERROR_CODES changed, so stored analysis candidates and their approval become stale. "
+        "Register codes of the ledger or the care board in HOMECARE_ERROR_CODES. If the analysis itself "
+        "raises the code, update this digest and state the re-approval in changes/.")

@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "薬歴年表で処方の重複読み込みを削減",
+  "summary": "薬歴年表と調剤方法の変更を表示するときに、同じ処方の一覧や詳細を一度だけ読み込むようにしました。表示内容や比較対象は変わりません。",
+  "upgrade": "設定変更や再処理は不要です。",
+  "details": ["表示期間より前に始まった服用や、処方元ごとの前回処方も引き続き比較に使います。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_drug_timeline.py", "mcs/homecare/pharmacy/pharmacy_prep.py"]
+}

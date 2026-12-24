@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "午前から会議が続く日も昼休憩の空きを確認",
+  "summary": "勤務開始から会議や研修が続く日も、訪問の前後に1時間の昼休憩を取れるかを確認します。連絡済みの訪問を守ると休めないときは、その訪問を時刻表に残し、予定を調整して再計算するまで反映を止めます。",
+  "upgrade": "作成中の案は、更新後にもう一度計算してください。",
+  "details": [
+    "午前中の勤務がすべて休暇の日は、午後だけの勤務として扱います。休憩の開始・終了を指定した場合はその時刻を使います。",
+    "会議直後に緊急訪問へ出られるときは、訪問後に事業所の設定に沿って休める案も比べ、到着が早い案を優先します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_local_route.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "tests/homecare/test_homecare_route_suggestions.py"
+  ]
+}

@@ -236,6 +236,24 @@ def repair_answer_record(prompt, value, previous_requests):
             'contract': contract, 'unit_key': receipt.get('unit_key'), 'owner': receipt.get('owner')}
 
 
+def local_repair_answer_record(prompt, value):
+    """Return the replay record of one answer the local model gave, or None.
+
+    Call it only when ``trace_inference`` saw exactly the local model accept this
+    call. A cloud answer without a usable receipt must stay unproven, never local."""
+    import bounded_http
+    import hashlib
+    try:
+        text = value.encode('utf-8')
+        if len(text) > bounded_http.MAX_RESPONSE_BYTES_CEILING:
+            return None
+        prompt_sha256 = hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+    except (AttributeError, UnicodeError):
+        return None
+    return {'backend': 'local', 'text': value, 'text_sha256': hashlib.sha256(text).hexdigest(),
+            'prompt_sha256': prompt_sha256, 'model': llm_model()}
+
+
 def inference_provider() -> str:
     """Identify the current inference backend without inferring old provenance."""
     provider = _job_model.get()
@@ -278,7 +296,8 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 # ``worker_wait`` when this process may not send the phase and the backlog
 # worker may still lift it (the member's own paid unit, or its cloud prefix).
 # ``restart_local`` marks no hold at all: the member's facts requests are all ended
-# and its stage, which read cloud chunks, must run again from the first one.
+# and its stage, which read cloud chunks, must run again from the first one, or a
+# summary part sized for the cloud must be planned again for the local model.
 LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
 
 # LLMNotSent stages bound to the member target being inferred — the member's
@@ -379,6 +398,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     import cloud_client
     import cloud_policy
     import cloud_request_guard
+    import cloud_send_admission
     import writer_lock
     pl = runtime.parse_payload(job)
     cfg_dict = cfg if isinstance(cfg, dict) else {}
@@ -400,9 +420,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
         off_reason=cloud_loss, progress=True, history=True)
     owned = reserved and decision.keeps_cloud
-    if not cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"]) \
-            or not cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"]) \
-            or not cloud_policy.history_thread_allowed(ledger.db, job["project_id"], job["message_id"]):
+    scope_snapshot = None
+    if (cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"])
+            and cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"])):
+        scope_snapshot = cloud_policy.history_thread_snapshot(ledger.db, job['project_id'], job['message_id'])
+    if scope_snapshot is None:
         if owned:
             raise runtime.LLMNotSent('cloud_source_unverified')
         yield None
@@ -411,12 +433,6 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                               send_open=send_open) != "on" and not owned:
         # A closed send route retires new sends, never the unit a prior
         # reservation created: owned targets still reach recovery/hold.
-        yield None
-        return
-    scope_snapshot = cloud_policy.history_thread_snapshot(ledger.db, job['project_id'], job['message_id'])
-    if scope_snapshot is None:
-        if owned:
-            raise runtime.LLMNotSent('cloud_source_unverified')
         yield None
         return
     lock_lost = None
@@ -483,11 +499,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def thread_occurrences():
         # The thread's (member, source_binding) pairs — the same derivation
         # chat() uses for provider.owner. None when any binding is unproven.
-        from inference_dependency_loss import source_binding
-        members = ledger.db.execute("SELECT message_id FROM messages WHERE project_id=? "
-            "AND (message_id=? OR parent_id=?) ORDER BY message_id",
-            (job["project_id"], job["message_id"], job["message_id"])).fetchall()
-        occurrences = [(row[0], source_binding(ledger.db, job["project_id"], row[0])) for row in members]
+        from inference_dependency_loss import UnbindableSource, thread_source_bindings
+        try:
+            occurrences = thread_source_bindings(ledger.db, job["project_id"], job["message_id"])
+        except UnbindableSource:
+            return None
         if not occurrences or any(binding is None for _, binding in occurrences):
             return None
         return occurrences
@@ -604,8 +620,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # next selection (member_dispatch) is local before any chunk is read. ``ended`` is
         # enough on its own: a request ended by this call may be one facts_restarted cannot
         # attribute to the member's source (a reservation from before that binding).
-        restart = (_job_model.get() is not None and restart_facts
-                   and _inference_target.get() == (mid, 'facts') and (ended or facts_restarted(mid)))
+        # A summary part planned for the cloud's output ceiling is not asked locally
+        # either: its caller plans the parts again for the local model (summary_request).
+        restart = _job_model.get() is not None and (
+            _summary_replans()
+            or restart_facts and _inference_target.get() == (mid, 'facts') and (ended or facts_restarted(mid)))
         switched.add(switch_key(mid))
         _job_model.set(None)
         if restart:
@@ -748,6 +767,14 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # its own can settle the owned unit: only a process that may
                 # send (the backlog worker) can.
                 not_sent.worker_wait = owned and not send_capable()
+                refusal = getattr(provider, "refusal", None)
+                # For a provider_failover this holds only if the same provider refuses again:
+                # the job processor confirms that before it counts the stop as lasting.
+                not_sent.send_stopped = cloud_send_admission.lasting_stop(
+                    refusal, provider_stop=getattr(provider, "provider_stop", None))
+                not_sent.send_stop = (refusal[1] if type(refusal) is tuple and len(refusal) == 2
+                                      and refusal[0] == "pre_send" else None)
+                not_sent.send_provider = provider.selection["provider"]
                 raise not_sent from error
             current()
             return _failed("cloud_failed")
@@ -902,16 +929,23 @@ _SUMMARY_RESPONSE_SCHEMA = {
 
 
 @contextmanager
-def summary_request(*, system: str | None, schema: dict | None):
+def summary_request(*, system: str | None, schema: dict | None, replan: bool = False):
     """Shape of the summary requests sent inside: the fixed ``system`` part the
     prompt starts with (sent as its own leading message to the local model;
     a cloud send keeps the one prompt, whose cache head it is) and the
-    response schema of this part."""
-    token = _summary_request.set((system, schema))
+    response schema of this part. ``replan``: the caller plans its parts again
+    when a refusal carries ``restart_local``, so a request the cloud refused is
+    not answered by the local model at the cloud's part size."""
+    token = _summary_request.set((system, schema, replan))
     try:
         yield
     finally:
         _summary_request.reset(token)
+
+
+def _summary_replans() -> bool:
+    request = _summary_request.get()
+    return request is not None and request[2]
 
 
 def summary_output_cap(local_llm_chars: int | None = None) -> int:

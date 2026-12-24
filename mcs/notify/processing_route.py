@@ -30,6 +30,10 @@ COMPACT_STATUS_LABELS = {"解析未完了・要確認": "⚠ 要確認", "状況
                          "解析中": "◐ 未完了", "結果を準備中": "◐ 未完了", "解析完了": "✓ 完了"}
 LEGACY_COMPACT_STATUS_LABELS = {**COMPACT_STATUS_LABELS, "解析未完了・要確認": "! 要確認"}
 PROCESSING_DISPLAY_VERSION = 5
+# Every display version whose sealed header is drawn in the compact form.
+COMPACT_DISPLAY_VERSIONS = (1, 2, 3, 4, 5)
+SEQUENCE_LABEL = "採用結果の処理順: "
+UNPROVEN_ORDER_TEXT = "その他（順序不明）"
 PROCESSING_STATUS_LABELS = {
     "attention": "解析未完了・要確認", "unknown": "状況不明", "pending": "解析待ち",
     "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
@@ -82,6 +86,14 @@ def validate_provider_sequence(visible, sequence):
                                  or len(set(sequence)) != 2 or "jev" not in sequence):
         raise ValueError("bad_provider_states")
     return sequence
+
+
+def proven_sequence(visible, sequence):
+    """The sequence a writer may seal, or None when it does not prove a visible order."""
+    try:
+        return validate_provider_sequence(visible, sequence)
+    except ValueError:
+        return None
 
 
 def display_provider_order(visible, sequence=None):
@@ -368,7 +380,7 @@ def provider_text(states, visible=None, sequence=None):
     proven, remaining = provider_key_order(visible, sequence)
     lines = [f"{PROVIDER_NAMES[key]} {STATE_LABELS[states[key]]}" for key in proven]
     if proven and remaining:
-        lines.append("その他（順序不明）")
+        lines.append(UNPROVEN_ORDER_TEXT)
     lines.extend(f"{PROVIDER_NAMES[key]} {STATE_LABELS[states[key]]}" for key in remaining)
     return " · ".join(lines)
 
@@ -377,6 +389,18 @@ def provider_text_prefix(text, states, visible=None, sequence=None):
     """The sealed header text before its provider-state fallback."""
     fallback = provider_text(states, visible, sequence)
     return text[:-len(fallback)].removesuffix(" · ")
+
+
+def sequence_text(sequence):
+    """The proven processing order as sealed in a header without context progress."""
+    return SEQUENCE_LABEL + (" → ".join(PROVIDER_NAMES[key] for key in sequence) if sequence else "不明")
+
+
+def header_own_prefix(header):
+    """A sealed version 4 header's text before its processing order and provider states."""
+    text = provider_text_prefix(header["text"], header["provider_states"], header["visible_providers"],
+                                header.get("provider_sequence"))
+    return text.partition(" · " + SEQUENCE_LABEL)[0]
 
 
 def _route(row, meta, content):
@@ -431,16 +455,13 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
     percentages are sealed measurements rather than processing prose, so quiet
     does not remove them. A spec sealed before the quiet decision keeps its
     full compact header, so its stored LINE WORKS overflow split holds."""
-    states = header["provider_states"]
     visible = header["visible_providers"]
-    sequence = header.get("provider_sequence")
-    text = provider_text_prefix(header["text"], states, visible, sequence)
+    text = header_own_prefix(header)
     if 'context_progress' in header:
         # The frozen context value remains text on every transport.
         ordered = [key for key in visible if key in ('jev', 'local')]
     else:
-        text = text.partition(" · 採用結果の処理順: ")[0]
-        ordered = display_provider_order(visible, sequence)
+        ordered = display_provider_order(visible, header.get("provider_sequence"))
     if display_version == 5 and 'extraction_progress' in header:
         return text, ordered
     for label, short in compact_status_labels(display_version).items():
@@ -456,7 +477,7 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
 
 
 def compact_header_view(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
-    """The shared compact-header display model for text and native logo layouts."""
+    """The compact form of a validated processing header, without claiming live execution."""
     states = header["provider_states"]
     prefix, ordered = compact_header_parts(header, quiet, display_version)
     marks = compact_marks(display_version)
@@ -467,9 +488,12 @@ def compact_header_view(header, quiet=False, display_version=PROCESSING_DISPLAY_
                                 prefix + (" · " + suffix if suffix else ""))
 
 
-def compact_header(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
-    """Render a validated processing header without claiming live execution."""
-    return compact_header_view(header, quiet, display_version).text
+def sealed_header_view(parts, item):
+    """The compact view of a container the spec sealed as a processing header, else None."""
+    display_version = parts.get("processing_display_version")
+    if item.get("provider_scope") != "header" or display_version not in COMPACT_DISPLAY_VERSIONS:
+        return None
+    return compact_header_view(item, quiet_header(parts), display_version)
 
 
 def valid_context_progress(value):

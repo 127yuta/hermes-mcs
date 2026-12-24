@@ -1,6 +1,7 @@
 """Synthetic switch tests. Never invoke a host service or real HTTP endpoint."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 from tempfile import TemporaryDirectory
@@ -77,6 +78,38 @@ class SwitchTests(unittest.TestCase):
         with patch.object(sw, "preflight", return_value=["strata"]), patch.object(
                 sw, "stop", stop), patch.object(sw, "start", start), sw.guard(sw.ROOT / "lock"):
             sw.switch(target, self.profile)
+
+    def test_wire_requires_the_original_private_lock_directory(self):
+        body = {"model": "Qwen"}
+        for name in ("lock", "serial", "digests.lock"):
+            with self.subTest(name=name):
+                path = sw.ROOT / name
+                path.symlink_to(sw.ROOT / "profile.json")
+                with self.assertRaises(OSError), sw.guard(path):
+                    self.fail("a linked lock was used")
+                path.unlink()
+        for missing in (True, False):
+            link = sw.ROOT / "not-a-switch-folder"
+            link.symlink_to(sw.ROOT / "missing" if missing else sw.ROOT)
+            with patch.object(sw, "ROOT", link), self.assertRaises(ValueError), sw.wire(sw.ENDPOINT, body):
+                self.fail("an unverifiable switch was bypassed")
+            link.unlink()
+        self.assertFalse((sw.ROOT / "lock").exists())
+
+    def test_guard_revalidates_the_lock_after_acquisition(self):
+        path = sw.ROOT / "lock"
+        acquire = sw.fcntl.flock
+
+        def replace(fd, mode):
+            acquire(fd, mode)
+            os.replace(path, path.with_suffix(".old"))
+            path.touch()
+
+        with patch.object(sw.fcntl, "flock", replace), self.assertRaises(ValueError), sw.guard(path, False):
+            self.fail("the lock moved while we waited")
+        with sw.guard(path, False):
+            with self.assertRaises(sw.SwitchBusy), sw.guard(path):
+                self.fail("the shared model lock was ignored")
 
     def test_round_trip_and_idempotence(self):
         self.change("inkling")
