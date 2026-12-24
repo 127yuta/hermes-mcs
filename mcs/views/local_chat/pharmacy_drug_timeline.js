@@ -26,9 +26,9 @@ const DT_RESOLVED = new Set(["reflected", "partial", "rejected"]);
 const dtPurposeLabel = code => hc.meta?.purpose_labels?.[code] || hc.meta?.visit_purposes?.[code] || code;
 // The main (first) purpose by its short name, the label before its explanation in brackets; a visit with only a
 // note is named by its note.
-const dtPurposeShort = (purposes, note) => purposes?.length ? dtPurposeLabel(purposes[0]).split("（")[0] : note || "目的の記録なし";
+const dtPurposeShort = (purposes, note) => purposes?.length ? dtPurposeLabel(purposes[0]).split("（")[0] : note || "目的は未記入";
 const dtPurposeFull = visit => [...(visit.purposes || []).map(dtPurposeLabel), visit.purpose_note].filter(Boolean).join("、")
-  || "目的の記録なし";
+  || "目的は未記入";
 const dtVisitKind = status => status === "cancelled" ? "取り消した訪問" : status === "done" ? "実施した訪問" : "予定の訪問";
 const dtSentOn = inquiry => (inquiry.sent_at || "").slice(0, 10);
 function dtInquiryWords(inquiry) {
@@ -384,7 +384,7 @@ function dtLegendList() {
     ["臨時", "臨時の処方"], ["頓・外・注・他", "期間を数えない薬（処方日に置く）"], ["終わり不明", "終わりの日を計算できない処方"],
     ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"],
     ["⇄切替", "同じ薬の続きとして結んだ別の薬に切り替わった"], ["記録なし（破線）", "処方の記録が無い期間"],
-    ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問（目的は一覧に。未入力は「目的の記録なし」）"],
+    ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問（目的は一覧に。未入力は「目的は未記入」）"],
     ["照・提", "疑義照会・処方提案を伝えた日（結果が確定したかは一覧に）"], ["調", "調剤方法が変わった日（理由は一覧に）"]];
   const list = el("dl", null, "kv dt-legend");
   for (const [mark, meaning] of items) list.append(el("dt", mark), el("dd", meaning));
