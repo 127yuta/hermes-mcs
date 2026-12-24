@@ -302,3 +302,42 @@ def test_open_pages_count_changed_ready_only(world, monkeypatch):
     assert [row["order_id"] for row in first["items"]] == [ready["order_id"], *ids[:-1]]
     last = pharmacy_api.read(db, "dispensing.board", {"status": "open", "offset": "50"})
     assert not last["more"] and [row["order_id"] for row in last["items"]] == ids[-1:]
+
+
+def test_removal_links_only_live_records_of_order_patient(world):
+    db, actor, other, clerk, rx = world
+    pid = rx["patient_id"]
+    foreign = kit.patient(db, actor, name="合成 別人")["patient_id"]
+    audit = step(db, actor, step(db, actor, create(db, actor, rx)))
+    order = step(db, clerk, step(db, other, audit, checks=checks(clerk)))
+
+    def paper(op, **body):
+        return pharmacy_api.write(db, op, body, actor=actor, registry=kit.REGISTRY)["record"]
+
+    def links(patient):
+        item = paper("residual.save", values={"patient_id": patient, "drug_name": "合成薬A", "quantity": 1, "unit": "錠"})
+        proposal = paper("inquiry.save", values={"patient_id": patient, "kind": "proposal", "category": "residual",
+                                                  "content": "合成提案"})
+        return {"item_key": item["item_key"], "inquiry_id": proposal["inquiry_id"]}
+
+    def remove(**refs):
+        return step(db, other, order, "removal", reason="合成理由",
+                    removal={"drug": "合成薬A", "quantity": 1, "unit": "錠", "disposition": "store",
+                             "related": "従来のメモ", **refs})
+
+    cancelled = links(pid)
+    paper("residual.remove", item_key=cancelled["item_key"], expected_version=1, reason="合成取消")
+    paper("inquiry.withdraw", id=cancelled["inquiry_id"], expected_version=1, reason="合成取消")
+    for invalid in (links(foreign), cancelled):
+        for field, value in invalid.items():
+            with pytest.raises(ValueError, match="invalid_fields"):
+                remove(**{field: value})
+    refs = links(pid)
+    saved = remove(**refs)
+    assert saved["events"][-1]["removal"]["related"] == "従来のメモ"
+    for route, key in (("inquiries", "inquiry_id"), ("residuals", "item_key")):
+        target = refs[key]
+        row, = pharmacy_api.read(db, route, {"patient": pid, "id": target})["items"]
+        link, = row["removals"]
+        assert (row[key], link["order_id"], link["order_version"]) == (target, saved["order_id"], saved["version"])
+        assert not pharmacy_api.read(db, route, {"patient": foreign, "id": target})["items"]
