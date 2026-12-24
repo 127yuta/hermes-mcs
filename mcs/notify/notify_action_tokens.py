@@ -38,6 +38,14 @@ ACTIONS = {
 WRITE_ACTIONS = frozenset(
     a for a, (_, _, cls) in ACTIONS.items() if cls == "write")
 
+# Result actions (out["action"]) of applied op="notification" clicks that never
+# mutate card, triage, signal, or request state. prev/next return "page" and
+# mutate card ui_state, so they are intentionally excluded.
+VIEW_RESULT_ACTIONS = frozenset({
+    "body", "list", "summary", "mytasks", "unacked",
+    "search", "digest", "tasks", "meds", "drugsearch",
+})
+
 
 # Live responses are recomputed after current authorization even on replay.
 LIVE_VIEWS = frozenset({"body", "summary", "request", "dismiss", "handled_outside", "report", "stamp",

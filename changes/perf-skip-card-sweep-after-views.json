@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "通知カードの閲覧操作後に不要な全カード点検を省略",
+  "summary": "本文表示・患者情報・検索・一覧表示やモーダル表示など、カード状態を変更しない通知操作が適用されただけのときは直後の全カード点検（sweep）を省略し、確認・担当・タスク更新・ページ送り・人のコマンド・再描画・拒否応答では従来どおり点検します。",
+  "upgrade": "追加操作は不要です。既定の動作として通知コマンドの取り込み（cmd_int）に適用されます。",
+  "details": [
+    "notify_action_tokens.py に書込みを伴わない閲覧結果の集合 VIEW_RESULT_ACTIONS を定義する。",
+    "drain_int_commands で op='notification' かつ outcome='applied' の閲覧結果または modal 表示のみの場合は cmd_int_sweep を立てない。",
+    "ack・assign・task_status・page・stamp_press・refresh・人のコマンド・outcome='rejected' では従来どおり点検を実行する。"
+  ],
+  "refs": [
+    "mcs/notify/notify_action_tokens.py",
+    "mcs/notify/notify_cmds.py"
+  ]
+}
