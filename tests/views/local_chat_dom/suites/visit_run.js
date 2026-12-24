@@ -50,6 +50,12 @@ async function checkVisitRun() {
     await form.onsubmit({preventDefault() {}});
     assert.equal(sent, undefined);
     assert.equal(run("canChangeDoneVisit('other')"), true);
+    hc.meta.write_level = "read_only";
+    assert.equal(run("canChangeDoneVisit('other')"), false);
+    assert.equal(run("visitRunButton")(visit, () => {}), null);
+    hc.meta.write_level = "nonclinical_write";
+    assert.ok(run("visitRunButton")(visit, () => {}));
+    assert.equal(run("canChangeDoneVisit('care')"), false);
     hc.meta.write_level = "clinical_confirm";
     form.refreshActor();
     form.querySelector('[name="staff_id"]').value = "1";

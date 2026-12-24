@@ -63,6 +63,7 @@ function visitReportExcludedInput(entry, value, id, record) {
 }
 
 documentKinds["pharmacy.visit_report"] = {
+  confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。"},
   suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist"},
   inputs: {prescription_excluded: visitReportExcludedInput},
   evidence: {"pharmacy.visit_day": {label: "訪問", open: visitReportOpenVisit},
@@ -589,12 +590,12 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       .map(row => ({row, record: drafts.get(row.document_id)}));
     const confirmed = current.filter(row => row.status === "confirmed" && row.confirmed_version > 0 && row.digest);
     provisions.update(confirmed);
-    const state = JSON.stringify([hc.actor, hc.meta.write_level, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
+    const state = JSON.stringify([hc.actor, hc.meta.write_level, hc.readOnly, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
       row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
     if (state === drawn) return;
     drawn = state;
     tools.replaceChildren();
-    if (hc.meta.write_level === "read_only") {
+    if (!canWriteNonclinical()) {
       tools.append(el("p", "この起動方法では閲覧だけができます。", "hc-quiet"));
       return;
     }
@@ -844,6 +845,7 @@ function planRef(plan) {
   return `計画 ${plan.plan_id} ・ 第${plan.version}版 ・ ${plan.status === "confirmed" ? "確定済み" : "下書き"}`;
 }
 function planDocumentAction(patientId, plan, reload) {
+  if (!canWriteNonclinical()) return el("p", "閲覧のみのため、計画書は発行できません。", "hc-quiet");
   const action = recordActions(`${planRef(plan)}の書面`, reload);
   const draft = plan.status === "draft";
   const print = el("button", draft ? "下書きの書面を確認" : "書面を確認", "text-button", {type: "button"});

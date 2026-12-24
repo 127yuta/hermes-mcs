@@ -7,7 +7,7 @@ Object.assign(HC_ERRORS, {
 // Only numeric references travel between the prescription register and this screen.
 function showDispensingBoard(options = {}) {
   const current = hcScreen();
-  const readOnly = hc.readOnly || hc.meta?.write_level === "read_only";
+  const readOnly = !canWriteNonclinical();
   shell.heading("調剤ボード", "処方ごとの作業と監査");
   const steps = {input: "入力", packaging: "一包化（ピッキング含む）", audit: "監査", stapling: "ホチキス止め", set: "セット"};
   const kinds = {regular: "定期", temporary: "臨時", partial: "一部"};

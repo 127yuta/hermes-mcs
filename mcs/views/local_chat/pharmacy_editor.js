@@ -342,14 +342,20 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   }
   const missing = record.lines.filter(line => !line.started_on).length;
   if (missing) {
-    area.append(el("p", `開始日を入力して保存してください（残り${missing}件）。`, "hc-caution"));
+    area.append(el("p", canWriteNonclinical() ? `開始日を入力して保存してください（残り${missing}件）。` :
+      `開始日が未入力の薬剤が${missing}件あります。`, "hc-caution"));
+    return area;
+  }
+  if (!form.reviewPatient) rxSafetyBand(form, patientId);
+  if (!canConfirmClinical()) {
+    area.append(el("p", canWriteNonclinical() ? "服用期間の確定は、薬剤師が常駐モードでログインして行います。" :
+      "服用期間は未確定です。", "hc-quiet"));
     return area;
   }
   const label = el("p", null, "hc-caution", {role: "status"});
   area.append(restrictToActor(el("p", "薬剤師による服用期間の確定待ち", "hc-caution"), () => !rxProfession()), label);
-  if (!form.reviewPatient) rxSafetyBand(form, patientId);
   const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
-  const ready = () => rxShown(confirm) && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  const ready = () => rxShown(confirm) && canConfirmClinical() && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
   confirm.onclick = async () => {
     if (confirm.disabled) return;
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
@@ -1259,7 +1265,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       details.push(...removed);
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
       // Without a staff sign-in the server refuses the confirmation, and with it the registration (#452).
-      const confirmable = !current && hc.resident && rxProfession() && input.lines.length > 0 && input.lines.every(line => line.started_on);
+      const confirmable = !current && hc.resident && canConfirmClinical() && rxProfession() &&
+        input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const accept = () => {
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";

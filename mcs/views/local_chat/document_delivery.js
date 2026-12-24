@@ -91,6 +91,7 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
 // against the latest confirmed version (api/hc/document-version): its heading, not the draft being corrected, names
 // the recipient that was handed the paper. The form is made once and keeps its input while the list reads again.
 function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
+  const writable = canWriteNonclinical();
   const list = el("div", null, "document-provision-items", {tabIndex: -1});
   const holder = el("div");
   const box = el("section", null, "document-provisions", {"aria-label": "提供の記録"}, el("h5", "提供の記録"), list, holder);
@@ -98,6 +99,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
   let form = kept;
   // Rebind even a pending submission to the new list, before either read can finish.
   if (form) {
+    form.inert = !writable;
     form.refresh = refresh;
     holder.append(form);
   }
@@ -111,7 +113,8 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
     if (!form) list.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     let data, version;
     try {
-      [data, version] = await Promise.all([read("hc/document-provisions", {id: record.document_id}), readVersion().catch(() => null)]);
+      [data, version] = await Promise.all([read("hc/document-provisions", {id: record.document_id}),
+        writable ? readVersion().catch(() => null) : null]);
       if (!current()) return;
       if (!Array.isArray(data?.provisions) || !data.methods || typeof data.methods !== "object" ||
           data.provisions.some(row => row.document_id !== record.document_id)) {
@@ -126,6 +129,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
       return refresh({focus: true});
     }, record.patient_id));
     list.replaceChildren(rows.length ? el("ul", null, "document-provision-list", rows) : el("p", "提供の記録はまだありません。", "hc-quiet"));
+    if (!writable) return;
     if (!version) {
       list.append(readProblem("提供する確定版を照合できませんでした。", null, () => refresh()));
     } else if (!version.header?.recipient) {
@@ -153,6 +157,7 @@ function documentProvisionRow(row, data, owner, refresh, patientId) {
   else if (row.reversed) item.append(chip("打ち消し済み", "muted"));
   else {
     if (row.superseded) item.append(chip("後の版があります"));
+    if (!canWriteNonclinical()) return item;
     const task = recordActions("提供の記録の打ち消し", refresh);
     const undo = el("button", "この記録を打ち消す", "text-button", {type: "button", "aria-label": `${label}の記録を打ち消す`});
     undo.onclick = () => {
@@ -313,7 +318,11 @@ function documentEarlierVersion(record, item, read) {
 // What a confirmed document offers below the editor: printing its latest confirmed version, the provisions, and the
 // earlier versions to read once there is more than one.
 function documentDelivery(record, {kept, onChanged} = {}) {
-  return el("section", null, "document-delivery", {"aria-label": "出力と提供"}, el("h4", "出力と提供"),
-    documentPrint(record, {closed: onChanged}), documentProvisions(record, {kept, onChanged}),
+  const writable = canWriteNonclinical();
+  const label = writable ? "出力と提供" : "確定版と提供の記録";
+  const current = writable ? documentPrint(record, {closed: onChanged}) :
+    record.confirmed && documentEarlierVersion(record, record.confirmed, api);
+  return el("section", null, "document-delivery", {"aria-label": label}, el("h4", label),
+    current, documentProvisions(record, {kept, onChanged}),
     ...(record.confirmed_version > 1 ? [documentEarlierVersions(record)] : []));
 }

@@ -4,7 +4,8 @@
 // and is never kept in browser storage.
 
 // A profession names the records a kind cites (evidence: {code: {label}}) and the lines its own heading adds to the
-// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note, inputs}.
+// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note, inputs, confirmation}.
+// A kind can require a qualification specifically to confirm. Starting or cancelling a correction only needs sign-in.
 // inputs[item](entry, value, id, record) may draw an item's own control: it returns {node, input, sync}, where input
 // holds the item's text exactly as the shared control would (documentControlText), node is what is shown, and
 // sync() redraws node after the editor wrote input.value.
@@ -161,7 +162,8 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
 }
 
 function documentEditorParts(record, {load, onChanged, kept, suggestion, readFresh, belongs, here = () => true}) {
-  const editable = EDITABLE_DOCUMENT.includes(record.status);
+  const draft = EDITABLE_DOCUMENT.includes(record.status);
+  const editable = draft && canDraftClinical();
   const heading = el("h3", documentTitle(record), "", {tabIndex: -1});
   const patient = record.header?.patient?.name || "";
   const facts = [[`患者`, `${patient}（ID ${record.patient_id}）`]];
@@ -169,16 +171,24 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, readFre
   if (recipient) facts.push(["宛先", documentRecipientText(recipient)]);
   if (record.visit_id) facts.push(["訪問", `訪問記録 ${record.visit_id}`]);
   if (record.period) facts.push(["期間", `${record.period[0]} 〜 ${record.period[1]}`]);
-  const stage = el("strong", documentStage(record), editable || record.status === "discarded" ? "hc-caution" : "hc-quiet");
+  const stage = el("strong", documentStage(record), draft || record.status === "discarded" ? "hc-caution" : "hc-quiet");
   const head = el("header", null, "document-head", heading, stage, kv(facts));
   const notice = el("div", null, "document-notice", {role: "status"});
   const nodes = [head, notice];
-  if (editable && record.generated) nodes.push(documentReview.draft(record, here));
+  if (draft && record.generated) nodes.push(documentReview.draft(record, here));
   if (record.status === "correcting" && record.correction_reason) {
     head.append(el("p", `訂正の理由　${record.correction_reason}`, "hc-quiet"));
   }
   const problemText = documentNotices(record);
   if (problemText) notice.append(el("p", problemText, "hc-caution"));
+  if (draft || record.status === "confirmed") {
+    if (!canWriteNonclinical()) notice.append(el("p", "閲覧のみです。文書の内容と記録を確認できます。", "hc-quiet"));
+    else if (draft && !editable) notice.append(el("p", "下書きを編集するには、常駐モードでログインしてください。", "hc-quiet"));
+    else if (!canConfirmClinical()) {
+      const operation = record.status === "confirmed" ? "訂正する" : record.status === "correcting" ? "訂正を確定するか取りやめる" : "文書を確定する";
+      notice.append(el("p", operation + "には、常駐モードでログインしてください。", "hc-quiet"));
+    }
+  }
 
   const form = el("form", null, "hc-form hc-form-grouped document-form", {noValidate: true});
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
@@ -259,11 +269,15 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, readFre
 function documentNotices(record) {
   const codes = record.problems || [];
   if (codes.includes("evidence_corrected") || codes.includes("evidence_missing")) {
+    if (record.status === "confirmed" && !canConfirmClinical()) return "確定の後に元の記録が変わりました。";
+    if (!canDraftClinical()) return "元の記録が変わりました。";
     return record.status === "confirmed" ? "確定の後に元の記録が変わりました。必要なら「訂正する」で直してください。" :
       "元の記録が変わりました。「下書きを作り直す」で今の記録から作り直せます。人が書いた欄はそのまま残ります。";
   }
   if (codes.includes("drafter_unavailable")) return "この文書の種類は今は作り直せません。読むことはできます。";
-  if (codes.length) return "元の記録を確かめられません。「下書きを作り直す」を押すか、画面を読み直してください。";
+  if (codes.length) return canDraftClinical() && EDITABLE_DOCUMENT.includes(record.status) ?
+    "元の記録を確かめられません。「下書きを作り直す」を押すか、画面を読み直してください。" :
+    "元の記録を確かめられません。画面を読み直してください。";
   return "";
 }
 
@@ -408,6 +422,7 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, a
 // version it sends from `live` at the moment it is pressed, so a comparison that moved the draft on is honoured.
 // Returns what the form calls when its unsaved state changes.
 function documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty, suggestion, here}) {
+  if (!canDraftClinical()) return;
   const record = live.record;
   const button = (text, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button"});
   const id = record.document_id;
@@ -642,9 +657,18 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       description: "取り下げた下書きは元に戻せません。内容は記録に残ります。", accept: "取り下げる"},
     failure, onResult: () => load({focus: "heading"})}, scope()));
 
-  if (record.status === "draft") controls.push(...(record.generated ? [confirm, generate] : [generate, confirm]), discard);
-  else if (record.status === "correcting") controls.push(confirm, generate, cancel);
-  else if (record.status === "confirmed") controls.push(correct);
+  if (EDITABLE_DOCUMENT.includes(record.status)) {
+    const requirement = documentKinds[record.kind]?.confirmation;
+    const showConfirm = canConfirmClinical() && (!requirement || requirement.allowed());
+    if (canConfirmClinical() && !showConfirm) controls.push(el("p", requirement.note, "hc-quiet"));
+    controls.push(generate);
+    if (showConfirm) {
+      if (record.generated || record.status === "correcting") controls.unshift(confirm);
+      else controls.push(confirm);
+    }
+    if (record.status === "draft") controls.push(discard);
+    else if (canConfirmClinical()) controls.push(cancel);
+  } else if (record.status === "confirmed" && canConfirmClinical()) controls.push(correct);
   // Confirming and making the draft again read the stored draft. Unsaved input must be saved first.
   const sync = blocked => {
     // A comparison can move the draft to a newer version without redrawing the editor.

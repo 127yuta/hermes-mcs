@@ -561,27 +561,28 @@ function rxEntry(rx, reload, initial = "read") {
       rx.void_note && `取消しメモ　${rx.void_note}`, actor && `記録者　${staffRef(actor)[1]}`
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const readable = !rx.lines.some(line => line.unreadable_direction);
+    const writable = canWriteNonclinical();
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
       view.append(rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
-      if (readable && !rx.voided_at) view.append(el("button", "調剤を始める", "button", {type: "button",
+      if (readable && !rx.voided_at) view.append(el("button", writable ? "調剤を始める" : "調剤ボードを見る", "button", {type: "button",
         onclick: () => setScreen("pharmacy.dispensing", {patient: rx.patient_id, prescription: rx.prescription_id})}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
-    if (!rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})]);
+    if (writable && !rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})]);
     // The draft is a create path, so it shares the create entries' CSS gate: hidden on narrow
     // screens and back when the tablet rotates — a one-time script decision could not do both.
-    if (readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
+    if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
       const draft = rxDraftFrom(rx, reload);
       draft.className += " rx-create-entry";
       return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);
     }]);
-    if (readable) panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
+    if (writable && readable) panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
     if (readable && !rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
-    if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
-    else panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
+    if (writable && rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
+    else if (writable) panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
     recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, initial, reload);
   };
   return registerRecord(item, rx, "prescription_id");
@@ -604,6 +605,8 @@ function rxSourceManagement(readPart = api) {
       const item = (from, into, undo) => {
         const label = undo ? "分けて戻す" : "1つにまとめる";
         if (!into) return el("p", "まとめ先の情報を取得できませんでした。", "hc-caution");
+        const pair = el("span", `${name(from)} → ${name(into)}`);
+        if (!canWriteNonclinical()) return el("p", null, "hc-quiet", pair);
         const actions = recordActions(label, load);
         const go = el("button", label, "button", {type: "button"});
         go.onclick = () => actions.submit({op: undo ? "pharmacy/source.unmerge" : "pharmacy/source.merge",
@@ -615,7 +618,7 @@ function rxSourceManagement(readPart = api) {
             reason: {label: undo ? "戻す理由（必須）" : "まとめる理由（必須）", limit: 200}, accept: label},
           failure: error => error.code === "invalid_fields" ? "処方元の組み合わせを変更できません。画面を読み直して候補を確認してください。" : error.message,
           saved: undo ? "処方元を分けて戻しました。" : "処方元をまとめました。"});
-        actions.controls.append(el("span", `${name(from)} → ${name(into)}`), go);
+        actions.controls.append(pair, go);
         return actions.box;
       };
       if (pairs) section.append(el("h4", "同じ処方元の候補"));
@@ -633,6 +636,7 @@ function rxSourceManagement(readPart = api) {
 }
 
 function rxHistory(patientId, current, refreshBrief, readPart = api) {
+  const writable = canWriteNonclinical();
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
   let redraw = null, registered = null;
   let generation = 0;
@@ -668,7 +672,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
         saved(rx, options?.registered === true);
         return reload();
       };
-      list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
+      if (writable) list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
+      else list.append(el("p", "閲覧のみです。処方の登録や変更はできません。", "hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, afterEntry), fetchPage, "以前の処方を表示",
         current, reload, "prescription_id");
@@ -678,10 +683,11 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }
-  }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
+  }, writable ? {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
     saved(rx);
     if (remaining?.length && redraw) await redraw(); else await added();
-  }, {doFrom: source, fromList: Boolean(source)})});
+  }, {doFrom: source, fromList: Boolean(source)})} : null);
+  if (!writable) return section;
   rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
     rxReadQueue(area, drafts, close, active, patientId, rx => {
       saved(rx);

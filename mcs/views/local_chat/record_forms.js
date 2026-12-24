@@ -356,6 +356,9 @@ function visitActualText(visit) {
   return `実際 ${visit.actual_start_time}〜${end}`;
 }
 // A selected operator and a signed-in session are separate checks (homecare_api.launch_level).
+function canWriteNonclinical() {
+  return !hc.readOnly && hc.meta?.write_level !== "read_only";
+}
 function canConfirmClinical() {
   return !hc.readOnly && hc.meta?.write_level === "clinical_confirm";
 }
@@ -365,7 +368,7 @@ function canDraftClinical() {
 // A done visit of a restricted kind needs both a session and the qualification (homecare_visits._require_clinical).
 function canChangeDoneVisit(kind) {
   const needed = hc.meta?.done_requires?.[kind];
-  if (!needed?.length) return true;
+  if (!needed?.length) return canWriteNonclinical();
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }

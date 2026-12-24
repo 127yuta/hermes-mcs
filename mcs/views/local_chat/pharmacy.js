@@ -239,6 +239,7 @@ function overdueCard(current) {
     if (!source || row.name === null) return tail;
     const allowed = scopeAllowsPatient(row.patient_id);
     if (allowed) tail.append(el("p", [dayLabel(source.issued_on), source.institution || "処方元未登録", source.department].filter(Boolean).join(" ")));
+    if (!canWriteNonclinical()) return tail;
     const start = () => setScreen("patients", {patient: row.patient_id, tab: "edit", section: "prescriptions", onShown: tab => {
       if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== row.patient_id ||
           hc.patientIdentity?.patient_id !== row.patient_id || !scopeAllowsPatient(row.patient_id)) return;

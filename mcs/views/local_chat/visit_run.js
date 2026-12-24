@@ -1,7 +1,7 @@
 "use strict";
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
 function visitRunButton(visit, reload, patient = null) {
-  if (hc.readOnly || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
+  if (!canWriteNonclinical() || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
   start.onclick = async () => {
     const previous = document.body.querySelector(".visit-run");

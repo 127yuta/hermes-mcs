@@ -987,6 +987,7 @@
     "canChangeDoneVisit",
     "canConfirmClinical",
     "canDraftClinical",
+    "canWriteNonclinical",
     "changedEditors",
     "changedField",
     "closedEditors",
@@ -1789,6 +1790,7 @@
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
      "canConfirmClinical",
+     "canWriteNonclinical",
      "editingControls",
      "field",
      "formProblems",
@@ -4065,6 +4067,9 @@
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
+     "canWriteNonclinical",
      "compareBeforeSaving",
      "formProblems",
      "guardForm",
@@ -4167,6 +4172,7 @@
      "api"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "formProblems",
      "guardForm",
      "hasEditors"
@@ -4218,6 +4224,8 @@
      "api"
     ],
     "record_forms.js": [
+     "canDraftClinical",
+     "canWriteNonclinical",
      "hasEditors",
      "leaveEditors"
     ],
@@ -4728,6 +4736,8 @@
     "record_forms.js": [
      "RESEND_WINDOW_MS",
      "afterSave",
+     "canConfirmClinical",
+     "canWriteNonclinical",
      "formProblems",
      "formValues",
      "guardForm",
@@ -5046,6 +5056,7 @@
      "api"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "directoryKey",
      "guardForm",
      "preserveEditors",
@@ -5697,6 +5708,9 @@
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "canWriteNonclinical"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -5946,6 +5960,7 @@
     "record_forms.js": [
      "canConfirmClinical",
      "canDraftClinical",
+     "canWriteNonclinical",
      "formProblems",
      "guardForm",
      "hasEditors",
@@ -6004,6 +6019,9 @@
    "needs_at_load": {
     "document_editor.js": [
      "documentKinds"
+    ],
+    "pharmacy_editor.js": [
+     "rxProfession"
     ]
    }
   },
@@ -6036,6 +6054,9 @@
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
+     "canWriteNonclinical",
      "field",
      "formProblems",
      "guardForm",
@@ -6110,6 +6131,7 @@
     "record_forms.js": [
      "canConfirmClinical",
      "canDraftClinical",
+     "canWriteNonclinical",
      "field",
      "formProblems",
      "guardForm",
@@ -6319,6 +6341,9 @@
      "scopeParams",
      "shell"
     ],
+    "record_forms.js": [
+     "canWriteNonclinical"
+    ],
     "staff.js": [
      "staffCanManage"
     ],
@@ -6452,6 +6477,7 @@
     ],
     "record_forms.js": [
      "canConfirmClinical",
+     "canWriteNonclinical",
      "staffLabel"
     ],
     "meetings.js": [

@@ -46,17 +46,19 @@ function pharmacyChartCopy(record, reload) {
   const draw = (state, {focus = false} = {}) => {
     shown = state;
     status.replaceChildren();
-    actions.controls.replaceChildren(copy);
+    const writable = canWriteNonclinical();
+    actions.controls.replaceChildren(...(writable ? [copy] : []));
     const current = state.mark && !state.changed;
     if (!state.mark) status.append(el("p", "まだ薬歴へ写した印はありません。", "hc-quiet"));
     else {
       status.append(el("p", chartCopyMarkText(state.mark), "hc-quiet"));
       if (state.corrected) status.append(el("p", CHART_COPY_CORRECTED, "hc-caution"));
       else if (state.text_changed) status.append(el("p", CHART_COPY_RENAMED, "hc-caution"));
-      actions.controls.append(reverse(state.mark));
+      if (writable) actions.controls.append(reverse(state.mark));
     }
     const copiedNow = copiedByNow() && copied.version === state.version && copied.digest === state.digest;
-    if (!current && copiedNow) actions.controls.append(mark);
+    if (!writable) status.append(el("p", "閲覧のみのため、薬歴への転記や印の変更はできません。", "hc-quiet"));
+    else if (!current && copiedNow) actions.controls.append(mark);
     else if (!current) status.append(el("p", "写して薬歴に貼り付けた後に、写したことを記録できます。", "hc-quiet"));
     if (focus) status.focus();
   };

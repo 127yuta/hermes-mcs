@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "文書の編集や確定に必要な権限を操作前に案内",
+  "summary": "訪問報告書を1通ずつ開くときも、起動方法と職員の資格に応じて保存や確定のボタンを表示します。閲覧のみの場合も、文書の内容や確定版、提供の記録を確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。保存や確定の権限と、これまでの記録は変わりません。",
+  "details": [
+    "下書きの編集・作り直し・取り下げと、確定・訂正の開始・中止を、それぞれの保存条件に合わせました。",
+    "閲覧のみの場合は、文書の印刷、計画書の発行、提供記録の追加や打ち消しのボタンを表示しません。確定版の本文は開いたときに読み込みます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/document_editor.js",
+    "mcs/views/local_chat/document_delivery.js",
+    "mcs/views/local_chat/patient_documents.js",
+    "mcs/views/local_chat/pharmacy_documents.js"
+  ]
+}

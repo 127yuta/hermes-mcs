@@ -573,7 +573,7 @@ async function checkChartCopy() {
   const run = code => vm.runInContext(code, sandbox);
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice,
     navigator: sandbox.navigator};
-  const before = run("({actor: hc.actor, staff: hc.staff, patient: hc.patient})");
+  const before = run("({actor: hc.actor, staff: hc.staff, patient: hc.patient, meta: hc.meta, readOnly: hc.readOnly})");
   const record = {record_id: 21, patient_id: 1, visit_id: 5, version: 2, status: "confirmed", visit_date: "2026-12-01",
     start_time: "10:00", visit_kind: "pharmacy.home_visit", visit_status: "done", staff_name: "合成 一郎",
     adherence: "朝の飲み忘れが2回", leftover: "", leftover_none: 0, patient_specific: "合成の確認結果"};
@@ -618,6 +618,17 @@ async function checkChartCopy() {
     return box;
   };
   try {
+    run('hc.readOnly = false; hc.meta = {...hc.meta, write_level: "read_only"}');
+    state = {...state, mark};
+    const locked = await show(record);
+    assert.match(content(locked), /第2版を薬歴へ写した/);
+    assert.match(content(locked), /閲覧のみ/);
+    assert.equal(button(locked, "要点を薬歴へ写す"), null);
+    assert.equal(button(locked, "印を打ち消す"), null);
+    assert.equal(posts.length, 0);
+    locked.remove();
+    state = {...state, mark: null};
+    run('hc.meta.write_level = "nonclinical_write"');
     const box = await show(record);
     assert.match(content(box), /まだ薬歴へ写した印はありません/);
     assert.equal(button(box, "薬歴へ写したことを記録"), null, "nothing to mark before a copy");
@@ -717,8 +728,7 @@ async function checkChartCopy() {
   } finally {
     Object.assign(sandbox, saved);
     if (!saved.navigator) delete sandbox.navigator;
-    sandbox.savedState = before;
-    run("hc.actor = savedState.actor; hc.staff = savedState.staff; hc.patient = savedState.patient");
+    Object.assign(run("hc"), before);
   }
 }
 

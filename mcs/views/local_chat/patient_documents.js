@@ -37,6 +37,8 @@ function documentMakers(patientId, visitId, made) {
   for (const kind of Object.keys(hc.meta?.documents || {})) {
     const open = documentOpener(kind);
     if (!open) continue;
+    if (!canDraftClinical()) return el("p", canWriteNonclinical() ?
+      "下書きを作るには、常駐モードでログインしてください。" : "閲覧のみです。作成済みの文書を確認できます。", "hc-quiet");
     const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, done: documentId => {
       add.close();
       made(documentId);
@@ -104,7 +106,7 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     status.textContent = rows.length ? `${rows.length}件` : "";
     // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
     const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
-    bundle.replaceChildren(...(printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
+    bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
       [documentBundlePrint(printable, {load: () => refresh()})] : []));
     list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {

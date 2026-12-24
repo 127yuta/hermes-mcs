@@ -668,6 +668,13 @@ async function checkElementAttributes() {
       const confirmed = {...draft, status: "confirmed"};
       const loaded = reportDoc(confirmed, reportName);
       sandbox.api = async () => ({document: loaded});
+      run("hc").meta.write_level = "read_only";
+      const lockedEntry = sandbox.reportEntry(confirmed, reportData, () => {});
+      lockedEntry.open = true; lockedEntry.ontoggle(); await settle();
+      assert.ok(button(lockedEntry, "書面を確認"));
+      assert.equal(button(lockedEntry, "提供したことを記録"), null);
+      assert.match(content(lockedEntry), /合成乙/);
+      run("hc").meta.write_level = "nonclinical_write";
       const confirmedEntry = sandbox.reportEntry(confirmed, reportData, () => {});
       confirmedEntry.open = true; confirmedEntry.ontoggle(); await settle();
       let finish;

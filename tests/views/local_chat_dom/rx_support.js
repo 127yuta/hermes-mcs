@@ -70,15 +70,15 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc");
   const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity",
-    "patients", "people", "mode", "resident", "notice"];
+    "patients", "people", "mode", "resident", "readOnly", "notice"];
   const before = {sandbox: {api: sandbox.api, csrfPost: sandbox.csrfPost, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
     setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController,
     TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder}, model: Object.fromEntries(keys.map(key => [key, model[key]]))};
   // A signed-in launch: confirming a dosing period is only offered there (#452).
-  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1, resident: true,
+  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1, resident: true, readOnly: false,
     patientIdentity: {patient_id: 1, name: "合成 花子"}, patients: [], people: [], notice: null,
     staff: [{staff_id: 1, name: "合成 一郎", active: true, qualifications: [pharmacist ? "pharmacy.pharmacist" : "core.clerk"]}],
-    meta: {qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
+    meta: {write_level: "clinical_confirm", qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
   sandbox.Event = StubEvent;
   sandbox.AbortController = AbortController;
   sandbox.TextDecoder = TextDecoder;

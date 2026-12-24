@@ -404,6 +404,75 @@ async function checkPrescriptionCopyShortcut() {
   } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
 }
 
+async function checkPrescriptionAndPlanAccess() {
+  if (vm.runInContext("typeof rxHistory", sandbox) !== "function") return;
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const rx = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const confirm = "服用期間を確定する（薬剤師）";
+  const plan = {plan_id: 3, version: 2, patient_id: 1, status: "confirmed",
+    management: "合成の管理方法", updated_at: 1796000000, confirmed_by: 1, confirmed_at: 1796000000};
+  const draft = {...plan, plan_id: 4, version: 1, status: "draft", confirmed_by: null, confirmed_at: null};
+  h.answers["hc/pharmacy/prescriptions"] = {items: [rx], more: false};
+  h.answers["hc/pharmacy/care-plans"] = {plans: [draft, plan], current: plan, review: {}, limits: {}};
+  h.answers["hc/pharmacy/care-plan-materials"] = {materials: {conditions: [], prescriptions: [], pharmacists: []}};
+  const open = entry => {entry.open = true; entry.ontoggle();};
+  const draw = async (level, readOnly = false) => {
+    h.model.meta.write_level = level;
+    h.model.resident = level === "clinical_confirm";
+    h.model.readOnly = readOnly;
+    const history = h.run("rxHistory")(1, () => true);
+    const plans = h.run("pharmacyPlans")(1, () => true);
+    await settle();
+    const item = history.querySelector(".rx-record");
+    const [pending, approved] = plans.querySelectorAll(".plan-entry");
+    open(item); open(pending); open(approved);
+    await settle();
+    assert.match(content(item), /見本錠A/);
+    assert.ok(item.querySelector(".rx-allergies"), "patient cautions remain readable without confirmation access");
+    assert.ok(button(item, "訪問候補"));
+    assert.match(content(approved), /合成の管理方法/);
+    assert.ok(button(approved, "確定履歴"));
+    return {history, item, plans, pending, approved};
+  };
+  try {
+    const normal = await draw("nonclinical_write");
+    assert.ok(button(normal.history, "＋ 処方を受け付ける") && button(normal.item, "直す"));
+    assert.equal(button(normal.item, confirm), null);
+    assert.match(content(normal.item), /服用期間の確定.*ログイン/);
+    assert.equal(button(normal.plans, "＋ 計画を作る"), null);
+    assert.equal(button(normal.pending, "下書きを編集"), null);
+    assert.equal(button(normal.pending, "計画を確定する"), null);
+    assert.equal(button(normal.approved, "見直す"), null);
+    assert.match(content(normal.plans), /下書きを作成・編集.*ログイン/);
+    const drafts = await draw("clinical_draft");
+    assert.ok(button(drafts.plans, "＋ 計画を作る") && button(drafts.pending, "下書きを編集"));
+    assert.equal(button(drafts.item, confirm), null);
+    assert.equal(button(drafts.pending, "計画を確定する"), null);
+    assert.equal(button(drafts.approved, "見直す"), null);
+    for (const read of [await draw("read_only"), await draw("clinical_confirm", true)]) {
+      assert.match(content(read.history), /閲覧のみ/);
+      assert.equal(button(read.history, "＋ 処方を受け付ける"), null);
+      for (const label of [confirm, "直す", "この処方から作る", "写す", "取り消す"]) {
+        assert.equal(button(read.item, label), null);
+      }
+      assert.ok(button(read.item, "調剤ボードを見る"));
+      assert.equal(button(read.plans, "＋ 計画を作る"), null);
+      assert.equal(button(read.approved, "見直す"), null);
+      assert.equal(button(read.pending, "計画を確定する"), null);
+    }
+    const signed = await draw("clinical_confirm");
+    assert.equal(button(signed.item, confirm).hidden, false);
+    assert.equal(button(signed.pending, "計画を確定する").hidden, false);
+    assert.ok(button(signed.approved, "見直す"));
+    h.model.staff[0].qualifications = ["core.clerk"];
+    const clerk = await draw("clinical_confirm");
+    assert.equal(button(clerk.item, confirm).hidden, true);
+    assert.equal(button(clerk.pending, "計画を確定する").hidden, true);
+    assert.ok(button(clerk.approved, "見直す"), "starting a revision does not confirm a plan");
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkRxMobileGate() {
   // Design v4 decision 19 (3.3), carried over from #1122: on a phone (699px and below) the new registration entries —
   // 処方を受け付ける with the workspace it opens (前回Do inside it) and この処方から作る — carry the .rx-create-entry CSS
@@ -829,6 +898,7 @@ module.exports = [
   direct(checkPrescriptionReads),
   direct(checkPrescriptionEntry),
   direct(checkPrescriptionCopyShortcut),
+  direct(checkPrescriptionAndPlanAccess),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),
 ];

@@ -27,7 +27,7 @@ function synthetic(overrides = {}) {
 function withMeta(test) {
   const before = run("hc.meta");
   const restore = () => {sandbox.savedMeta = before; run("hc.meta = savedMeta");};
-  run(`hc.meta = Object.assign({}, hc.meta, {drafters: {"${KIND}": "合成の記録書"}})`);
+  run(`hc.meta = Object.assign({}, hc.meta, {write_level: "clinical_confirm", drafters: {"${KIND}": "合成の記録書"}})`);
   let result;
   try {result = test();} catch (error) {restore(); throw error;}
   if (result?.then) return result.finally(restore);
@@ -921,6 +921,66 @@ async function checkEditorCorrectsAndWithdraws() {
   });
 }
 
+// A session with permission to edit a draft can still be unable to confirm or cancel a correction.
+async function checkDocumentLaunchLevels() {
+  await withEditor(async h => {
+    h.answers = [synthetic()];
+    for (const level of ["nonclinical_write", "read_only"]) {
+      run("hc").meta.write_level = level;
+      const box = await open(h);
+      assert.match(content(box), /合成の所見/);
+      assert.match(content(box), level === "read_only" ? /閲覧のみ/ : /ログイン/);
+      assert.equal(named(box, "observed"), null);
+      for (const name of ["変更を保存", "確定する", "下書きを作り直す", "取り下げる"]) assert.equal(button(box, name), null);
+      box.remove();
+    }
+    run('hc.meta.write_level = "clinical_draft"');
+    const draft = await open(h);
+    assert.ok(named(draft, "observed") && button(draft, "変更を保存") && button(draft, "取り下げる"));
+    assert.ok(button(draft, "下書きを作り直す"));
+    assert.equal(button(draft, "確定する"), null);
+    assert.match(content(draft), /確定するには、常駐モード/);
+    draft.remove();
+    h.answers = [synthetic({status: "correcting", confirmed_version: 1})];
+    const correction = await open(h);
+    assert.ok(button(correction, "変更を保存"));
+    assert.equal(button(correction, "訂正をやめる"), null);
+    assert.equal(button(correction, "確定する"), null);
+    correction.remove();
+    assert.deepEqual(h.posts, []);
+  });
+}
+
+async function checkReportConfirmationNeedsPharmacist() {
+  const hc = run("hc"), staff = hc.staff;
+  try {
+    await withEditor(async h => {
+      h.answers = [synthetic({kind: "pharmacy.visit_report"})];
+      hc.staff = [{staff_id: 1, active: true, qualifications: []},
+        {staff_id: 2, active: true, qualifications: ["pharmacy.pharmacist"]}];
+      const box = await open(h);
+      assert.ok(button(box, "変更を保存"));
+      assert.match(content(box), /確定は薬剤師/);
+      assert.equal(button(box, "確定する"), null);
+      hc.actor = 2;
+      box.refreshActor();
+      await settle();
+      assert.ok(button(box, "確定する"));
+      box.remove();
+      hc.actor = 1;
+      h.answers = [synthetic({kind: "pharmacy.visit_report", status: "confirmed", confirmed_version: 1})];
+      const confirmed = await open(h);
+      assert.ok(button(confirmed, "訂正する"), "confirmation qualification is not required to start a correction");
+      confirmed.remove();
+      hc.meta.write_level = "read_only";
+      const plan = run("planDocumentAction")(3, {status: "draft", plan_id: 2, version: 1}, () => {});
+      assert.equal(button(plan, "下書きの書面を確認"), null);
+      assert.match(content(plan), /閲覧のみ/);
+      assert.deepEqual(h.posts, []);
+    });
+  } finally {hc.staff = staff;}
+}
+
 // ---------- Output and provision ----------
 // A harness around the output parts: reads answer by route, writes are recorded and answered by `h.write`, the
 // review answers with `h.review`, and the print sheet is captured instead of opened.
@@ -1334,6 +1394,45 @@ async function checkEditorStopsWritesForAnotherPatient() {
   });
 }
 
+async function checkReadOnlyDocumentDelivery() {
+  await withDelivery(async h => {
+    const hc = run("hc"), before = hc.readOnly;
+    let versionReads = 0;
+    h.routes["hc/document"] = () => ({record: synthetic({status: "correcting", confirmed_version: 1,
+      confirmed: {confirmed_version: 1, confirmed_at: 1781049600}, correction_reason: "合成の訂正"})});
+    h.routes["hc/document-provisions"] = () => ({methods: {hand: "手渡し"}, provisions: [
+      {document_id: 12, provision_id: 4, method: "hand", provided_on: "2026-06-12", confirmed_version: 1, note: "合成の提供メモ"}]});
+    h.routes["hc/document-version"] = params => {
+      versionReads++;
+      assert.equal(params.confirmed_version, 1);
+      return {record: h.version({values: {observed: "合成の確定済みの所見"}})};
+    };
+    try {
+      for (const [readOnly, level] of [[true, "clinical_confirm"], [false, "read_only"]]) {
+        hc.readOnly = readOnly;
+        hc.meta.write_level = level;
+        const beforeRead = versionReads;
+        const box = await open(h);
+        assert.match(content(box), /合成の提供メモ/);
+        assert.match(content(box), /合成の訂正/);
+        assert.equal(versionReads, beforeRead, "no write-only version check");
+        for (const name of ["印刷内容を確認", "この記録を打ち消す", "記録内容を確認", "訂正をやめる", "変更を保存"]) {
+          assert.equal(button(box, name), null);
+        }
+        const sheet = find(box, node => node.className === "document-earlier-version");
+        sheet.open = true;
+        await sheet.listeners.toggle({type: "toggle"});
+        await settle();
+        assert.equal(versionReads, beforeRead + 1);
+        assert.match(content(sheet), /合成の確定済みの所見/);
+        box.remove();
+      }
+      assert.deepEqual(h.posts, []);
+      assert.deepEqual(h.printed, []);
+    } finally {hc.readOnly = before;}
+  });
+}
+
 // An earlier confirmed version opens to read its paper, as it was confirmed; nothing is recorded or printed, it is
 // read once, and a document with only one version offers none.
 async function checkEarlierVersionsAreReadOnly() {
@@ -1406,7 +1505,7 @@ async function withList(test) {
     throw new Error(`unexpected read ${path}`);
   };
   run("hc.patient = 3; hc.actor = 1; hc.scope = 'all'");
-  run(`hc.meta = Object.assign({}, hc.meta, {drafters: {"${KIND}": "合成の記録書"}, documents: {"${KIND}": [1]}})`);
+  run(`hc.meta = Object.assign({}, hc.meta, {write_level: "clinical_confirm", drafters: {"${KIND}": "合成の記録書"}, documents: {"${KIND}": [1]}})`);
   try {
     await test(h);
   } finally {
@@ -1608,6 +1707,11 @@ async function checkDocumentListLeavesCoveredPrinting() {
     const mixed = await list({covered});
     assert.ok(button(mixed, "確定した3件をまとめて印刷"));
     mixed.remove();
+    run('hc.meta.write_level = "read_only"');
+    const readOnly = await list();
+    assert.equal(rows(readOnly).length, 3);
+    assert.equal(button(readOnly, "確定した3件をまとめて印刷"), null);
+    readOnly.remove();
   });
 }
 
@@ -1648,6 +1752,12 @@ async function checkDocumentMakersFollowTheOpener() {
     run(`hc.meta.open_documents = ["${KIND}"]`);
     assert.equal(run(`documentOpener("${KIND}")`), sandbox.openSynthetic);
     assert.equal(run(`documentOpener("nursing.other")`), null);
+    run('hc.meta.write_level = "nonclinical_write"');
+    const locked = await list({visitId: 40});
+    assert.equal(button(locked, "＋ 合成の記録書を作る"), null);
+    assert.match(content(locked), /常駐モードでログイン/);
+    locked.remove();
+    run('hc.meta.write_level = "clinical_draft"');
     const box = await list({visitId: 40});
     assert.match(content(box), /合成の注意/);
     button(box, "＋ 合成の記録書を作る").onclick();
@@ -2505,6 +2615,8 @@ module.exports = [
   each(checkEditorDropsLateAnswers),
   each(checkEditorConfirms),
   each(checkEditorCorrectsAndWithdraws),
+  each(checkDocumentLaunchLevels),
+  whenPharmacy(each(checkReportConfirmationNeedsPharmacist)),
   each(checkEditorAsksWhenBothChangedAnItem),
   each(checkEditorRedrawsAfterALostSave),
   each(checkEditorHoldsInputDuringOperations),
@@ -2536,6 +2648,7 @@ module.exports = [
   each(checkDocumentPrintRecordsThenOpens),
   each(checkDocumentBundlePrint),
   each(checkDocumentProvisions),
+  each(checkReadOnlyDocumentDelivery),
   each(checkEditorKeepsProvisionInputAcrossReads),
   each(checkProvisionFollowsConfirmation),
   each(checkPendingProvisionRefreshesNewList),

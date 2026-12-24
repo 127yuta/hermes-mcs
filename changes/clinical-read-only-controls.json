@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "閲覧専用のケアボードで保存できない操作を非表示に",
+  "summary": "閲覧専用の場合は、訪問の開始、薬歴への転記、報告書を提供したことの記録を画面から外します。報告の本文や薬歴に写した印は引き続き確認できます。",
+  "upgrade": "追加操作は不要です。事業所で設定した通常起動時の書き込み範囲や、常駐モードの権限は変わりません。",
+  "details": ["閲覧専用の接続と、通常起動で閲覧だけを許す事業所の設定を共通の処理で確認します。"],
+  "refs": ["mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/pharmacy_chart_copy.js", "mcs/views/local_chat/pharmacy_reports.js", "mcs/views/local_chat/visit_run.js"]
+}
