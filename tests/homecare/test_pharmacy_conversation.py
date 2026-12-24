@@ -281,6 +281,54 @@ def test_clinical_statement_remains_available_as_a_reference_only(word):
                                       version=2, segment=3, created_at=1000, start_sample=20)]
 
 
+@pytest.mark.parametrize("source", [
+    "自己判断で中止した", "前の病院で減量になった", "増量と言われた", "処方変更があった", "途中でやめた", "朝だけ抜いた",
+])
+def test_medication_change_statements_stay_in_related_references(source):
+    rows = turns(source)
+    rows[0].update(audio_id=7, version=2, segment=3, created_at=1000, start_sample=20)
+    result = accepted(rows, pick("adherence", *rows))
+    assert result["related"] == [dict(turn=0, start=0, end=len(source), audio_id=7,
+                                      version=2, segment=3, created_at=1000, start_sample=20)]
+
+
+@pytest.mark.parametrize("field, source, summary", [
+    ("adherence", "合成薬AAは飲まずに置いています。", "合成薬AAを服用している"),
+    ("adherence", "ぬるい水で合成薬AAを飲みました。", "合成薬AAを服用していない"),
+    ("adherence", "眠気はなかった。朝に合成薬AAを服用。", "朝に合成薬AAを服用していない"),
+    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っている。", "合成薬AAが5錠、合成薬BBが2錠残っている"),
+    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っている。", "合成薬AAが2錠"),
+    ("condition_change", "便秘薬を飲んでいる。", "便秘している"),
+    ("condition_change", "高血圧の薬を飲んでいる。", "血圧が高い"),
+    ("condition_change", "ヘルパーが発熱した。", "発熱した"),
+    ("adherence", "明日から合成薬AAを飲む予定です。", "合成薬AAを服用している"),
+    ("adherence", "前は合成薬AAを飲んでいました。", "合成薬AAを服用している"),
+    ("adherence", "合成薬AAは飲んだり忘れたりです。", "合成薬AAを服用している"),
+])
+def test_unverified_summaries_fall_back_to_verbatim(field, source, summary):
+    rows = turns(source)
+    item = dict(pick(field, *rows), text=summary)
+    value, = accepted(rows, item)["fields"]
+    assert value["verbatim"] and value["text"] == source
+
+
+@pytest.mark.parametrize("field, source, summary, drugs", [
+    ("condition_change", "眠気はありません。", "眠気なし", ()),
+    ("adherence", "朝に合成薬ABを飲みました。", "朝に合成薬ABを飲んだ", ("合成薬AB",)),
+    ("points", "1月2日に、合成薬AAの残りを数える予定です。", "1月2日に合成薬AAの残りを数える予定", ("合成薬AA",)),
+    ("concurrent", "1月2日から合成薬AAも飲んでいます。", "1月2日から合成薬AAを併用", ("合成薬AA",)),
+    ("guidance", "袋の印の見方を説明しました。", "袋の印の見方を説明した", ()),
+    ("adherence", "えっと、合成薬KA、朝は飲めてます", "朝は合成薬KAを服用", ("合成薬KA",)),
+    ("leftover", "合成薬KB、あと3包", "合成薬KBが3包", ("合成薬KB",)),
+    ("adherence", "必ず朝に合成薬AAを飲みました。", "朝に合成薬AAを飲んだ", ("合成薬AA",)),
+])
+def test_verified_summaries_pass_without_verbatim(field, source, summary, drugs):
+    rows = turns(source)
+    item = dict(pick(field, *rows), text=summary)
+    value, = accepted(rows, item, drugs=list(drugs))["fields"]
+    assert not value["verbatim"] and value["text"] == summary
+
+
 def test_terms_skip_non_quantity_kanji_general_words_and_keep_space_boundaries():
     import pharmacy_conversation_terms as terms
 

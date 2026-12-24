@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import pharmacy_conversation_terms as terms
-from pharmacy_conversation_terms import normalized, tokens as _tokens
+from pharmacy_conversation_terms import compact, normalized, tokens as _tokens
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_transcription as transcription
@@ -22,10 +22,20 @@ _FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change",
 _CORRECTION = re.compile(r"\s*(?:いえ|いや|違|訂正|間違|ではなく|じゃなく|さっき|今のは)")
 _CONTEXT = re.compile(r"別の|家族|他人|指示|訂正|言い直")
 _QUESTION = re.compile(r"(?:[?？]|(?:ます|です|ました|でしょう|だろう)か[。！]?)\s*$")
-_NEGATIVE = re.compile(r"ない|なかった|なく|無い|無く|無し|なし|ません|ぬ[。$]?|ず[、。]|いいえ|未服用")
-_PARTY = re.compile(r"家族|別の人|夫|妻|娘|息子|母|父|兄|姉|弟|妹|孫|他人|介護者|同居人")
+_NON_NEGATIVE = re.compile(r"必ず|(?<![一-龯々ぁ-ん])まず|ずつ|はず|わず[かり]|いぬ|きぬ|ぬるい")
+_NEGATIVE = re.compile(r"ない|なかった|なく|無い|無く|無し|なし|ません|ぬ(?=[。！？!?]|$)|ず(?:に|[、。！？!?]|$)|いいえ|未服用")
+_CLAUSE_SPLIT = re.compile(r"[。！？!?、]|(?:たが|だが|ないが|るが|いが|すが|けれど|けど|ものの|のに)")
+_PARTY = re.compile(
+    r"家族|別の人|夫|妻|娘|息子|母|父|兄|姉|弟|妹|孫|他人|介護者|同居人?|ヘルパー|隣人?|近所|友人|"
+    r"配偶者|奥さん|ご主人|旦那|嫁|婿|甥|姪|おじ|おば|祖父|祖母|看護師|職員|ケアマネ(?:ジャー)?|医師|処方医|主治医|先生"
+)
 _TIME = re.compile(r"一昨日|昨日|今日|明日|今朝|今夜|昨夜|先週|今週|来週|先月|今月|来月|朝|昼|夕方?|夜|食前|食後|就寝前|起床後")
 _RISK = re.compile(r"疑[いうわ]|可能性|必要|勧め|すすめ|検討|推奨|診断|かもしれ|でしょう|すべき|方がよ|ほうがよ|と思|らしい")
+_MODALITY = re.compile(
+    r"予定|以前|前は|昔|時々|ときどき|たまに|もし|場合|たり|つもり|らしい|(?<!はい、)(?<!はい)(?<!^)(?<![、。！？!?\s])そう|聞いた|言っていた|忘れ"
+)
+_SUBJECT = re.compile(r"([一-龯々ァ-ヺーa-zA-Z0-9]+)(?:さん|ちゃん|様|氏)?(?=[がはも]|から|より)")
+_SELF = frozenset({"本人", "患者", "私", "自分"})
 _WORD = re.compile(r"[一-龯々]+|[ァ-ヺー]+|[a-zA-Z0-9]+")
 _LABELS = {
     "adherence": ("服用", "内服"), "storage": ("保管",), "leftover": ("残薬", "残り"),
@@ -178,42 +188,63 @@ def _allowed(field, source):
     return True
 
 
+def _has_negative(value):
+    return bool(_NEGATIVE.search(_NON_NEGATIVE.sub("", value)))
+
+
 def _summary(field, text, source, drugs):
     if (not isinstance(text, str) or not text.strip() or len(text) > 120
             or re.search(r"[\r\n！？?]|。.", text) or (field == "contact_physician" and re.search(r"減量|増量|中止|変更", source))):
         return False
-    if bool(_NEGATIVE.search(text)) != bool(_NEGATIVE.search(source)):
+    clauses = [clause for clause in _CLAUSE_SPLIT.split(source) if clause.strip()]
+    if len(clauses) >= 2 and len({_has_negative(clause) for clause in clauses}) > 1:
         return False
-    if any(word not in text for word in _PARTY.findall(source)):
+    if _has_negative(text) != _has_negative(source):
         return False
-    if any(word not in source for pattern in (_RISK, _TIME, _PARTY) for word in pattern.findall(text)):
-        return False
+    for pattern in (_PARTY, _TIME, _RISK, _MODALITY):
+        if any(word not in text for word in pattern.findall(source)):
+            return False
+        if any(word not in source for word in pattern.findall(text)):
+            return False
     if any(word in text and word not in source for word in ("問題なし", "残薬なし", "変化なし", "異常なし")):
         return False
-    if any(word not in source for word in re.findall(r"[ぁ-ん]{3,}", text)
-           if word not in ("ありました", "している", "していた", "していない") and word.rstrip("た") not in source):
+    if any(word not in source and word.rstrip("た") not in source for word in re.findall(r"[ぁ-ん]{3,}", text)):
         return False
+    norm_source, norm_text = normalized(source), normalized(text)
+    drug_names = {compact(d) for d in drugs} | {compact(w) for k, _, w in _tokens(source, drugs) if k == "drug"}
+    for match in _SUBJECT.finditer(norm_source):
+        subject = match.group(1)
+        if subject in _SELF or subject in _LABELS[field] or compact(subject) in drug_names:
+            continue
+        if subject not in norm_text:
+            return False
 
-    def facts(value):
-        return Counter((kind, normalized(word)) for kind, _, word in _tokens(value, drugs))
+    def fact_seq(value):
+        return [(kind, compact(word)) for kind, _, word in sorted(_tokens(value, drugs), key=lambda t: t[1])]
 
-    if facts(text) - facts(source):
+    src_seq, txt_seq = fact_seq(source), fact_seq(text)
+    if len(txt_seq) > len(src_seq):
         return False
-    original = normalized(source)
-    words = _WORD.findall(normalized(text))
-    return (any(word in original for word in words)
-            and all(word in original or word in _LABELS[field] for word in words))
+    if sum(kind == "drug" for kind, _ in src_seq) >= 2 or sum(kind != "drug" for kind, _ in src_seq) >= 2:
+        if txt_seq != src_seq:
+            return False
+    elif txt_seq and not any(src_seq[i:i + len(txt_seq)] == txt_seq for i in range(len(src_seq) - len(txt_seq) + 1)):
+        return False
+    source_words = set(_WORD.findall(norm_source))
+    words = _WORD.findall(norm_text)
+    return (any(word in source_words for word in words)
+            and all(word in source_words or word in _LABELS[field] for word in words))
 
 
 def _used(fields, drugs):
     used = set()
     for item in fields:
-        remaining = Counter((kind, normalized(word)) for kind, _, word in _tokens(item["text"], drugs))
+        remaining = Counter((kind, compact(word)) for kind, _, word in _tokens(item["text"], drugs))
         for ref in item["refs"]:
             for kind, start, word in _tokens(ref["quote"], drugs):
-                if remaining[kind, normalized(word)]:
+                if remaining[kind, compact(word)]:
                     used.add((ref["turn"], ref["start"] + start, kind))
-                    remaining[kind, normalized(word)] -= 1
+                    remaining[kind, compact(word)] -= 1
     return used
 
 
@@ -251,7 +282,8 @@ def accept(material, answer):
     topics = {word for word in _WORD.findall(material["background"]) if len(word) >= 2}
     for row in rows:
         offset = row.get("offset", 0)
-        if any(word in row["text"] for word in topics) or re.search(r"本人|家族|困っ|気にな|心配|希望|疑い|診断|勧め|推奨", row["text"]):
+        if any(word in row["text"] for word in topics) or re.search(
+                r"本人|家族|困っ|気にな|心配|希望|疑い|診断|勧め|推奨|中止|減量|増量|処方変更|やめ|抜い", row["text"]):
             related.append(_position(row, offset, offset + len(row["text"])))
         for mark in terms.marks(row["text"], drugs, dictionary, values):
             start, end = offset + mark["start"], offset + mark["end"]
