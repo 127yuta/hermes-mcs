@@ -362,7 +362,7 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
       if (!form.isConnected) return;
       message.dataset.tone = "warn";
       if (error.code === "version_conflict" || error.code === "outcome_unknown") {
-        compareBeforeSaving({form, spec, record: current, save, message, lock, resetDraft: reset,
+        compareBeforeSaving({form, spec, record: current, save, message, lock, fill, resetDraft: reset,
           uncertain: error.code === "outcome_unknown",
           compare: (held, draft, active) => documentCompare(held, draft, original, texts, readFresh, shown,
             () => active() && here()),

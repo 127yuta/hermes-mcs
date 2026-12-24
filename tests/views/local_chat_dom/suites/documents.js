@@ -1702,6 +1702,34 @@ async function checkVisitReportExcludedPrescriptionsAreChosen() {
   });
 }
 
+async function checkExcludedAfterComparison() {
+  await withEditor(async h => {
+    const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM,
+      {...FORM[4], item: "prescription_excluded", label: "載せない処方"}],
+      evidence: {observed: [["pharmacy.visit_record", 70]]}});
+    const read = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/pharmacy/visit-report-materials" ?
+      {record: {record_id: 70}, prescriptions: {items: [{prescription_id: 21}, {prescription_id: 22}]}} : read(path, params);
+    h.answers = [report];
+    h.write = async () => {throw Object.assign(new Error("更新済み"), {code: "version_conflict"});};
+    const box = await open(h);
+    type(box, "observed", "合成の所見を更新");
+    await button(box, "変更を保存").onclick();
+    h.answers = [{...report, version: 3, values: {...report.values, prescription_excluded: ["21"]}}];
+    await button(box, "最新の記録と比べる").onclick();
+    const pick = key => find(box, node => node.type === "checkbox" && node.value === key);
+    assert.equal(pick("21").checked, true);
+    type(box, "observed", report.values.observed);
+    assert.equal(run("hasEditors")(box), false, "the other operator's choice is part of the saved baseline");
+    pick("22").checked = true;
+    pick("22").dispatchEvent({type: "change", bubbles: true});
+    assert.equal(named(box, "prescription_excluded").value, "21\n22");
+    pick("22").checked = false;
+    pick("22").dispatchEvent({type: "change", bubbles: true});
+    box.remove();
+  });
+}
+
 // ---------- The set of one visit's reports ----------
 function setRow(overrides) {
   return {visit_id: 40, visit_date: "2026-06-10", patient_id: 3, patient_name: "合成 花子", record_id: 70, report_id: null,
@@ -1884,6 +1912,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportMakerEdges)),
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
+  whenPharmacy(each(checkExcludedAfterComparison)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
