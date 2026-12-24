@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import homecare_audio
 import homecare_catalog
 import homecare_devices
 import homecare_sessions
@@ -50,7 +51,7 @@ def _enter(path, *at):
 
 
 @pytest.fixture
-def world(updater, tmp_path, monkeypatch):
+def world(updater, tmp_path, monkeypatch, request):
     """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
     repo, data = _make_repo(tmp_path)[0], tmp_path / "data"
     for module in NEW:
@@ -79,6 +80,10 @@ def world(updater, tmp_path, monkeypatch):
     homecare_store.connect(ledger, [replace(module, migrations=older) if module.name == "core" else module
                                     for module in NEW]).close()
     _enter(ledger, 100.0)
+    if getattr(request, "param", None) == "recording":
+        with closing(sqlite3.connect(ledger)) as db, db:
+            db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) "
+                       "VALUES('core.audio.recording_enabled','core','true',1,1)")
     copy = update_homecare.take_copy()
     homecare_store.connect(ledger, NEW).close()
     _enter(ledger, 200.0, 300.0)
@@ -159,6 +164,44 @@ def test_the_newer_program_keeps_its_records_when_the_rollback_fails(world, upda
     assert world.at() == world.head and (_core(world.ledger), _count(world.ledger)) == (newest, 3)
 
 
+@pytest.mark.parametrize("world", ["recording"], indirect=True)
+def test_system_recording_hold_does_not_hide_the_newer_entries_when_reset_fails(world, updater, monkeypatch):
+    _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert world.at() == world.head and _core(world.ledger) == NEWEST
+    assert _count(world.ledger) == 3
+    assert local_backup.last_homecare_entry(str(world.ledger))[1:] == [300.0, "synthetic.note"]
+    assert mcs_util.file_sha256(world.copy["path"]) == world.copy["sha256"]
+
+
+@pytest.mark.parametrize("world", ["recording"], indirect=True)
+@pytest.mark.parametrize("fault", ["journal", "hold"])
+def test_failed_preparation_keeps_live_ledger_and_audio_folder_untouched(world, updater, monkeypatch, fault):
+    save = update_homecare._journal_set_aside
+    reached = []
+
+    def journal(record):
+        if record and record["restored_last"][2] == "settings.update":
+            reached.append("journal")
+            raise OSError("synthetic journal failure")
+        save(record)
+
+    if fault == "journal":
+        monkeypatch.setattr(update_homecare, "_journal_set_aside", journal)
+    else:
+        monkeypatch.setattr(homecare_audio, "hold_mark", lambda db: reached.append("hold") or False)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert reached == [fault]
+    assert world.at() == world.head and _core(world.ledger) == NEWEST and _count(world.ledger) == 3
+    assert mcs_util.file_sha256(world.copy["path"]) == world.copy["sha256"]
+    assert not list(world.data.glob(".restore.*"))
+    assert not (world.data / "homecare_audio").exists()
+    with closing(homecare_store.connect(world.ledger, NEW)) as db:
+        assert not homecare_audio.restored(db)
+        assert db.execute("SELECT value_json FROM homecare_settings "
+                          "WHERE key='core.audio.recording_enabled'").fetchone()[0] == "true"
+
+
 def test_a_return_that_fails_too_keeps_and_tells_where_the_records_are(world, updater, monkeypatch):
     _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
     read = local_backup.last_homecare_entry
@@ -207,12 +250,12 @@ class Died(BaseException):
     """The process ended here."""
 
 
-def _interrupt(request, world, updater, monkeypatch):
+def _interrupt(request, world, updater, monkeypatch, *, expected_count=1):
     with pytest.MonkeyPatch.context() as dying:
         _reset_raises(dying, Died())
         with pytest.raises(Died):
             updater.rollback("rb-1", accept_homecare_loss=True)
-    assert world.at() == world.head and _count(world.ledger) == 1 and _core(world.ledger) < NEWEST
+    assert world.at() == world.head and _count(world.ledger) == expected_count and _core(world.ledger) < NEWEST
     applying = world.state()["applying"]
     assert applying["homecare_set_aside"]["path"] == str(_set_aside(world)[0])
     if request.param == "updater":
@@ -229,6 +272,33 @@ def _interrupt(request, world, updater, monkeypatch):
 def interrupted(request, world, updater, monkeypatch):
     """The older copy is in place, the program never went back, and one of the two recoveries runs."""
     return _interrupt(request, world, updater, monkeypatch)
+
+
+@pytest.fixture(params=["updater", "recovery tool"])
+def interrupted_with_recording(request, world, updater, monkeypatch):
+    return _interrupt(request, world, updater, monkeypatch, expected_count=2)
+
+
+@pytest.mark.parametrize("world", ["recording"], indirect=True)
+@pytest.mark.parametrize("entered", [False, True])
+def test_interrupted_recording_hold_counts_only_later_input(world, interrupted_with_recording, entered):
+    last = local_backup.last_homecare_entry(str(world.ledger))
+    assert last[2] == "settings.update"
+    assert world.state()["applying"]["homecare_set_aside"]["restored_last"] == last
+    assert (world.data / "homecare_audio" / ".ledger-mark").read_text().strip() == "restored"
+    assert mcs_util.file_sha256(world.copy["path"]) == world.copy["sha256"]
+    with closing(sqlite3.connect(world.ledger)) as db:
+        assert db.execute("SELECT value_json FROM homecare_settings "
+                          "WHERE key='core.audio.recording_enabled'").fetchone()[0] == "false"
+    assert not list(world.data.glob(".restore.*"))
+    if entered:
+        _enter(world.ledger, 400.0)
+        assert _set_aside(world)[0].name in interrupted_with_recording.recover()
+        assert local_backup.last_homecare_entry(str(world.ledger))[1:] == [400.0, "synthetic.note"]
+    else:
+        assert interrupted_with_recording.recover() == ""
+        assert _core(world.ledger) == NEWEST and _count(world.ledger) == 3
+        assert local_backup.last_homecare_entry(str(world.ledger))[1:] == [300.0, "synthetic.note"]
 
 
 @pytest.fixture(params=["updater", "recovery tool"])

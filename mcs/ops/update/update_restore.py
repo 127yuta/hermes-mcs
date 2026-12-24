@@ -542,11 +542,14 @@ def _release_staging(directory, record, journaled=True) -> None:
         journal_store.save_state(STATE_PATH, state)
 
 
-def _replace_database(backup_path, expected_sha, before_replace, *, database=None):
+def _replace_database(backup_path, expected_sha, before_replace, *, database=None, prepare_homecare=None):
     """Stage and verify the backup before checkpointing and replacing the live DB.
     The staging copy is journaled (applying.restore_staging) before any byte
     of the backup is copied; there is no unjournaled fallback. ``database``
-    is the file to replace: the home-care ledger, or LEDGER when None."""
+    is the file to replace: the home-care ledger, or LEDGER when None. Only a home-care
+    copy may need access ends carried across after its hash is checked, before the swap."""
+    if prepare_homecare is not None and database is None:
+        raise OSError("unexpected_homecare_prepare")
     database = LEDGER if database is None else database
     directory = os.path.dirname(database)
     _settle_staging(directory)
@@ -574,6 +577,12 @@ def _replace_database(backup_path, expected_sha, before_replace, *, database=Non
             os.fsync(dst.fileno())
         if _file_sha256(temporary) != expected_sha:
             raise OSError("backup_changed_during_restore")
+        if prepare_homecare is not None:
+            prepare_homecare(temporary)
+            if any(os.path.lexists(temporary + suffix) for suffix in ("-wal", "-shm", "-journal")):
+                raise OSError("staging_sidecars_remaining")
+            with open(temporary, "rb") as prepared:
+                os.fsync(prepared.fileno())
         candidate = sqlite3.connect(
             Path(temporary).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
         try:

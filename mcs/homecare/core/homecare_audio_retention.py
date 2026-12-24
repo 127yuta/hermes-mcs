@@ -159,16 +159,17 @@ def _sweep(db, registry, dir_fd, pending, counts, now):
                 counts["failed"] += 1
 
 
-def after_rollback(db, newer):
+def after_rollback(db, newer, *, staged=False):
     """An update's rollback put an older copy of the ledger back (``db``); ``newer`` is the ledger it replaced.
     Consents taken back and visits refused since are carried, their sound deleted, and recording turned off until a
-    person has looked at the consents. ``db`` may be of a form without the recording tables: nothing is done."""
+    person has looked at the consents. Return whether the ledger supports recording. For a staged copy, the
+    updater must hold the audio folder immediately before the swap, once all checks on the copy have passed."""
     import homecare_audio_consent as consent  # the consent rules import this module's neighbours; kept apart here
 
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     newer_tables = {row[0] for row in newer.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"audio_consents", "visit_audio_refusals", "visit_audio"} <= tables & newer_tables:
-        return
+        return False
     registry = _core_registry()
     with transaction(db):
         patients, refused = consent.carry_withdrawals(db, newer)
@@ -176,7 +177,9 @@ def after_rollback(db, newer):
             discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor)
         for visit_id, actor in refused:
             discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
-        audio.hold(db, registry, reason="更新を戻して台帳が前の状態になったため。同意の記録を確かめてから有効にしてください")
+        stop = audio.disable_tx if staged else audio.hold
+        stop(db, registry, reason="更新を戻して台帳が前の状態になったため。同意の記録を確かめてから有効にしてください")
+    return True
 
 
 def purge_ids(db, ids, *, now=None):
