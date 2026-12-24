@@ -394,10 +394,57 @@ async function checkReportSuggestion() {
       await settle();
       assert.match(content(box), /合成の文。/);
       assert.equal(h.posts.length, 1);
-      await button(box, "残す文を採用する").onclick();
+      named(box, "points_excerpt").value = "shorten";
+      await button(box, "選択をまとめて保存").onclick();
       assert.deepEqual(h.posts, [["document.suggest", {id: 12}],
         ["document.save", {id: 12, expected_version: 2, values: {points_excerpt: "合成の文。"}}],
         ["document.generate", {id: 12}]]);
+      box.remove();
+    });
+  } finally {
+    sandbox.savedStaff = staff;
+    run("hc.staff = savedStaff");
+  }
+}
+
+async function checkReportSuggestionRetryAndBatch() {
+  const staff = run("hc.staff");
+  try {
+    await withEditor(async h => {
+      run('hc.staff = [{staff_id:1, qualifications:["pharmacy.pharmacist"]}]; hc.meta.ready_inferences = ["pharmacy.report_shorten"]');
+      const fields = ["points_excerpt", "guidance_excerpt", "consultation_excerpt"].map(item =>
+        ({item, method: "llm_candidate", type: "multiline", paper: "none", label: "合成の欄"}));
+      const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM, ...fields],
+        values: {...synthetic().values, consultation_excerpt: "合成の保存済みの文。"}});
+      const candidates = {points_excerpt: "合成の案一。", guidance_excerpt: "合成の案二。"};
+      h.answers = [report];
+      const read = sandbox.api;
+      let fail = true;
+      sandbox.api = async (path, params) => {
+        if (path === "hc/inference-run") return {state: "done", request: 4, run: "sample", value: {document: report, candidates}};
+        if (path === "hc/document" && h.posts.length && fail) {fail = false; throw new Error("合成の読取り失敗");}
+        return read(path, params);
+      };
+      h.write = async op => {
+        if (op === "document.suggest") return {state: "running", request: 4, run: "sample"};
+        h.answers = [{...report, version: 3}];
+        return {record: h.answers[0]};
+      };
+      const box = await open(h);
+      await button(box, "短縮案を作る").onclick();
+      await button(box, "もう一度読み込む").onclick();
+      assert.match(content(box), /合成の案一。[\s\S]*合成の案二。/);
+      await button(box, "選択をまとめて保存").onclick();
+      assert.equal(h.posts.length, 1);
+      named(box, "points_excerpt").value = "shorten";
+      named(box, "guidance_excerpt").value = "shorten";
+      named(box, "consultation_excerpt").value = "full";
+      await button(box, "選択をまとめて保存").onclick();
+      assert.deepEqual(h.posts.slice(1), [["document.save", {id: 12, expected_version: 2, values: {...candidates, consultation_excerpt: ""}}],
+        ["document.generate", {id: 12}]]);
+      await button(box, "短縮案を作る").onclick();
+      assert.doesNotMatch(content(box), /合成の案一。|合成の案二。/);
+      assert.match(content(box), /文書が変わりました。短縮案を作り直してください/);
       box.remove();
     });
   } finally {
@@ -1998,6 +2045,7 @@ module.exports = [
   each(checkPrintSheetLifetime),
   each(checkEditorDrawsTheForm),
   whenPharmacy(each(checkReportSuggestion)),
+  whenPharmacy(each(checkReportSuggestionRetryAndBatch)),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),
   each(checkEditorKeepsInputOnConflict),
