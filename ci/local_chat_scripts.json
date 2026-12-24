@@ -4054,6 +4054,50 @@
    }
   },
   {
+   "name": "pharmacy_defaults.js",
+   "provides": [
+    "rxDefaultBar",
+    "rxDefaultForm",
+    "rxDefaultPlan",
+    "rxDefaultText",
+    "rxDefaultsSection"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "guardForm"
+    ],
+    "homecare.js": [
+     "adder",
+     "recordActions",
+     "registerSection",
+     "siteToday"
+    ],
+    "pharmacy_lines.js": [
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxSelect"
+    ],
+    "pharmacy_prep.js": [
+     "rxApplyPrep"
+    ],
+    "pharmacy_history.js": [
+     "rxDoseSlots"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_editor.js",
    "provides": [
     "RX_EP_ERRORS",
@@ -4163,6 +4207,9 @@
      "rxShown",
      "rxStoredLines",
      "rxTag"
+    ],
+    "pharmacy_defaults.js": [
+     "rxDefaultBar"
     ],
     "pharmacy_history.js": [
      "rxAdministration",
@@ -5340,6 +5387,9 @@
      "shiftDay",
      "showHcPatient",
      "siteToday"
+    ],
+    "pharmacy_defaults.js": [
+     "rxDefaultsSection"
     ],
     "pharmacy_receipts.js": [
      "pharmacyReceipts"

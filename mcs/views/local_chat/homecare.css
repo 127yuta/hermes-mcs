@@ -1720,6 +1720,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-missing:empty { display: none; }
 .rx-main-area .rx-diff { display: block; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; margin-block: 3px; }
 .rx-grid :is(.rx-days, .rx-times):has(.rx-diff) { flex-wrap: wrap; }
+.rx-default-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.rx-default-bar button { min-height: 44px; max-width: 100%; white-space: normal; }
+.rx-prep-editor [hidden] { display: none; }
 .rx-prep-legend:empty { display: none; }
 .rx-prep-legend .rx-prep-edit { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .rx-prep-editor, .rx-prep-editor fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px; }

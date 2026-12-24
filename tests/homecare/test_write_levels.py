@@ -121,6 +121,7 @@ def declared_writes():
 
 def test_every_write_declares_the_level_in_the_permission_table():
     table = declared_writes()
+    assert table["pharmacy/prep-default.save"] == "nonclinical_write"
     assert table["visit_carryover.add"] == table["visit_carryover.mark"] == table["visit.update"]
     assert {op for op, value in table.items() if value == "clinical_draft"} == CLINICAL_DRAFT
     assert {op for op, value in table.items() if value == "clinical_confirm"} == CLINICAL_CONFIRM

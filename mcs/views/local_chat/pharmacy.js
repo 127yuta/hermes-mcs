@@ -438,7 +438,7 @@ hc.modules.pharmacy = {
     const timeline = drugTimeline(patientId, current, readPart);
     // A saved, voided or corrected prescription also redraws an open timeline beside it.
     const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readPart);
-    prescriptions.append(pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
+    prescriptions.append(rxDefaultsSection(patientId, current, readPart), pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
     prescriptions.dataset.registerSection = "prescriptions";
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);

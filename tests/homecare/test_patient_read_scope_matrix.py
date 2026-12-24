@@ -90,6 +90,8 @@ def _seed(db, actor, patient_id, facility_id, text):
     visit = visits.create(db, REGISTRY, {"patient_id": patient_id, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": TODAY, "start_time": "09:00", "status": "planned",
                                          "note": text}, actor=actor)["visit_id"]
+    pharmacy_api.write(db, "prep-default.save", {"patient": patient_id, "expected_revision": 0,
+                                                "effective_on": "2020-01-01", "values": {"note": text}}, actor=actor)
     homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
