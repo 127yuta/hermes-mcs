@@ -31,7 +31,7 @@ class Drafter:
     """職種が宣言する、1つの種別の下書きの作り手。
 
     sources は固定してよい根拠の読み手。collect(db, reading) は読取りの中で根拠を固定して材料を返す。
-    compose(materials, items) は rule の項目の値を、candidates(materials, items) は人が書く項目の候補を返し、
+    compose(materials, items) は rule の項目の値を、candidates(materials, items) は llm_candidate の項目の候補を返し、
     どちらも transaction の外で呼ばれる。header(db, request) は種別だけが見出しに足す表示名（JSON にできる値）を
     返し、確定のとき見出しと一緒に固定される。同じ台帳からは同じ値を返す（今日の日付や操作者に依らない）。"""
     sources: tuple

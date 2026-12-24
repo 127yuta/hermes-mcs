@@ -59,7 +59,7 @@ class Field:
     checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。
     qualification は人の項目（generation が manual）を保存するのに要る資格の符号で、空なら誰でも保存できる。
     paper は紙面での出し方で PAPER_LAYOUTS のいずれか。row は表示名と値の1行、lead は本文の先頭に見出しの行と
-    全幅の本文で出し（空なら出さない）、none は操作のための項目で紙面・検索に出さない（manual の項目だけ）。
+    全幅の本文で出し（空なら出さない）、none は操作のための項目で紙面・検索に出さない（manual または llm_candidate）。
     label は画面と紙面に出す表示名、group はその項目が入る見出しで、どちらも様式の版で固定される。"""
     item: str
     type: str
