@@ -183,3 +183,16 @@ def test_previous_dates_in_a_sentence_with_this_visit(text):
     data = check.Material(dates=(("訪問日", "2026-11-17"), ("処方日", "2026-11-16")))
     issue, = run(text + "と今回の訪問日11/16を比較", data).issues
     assert issue.found == "11/16" and "2026-11-17" in issue.against
+
+
+@pytest.mark.parametrize("text", ["訪問時に半錠(1/2)", "訪問時に半包（１／２）", "訪問時に半錠 （ 1/2 ）",
+                                  "訪問時に半錠(1/32)"])
+def test_fraction_in_parentheses_after_a_dose_unit_is_not_a_date(text):
+    result = run(text)
+    assert not result.issues and result.unread_dates == 0
+
+
+@pytest.mark.parametrize("text", ["訪問(1/2)", "（1/2）に訪問"])
+def test_visit_date_inside_parentheses_is_still_checked(text):
+    issue, = run(text).issues
+    assert issue.kind == "date" and issue.found == "1/2"

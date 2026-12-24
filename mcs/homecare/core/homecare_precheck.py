@@ -83,6 +83,7 @@ _DATE = re.compile(
     rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{_DOSE_UNIT}))"
     r"|\d{4}-\d{1,2}-\d{1,2}(?!\d))"
     r"\s*(?:\(([月火水木金土日])(?:曜(?:日)?)?\)|([月火水木金土日])曜(?:日)?)?", re.I)
+_FRACTION_AFTER_UNIT = re.compile(rf"(?:{_DOSE_UNIT})\s*\(\s*$", re.I)
 _WEEK = "月火水木金土日"
 
 _NAME = re.compile(r"[一-龠々ァ-ヶーa-z][一-龠々ァ-ヶーa-z0-9]{0,38}?(?:"
@@ -215,9 +216,13 @@ def _dates(raw, material, emit):
     if not _ROLE.search(raw):
         return 0
     unread = 0
-    for match in _DATE.finditer(raw.translate(_WIDTH)):
+    text = raw.translate(_WIDTH)
+    for match in _DATE.finditer(text):
         token, short, long = match.groups()
         if token.count("/") == 1:
+            if (_FRACTION_AFTER_UNIT.search(text, max(0, match.start() - 16), match.start())
+                    and text[match.end(1):].lstrip().startswith(")")):
+                continue
             token = token.replace("/", "月") + "日"
         parsed = written_dates(token)
         if not parsed or not parsed[0]["valid"]:
