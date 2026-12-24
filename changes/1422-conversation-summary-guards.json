@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "会話要約の照合を強化し推論停止中も訪問記録で会話の文字を表示",
+  "summary": "会話の要約は原文で裏付けられるときだけ採用し、否定・主語・時や確かさ・薬名と数の並びを確かめられない文は元の発言のまま示します。推論が無効または停止中でも、訪問記録の入力画面で会話の文字を見ながら手入力できます。自動で入ったメモの文を空にして保存した場合は不採用として集計します。",
+  "upgrade": "追加操作は不要です。会話の要約とメモの振り分けは既定で無効のままで、利用には承認済みの評価と合格基準が必要です。",
+  "details": [
+    "中止・減量・増量・処方変更・やめる・抜くを含む発言も関連発言に残し、人が確認できるようにしました。",
+    "語照合で一包化・十分などの非数量漢数字、空白で離れた数の結合、飲食物や衛生材料のカタカナ語の誤検出を防ぎ、空白を含む数値も処方と照合します。",
+    "訪問会話の下書き設定を動作連携済みとして説明を補いました。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_conversation.py",
+    "mcs/homecare/pharmacy/pharmacy_conversation_terms.py",
+    "mcs/homecare/pharmacy/pharmacy_settings.py",
+    "mcs/views/local_chat/pharmacy_conversation.js",
+    "mcs/views/local_chat/pharmacy_records.js"
+  ]
+}

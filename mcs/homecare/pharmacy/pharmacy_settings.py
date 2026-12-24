@@ -10,7 +10,8 @@ SETTINGS = {
     },
     "pharmacy.inference.visit_conversation": {
         "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
-        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": False,
+        "description": "承認済みの評価と合格基準がそろうと、文字にした訪問の会話から訪問記録の下書きを作れます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
     },
     "pharmacy.report_shorten.enabled": {
         "label": "ケアマネジャーへの報告の文を短くする", "type": "bool", "default": False, "clinical": True,
