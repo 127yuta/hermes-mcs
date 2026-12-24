@@ -14,6 +14,7 @@ import time
 import homecare_document_context as context
 import homecare_links as links
 import homecare_records as records
+import homecare_settings
 from homecare_document_context import ContextError, ContextRequest, EvidencePin, GenerationSession, Recipient
 from homecare_document_contract import ContractError
 from homecare_store import Conflict, audit
@@ -136,9 +137,25 @@ def draft_values(row):
 
 # ---- 見出しと digest ----
 
-def header(db, row):
-    """見出しに出す、今の台帳の表示名（患者の氏名と、提供先の事業所・担当者の名前）。"""
-    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+# 見出しに出す事業所の設定。どの種別の書面にも同じものが入る。
+OFFICE_SETTINGS = {"name": "core.office.name", "address": "core.office.address", "phone": "core.office.phone",
+                   "fax": "core.office.fax"}
+
+
+def _office(db):
+    office = {}
+    for part, key in OFFICE_SETTINGS.items():
+        stored = homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, key)
+        office[part] = stored.strip() if isinstance(stored, str) else ""
+    return office
+
+
+def header(db, registry, row):
+    """見出しに出す、今の台帳の表示名。患者の氏名と生年月日、事業所の名前と連絡先、提供先の事業所・担当者の名前。
+
+    種別の作り手が見出しの関数（Drafter.header）を持てば、その値を drafter の下に足す。作り手が無い
+    （モジュールが無効な）ときは、その分なしで返す。確定の前と後で同じ値になるよう、文書の行だけから決める。"""
+    patient = db.execute("SELECT name,birth_date FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
     recipient = None
     if row["recipient_organization_id"] is not None:
         organization = db.execute("SELECT name FROM organizations WHERE organization_id=?",
@@ -147,7 +164,13 @@ def header(db, row):
                              (row["recipient_contact_id"],)).fetchone()
         recipient = {"organization": organization["name"], "contact": contact["name"] if contact else "",
                      "contact_role": contact["role"] if contact else ""}
-    return {"patient": {"name": patient["name"]}, "recipient": recipient}
+    shown = {"patient": {"name": patient["name"], "birth_date": patient["birth_date"] or ""}, "office": _office(db),
+             "recipient": recipient}
+    drafter = registry.document_drafters.get(row["kind"])
+    own = getattr(drafter, "header", None)
+    if own is not None:
+        shown["drafter"] = own(db, request_of(row))
+    return shown
 
 
 def content_digest(row, values, header, binding):
@@ -388,7 +411,7 @@ def get(db, registry, document_id, *, allowed=None, today=None):
         shown, values = _as_confirmed(held, latest), json.loads(latest["values_json"])
         shown_header, digest = json.loads(latest["header_json"]), latest["digest"]
     else:
-        shown, values, shown_header = held, draft_values(held), header(db, held)
+        shown, values, shown_header = held, draft_values(held), header(db, registry, held)
         digest = (None if held["status"] == "discarded"
                   else content_digest(held, values, shown_header, held["binding_json"]))
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])

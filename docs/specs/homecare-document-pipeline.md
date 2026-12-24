@@ -60,7 +60,7 @@
 - `Module.drafters` に、種別と同じ符号で表示名を挙げる。
 - モジュールの `api` に `DRAFTERS`（種別 → 作り手）を持つ。
 
-`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手（符号 `code` と `observe` を持つもの）の組であること、`collect` と `compose` を呼べること、`candidates` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
+`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手（符号 `code` と `observe` を持つもの）の組であること、`collect` と `compose` を呼べること、`candidates` と `header` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
 
 作り手（`homecare_document_pipeline.Drafter`）は次を持つ。
 
@@ -70,6 +70,7 @@
 | `collect(db, reading)` | 読取りスナップショットの中 | 台帳を読み、使った行を `reading.pin(source, row_id, items=…, text=…)` で固定して、材料を返す。材料は台帳の接続を持たない値にする |
 | `compose(materials, items)` | transaction の外 | 材料から `rule` の項目の値を作る。台帳には触れない |
 | `candidates(materials, items)`（任意） | transaction の外 | `manual`・`llm_candidate` の項目の候補を返す。職種はここから推論を呼ぶ。B02 の時点で実装する職種は無い |
+| `header(db, request)`（任意） | 見出しを作るとき（読取りと確定） | 種別だけが見出しに足す表示名を返す。JSON にできる値で、同じ台帳からは同じ値を返す。見出しの `drafter` に入り、確定のときに固定される（`homecare-document-lifecycle.md`） |
 
 `reading` は用途（`request`）と、この文書が持てる項目（`items`）を持つ。`pin` に `items` を渡すと、その行が項目の根拠として残り、画面が欄から元の記録を開けるようになる。`text` に行の文面を渡すと、その項目の候補を検査する原文になる（`homecare-document-checks.md`）。原文は台帳に保存しない。
 

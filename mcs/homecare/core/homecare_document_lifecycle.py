@@ -91,7 +91,7 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
     records.require_same_version(row, expected_version)
     if not states.allows(states.DOCUMENT, row["status"], "confirmed"):
         raise Conflict("document_not_editable")
-    values, header = documents.draft_values(row), documents.header(db, row)
+    values, header = documents.draft_values(row), documents.header(db, registry, row)
     digest = documents.content_digest(row, values, header, row["binding_json"])
     if digest != expected_digest:
         raise Conflict("version_conflict")

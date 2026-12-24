@@ -54,6 +54,7 @@ REGISTRY = Registry([Module(
     roles={"nursing.lead": Role("合成リーダー", ("nursing.nurse",))}, visit_kinds={"nursing.visit": "合成の訪問"},
     documents=(NOTE, LETTER, PLAN), drafters={kind: "合成の下書き" for kind in DRAFTED},
     api=SimpleNamespace(DRAFTERS={kind: DRAFTER for kind in DRAFTED}))])
+NO_OFFICE = {"name": "", "address": "", "phone": "", "fax": ""}
 DISABLED = Registry([Module("clinic", "合成の別職種")], bundled=REGISTRY.modules[1:])
 
 
@@ -181,7 +182,7 @@ def test_confirming_fixes_the_values_the_header_the_schema_and_the_binding(world
     draft = ready(db, actor, document_id)
     held = documents.row(db, document_id)
     assert (draft["confirmed"], draft["correction_reason"]) == (None, "")
-    assert draft["header"] == {"patient": {"name": "合成 花子"}, "recipient": None}
+    assert draft["header"] == {"patient": {"name": "合成 花子", "birth_date": ""}, "office": NO_OFFICE, "recipient": None}
     document = confirm(db, actor, draft)
     [stored] = db.execute("SELECT * FROM document_versions").fetchall()
     assert json.loads(stored["values_json"]) == {"visit_day": "2026-06-10", "memo": "合成の所見"} == draft["values"]
@@ -225,7 +226,7 @@ def test_the_header_names_the_recipient_and_its_contact(world):
     db, actor, visit, _document_id = world
     letter = manager_letter(db, actor, visit["patient_id"], contact=True)
     letter = save(db, actor, letter["document_id"], {"memo": "合成の所見"})
-    header = {"patient": {"name": "合成 花子"},
+    header = {"patient": {"name": "合成 花子", "birth_date": ""}, "office": NO_OFFICE,
               "recipient": {"organization": "合成 居宅", "contact": "合成 担当", "contact_role": "合成の役割"}}
     assert letter["header"] == header
     confirm(db, actor, letter)
@@ -244,7 +245,7 @@ def test_a_stale_version_or_digest_is_not_confirmed(world):
     records.update(db, "patient", patient["patient_id"], {"name": "合成 改名"}, expected_version=patient["version"],
                    actor=actor, registry=REGISTRY)
     refuse(db, lambda: confirm(db, actor, draft), Conflict, "version_conflict")  # 見た氏名と違う
-    assert confirm(db, actor, get(db, document_id))["header"]["patient"] == {"name": "合成 改名"}
+    assert confirm(db, actor, get(db, document_id))["header"]["patient"] == {"name": "合成 改名", "birth_date": ""}
 
 
 def test_only_an_open_draft_is_confirmed(world):
@@ -594,3 +595,58 @@ def test_a_document_once_confirmed_is_not_discarded(world):
     refuse(db, lambda: discard(db, actor, document), Conflict, "already_confirmed")
     correcting = start(db, actor, document)
     refuse(db, lambda: discard(db, actor, correcting), Conflict, "already_confirmed")
+
+
+# ---- 見出し ----
+
+def put_setting(db, key, value):
+    """設定の行を直接置く。見出しが読むのは保存した値だけ。"""
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) VALUES(?,?,?,0,0) "
+               "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,version=version+1",
+               (key, "core", json.dumps(value, ensure_ascii=False)))
+
+
+def test_the_header_holds_the_birth_date_and_the_office_until_confirmed(world):
+    db, actor, visit, document_id = world
+    office = {"name": "合成 薬局", "address": "合成市1-1", "phone": "000-0000-0000", "fax": "000-0000-0001"}
+    for part, value in office.items():
+        put_setting(db, f"core.office.{part}", value)
+    patient = records.get(db, "patient", visit["patient_id"])
+    records.update(db, "patient", patient["patient_id"], {"birth_date": "1940-01-02"},
+                   expected_version=patient["version"], actor=actor, registry=REGISTRY)
+    draft = ready(db, actor, document_id)
+    assert draft["header"] == {"patient": {"name": "合成 花子", "birth_date": "1940-01-02"}, "office": office,
+                               "recipient": None}
+    put_setting(db, "core.office.fax", "000-0000-0009")
+    refuse(db, lambda: confirm(db, actor, draft), Conflict, "version_conflict")  # 見た FAX 番号と違う
+    patient = records.get(db, "patient", visit["patient_id"])
+    records.update(db, "patient", patient["patient_id"], {"birth_date": "1940-01-03"},
+                   expected_version=patient["version"], actor=actor, registry=REGISTRY)
+    seen = get(db, document_id)
+    put_setting(db, "core.office.fax", "000-0000-0001")
+    refuse(db, lambda: confirm(db, actor, seen), Conflict, "version_conflict")
+    document = confirm(db, actor, get(db, document_id))
+    frozen = document["header"]
+    assert (frozen["patient"]["birth_date"], frozen["office"]) == ("1940-01-03", office)
+    put_setting(db, "core.office.address", "合成市2-2")
+    assert get(db, document_id)["header"] == frozen  # 確定版は、確定のときの見出しのまま
+
+
+def test_a_drafters_own_header_is_added_and_frozen_and_absent_without_the_drafter(world, monkeypatch):
+    db, actor, visit, document_id = world
+
+    def own(db, request):
+        found = db.execute("SELECT kana FROM patients WHERE patient_id=?", (request.patient_id,)).fetchone()
+        return {"kana": found["kana"], "visit_id": request.visit_id}
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=DRAFTER.collect, compose=DRAFTER.compose, header=own))
+    draft = ready(db, actor, document_id)
+    assert draft["header"]["drafter"] == {"kana": "", "visit_id": visit["visit_id"]}
+    assert documents.get(db, DISABLED, document_id)["header"].keys() == {"patient", "office", "recipient"}
+    db.execute("UPDATE patients SET kana='ゴウセイ' WHERE patient_id=?", (visit["patient_id"],))
+    refuse(db, lambda: confirm(db, actor, draft), Conflict, "version_conflict")
+    document = confirm(db, actor, get(db, document_id))
+    assert document["header"]["drafter"] == {"kana": "ゴウセイ", "visit_id": visit["visit_id"]}
+    db.execute("UPDATE patients SET kana='ゴウセイ ベツ' WHERE patient_id=?", (visit["patient_id"],))
+    assert get(db, document_id)["header"] == document["header"]
