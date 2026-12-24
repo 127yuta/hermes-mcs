@@ -173,7 +173,8 @@ function slotStaffPicker(roster, selected, render) {
 }
 
 // A week is opt-in. Changing staff, the earliest time or the duration uses the current snapshot.
-function dayAvailability(date, selected, draft, signal) {
+// openDay(day, options) moves the visit screen to another day; the caller owns that screen.
+function dayAvailability(date, selected, draft, signal, openDay) {
   const roster = hc.staff.filter(person => person.active);
   const button = el("button", "空き時間", "button day-openings-toggle", {type: "button", "aria-expanded": "false",
     "aria-controls": "day-openings", hidden: !roster.length});
@@ -226,7 +227,7 @@ function dayAvailability(date, selected, draft, signal) {
       const count = daySlotWeek(week, date, rows, day => {
         if (!current()) return;
         if (day === date) return focusReadingStart(choices);
-        return changeScheduleDay(day, {availability});
+        return openDay(day, {availability});
       });
       info.textContent = who + "候補　7日中" + count + "日。別の日を選ぶと予定と空き時間を読み直します。";
       choices.append(el("h4", dayLabel(date) + "の候補" + summary));
