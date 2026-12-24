@@ -78,12 +78,20 @@ const collabState = {
 const collabListReads = sectionRuntime(collabState, "request");
 const pendingCollabListRefreshes = new WeakSet();
 
-// Searches, filters and selected records must not follow an operator change.
-// Drafts remain keyed by operator so the original author can resume editing.
-function resetCollabActor() {
+// The reload callback owns the rendered rows and any patient filter. Keep only the
+// operator's filters, drafts and pending writes when leaving this tab.
+function clearCollabTab() {
   collabListReads.cancel();
   collabState.focusId = null;
   collabState.reloadList = null;
+  collabState.notifItems = [];
+  collabState.notifNextBefore = null;
+}
+
+// Searches, filters and selected records must not follow an operator change.
+// Drafts remain keyed by operator so the original author can resume editing.
+function resetCollabActor() {
+  clearCollabTab();
   Object.assign(collabState, COLLAB_NOTIF_DEFAULTS);
   resetMessageFilters();
   resetTaskFilters();
@@ -149,7 +157,7 @@ function refreshActiveCollabTab({background = false} = {}) {
     collabState.reloadList({preserveComposer: true, background});
     return;
   }
-  renderCollabBody(container);
+  showCollab({section: collabState.tab, id: collabState.focusId});
 }
 
 // ---------- Rich Message Rendering & Author Avatar Helpers (Zero innerHTML) ----------
@@ -268,10 +276,13 @@ function renderRichMessageBody(text, {compact = false} = {}) {
 // ---------- Screen Shell ----------
 
 function showCollab(options = {}) {
+  // Local tab switches bypass setScreen. Give each tab a turn just like a screen.
+  const current = hcTurn();
+  if (current.signal) current.signal.addEventListener("abort", clearCollabTab, {once: true});
+  else clearCollabTab();
   const validTab = COLLAB_TABS.some(([k]) => k === options.section) ? options.section : collabState.tab;
   collabState.tab = validTab;
   collabState.focusId = options.id || null;
-  collabState.reloadList = null;
   getActorMessageDraft();
   shell.setMode("collab");
   const strip = tabs(COLLAB_TABS, validTab, key => {
@@ -292,21 +303,17 @@ function showCollab(options = {}) {
 
   const body = el("div", null, "collab-body");
   hcMain(body);
-  const initial = renderCollabBody(body, options.patientFilter);
-  if (options.onOpened) return Promise.resolve(initial).then(options.onOpened);
-}
-
-function renderCollabBody(container, patientFilter = null) {
-  if (!container || !container.isConnected) return;
-  collabState.reloadList = null;
-  if (collabState.tab === "notifications") mountNotificationsTab(container);
-  else if (["messages", "tasks"].includes(collabState.tab)) return mountCollabFeed(container, collabState.tab, patientFilter);
-  else if (collabState.tab === "handover") mountHandoverTab(container);
+  if (!body.isConnected) return;
+  let initial;
+  if (validTab === "notifications") mountNotificationsTab(body, current.signal);
+  else if (validTab === "handover") mountHandoverTab(body, current.signal);
+  else initial = mountCollabFeed(body, validTab, options.patientFilter, current.signal);
+  if (options.onOpened) return Promise.resolve(initial).then(id => current() && options.onOpened(id));
 }
 
 // ---------- Tab 1: Notifications ----------
 
-function mountNotificationsTab(container) {
+function mountNotificationsTab(container, screenSignal) {
   const filterBar = el("div", null, "collab-toolbar inbox-toolbar");
   const modeWrap = el("div", null, "chips");
   const modeBtns = new Map();
@@ -366,7 +373,16 @@ function mountNotificationsTab(container) {
   const readAllBtn = notificationReadAllButton(() => loadList());
 
   const prefsSlot = el("div", null, "collab-prefs-slot");
-  if (collabState.notifShowPrefs) prefsSlot.append(buildNotificationPrefsForm());
+  const prefsReads = panelReads(screenSignal);
+  function showPrefs() {
+    if (collabState.notifShowPrefs) {
+      prefsSlot.replaceChildren(buildNotificationPrefsForm({signal: prefsReads.begin().signal}));
+    } else {
+      prefsReads.cancel();
+      prefsSlot.replaceChildren();
+    }
+  }
+  if (collabState.notifShowPrefs) showPrefs();
   const prefsLabel = el("span", collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定", "sr-only");
   const prefsToggle = el("button", null, "button", icon("sliders"), prefsLabel, {
     type: "button",
@@ -374,8 +390,7 @@ function mountNotificationsTab(container) {
       collabState.notifShowPrefs = !collabState.notifShowPrefs;
       prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
       prefsLabel.textContent = collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定";
-      if (collabState.notifShowPrefs) prefsSlot.replaceChildren(buildNotificationPrefsForm());
-      else prefsSlot.replaceChildren();
+      showPrefs();
     },
   });
 
@@ -445,7 +460,7 @@ function mountNotificationsTab(container) {
   });
 
   async function loadList({append = false, moreBtn = null} = {}) {
-    if (!listBox.isConnected || waitingForQuery) return;
+    if (screenSignal?.aborted || !listBox.isConnected || waitingForQuery) return;
     if (append && (!collabState.notifNextBefore || !listBox.contains(moreBtn))) return;
     const revision = listBox.notificationRevision;
     if (deferNotificationRefresh(listBox, loadList, revision)) return;
@@ -1881,7 +1896,7 @@ function replaceBrief(root, ...nodes) {
 }
 
 // ---------- Shift handover ----------
-function mountHandoverTab(container) {
+function mountHandoverTab(container, screenSignal) {
   const actor = hc.actor;
   let selected = "messages";
   const hours = el("select", null, "brief-hours", {"aria-label": "シフト申し送りの期間"});
@@ -1903,7 +1918,7 @@ function mountHandoverTab(container) {
   container.replaceChildren(toolbar, content);
 
   async function loadHandover() {
-    if (!content.isConnected || actor !== hc.actor) return;
+    if (screenSignal?.aborted || !content.isConnected || actor !== hc.actor) return;
     const {signal, current} = collabListReads.begin(() => content.isConnected && hc.actor === actor);
     const duration = collabState.handoverHours;
     const keep = content.querySelector(".read-problem") ||

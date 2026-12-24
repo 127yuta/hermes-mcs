@@ -1242,6 +1242,70 @@ async function checkNoticeActions(run) {
   }
 }
 
+async function checkCollabTabReads(run) {
+  const api = sandbox.api, controller = sandbox.AbortController, reads = [];
+  const state = run("collabState"), actor = run("hc.actor"), slot = actor + "/task/942";
+  const saved = {notifQuery: state.notifQuery, notifShowPrefs: state.notifShowPrefs, msgQuery: state.msgQuery};
+  const draft = "合成の未送信メモ", pending = {notice: "送信結果の確認待ち"};
+  const heading = document.getElementById("heading-actions"), page = document.getElementById("panel-view");
+  const next = kind => {
+    const read = reads.shift();
+    assert.equal(read.kind, kind);
+    assert.equal(read.signal.aborted, false);
+    return read;
+  };
+  const notices = {items: [{notification_id: 71, recipient_staff_id: actor,
+    title: "合成の通知", category: "message", severity: "normal"}], next_before: 70};
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, params, {signal} = {}) => new Promise(resolve => reads.push({kind, params, signal, resolve}));
+    Object.assign(state, {notifQuery: "合成", notifShowPrefs: true, msgQuery: "返信"});
+    state.entryDrafts.set(slot, draft);
+    state.pendingReplies.set(slot, pending);
+    run('showCollab({section: "notifications"})');
+    const prefs = next("hc/notification-prefs");
+    next("hc/notifications").resolve(notices);
+    await tick();
+    assert.equal(state.notifItems.length, 1);
+    assert.equal(state.notifNextBefore, 70);
+    const refreshing = state.reloadList(), oldList = next("hc/notifications");
+    button(heading, "メッセージ").onclick();
+    const messages = next("hc/messages");
+    assert.ok(oldList.signal.aborted && prefs.signal.aborted, "the local tab switch stops both panel reads");
+    assert.equal(messages.params.q, "返信");
+    oldList.resolve(notices); prefs.resolve({});
+    await refreshing;
+    assert.equal(state.notifItems.length, 0);
+    assert.equal(state.notifNextBefore, null);
+    assert.equal(state.notifQuery, "合成");
+    let opened = false;
+    const opening = run("showCollab")({section: "tasks", id: 942, onOpened: () => {opened = true;},
+      patientFilter: {patient_id: 52, name: "合成対象患者"}});
+    assert.ok(messages.signal.aborted);
+    messages.resolve({items: []});
+    const tasks = next("hc/tasks"), abandoned = state.reloadList;
+    assert.equal(tasks.params.patient, 52);
+    assert.match(content(page), /合成対象患者/);
+    // The shell starts the next screen before replacing the old DOM.
+    run("hcScreen()");
+    assert.ok(tasks.signal.aborted);
+    assert.equal(state.reloadList, null);
+    assert.equal(state.focusId, null);
+    tasks.resolve({items: [], counts: {}});
+    await opening;
+    await abandoned();
+    assert.equal(opened, false);
+    assert.equal(reads.length, 0);
+    assert.equal(state.entryDrafts.get(slot), draft);
+    assert.equal(state.pendingReplies.get(slot), pending);
+    assert.equal(state.msgQuery, "返信");
+  } finally {
+    sandbox.api = api; sandbox.AbortController = controller;
+    state.entryDrafts.delete(slot); state.pendingReplies.delete(slot);
+    Object.assign(state, saved);
+  }
+}
+
 async function checkTenantCollabAndNotifications() {
   const run = code => vm.runInContext(code, sandbox);
   const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
@@ -3144,6 +3208,7 @@ async function checkTenantCollabAndNotifications() {
     assert.doesNotMatch(content(stack), /合成の個別通知/);
     assert.equal(panelView.querySelector(".collab-composer").querySelector("textarea").value, "");
     assert.deepEqual(lookups.at(-1), ["hc/messages", 2, "", undefined]);
+    await checkCollabTabReads(run);
     await run('setScreen("collab", {section: "tasks"})');
     await tick();
     assert.equal(feedSearchInput().value, "");
