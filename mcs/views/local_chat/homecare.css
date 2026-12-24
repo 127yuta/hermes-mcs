@@ -2603,15 +2603,20 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
 :is(.pharmacy-document, .care-paper) col:first-child { width: 30%; }
 :is(.pharmacy-document, .care-paper) thead th { font-size: var(--fs-sm); color: var(--muted); }
-.care-paper .paper-office { text-align: end; font-size: var(--fs-sm); }
-.care-paper .paper-office p, .care-paper .paper-drafter { margin: 0; }
-.care-paper .paper-drafter { text-align: end; }
+/* The first page's heading stays tight so the body starts at once: plain lines, no frame of its own. */
+.care-paper .paper-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 16px; margin-top: 8px; font-size: var(--fs-sm); }
+.care-paper .paper-office { grid-column: 2; grid-row: 1 / span 2; text-align: end; }
+.care-paper .paper-patient { grid-column: 1; }
+.care-paper :is(.paper-heading, .paper-closing) p { margin: 0; white-space: pre-wrap; }
+.care-paper .paper-closing { font-size: var(--fs-sm); }
 :is(.pharmacy-document, .care-paper) .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
 .draft-watermark { position: absolute; inset: 36% 0 auto; width: max-content; max-width: 80%; margin-inline: auto; text-align: center; transform: rotate(-15deg); pointer-events: none; font-size: 3.5rem; opacity: .09; }
 @media screen and (max-width: 560px) {
   :is(.pharmacy-document, .care-paper) col:first-child { width: 38%; }
   :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { padding: 9px 6px; }
   :is(.pharmacy-document, .care-paper) tbody th { font-size: var(--fs-sm); }
+  .care-paper .paper-heading { grid-template-columns: minmax(0, 1fr); }
+  .care-paper .paper-office { grid-column: auto; grid-row: auto; text-align: start; }
 }
 @media print {
   :is(.pharmacy-document, .care-paper) { max-width: none; font-size: 11pt; }

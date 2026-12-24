@@ -43,7 +43,7 @@ def _confirmed(db, record_id):
 
 def chart_items(db, row):
     """確認の画面と要点の文に共通の項目。見出し（患者名・訪問日・担当、別の人が確定したときは確定した薬剤師）と、
-    記入のある欄を記録の欄の順に (名前, 値) で返す。空欄は出さない。
+    記入のある欄を記録の欄の順に (名前, 値) で返す。空欄と未選択は出さない。選択の欄は表示名で返す。
 
     訪問の担当は、今の台帳で薬剤師の資格を確かめられたときだけ「薬剤師」と書き、ほかは「担当」と書く（配薬のみの
     訪問は事務の職員も担当できる）。確定は薬剤師だけが行うので、確定した人は「確定した薬剤師」の行に書く。"""
@@ -55,6 +55,10 @@ def chart_items(db, row):
     fields = []
     for field in records_reports.RECORD_FIELDS:
         value = (row[field] or "").strip()
+        # 選択の欄は、内部の符号でなく記録の画面と同じ表示名で書く。未選択は空欄と同じく出さない。
+        choices = records_reports.RECORD_CHOICES.get(field)
+        if choices and value:
+            value = choices[value]
         if field == "leftover" and row["leftover_none"]:
             value = "　".join(filter(None, ("残薬なし", value)))
         if value:

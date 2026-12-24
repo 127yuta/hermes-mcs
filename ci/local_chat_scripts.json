@@ -3847,16 +3847,21 @@
   {
    "name": "document_paper.js",
    "provides": [
+    "DOCUMENT_DATE_PENDING",
     "DOCUMENT_TITLE_ITEM",
+    "DOCUMENT_UNREGISTERED",
     "carePaper",
     "documentBlank",
-    "documentDrafter",
+    "documentDate",
     "documentFinal",
     "documentIsVersion",
     "documentLabel",
-    "documentOffice",
+    "documentLine",
+    "documentLines",
+    "documentOfficeLines",
     "documentPaper",
     "documentPaperTitle",
+    "documentPatientLines",
     "documentRecipientText",
     "documentRows",
     "documentStage",
@@ -3866,10 +3871,14 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "fmt"
     ],
     "homecare.js": [
      "hc"
+    ],
+    "document_editor.js": [
+     "documentKinds"
     ]
    },
    "needs_at_load": {}

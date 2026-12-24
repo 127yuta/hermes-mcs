@@ -10,6 +10,15 @@ documentKinds["pharmacy.visit_report"] = {
     "pharmacy.prescription": {label: "処方", open: (row, record) =>
       openRegisterSearchHit({source: "prescriptions", patient_id: record.patient_id, prescription_id: row}, "prescriptions")}},
   note: "医師あては主治医だけに作れます。主治医以外の医師・歯科医師あての報告書は、最初の版では作れません。",
+  // The report's own heading (header.drafter, fixed at confirmation): the pharmacist who visited under the office, the
+  // care manager in charge on the visit day after the patient, and the office's fixed note after the body. An older
+  // version without these, or a blank one, adds nothing.
+  paper: {date: "報告日", lines: header => {
+    const drafter = header.drafter || {}, manager = drafter.care_manager;
+    const managerText = manager?.organization ? `${manager.organization}${manager.contact ? `（${manager.contact}）` : ""}` : "";
+    return {issuer: [["訪問した薬剤師", drafter.pharmacist]], patient: [["担当ケアマネジャー", managerText]],
+      closing: [drafter.footer_note]};
+  }},
 };
 // Build the local preview as text. Reuse the print tray, so the current page and patient list stay off paper.
 function pharmacyDocument(doc, trigger) {
