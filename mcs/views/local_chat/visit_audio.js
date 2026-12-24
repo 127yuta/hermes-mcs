@@ -82,7 +82,7 @@ function audioConsentCard(patient, current) {
   }
   function draw(data) {
     if (!data?.choices) {body.replaceChildren(readProblem("録音の同意を読み込めませんでした。", null, reload)); return;}
-    const actions = recordActions("録音の同意の操作", reload);
+    const actions = recordActions("録音の同意の操作", () => {audioChanged(null, {stop: true}); return reload();});
     const add = el("button", data.consent ? "同意を記録し直す" : "同意を記録する", "button", {type: "button"});
     add.onclick = () => record(data, actions);
     actions.controls.append(add);
@@ -158,6 +158,12 @@ function audioStatus(visitId) {
   return api("hc/audio-status", {visit: visitId}, signal ? {signal} : {}).catch(() => null);
 }
 const AUDIO_DELETED = "録音は消しました。", AUDIO_PENDING = "音声の削除待ちです。";
+// The statements beside a recording (visit_transcript.js) are drawn again. After a change that may remove sound
+// (a consent changed or taken back, a visit refused), a statement being heard stops first.
+function audioChanged(visitId = null, {stop = false} = {}) {
+  if (stop && typeof visitTranscriptStop === "function") visitTranscriptStop();
+  else if (typeof visitTranscriptRefresh === "function") visitTranscriptRefresh(visitId);
+}
 
 // The one band fixed to the screen while a visit is recorded, and after it with how the recording ended: it stays in
 // view when the list scrolls, the visit row closes or another patient opens. One device records one visit at a time.
@@ -259,6 +265,7 @@ function visitRecorder(visit, patient) {
     if (!choice || !box.isConnected) return;
     try {
       const answer = await hcPost("audio.refuse", {visit: visit.visit_id}, {quiet: true});
+      audioChanged(visit.visit_id, {stop: true});
       message.textContent = "この訪問では録音しないと記録しました。" + (answer.pending_segments ? AUDIO_PENDING : "");
     } catch (error) {
       message.textContent = error.message;
@@ -276,6 +283,7 @@ function visitRecorder(visit, patient) {
     let text;
     try {
       const answer = await hcPost(request.op, request.body(choice), {quiet: true});
+      audioChanged(null, {stop: true});
       text = "録音の同意を取り消しました。" + (answer.pending_segments ? AUDIO_PENDING : "この患者の録音の音声を消しました。");
     } catch (error) {
       text = error.message;
@@ -429,6 +437,7 @@ function visitRecorder(visit, patient) {
     // How it ended is said in the band, which stays in view even when this row is gone.
     audioBand().ended(current.note || text);
     current.done();
+    audioChanged(visit.visit_id);
     if (box.isConnected) await draw();
   }
   // Ends the recording; resolves once the Mac has been told. "stopped" and "closed" send what was recorded first.

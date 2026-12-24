@@ -210,10 +210,10 @@ function dtEvents(view) {
   const box = el("section", null, "dt-events");
   box.append(el(view.printing ? "h2" : "h4", "訪問・照会・調剤方法の変更"));
   if (events.length) box.append(el("ul", null, "", events.map(([day, , text]) => el("li", `${longDay(day)}　${text}`))));
-  else box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
+  else if (!data.prep_unreadable) box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
   if (data.inquiries_more) box.append(el("p", "照会・提案が多いため、一部だけを示しています。すべては提案・照会の一覧で確かめてください。", "hc-quiet"));
-  if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
-  if (data.prep_state === "unavailable") box.append(el("p", "用法を読み取れない処方があるため、調剤方法の変更をここに示せません。処方ごとに確かめてください。", "state-note"));
+  if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
+  if (data.prep_unreadable) box.append(rxPrepWarning(data.prep_unreadable));
   const causes = data.causes || [];
   if (causes.length) {
     box.append(el(view.printing ? "h2" : "h4", "変化のきっかけ（薬剤師が結んだもの）"));
@@ -243,7 +243,7 @@ function dtMonths(view) {
 }
 // Arrow keys move inside the grid; one mark at a time is in the tab order (roving tabindex).
 function dtKeys(grid) {
-  const rows = () => [...grid.querySelectorAll(".dt-row")].map(row => [...row.querySelectorAll(".dt-mark")]
+  const markRows = () => [...grid.querySelectorAll(".dt-row")].map(row => [...row.querySelectorAll(".dt-mark")]
     .sort((a, b) => a.dataset.start < b.dataset.start ? -1 : a.dataset.start > b.dataset.start ? 1 : 0)).filter(row => row.length);
   const move = target => {
     if (!target) return;
@@ -252,7 +252,7 @@ function dtKeys(grid) {
     target.scrollIntoView({block: "nearest", inline: "nearest"});
   };
   grid.addEventListener("keydown", event => {
-    const all = rows();
+    const all = markRows();
     const at = all.findIndex(row => row.includes(event.target));
     if (at < 0) return;
     const row = all[at], index = row.indexOf(event.target);
@@ -265,7 +265,7 @@ function dtKeys(grid) {
       move(next);
     }
   });
-  const first = rows()[0]?.[0];
+  const first = markRows()[0]?.[0];
   if (first) first.tabIndex = 0;
   return move;
 }

@@ -14,6 +14,7 @@
   "Date",
   "Error",
   "Event",
+  "Float32Array",
   "HTMLSelectElement",
   "Int16Array",
   "IntersectionObserver",
@@ -41,6 +42,7 @@
   "Uint8Array",
   "WeakMap",
   "WeakSet",
+  "atob",
   "btoa",
   "clearInterval",
   "clearTimeout",
@@ -1214,6 +1216,7 @@
     "audioBand",
     "audioBandState",
     "audioBase64",
+    "audioChanged",
     "audioChoices",
     "audioClock",
     "audioConsentCard",
@@ -1245,6 +1248,10 @@
     "record_forms.js": [
      "trackEditor"
     ],
+    "visit_transcript.js": [
+     "visitTranscriptRefresh",
+     "visitTranscriptStop"
+    ],
     "homecare.js": [
      "hcPost",
      "longDay",
@@ -1252,6 +1259,49 @@
      "recordActions",
      "siteToday",
      "visitWhen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "visit_transcript.js",
+   "provides": [
+    "TRANSCRIPT_CHANGED",
+    "TRANSCRIPT_GAP",
+    "TRANSCRIPT_GONE",
+    "TRANSCRIPT_LISTEN",
+    "TRANSCRIPT_MARK",
+    "TRANSCRIPT_STATE",
+    "transcriptAway",
+    "transcriptBoxes",
+    "transcriptPlayer",
+    "transcriptSamples",
+    "transcriptText",
+    "transcriptTime",
+    "transcriptWait",
+    "visitTranscript",
+    "visitTranscriptFor",
+    "visitTranscriptMarks",
+    "visitTranscriptRefresh",
+    "visitTranscriptStop",
+    "visitVoice",
+    "visitVoiceBorrow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "visit_audio.js": [
+     "AUDIO_RATE",
+     "audioClock",
+     "visitRecorder"
+    ],
+    "homecare.js": [
+     "hcPost"
     ]
    },
    "needs_at_load": {}
@@ -1621,8 +1671,8 @@
     "visit_memos.js": [
      "memoEditor"
     ],
-    "visit_audio.js": [
-     "visitRecorder"
+    "visit_transcript.js": [
+     "visitVoice"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -1701,6 +1751,9 @@
     ],
     "clinical.js": [
      "allergyNotice"
+    ],
+    "visit_transcript.js": [
+     "visitVoiceBorrow"
     ],
     "patient_visits.js": [
      "visitPurposeText"
@@ -4390,7 +4443,8 @@
     "rxDefaultForm",
     "rxDefaultPlan",
     "rxDefaultText",
-    "rxDefaultsSection"
+    "rxDefaultsSection",
+    "rxPrepWarning"
    ],
    "needs": {
     "ui_kit.js": [
@@ -5017,6 +5071,9 @@
      "showPrintPreview",
      "siteToday"
     ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
+    ],
     "pharmacy_editor.js": [
      "rxPatient",
      "rxProfession"
@@ -5442,8 +5499,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
-     "readProblem",
-     "reviewAction"
+     "readProblem"
     ],
     "app.js": [
      "api",
@@ -5468,14 +5524,47 @@
     "document_editor.js": [
      "documentProblem"
     ],
+    "document_review.js": [
+     "documentReview"
+    ],
     "document_delivery.js": [
-     "DOCUMENT_CHANGED",
      "DOCUMENT_PRINT_NOTE",
      "documentPrinted",
      "outputBody"
     ]
    },
    "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_conversation.js",
+   "provides": [
+    "visitRecordDraft"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "pollUntil"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "visit_transcript.js": [
+     "visitTranscript",
+     "visitTranscriptMarks"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost"
+    ],
+    "pharmacy_records.js": [
+     "PHARMACY_RECORD_FIELDS"
+    ]
+   },
+   "needs_at_load": {
+    "visit_transcript.js": [
+     "visitTranscriptMarks"
+    ]
+   }
   },
   {
    "name": "pharmacy_records.js",
@@ -5493,7 +5582,6 @@
     "recordOverview",
     "recordVisitLabel",
     "recordVisitTimes",
-    "visitMemoDraft",
     "visitRecordForm"
    ],
    "needs": {
@@ -5501,7 +5589,6 @@
      "el",
      "fail",
      "kv",
-     "pollUntil",
      "postTime",
      "readProblem",
      "reviewField"
@@ -5525,6 +5612,9 @@
      "visitActualRead",
      "visitActualText",
      "visitActualValues"
+    ],
+    "visit_transcript.js": [
+     "visitTranscript"
     ],
     "staff.js": [
      "staffRef"
@@ -5562,6 +5652,9 @@
     ],
     "pharmacy_chart_copy.js": [
      "pharmacyChartCopy"
+    ],
+    "pharmacy_conversation.js": [
+     "visitRecordDraft"
     ],
     "pharmacy.js": [
      "pharmacyPart"

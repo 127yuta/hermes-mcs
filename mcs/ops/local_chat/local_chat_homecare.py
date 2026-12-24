@@ -1063,6 +1063,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes"}),
@@ -1360,7 +1361,8 @@ def handle(handler, method, route, query=None, body=None):
         # server-side actor context, which a body can never spoof.
         session_member = handler.user["staff_id"] if handler.server.tailnet_host and handler.user else None
         reader = session_member if method == "GET" else None
-        session_tag = handler.user.get("session_tag") if session_member is not None else None
+        session_tag = (homecare_sessions.recording_tag(session_cookie(handler._cookie_header()))
+                       if session_member is not None else None)
 
         def record_access(project):
             return _record(handler, "GET", route, (project, [project]), "submit")

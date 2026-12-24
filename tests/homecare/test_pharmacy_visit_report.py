@@ -189,9 +189,11 @@ def test_no_leftover_is_written_before_the_leftover_text(world):
 
 
 def test_without_a_registered_coverage_the_title_is_plain_and_the_insurance_unregistered(world):
-    _visit, _record, document = drafted(world)
+    visit, _record, document = drafted(world)
     assert (document["values"]["title"], document["values"]["insurance"]) == ("訪問の報告書", "未登録")
-    assert "title" not in document["evidence"] and "insurance" not in document["evidence"]
+    # 保険が無いことも選び方の結果として固定する。後から登録すると、作り直しを求める。
+    chosen = [["pharmacy.visit_report_selection", visit["visit_id"]]]
+    assert document["evidence"]["title"] == document["evidence"]["insurance"] == chosen
 
 
 @pytest.mark.parametrize("kind,level,title,insurance", [
@@ -332,11 +334,12 @@ def test_the_prescriptions_since_the_previous_visit_are_listed_and_compared_with
     assert values["prescription_list"][:2] == ["処方日 2026-12-01", "合成 医院"]
     assert any(text.startswith("合成薬B錠10mg") for text in values["prescription_list"])
     assert not any("合成薬C" in text for item in ("prescription_changes", "prescription_list") for text in values[item])
-    day = ["pharmacy.visit_day", visit["visit_id"]]
+    chosen = [["pharmacy.visit_day", visit["visit_id"]], ["pharmacy.visit_report_selection", visit["visit_id"]]]
     assert sorted(document["evidence"]["prescription_changes"]) == sorted(
-        [day, ["pharmacy.prescription", current["prescription_id"]], ["pharmacy.prescription", before["prescription_id"]]])
+        [*chosen, ["pharmacy.prescription", current["prescription_id"]],
+         ["pharmacy.prescription", before["prescription_id"]]])
     assert sorted(document["evidence"]["prescription_list"]) == sorted(
-        [day, ["pharmacy.prescription", current["prescription_id"]]])
+        [*chosen, ["pharmacy.prescription", current["prescription_id"]]])
     assert visit_report.visit_prescriptions(world.db, world.pid, VISIT_DAY) == {
         "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]]}
 

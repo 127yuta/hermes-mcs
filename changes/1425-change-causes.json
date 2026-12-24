@@ -8,13 +8,16 @@
     "結べるのは、同じ患者の取り消されていない処方と、取り消されていない訪問、または伝えた後で取り消していない照会・提案だけ。ほかの患者の記録は無いものと同じに断る。部屋を指定して起動した場合は、処方・訪問・照会・きっかけのどれかが範囲の外なら断る。",
     "同じ処方に同じ訪問・照会を二重に結ぶと cause_already_linked で断る。外した行は消さずに取消しの日時と人を残し、外した後に結び直せる。",
     "訪問の側の「きっかけ」（visits.cause）は使わず、処方の側に別の表を置いた。処方の行・版・確認の要約値は変えない。",
-    "年表の読取りの返す内容に、訪問の version・purposes・purpose_note、inquiries・inquiries_more、prep_changes・prep_state、causes を足した。これらの変化は history_revision に入り、表示後に変わった年表は印刷を止める。読取りの回数は薬や記録の数で増えない。",
-    "調剤方法の変更は、調剤方法の変更履歴の新しい100件から表示期間の分を示す。より古い期間に届かないときと、用法を読み取れない処方があって履歴を読めないときは、その旨を示す。"
+    "年表の読取りの返す内容に、訪問の version・purposes・purpose_note、inquiries・inquiries_more、prep_changes・prep_state・prep_unreadable、causes を足した。これらの変化は history_revision に入り、表示後に変わった年表は印刷を止める。読取りの回数は薬や記録の数で増えない。",
+    "年表には表示期間内の調剤方法の変更を新しい順に100件まで示す。用法コードがないときは用法の文字を比べる。用法や用量を読めない処方があっても、その前後の比較だけを省き、変更履歴と年表に該当する処方の件数とほかの変更を示す。"
   ],
   "refs": [
     "mcs/homecare/pharmacy/migrations/0046_change_causes.sql",
     "mcs/homecare/pharmacy/pharmacy_change_causes.py",
     "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/views/local_chat/pharmacy_defaults.js",
     "mcs/homecare/pharmacy/pharmacy_inquiries.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/views/local_chat/pharmacy_drug_timeline.js"

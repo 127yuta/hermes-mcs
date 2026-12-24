@@ -13,7 +13,7 @@ import wave
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[3] / "evaluation/homecare_visit_conversation_cases.json"
-_DIGEST = "54b3433b14f691be0120da2add91cd39c93c7133ba0e139d28c4fbb25dcbe7dc"
+_DIGEST = "4562777b9cd50adbaba3fc6d3431a21a4c26099fe2ef4f3e3d9c3714839f1c8e"
 _SAY = "/usr/bin/say"
 _RATE = 16000
 _SPEED = 180

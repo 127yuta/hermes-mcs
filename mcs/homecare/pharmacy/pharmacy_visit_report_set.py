@@ -1,7 +1,8 @@
 """訪問の報告書（pharmacy.visit_report）の宛先のセットをそろえる処理と、作成前の材料の読取り（#1416）。
 
 確定した訪問記録1件から、宛先（主治医・ケアマネジャー）ごとの下書きを1回の呼出しでそろえ、生成する。
-何度呼んでも同じ文書を使い、件数も版も増やさない。経路（書込み・読取りの登録）はまだ付けない。
+何度呼んでも同じ文書を使い、件数も版も増やさない。経路は pharmacy_api.py の visit-report-materials（読取り）と
+visit-report.prepare（書込み）。
 規則の正本は docs/specs/pharmacy-visit-report.md の「宛先のセット」。
 """
 import homecare_document_context as context
@@ -233,7 +234,7 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     wanted = _clean_recipients(recipients)
     if not isinstance(seen_old_reports, (list, tuple)) or any(type(item) is not int for item in seen_old_reports):
         raise records.InvalidFields(["seen_old_reports"])
-    if not isinstance(key_message, str):
+    if not isinstance(key_message, str) or len(key_message) > visit_report.KEY_MESSAGE_LIMIT:
         raise records.InvalidFields(["key_message"])
     today = today or visits.site_today()
     with homecare_store.transaction(db):

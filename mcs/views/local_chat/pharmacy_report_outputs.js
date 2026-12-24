@@ -94,8 +94,8 @@ function pharmacyReportOutputs(month) {
   return root;
 }
 
-function reportDocumentLink(row) {
-  const open = el("button", "文書 " + row.document_id + " を開く", "text-button", {type: "button"});
+function reportDocumentLink(row, label = "文書 " + row.document_id + " を開く") {
+  const open = el("button", label, "text-button", {type: "button"});
   open.onclick = () => setScreen("patients", {patient: row.patient_id, tab: "sheet", onShown: () => {
     const list = hc.page?.querySelector(".patient-documents")?.querySelector(".document-list");
     if (!list) return;
@@ -124,17 +124,24 @@ function reportPrintGroup(rows, current, reload) {
     row.document_id + "・第" + row.confirmed_version + "版";
   const message = el("div", null, "record-result", {role: "status", tabIndex: -1});
   const count = el("p", "", "hc-quiet", {role: "status"});
-  const print = el("button", "選択した報告を確認", "button button-primary", {type: "button"});
+  let generation = 0, unknown = false;
+  const print = el("button", "まとめて印刷", "button button-primary", {type: "button"});
   const selected = () => rows.filter((row, i) => checks[i].checked);
   const update = () => {
     const n = selected().length;
     count.textContent = n + "件を選択中（1回に1〜30件）";
-    print.disabled = n > 30 || !hc.actor || hc.readOnly;
+    print.disabled = unknown || n > 30 || !hc.actor || hc.readOnly;
     print.setAttribute("aria-disabled", String(!n || print.disabled));
   };
   const checks = rows.map(row => {
     const check = el("input", null, "", {type: "checkbox", checked: row.output_version !== row.confirmed_version});
-    check.onchange = update;
+    check.onchange = () => {
+      if (unknown) return;
+      generation++;
+      message.replaceChildren();
+      print.hidden = false;
+      update();
+    };
     const detail = el("span", identity(row), "", el("small", row.message || (row.provided_on ?
       "提供の記録 " + row.provided_on : "出力の記録あり"), "hc-quiet"));
     group.append(el("div", null, "report-select", el("label", null, "hc-check", check, detail), reportDocumentLink(row)));
@@ -147,48 +154,99 @@ function reportPrintGroup(rows, current, reload) {
       record.status === "confirmed" && record.version === picked[i].version && record.visit_id === picked[i].visit_id &&
       record.kind === "pharmacy.visit_report" && record.recipient?.organization_id === first.organization_id &&
       record.recipient?.contact_id === first.contact_id);
+
   print.onclick = async () => {
-    const panel = group.closest(".report-outputs");
-    if (!current() || !panel || panel.dataset.busy || print.disabled || hc.printSheet) return;
     const picked = selected();
-    if (!picked.length || picked.length > 30) return;
-    panel.dataset.busy = "true";
-    group.disabled = true;
-    message.replaceChildren();
-    try {
-      const accepted = await reviewAction({title: picked.length + "件をまとめて印刷しますか", owner: group,
-        fields: [["宛先", title], ["訪問日", first.visit_date], ...picked.map((row, i) => [String(i + 1), identity(row)])],
-        description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"});
-      if (!accepted || !current()) return;
-      message.textContent = "出力を記録しています…";
-      const answer = await hcPost("document.output-bundle", {documents: picked.map(outputBody)},
-        {quiet: true, verify: data => matches(picked, data)});
-      if (!current()) return;
-      if (!matches(picked, answer)) throw Object.assign(new Error(), {code: "outcome_unknown"});
-      const papers = answer.records.map(record => documentPaper(record));
-      message.textContent = picked.length + "件の出力を記録しました。";
-      showPrintPreview(title, print, ...papers);
-      for (const row of picked) {
-        const check = checks[rows.indexOf(row)];
-        check.checked = false;
-        check.parentElement.querySelector("small").textContent = "出力の記録あり";
+    if (!current() || print.disabled || print.hidden || !picked.length || picked.length > 30 || hc.printSheet) return;
+    const turn = ++generation;
+    const active = () => current() && turn === generation;
+    const ready = new Map(), separate = new Map();
+    print.disabled = true;
+    for (const [i, row] of picked.entries()) {
+      message.replaceChildren(el("p", "点検しています（" + (i + 1) + "/" + picked.length + "件）"));
+      try {
+        const review = await documentReview.readCheck(row);
+        if (!active()) return;
+        if (review.issues.length) separate.set(row, documentReview.details(row, review));
+        else ready.set(row, review);
+      } catch {
+        if (!active()) return;
+        separate.set(row, [el("p", "点検を読めませんでした。")]);
       }
-      // Keep the trigger focusable when the paper closes.
-      update();
-    } catch (error) {
-      if (!current()) return;
-      const row = picked[error.batchIndex - 1];
-      const reason = error.code === "check_required" ? "照合が必要です。この文書は1件ずつ開いて確かめてください。" :
-        error.code === "version_conflict" ? DOCUMENT_CHANGED :
-        error.code === "outcome_unknown" ? "出力の記録を確認できません。再操作の前に読み直してください。" : documentProblem(error);
-      message.replaceChildren(el("p", (row ? identity(row) + "　" : "") + reason + " 印刷画面は開いていません。"),
-        ...(row ? [reportDocumentLink(row)] : []),
-        el("button", "一覧を読み直す", "text-button", {type: "button", onclick: reload}));
-      if (error.code === "outcome_unknown") print.hidden = true;
-    } finally {
-      delete panel.dataset.busy;
-      group.disabled = false;
-      if (current() && !hc.printSheet && message.children.length) message.focus();
+    }
+    print.disabled = false;
+    print.hidden = true;
+    const refresh = el("button", "一覧を読み直す", "text-button", {type: "button", onclick: reload});
+    draw();
+
+    function draw() {
+      message.replaceChildren(el("h4", title + "　" + first.visit_date));
+      if (separate.size) {
+        message.append(el("h5", "先に確かめる文書 " + separate.size + "件"));
+        for (const [row, details] of separate) {
+          message.append(el("section", null, "month-visit", el("b", identity(row)), ...details,
+            reportDocumentLink(row, "この報告書を開いて確かめる")));
+        }
+      }
+      if (ready.size) {
+        message.append(el("h5", "まとめて印刷する文書 " + ready.size + "件"));
+        for (const [row, review] of ready) {
+          message.append(el("p", identity(row)), ...documentReview.details(row, review));
+        }
+        const send = el("button", ready.size + "件を印刷する", "button button-primary", {type: "button"});
+        send.onclick = () => submit(send);
+        message.append(el("p", DOCUMENT_PRINT_NOTE, "hc-quiet"), send);
+      }
+      message.append(refresh);
+      message.focus();
+    }
+
+    async function submit(send) {
+      const panel = group.closest(".report-outputs");
+      if (!active() || !panel || panel.dataset.busy || !send.isConnected || !ready.size || hc.printSheet) return;
+      const batch = [...ready.keys()];
+      const documents = batch.map(row => ({...outputBody(row), expected_check: ready.get(row).digest}));
+      panel.dataset.busy = "true";
+      group.disabled = true;
+      const progress = el("p", "出力を記録しています…");
+      message.append(progress);
+      try {
+        const answer = await hcPost("document.output-bundle", {documents},
+          {quiet: true, verify: data => matches(batch, data)});
+        if (!active()) return;
+        if (!matches(batch, answer)) throw Object.assign(new Error(), {code: "outcome_unknown"});
+        const papers = answer.records.map(record => documentPaper(record));
+        for (const row of batch) {
+          const check = checks[rows.indexOf(row)];
+          check.checked = false;
+          check.parentElement.querySelector("small").textContent = "出力の記録あり";
+        }
+        ready.clear();
+        update();
+        send.remove();
+        progress.textContent = batch.length + "件の出力を記録しました。";
+        showPrintPreview(title, refresh, ...papers);
+      } catch (error) {
+        if (!active()) return;
+        const row = batch[error.batchIndex - 1];
+        if (row && ["version_conflict", "check_required"].includes(error.code)) {
+          ready.delete(row);
+          separate.set(row, [el("p", error.code === "version_conflict" ? "文書または点検結果が変わりました。今回の出力は取り消されました。" :
+            "点検の指摘を確かめてください。今回の出力は取り消されました。")]);
+          draw();
+        } else {
+          ready.clear();
+          send.remove();
+          unknown = error.code === "outcome_unknown";
+          if (unknown) for (const check of checks) check.disabled = true;
+          progress.textContent = (row ? identity(row) + "　" : "") + (error.code === "outcome_unknown" ?
+            "出力の記録を確認できません。再操作の前に読み直してください。" : documentProblem(error));
+          message.focus();
+        }
+      } finally {
+        delete panel.dataset.busy;
+        group.disabled = false;
+      }
     }
   };
   return group;

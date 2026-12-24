@@ -480,7 +480,7 @@ def _safe_log(row, meta):
         if meta.get("supersede_reason") in cloud_usage_record.SUPERSEDE_REASONS:
             result["supersede_reason"] = meta["supersede_reason"]
         return result
-    for key, allowed in (("route", policy.ROUTES), ("model", tuple({model for model, _ in policy.PRICE_DEFINITIONS})),
+    for key, allowed in (("route", policy.accounted_routes()), ("model", tuple({model for model, _ in policy.PRICE_DEFINITIONS})),
                          ("disposition", _DISPOSITIONS)):
         if meta.get(key) in allowed:
             result[key] = meta[key]
