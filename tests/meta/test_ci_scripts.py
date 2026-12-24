@@ -300,6 +300,21 @@ def test_mine_gates_requires_test_definitions_instead_of_text(monkeypatch, tmp_p
     assert mg.test_names() == {"test_synthetic_real", "test_synthetic_method"}
 
 
+def test_mine_gates_wanted_filters_without_false_positives(monkeypatch, tmp_path):
+    mg = _load("ci_mine_wanted", "ci/mine_gates.py")
+    (tmp_path / "test_decoy.py").write_text(
+        '# def test_only_comment(): pass\n'
+        'msg = "test_only_string"\n')
+    (tmp_path / "test_real.py").write_text(
+        "async def test_async_hit(): pass\n"
+        "class TestBox:\n"
+        "    def test_method_hit(self): pass\n")
+    monkeypatch.setattr(mg, "TESTS", tmp_path)
+    assert mg.test_names(set()) == set()
+    wanted = {"test_only_comment", "test_only_string", "test_async_hit", "test_method_hit", "test_absent"}
+    assert mg.test_names(wanted) == {"test_async_hit", "test_method_hit"}
+
+
 @pytest.mark.parametrize(("relative", "source", "allowed"), [
     ("mcs_discord/cards.py", "def make():\n import discord\n return discord.ui.View()\n", True),
     ("mcs_discord/cards.py", "def make():\n import discord\n return discord.Embed(description='synthetic')\n", True),

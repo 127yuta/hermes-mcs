@@ -60,14 +60,33 @@ def gate_registry() -> set[str]:
     return set(re.findall(r'"([a-z_]+)"\s*:', m.group(1))) if m else set()
 
 
-def test_names() -> set[str]:
-    names = set()
+def test_names(wanted: set[str] | None = None) -> set[str]:
+    """Test functions defined under tests/; with ``wanted``, only those names.
+
+    A file is parsed only when its text contains a wanted name not found yet, and
+    only a definition counts. A name still missing is looked up in every file."""
+    if wanted is not None and not wanted:
+        return set()
+    names: set[str] = set()
+    skipped: list[Path] = []
     for path in TESTS.rglob("test_*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        names.update(node.name for node in ast.walk(tree)
-                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                     and node.name.startswith("test_"))
-    return names
+        text = path.read_text(encoding="utf-8")
+        if wanted is not None and not any(name in text for name in wanted - names):
+            skipped.append(path)
+            continue
+        names |= _defined_tests(path, text)
+    if wanted is None:
+        return names
+    if wanted - names:
+        for path in skipped:
+            names |= _defined_tests(path, path.read_text(encoding="utf-8"))
+    return names & wanted
+
+
+def _defined_tests(path: Path, text: str) -> set[str]:
+    return {node.name for node in ast.walk(ast.parse(text, filename=str(path)))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")}
 
 
 def heatmap() -> None:
@@ -87,7 +106,11 @@ def main() -> int:
         if MANIFEST.exists() else {"incidents": {}}
     entries = manifest.get("incidents", {})
     gates = gate_registry()
-    tests = test_names()
+    tests = test_names({
+        name for iid in ids["defects"]
+        for name in (entries.get(iid, {}).get("tests") or ())
+        if isinstance(name, str)
+    })
     problems: list[str] = []
 
     print("## defect incidents (require coverage)")
