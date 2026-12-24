@@ -1310,6 +1310,16 @@ llama_qwen4_ready() {
     [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && { [ "$2" -gt 1 ] || { [ "$2" -eq 1 ] && [ "$3" -ge 1 ]; }; }; }
 }
 
+# Newer llama.cpp builds map -lv 2 to warning and 3 to info (default 3).
+# Older builds treat 0 as INFO/WARN/ERROR and 1+ as debug (which can log prompts),
+# so -lv 2 is added only when --help explicitly confirms both levels.
+llama_log_verbosity_warn_ready() {
+    _llv_help="$("$1" --help 2>&1)" || return 1
+    [ -n "$_llv_help" ] || return 1
+    printf '%s\n' "$_llv_help" | grep -qF "2: warning" \
+        && printf '%s\n' "$_llv_help" | grep -qF "3: info"
+}
+
 model_profile_is_qwen4() {
     case "$1" in qwen4-35b-a3b|qwen4-35b-a3b-*) return 0 ;; esac
     return 1

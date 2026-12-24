@@ -221,7 +221,11 @@ EOF_MODEL_SPECS
     # at its original place so its rendered plist stays byte-identical.
     SPEC_TYPE_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
     if model_profile_is_qwen4 "$MODEL_PROFILE"; then SPEC_TYPE_ARGS_XML=""; fi
-    export MODEL_EXTRA_ARGS_XML SPEC_TYPE_ARGS_XML
+    LOG_VERBOSITY_ARGS_XML=""
+    if llama_log_verbosity_warn_ready "$LLAMA_BIN"; then
+        LOG_VERBOSITY_ARGS_XML='    <string>-lv</string><string>2</string>'
+    fi
+    export MODEL_EXTRA_ARGS_XML SPEC_TYPE_ARGS_XML LOG_VERBOSITY_ARGS_XML
     sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
         -e "s|__PYTHON__|$(xml_sed "$MCS_PY")|g" \
         -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
@@ -230,8 +234,9 @@ EOF_MODEL_SPECS
         -e "s|__MODEL_NAME__|$(xml_sed "$MODEL_NAME")|g" \
         -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
         "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
-        | perl -ne 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // ""; $t = $ENV{SPEC_TYPE_ARGS_XML} // "" }
-            next if /^__SPEC_TYPE_ARGS__$/ && $t eq ""; s/^__SPEC_TYPE_ARGS__$/$t/; s/^__MODEL_EXTRA_ARGS__$/$x/; print' \
+        | perl -ne 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // ""; $t = $ENV{SPEC_TYPE_ARGS_XML} // ""; $v = $ENV{LOG_VERBOSITY_ARGS_XML} // "" }
+            next if /^__SPEC_TYPE_ARGS__$/ && $t eq ""; next if /^__LOG_VERBOSITY_ARGS__$/ && $v eq "";
+            s/^__SPEC_TYPE_ARGS__$/$t/; s/^__LOG_VERBOSITY_ARGS__$/$v/; s/^__MODEL_EXTRA_ARGS__$/$x/; print' \
         > "$LLAMA_PLIST.tmp"
     _changed=0
     if publish "$LLAMA_PLIST.tmp" "$LLAMA_PLIST"; then _changed=1; fi

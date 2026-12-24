@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "対応版の llama-server 起動設定に -lv 2（warning 以上）を付与",
+  "summary": "llama-server の --help で「2: warning」「3: info」の両方を確認できる版に限り、LaunchAgent の起動引数へ -lv 2 を追加して通常の info ログ（slot print_timing 等）によるログ書込みを大幅に減らします。古い版では引数を付けず、モデル比較の識別子からは -lv を除外して互換性を保ちます。",
+  "upgrade": "対応版の llama-server を利用する環境では、install.sh の実行により plist が1回更新され再起動待ちになります（毎日の定期再起動または手動再起動で反映されます）。",
+  "details": [
+    "install.sh に llama_log_verbosity_warn_ready を追加し、--help で 2: warning と 3: info の両方を確認できた場合のみ runtime.sh から -lv 2 を差し込むようにした。",
+    "llm_candidates.py で -lv / --log-verbosity 引数を候補識別子（_bind の settings）から除外し、過去のモデル比較結果が失効しないようにした。"
+  ],
+  "refs": [
+    "install.sh",
+    "deployment/install/runtime.sh",
+    "deployment/launchagents/ai.mcs.llamaserver.plist",
+    "mcs/llm/transport/llm_candidates.py"
+  ]
+}

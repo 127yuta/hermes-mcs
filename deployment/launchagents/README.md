@@ -9,7 +9,7 @@ cmd/cmd_int取込、抽出worker3本と接続を所有する。Hermes cronや個
 収集・常駐構成は **hermes cron（標準スケジューラ）8件 + services 所有の launchd 7件**（`sdc.enabled=false` なら6件。ほかに `install.sh` 所有の `org.mcs.recovery` と `mcs setup remote` 実行時の `ai.mcs.local-chat`）の
 ハイブリッド。別途、LLM サーバ常駐用の `ai.mcs.llamaserver.plist`
 （KeepAlive サーバであってジョブではない。install.sh 所有・stage 4 で
-配置）が同ディレクトリにある。
+配置。`llama-server --help` で `2: warning` と `3: info` の両方を確認できる版では `-lv 2` を付与する。判定は `install.sh` 実行時のみ行われるため、後から Homebrew 等で `llama.cpp` を入れ替えても plist は自動で変わらない）が同ディレクトリにある。
 
 下表がジョブ一覧の唯一の表（`docs/guides/INSTALLATION.md` §6 はここを参照する）。
 正本はコード — hermes cronは `mcs/core/scheduled_jobs.py` の `CRON_JOBS`、

@@ -232,6 +232,9 @@ echo "llama-server $*" >> "$STUB_LOG"
 if [ "$1" = "--version" ]; then
     echo "version: ${STUB_LLAMA_VERSION:-1.1.1} (build 12800, commit synthetic)" >&2
     echo "built with synthetic for Darwin arm64" >&2
+elif [ "$1" = "--help" ]; then
+    [ -z "$STUB_LLAMA_HELP_FAIL" ] || exit 1
+    [ -z "$STUB_LLAMA_HELP" ] || printf '%s\\n' "$STUB_LLAMA_HELP"
 fi
 exit 0
 """,

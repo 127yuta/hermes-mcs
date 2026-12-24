@@ -874,3 +874,11 @@ def test_the_remaining_reasons_a_plan_stops_are_registered_codes(host, monkeypat
     refused("baseline_missing", lc.plan, chosen)
     (host.root / "profile.json").write_text("{")
     refused("profile_unreadable", lc.plan, chosen)
+
+
+def test_strip_llama_log_verbosity_preserves_candidate_identity():
+    base = ["-m", "/tmp/model.gguf", "--port", "8080", "--cache-ram", "0"]
+    assert lc._strip_llama_log_verbosity([*base, "-lv", "2"]) == base
+    assert lc._strip_llama_log_verbosity([*base, "--log-verbosity", "2"]) == base
+    assert lc._strip_llama_log_verbosity([*base, "-lv=2"]) == base
+    assert lc._strip_llama_log_verbosity([*base, "--log-verbosity=2"]) == base
