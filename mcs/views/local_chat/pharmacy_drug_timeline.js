@@ -221,25 +221,32 @@ function dtEventEntries(view) {
     ...(data.prep_changes || []).filter(change => inside(change.date)).map(change => [change.date, 2, dtPrepWords(change)]),
   ].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]);
 }
-function dtEvents(view) {
+// The lines of the list and the notes under it, as words: drawn by dtEvents and counted by dtPrintHeight alike.
+const dtEventLines = view => dtEventEntries(view).map(([day, , text]) => `${longDay(day)}　${text}`);
+const dtCauseLines = view => (view.data.causes || []).map(cause => {
+  const rx = view.byId.get(cause.prescription_id);
+  return `${rx ? longDay(rx.issued_on) + "の処方" : "処方"} ← ${dtCauseName(view, cause)}（結んだ人 ${cause.created_by_name || "不明"}）`;
+});
+function dtEventNotes(view, listed) {
   const {data} = view;
-  const events = dtEventEntries(view);
+  const notes = [];
+  if (!listed && !data.prep_unreadable && dtInquiriesReach(data.inquiries_through, view.to)) {
+    notes.push(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
+  }
+  if (data.inquiries_through) notes.push(el("p", dtInquiriesCut(data.inquiries_through), "hc-quiet"));
+  if (data.prep_state === "more") notes.push(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
+  if (data.prep_unreadable) notes.push(rxPrepWarning(data.prep_unreadable));
+  return notes;
+}
+function dtEvents(view) {
+  const events = dtEventLines(view), causes = dtCauseLines(view);
   const box = el("section", null, "dt-events");
   box.append(el(view.printing ? "h2" : "h4", "訪問・照会・調剤方法の変更"));
-  if (events.length) box.append(el("ul", null, "", events.map(([day, , text]) => el("li", `${longDay(day)}　${text}`))));
-  else if (!data.prep_unreadable && dtInquiriesReach(data.inquiries_through, view.to)) {
-    box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
-  }
-  if (data.inquiries_through) box.append(el("p", dtInquiriesCut(data.inquiries_through), "hc-quiet"));
-  if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
-  if (data.prep_unreadable) box.append(rxPrepWarning(data.prep_unreadable));
-  const causes = data.causes || [];
+  if (events.length) box.append(el("ul", null, "", events.map(text => el("li", text))));
+  box.append(...dtEventNotes(view, events.length > 0));
   if (causes.length) {
     box.append(el(view.printing ? "h2" : "h4", "変化のきっかけ（薬剤師が結んだもの）"));
-    box.append(el("ul", null, "", causes.map(cause => {
-      const rx = view.byId.get(cause.prescription_id);
-      return el("li", `${rx ? longDay(rx.issued_on) + "の処方" : "処方"} ← ${dtCauseName(view, cause)}（結んだ人 ${cause.created_by_name || "不明"}）`);
-    })));
+    box.append(el("ul", null, "", causes.map(text => el("li", text))));
   }
   return box;
 }
@@ -445,16 +452,16 @@ function dtOnDay(view) {
   box.append(label, out);
   return box;
 }
-function dtLegendList() {
-  const items = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
+const DT_LEGEND = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
     ["未確定", "薬剤師が服用期間をまだ確定していない処方"],
     ["臨時", "臨時の処方"], ["頓・外・注・他", "期間を数えない薬（処方日に置く）"], ["終わり不明", "終わりの日を計算できない処方"],
     ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"],
     ["⇄切替", "同じ薬の続きとして結んだ別の薬に切り替わった"], ["記録なし（破線）", "処方の記録が無い期間"],
     ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問（目的は一覧に。未入力は「目的は未記入」）"],
     ["照・提", "疑義照会・処方提案を伝えた日（結果が確定したかは一覧に）"], ["調", "調剤方法が変わった日（理由は一覧に）"]];
+function dtLegendList() {
   const list = el("dl", null, "kv dt-legend");
-  for (const [mark, meaning] of items) list.append(el("dt", mark), el("dd", meaning));
+  for (const [mark, meaning] of DT_LEGEND) list.append(el("dt", mark), el("dd", meaning));
   return list;
 }
 function dtLegend() {
@@ -463,21 +470,32 @@ function dtLegend() {
   return box;
 }
 // The sheet is drawn only from what the print write returned, after its output record was stored.
-// Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷): a drug row is as tall as its
-// lanes (14px each) or its name's lines (12px each; the name column holds 9 full-width characters a line, and a
-// name is never shortened, nor are the drugs a joined row names under it), plus 3px; the list under the legend takes 12px a line in two columns. One A4 landscape
-// sheet leaves about 523px for both, so more says that it takes a second sheet.
-const DT_PRINT_SPACE = 523, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9;
+// Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷), every text at 12px a line:
+// a drug row is as tall as its lanes (14px each) or its name's lines (the name column holds 9 full-width characters
+// a line, and a name is never shortened, nor are the drugs a joined row names under it), plus 3px; the legend is
+// four pairs a line, each as tall as its longer side (5 characters a line for the mark, 20 for its meaning); the
+// list takes its lines (48 characters each) in two columns, and the notes under it 100 characters a line. One A4
+// landscape sheet leaves about 571px for these, so more says that it takes a second sheet.
+const DT_PRINT_SPACE = 571, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9, DT_PRINT_LIST_CHARS = 48,
+  DT_PRINT_NOTE_CHARS = 100, DT_PRINT_TERM_CHARS = 5, DT_PRINT_MEANING_CHARS = 20, DT_PRINT_HEADING = 14;
 // A full-width character takes one place, a half-width one (ASCII and half-width kana) half of one.
-const dtNameLines = name => Math.max(1, Math.ceil([...name || ""].reduce((sum, ch) => {
+const dtTextLines = (text, per) => Math.max(1, Math.ceil([...text || ""].reduce((sum, ch) => {
   const code = ch.codePointAt(0);
   return sum + (code < 0x2000 || (code >= 0xff61 && code <= 0xff9f) ? 0.5 : 1);
-}, 0) / DT_PRINT_NAME_CHARS));
+}, 0) / per));
 function dtPrintHeight(view) {
+  const lines = (texts, per) => texts.reduce((sum, text) => sum + dtTextLines(text, per), 0);
   const rows = view.data.rows.reduce((sum, row) => sum + Math.max((row.lanes || 1) * DT_PRINT_LANE,
-    [row.name, ...dtRuns(view, row)].reduce((lines, text) => lines + dtNameLines(text), 0) * DT_PRINT_LINE) + 3, 0);
-  const listed = dtEventEntries(view).length + (view.data.causes || []).length;
-  return rows + Math.ceil(listed / 2) * DT_PRINT_LINE;
+    lines([row.name, ...dtRuns(view, row)], DT_PRINT_NAME_CHARS) * DT_PRINT_LINE) + 3, 0);
+  let legend = 0;
+  for (let at = 0; at < DT_LEGEND.length; at += 4) {
+    legend += Math.max(...DT_LEGEND.slice(at, at + 4).map(([mark, meaning]) =>
+      Math.max(dtTextLines(mark, DT_PRINT_TERM_CHARS), dtTextLines(meaning, DT_PRINT_MEANING_CHARS))));
+  }
+  const events = dtEventLines(view), causes = dtCauseLines(view);
+  const listed = Math.ceil(lines(events, DT_PRINT_LIST_CHARS) / 2) + Math.ceil(lines(causes, DT_PRINT_LIST_CHARS) / 2)
+    + lines(dtEventNotes(view, events.length > 0).map(note => note.textContent), DT_PRINT_NOTE_CHARS);
+  return rows + (legend + listed) * DT_PRINT_LINE + (causes.length ? DT_PRINT_HEADING : 0);
 }
 function dtPrintSheet(answer, patientId) {
   const data = answer.timeline;

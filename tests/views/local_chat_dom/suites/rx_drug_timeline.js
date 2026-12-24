@@ -740,6 +740,12 @@ async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const sheet = sandbox.dtPrintSheet(answer(dtData({rows: rows(long, 20)})), 1);
   assert.ok(note(sheet));
   assert.equal(findAll(sheet, node => node.tagName === "th" && node.textContent.startsWith(long)).length, 20, "no name is shortened");
+  // A long reason wraps in the list: sixteen short entries fit beside twenty short rows, the same with reasons of
+  // 200 characters do not.
+  const changes = reason => Array.from({length: 16}, (_, d) => ({...dtSample().prep_changes[1],
+    date: `2026-10-${String(d + 1).padStart(2, "0")}`, text: "BOX", reason}));
+  assert.ok(!note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20), prep_changes: changes("合成")})), 1)));
+  assert.ok(note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20), prep_changes: changes("合成の理由".repeat(40))})), 1)));
   // A joined row names each drug's run under its name, by the days its bars are drawn on; the runs count as lines.
   const label = vm.runInContext("dayLabel", sandbox);
   const switched = dtRow(DT_B, "合成薬B錠", [dtItem(11, 1, "2026-08-01", "2026-08-14"),

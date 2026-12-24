@@ -4079,12 +4079,14 @@ button.is-loading > .icon { display: none; }
   /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic with the fixed sizes below (the sheet count is
      checked in a browser separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title
      20px, patient line 14px, notes up to 24px, month head 16px, the absence/visit/inquiry/dispensing row 45px, legend
-     heading 14px, the legend in four columns (14 items, four lines) 48px, the list heading 14px: about 195px. That
-     leaves about 523px for the drug rows and the list (pharmacy_drug_timeline.js DT_PRINT_SPACE, which adds them up
-     and says when it takes a second sheet). A drug row is the larger of its lanes (14px each) and its name's lines
-     (12px each, 9 full-width characters a line in a 9em column at 7pt; a joined row also names each drug's run under
-     it), plus 3px of padding and border; 20 one-lane
-     rows with short names are 340px. A list line is 12px, in two columns. */
+     heading 14px, the list heading 14px: about 147px. That leaves about 571px for the drug rows, the legend and the
+     list (pharmacy_drug_timeline.js DT_PRINT_SPACE, which adds them up and says when it takes a second sheet). Every
+     text is 12px a line. A drug row is the larger of its lanes (14px each) and its name's lines (9 full-width
+     characters a line in a 9em column at 7pt; a joined row also names each drug's run under it), plus 3px of
+     padding and border; 20 one-lane rows with short names are 340px. The legend is four pairs a line, a 5.5em mark
+     (5 characters a line) and its meaning (about 20 at 7pt in the rest of a quarter of the 277mm width): its 13
+     items take 7 lines. The list is in two columns of about 48 characters at 7.5pt; the notes under it take the
+     full width, about 100 characters a line. */
   .dt-print .dt-grid tbody th, .dt-print .dt-grid thead th:first-child { width: 9em; padding: 1px 2px; font-size: 7pt; line-height: 12px; white-space: normal; overflow-wrap: anywhere; }
   .dt-print .dt-print-drug { display: block; font-weight: 400; }
   .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
@@ -4104,7 +4106,8 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-events ul { columns: 2; column-gap: 6mm; }
   .dt-print .dt-today { display: none; }
   .dt-print .dt-print-head { margin-bottom: 4px; }
-  .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, auto 1fr); gap: 0 2mm; font-size: 7pt; }
+  .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, 5.5em 1fr); gap: 0 2mm; font-size: 7pt; line-height: 12px; }
+  .dt-print .dt-legend dt, .dt-print .dt-legend dd { margin: 0; overflow-wrap: anywhere; }
 }
 
 .note-memo-draft, .note-memo-options, .note-memo-item { display: grid; gap: 8px; min-width: 0; }
