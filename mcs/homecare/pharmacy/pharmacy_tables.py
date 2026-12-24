@@ -8,6 +8,7 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
     "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
     "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
@@ -78,6 +79,7 @@ BACKUP_TABLES = {
     "pharmacy_usage_presets": 25,
     "pharmacy_rx_receipts": 31,
     "pharmacy_inquiries": 32,
+    "pharmacy_residual_uses": 35,
     "pharmacy_residual_items": 34,
     "pharmacy_residual_checks": 34,
 }

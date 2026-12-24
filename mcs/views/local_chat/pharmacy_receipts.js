@@ -25,7 +25,7 @@ function rxPaperAction(label, build) {
   return el("div", null, "", add.button, add.area);
 }
 
-function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
+function rxPaperForm(label, op, spec, defaults, reload, request, context = [], preview = null) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => field(s, defaults[s[0]], "rx-paper")));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -49,19 +49,28 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
     }
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
-    return actions.submit({op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
+    const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       review: {title: "記録内容の確認", fields, accept: label},
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
-        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
+        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)};
+    return actions.submit(preview ? async () => {
+      try {
+        fields.push(...await preview(body));
+        return decision;
+      } catch (error) {
+        return {notice: error.message, stale: error.code === "version_conflict"};
+      }
+    } : decision);
   };
   return form;
 }
 
-async function rxPaperChoices(patient, visits = false) {
+async function rxPaperChoices(patient, visits = false, versions = null) {
   const data = await api(visits ? "hc/visits" : "hc/pharmacy/prescriptions", {patient});
   if (data.items.some(row => row.patient_id !== patient)) throw new Error("患者を照合できませんでした。");
   const choices = {"": "選択してください"};
   for (const row of data.items.filter(r => visits ? r.status !== "cancelled" : r.voided_at == null).slice(0, 10)) {
+    if (versions) versions.set(row.prescription_id, row.version);
     if (visits) choices[row.visit_id] = [row.visit_date, row.start_time, row.staff_name].filter(Boolean).join(" ");
     else choices[row.prescription_id] = [pharmacyRxLabel(row), row.department, row.prescriber,
       row.lines?.[0]?.drug_name].filter(Boolean).join(" ");

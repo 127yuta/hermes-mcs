@@ -66,6 +66,7 @@ def test_drug_identity_and_patient_scope(world, coded):
         values.update(code_system="synthetic", drug_code="S001")
     row = write(db, actor, "save", values=values)
     assert row["quantity"] is None and not row["reuse"]
+    assert pharmacy_api.read(db, "residuals", {"patient": pid, "visit": visit})["check"]["state"] == "unchecked"
     with pytest.raises(ValueError, match="version_conflict"):
         write(db, actor, "save", values={**values, "drug_name": "合成別名" if coded else "合成薬A"})
     with pytest.raises(ValueError, match="invalid_fields"):
