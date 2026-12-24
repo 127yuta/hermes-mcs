@@ -50,8 +50,15 @@ _ROW_COLUMNS = "artifact_id,kind,project_id,message_id,model,meta,created_at"
 _TEXT_ID = " AND json_type(meta,'$.reservation_id')='text'"
 
 
-DEFAULT_ROUTES = ("patient_context", "reextract", "semantic_backlog")
-ROUTES = (*DEFAULT_ROUTES, "homecare")
+ROUTES = ("patient_context", "reextract", "semantic_backlog")
+
+
+def accounted_routes():
+    """Every use whose cloud requests are reserved and counted: the pipeline's own, and the care register's.
+
+    Not a constant beside ROUTES: the candidate fingerprint reads the constants of this module, and a use that
+    never produces a fact must not stop approved installations until they approve again."""
+    return (*ROUTES, "homecare")
 
 
 OPENAI_PRICE_VERSION = openai_client.PRICE_VERSION
@@ -434,7 +441,7 @@ def _reserve_valid(meta, row):
             or meta.get('logical_target_id') is not None and (type(meta['logical_target_id']) is not int
                 or meta['logical_target_id'] <= 0 or meta['logical_target_id'] != row['message_id'])
             or row["model"] != model
-            or meta.get("route") not in ROUTES
+            or meta.get("route") not in accounted_routes()
             or not definition["legacy_reservation"] and "input_bound" not in meta
             or type(meta.get("project_id")) is not int or meta["project_id"] <= 0
             or meta["project_id"] != row["project_id"]
