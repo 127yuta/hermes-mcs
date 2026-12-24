@@ -56,6 +56,29 @@ class EvidenceChecks:
             item.pop(key, None)
         item["unverified"] = True
 
+    def unsupported(self, item, key, *, nullable=False):
+        """Remove an optional attribute its clause does not state. The item's own
+        owner, time and polarity were settled separately, so it stays as verified
+        as it was; the removed value is counted like any other unconfirmed one."""
+        self.attr(item[key])
+        if nullable:
+            item[key] = None
+        else:
+            item.pop(key, None)
+
+    def request_period(self, assertion):
+        """The period of a request's sentence. A request or question is often worded
+        as a question (〜お願いできますか？); that question mark alone does not leave
+        the period unknown, while a hedge or condition in the sentence still does."""
+        period = clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1]
+        if period != "unknown":
+            return period
+        stop = re.search(r"[。！？!?;；\n]", self.body[assertion[2]:])
+        if stop is None or stop[0] not in "？?":
+            return period
+        mark = assertion[2] + stop.start()
+        return clinical_scope.source_axes(self.body[:mark] + "。" + self.body[mark + 1:], assertion[1], assertion[2])[1]
+
     def assertion(self, item, surfaces=(), *, request=False, sender=None, medication=False):
         """Locate one target assertion inside its exact evidence, never another item's clause."""
         quote = item.get("evidence")

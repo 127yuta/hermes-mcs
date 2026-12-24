@@ -260,7 +260,7 @@ class Validator(EvidenceChecks):
                     for key in ("dose", "freq", "route", "prn"):
                         if item.get(key) is not None and not clinical_medication_text.medication_attribute_supported(
                                 key, item[key], attribute_source if key == "dose" else assertion[0], surface=item["name"]):
-                            self.uncertain(item, key, nullable=key == "dose")
+                            self.unsupported(item, key, nullable=key == "dose")
                             if key == "dose" and clinical_medication_text.medication_dose_unrecorded(attribute_source, surface=item["name"]):
                                 self.drop_reason(f"meds[{index}].doseは本文の用量未記載と矛盾します。製品規格を服用量へ転記しないでください。")
                     if m.get("prn") is False and not clinical_medication_text.medication_attribute_supported(
@@ -484,14 +484,14 @@ class Validator(EvidenceChecks):
                         re.escape(recipient) + r"(?:さん|様)?(?:へ|に|宛|まで|[、,])", quote):
                     self.uncertain(item, "to", nullable=True)
                 sender = _clean_text(r.get("from"), 30)
-                if sender:
+                if sender and sender != "不明":
                     if re.search(re.escape(sender) + r"(?:さん|様)?(?:から|より|が|は)", quote):
                         item["from"] = sender
                     else:
                         item["unverified"] = True
                 cond = _clean_text(r.get("condition"), 60)
                 inner = locate_quote_span(quote, cond, dashes=True) if cond else None
-                phase = clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1]
+                phase = self.request_period(assertion)
                 if inner is not None:
                     item["condition"] = quote[inner[0]:inner[1]]
                 elif cond:
