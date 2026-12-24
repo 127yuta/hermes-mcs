@@ -3,20 +3,12 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line as rx_line
 import pharmacy_usage as usage
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def test_retired_free_text_routes_reject_even_formerly_valid_input(db):

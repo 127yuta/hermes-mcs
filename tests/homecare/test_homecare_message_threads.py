@@ -15,7 +15,6 @@ import homecare_store
 import homecare_tasks
 import local_chat_homecare as hc
 from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient, staff
-from homecare_notification_testkit import db as db  # noqa: F401
 
 
 def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):

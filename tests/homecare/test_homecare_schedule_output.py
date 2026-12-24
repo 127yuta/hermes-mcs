@@ -23,13 +23,6 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-06-16"
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _staff(db, actor=None, name="合成 薬剤師"):
     return records.create(db, "staff", {"name": name, "qualifications": ["pharmacy.pharmacist"]},
                           actor=actor, registry=REGISTRY)["staff_id"]

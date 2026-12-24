@@ -7,17 +7,14 @@ import homecare_facilities
 import homecare_organizations as organizations
 import homecare_records
 import homecare_store
+import homecare_testkit
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": []}, actor=None, registry=REGISTRY)["staff_id"]
-    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
-    yield db, actor, pid
-    db.close()
+def world(db):
+    return db, *homecare_testkit.staff_and_patient(db, name="合成 職員", qualifications=())
 
 
 def test_picker_does_not_request_other_patients_or_reuse_facility_rows(world, monkeypatch):

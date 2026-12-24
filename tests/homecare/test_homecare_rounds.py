@@ -20,13 +20,6 @@ DAY = "2026-11-24"
 KIND = "pharmacy.home_visit"
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _write(db, op, body, actor):
     return homecare_api.write(db, op, {**body, "actor": actor}, registry=REGISTRY, allowed=None, mcs_patients=list)
 

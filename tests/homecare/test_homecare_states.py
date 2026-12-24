@@ -67,13 +67,6 @@ def test_a_malformed_or_foreign_table_is_refused(name, table):
 
 
 @pytest.fixture
-def db(tmp_path):
-    conn = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield conn
-    conn.close()
-
-
-@pytest.fixture
 def planned(db):
     """An actor and a planned visit; the kind needs no qualification."""
     actor = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]

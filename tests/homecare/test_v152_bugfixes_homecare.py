@@ -18,8 +18,7 @@ ROOMS = [{"project_id": 11, "patient_name": "合成 内", "project_type": "patie
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     inside = records.create(db, "patient", {"name": "合成 内", "phone": "0"},
@@ -28,8 +27,7 @@ def world(tmp_path):
                              actor=actor, registry=REGISTRY)["patient_id"]
     links.link(db, inside, 11, actor=actor)
     links.link(db, outside, 12, actor=actor)
-    yield db, actor, inside, outside
-    db.close()
+    return db, actor, inside, outside
 
 
 def test_pharmacy_sources_restricted_launch_hides_out_of_scope_sources_and_candidates(world):

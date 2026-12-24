@@ -6,18 +6,10 @@ import pytest
 import homecare_catalog
 import homecare_notices as notices
 import homecare_records as records
-import homecare_store
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = time.strftime("%Y-%m-%d", time.localtime())
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _setup(db):

@@ -8,6 +8,7 @@ import homecare_catalog
 import homecare_links
 import homecare_records
 import homecare_store
+import homecare_testkit
 import homecare_visits
 import pharmacy_counting
 
@@ -15,18 +16,8 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def db(tmp_path):
-    conn = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield conn
-    conn.close()
-
-
-@pytest.fixture
 def world(db):
-    actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
-                                    actor=None, registry=REGISTRY)["staff_id"]
-    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
-    return actor, pid
+    return homecare_testkit.staff_and_patient(db, name="合成 職員")
 
 
 def test_defaults_and_write_with_version(db, world):

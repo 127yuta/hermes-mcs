@@ -24,13 +24,6 @@ ACTUAL = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 MIGRATION = "0049_visit_actual_times.sql"
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _staff(db, actor=None, name="合成 薬剤師"):
     return records.create(db, "staff", {"name": name, "qualifications": ["pharmacy.pharmacist"]},
                           actor=actor, registry=REGISTRY)["staff_id"]

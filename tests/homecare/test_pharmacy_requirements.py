@@ -13,14 +13,12 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                                     actor=None, registry=REGISTRY)["staff_id"]
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0",
                                                   "address": "合成市合成町1-2-3"}, actor=actor, registry=REGISTRY)["patient_id"]
-    yield db, actor, pid
-    db.close()
+    return db, actor, pid
 
 
 def _done_visit(db, actor, pid, day, kind="pharmacy.home_visit"):

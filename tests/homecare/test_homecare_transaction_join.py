@@ -3,18 +3,8 @@ import sqlite3
 
 import pytest
 
-import homecare_catalog
 import homecare_store
 from homecare_store import transaction
-
-REGISTRY = homecare_catalog.registry(["pharmacy"])
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _insert_staff(db, name):

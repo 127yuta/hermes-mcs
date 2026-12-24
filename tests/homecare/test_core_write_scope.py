@@ -36,8 +36,7 @@ def _jpeg():
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     patients = {}
@@ -47,8 +46,7 @@ def world(tmp_path):
                                        actor=actor, registry=REGISTRY)["patient_id"]
     links.link(db, patients["inside"], 11, actor=actor)
     links.link(db, patients["outside"], 12, actor=actor)
-    yield db, actor, patients
-    db.close()
+    return db, actor, patients
 
 
 def _write(db, op, body, allowed):

@@ -7,8 +7,11 @@ comes from the fully synthetic evaluation fixture.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import homecare_absences
 import homecare_catalog
@@ -27,8 +30,23 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 FIXTURE_PATH = Path(__file__).resolve().parents[2] / "evaluation" / "v150_homecare" / "facility_synthetic.json"
 
 
+@cache
+def _empty_ledger():
+    """Run the real migrations once per worker. Closing checkpoints the empty WAL database."""
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "homecare.db"
+        homecare_store.connect(path, REGISTRY.modules).close()
+        return path.read_bytes()
+
+
 def connect(path):
-    """Open a temporary home-care ledger with the core and pharmacy migrations applied."""
+    """Copy only the empty schema. Existing files still go through the normal upgrade path."""
+    path = Path(path)
+    if not path.exists():
+        data = _empty_ledger()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+            stream.write(data)
     return homecare_store.connect(path, REGISTRY.modules)
 
 
@@ -45,6 +63,13 @@ def staff(db, actor, name="合成 事務", codes=("core.clerk",), **values):
 def patient(db, actor, **values):
     return records.create(db, "patient", {"name": "合成 花子", "kana": "ゴウセイ ハナコ", "phone": "000-0000-0000", **values},
                           actor=actor, registry=REGISTRY)
+
+
+def staff_and_patient(db, *, name="合成 薬剤師", qualifications=("pharmacy.pharmacist",)):
+    """The pharmacy tests use a patient with only the minimum registration fields."""
+    actor = first_staff(db, name=name, qualifications=list(qualifications))["staff_id"]
+    pid = records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    return actor, pid
 
 
 def old_row(db, table, **values):

@@ -42,13 +42,6 @@ staff = homecare_testkit.staff
 patient = homecare_testkit.patient
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refused():
     with pytest.raises(ValueError, match="namespace"):
         homecare_modules.Module("nursing", "訪問看護", qualifications={"pharmacy.pharmacist": "薬剤師"})

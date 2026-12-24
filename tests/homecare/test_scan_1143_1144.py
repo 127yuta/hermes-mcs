@@ -6,7 +6,6 @@ import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
 
 import homecare_notifications
 import homecare_tasks
@@ -15,13 +14,6 @@ import local_chat_homecare as hc
 import local_chat_notifications
 
 import homecare_testkit as kit
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = kit.connect(tmp_path / "homecare.db")
-    yield connection
-    connection.close()
 
 
 def _tenant(db):

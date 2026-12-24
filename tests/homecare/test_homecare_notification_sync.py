@@ -14,7 +14,6 @@ import homecare_store
 import homecare_tasks
 import local_chat_homecare as hc
 from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant
-from homecare_notification_testkit import db as db  # noqa: F401
 
 
 def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_path):
