@@ -11,6 +11,7 @@ import backup_evidence
 import homecare_backup_tables
 import homecare_modules
 import homecare_store
+import homecare_tables
 import local_backup
 import mcs_backup as backup
 import mcs_restore
@@ -54,7 +55,9 @@ def _resumed_grouped_restore(world, tmp_path, name):
 def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     snapshot, _source, _attachment, policy = world
+    original = backup.file_sha256(paired)
     receipt = _create(world)
+    assert backup.file_sha256(paired) == original
     inner = _read_v3_inner(Path(receipt["bundle"]), Path(world[3].scratch_dir))
 
     assert receipt["format_version"] == 3
@@ -66,7 +69,7 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
         "homecare_files_included": False,
         "homecare_files_status": "unsupported_format_absent"}
     assert [member["role"] for member in inner["members"]] == ["ledger", "homecare", "attachment"]
-    assert inner["members"][1]["sha256"] == backup.file_sha256(paired)
+    assert inner["members"][1]["sha256"] == receipt["member_sha256"]["homecare"]
     assert receipt["format_version"] == 3
     assert receipt["group_generation"] == "20261003"
 
@@ -77,7 +80,8 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
     assert report["backup_format"] == 3
     assert report["group"]["generation"] == "20261003"
     assert backup.file_sha256(target / "ledger.db") == backup.file_sha256(snapshot)
-    assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
+    assert backup.file_sha256(target / "homecare.db") == receipt["member_sha256"]["homecare"]
+    assert backup_evidence.homecare_inventory_snapshot(target / "homecare.db") == backup_evidence.homecare_inventory_snapshot(paired)
     drill = json.loads((target / "drill.json").read_text())
     assert set(drill) == {"v", "sha256", "plain_sha256", "verified_at", "inventory",
                           "restore_pending", "attachment_payloads_included", "backup_format"}
@@ -102,7 +106,8 @@ def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkey
 
     assert report["backup_format"] == 3
     assert backup.file_sha256(target / "ledger.db") == backup.file_sha256(snapshot)
-    assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
+    assert backup.file_sha256(target / "homecare.db") == receipt["member_sha256"]["homecare"]
+    assert backup_evidence.homecare_inventory_snapshot(target / "homecare.db") == backup_evidence.homecare_inventory_snapshot(paired)
     restore_report = json.loads((target / "restore.json").read_text())
     assert set(restore_report) == {"v", "sha256", "plain_sha256", "verified_at", "inventory",
                                    "restore_pending", "attachment_payloads_included", "backup_format"}
@@ -702,3 +707,59 @@ def test_fixed_external_snapshot_fails_closed_when_state_evidences_homecare(worl
     report = backup_evidence.plan(policy_path, snapshot=str(fixed), state_dir=str(state_root))
     assert report["status"] == "blocked"
     assert "backup_homecare_pair_required" in report["blockers"]
+
+
+def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monkeypatch, tmp_path):
+    from contextlib import closing
+    import homecare_catalog
+    import homecare_records as records
+    import homecare_visits as visits
+
+    live, paired = _paired_homecare(world, monkeypatch)
+    registry = homecare_catalog.registry(["pharmacy"])
+    marker = "合成外部除外文字列" * 200
+    with closing(homecare_store.connect(live, registry.modules)) as db:
+        actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=None, registry=registry)["staff_id"]
+        patient = records.create(db, "patient", {"name": "合成 患者", "kana": "ゴウセイ カンジャ", "phone": "000-0000-0000"}, actor=actor,
+                                 registry=registry)["patient_id"]
+        visit = visits.create(db, registry, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                              "visit_date": "2026-10-03", "start_time": "09:00"}, actor=actor)["visit_id"]
+        consent = db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,actor,"
+                             "created_at) VALUES(?,1,'2026-10-03','self','agreed',?,1)", (patient, actor)).lastrowid
+        for index, state in enumerate(("ready", "running", "queued", "failed")):
+            key = db.execute("INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,"
+                             "storage_key,created_at,updated_at,delete_after) VALUES(?,?,?,?,'2026-10-03',?,'sealed',?,1,1,2)",
+                             (visit, patient, consent, actor, "a" * 32, f"{index:032x}")).lastrowid
+            db.execute("INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,"
+                       "updated_at) VALUES(?,1,?,?,?,1,1)", (key, "0" * 64, state, int(index == 0)))
+            if index == 0:
+                db.execute("INSERT INTO visit_transcript_segments VALUES(?,0,0,16000,?)", (key, marker))
+        # Every new transcript detail table must declare its offsite policy.
+        detail = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                  if name != "visit_transcripts" and (name.startswith("visit_transcript") or any(
+                      fk[2] == "visit_transcripts" for fk in db.execute(f'PRAGMA foreign_key_list("{name}")')))}
+        assert detail == set(homecare_tables.OFFSITE_EXCLUDED)
+    paired.unlink()
+    assert local_backup.daily_homecare_backup() is None
+    original = paired.read_bytes()
+    needle = marker[:40].encode()
+    assert needle in original
+    receipt = _create(world)
+    assert paired.read_bytes() == original
+    policy = world[3]
+    drill = Path(policy.scratch_dir) / "no-transcript"
+    report = backup.verify(receipt["bundle"], receipt["sha256"], policy, lambda: KEY, drill_destination=str(drill))
+    member = report["members"][1]
+    assert member["inventory"]["counts"]["visit_transcript_segments"] == 0
+    parent = tmp_path / "offsite-restore"
+    parent.mkdir(mode=0o700)
+    backup.restore(receipt["bundle"], receipt["sha256"], policy, lambda: KEY, destination=str(parent / "data"))
+    for path in (drill / "homecare.db", parent / "data/homecare.db"):
+        assert path.stat().st_size == member["size"]
+        assert backup.file_sha256(path) == member["sha256"] == receipt["member_sha256"]["homecare"]
+        assert needle not in path.read_bytes()
+        with closing(sqlite3.connect(path)) as restored:
+            assert restored.execute("SELECT DISTINCT state,segment_count FROM visit_transcripts").fetchall() == [
+                ("offsite_excluded", 0)]
+            assert restored.execute("PRAGMA freelist_count").fetchone()[0] == 0

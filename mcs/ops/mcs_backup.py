@@ -36,7 +36,7 @@ be repaired by this format. HMAC holders can forge snapshots.
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import replace
 import gzip
 import hashlib
@@ -65,6 +65,7 @@ from lifecycle_io import store_keychain  # noqa: E402
 import backup_evidence  # noqa: E402
 import backup_receipt_notice  # noqa: E402
 import held_restore  # noqa: E402
+import homecare_tables  # noqa: E402
 import attachment_payloads  # noqa: E402
 import cloud_s3  # noqa: E402
 import retention_prune  # noqa: E402
@@ -294,6 +295,29 @@ def _generation(path: Path, prefix: str) -> str:
     return match.group(1)
 
 
+def _offsite_homecare(plain: Path):
+    """Remove local-only rows and obsolete pages from the private copy, never the daily snapshot."""
+    inventory = backup_evidence.homecare_inventory_snapshot(plain)
+    excluded = homecare_tables.OFFSITE_EXCLUDED
+    present = [name for name in excluded if inventory["migrations"]["core"] >= homecare_tables.BACKUP_TABLES[name]]
+    if present:
+        with closing(sqlite3.connect(plain.as_uri() + "?mode=rw", uri=True)) as db:
+            # Never run a trigger supplied by a snapshot while removing private rows.
+            db.set_authorizer(lambda action, a, b, schema, origin: sqlite3.SQLITE_DENY if origin else sqlite3.SQLITE_OK)
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("PRAGMA secure_delete=ON")
+            with db:
+                for name in present:
+                    db.execute(f'DELETE FROM "{name}"')
+                    db.execute(excluded[name])
+            db.set_authorizer(None)
+            db.execute("VACUUM")
+        inventory = backup_evidence.homecare_inventory_snapshot(plain)
+        if any(inventory["counts"][name] != 0 for name in present):
+            raise backup_evidence.BackupError("backup_integrity_failed")
+    return file_sha256(plain), plain.stat().st_size, inventory
+
+
 def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
             passphrase_provider: Callable[[], bytes], *,
             homecare_snapshot: str | None = None,
@@ -324,8 +348,10 @@ def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
         homecare_inventory = None
         if grouped:
             homecare_plain = work / "homecare.db"
-            homecare_sha256, homecare_size = _copy_checked(homecare_source, homecare_plain)
-            homecare_inventory = backup_evidence.homecare_inventory_snapshot(homecare_plain)
+            _copy_checked(homecare_source, homecare_plain)
+            homecare_sha256, homecare_size, homecare_inventory = _offsite_homecare(homecare_plain)
+            if source_size + homecare_size > policy.max_snapshot_bytes:
+                raise backup_evidence.BackupError("backup_group_size_exceeded")
         attachment_members, attachment_copies = attachment_payloads.collect_attachment_payloads(
             plain, work, remaining_bytes=policy.max_snapshot_bytes - source_size - homecare_size)
         # v3 is the only new grouped format: its authenticated scope says exactly

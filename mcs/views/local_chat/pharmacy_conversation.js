@@ -126,6 +126,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     const value = result.value, chars = Array.from(memo?.body || "");
     if (conversation) {
       const states = {gap: "届かなかった区間があります", unprocessed: "文字にする前です", queued: "文字にする順番待ちです",
+        offsite_excluded: "この Mac の外のバックアップから戻したため、会話の文字はありません",
         running: "文字にしています", failed: "文字にできませんでした", recording: "録音中です"};
       if (value.incomplete) list.append(el("p", "録音の一部は文字になっていません。"));
       for (const issue of value.issues) list.append(el("p", recording(issue) + "　" + states[issue.state]));

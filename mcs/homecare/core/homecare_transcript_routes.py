@@ -16,7 +16,7 @@ from homecare_store import Conflict, audit, transaction
 
 PAGE = 100
 CLIP_SAMPLES = 10 * audio.SAMPLE_RATE
-_LISTED = ("ready", "silent")
+_LISTED = ("ready", "silent", "offsite_excluded")
 
 
 def _visit(db, params, ctx):

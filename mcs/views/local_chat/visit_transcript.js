@@ -14,6 +14,7 @@ const TRANSCRIPT_STATE = {
   unprocessed: "文字にする順番待ちです。",
   running: "文字にしています。",
   failed: "文字にできませんでした。訪問メモを入力できます。",
+  offsite_excluded: "この Mac の外のバックアップから戻したため、会話の文字はありません。",
   silent: "会話の声は見つかりませんでした。",
   recording: "録音中です。止めたあとで文字にします。",
 };
