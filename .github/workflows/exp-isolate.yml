@@ -1,0 +1,42 @@
+name: exp-isolate
+on:
+  push:
+    branches: [exp/ci-win-3]
+permissions:
+  contents: read
+concurrency:
+  group: exp-isolate
+  cancel-in-progress: true
+jobs:
+  isolate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+      - run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          .venv/bin/python -m compileall -q -j 0 --invalidation-mode checked-hash mcs adapters hermes_plugin lineworks_adapter mcs_standalone ci scripts deployment
+          mkdir -p "$RUNNER_TEMP/iso"
+          find tests integration \( -name 'test_*.py' -o -name '*_test.py' \) | grep -v '^integration/test_hermes_' | sort | awk 'NR % 6 == ${{ matrix.part }}' > "$RUNNER_TEMP/list"
+          wc -l "$RUNNER_TEMP/list"
+          export MCS_TEST_PARALLEL=4
+          xargs -P 4 -n 1 bash exp/one.sh < "$RUNNER_TEMP/list" | tee "$RUNNER_TEMP/iso/summary.txt"
+          echo "--- 失敗した件数"; grep -cE '^ISO [^05] ' "$RUNNER_TEMP/iso/summary.txt" || true
+          grep -E '^ISO [^05] ' "$RUNNER_TEMP/iso/summary.txt" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: iso-${{ matrix.part }}
+          path: ${{ runner.temp }}/iso/summary.txt
+          retention-days: 3
