@@ -106,6 +106,14 @@ const notifState = {
   items: [],
   opener: null,
 };
+// The drawer has one visible read, either the list (including its continuation) or preferences.
+// Polling, the full inbox and writes have independent lifetimes.
+const notifDrawerReads = sectionRuntime(notifState, "drawerRequest");
+function clearNotifDrawerPage() {
+  notifDrawerReads.cancel();
+  notifState.items = [];
+  notifState.nextBefore = null;
+}
 
 function getBaseDocTitle() {
   if (baseDocTitle) return baseDocTitle;
@@ -904,8 +912,7 @@ function startNotificationCenter() {
       collabState.notifItems = [];
       collabState.notifNextBefore = null;
     }
-    notifState.items = [];
-    notifState.nextBefore = null;
+    clearNotifDrawerPage();
     notifState.onDuty = notifState.quietActive = notifState.browserNotify = false;
   }
   if (!notifEnabled()) {
@@ -922,7 +929,7 @@ function startNotificationCenter() {
     notifState.snoozedTotal = 0;
     notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
-    closeNotifDrawer();
+    dismissNotifDrawer();
     updateBellBadge();
     return;
   }
@@ -941,8 +948,7 @@ function startNotificationCenter() {
     notifState.snoozedTotal = 0;
     notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
-    notifState.drawerRequest++;
-    if (hadPreviousActor && notifState.open) closeNotifDrawer(false);
+    if (hadPreviousActor && notifState.open) dismissNotifDrawer();
   }
   updateBellBadge();
   pollNotifications({force: true});
@@ -1274,7 +1280,8 @@ async function toggleItemBookmark(itemType, itemId) {
 async function openNotificationTarget(item) {
   const actor = hc.actor;
   if (item.recipient_staff_id !== actor) return;
-  closeNotifDrawer();
+  const closing = closeNotifDrawer();
+  if (closing && (await closing === false || hc.actor !== actor)) return;
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openNotificationTarget(item));
   let opened = false;
   try {
@@ -1647,7 +1654,15 @@ async function notificationFeedback(item, button, status, {onApplied = null} = {
   }
 }
 
-function buildNotificationPrefsForm({onSaved = null} = {}) {
+function leaveNotificationPrefs(panel, proceed) {
+  const form = panel?.querySelector(".notif-prefs-form");
+  if (!form || !hasEditors(form)) return proceed();
+  const actor = hc.actor;
+  return leaveEditors(form, proceed, {closing: true,
+    current: () => actor === hc.actor && panel.querySelector(".notif-prefs-form") === form});
+}
+
+function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
   const box = el("section", null, "notif-prefs-box", el("h3", "通知設定"));
   const form = el("form", null, "notif-prefs-form");
   const skel = buildLoadingSkeleton(2, {compact: true, label: "通知設定を読み込んでいます…"});
@@ -1667,8 +1682,9 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
   ];
 
   const formActor = hc.actor;
-  api("hc/notification-prefs", {actor: formActor}).then(pref => {
-    if (hc.actor !== formActor || !box.isConnected) return;
+  const current = () => !signal?.aborted && hc.actor === formActor && box.isConnected;
+  api("hc/notification-prefs", {actor: formActor}, {signal}).then(pref => {
+    if (!current()) return;
     skel.remove();
     status.textContent = pref.on_duty ? "現在あなたは当番時間帯に入っています。" : "";
     const checks = {};
@@ -1695,7 +1711,10 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
         el("label", null, "", el("span", "開始", "sr-only"), quietStart),
         el("span", "〜"),
         el("label", null, "", el("span", "終了", "sr-only"), quietEnd),
-        el("button", "クリア", "text-button", {type: "button", onclick: () => {quietStart.value = ""; quietEnd.value = "";}}),
+        el("button", "クリア", "text-button", {type: "button", onclick: () => {
+          quietStart.value = quietEnd.value = "";
+          draft?.compare();
+        }}),
       ),
     );
     const permNote = el("p", "", "hc-quiet");
@@ -1711,39 +1730,58 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
     }
     const save = el("button", null, "button button-primary", el("span", "設定を保存"), {type: "submit"});
     form.append(quietWrap, permNote, el("div", null, "notif-pref-actions", save));
-    const clearDraft = typeof guardForm === "function" ? guardForm(form, "通知設定") : null;
+    let saved = false;
+    const reflectDraft = dirty => {
+      // Returning to the previous value is still an edit while the new one is in flight.
+      if (!dirty && form.getAttribute("aria-busy") === "true") trackEditor(form, true, "通知設定");
+      if (saved) status.textContent = dirty ?
+        "未保存の変更があります。もう一度「設定を保存」を押してください。" : "通知設定を保存しました。";
+    };
+    const draft = typeof guardForm === "function" ? guardForm(form, "通知設定", reflectDraft) : null;
 
     form.onsubmit = async event => {
       event.preventDefault();
-      if (save.disabled || hc.actor !== formActor) return;
+      if (save.disabled || !current()) return;
       setButtonBusy(save, true, "保存中…");
+      saved = false;
       status.textContent = "保存しています…";
       try {
         if (checks.browser_notify.checked && globalThis.Notification && Notification.permission === "default") {
           const granted = await Notification.requestPermission();
-          if (hc.actor !== formActor) return;
+          if (!current()) return;
           if (granted !== "granted") {
             checks.browser_notify.checked = false;
-            permNote.textContent = "ブラウザの通知が許可されなかったため、OS通知はオフのまま保存しました。";
+            draft?.compare();
+            permNote.textContent = "ブラウザの通知が許可されなかったため、OS通知のチェックを外しました。";
           }
         }
-        if (hc.actor !== formActor) return;
         const values = {quiet_start: quietStart.value, quiet_end: quietEnd.value};
         for (const [key] of toggles) values[key] = checks[key].checked;
-        await hcPost("notification-prefs.update", {values}, {quiet: true});
-        clearDraft?.();
-        status.textContent = "通知設定を保存しました。";
+        const acknowledge = draft?.captureSubmitted();
+        form.setAttribute("aria-busy", "true");
+        try {await hcPost("notification-prefs.update", {values}, {quiet: true});}
+        finally {form.removeAttribute("aria-busy");}
+        if (hc.actor !== formActor) return;
+        if (current()) {
+          saved = true;
+          if (acknowledge) acknowledge();
+          else reflectDraft(false);
+        }
         notifState.pollEtag = "";
         broadcastNotifSync();
         await pollNotifications({force: true});
-        onSaved?.();
+        if (current() && !form.dataset.unsaved) onSaved?.();
       } catch (err) {
-        status.textContent = err.message || "保存できませんでした。静音時間は開始と終了の両方を指定してください。";
+        if (current()) {
+          draft?.compare();
+          status.textContent = err.message || "保存できませんでした。静音時間は開始と終了の両方を指定してください。";
+        }
       } finally {
         setButtonBusy(save, false);
       }
     };
   }).catch(() => {
+    if (!current()) return;
     skel.remove();
     status.textContent = "通知設定を読み込めませんでした。";
   });
@@ -1849,9 +1887,8 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   if (append && (!notifState.nextBefore || !list.contains(moreBtn))) return;
   const revision = list.notificationRevision;
   if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
-  const req = ++notifState.drawerRequest;
   const actor = hc.actor;
-  const current = () => notifState.open && req === notifState.drawerRequest && hc.actor === actor && list.isConnected;
+  const {signal, current} = notifDrawerReads.begin(() => notifState.open && hc.actor === actor && list.isConnected);
   const bulk = drawer.querySelector(".notif-bulk");
   let progressBar = null;
   if (!append) {
@@ -1861,7 +1898,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     progressBar = beginNotificationRefresh(list, true);
   }
   try {
-    const result = await notificationPage(list, {actor, mode: notifState.drawerFilter, limit: 30, current,
+    const result = await notificationPage(list, {actor, mode: notifState.drawerFilter, limit: 30, current, signal,
       category: notifState.category, severity: notifState.severity, query: notifState.query, sort: notifState.sort,
       before: append && notifState.nextBefore, previous: notifState.items});
     progressBar?.remove();
@@ -1948,14 +1985,20 @@ function renderNotifDrawer() {
     el("div", null, "notif-drawer-head-actions",
       el("button", null, "text-button", icon("sliders"), el("span", notifState.showSettings ? "一覧へ" : "設定"), {
         type: "button",
-        onclick: () => {notifState.showSettings = !notifState.showSettings; renderNotifDrawer();},
+        onclick: () => leaveNotificationPrefs(drawer, () => {
+          notifState.showSettings = !notifState.showSettings;
+          renderNotifDrawer();
+        }),
       }),
       closeBtn,
     ),
   );
 
   if (notifState.showSettings) {
-    const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm());
+    const {signal} = notifDrawerReads.begin();
+    notifState.items = [];
+    notifState.nextBefore = null;
+    const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm({signal}));
     drawer.replaceChildren(head, body);
     return;
   }
@@ -1992,10 +2035,8 @@ function renderNotifDrawer() {
   });
   // Retire old cards and their read-all boundary immediately, even during the debounce.
   function resetPage() {
-    ++notifState.drawerRequest;
+    clearNotifDrawerPage();
     list.notificationExpanded = false;
-    notifState.items = [];
-    notifState.nextBefore = null;
     readAllBtn.bindPage(notifState.drawerFilter, notifState.category);
     syncFilters();
     list.replaceChildren();
@@ -2084,12 +2125,14 @@ function openNotifDrawer(opener = null) {
 }
 
 function closeNotifDrawer(restoreFocus = false) {
+  return leaveNotificationPrefs($("notif-drawer"), () => dismissNotifDrawer(restoreFocus));
+}
+// A session or operator change must always remove the previous operator's settings.
+function dismissNotifDrawer(restoreFocus = false) {
   const drawer = $("notif-drawer");
   if (!drawer) return;
   notifState.open = false;
-  notifState.drawerRequest++;
-  notifState.items = [];
-  notifState.nextBefore = null;
+  clearNotifDrawerPage();
   setModal(drawer, false);
   drawer.hidden = true;
   drawer.replaceChildren();
@@ -2102,6 +2145,7 @@ function closeNotifDrawer(restoreFocus = false) {
 // Capture-phase Escape closes only the open notification drawer without tearing down background panels.
 document.addEventListener?.("keydown", event => {
   if (event.key === "Escape" && notifState.open && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
+    if (event.target?.closest?.("dialog")) return;
     // Allow an active @mention suggestion popup inside the drawer (if any) to close first.
     if ([...(event.target?.parentNode?.querySelectorAll?.(".mention-suggest") || [])].some(n => !n.hidden)) return;
     event.preventDefault();
@@ -2116,7 +2160,7 @@ document.addEventListener?.("keydown", event => {
   }
 }, true);
 document.addEventListener?.("pointerdown", event => {
-  if (!notifState.open) return;
+  if (!notifState.open || event.target?.closest?.("dialog")) return;
   const drawer = $("notif-drawer"), bell = $("notif-bell");
   if (drawer?.contains(event.target) || bell?.contains(event.target)) return;
   closeNotifDrawer(false);
@@ -2152,30 +2196,47 @@ function postCollabButtons(row, room) {
   // The reference is local to the dialog. Do not copy patient text into a shared title.
   const source = () => postOriginal(row, postBody(row), true);
   const wrap = el("span", null, "post-collab-actions");
+  // The post can arrive before the patient links. Only the action needs to wait.
+  const withPatient = open => async () => {
+    const reading = hc.peopleRead;
+    if (!reading) return open(postLedgerPatient(projectId));
+    if (wrap.getAttribute("aria-busy") === "true") return;
+    const valid = careScopeGuard(), view = hc.view, request = hc.request, focus = document.activeElement;
+    const note = el("span", "患者を照合中…", "hc-quiet", {role: "status"});
+    wrap.append(note);
+    wrap.setAttribute("aria-busy", "true");
+    let loaded = false;
+    try {await reading; loaded = true;}
+    catch { /* The directory shows the read error. Never suggest a patient from a stale list. */ }
+    finally {wrap.removeAttribute("aria-busy"); note.remove();}
+    if (!wrap.isConnected || !valid() || view !== hc.view || request !== hc.request ||
+        focus !== document.activeElement || !notifEnabled()) return;
+    return open(loaded ? postLedgerPatient(projectId) : null);
+  };
   const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "事業所内で連絡"), {
     type: "button",
     title: "このMCS投稿について事業所内で連絡する",
-    onclick: () => openQuickMessageDialog({
+    onclick: withPatient(suggestedPatientId => openQuickMessageDialog({
       channel: "patient",
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      suggestedPatientId: postLedgerPatient(projectId),
+      suggestedPatientId,
       source,
       defaultTitle: row.body_text ? `MCS投稿 #${row.message_id} の確認` : "",
-    }),
+    })),
   });
   const taskBtn = el("button", null, "text-button", icon("task"), el("span", "タスク化"), {
     type: "button",
     title: "このMCS投稿からタスクを割り当てる",
-    onclick: () => openQuickTaskDialog({
+    onclick: withPatient(suggestedPatientId => openQuickTaskDialog({
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      suggestedPatientId: postLedgerPatient(projectId),
+      suggestedPatientId,
       source,
       defaultTitle: `MCS投稿 #${row.message_id} への対応`,
-    }),
+    })),
   });
   wrap.append(msgBtn, taskBtn);
   return wrap;

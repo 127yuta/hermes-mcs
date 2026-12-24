@@ -59,6 +59,22 @@ async function checkRouteTrialFailures() {
     const calculate = () => form.onsubmit({preventDefault() {}});
     await calculate();
     assert.ok(panel.querySelector(".route-order-box"));
+    // Reordering submits a different form. It must still check the original times before routing.
+    const timing = form.querySelector(".map-times"), reorder = panel.querySelector(".route-order-box").querySelector("form");
+    const startBreak = timing.querySelector('[name="break_start"]'), endBreak = timing.querySelector('[name="break_end"]');
+    startBreak.value = "12:10";
+    startBreak.dispatchEvent({type: "input"});
+    timing.open = false;
+    await reorder.onsubmit({preventDefault() {}});
+    assert.equal(sent("route.plan").length, 1, "a missing end must not start another calculation");
+    assert.ok(timing.open);
+    assert.equal(document.activeElement, endBreak);
+    assert.equal(endBreak.getAttribute("aria-invalid"), "true");
+    assert.match(content(document.getElementById(endBreak.getAttribute("aria-describedby"))), /休憩終了を指定/);
+    button(timing, "休憩の指定を解除").click();
+    assert.equal(startBreak.value, "");
+    assert.equal(endBreak.value, "");
+    assert.equal(endBreak.getAttribute("aria-invalid"), null);
     for (const [code, text] of [["route_busy", /ほかのルートを計算中/], ["payload_too_large", /絞り込んで/],
       ["outcome_unknown", /計算結果を受け取れませんでした。もう一度計算してください/], [undefined, /読み込めませんでした/]]) {
       reply = () => {throw routeError(code);};
@@ -133,14 +149,17 @@ async function checkRouteExclusions() {
   try {routeExclusionRows(run); routeLunchRows(run);} finally {home.meta = meta;}
 }
 function routeLunchRows(run) {
-  const {timing, lunch, times, values, explain, editBreak} = run("routeTiming")("near_stop");
+  const {timing, lunch, times, values, explain, editBreak, check} = run("routeTiming")("near_stop");
   assert.match(content(timing), /12:00〜13:00[\s\S]*直前の訪問先付近/);
   assert.equal(lunch.parentNode.hidden, true);
   assert.deepEqual({...values()}, {}, "the server decides the fallback for this office");
   times[2].value = "12:15";
   times[2].dispatchEvent({type: "input"});
   assert.ok(times[3].required && !lunch.parentNode.hidden);
-  times[3].value = "13:15";
+  button(timing, "13:15までの1時間にする").click();
+  assert.equal(times[3].value, "13:15");
+  assert.match(content(timing.querySelector("summary")), /12:15〜13:15/);
+  assert.equal(check(), true);
   const custom = {break_start: "12:15", break_end: "13:15"};
   assert.deepEqual({...values()}, {...custom, lunch_return: true});
   lunch.checked = false;
@@ -151,6 +170,22 @@ function routeLunchRows(run) {
   assert.ok(lunch.disabled);
   explain("shift_return");
   assert.match(content(timing), /休憩時間をずらして薬局に戻ります/);
+  times[3].value = "12:45";
+  assert.equal(check(), true, "an explicitly requested duration is retained");
+  assert.match(content(timing), /30分/);
+  times[0].value = "12:30"; times[1].value = "12:00";
+  assert.equal(check(), false);
+  assert.equal(document.activeElement, times[1]);
+  times[1].value = "15:00";
+  assert.equal(check(), false);
+  assert.equal(document.activeElement, times[2]);
+  times[0].value = "09:00"; times[3].value = "15:01";
+  assert.equal(check(), false);
+  assert.equal(document.activeElement, times[3]);
+  times[0].value = times[1].value = "";
+  times[2].value = "23:30";
+  times[2].dispatchEvent({type: "input"});
+  assert.doesNotMatch(content(timing), /00:30/);
   for (const input of times.slice(2)) input.value = "";
   times[3].dispatchEvent({type: "input"});
   assert.ok(!times[2].required && lunch.parentNode.hidden);
@@ -541,7 +576,15 @@ async function checkRouteDraftApply() {
       assert.equal(document.activeElement.closest("form"), form);
     }
     assert.equal(view.sent("route.apply").length, 0);
+    const start = form.querySelector('[name="break_start"]'), end = form.querySelector('[name="break_end"]');
+    start.value = "12:25"; end.value = "12:15";
     await propose();
+    assert.equal(view.sent("route.suggest").length, 2, "an inverted break must stay on the device");
+    assert.equal(document.activeElement, end);
+    assert.match(content(form), /休憩開始より後/);
+    button(form, "13:25までの1時間にする").click();
+    await propose();
+    assert.equal(view.sent("route.suggest")[2].options.break_end, "13:25");
     assert.equal(output.querySelector(".route-break-missing"), null);
     assert.ok(view.find("変更を確認して反映"));
   });

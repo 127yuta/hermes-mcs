@@ -79,6 +79,46 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
     assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 0
 
 
+def test_visit_set_includes_legacy_before_completion_without_changing_daily_output(world):
+    import local_chat_homecare
+
+    visit = world.visit(status="planned")
+    record = world.record(visit)
+    with homecare_store.transaction(world.db):
+        old = reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician",
+                                      recipient="", actor=world.clerk)
+    other = world.visit(start_time="14:00")
+    world.record(other)
+    homecare_links.link(world.db, world.pid, 11, actor=world.pharmacist)
+    route = "pharmacy/report-status"
+    params = local_chat_homecare._read_params(
+        route, f"from={VISIT_DAY}&to={VISIT_DAY}&scope=all&patient_id={world.pid}&visit_id={visit['visit_id']}")
+
+    def selected(allowed=None, **overrides):
+        return homecare_api.read(world.db, route, {**params, **overrides}, registry=REGISTRY, allowed=allowed)["items"]
+
+    row, = selected({11})
+    assert (row["report_id"], row["document_id"], row["organization_id"]) == (old["report_id"], None, None)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        selected({12})
+    assert selected(patient_id=world.pid + 1) == []
+    assert [r["visit_id"] for r in read(world)["items"]] == [other["visit_id"]]
+    for key in ("patient_id", "visit_id"):
+        broken = {k: v for k, v in params.items() if k != key}
+        with pytest.raises(ValueError, match="bad_request"):
+            homecare_api.read(world.db, route, broken, registry=REGISTRY)
+
+
+def test_visit_set_excludes_new_form_batch_actions_after_returning_to_planned(world):
+    visit, _record, _document = drafted(world)
+    homecare_visits.update(world.db, REGISTRY, visit["visit_id"], {"status": "planned"},
+                           expected_version=homecare_visits.visit(world.db, visit["visit_id"])["version"],
+                           actor=world.pharmacist)
+    params = {"from": VISIT_DAY, "to": VISIT_DAY, "patient_id": world.pid, "visit_id": visit["visit_id"]}
+    assert homecare_api.read(world.db, "pharmacy/report-status", params, registry=REGISTRY)["items"] == []
+    assert not read(world)["items"]
+
+
 def test_legacy_provision_does_not_cover_a_document_with_the_same_recipient_name(world, monkeypatch):
     monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
     visit = world.visit()

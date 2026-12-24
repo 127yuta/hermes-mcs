@@ -892,6 +892,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
 async function loadHcPatients({searchMode, position = null} = {}) {
+  shell.loadDirectory = null;
   const unified = hc.enabled && hc.mode === "patients";
   const returning = position && directoryReader();
   const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
@@ -929,8 +930,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       return false;
     }
     let imported, mcsUnavailable = false;
-    const rows = await readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
+    const reading = readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
       onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;}});
+    if (unified) hc.peopleRead = reading;
+    const rows = await reading;
     if (request !== hc.request) return;
     const typed = search.value.trim();
     if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
@@ -963,7 +966,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     $("patients").replaceChildren(readProblem("患者一覧を読み込めませんでした。", error, loadHcPatients), ...directoryActions(true));
     return false;
   } finally {
-    if (request === hc.request) $("patients").removeAttribute("aria-busy");
+    if (request === hc.request) {
+      hc.peopleRead = null;
+      $("patients").removeAttribute("aria-busy");
+    }
   }
 }
 // Other modules use a care-board-only picker. The patient screen always uses the shared directory.
@@ -1007,6 +1013,8 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     return invalidatePatient();
   }
+  // Other tabs may use room links for actions on a post, even without opening the drawer.
+  if (tab !== "edit") shell.loadDirectory?.();
   if (patientId == null) stopPatientReads();
   else startPatientReads({defer: patientId !== hc.patient});
   hc.patient = patientId; hc.patientSection = null; hc.infoProject = null; closeDetail(); markPatient(patientId);
@@ -1022,6 +1030,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
+  const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -1030,7 +1039,9 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section)));
   }).then(() => {
-    if (current() && hc.patient === patientId) onShown?.(tab);
+    if (follow && !follow() || !current() || hc.patient !== patientId) return;
+    if (tab === "edit" && section) focusRegisterSection(hc.page?.querySelector(`[data-register-section="${section}"]`));
+    onShown?.(tab);
   });
 }
 function modulePatientTabs() {
@@ -1183,7 +1194,9 @@ function showPatientTimeline(patientId, room, current, first) {
 // `answer` is the whole sheet when the caller has read it already.
 async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false, answer = null) {
   const params = {patient: patientId};
-  if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
+  // A dated visit opens its own day. Only the unfiltered history can reuse the bundled page.
+  if (tab === "edit") params.register = "1";
+  else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
@@ -1220,7 +1233,6 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
   if (!current()) return;
   hcMain(content);
   hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
-  if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
 async function newPatient(current) {
   shell.heading("新しい患者", "患者情報");
@@ -2488,8 +2500,7 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    sectionReads.context.cancel(); clearTimeline();
-    $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
+    clearTimeline(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");
@@ -2565,6 +2576,9 @@ function setScreen(key, options = {}) {
   ++state.patientRequest; ++hc.linkRequest; hcScreen();
   livePatientSearch.cancel(); stopPatientListRead(); stopPatientReads();
   state.project = null; closeDetail();
+  // A notification may show the MCS reader before its patient has been verified.
+  sectionReads.context.cancel(); $("patient-context").replaceChildren();
+  if (state.sideProject != null) loadSideStatus();
   scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
@@ -2574,6 +2588,7 @@ function setScreen(key, options = {}) {
   state.openPatient = null; state.patients = [];
   if (!keep) {
     ++hc.request;
+    hc.peopleRead = null;
     $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = ""; $("more-patients").hidden = true;
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
@@ -2597,12 +2612,22 @@ function setScreen(key, options = {}) {
   // A reload must not turn an unverified patient shortcut into an independent room link.
   else if (!options.invalidTarget) writeScreenHash({project: options.linked || options.info ? null : project});
   let listed;
+  shell.loadDirectory = null;
   if (kind === "mcs" && !options.item) {
     const reading = key !== "chats";
     listed = loadPatients(false, {project: reading ? project : null,
       selection: !reading || options.invalidTarget ? "none" : "first"});
   }
-  else if (!keep && (kind === "hc" || kind === "unified")) listed = loadHcPatients({position}).catch(fail);
+  else if (!keep && (kind === "hc" || kind === "unified")) {
+    const load = () => loadHcPatients({position}).catch(fail);
+    // A direct register link verifies its own patient. Fetch the hidden directory only on demand.
+    if (kind === "unified" && view === "unified" && hc.patient != null && options.tab === "edit") {
+      hc.people = [];
+      shell.loadDirectory = load;
+    } else listed = load();
+  }
+  // The MCS reader and the chat deck replace the panel directly, without mounting an hcMain page.
+  if (view === "mcs" || key === "chats") hc.page = null;
   const shown = definition.show({...options, project});
   // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
   if (options.focusHeading) $("patient-name").focus({preventScroll: true});

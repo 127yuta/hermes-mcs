@@ -194,10 +194,13 @@ async function showStats() {
   }
   const pages = [["台帳", ledger], ["MCS", chat], ["期間比較・月報", period]];
   const buttons = [];
+  const opened = [];
   const activate = index => {
     hc.statsView = index;
     pages.forEach(([, section], n) => {section.hidden = n !== index; buttons[n].setAttribute("aria-pressed", String(n === index));});
-    if (index === 2) period.startReport();
+    if (index === 2) return period.startReport();
+    // Keep both the in-flight read and the user's table selection when switching tabs.
+    return opened[index] ??= readers[index]();
   };
   for (const [name, panel] of pages) {
     const i = buttons.length;
@@ -234,6 +237,11 @@ async function showStats() {
         }
       } catch (error) {
         if (!current()) return;
+        if (error?.status === 403) {
+          // The reader may have lost access since a partial result. Do not leave the old table visible.
+          panel.replaceChildren(readProblem(`${label}の統計は現在の接続では表示できません。閲覧できる範囲を確認してください。`, null, null));
+          return;
+        }
         if (partial && problem) {
           problem.problemLabel.textContent = partial + " 再取得に失敗したため、前回の集計を表示しています。";
           return;
@@ -246,17 +254,17 @@ async function showStats() {
     };
     return read();
   };
-  activate(hc.statsView || 0);
-  await Promise.all([load(ledger, "hc/stats", "台帳", data => ({
+  const readers = [() => load(ledger, "hc/stats", "台帳", data => ({
     caption: `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`,
     grid: el("div", null, "stats-grid", ...overviewCards(data)),
-  })), load(chat, "ops/statistics", "MCS", data => {
+  })), () => load(chat, "ops/statistics", "MCS", data => {
     const unreadable = Array.isArray(data.counts.unavailable_modules) ? data.counts.unavailable_modules : [];
     const missing = data.homecare_stats_unavailable ? "台帳から取得する集計を読み込めませんでした。"
       : unreadable.length ? `${unreadable.map(row => row.label || row.module).join("、")}の集計を読み込めませんでした。` : "";
     return {caption: "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。",
       grid: mcsStatsCards(data), missing};
-  })]);
+  })];
+  await activate(pages[hc.statsView] ? hc.statsView : 0);
 }
 
 function mcsStatsCards(data) {

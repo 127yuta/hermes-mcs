@@ -151,20 +151,34 @@ function appendSummarySlots(rail, records, buttons, previous, onPick) {
 }
 function summaryDigestSection(current) {
   const box = el("section", null, "summary-tool summary-digest");
-  const controls = el("div", null, "summary-tool-bar"), body = el("div", null, "summary-tool-body");
-  let days = 1, loaded = false, seq = 0;
+  const period = el("span", null, "summary-period");
+  const body = el("div", null, "summary-tool-body");
+  let days = 1, loaded = false, loading = false;
+  const reads = panelReads(current.signal);
   const dayButtons = [];
-  async function load(targetDays) {
+  async function load(targetDays, refresh = false) {
+    if (!current() || targetDays === days && (loading || loaded && !refresh)) return;
+    const {current: valid, signal} = reads.begin(current);
     days = targetDays;
+    period.textContent = "直近" + days + "日分";
+    loaded = false;
+    loading = true;
+    reload.setAttribute("aria-disabled", "true");
+    reload.setAttribute("aria-busy", "true");
     for (const [d, btn] of dayButtons) btn.setAttribute("aria-pressed", String(d === days));
-    const turn = ++seq;
     body.replaceChildren(el("p", `直近${days}日分の集計を読み込んでいます…`, "hc-quiet", {role: "status"}));
     let data;
-    try {data = await api("digest", scopeParams({days}));} catch (error) {
-      if (current() && seq === turn) body.replaceChildren(readProblem("横断新着集計を読み込めませんでした。", error, () => load(days)));
+    try {data = await api("digest", scopeParams({days}), {signal});} catch (error) {
+      if (valid()) body.replaceChildren(readProblem("横断新着集計を読み込めませんでした。", error, () => valid() && load(targetDays)));
       return;
+    } finally {
+      if (valid()) {
+        loading = false;
+        reload.removeAttribute("aria-disabled");
+        reload.removeAttribute("aria-busy");
+      }
     }
-    if (!current() || seq !== turn) return;
+    if (!valid()) return;
     loaded = true;
     const parts = data?.parts || {}, nodes = [];
     for (const container of parts.containers || []) {
@@ -193,16 +207,16 @@ function summaryDigestSection(current) {
     if (!nodes.length) nodes.push(el("p", "この期間に集計できる記録はありません。", "empty"));
     body.replaceChildren(...nodes);
   }
-  const dayGroup = el("div", null, "summary-days", {role: "group", "aria-label": "集計日数"});
+  const dayGroup = el("div", null, "summary-days", {role: "group", "aria-label": "集計日数と再集計"});
   for (let d = 1; d <= 7; d++) {
     const btn = el("button", `${d}日`, "button", {type: "button", "aria-pressed": String(d === days)});
     btn.onclick = () => load(d);
     dayButtons.push([d, btn]);
     dayGroup.append(btn);
   }
-  const reload = el("button", "再集計", "button", {type: "button", onclick: () => load(days)});
-  controls.append(el("span", "集計期間（1〜7日）", "hc-quiet"), dayGroup, reload);
-  box.append(el("h2", "横断新着集計"), controls, body);
+  const reload = el("button", "再集計", "button", {type: "button", onclick: () => load(days, true)});
+  dayGroup.append(reload);
+  box.append(el("h2", "横断新着集計", "", period), dayGroup, body);
   return {box, ensureLoaded: () => {if (!loaded) load(days);}};
 }
 
@@ -214,7 +228,7 @@ function summarySearchSection(current, {title, className, placeholder, help, emp
   const form = el("form", null, "summary-tool-bar", input, submit);
   const note = text => el("p", text, "hc-quiet", {role: "status"});
   const body = el("div", null, "summary-tool-body", note(help));
-  const reads = sectionRuntime({turn: 0}, "turn");
+  const reads = panelReads(current.signal);
   let composing = false;
   input.addEventListener("compositionstart", () => {composing = true;});
   input.addEventListener("compositionend", () => {composing = false;});
@@ -303,7 +317,7 @@ async function showSummaries() {
   function drawModeBar() {
     const strip = tabs([
       ["summaries", "まとめ配信"],
-      ["digest", "横断新着集計（1〜7日）"],
+      ["digest", "横断新着集計"],
       ["search", "全体検索"],
       ["drugs", "薬剤辞書検索"],
     ], activeMode, switchMode, {label: "まとめ・横断機能の切替"});
@@ -336,7 +350,7 @@ async function showSummaries() {
       : step && records[(focused >= 0 ? focused : records.indexOf(picked)) + step];
     if (next) {event.preventDefault(); pick(next, {focus: true});}
   };
-  const read = () => api("summaries", scopeParams({cursor}));
+  const read = () => api("summaries", scopeParams({cursor}), {signal: current.signal});
   function append(data) {
     const first = !records.length;
     appendSummarySlots(slots, data.items, buttons, records.at(-1), pick);

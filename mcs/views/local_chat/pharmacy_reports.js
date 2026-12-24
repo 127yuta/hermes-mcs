@@ -256,14 +256,17 @@ function pharmacyReports(patientId, current, readRecords, readPart = api) {
   const read = () => readPart("hc/pharmacy/reports", {patient_id: patientId, summary: "1"});
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const list = el("div", null, "pharmacy-notes");
-    if (!data.reports.length) list.append(el("p", "この患者の報告はまだありません。", "hc-quiet"));
+    const useDocuments = documentOpener("pharmacy.visit_report");
+    if (!data.reports.length) list.append(el("p", useDocuments ? "従来の様式で保存した報告はありません。" :
+      "この患者の報告はまだありません。", "hc-quiet"));
     for (const report of data.reports) list.append(reportEntry(report, data, reload));
     // After the switch to the new form, new reports start from the visit record; saved ones stay usable here.
-    if (documentOpener("pharmacy.visit_report")) {
+    if (useDocuments) {
       const guide = canDraftClinical() ? "新しい報告書は、確定した訪問記録の「この訪問の文書」から作ります。" :
         "新しい様式の報告書は、確定した訪問記録の「この訪問の文書」から開けます。";
       return el("div", null, "pharmacy-notes-wrap",
-        el("p", guide + "ここでは従来の様式の報告を確認できます。", "hc-quiet"), list);
+        el("p", guide + "ここでは従来の様式の報告を確認できます。", "hc-quiet"),
+        el("button", "訪問記録を開く", "text-button", {type: "button", onclick: pharmacyPatientOpen(patientId, "records")}), list);
     }
     if (!canDraftClinical()) return el("div", null, "pharmacy-notes-wrap",
       el("p", canWriteNonclinical() ? "報告の下書きを作るには、常駐モードでログインしてください。保存済みの報告はここで確認できます。" :

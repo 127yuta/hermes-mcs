@@ -8,16 +8,26 @@ function feedSearch(label, fields, key, run, canChange) {
   });
   const form = el("form", null, "collab-search-form", {role: "search"},
     input, el("button", null, "button", {type: "submit", "aria-label": "検索"}, icon("search")));
+  // Enter can follow the debounce while the same read is still in flight.
+  // A different filter, refresh or tab immediately retires that read.
+  let pending = null;
+  async function search() {
+    const result = run();
+    const current = collabListReads.follow();
+    pending = current;
+    try {return await result;}
+    finally {if (pending === current) pending = null;}
+  }
   const flush = bindDebouncedSearch(input, () => collabState[key], value => {
     if (!canChange()) {input.value = collabState[key]; return;}
     collabState[key] = value;
-    run();
+    return search();
   });
   form.onsubmit = event => {
     event.preventDefault();
     if (event.isComposing || flush.composing()) return;
-    if (input.value.trim() !== collabState[key]) flush();
-    else if (canChange()) run();
+    if (input.value.trim() !== collabState[key]) return flush();
+    if (!pending?.() && canChange()) return search();
   };
   function clear() {
     if (flush.composing()) return;
@@ -280,7 +290,7 @@ function feedRowContent(item, isTask, staffName) {
   return lines;
 }
 
-function mountCollabFeed(container, section, patient = null) {
+function mountCollabFeed(container, section, patient = null, screenSignal = null) {
   const isTask = section === "tasks";
   const kind = isTask ? "task" : "message";
   const label = isTask ? "タスク" : "メッセージ";
@@ -313,7 +323,7 @@ function mountCollabFeed(container, section, patient = null) {
   const staffName = collabStaffNames();
   let countRequest = 0;
   const sameTab = () => hc.actor === actor && collabState.tab === section;
-  const active = () => list.isConnected && sameTab();
+  const active = () => !screenSignal?.aborted && list.isConnected && sameTab();
   function setTarget(id) {
     if (id === collabState.focusId) return;
     collabState.focusId = id;
@@ -328,7 +338,7 @@ function mountCollabFeed(container, section, patient = null) {
   const controls = feedControls(isTask, composer, () => {
     if (!active()) return;
     setTarget(null);
-    load({reset: true});
+    return load({reset: true});
   }, canChange, patient);
   if (patient) {
     const name = ledgerIdentity(patient.name, patient.patient_id);
@@ -759,7 +769,7 @@ function mountCollabFeed(container, section, patient = null) {
     const req = ++countRequest;
     try {
       const params = taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})});
-      const data = await api("hc/tasks", params);
+      const data = await api("hc/tasks", params, {signal: screenSignal});
       if (active() && countRequest === req) controls.showCounts(data.counts, params);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);
@@ -774,14 +784,14 @@ function mountCollabFeed(container, section, patient = null) {
     const row = rows.get(id);
     // A filter reset can clear the rows before a write returns. Re-read the
     // current feed in its own scope rather than inserting the old card.
-    if (!row || !list.isConnected) return collabState.reloadList?.({background: true});
+    if (!row || !active()) return collabState.reloadList?.({background: true});
     collabListReads.cancel();
     if (opts.archived) return remove(id);
     const rev = ++row.revision;
     if (opts.refreshCounts) refreshCounts();
     const current = () => active() && rows.get(id) === row && rev === row.revision;
     try {
-      const item = record || (await api("hc/" + kind, {actor, id})).record;
+      const item = record || (await api("hc/" + kind, {actor, id}, {signal: screenSignal})).record;
       if (!current()) return;
       // The reader may have opened an editor or moved on while the steps were being fetched.
       if (retry && (!cardHost.contains(retry) || !retry.contains(document.activeElement))) return;

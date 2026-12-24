@@ -40,7 +40,7 @@ function pharmacyPart(title, current, read, render) {
   return {box, ready: load(false), refresh: () => load(false)};
 }
 
-// A closed row that reads the original record only once it is opened, and drops it again when it is closed.
+// Read on opening and release on closing, except while the row holds an unsaved edit.
 function pharmacyEvidence(label, read, refresh) {
   const details = el("details", null, "review-evidence", el("summary", label));
   const body = el("div", null, "pharmacy-evidence");
@@ -50,6 +50,7 @@ function pharmacyEvidence(label, read, refresh) {
   body.append(status, result);
   let turn = 0;
   const load = async () => {
+    if (hasEditors(details)) return;
     const now = ++turn;
     if (!details.open) {status.textContent = ""; result.replaceChildren(); return;}
     status.textContent = "元の記録を読み込んでいます…";

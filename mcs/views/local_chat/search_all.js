@@ -284,19 +284,24 @@ async function focusRegisterHit(section, record, current) {
     matches = section.querySelectorAll(selector);
   }
   const hit = matches.length === 1 ? matches[0] : null;
-  const missing = unavailable ? "以前の記録を読み込めませんでした。" : "この一覧で検索した記録を特定できませんでした。";
+  const missing = unavailable ? "以前の記録を読み込めませんでした。" : record.caption ?
+    record.caption + "を現在の一覧で確認できませんでした。" : "この一覧で検索した記録を特定できませんでした。";
   const target = hit?.matches("details") ? hit.querySelector("summary") :
     hit?.matches("tr") ? hit.querySelector(".hc-toggle") : hit || heading;
-  const bar = searchHitHeading(target, hit ? "検索した" + label + (older ? "（履歴）" : "") : missing, Boolean(hit));
+  const caption = record.caption || "検索した" + label;
+  const bar = searchHitHeading(target, hit ? caption + (older ? "（履歴）" : "") : missing, Boolean(hit));
   if (!hit) {
     heading.parentNode.after(bar);
     return;
   }
   hit.classList.add("register-search-hit");
-  // Open read views only. A table toggle opens an editor, so leave that up to the reader.
+  // Search only highlights a document. Only an explicit request to open it enters the detail view.
+  if (record.openDocument && hit.openDocument) return hit.openDocument();
+  // A table toggle opens an editor, so leave that up to the reader.
   const outer = hit.parentNode.closest("details");
   if (outer) outer.open = true;
   if (hit.matches("details")) {
+    if (record.documentsForVisit) hit.documentsForVisit = record.documentsForVisit;
     hit.open = true;
     target.after(bar);
   } else if (hit.matches("tr")) {
@@ -305,7 +310,7 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, target);
 }
-function openRegisterSearchHit(item, section) {
+function openRegisterSearchHit(item, section, {caption, documentsForVisit, openDocument} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
@@ -316,7 +321,7 @@ function openRegisterSearchHit(item, section) {
     const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
-    const record = {key, field, label, id: item[field]};
+    const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');
@@ -673,6 +678,7 @@ function careSearchSection(current, close = null) {
     broad = null;
     requested = "";
   }
+  current.signal?.addEventListener?.("abort", cancel, {once: true});
   function start() {
     cancel();
     inScope = careScopeGuard();

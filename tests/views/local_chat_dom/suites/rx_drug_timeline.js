@@ -221,6 +221,34 @@ async function checkDrugTimelineEmptyAndFailed() {
   } finally {h.leave();}
 }
 
+async function checkDrugTimelineGapWithoutBars() {
+  const gap = {from: "2026-06-15", to: "2026-12-31", days: 200, estimated: false};
+  const empty = dtRow(DT_A, "合成薬A錠", [], {gaps: [gap]});
+  const data = dtData({rows: [empty], prescriptions: [], visits: [], absences: [], voided_count: 0});
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const all = marks(h.box);
+    assert.equal(all.length, 1);
+    assert.ok(kind(all[0], "dt-gap"));
+    assert.equal(all[0].dataset.from, data.from);
+    assert.equal(all[0].dataset.to, data.to);
+    assert.match(label(all[0]), /合成薬A錠、処方の記録が無い期間.*200日間/);
+    assert.ok(button(h.box, "前の記録（2026年6月）を見る"));
+    const date = find(h.box, node => node.tagName === "input" && node.type === "date");
+    date.value = "2026-09-10";
+    date.onchange();
+    assert.match(content(h.box.querySelector(".dt-day-list")), /合成薬A錠　処方の記録が無い期間/);
+    const paper = sandbox.dtPrintSheet({timeline: data, patient_name: "合成 花子", printed_on: "2026-12-24"}, 1);
+    assert.match(content(paper), /合成薬A錠[\s\S]*記録なし/);
+    assert.equal(paper.querySelector(".dt-gap").style["--span"], "100");
+    assert.equal(paper.querySelector(".dt-bar"), null);
+    const other = dtRow(DT_B, "合成薬B錠", [dtItem(11, 1, "2026-08-01", "2026-08-14", {drug_key: DT_B})]);
+    assert.equal(sandbox.dtLinkAction({data: {rows: [empty, other]}}, other, other.items[0]).length, 0);
+  } finally {h.leave();}
+}
+
 async function checkDrugTimelineDropsStaleAnswers() {
   let release;
   const slow = () => new Promise(resolve => {release = () => resolve({timeline: dtData()});});
@@ -1019,6 +1047,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineWordsCarryEveryMark", checkDrugTimelineWordsCarryEveryMark)),
   whenPharmacy(collected("1425 checkDrugTimelineKeysAndDetail", checkDrugTimelineKeysAndDetail)),
   whenPharmacy(collected("1425 checkDrugTimelineEmptyAndFailed", checkDrugTimelineEmptyAndFailed)),
+  whenPharmacy(collected("1425 checkDrugTimelineGapWithoutBars", checkDrugTimelineGapWithoutBars)),
   whenPharmacy(collected("1425 checkDrugTimelineDropsStaleAnswers", checkDrugTimelineDropsStaleAnswers)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),

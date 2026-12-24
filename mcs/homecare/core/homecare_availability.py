@@ -2,7 +2,7 @@
 import datetime
 
 import homecare_records as records
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
 
 DEFAULTS = {"weekdays": "0,1,2,3,4", "start_time": "09:00", "end_time": "18:00", "daily_target": 8}
 
@@ -16,6 +16,22 @@ def of_staff(db, staff_id):
 
 def all_staff(db):
     return {row["staff_id"]: dict(row) for row in db.execute("SELECT * FROM staff_availability")}
+
+
+def working_hours(db, staff_ids, qualifications):
+    """Active members' working hours, optionally limited to staff holding any requested qualification."""
+    sql = ("SELECT s.staff_id,a.weekdays,a.start_time,a.end_time FROM staff s "
+           "LEFT JOIN staff_availability a USING(staff_id) WHERE s.active=1")
+    params = ()
+    if staff_ids:
+        marks, params = in_values(staff_ids)
+        sql += f" AND s.staff_id IN ({marks})"
+    if qualifications:
+        marks, codes = in_values(qualifications)
+        sql += f" AND s.staff_id IN (SELECT staff_id FROM staff_qualifications WHERE code IN ({marks}))"
+        params += codes
+    return {row["staff_id"]: DEFAULTS if row["weekdays"] is None else row
+            for row in db.execute(sql + " ORDER BY s.staff_id", params)}
 
 
 def set_tx(db, staff_id, values, *, expected_version, actor):

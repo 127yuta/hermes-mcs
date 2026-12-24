@@ -562,7 +562,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
       say(text);
     }
     async function calculate(extra = {}) {
-      if (!active() || make.disabled || !activities.ready() || !controls.reportValidity()) return;
+      if (!active() || make.disabled || !activities.ready() || !timing.check() || !controls.reportValidity()) return;
       restarted();
       const request = draft(), previous = lastPlan;
       Object.assign(request.options, extra);

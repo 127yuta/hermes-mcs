@@ -46,6 +46,16 @@ def read(db, params, ctx):
     patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
                                    homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor))
     scope, args = links.patients_clause(patients, "v.patient_id")
+    # Daily and monthly output only count completed visits. A single visit's chart can
+    # also contain a legacy report saved before completion. Never offer an unfinished
+    # visit's new-form documents to the batch actions in this view.
+    condition = "v.status='done'"
+    if "patient_id" in params or "visit_id" in params:
+        patient = records.record_id(params.get("patient_id"))
+        visit = records.record_id(params.get("visit_id"))
+        scope += " AND v.patient_id=? AND v.visit_id=?"
+        args = (*args, patient, visit)
+        condition = "(v.status='done' OR a.report_id IS NOT NULL)"
     copies = table_exists(db, "pharmacy_chart_copies")
     mark = """(SELECT c.created_at FROM pharmacy_chart_copies c
                WHERE c.record_id=r.record_id AND c.patient_id=r.patient_id AND c.reverses IS NULL
@@ -60,7 +70,7 @@ def read(db, params, ctx):
         LEFT JOIN {visit_report.report_rows(db)} a ON a.record_id=r.record_id AND a.patient_id=v.patient_id
         LEFT JOIN ({delivery.OUTPUT_VERSIONS}) o ON o.document_id=a.document_id AND o.patient_id=v.patient_id
                                                 AND o.kind=?
-        WHERE r.status='confirmed' AND v.status='done' AND v.visit_date BETWEEN ? AND ? {scope}
+        WHERE r.status='confirmed' AND {condition} AND v.visit_date BETWEEN ? AND ? {scope}
         ORDER BY v.visit_date,v.start_time,v.visit_id,a.organization_id,a.contact_id,a.document_id,a.report_id
     """, (visit_report.KIND, start, end, *args))
     items, missing = [], set()

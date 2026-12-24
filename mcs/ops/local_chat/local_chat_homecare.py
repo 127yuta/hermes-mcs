@@ -1101,6 +1101,10 @@ _READ_FIELDS = {
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
     "inference-run": frozenset({"actor", "patient", "run"}),
     "map-status": frozenset({"actor", "before"}),
+    "pharmacy/report-status": frozenset({"actor", "scope", "from", "to", "patient_id", "visit_id"}),
+    "pharmacy/dispensing.board": frozenset({
+        "status", "offset", "step", "due_on", "patient", "prescription", "active", "focus_patient", "focus_prescription",
+    }),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
 }

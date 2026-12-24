@@ -845,8 +845,38 @@ async function checkCollabSearchConsistency(run) {
       input.listeners.compositionstart();
       form.onsubmit({preventDefault() {}});
       assert.equal(run(tasks ? "collabState.taskQuery" : "collabState.msgQuery"), "");
-      input.listeners.compositionend();
-      form.onsubmit({preventDefault() {}});
+      const serve = sandbox.api, Abort = sandbox.AbortController, reads = [];
+      try {
+        sandbox.AbortController = AbortController;
+        sandbox.api = (path, params, {signal}) => {
+          assert.equal(path, "hc/" + section);
+          return new Promise((answer, fail) => reads.push({params, signal, answer, fail}));
+        };
+        input.listeners.compositionend();
+        timers.pop()();  // The debounce fired just before Enter.
+        assert.equal(reads.length, 1);
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 1, section + ": reuse the pending search");
+        assert.equal(reads[0].signal.aborted, false);
+        input.value += " 追加";
+        input.listeners.input({});
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 2);
+        assert.equal(reads[1].params.q, input.value);
+        assert.equal(reads[0].signal.aborted, true);
+        reads[0].answer({items: []});
+        await tick();
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 2, "finishing an old read leaves the latest search pending");
+        reads[1].fail(new Error("合成の読込失敗"));
+        await tick();
+        assert.match(content(host.querySelector(".feed-notice")), /合成の読込失敗/);
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 3, "the same terms can be retried after a failure");
+        reads[2].answer({items: [], counts: {}});
+      } finally {
+        Object.assign(sandbox, {api: serve, AbortController: Abort});
+      }
       await tick();
       assert.equal(host.querySelector(".feed-result").textContent, "0件");
       assert.doesNotMatch(content(host.querySelector(".feed-applied")), /合成の未該当語/);
@@ -1209,6 +1239,177 @@ async function checkNoticeActions(run) {
     sandbox.collabChanged = changed;
     document.activeElement = previousFocus;
     list.remove();
+  }
+}
+
+async function checkNotificationPrefsDraft(run, findBtn) {
+  const state = run("collabState"), before = state.notifShowPrefs;
+  const handlers = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+    broadcastNotifSync: sandbox.broadcastNotifSync, pollNotifications: sandbox.pollNotifications, AbortController: sandbox.AbortController};
+  const drawer = document.getElementById("notif-drawer"), host = document.createElement("div");
+  const prefs = node => node.querySelector(".notif-prefs-form");
+  const submit = form => form.onsubmit({preventDefault() {}});
+  const change = (field, value) => {
+    field.checked = value;
+    field.dispatchEvent(new StubEvent("change", {bubbles: true}));
+  };
+  const decisions = [], writes = [];
+  let discard = false, saved = 0, finish;
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = async route => route === "hc/notification-prefs" ?
+      {mcs_urgent: true, tasks: true, quiet_start: "21:00", quiet_end: "07:00"} : {items: [], unread_total: 0};
+    sandbox.pollNotifications = async () => {};
+    sandbox.broadcastNotifSync = () => {};
+    sandbox.reviewAction = async review => {decisions.push(review.title); return discard;};
+    sandbox.hcPost = async (op, {values}) => {
+      assert.equal(op, "notification-prefs.update");
+      writes.push(values);
+      if (writes.length === 1) return new Promise(resolve => {finish = resolve;});
+      if (writes.length > 2) throw new Error("合成の設定保存失敗");
+    };
+    document.body.append(host);
+    host.append(sandbox.buildNotificationPrefsForm({onSaved: () => {saved++;}}));
+    await tick();
+    const form = prefs(host), urgent = form.querySelector('[name="mcs_urgent"]');
+    const tasks = form.querySelector('[name="tasks"]');
+    change(tasks, false);
+    const saving = submit(form);
+    assert.equal(writes[0].mcs_urgent, true);
+    change(tasks, true);
+    await sandbox.leaveNotificationPrefs(host, () => assert.fail("must keep the edit made during the request"));
+    assert.deepEqual(decisions, ["保存結果を確認しています"]);
+    change(tasks, false);
+    change(urgent, false);
+    await submit(form);
+    assert.equal(writes.length, 1);
+    finish();
+    await saving;
+    assert.equal(urgent.checked, false);
+    assert.ok(sandbox.hasEditors(form));
+    assert.match(content(host), /未保存/);
+    assert.equal(saved, 0);
+    let finishPoll;
+    sandbox.pollNotifications = () => new Promise(resolve => {finishPoll = resolve;});
+    const retry = submit(form);
+    await tick();
+    assert.equal(writes[1].mcs_urgent, false);
+    assert.equal(writes[1].tasks, false);
+    assert.equal(sandbox.hasEditors(form), false);
+    change(urgent, true);
+    assert.match(content(host), /未保存/);
+    change(urgent, false);
+    assert.doesNotMatch(content(host), /未保存/);
+    assert.equal(sandbox.hasEditors(form), false);
+    finishPoll();
+    await retry;
+    assert.equal(saved, 1);
+    sandbox.pollNotifications = async () => {};
+
+    run("openNotifDrawer()");
+    findBtn(drawer, "設定").onclick();
+    await tick();
+    const drawerForm = prefs(drawer);
+    findBtn(drawerForm, "クリア").onclick();
+    assert.ok(sandbox.hasEditors(drawerForm));
+    await submit(drawerForm);
+    assert.match(content(drawer), /合成の設定保存失敗/);
+    for (const label of ["一覧へ", "閉じる"]) {
+      await findBtn(drawer, label).onclick();
+      assert.equal(prefs(drawer), drawerForm);
+      assert.equal(drawerForm.querySelector('[name="quiet_start"]').value, "");
+      assert.equal(run("notifState.open"), true);
+    }
+    assert.deepEqual(decisions.slice(1), ["未保存の入力があります", "未保存の入力があります"]);
+    discard = true;
+    await findBtn(drawer, "一覧へ").onclick();
+    assert.equal(prefs(drawer), null);
+    run("closeNotifDrawer()");
+    discard = false;
+    state.notifShowPrefs = true;
+    run('showCollab({section: "notifications"})');
+    await tick();
+    const page = run("hc.page"), inline = prefs(page);
+    const toggle = page.querySelectorAll("button").find(node => node.title === "通知設定");
+    change(inline.querySelector('[name="tasks"]'), false);
+    await submit(inline);
+    await toggle.onclick();
+    assert.equal(prefs(page), inline);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.match(content(page), /合成の設定保存失敗/);
+    discard = true;
+    await toggle.onclick();
+    assert.equal(prefs(page), null);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  } finally {
+    run("dismissNotifDrawer()");
+    host.remove();
+    state.notifShowPrefs = before;
+    Object.assign(sandbox, handlers);
+  }
+}
+
+async function checkCollabTabReads(run) {
+  const api = sandbox.api, controller = sandbox.AbortController, reads = [];
+  const state = run("collabState"), actor = run("hc.actor"), slot = actor + "/task/942";
+  const saved = {notifQuery: state.notifQuery, notifShowPrefs: state.notifShowPrefs, msgQuery: state.msgQuery};
+  const draft = "合成の未送信メモ", pending = {notice: "送信結果の確認待ち"};
+  const heading = document.getElementById("heading-actions"), page = document.getElementById("panel-view");
+  const next = kind => {
+    const read = reads.shift();
+    assert.equal(read.kind, kind);
+    assert.equal(read.signal.aborted, false);
+    return read;
+  };
+  const notices = {items: [{notification_id: 71, recipient_staff_id: actor,
+    title: "合成の通知", category: "message", severity: "normal"}], next_before: 70};
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, params, {signal} = {}) => new Promise(resolve => reads.push({kind, params, signal, resolve}));
+    Object.assign(state, {notifQuery: "合成", notifShowPrefs: true, msgQuery: "返信"});
+    state.entryDrafts.set(slot, draft);
+    state.pendingReplies.set(slot, pending);
+    run('showCollab({section: "notifications"})');
+    const prefs = next("hc/notification-prefs");
+    next("hc/notifications").resolve(notices);
+    await tick();
+    assert.equal(state.notifItems.length, 1);
+    assert.equal(state.notifNextBefore, 70);
+    const refreshing = state.reloadList(), oldList = next("hc/notifications");
+    button(heading, "メッセージ").onclick();
+    const messages = next("hc/messages");
+    assert.ok(oldList.signal.aborted && prefs.signal.aborted, "the local tab switch stops both panel reads");
+    assert.equal(messages.params.q, "返信");
+    oldList.resolve(notices); prefs.resolve({});
+    await refreshing;
+    assert.equal(state.notifItems.length, 0);
+    assert.equal(state.notifNextBefore, null);
+    assert.equal(state.notifQuery, "合成");
+    let opened = false;
+    const opening = run("showCollab")({section: "tasks", id: 942, onOpened: () => {opened = true;},
+      patientFilter: {patient_id: 52, name: "合成対象患者"}});
+    assert.ok(messages.signal.aborted);
+    messages.resolve({items: []});
+    const tasks = next("hc/tasks"), abandoned = state.reloadList;
+    assert.equal(tasks.params.patient, 52);
+    assert.match(content(page), /合成対象患者/);
+    // The shell starts the next screen before replacing the old DOM.
+    run("hcScreen()");
+    assert.ok(tasks.signal.aborted);
+    assert.equal(state.reloadList, null);
+    assert.equal(state.focusId, null);
+    tasks.resolve({items: [], counts: {}});
+    await opening;
+    await abandoned();
+    assert.equal(opened, false);
+    assert.equal(reads.length, 0);
+    assert.equal(state.entryDrafts.get(slot), draft);
+    assert.equal(state.pendingReplies.get(slot), pending);
+    assert.equal(state.msgQuery, "返信");
+  } finally {
+    sandbox.api = api; sandbox.AbortController = controller;
+    state.entryDrafts.delete(slot); state.pendingReplies.delete(slot);
+    Object.assign(state, saved);
   }
 }
 
@@ -2784,6 +2985,7 @@ async function checkTenantCollabAndNotifications() {
     search.listeners.input({isComposing: true});
     assert.equal(readAll.disabled, true);
     search.listeners.compositionend();
+    timers.pop()();
     search.closest("form").onsubmit({preventDefault() {}});
     await tick();
     assert.deepEqual(queries.at(-1), [1, "合成患者"]);
@@ -2850,6 +3052,66 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(tools.open, false);
       assert.equal(document.activeElement, tools.querySelector("summary"));
       run("closeNotifDrawer()");
+    }
+    // The drawer owns one read. Even a server that answers after cancellation cannot replace a newer list.
+    {
+      const previousApi = sandbox.api, controller = sandbox.AbortController;
+      const drawer = document.getElementById("notif-drawer"), reads = [];
+      const page = id => ({items: [{notification_id: id, recipient_staff_id: 2, category: "message",
+        severity: "normal", title: "合成の通知" + id, read: false}], next_before: id - 1, unread_total: 2});
+      const next = (kind = "hc/notifications") => {
+        const read = reads.shift();
+        assert.equal(read.kind, kind);
+        assert.equal(read.signal.aborted, false);
+        return read;
+      };
+      try {
+        sandbox.AbortController = AbortController;
+        sandbox.api = (kind, params, {signal} = {}) => new Promise((resolve, reject) =>
+          reads.push({kind, params, signal, resolve, reject}));
+        run("openNotifDrawer()");
+        const first = next(), input = drawer.querySelector(".notif-drawer-search");
+        input.listeners.compositionstart();
+        assert.ok(first.signal.aborted, "cancel immediately, before the next query");
+        assert.equal(reads.length, 0);
+        input.listeners.compositionend();
+        const stale = next();
+        const reload = run("loadNotifDrawer()");
+        assert.ok(stale.signal.aborted);
+        next().resolve(page(75));
+        await reload;
+        first.reject(new Error("合成の失敗"));
+        stale.resolve(page(76));
+        await tick();
+        assert.equal(drawer.querySelector(".notif-item").dataset.notificationId, "75");
+        const more = drawer.querySelector(".load-more"), watchers = listeners.focusin?.length || 0;
+        more.focus();
+        const loading = more.onclick(), append = next();
+        assert.equal(append.params.before, 74);
+        append.signal.addEventListener("abort", () => append.reject(append.signal.reason), {once: true});
+        run("closeNotifDrawer()");
+        assert.ok(append.signal.aborted);
+        await loading;
+        assert.equal(listeners.focusin.length, watchers, "the abandoned continuation releases its focus watcher");
+        run("openNotifDrawer()");
+        const oldList = next();
+        findBtn(drawer, "設定").onclick();
+        assert.ok(oldList.signal.aborted);
+        const prefs = next("hc/notification-prefs");
+        findBtn(drawer, "一覧へ").onclick();
+        assert.ok(prefs.signal.aborted);
+        const reopened = next();
+        run("closeNotifDrawer()");
+        assert.ok(reopened.signal.aborted);
+        oldList.resolve(page(73)); prefs.resolve({}); reopened.resolve(page(72));
+        await tick();
+        assert.equal(run("notifState.items.length"), 0);
+        assert.equal(drawer.children.length, 0);
+        assert.equal(reads.length, 0);
+      } finally {
+        run("closeNotifDrawer()");
+        sandbox.api = previousApi; sandbox.AbortController = controller;
+      }
     }
     // A refresh retires the old cursor immediately, even while keeping the cards visible.
     {
@@ -3053,6 +3315,8 @@ async function checkTenantCollabAndNotifications() {
     assert.doesNotMatch(content(stack), /合成の個別通知/);
     assert.equal(panelView.querySelector(".collab-composer").querySelector("textarea").value, "");
     assert.deepEqual(lookups.at(-1), ["hc/messages", 2, "", undefined]);
+    await checkNotificationPrefsDraft(run, findBtn);
+    await checkCollabTabReads(run);
     await run('setScreen("collab", {section: "tasks"})');
     await tick();
     assert.equal(feedSearchInput().value, "");

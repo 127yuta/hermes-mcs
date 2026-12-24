@@ -8,7 +8,7 @@ import time
 from homecare_modules import CORE
 import homecare_records as records
 import homecare_visits as visits
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
 from mcs_util import positive
 
 LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
@@ -170,6 +170,15 @@ def staff_busy_rows(db, staff_id, day):
     return [dict(row) for row in db.execute(
         "SELECT m.* FROM patient_meetings m JOIN patient_meeting_staff ms ON ms.meeting_id=m.meeting_id "
         "WHERE ms.staff_id=? AND m.meeting_date=?", (staff_id, day))]
+
+
+def staff_busy_times(db, staff_ids, first, last):
+    """Read only occupied times, without the patient, meeting notes or location."""
+    marks, params = in_values(staff_ids)
+    return db.execute(
+        "SELECT ms.staff_id,m.meeting_date,m.start_time,m.end_time,m.travel_before,m.travel_after "
+        "FROM patient_meetings m JOIN patient_meeting_staff ms ON ms.meeting_id=m.meeting_id "
+        f"WHERE ms.staff_id IN ({marks}) AND m.meeting_date BETWEEN ? AND ?", (*params, first, last))
 
 
 def _open_hospital(db, patient_id):

@@ -604,7 +604,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     form.dataset.unsaved = "true";
   };
   const saved = () => {draft = false; reset(); baseline = snapshot();};
-  for (const type of ["input", "change"]) form.addEventListener(type, markUnsaved);
+  for (const type of ["input", "change"]) form.addEventListener(type, event => {
+    if (rxByStaff(event)) edits++;
+    markUnsaved();
+  });
   let busy = false, blocked = false, pending = null;
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
@@ -767,7 +770,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // Some IMEs commit the text in the last composing input, without another input event.
   form.addEventListener("compositionend", event => startNext(event.target));
   form.addEventListener("input", event => {
-    if (rxByStaff(event)) edits++;
     const target = event?.target;
     if (!event.isComposing) startNext(target);
     if (target?.closest?.(".rx-grid-scroll")) changed(true);
@@ -898,7 +900,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
     // the screen filled is not the staff's own).
     const entered = grid.rows().filter(row => row.inputs.drug_name.value.trim()).length;
-    const heading = [issued, institution, department, prescriber, kind, note].some(input => String(input.value ?? "").trim());
+    const fields = [issued, institution, department, prescriber, kind, note, startAll];
+    const heading = fields.some(input => String(input.value ?? "").trim() || input.validity?.badInput);
     if ((entered || heading || hasEditors(form)) && !await reviewAction({title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
       fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入れた剤と薬剤、医療機関・診療科・処方医・定期/臨時・メモを、前回の処方の内容に置き換えます。処方日は空欄になります。",
@@ -907,6 +910,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
     const generation = edits, selected = ledgerPatient(patientId);
+    // Some date controls show partial input before committing a value or emitting an event.
+    const before = fields.map(input => [input, input.value, Boolean(input.validity?.badInput)]);
     message.textContent = "前回の処方を読み込んでいます…";
     doReading = true;
     doButton.disabled = true;
@@ -920,7 +925,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに処方を保存したので、前回Do を写していません。";
         return;
       }
-      if (edits !== generation || actor !== hc.actor || busy) {
+      if (edits !== generation || actor !== hc.actor || busy ||
+          before.some(([input, value, partial]) => input.value !== value || Boolean(input.validity?.badInput) !== partial)) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
       }

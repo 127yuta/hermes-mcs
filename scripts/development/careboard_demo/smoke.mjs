@@ -47,6 +47,15 @@ async function exercise(page, reset) {
   await page.getByText("登録しました。", {exact: true}).first().waitFor();
   await page.getByText("患者ID 101", {exact: true}).filter({visible: true}).first().waitFor();
 
+  // v1.5.1 predates the grouped search. Exercise the private header through the worker.
+  if (version.tag !== "v1.5.1") {
+    await button("全体検索").click();
+    const search = page.getByRole("dialog", {name: "全体検索"});
+    await search.getByRole("searchbox", {name: "全体検索のキーワード"}).fill("見本 つばさ");
+    await search.locator(".search-hit").filter({hasText: "見本 つばさ"}).first().waitFor();
+    await button("全体検索を閉じる").click();
+  }
+
   await page.locator("#demo-help").click();
   await page.locator("[data-path=rx]").click();
   await prescriptions(3);
@@ -109,6 +118,21 @@ async function exercise(page, reset) {
   await button("メモを保存").click();
   await page.getByText("保存済み", {exact: true}).filter({visible: true}).first().waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // A fixed navigation bar can clip its last control without widening the document.
+  if (version.tag !== "v1.5.1") {
+    await page.setViewportSize({width: 280, height: 640});
+    const nav = page.getByRole("navigation", {name: "主な画面"});
+    const primary = nav.locator(":scope > button, :scope > .nav-other > summary");
+    assert.equal(await primary.count(), 6);
+    assert(await primary.evaluateAll(items => items.every(item => {
+      const rect = item.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && rect.width >= 44 && rect.height >= 44;
+    })), "all mobile navigation targets fit and stay tappable");
+    await nav.locator(".nav-other > summary").click();
+    await nav.locator(".nav-other-list").waitFor({state: "visible"});
+    await page.keyboard.press("Escape");
+    await nav.locator(".nav-other-list").waitFor({state: "hidden"});
+  }
 }
 
 async function isolatedSmoke() {
