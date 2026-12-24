@@ -82,8 +82,13 @@ def create_tx(db, registry, values, *, actor):
     records.require_actor(db, actor)
     row = _clean(db, registry, values)
     now = time.time()
-    event_id = db.execute(f"INSERT INTO staff_events({','.join(row)},created_at,updated_at) VALUES"
-                          f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
+    # SQLite can reuse the largest deleted rowid, and new events all start at version 1.
+    # Include the indexed, append-only deletion history so a stale edit cannot target another event.
+    event_id = db.execute(
+        f"INSERT INTO staff_events(event_id,{','.join(row)},created_at,updated_at) "
+        "SELECT 1 + max(coalesce((SELECT max(event_id) FROM staff_events), 0), "
+        "coalesce((SELECT max(entity_id) FROM audit_events WHERE kind='staff_event.delete'), 0)), "
+        f"{','.join('?' * len(row))},?,?", (*row.values(), now, now)).lastrowid
     created = event(db, event_id)
     homecare_store.audit(db, actor, "staff_event.create", event_id, None, created)
     return created

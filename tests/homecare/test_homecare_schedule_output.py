@@ -216,6 +216,26 @@ def test_a_wrong_event_is_deleted_at_the_version_seen_and_audited(db):
         _write(db, "staff-event.delete", {"actor": actor, "id": made["event_id"], "expected_version": changed["version"]})
 
 
+def test_deleted_events_cannot_be_mistaken_for_new_staff_plans(db):
+    actor = _staff(db)
+    other = _staff(db, actor, name="合成 二")
+    first = _event(db, actor)["record"]
+    last = _event(db, actor, title="合成 打合せ")["record"]
+    stale = {"actor": actor, "id": last["event_id"], "expected_version": last["version"]}
+    _write(db, "staff-event.delete", stale)
+    _write(db, "staff-event.delete", {"actor": actor, "id": first["event_id"], "expected_version": first["version"]})
+    new = _event(db, actor, title="合成 研修", staff_id=other)["record"]
+    following = _event(db, actor, title="合成 休暇", staff_id=other)["record"]
+    for old in (first, last):
+        target = {"actor": actor, "id": old["event_id"], "expected_version": old["version"]}
+        with pytest.raises(ValueError, match="not_found"):
+            _write(db, "staff-event.update", {**target, "values": {"title": "古い画面からの変更"}})
+        with pytest.raises(ValueError, match="not_found"):
+            _write(db, "staff-event.delete", target)
+    assert [event["title"] for event in schedule.events_for_day(db, DAY)] == [new["title"], following["title"]]
+    assert last["event_id"] < new["event_id"] < following["event_id"]
+
+
 def _output(db, actor, **body):
     return _write(db, "output", {"actor": actor, "report": "daily-visits", "scope": {"date": DAY}, **body})
 
