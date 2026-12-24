@@ -184,12 +184,13 @@ def _drug(drug, form, known, excluded, candidates):
             item = None
     if item is None:
         return blank, None, "drug", None, None
-    if _strengths(drug["name"]) != _strengths(item["name"]):
+    if (drug["name"] or drug["code_type"] != "receipt") and _strengths(drug["name"]) != _strengths(item["name"]):
         return blank, None, "drug_conflict", item["name"], None
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
             "selection_digest": products.selection_digest("mhlw_medicine", code, item)}
     # 規格が同じでも名前が違えば、明細は入れたまま読んだ名前とマスターの名前の両方を注意に出す。
-    problem = "drug_candidate" if basis else None if _same_drug(drug["name"], item["name"]) else "drug_name"
+    problem = ("drug_candidate" if basis else None if (drug["name"] and _same_drug(drug["name"], item["name"]))
+               else "drug_name")
     return line, products.prescription_unit(code, item.get("unit")), problem, item["name"], basis
 
 

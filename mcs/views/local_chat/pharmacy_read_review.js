@@ -5,6 +5,8 @@
 const RX_READ_DRUG = ["drug", "drug_conflict", "drug_name", "drug_candidate", "material"];
 const RX_READ_HEADER = {institution: "医療機関", department: "診療科", prescriber: "処方医"};
 const RX_READ_TEXT = {
+  drug: c => c.read ? "読取 " + c.read : c.code && `読取 コード ${c.code}（薬名の記載なし）`,
+  drug_name: c => c.read ? "読取 " + c.read : "コードに薬名の記載がありません",
   drug_conflict: c => `読取 ${c.read}　マスター ${c.master}（規格が違います）`,
   // The official name is already in the field.
   usage: c => c.source !== "name" && (c.read || c.per_day) &&
@@ -57,15 +59,17 @@ function rxReadNotes(form, draft) {
     } else row.querySelector(["amount", "unit"].includes(c.kind) ? ".rx-c-qty" : ".rx-c-name").append(note);
     notes.push(note);
   }
-  const names = lines.map((line, i) =>
-    draft.checks.find(c => c.line === i + 1 && RX_READ_DRUG.includes(c.kind))?.read || line.drug_name);
+  const drugChecks = lines.map((_, i) => draft.checks.find(c => c.line === i + 1 && RX_READ_DRUG.includes(c.kind)));
+  const names = lines.map((line, i) => drugChecks[i]?.read || line.drug_name);
   // What the staff should see once more before registering. The read name stands beside the drug that replaced it.
   const review = checked => {
     const kept = new Set(grid.rows()), removed = [], renamed = [];
     originals.forEach((row, i) => {
       const now = row.inputs.drug_name.value.trim();
-      if (!kept.has(row)) removed.push(names[i]);
-      else if (rxDrugKey(names[i]) !== rxDrugKey(now)) renamed.push(`${names[i]} → ${now}`);
+      if (!kept.has(row)) {
+        const label = names[i] || (drugChecks[i]?.code ? "コード " + drugChecks[i].code : "");
+        if (label) removed.push(label);
+      } else if (names[i] && rxDrugKey(names[i]) !== rxDrugKey(now)) renamed.push(`${names[i]} → ${now}`);
     });
     return [["調剤日", draft.dispensed_on],
       ["重複の確認", checked.duplicate && `同じ処方元・交付日・薬の処方があります。数量が異なる場合もあります。交付日 ${checked.duplicate.issued_on}　処方ID ${checked.duplicate.prescription_id}`],

@@ -95,22 +95,30 @@ async function checkReadRows() {
   try {
     const item = draft();
     item.record.lines.push(rxElectronicLine("合成錠B", {drug_code: "690000002", selection_digest: "e".repeat(64)}));
-    item.checks = [{kind: "drug_name", line: 2, read: "合成錠Bの別名", master: "合成錠B"}];
+    item.record.lines.push(rxElectronicLine("合成錠5mg", {drug_code: "690000003", selection_digest: "f".repeat(64)}));
+    item.record.lines.push(rxElectronicLine("", {code_system: "", drug_code: ""}));
+    item.checks = [{kind: "drug_name", line: 2, read: "合成錠Bの別名", master: "合成錠B"},
+      {kind: "drug_name", line: 3, read: "", master: "合成錠5mg"},
+      {kind: "drug", line: 4, read: "", code_type: "receipt", code: "612170709"}];
     const form = h.run("rxForm")(1, item.record, () => {});
     const grid = form.grid, read = h.run("rxReadNotes")(form, item);
     const sent = () => JSON.stringify([read.request().row_ids, read.request().excluded]);
     const shown = () => new Map(read.review({}));
-    const [a, b] = grid.rows();
+    const [a, b, omitted, unknown] = grid.rows();
     assert.match(content(b.querySelector(".rx-c-name")), /読取 合成錠Bの別名/);
+    assert.match(content(omitted.querySelector(".rx-c-name")), /コードに薬名の記載がありません/);
+    assert.match(content(unknown.querySelector(".rx-c-name")), /読取 コード 612170709（薬名の記載なし）/);
     assert.equal(shown().get("読み取った名前と違う薬"), "合成錠Bの別名 → 合成錠B");
-    grid.insertRow(grid.rpOf(a), a, null, rxElectronicLine("合成錠C", {drug_code: "690000003"}));
+    h.type(form, "手動選択錠", unknown.inputs.drug_name);
+    assert.equal(shown().get("読み取った名前と違う薬"), "合成錠Bの別名 → 合成錠B");
+    grid.insertRow(grid.rpOf(a), a, null, rxElectronicLine("合成錠C", {drug_code: "690000004"}));
     grid.moveRow(a, null);
-    assert.equal(sent(), "[[null,2,1],[]]");
+    assert.equal(sent(), "[[null,2,3,4,1],[]]");
     grid.removeRow(b);
-    assert.equal(sent(), "[[null,1],[2]]");
+    assert.equal(sent(), "[[null,3,4,1],[2]]");
     assert.equal(shown().get("外した薬"), "合成錠Bの別名");
     grid.undo();
-    assert.equal(sent(), "[[null,2,1],[]]");
+    assert.equal(sent(), "[[null,2,3,4,1],[]]");
     assert.ok(!shown().has("外した薬"));
     h.type(form, "選び直した錠", a.inputs.drug_name);
     assert.match(shown().get("読み取った名前と違う薬"), /合成錠 → 選び直した錠/);

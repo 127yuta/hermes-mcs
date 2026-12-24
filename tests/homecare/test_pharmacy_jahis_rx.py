@@ -252,6 +252,19 @@ def test_same_code_different_strength_is_not_selected():
     assert (check["line"], check["read"], check["master"]) == (1, "合成薬A錠10mg", "合成薬A錠5mg")
 
 
+def test_omitted_name_receipt_code_fills_strength_named_product_or_shows_code():
+    data = raw(HEAD + RP[:2] + ["201,1,1,1,2,690000001,,2,1,錠",
+                               "201,1,2,1,2,690000009,,1,1,錠"])
+    known = {"690000001": {**KNOWN["690000001"], "name": "合成薬A錠5mg"}}
+    item, = paper.build(paper.parse_rx(data), PATIENT, known, {})["drafts"]
+    found, missing = item["record"]["lines"]
+    assert found["drug_name"] == "合成薬A錠5mg" and found["drug_code"] == "690000001" and found["selection_digest"]
+    assert not missing["drug_name"] and not missing["drug_code"] and "selection_digest" not in missing
+    assert not any(c["kind"] == "drug_conflict" for c in item["checks"])
+    assert {"kind": "drug_name", "line": 1, "read": "", "master": "合成薬A錠5mg"} in item["checks"]
+    assert {"kind": "drug", "line": 2, "read": "", "code_type": "receipt", "code": "690000009"} in item["checks"]
+
+
 def test_material_is_not_selected_but_its_total_is_filled():
     data = raw(HEAD + ["101,1,6,,5", "111,1,1,,合成用法,", "201,1,1,2,2,690000001,合成材料,1,1,本"])
     assert not draft.receipt_codes(paper.parse_rx(data))
