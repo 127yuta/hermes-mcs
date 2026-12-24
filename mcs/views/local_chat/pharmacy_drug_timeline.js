@@ -39,6 +39,8 @@ function dtLine(view, item) {
   const rx = view.byId.get(item.prescription_id);
   return {rx, line: rx?.lines.find(line => line.position === item.position)};
 }
+// A line the server could not read says so, in the prescription detail's words, rather than its stored text.
+const dtUsage = line => line.unreadable_direction ? "用法を読み取れません" : line.usage;
 function dtSource(rx) {
   return [rx?.institution || "医療機関の登録なし", rx?.department].filter(Boolean).join(" ・ ");
 }
@@ -249,7 +251,7 @@ function dtDetail(view) {
       ["区分", item.temporary ? "臨時" : ""],
       ["服用期間の確定", item.mark !== "period" || item.temporary ? "" : item.confirmed ? "確定済み" : "未確定"],
       ["開始日", item.start_substituted ? "未入力のため、交付日を開始日の目安にしています" : ""],
-      ["用量", line ? rxDose(line) : ""], ["用法", line?.usage || ""], ["日数・回数", line ? rxLineCount(line) : ""],
+      ["用量", line ? rxDose(line) : ""], ["用法", line ? dtUsage(line) || "" : ""], ["日数・回数", line ? rxLineCount(line) : ""],
       ["処方", rx ? `${longDay(rx.issued_on)} ・ ${dtSource(rx)}` : ""],
       ["前回との違い", compared],
     ], [open, ...dtLinkAction(view, row, item)]);
@@ -400,7 +402,7 @@ function dtCompare(view) {
       tr.append(name);
       for (const rx of columns) {
         const lines = rx.lines.filter(line => row.items.some(item => item.prescription_id === rx.prescription_id && item.position === line.position));
-        tr.append(el("td", lines.length ? lines.map(line => [line.drug_name !== row.name && line.drug_name, rxDose(line), line.usage,
+        tr.append(el("td", lines.length ? lines.map(line => [line.drug_name !== row.name && line.drug_name, rxDose(line), dtUsage(line),
           rxLineCount(line)].filter(Boolean).join("　")).join("\n")
           : "この処方に記載なし", lines.length ? "" : "hc-quiet"));
       }

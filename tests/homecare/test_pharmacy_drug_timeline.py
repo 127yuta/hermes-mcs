@@ -480,3 +480,21 @@ def test_each_pair_of_prescriptions_is_compared_once(world, monkeypatch):
     monkeypatch.setattr(timeline.pharmacy_copy, "compare_details", lambda *a, **k: calls.append(1) or real(*a, **k))
     _read(db, pid, "2026-09-01", "2026-12-31")
     assert len(calls) == 1
+
+
+def test_a_direction_missing_what_the_comparison_reads_is_not_compared_and_is_flagged(world):
+    """The stored read lets a direction without its usage code through; the comparison would fail on it."""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    second = _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
+               ('{"form":"1","form_name":"","supplements":[]}', second["prescription_id"]))
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    _first, item = _row(result, "合成薬A錠5mg")["items"]
+    assert item["comparison"] == "unreadable" and item["changes"] is None
+    (flagged,) = [line for rx in result["prescriptions"] if rx["prescription_id"] == second["prescription_id"]
+                  for line in rx["lines"]]
+    assert flagged["unreadable_direction"] is True
+    assert set(flagged) <= set(SHAPE["line"]) | set(SHAPE["line_optional"])
+    # The dispensing history read through the shared comparison may fail on the same line: it is named, not raised.
+    assert result["prep_state"] in ("ok", "unavailable")

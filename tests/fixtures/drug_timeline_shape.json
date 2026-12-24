@@ -4,6 +4,7 @@
            "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read",
            "one_pack", "mixing", "comment", "rp_no", "times", "total_quantity", "total_unit", "route",
            "administration", "mix_no", "pack_exclusion", "pack_exclusion_note", "kind_source", "direction", "dosage"],
+  "line_optional": ["unreadable_direction"],
   "row": ["key", "name", "code_system", "drug_code", "members", "lanes", "items", "gaps"],
   "item": ["prescription_id", "position", "drug_key", "drug_name", "issued_on", "temporary", "line_kind", "mark",
            "start", "end", "derivation", "reason", "start_substituted", "switched_from", "lane", "changes", "added",

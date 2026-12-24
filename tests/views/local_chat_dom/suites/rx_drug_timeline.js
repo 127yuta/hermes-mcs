@@ -97,7 +97,8 @@ async function checkDrugTimelineMaterialHasTheServersShape() {
   const keys = object => Object.keys(object).sort();
   const data = dtData();
   for (const rx of data.prescriptions) for (const line of rx.lines) {
-    assert.deepEqual(Object.keys(line).filter(name => !SHAPE.line.includes(name)), [], "a line key the server never sends");
+    assert.deepEqual(Object.keys(line).filter(name => !SHAPE.line.includes(name) && !SHAPE.line_optional.includes(name)), [],
+      "a line key the server never sends");
   }
   for (const row of data.rows) {
     assert.deepEqual(keys(row), [...SHAPE.row].sort());
@@ -538,6 +539,26 @@ async function checkDrugTimelineDrawsTwentyDrugs() {
   } finally {h.leave();}
 }
 
+// A line the server flagged as unreadable says so in the detail and the compare table, never its stored text.
+async function checkDrugTimelineUnreadableUsageIsNamed() {
+  const data = dtData();
+  data.prescriptions[1].lines[0] = {...data.prescriptions[1].lines[0], usage: "合成の保存文", unreadable_direction: true};
+  data.rows[0].items[1] = {...data.rows[0].items[1], changes: null, comparison: "unreadable"};
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    marks(h.box).find(node => node.dataset.start === "2026-09-01" && kind(node, "dt-period")).onclick();
+    const detail = find(h.box, node => node.className === "dt-detail");
+    assert.match(content(detail), /用法[\s\S]*用法を読み取れません/);
+    assert.match(content(detail), /用法を読めない行があるため、前回の処方と比べられません。/);
+    assert.ok(!content(detail).includes("合成の保存文"));
+    const compare = find(h.box, node => node.className === "dt-compare");
+    assert.match(content(compare), /用法を読み取れません/);
+    assert.ok(!content(compare).includes("合成の保存文"));
+  } finally {h.leave();}
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -555,4 +576,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged", checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged)),
   whenPharmacy(collected("1425 checkDrugTimelineWindowEdges", checkDrugTimelineWindowEdges)),
   whenPharmacy(collected("1425 checkDrugTimelineDrawsTwentyDrugs", checkDrugTimelineDrawsTwentyDrugs)),
+  whenPharmacy(collected("1425 checkDrugTimelineUnreadableUsageIsNamed", checkDrugTimelineUnreadableUsageIsNamed)),
 ];

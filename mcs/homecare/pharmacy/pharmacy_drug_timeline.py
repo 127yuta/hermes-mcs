@@ -35,14 +35,21 @@ PREP_CHANGES = 100
 IGNORED = ("days", "times", "total")
 
 
+# What the comparison reads from a stored dose (pharmacy_copy._dose_fields) beyond what the stored read checks.
+_DOSAGE_KEYS = ("amount", "unit", "single", "portions", "potency", "conversion", "standard_unit")
+
+
 def _comparable(line):
     """Whether the comparison can read the line: a direction the stored read let through still needs the usage
-    code the comparison names, and a dose recorded without a readable direction cannot be told apart."""
+    code the comparison names, a dose needs every part it reads, and a dose recorded without a readable
+    direction cannot be told apart."""
     if line.get("unreadable_direction"):
         return False
-    direction = line.get("direction")
+    direction, dosage = line.get("direction"), line.get("dosage")
+    if dosage is not None and (not isinstance(dosage, dict) or any(key not in dosage for key in _DOSAGE_KEYS)):
+        return False
     if direction is None:
-        return not line.get("dosage")
+        return not dosage
     return isinstance(direction.get("code"), str)
 
 
@@ -268,6 +275,11 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     full_ids = {i["prescription_id"] for items in shown.values() for i in items}
     full_ids |= {prior for _key, prior, _other in partners.values() if prior is not None}
     courses = prescriptions.courses_by_id(db, full_ids, positions=True)
+    for course in courses.values():
+        for line in course["lines"]:
+            if not _comparable(line):
+                # Shown as the prescription detail shows it (用法を読み取れません), and never compared.
+                line["unreadable_direction"] = True
     rows = []
     compared = {}
     for key, items in shown.items():
@@ -294,7 +306,7 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     near_from, near_to = _shift(start, -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
     asked, inquiries_more = inquiries.communicated(db, patient_id, near_from, near_to,
                                                    [c["inquiry_id"] for c in causes if c["inquiry_id"]])
-    prep, prep_more = _prep_changes(db, patient_id, start, end)
+    prep, prep_state = _prep_changes(db, patient_id, start, end)
     earlier = [row["issued_on"] for row in headers if row["issued_on"] < start]
     voided = db.execute(
         f"SELECT COUNT(*) FROM pharmacy_prescriptions WHERE patient_id=? AND NOT ({prescriptions.EFFECTIVE}) "
@@ -305,7 +317,7 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
                "rows": rows, "absences": _absences(db, patient_id, start, end),
                "visits": _visits(db, patient_id, near_from, near_to),
                "inquiries": asked, "inquiries_more": inquiries_more,
-               "prep_changes": prep, "prep_more": prep_more, "causes": causes,
+               "prep_changes": prep, "prep_state": prep_state, "causes": causes,
                "links": _links(links, present)}
     return {**payload, "today": today, "history_revision": _revision(payload)}
 
@@ -393,10 +405,15 @@ def _visits(db, patient_id, start, end):
 
 def _prep_changes(db, patient_id, start, end):
     """Days the way of dispensing changed, with what and why, from pharmacy_prep (prescriptions and the patient's
-    defaults alike); ``more`` when the newest events it returns may not reach back to the window's start."""
-    events = pharmacy_prep.changes(db, patient_id, PREP_CHANGES)
+    defaults alike), and how complete they are: ``ok``; ``more`` when the newest events it returns may not reach
+    back to the window's start; ``unavailable`` when it could not read the history (a stored direction the shared
+    comparison cannot read fails it), so the timeline says so instead of failing as a whole."""
+    try:
+        events = pharmacy_prep.changes(db, patient_id, PREP_CHANGES)
+    except (KeyError, TypeError):
+        return [], "unavailable"
     more = len(events) == PREP_CHANGES and min(e["date"] for e in events) >= start
-    return [event for event in events if start <= event["date"] <= end], more
+    return [event for event in events if start <= event["date"] <= end], "more" if more else "ok"
 
 
 def _causes(db, patient_id, drawn):
