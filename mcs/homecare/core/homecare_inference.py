@@ -31,7 +31,7 @@ def ask(db, registry, code, material, cfg, *, root):
             return "unavailable", None
         purpose = registry.inferences[code]
         data = contract.project(purpose, material)
-        prompt = canonical(data).decode()
+        prompt = purpose.prompt_text(data)
         floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
         if len(prompt) > purpose.max_chars or floor + contract.WAIT > contract.LIMIT:
             return "too_long", None

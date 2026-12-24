@@ -16,7 +16,7 @@ from mcs_util import canonical, load_config_checked, payload_hash, strict_json
 
 
 def _invoke(code, purpose, data, target, deadline):
-    prompt = canonical(contract.project(purpose, data)).decode()
+    prompt = purpose.prompt_text(contract.project(purpose, data))
     floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
     if len(prompt) > purpose.max_chars or floor + contract.WAIT > contract.LIMIT:
         return {"state": "too_long"}

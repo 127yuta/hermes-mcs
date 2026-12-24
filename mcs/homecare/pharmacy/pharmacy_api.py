@@ -39,11 +39,15 @@ import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
+import pharmacy_memo_draft
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_marks
 import pharmacy_visit_candidates
 import pharmacy_visit_tasks as visit_tasks
+
+
+INFERENCES = {pharmacy_memo_draft.CODE: pharmacy_memo_draft.PURPOSE}
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):

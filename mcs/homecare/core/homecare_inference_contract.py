@@ -11,7 +11,7 @@ from typing import Callable
 
 import homecare_settings
 import local_llm
-from mcs_util import payload_hash, positive, strict_json
+from mcs_util import canonical, payload_hash, positive, strict_json
 
 CRITERIA = Path(__file__).resolve().parents[3] / "evaluation/homecare_inference_criteria.json"
 WAIT = 20
@@ -38,6 +38,9 @@ class Purpose:
     @property
     def system(self):
         return INSTRUCTION + self.prompt
+
+    def prompt_text(self, data):
+        return canonical(data).decode()
 
     def digest(self):
         return payload_hash(dict(system=self.system, schema=self.schema, max_tokens=self.max_tokens,
