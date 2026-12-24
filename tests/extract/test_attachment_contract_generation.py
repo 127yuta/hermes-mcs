@@ -111,7 +111,9 @@ REVIEWED = {
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
     # Generation 13: questions, risks, past times, plans and the owners a sentence names are read into
     # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
-    'clinical_scope': '7c7d243b227ff40b085ea1afb9e5504f52b4e76fa011655eb86cab5437660e03',
+    # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
+    # the tail of another finding's name (血尿, 副反応).
+    'clinical_scope': 'ecfaaa280f505ad7c2f27313f75e60dcbc731ed5992594501d9356edde4d6ee1',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -121,7 +123,8 @@ REVIEWED = {
     # Generation 13: subject, status and negation are checked under the generation-13 axes, and a
     # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
-    'extract_evidence_checks': '4f80cc82b3ba3682d2fef54a9c6bfc832e20421526c099d434df5ab53dc7ce88',
+    # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
+    'extract_evidence_checks': '1641c175385c07011d07c98ec01c51c95844679400240e1a0130680a45a887e8',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
     'extract_field_validator': '65c514150490dc88e47b857688f4c14193cb4d1d61d78dbab8e6b9b28707571e',

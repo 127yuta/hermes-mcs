@@ -260,7 +260,7 @@ class EvidenceChecks:
             # none, or a presence claimed where the next words deny it, stays an unconfirmed claim:
             # the value is kept, since this reading doubts it and does not refute it.
             if (not clinical_scope.denial_after(self.body, *own) if item["negated"]
-                    else clinical_scope.denial_bound(self.body, *own)):
+                    else clinical_scope.denial_bound(self.body, own[1])):
                 item["unverified"] = True
         if own is not None and item.get("status") not in (None, "unknown") and clinical_scope.risk_target(self.body, own[1]):
             self.uncertain(item, "status")

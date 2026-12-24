@@ -169,8 +169,10 @@ _AXIS13_BOUND_DENIAL = re.compile(
     r"|訴え(?:ず|なし|ませ|な[いく]|て(?:い|お[りら])?(?:ませ|な[いく]|ず)|られ(?:ず|な|ませ))"
     r"|出て(?:い|お[りら](?:れ)?)?(?:ませ|な[いく]|ず)|[(（][-−－ー―‐][)）]|否定|陰性|ゼロ)")
 # A function that should be there: its absence (食欲がない) is the finding itself, not a denial of one.
-_AXIS13_FUNCTION = re.compile(r"(?:食欲|便|尿|排便|排尿|便意|尿意|睡眠|意識|反応|元気|活気|発語|会話|返事|応答|体動|意欲|気力|体力"
-                              r"|水分|食事|摂取|嚥下|開眼|追視|表情|笑顔|発汗|飲水)$")
+# The word stands on its own: as the tail of another word (血尿, 軟便, 副反応) it names a finding, and
+# a compound this list does not name (呼名反応) is read as any other label is.
+_AXIS13_FUNCTION = re.compile(r"(?<![一-龥々ァ-ヶーA-Za-z0-9])(?:食欲|便|尿|排便|排尿|便意|尿意|自尿|睡眠|意識|反応|元気|活気|発語|会話|返事"
+                              r"|応答|体動|意欲|気力|体力|水分|食事|(?:(?:水分|食事|経口)(?:の)?)?摂取|嚥下|開眼|追視|表情|笑顔|飲水)$")
 # 発熱なし copied whole as the finding's name carries its own denial; a verb's negative (眠れない) is a finding.
 _AXIS13_LABEL_DENIED = re.compile(r"(?:なし|無し|(?:は|が|も)(?:な[いく]|無[いく]|ありませ[んぬ]?|ございませ[んぬ]?)|[(（][-−－ー―‐][)）])$")
 # The one a relayed 自分/ご自身 points back to: the person the sentence names as its source.
@@ -219,10 +221,8 @@ def denial_after(body, target_start, target_end):
     return _AXIS13_DENIAL.search(_AXIS13_NOT_DENIAL.sub("", target_clause(body, target_end))) is not None
 
 
-def denial_bound(body, target_start, target_end):
+def denial_bound(body, target_end):
     """Whether the words right after the target deny it (咳、痰なし／痛みの訴えはありません)."""
-    if _AXIS13_FUNCTION.search(body[target_start:target_end]):
-        return False
     return _AXIS13_BOUND_DENIAL.match(body, target_end) is not None
 
 
@@ -244,7 +244,8 @@ def _axis13_owner(body, start, end, medication):
         if match["writer"]:
             between = body[match.end():start]
             # The writer owns what their own clause states of them; as the one who visited,
-            # looked or set the drug they are no owner.
+            # looked or set the drug they are no owner. This holds for the forms generation 13
+            # adds: 私が and 自分が were owners before it through _PERSON, whatever follows them.
             if (re.search(r"[、，,]|(?:した|する|している|していた)(?:際|時|とき|ところ|折|後|前)", between)
                     or medication and not re.search(r"(?:も|自身(?:は|が|も)?)$", match[0])
                     or match[0] == "当方" and between.strip()):
