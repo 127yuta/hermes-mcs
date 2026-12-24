@@ -131,3 +131,12 @@ write の op は、患者の見つけ方で分類する。分類の表はコー�
 ## 検証
 
 合成の台帳だけを使い、`scripts/run_tests.sh tests/homecare/` で確かめる。core の語彙に職種名を持ち込まないことは、表・列・経路と画面文言のテストで確認する。
+
+## 出力前の点検（#719）
+
+職種は自分が宣言した文書種別に限り、`api.DOCUMENT_REVIEWS` に種別と関数の組を登録できます。
+関数は `(db, registry, document, *, allowed)` を受け取り、閲覧範囲内で集めた
+`homecare_document_review.Inputs` を返します。texts と material は文面の照合に使い、
+issues は確定版に限って加える必須事項、table は最後の承認・停止の番号です。
+行と選択肢の符号は英字で始まる32文字以内の半角英数字と下線に限ります。
+登録がなくても、元の記録の変更は共通で確かめます。

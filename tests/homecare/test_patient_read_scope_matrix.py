@@ -57,7 +57,7 @@ BY_RECORD = {
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
     "document": ("id", "letter"), "document-version": ("id", "letter"), "document-versions": ("id", "letter"),
-    "document-provisions": ("id", "letter"),
+    "document-provisions": ("id", "letter"), "document-review": ("id", "letter"),
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
@@ -185,7 +185,7 @@ def test_the_probe_reaches_every_patient_route(world):
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
-        "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots"}
+        "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots", "document-review"}
 
 
 def test_only_the_known_patient_routes_answer_without_a_patient(world):

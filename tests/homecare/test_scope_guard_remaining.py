@@ -300,6 +300,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),
         ("document", "id", "documents", "document_id"),
+        ("document-review", "id", "documents", "document_id"),
         ("document-version", "id", "documents", "document_id"),
         ("document-versions", "id", "documents", "document_id"),
         ("document-provisions", "id", "documents", "document_id"),

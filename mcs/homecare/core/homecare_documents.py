@@ -269,7 +269,7 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
 
 # ---- 読取り ----
 
-def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None):
+def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None, observations=None):
     """束縛を今の台帳と照合した問題の符号。期限と閉じ済みは、終わった生成の束縛では問題にしない。
 
     row は kind と binding_json を持つもの。文書の行か、確定版の束縛を当てた写しを渡す。
@@ -286,7 +286,7 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None)
         return ["drafter_unavailable"]
     probe = dataclasses.replace(session, closed_at=0.0, expires_at=math.inf,
                                 actor_staff_id=session.actor_staff_id if actor is None else actor)
-    problems = context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today)
+    problems = context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today, observations=observations)
     return [code for code in problems if actor is not None or code != "unknown_actor"]
 
 
@@ -350,7 +350,7 @@ def _confirmation(found):
     return {key: found[key] for key in ("confirmed_version", "digest", "confirmed_by", "confirmed_at", "reason")}
 
 
-def version(db, registry, document_id, confirmed_version=None, *, allowed=None, today=None):
+def version(db, registry, document_id, confirmed_version=None, *, allowed=None, today=None, observations=None):
     """確定版1件。番号を省くと最新。値と見出しは確定のときのまま、problems だけを今の台帳と照合する。"""
     held = row(db, document_id)
     links.require_patient_scope(db, held["patient_id"], allowed)
@@ -359,7 +359,7 @@ def version(db, registry, document_id, confirmed_version=None, *, allowed=None, 
         raise ValueError("not_found")
     shown = _as_confirmed(held, found)
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
-    problems = binding_problems(db, registry, shown, allowed=allowed, today=today)
+    problems = binding_problems(db, registry, shown, allowed=allowed, today=today, observations=observations)
     return {**_summary(shown, shown["binding_json"] is not None), **_confirmation(found),
             "current": found["confirmed_version"] == held["confirmed_version"],
             "items": list(allowed_items(schema, request_of(shown).recipient)), "values": json.loads(found["values_json"]),
@@ -377,7 +377,7 @@ def versions(db, document_id, *, allowed=None):
             for number in numbers]
 
 
-def get(db, registry, document_id, *, allowed=None, today=None):
+def get(db, registry, document_id, *, allowed=None, today=None, observations=None):
     """文書1件。確定した文書では最新の確定版、それ以外では下書きの値・見出し・根拠・束縛の問題を返す。
 
     digest は確定に渡す値で、確定した文書では確定版の値、取り下げた文書では None。無効なモジュールの文書も読める。"""
@@ -392,7 +392,7 @@ def get(db, registry, document_id, *, allowed=None, today=None):
         digest = (None if held["status"] == "discarded"
                   else content_digest(held, values, shown_header, held["binding_json"]))
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
-    problems = binding_problems(db, registry, shown, allowed=allowed, today=today)
+    problems = binding_problems(db, registry, shown, allowed=allowed, today=today, observations=observations)
     items = allowed_items(schema, request_of(shown).recipient)
     return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "values": values,
             "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
