@@ -50,7 +50,8 @@ _ROW_COLUMNS = "artifact_id,kind,project_id,message_id,model,meta,created_at"
 _TEXT_ID = " AND json_type(meta,'$.reservation_id')='text'"
 
 
-ROUTES = ("patient_context", "reextract", "semantic_backlog")
+DEFAULT_ROUTES = ("patient_context", "reextract", "semantic_backlog")
+ROUTES = (*DEFAULT_ROUTES, "homecare")
 
 
 OPENAI_PRICE_VERSION = openai_client.PRICE_VERSION

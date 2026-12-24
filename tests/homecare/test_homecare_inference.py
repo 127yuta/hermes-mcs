@@ -137,3 +137,32 @@ def test_worker_rechecks_before_sending(tmp_path, monkeypatch):
 def test_nonzero_child(tmp_path, monkeypatch):
     monkeypatch.setattr(inference, "run_owned", lambda *a, **kw: subprocess.CompletedProcess([], 1, "", ""))
     assert ask(tmp_path, {"part": "合成"}) == ("unavailable", None)
+
+
+def test_split_bounds_before_dispatch_and_one_deadline(tmp_path, monkeypatch):
+    def batch(parts, check=lambda *args: True):
+        purpose = replace(PURPOSE, split=lambda data: parts, merge=list, max_chars=100)
+        return inference.ask(None, SimpleNamespace(inferences={CODE: purpose}), CODE, {"part": "合成"}, {},
+                             root=tmp_path, checkpoint=check)
+
+    row = {"part": "合成"}
+    assert batch([row] * (inference.MAX_PARTS + 1)) == ("too_long", None)
+    assert batch([row, {"part": "あ" * 100}]) == ("too_long", None)
+    assert batch([row, {"part": 1}]) == ("invalid", None)
+    assert batch([]) == ("invalid", None)
+    clock = [0]
+    monkeypatch.setattr(inference, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def checkpoint(done, total):
+        if done == 1:
+            clock[0] = contract.LIMIT
+        return True
+
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(1)
+        return SimpleNamespace(returncode=0, stdout='{"state":"answered","answer":{"index":1}}')
+
+    monkeypatch.setattr(inference, "run_owned", run)
+    assert batch([row, row], checkpoint) == ("timeout", None)
+    assert calls == [1]

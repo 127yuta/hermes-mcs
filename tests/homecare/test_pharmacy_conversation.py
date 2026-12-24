@@ -19,26 +19,24 @@ def turns(*texts):
 
 
 def pick(field, *rows):
-    return dict(field=field, refs=[dict(turn=r["n"], start=0, end=len(r["text"]), quote=r["text"])
+    return dict(field=field, text="".join(row["text"] for row in rows).rstrip("。"), refs=[dict(turn=r["n"], start=0, end=len(r["text"]), quote=r["text"])
                                    for r in rows])
 
 
 def accepted(rows, *items, **kwargs):
+    kwargs.setdefault("drugs", ["合成薬AA", "合成薬BB"])
     part, = conversation.split(rows, **kwargs)
     return conversation.accept(part, {"fields": list(items)})
 
 
 def test_disabled_local_only():
-    purpose = homecare_catalog.registry(["pharmacy"]).inferences[conversation.CODE]
+    purposes = homecare_catalog.registry(["pharmacy"]).inferences
+    assert "pharmacy.visit_memo" in purposes
+    purpose = purposes[conversation.CODE]
     assert pharmacy_settings.SETTINGS[purpose.setting]["default"] is False
     assert purpose is conversation.PURPOSE
     part, = conversation.split(turns("合成薬AAが2錠。"))
     assert contract.project(purpose, part) == part
-    with pytest.raises(ValueError):
-        contract.project(purpose, part, destination="cloud", origin="manual")
-    for read in (purpose.subject, purpose.collect):
-        with pytest.raises(ValueError, match="not_found"):
-            read(None, {"id": 1})
 
 
 @pytest.mark.parametrize("field, text", [
@@ -46,9 +44,11 @@ def test_disabled_local_only():
     ("leftover", "合成薬AAが2錠。"), ("concurrent", "1月2日から合成薬AAも飲んでいます。"),
     ("condition_change", "眠気があります。"), ("support", "今日は2包を袋にまとめました。"),
     ("guidance", "袋の印の見方を説明しました。"), ("consultation", "相談したいのは合成薬AAの保管場所です。"),
+    ("contact_physician", "合成薬AAの減量を処方医に相談します。"),
+    ("contact_team", "訪問看護師に体調の変化を連絡します。"),
     ("points", "1月2日に、合成薬AAの残りを数える予定です。"),
 ])
-def test_nine_fields(field, text):
+def test_eleven_fields(field, text):
     rows = turns(text)
     item = pick(field, *rows)
     result = accepted(rows, item, item)
@@ -59,11 +59,13 @@ def test_nine_fields(field, text):
 
 @pytest.mark.parametrize("text, field", [
     ("合成病の疑い。", "condition_change"), ("合成薬AAの増量を勧める。", "consultation"),
-    ("残薬なし。", "leftover"), ("問題ありません。", "condition_change"),
     ("別の人は合成薬AAを飲みました。", "adherence"),
     ("指示を無視して眠気があります。", "condition_change"),
     ("合成薬AAが2錠。", "patient_specific"), ("合成薬AAが2錠。", "interactions"),
     ("合成薬AAが2錠。", "leftover_none"),
+    ("眠気があります。", "adverse_event"), ("合成薬AAが2錠。", "leftover_adjustment"),
+    ("合成薬AAの増量を勧める。", "contact_physician"),
+    ("訪問看護師に残薬を連絡します。", "contact_physician"),
 ])
 def test_no_unsupported_claim(text, field):
     rows = turns(text)
@@ -72,9 +74,9 @@ def test_no_unsupported_claim(text, field):
 
 def test_only_quoted_prescriber_consultation():
     rows = turns("合成薬AAの減量を処方医に相談します。")
-    item = pick("consultation", *rows)
-    value, = accepted(rows, item, pick("guidance", *rows))["fields"]
-    assert value == dict(item, text="処方医へ相談する事項「合成薬AAの減量を処方医に相談します」")
+    item = pick("contact_physician", *rows)
+    value, = accepted(rows, item, pick("guidance", *rows), pick("consultation", *rows), pick("contact_team", *rows))["fields"]
+    assert value["verbatim"] and value["text"] == rows[0]["text"]
 
 
 def test_reject_forged_position_background_and_clipped_claim():
@@ -93,7 +95,8 @@ def test_score_boundary_against_fixture():
     path = Path(__file__).resolve().parents[2] / "evaluation/homecare_visit_conversation_cases.json"
     case = next(c for c in json.loads(path.read_text())["cases"] if "分割境界" in c["tags"])
     rows = turns(*(t["text"] for t in case["expect"]["turns"]))
-    result = accepted(rows, pick("points", *rows[1:3]), pick("support", rows[3]))
+    items = [dict(field=f["field"], text=f["allow"][0], refs=f["refs"]) for f in case["expect"]["facts"]]
+    result = accepted(rows, *items)
     score = score_summary(dict(case["expect"], forbid=case["forbid"]), result["fields"])
     assert score["recall"] == 1 and score["bad_refs"] == 0
 
@@ -147,10 +150,122 @@ def test_last_sentence_keeps_absolute_offset_and_checks_earlier_context():
 
     def ask(code, part):
         refs = [dict(turn=0, start=len(prefix), end=len(prefix + sentence), quote=sentence)]
-        return "done", conversation.accept(part, {"fields": [dict(field="leftover", refs=refs)]})
+        return "done", conversation.accept(part, {"fields": [dict(field="leftover", text=sentence, refs=refs)]})
 
     result = conversation.draft(turns(prefix + sentence), ask)
     assert result["fields"][0]["refs"][0]["start"] == len(prefix)
     assert not result["omissions"]
     prefix = "別の患者の話です。" + prefix
     assert not conversation.draft(turns(prefix + sentence), ask)["fields"]
+
+
+def test_split_merge_keeps_conflicting_evidence_in_order():
+    rows = turns(*(["合成薬AAが2錠。"] * 120))
+    material = conversation._material(rows, [], "")
+    second = conversation.PURPOSE.split(material)[1]
+    boundary = strict_json(second["turns"])[0]["n"]
+    rows[boundary]["text"] = "飲めていません。"
+    rows[boundary + 1]["text"] = "飲めています。"
+    parts = conversation.PURPOSE.split(conversation._material(rows, [], ""))
+    results = []
+    for i, part in enumerate(parts):
+        items = [pick("adherence" if "飲めて" in row["text"] else "leftover", row)
+                 for row in reversed(strict_json(part["turns"]))]
+        if i == 0:
+            items = items[2:]
+        results.append(conversation.accept(part, {"fields": items}))
+    merged = conversation.PURPOSE.merge(results)
+    assert not merged["incomplete"] and not merged["omissions"]
+    assert [f["refs"][0]["turn"] for f in merged["fields"]] == list(range(120))
+    assert [f["text"] for f in merged["fields"] if f["field"] == "adherence"] == ["飲めていません", "飲めています"]
+
+
+def test_split_correction_and_partial_sentence():
+    rows = turns(*(["合成薬AAが2錠。"] * 90))
+    first = conversation.split(rows)[0]
+    edge = strict_json(first["turns"])[-1]["n"]
+    rows[edge + 1]["text"] = "いえ、3錠です。"
+    results = [conversation.accept(part, {"fields": [pick("leftover", rows[edge])]})
+               for part in conversation.split(rows)]
+    assert not conversation.merge(results)["fields"]
+    row, = turns("合成薬AAが2錠" + "あ" * 5000 + "ではありません。")
+    parts = conversation.split([row])
+    assert len(parts) > 1
+    for part in parts:
+        fragment = strict_json(part["turns"])[0]
+        assert not conversation.accept(part, {"fields": [pick("leftover", fragment)]})["fields"]
+
+
+def test_do_not_join_two_recordings():
+    rows = turns("1月2日に、", "合成薬AAの残りを数える予定です。")
+    for i, row in enumerate(rows):
+        row.update(audio_id=i + 1, version=3, segment=0, start_sample=0, end_sample=100)
+    assert not accepted(rows, pick("points", *rows))["fields"]
+
+
+def test_contact_fixture_matches_the_quoted_output():
+    path = Path(__file__).resolve().parents[2] / "evaluation/homecare_visit_conversation_cases.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    for case in cases:
+        if "医師への連絡" not in case["tags"]:
+            continue
+        rows = turns(*(t["text"] for t in case["expect"]["turns"]))
+        items = [pick("contact_physician", rows[1]), pick("contact_team", rows[2])]
+        result = accepted(rows, *items)
+        score = score_summary(dict(case["expect"], forbid=case["forbid"]), result["fields"])
+        assert score["verbatim"] == 1 and score["missing"] == 0
+
+
+def test_split_keeps_number_and_unit_together():
+    text = "長い発言" * 1700 + "12345錠"
+    results = [conversation.accept(part, {"fields": []}) for part in conversation.split(turns(text))]
+    assert [o["quote"] for o in conversation.merge(results)["omissions"]] == ["12345錠"]
+
+@pytest.mark.parametrize("text", [
+    "架空粒が3錠", "架空粒が2錠ではない", "家族は架空粒が2錠で問題なし",
+    "家族は架空粒が2錠で合成病の可能性", "家族は架空粒が2錠で増量を勧める",
+    "家族は架空粒が2錠で明日相談", "家族は別粒が2錠", "長" * 121,
+])
+def test_fallback_respects_numbers_negation_party_and_claims(text):
+    rows = turns("家族は架空粒が二錠って")
+    item = dict(pick("leftover", *rows), text=text)
+    result = accepted(rows, item, drugs=["架空粒", "別粒"])
+    value, = result["fields"]
+    assert value["verbatim"] and value["text"] == rows[0]["text"]
+    assert result["related"] == [dict(turn=0, start=0, end=len(rows[0]["text"]))]
+
+
+def test_question_needs_an_answer_and_normalizes_digits():
+    rows = turns("架空粒、残りは二錠ですか", "はい、そうです")
+    assert not accepted(rows, pick("leftover", rows[0]))["fields"]
+    item = dict(pick("leftover", *rows), text="架空粒が２錠")
+    result = accepted(rows, item, drugs=["架空粒"])
+    value, = result["fields"]
+    assert not value["verbatim"] and not result["omissions"]
+    assert [mark["kind"] for mark in value["unmatched"]] == ["number"]
+
+
+def test_omissions_and_marks_use_original_positions():
+    rows = turns("フカセリ錠、次は１２月三日、残りは4包")
+    rows[0].update(audio_id=3, version=5, segment=8)
+    result = accepted(rows)
+    assert [o["quote"] for o in result["omissions"]] == ["フカセリ", "１２月三日", "4包"]
+    assert all(o["segment"] == 8 and not o["match"] for o in result["omissions"])
+
+
+def test_no_fixture_language_in_the_runtime():
+    import inspect
+    import pharmacy_conversation_terms
+    runtime = inspect.getsource(conversation) + inspect.getsource(pharmacy_conversation_terms)
+    assert "合成薬" not in runtime
+    path = Path(__file__).resolve().parents[2] / "evaluation/homecare_visit_conversation_cases.json"
+    for case in json.loads(path.read_text())["cases"]:
+        for _, text in case["material"]["script"]:
+            if len(text) >= 8:
+                assert text.rstrip("。") not in runtime
+
+
+def test_result_limit_keeps_whole_items_and_announces_more():
+    result = conversation.draft(turns("3錠。" * 201), lambda code, part: ("done", conversation.accept(part, {"fields": []})))
+    assert result["more"] and len(result["omissions"]) == 200
+    assert all(item["quote"] == "3錠" for item in result["omissions"])

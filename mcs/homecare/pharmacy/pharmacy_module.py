@@ -9,6 +9,7 @@ import pharmacy_care_plans
 import pharmacy_episodes
 import pharmacy_inquiries
 import pharmacy_prescriptions
+import pharmacy_read_session
 import pharmacy_records_reports
 import pharmacy_settings
 import pharmacy_statistics
@@ -72,19 +73,21 @@ MODULE = Module(
                  "pharmacy.work_item": pharmacy_episodes.WORK_ITEM_TRANSITIONS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
-    errors=frozenset({"order_exists", "same_person_audit", "audit_incomplete",
+    errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
-                      "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked"}),
+                      "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
+                      "cause_already_linked", "office_profile_missing", "report_form_disabled",
+                      "report_form_replaced", *pharmacy_read_session.ERRORS}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
                  "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
                  "pharmacy_spacing_six_days": "訪問の間隔を確認",
                  "pharmacy_spacing_exception": "例外対象者の週の回数を確認"},
-    # 訪問の報告書の新しい様式（#1416）。開く経路はまだ無いので、導入先では文書ができない。
     documents=(pharmacy_visit_report.SCHEMA,),
+    document_open_settings={pharmacy_visit_report.KIND: pharmacy_settings.DOCUMENT_FORM},
     drafters={pharmacy_visit_report.KIND: "訪問の報告書"},
     api=pharmacy_api,
     statistics=pharmacy_statistics)

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
+import homecare_audio_retention
 import homecare_links
 import homecare_mcs_import
 import patient_channels
@@ -962,6 +963,14 @@ def background_sync(server, *, force=False):
         with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
             db.execute("PRAGMA busy_timeout=250")
             sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare, server=server)
+            try:
+                # Expired or withdrawn visit sound is removed whether recording is switched on or not; a busy
+                # ledger or a file that cannot be removed now is retried on the next pass (#1421).
+                homecare_audio_retention.purge(db, registry=server.homecare_registry)
+                if getattr(server, "transcription", None):
+                    server.transcription.tick(db)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         return False
     return True
@@ -1054,6 +1063,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes"}),
@@ -1103,7 +1113,8 @@ def _read_params(route, query):
     return {key: one_param(params, key) for key in list(params)}
 
 
-def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None):
+def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
+           session_tag=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -1112,6 +1123,10 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     registry = server.homecare_registry
     db = homecare_store.connect(server.homecare, registry.modules)
     items = functools.partial(followup_item_ids, server.snapshot, server.allowed)
+    # Derived on the server for reads and writes alike; a page can never claim a sign-in.
+    resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
+    actor_context = {"staff_id": session_member, "resident": resident, "auth_method": "session" if resident else "none",
+                     "session_tag": session_tag if resident else None}
     try:
         if method == "GET":
             params = _read_params(route, query)
@@ -1141,8 +1156,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      mcs_activity=lambda project_ids=None: mcs_activity(
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
-                                     due_snoozes=due_snoozes)
-        resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
+                                     due_snoozes=due_snoozes, actor_context=actor_context)
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
             professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
@@ -1150,8 +1164,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             route_settings=server.route_settings, followup_items=items,
             inference_runs=getattr(server, "inference_runs", None),
             map_downloads=getattr(server, "map_downloads", None),
-            actor_context={"staff_id": session_member, "resident": resident,
-                           "auth_method": "session" if resident else "none"},
+            actor_context=actor_context,
             room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
         if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.
@@ -1348,12 +1361,13 @@ def handle(handler, method, route, query=None, body=None):
         # server-side actor context, which a body can never spoof.
         session_member = handler.user["staff_id"] if handler.server.tailnet_host and handler.user else None
         reader = session_member if method == "GET" else None
+        session_tag = handler.user.get("session_tag") if session_member is not None else None
 
         def record_access(project):
             return _record(handler, "GET", route, (project, [project]), "submit")
 
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
-                        record_access=record_access)
+                        record_access=record_access, session_tag=session_tag)
         if method == "GET" and route == "staff-security" and isinstance(result.get("sessions"), list):
             # The list names which login is this very screen, so ending it can say so first.
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:

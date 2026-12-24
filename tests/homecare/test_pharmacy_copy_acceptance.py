@@ -323,7 +323,9 @@ def test_a_print_like_copy_output_never_counts_as_providing_the_report(db):
 def test_the_copy_panels_guidance_and_clipboard_fallback_match_the_recorded_behavior():
     # The device copy itself is DOM behavior outside pytest; this pins the panel's static contract
     # (the same static-read pattern as test_homecare_modules) so drift in either direction is caught.
-    script = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/pharmacy_history.js").read_text(encoding="utf-8")
+    views = Path(__file__).resolve().parents[2] / "mcs/views/local_chat"
+    script = (views / "pharmacy_history.js").read_text(encoding="utf-8")
+    shared = (views / "homecare.js").read_text(encoding="utf-8")
     # the review read happens before the output write, the write carries the reviewed digest,
     # and the pre-output confirmation names the patient and the output scope
     assert 'api("hc/pharmacy/prescription-copy", params)' in script
@@ -333,7 +335,11 @@ def test_the_copy_panels_guidance_and_clipboard_fallback_match_the_recorded_beha
     assert "どの書式にも患者名が入ります" in script
     assert "出力したことは記録に残ります" in script
     # a clipboard failure falls back to a selectable read-only field, and the message says the output
-    # is already recorded — no retraction and no second event, matching the server-side atomicity
-    assert "navigator.clipboard.writeText" in script
+    # is already recorded — no retraction and no second event, matching the server-side atomicity. The fallback
+    # is the shared copyOrSelect, which the visit record's chart copy uses too (#1418).
+    assert "copyOrSelect(record.text" in script
     assert "クリップボードに入れられませんでした" in script and "出力は記録済みです" in script
-    assert "readOnly: true" in script and "field.select()" in script
+    fallback = shared[shared.index("async function copyOrSelect"):]
+    fallback = fallback[:fallback.index("\n}\n")]
+    assert "navigator.clipboard.writeText" in fallback
+    assert "readOnly: true" in fallback and "field.select()" in fallback

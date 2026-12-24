@@ -859,6 +859,11 @@ def test_headers_forbid_cache_external_resources_and_embedding():
     policies = {item.strip() for item in headers["Content-Security-Policy"].split(";")}
     assert {"base-uri 'none'", "connect-src 'self'"} <= policies
     assert not any("Access-Control" in key for key in headers)
+    # Only the care board page may ask for the microphone (visit recording, #1421); every other answer may not.
+    assert headers["Permissions-Policy"] == "microphone=()"
+    headers.clear()
+    chat.ChatHandler._send(obj, 200, b"synthetic", "text/html; charset=utf-8", (("Permissions-Policy", "microphone=(self)"),))
+    assert headers["Permissions-Policy"] == "microphone=(self)"
 
 
 def test_server_is_loopback_only_and_capability_changes(monkeypatch):
@@ -921,7 +926,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_review.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -931,8 +936,11 @@ def test_resident_static_page_preserves_script_and_style_order_with_two_requests
     assert b'<script src="workspace.js" defer></script>' in html
     assert b'<link rel="stylesheet" href="workspace.css">' in html
     assert mime.startswith("text/html") and ("Vary", "Accept-Encoding") in headers
-    js, mime, _ = assets.content("workspace.js", True, [])
+    assert ("Permissions-Policy", "microphone=(self)") in headers
+    assert ("Permissions-Policy", "microphone=(self)") in assets.content("", False, [])[2]
+    js, mime, js_headers = assets.content("workspace.js", True, [])
     assert mime.startswith("text/javascript")
+    assert not any(name == "Permissions-Policy" for name, _ in js_headers)
     assert js == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in _SCRIPT_ORDER)
     css, mime, _ = assets.content("workspace.css", True, [])
     assert mime.startswith("text/css")

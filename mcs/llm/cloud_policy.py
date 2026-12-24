@@ -28,6 +28,7 @@ from cloud_usage_accounting import (
     LONG_INPUT_THRESHOLD as LONG_INPUT_THRESHOLD,
     JST as JST,
     KINDS as KINDS,
+    DEFAULT_ROUTES,
     ROUTES as ROUTES,
     OPENAI_PRICE_VERSION as OPENAI_PRICE_VERSION,
     OPENAI_PRICE_CHECKED_ON as OPENAI_PRICE_CHECKED_ON,
@@ -117,7 +118,7 @@ DEFAULT_PROVIDER_MONTHLY_COST_LIMIT_USD = 180
 
 def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
     """Normalize the optional cloud block, failing closed on every config error."""
-    out = {"mode": "off", "routes": list(ROUTES), "project_ids": [],
+    out = {"mode": "off", "routes": list(DEFAULT_ROUTES), "project_ids": [],
            "exclude_project_ids": [], "model": MODEL, "daily_request_budget": None,
            "provider": "auto", "provider_order": list(provider_registry.CLOUD_PROVIDERS), "provider_budgets": {},
            "max_concurrency": 4, "daily_cost_limit_usd": DEFAULT_DAILY_COST_LIMIT_USD,
@@ -194,7 +195,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
             errors.append("config: cloud_llm_profiles_invalid")
         else:
             out["provider_profiles"] = {name: dict(mapping) for name, mapping in value.items()}
-    routes = block.get("routes", list(ROUTES))
+    routes = block.get("routes", list(DEFAULT_ROUTES))
     if (not isinstance(routes, list)
             or any(not isinstance(r, str) or r not in ROUTES for r in routes)):
         errors.append("config: cloud_llm_routes_invalid")
@@ -627,7 +628,7 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
 
 def send_route(route):
     """Routes still permitted to create new cloud requests."""
-    return route == "patient_context"
+    return route in ("patient_context", "homecare")
 
 
 # Set by the pool for its stored-message backlog workers only.

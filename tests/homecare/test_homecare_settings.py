@@ -145,12 +145,29 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
         "pharmacy.inference.visit_conversation",
         "pharmacy.visit_memo.enabled",
+        "pharmacy.report_shorten.enabled",
+        "pharmacy.visit_memo.cloud", "pharmacy.report_shorten.cloud",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
         "pharmacy.audit.exception_reason_required", "pharmacy.plan.require_before_first_visit",
-        "pharmacy.plan.block_review_overdue", "pharmacy.report.footer_note", "pharmacy.filing.filed",
+        "pharmacy.plan.block_review_overdue", "pharmacy.report.document_form", "pharmacy.report.footer_note", "pharmacy.filing.filed",
         "pharmacy.filing.filed_on", "pharmacy.filing.destination", "pharmacy.filing.reviewed_on",
-        "pharmacy.cooperation.default_backup_pharmacy_name", "pharmacy.delivery.default_confirmation_required"}
+        "pharmacy.cooperation.default_backup_pharmacy_name", "pharmacy.delivery.default_confirmation_required",
+        "pharmacy.read.enabled", "pharmacy.read.institution_code"}
     assert {key for key, meta in declared.items() if meta["module"] == "core"} == set(homecare_modules.CORE.settings)
+
+
+def test_document_form_is_opt_in_and_only_the_admin_can_switch_it(db, staff):
+    admin, plain = staff
+    key = "pharmacy.report.document_form"
+    settings = homecare_settings.read(db, REGISTRY)["settings"]
+    assert settings[key]["value"] is False
+    for name in (key, "core.office.name", "core.office.address", "core.office.phone", "core.office.fax"):
+        assert settings[name]["implemented"] and settings[name]["admin_only"]
+    change = [{"key": key, "value": True, "expected_version": 0}]
+    with pytest.raises(ValueError, match="admin_required"):
+        _update(db, plain, change, admin=False)
+    _update(db, admin, change)
+    assert homecare_settings.value(db, REGISTRY, key) is True
 
 
 def test_type_range_and_enum_validation(db, staff):

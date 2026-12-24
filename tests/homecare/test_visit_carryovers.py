@@ -21,7 +21,11 @@ def test_carryover_remains_until_checked(world):
 
     source, later, last = [visits.create(db, registry, dict(values, visit_date=f"2026-12-{day}"),
                                         actor=actor)["visit_id"] for day in (20, 21, 22)]
-    key = write("add", visit=source, body="合成の申し送り")["carryover"]["carryover_id"]
+    request = dict(visit=source, body="合成の申し送り", request_key="synthetic-carryover-key")
+    first = write("add", **request)
+    assert write("add", **request) == first
+    assert len(items()) == 1
+    key = first["carryover"]["carryover_id"]
     other = homecare_records.create(db, "patient", {"name": "合成 次郎", "phone": "000-0000-0001"},
                                     actor=actor, registry=registry)["patient_id"]
     another = visits.create(db, registry, dict(values, patient_id=other, visit_date="2026-12-23"), actor=actor)
@@ -30,6 +34,8 @@ def test_carryover_remains_until_checked(world):
             write("mark", carryover=key, visit=refused, action="checked")
     for version, visit in enumerate((later, last), 1):
         write("mark", carryover=key, visit=visit, action="carried", expected_version=version)
+        with pytest.raises(homecare_store.Conflict):
+            write("mark", carryover=key, visit=later, action="carried", expected_version=version + 1)
         assert items()[0]["state"] == "open" and items()[0]["carried"] == version
     with pytest.raises(homecare_store.Conflict):
         write("mark", carryover=key, visit=last, action="checked", expected_version=2)
