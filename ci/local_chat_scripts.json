@@ -2491,7 +2491,6 @@
     "pendingStampSave",
     "readSettingControl",
     "readSettingsHistory",
-    "reportChecklistSettings",
     "settingControl",
     "settingsHistoryCard",
     "showOfficeSettings",
@@ -2508,7 +2507,6 @@
      "postTime",
      "readProblem",
      "reviewAction",
-     "reviewField",
      "rowTable"
     ],
     "app.js": [
@@ -2542,7 +2540,6 @@
      "HC_ERRORS",
      "hc",
      "hcMain",
-     "hcPost",
      "hcScreen",
      "localAIAllowed",
      "markPatient",
@@ -2554,9 +2551,6 @@
      "recordActions",
      "setScreen",
      "siteToday"
-    ],
-    "pharmacy_read_review.js": [
-     "rxReadMappings"
     ]
    },
    "needs_at_load": {}
@@ -5721,6 +5715,7 @@
     "pharmacyReports",
     "provisionForm",
     "readReportDocument",
+    "reportChecklistSettings",
     "reportDetails",
     "reportDraft",
     "reportEntry",
@@ -5733,10 +5728,13 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "card",
      "el",
      "kv",
      "postTime",
-     "readProblem"
+     "readProblem",
+     "reviewAction",
+     "reviewField"
     ],
     "app.js": [
      "api"
@@ -5757,6 +5755,7 @@
      "VISIT_STATUS",
      "adder",
      "hc",
+     "hcPost",
      "ledgerIdentity",
      "longDay",
      "recordActions",
@@ -5979,6 +5978,9 @@
     "pharmacy_defaults.js": [
      "rxDefaultsSection"
     ],
+    "pharmacy_read_review.js": [
+     "rxReadMappings"
+    ],
     "pharmacy_receipts.js": [
      "pharmacyReceipts"
     ],
@@ -6025,7 +6027,8 @@
      "pharmacyPlans"
     ],
     "pharmacy_reports.js": [
-     "pharmacyReports"
+     "pharmacyReports",
+     "reportChecklistSettings"
     ],
     "pharmacy_cooperation.js": [
      "COOP_CASE_STATUS",

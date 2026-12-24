@@ -421,6 +421,12 @@ hc.modules.pharmacy = {
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
+  // Cards of the office settings page, below the settings themselves.
+  officeSettings(settings, current) {
+    const cards = [reportChecklistSettings(current)];
+    if (hc.officeWide && settings["pharmacy.read.enabled"]?.value === true) cards.push(rxReadMappings(current));
+    return cards;
+  },
   // The kinds the board's search finds here, in the order of its menu. A record opens in the patient's register
   // "section", keyed by the one numeric field of "records" its row names. "id" keys a row of a list instead:
   // the visit's work, or an office-wide "screen".
