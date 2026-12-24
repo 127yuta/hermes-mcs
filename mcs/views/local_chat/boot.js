@@ -170,7 +170,7 @@ function recordHeading(title, identity) {
 const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 1199px) and (min-height: 601px) and (any-pointer: coarse)");
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "reader-age", "pipeline-band", "view-bar"].map($);
-  const directoryTools = $("directory-tools"), patientForm = $("patient-form");
+  const directoryTools = $("directory-tools"), patientForm = $("patient-form"), patientSearch = $("patient-search");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
@@ -194,6 +194,12 @@ if (globalThis.ResizeObserver) {
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // Preserve the full accessible label even when only the shorter hint fits beside the search button.
+    if (body.dataset.listKind === "unified" && patientSearch.dataset.fullHint && patientSearch.offsetWidth) {
+      const hintWidth = (patientSearch.offsetWidth - 60) / font; // 12px + 46px padding and the border.
+      const hint = hintWidth < 7.5 ? "氏名・ID" : hintWidth < 14.5 ? "氏名・かな・ID" : patientSearch.dataset.fullHint;
+      if (patientSearch.placeholder !== hint) patientSearch.placeholder = hint;
+    }
     const measured = blocks.map(node => node === blocks[1] ? Math.max(node.offsetHeight, node.scrollHeight || 0) : node.offsetHeight);
     const room = innerHeight - measured.reduce((sum, height) => sum + height, 0);
     const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);

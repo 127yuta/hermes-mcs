@@ -635,8 +635,8 @@ function patientChoice(person, unified) {
     if (latest_at != null) notes.append(chip(`最終投稿 ${shortDate(latest_at)}`, "muted"));
     else if (message_count) notes.append(chip("投稿日時不明", "muted"));
   }
-  const action = el("span", hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報",
-    "patient-go", icon("chevron"));
+  const destination = hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報";
+  const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
   button.onclick = () => {
     const opening = id == null ? openRoomInfo(person)
@@ -3363,7 +3363,7 @@ function setScreen(key, options = {}) {
   if (options.openRoom && !hc.enabled) search.value = "";
   search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
   syncPatientIdOption();
-  search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
+  search.placeholder = search.dataset.fullHint = kind === "mcs" ? "患者名・MCS ID" :
     kind === "unified" ? "氏名・かな・患者ID・MCS ID" : "氏名・かな・患者ID";
   search.setAttribute("aria-label", search.placeholder + "で検索");
   if (hc.enabled || hc.summary) renderScreenNav();
