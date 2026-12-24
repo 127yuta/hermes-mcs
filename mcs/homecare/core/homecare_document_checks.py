@@ -114,6 +114,21 @@ def _outline(text):
     return "".join(out) + text[last:]
 
 
+def sentence_spans(text):
+    """Yield original codepoint ranges, preserving punctuation and CRLF offsets."""
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        outline = _outline(_canonical(line))
+        start = 0
+        for match in _SENTENCE.finditer(outline):
+            end = match.end()
+            yield offset + start, offset + end
+            start = end
+        if line[start:].strip():
+            yield offset + start, offset + len(outline)
+        offset += len(line)
+
+
 def _open_at(outline):
     """記号で終わらない最初の行の終わり。無ければ末尾。"""
     found = _OPEN_LINE.search(outline)
@@ -263,8 +278,14 @@ def excerpt(value, texts):
 
 # ---- core.figures ----
 
+def figure_spans(text):
+    """原文の開始・終了位置と、core.figures と同じ十進数を返す。"""
+    for match in _NUMBER.finditer(text.translate(_NARROW)):
+        yield match.start(), match.end(), Decimal(match[0].replace(",", ""))
+
+
 def _numbers(text):
-    return {Decimal(found.replace(",", "")) for found in _figures(text)}
+    return {number for _, _, number in figure_spans(text)}
 
 
 def figures(value, texts):

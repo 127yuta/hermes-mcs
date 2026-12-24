@@ -1,0 +1,117 @@
+"use strict";
+const INQUIRY_KIND = {proposal: "処方提案", inquiry: "疑義照会"};
+const INQUIRY_CATEGORY = {residual: "残薬調整", duplicate: "重複", interaction: "相互作用",
+  form: "剤形", support: "服薬支援", other: "その他"};
+const INQUIRY_CHANNEL = {"": "選択してください", phone: "電話", fax: "FAX", visit: "訪問", ict: "ICT"};
+const INQUIRY_STATE = {draft: "下書き", sent: "提案済", reflected: "反映", partial: "一部反映",
+  rejected: "不採用", withdrawn: "取消"};
+
+async function inquiryDraft(patient, reload, row = {}) {
+  const [visits, prescriptions] = await Promise.all([rxPaperChoices(patient, true), rxPaperChoices(patient)]);
+  // A late edit must not silently detach a reference that fell outside the recent choices.
+  if (row.visit_id && !visits[row.visit_id]) visits[row.visit_id] = row.visit_date + "（登録済みの訪問）";
+  if (row.prescription_id && !row.target_voided_at && !prescriptions[row.prescription_id]) prescriptions[row.prescription_id] = "登録済みの対象処方";
+  const form = rxPaperForm("下書きを保存", "inquiry.save", [
+    ["kind", "種類（必須）", "select", {"": "選択してください", ...INQUIRY_KIND}],
+    ["category", "区分（必須）", "select", {"": "選択してください", ...INQUIRY_CATEGORY}],
+    ["visit_id", "訪問", "select", visits], ["prescription_id", "対象処方", "select", prescriptions],
+    ["target_drug", "対象薬剤"], ["content", "内容（必須）", "textarea"],
+    ["rationale", "検討内容と薬学的根拠", "textarea"], ["to_whom", "相手の医師"],
+    ["channel", "伝達方法", "select", INQUIRY_CHANNEL]
+  ], row.target_voided_at ? {...row, prescription_id: ""} : row, reload, values => ({...(row.inquiry_id ? {id: row.inquiry_id, expected_version: row.version} : {}),
+    values: {...values, residual_item_key: row.residual_item_key ?? null, patient_id: patient, visit_id: Number(values.visit_id) || null,
+      prescription_id: Number(values.prescription_id) || null}}), [rxPatient(patient)]);
+  paperDrugSearch(form.querySelector('[name="target_drug"]'));
+  return form;
+}
+
+function paperDrugSearch(drug, selected) {
+  const search = el("button", "薬剤を検索", "button", {type: "button"});
+  const options = el("div", null, "", {role: "status"});
+  drug.parentNode.after(el("div", null, "", search, options));
+  drug.addEventListener("input", () => options.replaceChildren());
+  search.onclick = async () => {
+    const q = drug.value.trim();
+    if (!q) {drug.focus(); return;}
+    search.disabled = true;
+    try {
+      const data = await api("hc/pharmacy/drug-search", {q});
+      if (q !== drug.value.trim()) return;
+      options.replaceChildren(el("p", rxDrugCount(data)));
+      for (const item of data.items) {
+        const choice = rxDrugChoice(item, null, data.items);
+        choice.onclick = () => {drug.value = item.name; rxNotify(drug, {byStaff: true}); selected?.(item); drug.focus();};
+        options.append(choice);
+      }
+    } catch {
+      options.textContent = "候補を読み込めませんでした。薬剤名を直接入力できます。";
+    } finally {search.disabled = false;}
+  };
+}
+
+function inquiryEntry(row, reload) {
+  const kind = INQUIRY_KIND[row.kind], state = row.kind === "inquiry" && row.status === "sent" ? "照会済" : INQUIRY_STATE[row.status];
+  const change = row.reflected_voided_at ? "反映先の処方は取消済み" :
+    row.content_changed ? "反映後に処方の内容が変わりました" : "";
+  const summary = el("summary", [kind, row.target_drug, state, change, row.target_voided_at && "対象処方は取消済み", row.sent_at?.slice(0, 10),
+    row.answered_at && "回答 " + row.answered_at.slice(0, 10)].filter(Boolean).join("・"));
+  summary.style.minHeight = "44px";
+  const node = el("details", null, "rx-record", summary);
+  const context = [rxPatient(row.patient_id), [kind, row.content], ["根拠", row.rationale],
+    ["相手", row.to_whom], ["伝達方法", INQUIRY_CHANNEL[row.channel] || "未記入"]];
+  for (const [name, value] of [...context.slice(1), ["区分", INQUIRY_CATEGORY[row.category]], ["訪問", row.visit_date],
+    ["実施日時", row.sent_at], ["実施者", row.sender], ["回答日時", row.answered_at], ["回答", row.answer],
+    ["回答の根拠", row.answer_source], ["反映範囲", row.reflected_scope], ["訂正・取消理由", row.reason]]) {
+    if (value) node.append(el("p", name + "　" + value));
+  }
+  for (const [id, text] of [[row.prescription_id, "対象の処方を開く"], [row.reflected_prescription_id, "反映した処方を開く"]]) {
+    if (id) node.append(rxPaperAction(text, async () => {
+      const result = await api("hc/pharmacy/prescriptions", {patient: row.patient_id, id});
+      const rx = result.items[0];
+      if (rx?.patient_id !== row.patient_id || rx.prescription_id !== id) throw new Error("処方を照合できませんでした。");
+      return rxSheetEntry(rx, true);
+    }));
+  }
+  const base = {id: row.inquiry_id, expected_version: row.version};
+  const clinical = control => restrictToActor(control, () => hc.resident && rxProfession());
+  const action = (label, op, spec, defaults = {}) => {
+    const control = rxPaperAction(label, () =>
+    rxPaperForm(label, "inquiry." + op, spec, defaults, reload, values => ({...base, ...values}), context));
+    node.append(op === "send" || (op === "withdraw" && row.status === "sent") ? clinical(control) : control);
+  };
+  if (row.status === "draft") {
+    node.append(rxPaperAction("下書きを直す", () => inquiryDraft(row.patient_id, reload, row)));
+    if (row.target_voided_at) node.append(el("p", "下書きで対象処方の選択を見直してください。"));
+    else if (row.rationale && row.to_whom && row.channel) {
+      action(kind + "の実施を記録", "send", [["sent_at", "実施日時（必須）", "datetime-local"]], {sent_at: rxReceivedNow()});
+    } else node.append(el("p", "実施の記録には、根拠・相手の医師・伝達方法を入力してください。"));
+  }
+  if (row.status === "sent") {
+    const spec = [["answered_at", "回答日時（必須）", "datetime-local"], ["answer", "回答要点（必須）", "textarea"],
+      ["answer_source", "回答者・確認方法（必須）"]];
+    if (row.answered_at) spec.push(["reason", "訂正理由（必須）"]);
+    action(row.answered_at ? "回答を訂正" : "回答を記録", "answer", spec, {...row, answered_at: row.answered_at || rxReceivedNow()});
+    if (row.answered_at) node.append(clinical(rxPaperAction("結果を確定", async () => rxPaperForm("結果を確定", "inquiry.resolve", [
+      ["status", "結果（必須）", "select", {"": "選択してください", reflected: "反映", partial: "一部反映", rejected: "不採用"}],
+      ["reflected_prescription_id", "反映・一部反映の場合の処方", "select", await rxPaperChoices(row.patient_id)],
+      ["reflected_scope", "反映範囲（一部反映では必須）", "textarea"]
+    ], {}, reload, values => {
+      const id = Number(values.reflected_prescription_id) || null;
+      if (values.status === "rejected" ? id || values.reflected_scope : !id) return "反映・一部反映の場合だけ、反映した処方を選択してください。";
+      if (values.status === "partial" && !values.reflected_scope.trim()) return "反映した範囲を入力してください。";
+      return {...base, ...values, reflected_prescription_id: id};
+    }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]))));
+  }
+  if (["draft", "sent"].includes(row.status)) action("記録を取り消す", "withdraw", [["reason", "取消理由（必須）"]]);
+  return node;
+}
+
+function pharmacyInquiries(patient, current) {
+  return rxPaperList("提案・照会", "inquiries", patient, current, inquiryEntry,
+    reload => rxPaperAction("下書きを作る", () => inquiryDraft(patient, reload)));
+}
+
+function rxInquiryLinks(rx) {
+  return rxPaperList("この処方の提案・照会", "inquiries.of-prescription", rx.patient_id, () => true,
+    inquiryEntry, null, {prescription: rx.prescription_id}, rx.inquiry_count);
+}

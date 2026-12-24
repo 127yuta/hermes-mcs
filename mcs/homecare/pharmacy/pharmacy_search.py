@@ -3,9 +3,11 @@ from functools import partial
 from itertools import groupby
 import json
 
+import homecare_documents as documents
 import pharmacy_coverages
 import pharmacy_episodes as episodes
 import pharmacy_records_reports as reports
+import pharmacy_visit_report as visit_report
 
 
 def providers(search):
@@ -95,29 +97,46 @@ def _prescriptions(search):
 
 
 def _records(search):
-    columns = ", ".join(f"x.{key}" for key in reports.RECORD_FIELDS)
+    # A read-only ledger may predate the two contact columns.
+    available = {row["name"] for row in search.rows("PRAGMA table_info(pharmacy_visit_records)")}
+    fields = [key for key in reports.TEXT_LIMITS if key in available]
+    columns = ", ".join(f"x.{key}" for key in fields)
     for row in search.patient_rows("pharmacy_visit_records", "x.record_id,x.visit_id,x.status,v.visit_date," + columns,
                                    join="JOIN visits v ON v.visit_id=x.visit_id AND v.patient_id=x.patient_id"):
-        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in reports.RECORD_FIELDS),
+        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in fields),
                             at=row["visit_date"], visit_id=row["visit_id"], record_id=row["record_id"],
                             status=row["status"])
 
 
 def _reports(search):
-    for row in search.patient_rows("pharmacy_reports", "x.report_id,x.recipient,x.status,x.provided_note,"
+    table = visit_report.report_rows(search.db, search=True)
+    for row in search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
                                    "x.snapshot_json,x.created_at",
                                    join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
-                                        "AND r.patient_id=x.patient_id"):
+                                        "AND r.patient_id=x.patient_id",
+                                   order="x.created_at DESC,x.report_id DESC,x.document_id DESC"):
         try:
-            saved = json.loads(row["snapshot_json"])
+            if row["document_id"] is not None and row["status"] == "confirmed":
+                document = documents.row(search.db, row["document_id"])
+                saved = json.loads(documents.latest_row(search.db, document)["values_json"])
+            else:
+                saved = json.loads(row["snapshot_json"])
             if not isinstance(saved, dict):
                 raise ValueError
         except (TypeError, ValueError, RecursionError):
             search.results.problem("reports", "incomplete")
             continue
+        if row["document_id"] is None:
+            fields = [saved.get(k) for k in reports.REPORT_FIELDS]
+            identity = {"report_id": row["report_id"]}
+        else:
+            fields = []
+            for key in visit_report.SCHEMA.provided_items(row["recipient_kind"]) or ():
+                value = saved.get(key)
+                fields.extend(value if isinstance(value, list) else [value])
+            identity = {"document_id": row["document_id"]}
         search.patient_item("reports", row, "訪問結果の報告", row["recipient"], row["provided_note"],
-                            *(saved.get(k) for k in reports.RECORD_FIELDS), at=row["created_at"],
-                            status=row["status"], report_id=row["report_id"])
+                            *fields, at=row["created_at"], status=row["status"], **identity)
 
 
 def _plans(search):

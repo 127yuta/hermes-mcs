@@ -56,7 +56,7 @@ def _is_resent(latest, expected_version, expected_digest, actor):
 
 def _require_binding(db, registry, schema, row, values, *, actor, allowed, today):
     """下書きの束縛が台帳と合い、rule の値がその束縛の出力であること。"""
-    problems = documents.binding_problems(db, registry, row, actor=actor, allowed=allowed, today=today)
+    problems = documents.binding_problems(db, registry, row, actor=actor, allowed=allowed, today=today, values=values)
     if problems:
         raise ContextError(problems[0])
     rules = {f.item for f in schema.fields if schema.method(f.item) == "rule"}
@@ -91,7 +91,7 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
     records.require_same_version(row, expected_version)
     if not states.allows(states.DOCUMENT, row["status"], "confirmed"):
         raise Conflict("document_not_editable")
-    values, header = documents.draft_values(row), documents.header(db, row)
+    values, header = documents.draft_values(row), documents.header(db, registry, row)
     digest = documents.content_digest(row, values, header, row["binding_json"])
     if digest != expected_digest:
         raise Conflict("version_conflict")
@@ -120,6 +120,9 @@ def start_correction_tx(db, registry, document_id, reason, *, expected_version, 
     records.require_same_version(row, expected_version)
     if not states.allows(states.DOCUMENT, row["status"], "correcting"):
         raise Conflict("not_confirmed")
+    # 確定と同じ用途の検査。担当の交代などで今の提供先でなくなった文書は、訂正を始めても確定できないので始めない。
+    context.validate_request(db, registry.document_contract, documents.request_of(row), actor=actor, allowed=allowed,
+                             today=today)
     bad = []
     reason = records.text_field({"reason": reason}, bad, "reason", 200, required=True)
     if bad:

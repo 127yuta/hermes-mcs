@@ -18,6 +18,8 @@ import patient_channels
 import homecare_links as links
 import homecare_records as records
 import homecare_store
+import homecare_carryovers as carryovers
+import homecare_visit_history as visit_history
 import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
@@ -34,6 +36,7 @@ import homecare_outputs
 import homecare_scope
 import homecare_mcs_context
 import homecare_identities
+import homecare_inference_runs as inference_runs
 import homecare_keypersons
 import homecare_conditions
 import homecare_profiles
@@ -54,6 +57,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_devices
+import homecare_audio_routes as audio_routes
 import homecare_document_routes as document_routes
 import homecare_duties
 import homecare_external_visits as external
@@ -79,7 +83,7 @@ import homecare_tasks
 import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
-ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
+ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "visit_warnings_changed",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
@@ -98,9 +102,11 @@ ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked",
                     "inactive_recipient", "unlinked_recipient", "invalid_period",
                     "evidence_corrected", "evidence_missing", "evidence_other_patient", "evidence_outside_period",
                     "unknown_evidence_source", "unknown_actor",
-                    "link_changed", "visit_changed", "session_closed", "session_expired", "invalid_generation",
+                    "link_changed", "visit_changed", "selection_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
+                    # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限。
+                    "audio_not_allowed", "audio_out_of_order", "audio_too_long",
                     "payload_too_large"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
@@ -132,10 +138,12 @@ def _empty_list(*_args, **_kwargs):
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
-         professional_posts=None, sheet_reader=None, map_downloads=None):
+         professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None,
+         actor_context=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
-    ``followup_items(ids)`` the follow-up item ids inside it."""
+    ``followup_items(ids)`` the follow-up item ids inside it. ``actor_context`` is the caller's sign-in as the server
+    derived it (the same as a write's), for the reads that answer what this caller may do."""
     def visible_rooms():
         rooms = mcs_patients()
         return rooms if allowed is None else [row for row in rooms if row["project_id"] in allowed]
@@ -153,10 +161,11 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
             if spec["subject"] != "self":
                 links.require_params_in_scope(db, allowed, params)
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
-                                            map_downloads=map_downloads,
+                                            map_downloads=map_downloads, inference_runs=inference_runs,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
-                                            professional_posts=professional_posts, sheet_reader=sheet_reader)
+                                            professional_posts=professional_posts, sheet_reader=sheet_reader,
+                                            actor_context=actor_context)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -577,19 +586,6 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
-def _visit_tasks(db, items, registry):
-    """Only enabled modules may attach a checklist to already scoped appointments."""
-    for row in items:
-        if row["kind"] in registry.manual_destinations:
-            row.update(address="", residence="", current_residency=None, manual_destination=True,
-                       primary_condition=None, allergies=None, absence_kind=None, caution_note="")
-    for module in registry.modules:
-        tasks = getattr(module.api, "visit_tasks", None)
-        if tasks is not None:
-            tasks.attach(db, items)
-    return items
-
-
 def _day_cards(db, items, day, ctx, *, schedule):
     """Enrich only visible visits. The schedule needs display fields, not editable records."""
     scope = links.in_scope_patient_ids(db, ctx.allowed)
@@ -613,7 +609,14 @@ def _day_cards(db, items, day, ctx, *, schedule):
         pid = row["patient_id"]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
-    return _visit_tasks(db, items, ctx.registry)
+    return visit_history.attach_tasks(db, items, ctx.registry)
+
+
+def _read_carryovers(db, params, ctx):
+    visit_id = _id(params["visit"]) if "visit" in params else None
+    if visit_id is not None:
+        links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id)}
 
 
 def _read_visits(db, params, ctx):
@@ -624,28 +627,11 @@ def _read_visits(db, params, ctx):
         items = homecare_schedule.visits_for_day(db, params["date"])
         return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
     patient_id = _id(params.get("patient"))
-    conditions = homecare_conditions.primary_of(db, [patient_id])
-    allergies = homecare_conditions.allergies_of(db, [patient_id])
 
-    def _visit_page(limit, offset):
-        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
-        memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
-        # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
-        residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)
-                       for day in {row["visit_date"] for row in rows}}
-        return [{**row, "current_residency": residencies[row["visit_date"]],
-                 "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
-                 "memo": memos.get(row["visit_id"])} for row in rows]
-    result = records.page(_visit_page, params, size=50)
-    _visit_tasks(db, result["items"], ctx.registry)
-    if visit_id is None:
-        result["history_revision"] = visits.history_revision(db, patient_id)
-    if visit_id is None and str(params.get("offset", 0)) == "0":
-        # The first page carries the next planned visit, whatever day the list is narrowed to.
-        upcoming = visits.upcoming(db, patient_id, visits.site_today(), limit=1)
-        result["next_visit"] = ({"visit_date": upcoming[0]["visit_date"], "start_time": upcoming[0]["start_time"]}
-                                if upcoming else None)
-    return result
+    def fetch(limit, offset):
+        return visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
+
+    return visit_history.page(db, ctx.registry, patient_id, params, fetch, visit_id=visit_id)
 
 
 def _ledger_scope(params):
@@ -841,7 +827,9 @@ def _read_sheet_brief(db, params, ctx):
 
 
 def _read_meta(db, params, ctx):
+    ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
     return {**ctx.registry.describe(),
+            **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
@@ -1321,6 +1309,8 @@ READS = {
     "stats": homecare_registry.read(_read_stats, subject="office"),
     "settings": homecare_registry.read(_read_settings, subject="reference"),
     "settings-history": homecare_registry.read(_read_settings_history, subject="reference"),
+    "inference-purposes": homecare_registry.read(inference_runs.purposes, subject="reference"),
+    "inference-run": homecare_registry.read(inference_runs.read, subject="patient", actor="required"),
     "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
@@ -1348,6 +1338,7 @@ READS = {
     "history/patient": homecare_registry.read(_read_history_patient, subject="patient"),
     "history/day": homecare_registry.read(_read_history_day, subject="office"),
     "history/batch": homecare_registry.read(_read_history_batch, subject="office"),
+    "visit-carryovers": homecare_registry.read(_read_carryovers, subject="patient"),
     "visits": homecare_registry.read(_read_visits, subject="office"),
     "days": homecare_registry.read(_read_days, subject="office"),
     "sheet": homecare_registry.read(_read_sheet, subject="self"),
@@ -1373,9 +1364,12 @@ READS = {
     "files": homecare_registry.read(_read_files, subject="patient"),
     "documents": homecare_registry.read(document_routes.read_list, subject="patient"),
     "document": homecare_registry.read(document_routes.read_one, subject="patient"),
+    "document-review": homecare_registry.read(document_routes.read_review, subject="patient"),
     "document-version": homecare_registry.read(document_routes.read_version, subject="patient"),
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
+    "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
+    "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1498,7 +1492,7 @@ def _round_answer(db, registry, record):
 
 @_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None):
+          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None, inference_runs=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -1510,7 +1504,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
-                                        map_downloads=map_downloads,
+                                        map_downloads=map_downloads, inference_runs=inference_runs,
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts,
                                         professional_posts=professional_posts)
@@ -1591,6 +1585,7 @@ _ABSENCE = (("id", "patient_absences", "absence_id", False),)
 _RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
 _SERIES = (("id", "visit_series", "series_id", False),)
 _DOCUMENT = (("id", "documents", "document_id", False),)
+_AUDIO_VISIT = (("visit", "visits", "visit_id", False),)
 _WRITE_ROW_REFS = {
     "meeting.update": _MEETING, "meeting.transfer-discharge": _MEETING,
     "meeting.transfer-first-visit": _MEETING, "meeting.answer-document": _MEETING,
@@ -1606,15 +1601,19 @@ _WRITE_ROW_REFS = {
     "condition.update": _CONDITION, "condition.end": _CONDITION, "condition.set-primary": _CONDITION,
     "allergy.update": _ALLERGY, "allergy.end": _ALLERGY,
     "keyperson.update": _KEYPERSON, "keyperson.deactivate": _KEYPERSON,
+    "visit_carryover.add": (("visit", "visits", "visit_id", False),),
+    "visit_carryover.mark": (("carryover", "visit_carryovers", "carryover_id", False),
+                             ("visit", "visits", "visit_id", False)),
     "visit_memo.add": (("visit", "visits", "visit_id", False),),
     "file.withdraw": (("id", "patient_files", "file_id", False),),
     "notice.unack": (("id", "notice_acks", "ack_id", False),),
     "visit.update": (("id", "visits", "visit_id", False),),
     "patient.update": (("id", "patients", "patient_id", False),),
     "team.end": (("assignment", "care_team", "assignment_id", False),),
-    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.discard": _DOCUMENT,
+    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.suggest": _DOCUMENT, "document.discard": _DOCUMENT,
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
+    "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
                                     "document_provisions.provision_id", False),),
 }
@@ -1627,6 +1626,7 @@ _WRITE_ROW_REFS = {
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
     "route.map", "route.location", "route.location.save", "route.candidates", "route.suggest", "route.apply",
+    "inference.start", "inference.cancel",
     "map.download", "map.cancel", "map.restore", "route.background",
     "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
@@ -1644,6 +1644,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
+    "audio-consent.record", "audio-consent.revoke",
     # 文書の並びを指す。範囲は経路が1件ずつ確かめる（document_routes.write_output_bundle）。
     "document.output-bundle",
 })
@@ -2319,6 +2320,15 @@ def _write_keyperson_deactivate(db, body, op, ctx):
                                                      expected_contacts=body.get("expected_contacts"))}
 
 
+def _write_carryover_add(db, body, op, ctx):
+    return {"carryover": carryovers.add(db, _id(body.get("visit")), body, actor=body.get("actor"))}
+
+
+def _write_carryover_mark(db, body, op, ctx):
+    visit_id = _id(body["visit"]) if body.get("visit") is not None else None
+    return {"mark": carryovers.mark(db, _id(body.get("carryover")), visit_id, body, actor=body.get("actor"))}
+
+
 def _write_visit_memo_add(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor,
@@ -2757,6 +2767,8 @@ WRITES = {
     "series.stop": homecare_registry.write(_write_series_stop, level="nonclinical_write"),
     "series.generate": homecare_registry.write(_write_series_generate, level="nonclinical_write"),
     "settings.update": homecare_registry.write(_write_settings_update, level="nonclinical_write"),
+    "inference.start": homecare_registry.write(inference_runs.change, transactional=False, level="clinical_draft"),
+    "inference.cancel": homecare_registry.write(inference_runs.change, transactional=False, level="clinical_draft"),
     "map.download": homecare_registry.write(_write_map_update, transactional=False, level="nonclinical_write"),
     "map.cancel": homecare_registry.write(_write_map_update, level="nonclinical_write"),
     "map.restore": homecare_registry.write(_write_map_update, transactional=False, level="nonclinical_write"),
@@ -2802,10 +2814,14 @@ WRITES = {
     "keyperson.update": homecare_registry.write(_write_keyperson_update, level="nonclinical_write"),
     "keyperson.reorder": homecare_registry.write(_write_keyperson_reorder, level="nonclinical_write"),
     "keyperson.deactivate": homecare_registry.write(_write_keyperson_deactivate, level="nonclinical_write"),
+    "visit_carryover.add": homecare_registry.write(_write_carryover_add, level="nonclinical_write"),
+    "visit_carryover.mark": homecare_registry.write(_write_carryover_mark, level="nonclinical_write"),
     "visit_memo.add": homecare_registry.write(_write_visit_memo_add, level="nonclinical_write"),
     "file.withdraw": homecare_registry.write(_write_file_withdraw, level="nonclinical_write"),
     "document.save": homecare_registry.write(document_routes.write_save, level="clinical_draft"),
     # Runs the module's drafter between two short transactions of its own.
+    "document.suggest": homecare_registry.write(document_routes.write_suggest, transactional=False,
+                                                level="clinical_draft"),
     "document.generate": homecare_registry.write(document_routes.write_generate, transactional=False,
                                                  level="clinical_draft"),
     "document.discard": homecare_registry.write(document_routes.write_discard, level="clinical_draft"),
@@ -2818,6 +2834,16 @@ WRITES = {
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),
+    # 同意を外す記録は同じ要求の中で音声を消すので、消すのは取引を閉じた後（範囲は呼ぶ前と取引の中で確かめる）。
+    "audio-consent.record": homecare_registry.write(audio_routes.write_consent_record, transactional=False,
+                                                    level="nonclinical_write"),
+    "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
+                                                    level="nonclinical_write"),
+    # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
+    "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft"),
+    "audio.piece": homecare_registry.write(audio_routes.write_piece, level="clinical_draft"),
+    "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
+    "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),

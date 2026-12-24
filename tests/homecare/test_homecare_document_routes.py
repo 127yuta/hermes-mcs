@@ -2,6 +2,7 @@
 
 範囲外の文書と存在しない文書の応答がそろうことは test_scope_guard_remaining.py、段階の一覧は test_write_levels.py が持つ。
 """
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 import homecare_api
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
+import homecare_inference_runs as runs
 import homecare_links as links
 import homecare_organizations as organizations
 import homecare_records as records
@@ -49,7 +51,7 @@ REGISTRY = Registry([Module(
 @pytest.fixture
 def world(tmp_path):
     """台帳・職員・患者。患者は部屋11と結んである。"""
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    db = homecare_store.connect(homecare_store.default_path(tmp_path), REGISTRY.modules)
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["nursing.nurse"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     pid = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
@@ -128,11 +130,12 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     saved = post("document.save", **seen(letter), values={"memo": "合成の連絡"})["record"]
     made = post("document.generate", id=document_id)
     draft = made.pop("document")
-    assert made == {"candidates": {"memo": "合成の候補"}, "held": {}, "dropped": {"visit_day": "not_candidate_item"},
-                    "candidate_state": "ok"}
+    assert made == {"candidates": {}, "held": {}, "dropped": {}, "candidate_state": "none"}
     assert draft["version"] == saved["version"] + 1
     assert draft["values"] == {"visit_day": "2026-06-10", "memo": "合成の連絡"}  # 候補は保存しない
+    assert show("document-review", id=document_id)["issues"] == []
     confirmed = post("document.confirm", **seen(draft, digest=True))["record"]
+    assert show("document-review", id=document_id, confirmed_version=1)["issues"] == []
     assert confirmed["status"] == "confirmed"
     printed = post("document.output", **seen(confirmed, digest=True), confirmed_version=1)["record"]
     assert printed.pop("output_id") and printed["values"] == draft["values"]
@@ -295,7 +298,7 @@ def test_an_error_body_never_carries_the_detail_of_a_document_refusal():
 def test_a_request_that_names_no_document_or_version_is_refused(world):
     db, actor, pid = world
     plan = confirmed_plan(db, actor, pid)
-    for route in ("documents", "document", "document-version", "document-versions", "document-provisions"):
+    for route in ("documents", "document", "document-review", "document-version", "document-versions", "document-provisions"):
         assert refused(ValueError, lambda: read(db, route)) == {"error": "bad_request"}, route
     for op in (op for op in homecare_api.WRITES if op.startswith("document.")):
         assert refused(ValueError, lambda: write(db, actor, op)) == {"error": "bad_request"}, op
@@ -305,3 +308,150 @@ def test_a_request_that_names_no_document_or_version_is_refused(world):
     shown = {"route": "document-version", "id": plan["document_id"]}
     assert refused(ValueError, lambda: read(db, **shown, confirmed_version="")) == {"error": "bad_request"}
     assert refused(ValueError, lambda: read(db, **shown, confirmed_version=2)) == {"error": "not_found"}
+
+
+@pytest.fixture
+def deferred(world, tmp_path, monkeypatch):
+    db, actor, pid = world
+    note = open_note(db, actor, pid)
+    code = "nursing.suggest"
+    queue, calls = [], []
+
+    def thread(*, target, args, daemon):
+        return SimpleNamespace(start=lambda: queue.append(lambda: target(*args)))
+
+    def candidates(day, items, *, ask):
+        return {"memo": ask({"day": day}), "visit_day": day}
+
+    def ask(worker, registry, purpose, data, cfg, **kw):
+        calls.append((worker is not db, worker.in_transaction, purpose, data))
+        return "done", "合成の候補"
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note",
+                        replace(DRAFTER, candidates=candidates, candidate_purpose=code))
+    monkeypatch.setitem(REGISTRY.inferences, code, SimpleNamespace(fields={"day": str}, digest=lambda: "synthetic"))
+    monkeypatch.setattr(runs, "threading", SimpleNamespace(Thread=thread, Lock=runs.threading.Lock,
+                                                          Timer=runs.threading.Timer))
+    monkeypatch.setattr(runs, "load_config_checked", lambda **kw: {})
+    monkeypatch.setattr(runs.contract, "readiness", lambda *a, **kw: "ready")
+    monkeypatch.setattr(runs.local_llm, "resolve", lambda cfg: ("", "合成"))
+    monkeypatch.setattr(runs.inference, "ask", ask)
+    manager = runs.Runs(homecare_store.default_path(tmp_path), REGISTRY, root=tmp_path)
+    shared = dict(registry=REGISTRY, inference_runs=manager, allowed={11})
+
+    def start():
+        return homecare_api.write(db, "document.suggest", dict(actor=actor, id=note["document_id"]), **shared)
+
+    def poll(token):
+        return homecare_api.read(db, "inference-run", dict(actor=str(actor), patient=str(pid), run=token), **shared)
+
+    def state():
+        return db.execute("SELECT state FROM document_sessions ORDER BY opened_at DESC").fetchone()[0]
+
+    yield SimpleNamespace(**locals())
+    manager.close()
+
+
+def test_document_suggestion_uses_the_shared_run_and_rechecks_the_draft(deferred):
+    w = deferred
+    first = w.start()
+    token = first["run"]
+    assert first["request"] and w.poll(token) == first and first["state"] == w.state() == "running"
+    assert not w.calls and not w.db.in_transaction
+    with pytest.raises(Conflict, match="generation_running"):
+        w.start()
+    w.queue.pop()()
+    assert w.calls == [(True, False, w.code, {"day": "2026-06-10"})]
+    result = w.poll(token)
+    assert result["state"] == "done" and w.state() == "closed"
+    made = result["value"]
+    assert made["candidates"] == {"memo": "合成の候補"} and made["dropped"] == {"visit_day": "not_candidate_item"}
+    assert made["document"]["values"] == {"visit_day": "2026-06-10"}
+    assert all("合成の候補" not in str(row[0]) for row in w.db.execute("SELECT after_json FROM audit_events"))
+    write(w.db, w.actor, "document.save", **seen(made["document"]), values={"memo": "合成の追記"})
+    assert w.poll(token)["state"] == "stale" and "value" not in w.poll(token)
+
+
+@pytest.mark.parametrize("change", ["visit_changed", "version_conflict", "unknown_actor", "cancel"])
+def test_change_during_suggestion_prevents_the_result(deferred, change):
+    w = deferred
+    token = w.start()["run"]
+    if change == "visit_changed":
+        visits.update(w.db, REGISTRY, w.note["visit_id"], {"note": "合成の訂正"}, expected_version=1, actor=w.actor)
+    elif change == "version_conflict":
+        write(w.db, w.actor, "document.save", **seen(w.note), values={"memo": "合成の追記"})
+    elif change == "unknown_actor":
+        w.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (w.actor,))
+    else:
+        homecare_api.write(w.db, "inference.cancel", dict(actor=w.actor, patient=w.pid, run=token), **w.shared)
+        assert w.state() == "cancelled"
+    w.queue.pop()()
+    assert "visit_day" not in documents.get(w.db, REGISTRY, w.note["document_id"])["values"]
+    if change == "cancel":
+        assert w.state() == "cancelled" and w.poll(token) == {"state": "gone"} and not w.calls
+    else:
+        assert w.state() == "stale"
+        if change != "unknown_actor":
+            assert w.poll(token)["reason"] == change and "value" not in w.poll(token)
+
+
+def test_suggestion_failure_and_shared_limits(deferred, monkeypatch):
+    w = deferred
+    monkeypatch.setattr(runs, "DAILY", 1)
+
+    def broken(*args, **kw):
+        raise RuntimeError("合成の例外")
+
+    monkeypatch.setattr(runs.inference, "ask", broken)
+    token = w.start()["run"]
+    w.queue.pop()()
+    assert w.state() == "failed" and w.poll(token)["state"] == "unavailable"
+    assert w.start() == {"state": "daily_limit"} and w.state() == "failed"
+
+
+def test_unavailable_inference_keeps_only_rule_values(deferred, monkeypatch):
+    w = deferred
+    monkeypatch.setattr(runs.inference, "ask", lambda *a, **kw: ("busy", None))
+    token = w.start()["run"]
+    w.queue.pop()()
+    made = w.poll(token)["value"]
+    assert made["candidate_state"] == "unavailable" and made["candidates"] == {}
+    assert made["document"]["values"] == {"visit_day": "2026-06-10"}
+
+
+def test_restart_only_retires_an_orphaned_suggestion(deferred, monkeypatch):
+    w = deferred
+    w.start()
+    runs._recover(w.db)
+    assert w.state() == "running"
+
+    def dead(pid, signal):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(runs, "os", SimpleNamespace(kill=dead))
+    runs._recover(w.db)
+    assert w.state() == "failed"
+
+
+def test_document_purpose_requires_the_document_route_and_its_owner(deferred):
+    w = deferred
+    body = dict(actor=w.actor, patient=w.pid, id=w.note["document_id"], purpose=w.code)
+    assert homecare_api.write(w.db, "inference.start", body, **w.shared) == {"state": "unavailable"}
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.write(w.db, "document.suggest", body, **w.shared,
+                           actor_context={"auth_method": "session", "staff_id": w.actor + 1})
+    assert not w.queue and not w.db.execute("SELECT 1 FROM document_sessions").fetchone()
+
+
+def test_cancellation_while_waiting_for_inference_discards_the_late_answer(deferred, monkeypatch):
+    w = deferred
+    token = w.start()["run"]
+
+    def cancel(*args, **kw):
+        homecare_api.write(w.db, "inference.cancel", dict(actor=w.actor, patient=w.pid, run=token), **w.shared)
+        return "done", "合成の候補"
+
+    monkeypatch.setattr(runs.inference, "ask", cancel)
+    w.queue.pop()()
+    assert w.poll(token) == {"state": "gone"} and w.state() == "cancelled"
+    assert documents.row(w.db, w.note["document_id"])["version"] == w.note["version"]

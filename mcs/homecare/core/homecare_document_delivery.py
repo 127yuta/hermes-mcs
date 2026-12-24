@@ -7,6 +7,7 @@
 import json
 import time
 
+import homecare_document_review as review
 import homecare_documents as documents
 import homecare_links as links
 import homecare_outputs as outputs
@@ -28,7 +29,7 @@ BUNDLE_FIELDS = ("id", "confirmed_version", "expected_version", "expected_digest
 # ---- 出力 ----
 
 def output_tx(db, registry, document_id, confirmed_version, *, expected_version, expected_digest, actor, allowed=None,
-              today=None):
+              today=None, expected_check=None, checked=None):
     """確定版1件を紙面へ出す記録を書き、その確定版に output_id を足して返す。前の版も出力できる。"""
     row, schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     records.require_same_version(row, expected_version)
@@ -40,12 +41,16 @@ def output_tx(db, registry, document_id, confirmed_version, *, expected_version,
     items = documents.allowed_items(schema, documents.request_of(row).recipient)
     if any(item not in items for item in json.loads(found["values_json"])):
         raise ContractError("item_not_allowed")
-    output_id = outputs.record_output(
-        db, actor, "document", {"document_id": document_id, "confirmed_version": confirmed_version,
-                                "patient_id": row["patient_id"], "kind": row["kind"], "digest": found["digest"]},
-        "print", "document", 1)
-    return {**documents.version(db, registry, document_id, confirmed_version, allowed=allowed, today=today),
-            "output_id": output_id}
+    observations = []
+    document = documents.version(db, registry, document_id, confirmed_version, allowed=allowed, today=today,
+                                 observations=observations)
+    result = review.inspect(db, registry, document, allowed=allowed, observations=observations)
+    scope = {"document_id": document_id, "confirmed_version": confirmed_version, "patient_id": row["patient_id"],
+             "kind": row["kind"], "digest": found["digest"], "check": review.receipt(result, expected_check, checked)}
+    if len(json.dumps(scope, ensure_ascii=False, separators=(",", ":"))) > 1000:
+        raise ValueError("invalid_fields")
+    output_id = outputs.record_output(db, actor, "document", scope, "print", "document", 1)
+    return {**document, "output_id": output_id}
 
 
 def bundle_entries(entries):
@@ -144,3 +149,18 @@ def provisions(db, document_id, *, allowed=None):
     row = documents.row(db, document_id)
     links.require_patient_scope(db, row["patient_id"], allowed)
     return _read(db, "p.document_id=?", (document_id,))
+
+
+# 出力した版のうち最も新しいもの。旧版を後から出力しても、現行版の出力の記録は消えない。
+# 呼出し側で閲覧範囲を絞った文書に、患者・種別・文書番号をそろえて結ぶ。
+OUTPUT_VERSIONS = """
+    SELECT json_extract(scope_json,'$.patient_id') AS patient_id,
+           json_extract(scope_json,'$.kind') AS kind,
+           json_extract(scope_json,'$.document_id') AS document_id,
+           MAX(json_extract(scope_json,'$.confirmed_version')) AS output_version
+    FROM output_events
+    WHERE report='document' AND CASE WHEN json_valid(scope_json) THEN
+        json_type(scope_json,'$.patient_id')='integer' AND json_type(scope_json,'$.document_id')='integer'
+        AND json_type(scope_json,'$.confirmed_version')='integer' END
+    GROUP BY 1,2,3
+"""

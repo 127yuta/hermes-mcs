@@ -153,7 +153,7 @@ def test_profile_choices_and_schema_migrate_without_replacing_existing_records(t
     old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
     db = homecare_store.connect(path, [old, pharmacy_module.MODULE])
     actor = kit.first_staff(db)["staff_id"]
-    pid = kit.patient(db, actor)["patient_id"]
+    pid = kit.old_row(db, "patients", name="合成 花子", phone="000-0000-0000")
     db.close()
     db = kit.connect(path)
     try:

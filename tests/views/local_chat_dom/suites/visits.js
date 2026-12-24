@@ -816,6 +816,93 @@ async function checkVisitActualTimesForm() {
     restore(); Object.assign(sandbox, previous);
   }
 }
+async function checkVisitPurposeHistory() {
+  const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
+  const previous = sandbox.api, home = run("hc");
+  const visit = {visit_id: 17, patient_id: 4, visit_date: "2026-12-17", kind: "pharmacy.home_visit", status: "done",
+    staff_id: 2, version: 1, note: "合成の旧メモ", carryovers: [{body: "合成の次回", state: "open", carried: 1}]};
+  try {
+    Object.assign(home.meta, {modules: [{name: "pharmacy"}], visit_purposes: {a: "合成甲", b: "合成乙", c: "合成丙", d: "合成丁"},
+      urgent_kinds: [visit.kind], done_requires: {[visit.kind]: ["pharmacy.pharmacist"]}});
+    sandbox.api = async () => ({items: [{from_visit_id: 1, from_visit_date: "2026-12-16", state: "open", body: "合成候補", carried: 0}]});
+    const form = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, visit, async () => {});
+    await settle();
+    const boxes = form.querySelectorAll('[name="visit_purpose"]');
+    const toggle = i => {
+      boxes[i].checked = !boxes[i].checked;
+      boxes[i].dispatchEvent(new StubEvent("change", {bubbles: true}));
+    };
+    toggle(2); toggle(0); toggle(1);
+    assert.equal(boxes[3].disabled, true);
+    assert.equal(actualField(form, "purposes").value, '["c","a","b"]');
+    toggle(2);
+    assert.equal(boxes[3].disabled, false);
+    assert.match(content(form), /主な目的 合成甲/);
+    button(form, "目的の一言に追加").onclick();
+    assert.equal(actualField(form, "purpose_note").value, "合成候補");
+    actualField(form, "cause_ref").value = "visit:1";
+    actualField(form, "cause").value = "";
+    actualField(form, "cause").dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(actualField(form, "cause_ref").value, "");
+    const handlers = {hcPost: sandbox.hcPost, fail: sandbox.fail, newRequestKey: sandbox.newRequestKey};
+    try {
+      sandbox.hcPost = async (_, body) => ({mark: {action: body.action, visit_id: body.visit}});
+      await button(form, "持ち越す").onclick();
+      assert.equal(button(form, "持ち越す"), null);
+      assert.match(content(form), /持ち越し1回/);
+      const sends = [], saved = [];
+      home.meta.request_key_ops = ["visit_carryover.add"];
+      sandbox.newRequestKey = () => "synthetic-request-" + sends.length;
+      sandbox.fail = error => assert.equal(error.code, "outcome_unknown");
+      sandbox.hcPost = async (_, body) => {
+        sends.push({...body});
+        if (sends.length === 1) throw Object.assign(new Error("synthetic"), {code: "outcome_unknown"});
+        return {carryover: {from_visit_id: visit.visit_id, body: body.body}};
+      };
+      const add = run("nextCarryoverForm")(visit, item => saved.push(item));
+      add.querySelector("input").value = "合成の再送";
+      await add.onsubmit({preventDefault() {}});
+      assert.ok(button(add, "同じ申し送りを再送"));
+      await add.onsubmit({preventDefault() {}});
+      assert.equal(sends[0].request_key, "synthetic-request-0");
+      assert.deepEqual(sends[0], sends[1]);
+      assert.equal(saved.length, 1);
+    } finally {Object.assign(sandbox, handlers);}
+    assert.ok(button(form, "確かめた"));
+    const box = run('el("div")');
+    let missing, requested;
+    await run("patientVisits")(box, {patient_id: 4}, async () => {}, () => true, true, "",
+      async (_box, _date, selected) => {missing = selected;}, async (route, params) => {
+        if (route.endsWith("visit-marks")) {requested = params.visits; throw new Error("synthetic");}
+        return {items: [visit, {...visit, visit_id: 18, purposes: ["b"], outcome: "合成の結果"},
+          {...visit, visit_id: 19, kind: "core.other"},
+          {...visit, visit_id: 20, status: "cancelled", carryovers: [
+            {from_visit_id: 20, body: "合成の取消", state: "open", carried: 0}]}], next_visit: null};
+      });
+    assert.equal(requested, "17,18");
+    assert.equal(content(box).match(/印を確認できませんでした/g).length, 2);
+    assert.match(content(box), /要請日は未記入/);
+    assert.match(content(box), /目的は未記入/);
+    assert.match(content(box), /要請の内容は未記入/);
+    assert.match(content(box), /合成乙.*合成の結果.*合成の次回/s);
+    assert.match(content(box), /印を確認できませんでした/);
+    const cancelled = box.querySelectorAll(".hc-open").at(-1);
+    cancelled.onclick({target: cancelled});
+    assert.ok(button(box, "取り下げる"));
+    assert.equal(button(box, "申し送りを追加"), null);
+    const filter = button(box, "印が欠けている訪問だけ");
+    assert.equal(filter.getAttribute("aria-pressed"), "false");
+    await filter.onclick();
+    assert.equal(missing, true);
+    assert.match(content(run("visitHistoryMarks")({record: "confirmed", report: "draft", provided: "none"})),
+      /記録 確定.*報告 下書き.*提供 記録が見つからない/s);
+  } finally {
+    run("changedEditors.clear(); syncUnloadGuard()"); // the edited visit form was never saved
+    sandbox.api = previous;
+    restore();
+  }
+}
+
 async function checkVisitActualTimesDisplay() {
   const run = code => vm.runInContext(code, sandbox);
   const restore = visitTimesSetup(run);
@@ -938,11 +1025,29 @@ async function checkPharmacyVisitActualTimes() {
 
     const form = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
     assert.ok(actualField(form, "actual_start_time")?.closest(".visit-actual"), "the pharmacy record uses the same actual-time fields");
+    const adverse = actualField(form, "adverse_event"), adjustment = actualField(form, "leftover_adjustment");
+    for (const select of [adverse, adjustment]) {
+      assert.equal(select.tagName, "select");
+      assert.equal(select.value, "");
+      assert.equal(select.options[0].textContent, "未記入");
+      select.focus();
+      const arrow = Object.assign(new StubEvent("keydown", {bubbles: true, cancelable: true}), {key: "ArrowDown"});
+      assert.ok(select.dispatchEvent(arrow), "the native select keeps keyboard navigation");
+      assert.equal(document.activeElement, select);
+    }
+    assert.ok(adjustment.closest(".note-leftover"));
+    adverse.value = "unknown";
+    adjustment.value = "needed";
+    actualField(form, "contact_physician").value = "合成の提案";
+    actualField(form, "contact_team").value = "合成の連絡";
     fill(form);
     await form.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"], "the times are saved to the visit first");
     assert.deepEqual(actualSent(writes[0].body.values), ["23:40", "00:25", 1]);
     assert.equal(writes[0].body.id, 41); assert.equal(writes[0].body.expected_version, 5);
+    assert.equal(writes[1].body.values.adverse_event, "unknown");
+    assert.equal(writes[1].body.values.leftover_adjustment, "needed");
+    assert.match(content(question.controls.at(-1)), /確かめられなかった.*要る.*合成の提案.*合成の連絡/s);
     assert.equal(writes[1].body.expected_visit_version, 6, "the record carries the visit's new version");
     assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:25"));
     assert.doesNotMatch(content(form), /版違い|更新されています/);
@@ -1021,6 +1126,21 @@ async function checkPharmacyVisitActualTimes() {
       assert.notEqual(fix.querySelector('[name="reason"]').getAttribute("aria-invalid"), "true", "no reason is asked for");
       if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
     }
+    const original = {...record, status: "confirmed", version: 3, adverse_event: "yes", leftover_adjustment: "not_needed"};
+    const correction = run("visitRecordForm")(4, original, original, limits, async () => {});
+    await settle();
+    assert.equal(actualField(correction, "adverse_event").value, "yes");
+    assert.equal(actualField(correction, "leftover_adjustment").value, "not_needed");
+    actualField(correction, "adverse_event").value = "";
+    actualField(correction, "leftover_adjustment").value = "";
+    actualField(correction, "reason").value = "合成の理由";
+    const saveReview = sandbox.reviewAction;
+    try {
+      sandbox.reviewAction = async review => {question = review; return false;};
+      await correction.onsubmit({preventDefault() {}});
+      assert.match(content(question.controls[0]), /薬物有害事象の有無\s*あり.*残薬の調整の要否\s*要らない/s);
+      assert.match(content(question.controls.at(-1)), /薬物有害事象の有無\s*未記入.*残薬の調整の要否\s*未記入/s);
+    } finally {sandbox.reviewAction = saveReview;}
     // A deliberate clear is still allowed, with the existing review.
     writes.length = 0; question = null;
     const clear = run("visitRecordForm")(4, record, record, limits, async () => {});
@@ -2721,6 +2841,7 @@ module.exports = [
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
+  whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),
   collected("checkFirstOperatorKeepsInput", checkFirstOperatorKeepsInput),

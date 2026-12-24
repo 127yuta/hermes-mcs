@@ -1,0 +1,385 @@
+"use strict";
+// Visit recording (#1421): the microphone opens only when the server says the visit may be recorded, one tap opens it
+// once, and every way a recording ends (stop, a lost microphone, leaving the page, a refused piece) closes it and says
+// what reached the board. The consent form preselects nothing a person did not choose.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, listeners, sandbox, content, find, findAll, button, settle} = require("../runtime");
+const {collected} = require("../registry");
+
+const run = code => vm.runInContext(code, sandbox);
+const VISIT = {visit_id: 41, patient_id: 7, visit_date: "2026-12-24", start_time: "10:00", kind: "visit", status: "planned"};
+const PATIENT = {patient_id: 7, name: "合成 花子"};
+const status = (extra = {}) => ({visit_id: 41, patient_id: 7, recording_enabled: true, blocked: null, can_start: true,
+  live: null, segments: [], piece_max_samples: 16000, sample_rate: 16000, idle_seconds: 15, ...extra});
+const KEYS = ["AudioContext", "AudioWorkletNode", "isSecureContext", "URL", "btoa", "setInterval", "clearInterval",
+  "navigator", "api", "hcPost", "reviewAction"];
+
+function keep() {
+  return {values: Object.fromEntries(KEYS.filter(key => key in sandbox).map(key => [key, sandbox[key]])),
+    baseURI: document.baseURI, visibility: document.visibilityState};
+}
+function restore(saved) {
+  for (const key of KEYS) {
+    if (key in saved.values) sandbox[key] = saved.values[key]; else delete sandbox[key];
+  }
+  document.baseURI = saved.baseURI; document.visibilityState = saved.visibility;
+}
+// A browser with a microphone. Everything the page does to it is written to log.
+function fakeBrowser(log, {deny = false} = {}) {
+  const made = {tracks: [], contexts: [], nodes: []};
+  class AudioContext {
+    constructor() {made.contexts.push(this); log.push("context");}
+    async resume() {}
+    async close() {this.closed = true; log.push("context.close");}
+    get audioWorklet() {return {addModule: async url => {log.push(`module ${url}`);}};}
+    createMediaStreamSource() {return {connect() {}};}
+  }
+  class AudioWorkletNode {
+    constructor(_context, name, options) {this.name = name; this.options = options; this.port = {onmessage: null}; made.nodes.push(this);}
+  }
+  const getUserMedia = async () => {
+    log.push("getUserMedia");
+    if (deny) throw new Error("NotAllowedError");
+    const track = {stop() {this.stopped = true; log.push("track.stop");}};
+    made.tracks.push(track);
+    return {getTracks: () => [track], getAudioTracks: () => [track]};
+  };
+  Object.assign(sandbox, {AudioContext, AudioWorkletNode, isSecureContext: true, URL,
+    btoa: text => Buffer.from(text, "binary").toString("base64"), setInterval: () => 1, clearInterval: () => {},
+    navigator: {mediaDevices: {getUserMedia}}});
+  document.baseURI = "https://board.invalid/";
+  return made;
+}
+// The board's answers to a recording: one segment, every piece taken, stopped without a hole.
+function fakeBoard(posts, {piece = null} = {}) {
+  sandbox.api = async (path, query) => {
+    assert.equal(path, "hc/audio-status");
+    assert.equal(query.visit, 41);
+    return status();
+  };
+  sandbox.hcPost = async (op, body) => {
+    posts.push({op, body: {...body}});
+    if (op === "audio.start") return {segment: {audio_id: 5, state: "recording"}};
+    if (op === "audio.piece") {
+      if (piece) piece(body);
+      return {audio_id: 5, next_seq: body.seq + 1};
+    }
+    if (op === "audio.stop") return {segment: {audio_id: 5, state: "sealed", has_gap: false}};
+    return {};
+  };
+}
+const second = () => run("new Int16Array(16000)");
+const opened = async box => {await button(box, "録音を始める").onclick(); await settle();};
+
+async function checkRecorderWaitsForTheServer() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log);
+  sandbox.hcPost = async op => {posts.push(op); return {};};
+  try {
+    for (const blocked of ["no_consent", "refused", "disabled", "visit_closed", "not_today"]) {
+      sandbox.api = async () => status({blocked, can_start: false});
+      const box = run("visitRecorder")(VISIT, PATIENT);
+      await settle();
+      assert.equal(box.hidden, true, `${blocked}: nothing is offered`);
+      assert.equal(find(box, node => node.tagName === "button"), null, blocked);
+    }
+    // A recording made before the consent ended stays visible while it is kept, with nothing to start.
+    sandbox.api = async () => status({blocked: "no_consent", can_start: false,
+      segments: [{audio_id: 3, state: "sealed", seconds: 61, has_gap: true}]});
+    const kept = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    assert.equal(kept.hidden, false);
+    assert.match(content(kept), /この訪問の録音 01:01（届いていない区間があります）/);
+    assert.equal(find(kept, node => node.tagName === "button"), null);
+    sandbox.api = async () => {throw new TypeError("Failed to fetch");};
+    const unread = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    assert.equal(unread.hidden, true, "an unread state never offers the microphone");
+    assert.deepEqual(log, [], "the microphone is never asked for");
+    assert.deepEqual(posts, []);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderPermissionDenied() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log, {deny: true});
+  fakeBoard(posts);
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    assert.deepEqual(log, ["context", "getUserMedia", "context.close"]);
+    assert.deepEqual(posts, [], "no recording starts without a microphone");
+    assert.match(content(box), /マイクを使えませんでした。訪問のメモは手入力で書けます。/);
+    assert.ok(button(box, "録音を始める"), "the person can try again");
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderStartRefused() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  const answer = sandbox.hcPost;
+  sandbox.hcPost = async (op, body) => {
+    if (op === "audio.start") {
+      posts.push({op});
+      throw Object.assign(new Error(run("HC_ERRORS.audio_not_allowed")), {code: "audio_not_allowed"});
+    }
+    return answer(op, body);
+  };
+  try {
+    // The consent ended while the permission prompt was open: the microphone closes and nothing is recorded.
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    assert.deepEqual(posts.map(post => post.op), ["audio.start"]);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(made.contexts[0].closed, true);
+    assert.equal(box.classList.contains("is-recording"), false);
+    assert.match(content(box), /この訪問はいま録音できません/);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderSendsAndStops() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    const start = button(box, "録音を始める");
+    await Promise.all([start.onclick(), start.onclick()]);
+    await settle();
+    assert.equal(log.filter(entry => entry === "getUserMedia").length, 1, "a second tap opens nothing more");
+    assert.deepEqual(posts.map(post => post.op), ["audio.start"]);
+    assert.ok(log.includes("module https://board.invalid/visit_audio.js"));
+    assert.equal(made.nodes[0].name, "visit-audio-pcm");
+    assert.equal(made.nodes[0].options.processorOptions.target, 16000);
+    assert.equal(box.classList.contains("is-recording"), true);
+    assert.match(content(box), /録音中 00:00/);
+    made.nodes[0].port.onmessage({data: second()});
+    await settle();
+    made.nodes[0].port.onmessage({data: run("new Int16Array(8000)")});
+    // The redraw after stopping still sees the segment as recording (the stop is not visible yet): it is ours.
+    sandbox.api = async () => status({can_start: false, live: {audio_id: 5, state: "recording"}});
+    await button(box, "録音を止める").onclick();
+    await settle();
+    assert.doesNotMatch(content(box), /別の端末/);
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.piece", "audio.stop"]);
+    assert.deepEqual(posts.slice(1, 3).map(post => [post.body.seq, Buffer.from(post.body.pcm, "base64").length]),
+      [[0, 32000], [1, 16000]], "the last half second is sent before stopping");
+    assert.equal(posts[3].body.last_seq, 1);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(made.contexts[0].closed, true);
+    assert.equal(box.classList.contains("is-recording"), false);
+    assert.match(content(box), /録音を止めました。/);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderEndsWithAHole() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  let refuse = false;
+  fakeBoard(posts, {piece: () => {
+    if (refuse) throw Object.assign(new Error(run("HC_ERRORS.audio_not_allowed")), {code: "audio_not_allowed"});
+  }});
+  try {
+    // The microphone goes away (unplugged, taken by a call).
+    const lost = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(lost);
+    made.nodes[0].port.onmessage({data: second()});
+    await settle();
+    made.tracks[0].onended();
+    await settle();
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
+    assert.equal(posts[2].body.last_seq, 0);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.match(content(lost), /届いていない区間があります/);
+    // The page goes out of sight (screen locked, another app): the microphone closes and the listener goes with it.
+    posts.length = 0;
+    const away = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    const before = new Set(listeners.visibilitychange || []);
+    await opened(away);
+    const mine = (listeners.visibilitychange || []).filter(handler => !before.has(handler));
+    assert.equal(mine.length, 1, "the recording listens while it records");
+    document.visibilityState = "hidden";
+    mine[0]({type: "visibilitychange"});
+    await settle();
+    assert.equal((listeners.visibilitychange || []).includes(mine[0]), false, "and stops listening when it ends");
+    document.visibilityState = "visible";
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.stop"]);
+    assert.equal(posts[1].body.last_seq, -1, "nothing reached the board");
+    assert.equal(made.tracks[1].stopped, true);
+    assert.equal(made.contexts[1].closed, true);
+    assert.match(content(away), /届いていない区間があります/);
+    // The board refuses a piece (the consent was taken back meanwhile): it stops and says why.
+    posts.length = 0;
+    refuse = true;
+    const refused = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(refused);
+    made.nodes[2].port.onmessage({data: second()});
+    await settle();
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
+    assert.equal(made.tracks[2].stopped, true);
+    assert.match(content(refused), /この訪問はいま録音できません/);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderKeepsItsEndWhenTheBoardIsGone() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  const answer = sandbox.hcPost;
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    // The connection drops: the piece, the stop and the next read of the state all fail.
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.piece" || op === "audio.stop") {posts.push({op}); throw new TypeError("Failed to fetch");}
+      return answer(op, body);
+    };
+    sandbox.api = async () => {throw new TypeError("Failed to fetch");};
+    made.nodes[0].port.onmessage({data: second()});
+    await settle();
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(box.hidden, false, "the end of the recording stays in view");
+    assert.match(content(box), /届いていない区間があります/);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderRefusal() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log);
+  fakeBoard(posts);
+  const reviews = [];
+  let answer = false;
+  sandbox.reviewAction = async options => {reviews.push(options.title); return answer;};
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await button(box, "今回は録音しない").onclick();
+    assert.deepEqual(posts, [], "going back records nothing");
+    answer = true;
+    await button(box, "今回は録音しない").onclick();
+    await settle();
+    assert.deepEqual(reviews, ["この訪問では録音しませんか", "この訪問では録音しませんか"]);
+    assert.deepEqual(posts.map(post => [post.op, post.body.visit]), [["audio.refuse", 41]]);
+    assert.deepEqual(log, [], "refusing never opens the microphone");
+    assert.match(content(box), /この訪問では録音しないと記録しました。/);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderCallerAndConsentLine() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log);
+  fakeBoard(posts);
+  const reviews = [];
+  sandbox.reviewAction = async options => {reviews.push(options); return false;};
+  try {
+    // The visit may be recorded but this sign-in may not: one line says why, and no start is offered.
+    sandbox.api = async () => status({caller_blocked: "auth_required", can_start: false, consent_agreed: true});
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    assert.equal(box.hidden, false);
+    assert.equal(button(box, "録音を始める"), null);
+    assert.match(content(box), /この端末のサインインでは録音できません。/);
+    assert.deepEqual(log, [], "the microphone is never asked for");
+    // The withdrawal sits on the consent line, never among the recording buttons, and says what disappears first.
+    const line = box.querySelector(".visit-audio-consent"), controls = box.querySelector(".schedule-buttons");
+    assert.equal(line.hidden, false);
+    assert.ok(button(line, "同意を取り消す"));
+    assert.equal(button(controls, "同意を取り消す"), null);
+    assert.ok(button(controls, "今回は録音しない"));
+    sandbox.api = async path => path === "hc/audio-consent"
+      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}}
+      : status({consent_agreed: true});
+    await button(line, "同意を取り消す").onclick();
+    await settle();
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].estimate.textContent, "この患者さんの保存中の録音をすべて消します。文字にしたものは残ります。");
+    assert.deepEqual(posts, [], "going back takes nothing away");
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkConsentFormPreselectsNothing() {
+  const saved = keep(), posts = [];
+  const choices = {recipient: {self: "本人", family: "家族", other: "その他"},
+    recording: {agreed: "同意する", declined: "同意しない"}, cloud_text: {unset: "未記録", agreed: "同意する", declined: "同意しない"}};
+  sandbox.api = async (path, query) => {
+    assert.equal(path, "hc/audio-consent");
+    assert.equal(query.patient, 7);
+    return {patient_id: 7, consent: null, history: [], recording_enabled: false, choices};
+  };
+  let pick = null;
+  sandbox.reviewAction = async ({controls, collect}) => {
+    const radios = controls.slice(1).map(group => findAll(group, node => node.tagName === "input"));
+    assert.deepEqual(radios.map(group => group.filter(radio => radio.checked).map(radio => radio.value)),
+      [[], [], ["unset"]], "only the outside service starts as not recorded");
+    pick(radios);
+    const shown = [];
+    return collect({show: items => {shown.push(...items); return items.length > 0;}}) ?? (shown.length ? null : false);
+  };
+  sandbox.hcPost = async (op, body) => {posts.push({op, body: JSON.parse(JSON.stringify(body))}); return {record: {}};};
+  const previousActor = run("hc.actor");
+  run("hc.actor = 1");
+  try {
+    const box = run("audioConsentCard")(PATIENT, () => true);
+    await settle();
+    assert.match(content(box), /未記録/);
+    assert.match(content(box), /録音はいま設定で使わないことになっています。同意の記録と取消しはできます。/);
+    assert.equal(button(box, "同意を取り消す"), null, "nothing to take back yet");
+    // Declining the recording while agreeing to send its text is refused in the form.
+    pick = ([recipient, recording, cloud]) => {
+      recipient.find(radio => radio.value === "self").checked = true;
+      recording.find(radio => radio.value === "declined").checked = true;
+      cloud.forEach(radio => {radio.checked = radio.value === "agreed";});
+    };
+    await button(box, "同意を記録する").onclick();
+    await settle();
+    assert.deepEqual(posts, []);
+    pick = ([recipient, recording]) => {
+      recipient.find(radio => radio.value === "family").checked = true;
+      recording.find(radio => radio.value === "agreed").checked = true;
+    };
+    await button(box, "同意を記録する").onclick();
+    await settle();
+    assert.deepEqual(posts, [{op: "audio-consent.record", body: {patient: 7, expected_version: 0,
+      values: {explained_on: run("siteToday()"), recipient: "family", recording: "agreed", cloud_text: "unset"}}}]);
+  } finally {
+    run(`hc.actor = ${JSON.stringify(previousActor)}`);
+    restore(saved);
+  }
+}
+
+module.exports = [
+  collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),
+  collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
+  collected("V4-2b checkRecorderStartRefused", checkRecorderStartRefused),
+  collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
+  collected("V4-4 checkRecorderEndsWithAHole", checkRecorderEndsWithAHole),
+  collected("V4-4b checkRecorderKeepsItsEndWhenTheBoardIsGone", checkRecorderKeepsItsEndWhenTheBoardIsGone),
+  collected("V4-5 checkRecorderRefusal", checkRecorderRefusal),
+  collected("V4-5b checkRecorderCallerAndConsentLine", checkRecorderCallerAndConsentLine),
+  collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
+];

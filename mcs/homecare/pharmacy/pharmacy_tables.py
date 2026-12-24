@@ -8,6 +8,13 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_rx_entry_stats": Table(PROJECTION),
+    "pharmacy_prep_reasons": Table(APPEND_ONLY),
+    "pharmacy_patient_prep_defaults": Table(APPEND_ONLY),
+    "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
+    "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
+    "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
+    "pharmacy_checklist_decisions": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -24,7 +31,7 @@ TABLES = {
                                         note=_PREDATES_TIMESTAMPS),
     "pharmacy_care_reviews": Table(APPEND_ONLY),
     "pharmacy_visit_tasks": Table(APPEND_ONLY),
-    # 「薬歴へ写した」の印と打ち消し（0031）。文は持たない。
+    # 「薬歴へ写した」の印と打ち消し（0045）。文は持たない。
     "pharmacy_chart_copies": Table(APPEND_ONLY),
     "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.count_exception.*",
                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
@@ -32,6 +39,7 @@ TABLES = {
     "pharmacy_care_plans": Table(MUTABLE_ROOT, audit="audited as care_plan.*"),
     "pharmacy_care_plan_revisions": Table(APPEND_ONLY),
     "pharmacy_visit_records": Table(MUTABLE_ROOT, audit="audited as visit_record.* with content snapshots in pharmacy_visit_record_revisions"),
+    "pharmacy_visit_record_choices": Table(APPEND_ONLY),
     "pharmacy_visit_record_revisions": Table(APPEND_ONLY),
     "pharmacy_reports": Table(MUTABLE_ROOT, audit="audited as report.*"),
     "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
@@ -51,13 +59,20 @@ TABLES = {
                                          note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
                                               "content columns are immutable while the import still updates "
                                               "patient_id/case_id/match_state as matching proceeds"),
+    "pharmacy_inquiries": Table(MUTABLE_ROOT, audit="audited as pharmacy.inquiry.*"),
+    "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
+    "pharmacy_drug_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.drug-link.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     "pharmacy_visit_episodes": Table(MUTABLE_ROOT, audit="audited as pharmacy.episode.*"),
     "pharmacy_episode_events": Table(APPEND_ONLY),
+    "pharmacy_dispensing_orders": Table(MUTABLE_ROOT, audit="audited as pharmacy.dispensing.*"),
+    "pharmacy_dispensing_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
+    # Removing keeps the row (removed_at); choosing the same text again clears it (#1429).
+    "pharmacy_read_usage_mappings": Table(MUTABLE_ROOT, audit="audited as pharmacy.read-mapping.*"),
 }
 
 # The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
@@ -74,6 +89,21 @@ BACKUP_TABLES = {
     "pharmacy_episode_events": 24,
     "pharmacy_work_items": 24,
     "pharmacy_usage_presets": 25,
+    "pharmacy_rx_receipts": 31,
+    "pharmacy_inquiries": 32,
+    "pharmacy_residual_items": 34,
+    "pharmacy_residual_checks": 34,
+    "pharmacy_visit_record_choices": 35,
+    "pharmacy_dispensing_orders": 36,
+    "pharmacy_dispensing_events": 36,
+    "pharmacy_residual_uses": 37,
+    "pharmacy_checklist_decisions": 38,
+    "pharmacy_drug_links": 39,
+    "pharmacy_patient_prep_defaults": 40,
+    "pharmacy_prep_reasons": 41,
+    "pharmacy_read_usage_mappings": 42,
+    "pharmacy_rx_entry_stats": 43,
+    "pharmacy_chart_copies": 45,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -86,6 +116,6 @@ BACKUP_UNCOUNTED = frozenset({
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
     "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
     "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
-    "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
-    "pharmacy_visit_tasks", "pharmacy_chart_copies",
+    "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions",
+    "pharmacy_visit_records", "pharmacy_visit_tasks",
 })

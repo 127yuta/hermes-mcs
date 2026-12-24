@@ -1,0 +1,96 @@
+"use strict";
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
+const {direct, whenPharmacy} = require("../registry");
+
+async function checkDispensingBoard() {
+  const run = code => vm.runInContext(code, sandbox);
+  const model = run("hc"), shell = run("shell");
+  const saved = {api: sandbox.api, hcMain: sandbox.hcMain, hcScreen: sandbox.hcScreen,
+    reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const prior = {actor: model.actor, scope: model.scope, staff: model.staff, patients: model.patients, people: model.people};
+  const heading = shell.heading, root = document.createElement("div"), reads = [], posts = [];
+  document.body.append(root);
+  try {
+    Object.assign(model, {actor: 1, scope: "all", staff: [{staff_id: 1, active: true, name: "合成 職員"}],
+      patients: [], people: []});
+    shell.heading = () => {};
+    sandbox.hcScreen = () => () => true;
+    sandbox.hcMain = node => root.replaceChildren(node);
+    const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
+      current_digest: "synthetic", priority: "normal", status: "open", step: "input", version: 1, events: [], workers: [1]};
+    sandbox.api = async (route, params) => {
+      reads.push([route, {...params}]);
+      if (route.endsWith(".board")) return {items: [{...row}]};
+      return {record: {...row}, prescription: {patient_id: 17, lines: []}, allow_exception: false};
+    };
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      row.step = "packaging"; row.version++;
+      return {record: {...row}};
+    };
+    run("showDispensingBoard()");
+    await settle();
+    const select = find(root, node => node.tagName === "select");
+    select.value = "input"; select.onchange(); await settle();
+    assert.equal(reads.at(-1)[1].step, "input");
+    const open = () => find(root, node => node.tagName === "button" && node.textContent.includes("合成 花子"));
+    open().click(); await settle();
+    const done = button(root, "完了");
+    assert.equal(done.type, "button");
+    done.focus(); done.click(); await settle();
+    assert.equal(posts[0][0], "pharmacy/dispensing.step");
+    assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, expected_digest: "synthetic", step: "input", action: "done"});
+    assert.match(document.activeElement.textContent, /一包化/);
+    assert.ok(button(root, "一包化なし・対象外"));
+    row.step = "audit"; select.value = "audit"; select.onchange(); await settle();
+    const card = open();
+    card.click(); await settle();
+    assert.equal(findAll(root, node => node.tagName === "legend").length, 5);
+    assert.match(content(root), /薬袋・ラベル/);
+    assert.doesNotMatch(content(root), /再確認の時刻/);
+    assert.equal(button(root, "完了"), null);
+    assert.doesNotMatch(JSON.stringify(reads), /合成/);
+    button(root, "一覧に戻る").click();
+    assert.equal(document.activeElement, card);
+    Object.assign(row, {step: "set", status: "ready", changed: true, stale: true});
+    card.click(); await settle();
+    assert.match(content(root), /処方の内容が変わりました/);
+    assert.ok(button(root, "新しい内容で続ける") && button(root, "取り外しを記録") && button(root, "差し戻す"));
+    assert.equal(button(root, "作業確認表"), null);
+    row.voided = true;
+    card.click(); await settle();
+    assert.match(content(root), /処方が取り消されました/);
+    assert.ok(button(root, "取り外しを記録"));
+    assert.equal(button(root, "差し戻す"), null);
+    assert.equal(button(root, "新しい内容で続ける"), null);
+    Object.assign(row, {step: "packaging", status: "open", changed: false, voided: false, stale: false});
+    run("showDispensingBoard({patient: 17, prescription: 23})");
+    await settle();
+    assert.ok(button(root, "一包化なし・対象外"));
+    assert.ok(button(root, "調剤しない（指図を取り消す）"));
+    assert.equal(button(root, "指図を作成"), null);
+    assert.equal(reads.at(-1)[1].id, 8);
+  } finally {
+    root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
+  }
+}
+async function checkRegistrationLink() {
+  const original = sandbox.rxEntry;
+  let saved;
+  const row = {patient_id: 17, prescription_id: 23, copied_from: 9};
+  const label = "登録した処方を調剤ボードで開く";
+  try {
+    sandbox.rxEntry = (_, reload) => {saved = reload; return document.createElement("div");};
+    const history = sandbox.rxHistory(17, () => true, null, async () => ({items: [row]}));
+    await settle();
+    await saved(row);
+    assert.equal(button(history, label), null);
+    await saved(row, {remaining: []});
+    assert.equal(button(history, label), null);
+    await saved({...row, prescription_id: 24}, {registered: true});
+    assert.ok(button(history, label));
+  } finally {sandbox.rxEntry = original;}
+}
+module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink))];

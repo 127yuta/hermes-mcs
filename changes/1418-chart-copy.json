@@ -23,7 +23,7 @@
     "mcs/homecare/pharmacy/pharmacy_chart_copy.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/homecare/pharmacy/pharmacy_tables.py",
-    "mcs/homecare/pharmacy/migrations/0031_chart_copies.sql",
+    "mcs/homecare/pharmacy/migrations/0045_chart_copies.sql",
     "mcs/homecare/core/homecare_history.py",
     "docs/specs/homecare-document-lifecycle.md",
     "mcs/views/local_chat/pharmacy_chart_copy.js",

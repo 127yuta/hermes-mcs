@@ -1,14 +1,18 @@
 "use strict";
 // One visit, one clinical record. A visit may be rescheduled independently of its record.
 const PHARMACY_RECORD_GROUPS = [
-  ["患者ごとの確認", [["patient_specific", "患者個別の確認結果"], ["condition_change", "体調の変化"], ["points", "今後の留意点"]]],
-  ["服薬の状況", [["adherence", "服用の状況"], ["storage", "保管の状況"], ["leftover", "残薬"]]],
+  ["患者ごとの確認", [["patient_specific", "患者個別の確認結果"], ["condition_change", "体調の変化"],
+    ["adverse_event", "薬物有害事象の有無", {"": "未記入", yes: "あり", no: "なし", unknown: "確かめられなかった"}], ["points", "今後の留意点"]]],
+  ["服薬の状況", [["adherence", "服用の状況"], ["storage", "保管の状況"], ["leftover", "残薬"],
+    ["leftover_adjustment", "残薬の調整の要否", {"": "未記入", needed: "要る", not_needed: "要らない"}]]],
   ["併用と支援", [["concurrent", "併用している薬・食品"], ["interactions", "相互作用の確認"], ["support", "服用の支援"]]],
-  ["指導と連絡", [["guidance", "指導の内容"], ["consultation", "相談・連絡"]]],
+  ["指導と連絡", [["guidance", "指導の内容"], ["consultation", "相談・連絡"],
+    ["contact_physician", "医師への連絡・提案"], ["contact_team", "ケアマネジャー・他職種への連絡"]]],
 ];
 const PHARMACY_RECORD_FIELDS = PHARMACY_RECORD_GROUPS.flatMap(([, items]) => items);
 function pharmacyRecordContents(record) {
-  const pairs = PHARMACY_RECORD_FIELDS.map(([name, title]) => {
+  const pairs = PHARMACY_RECORD_FIELDS.map(([name, title, options]) => {
+    if (options) return [title, options[record[name]] ?? options[""]];
     const none = name === "leftover" && record.leftover_none;
     return [title, none ? ["残薬なし", record.leftover].filter(Boolean).join("　") : record[name]];
   }).filter(([, value]) => value?.trim());
@@ -162,7 +166,111 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
   return times;
 }
 
-function visitRecordForm(patientId, visit, record, limits, reload) {
+// Only the operator can append a verbatim sentence. The saved memo remains available during a failed request.
+function visitMemoDraft(visitId, patient, fields, none, limits) {
+  const actor = hc.actor, purpose = "pharmacy.visit_memo";
+  const box = el("section", null, "note-memo-draft", {"aria-label": "訪問メモ"});
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const start = el("button", "メモを項目に分ける", "button", {type: "button"});
+  const stop = el("button", "やめる", "text-button", {type: "button"});
+  const source = el("p", "", "hc-memo-old"), list = el("div", null, "note-memo-options");
+  const draft = {box, request: null};
+  let generation = 0, run = null;
+  const current = id => box.isConnected && generation === id && hc.actor === actor;
+  const cancel = token => {
+    if (token && hc.actor === actor) hcPost("inference.cancel", {patient, run: token}, {quiet: true}).catch(() => {});
+  };
+  const finish = message => {
+    status.textContent = message;
+    start.disabled = false;
+    stop.hidden = true;
+    run = null;
+  };
+  stop.hidden = true;
+  stop.onclick = () => {
+    generation++;
+    cancel(run);
+    finish("振り分けを中止しました。");
+    start.focus();
+  };
+  const show = (memo, result) => {
+    const chars = Array.from(memo.body);
+    const remaining = result.value.unplaced || [];
+    for (const [key, label, options] of PHARMACY_RECORD_FIELDS) {
+      if (options) continue;
+      const input = fields.get(key);
+      for (const part of result.value[key] || []) {
+        if (!input || chars.slice(part.start, part.end).join("") !== part.text) continue;
+        const evidence = el("details", null, "review-evidence", el("summary", "メモの該当部分"),
+          el("p", null, "hc-memo-old", el("span", chars.slice(0, part.start).join("")),
+            el("mark", part.text), el("span", chars.slice(part.end).join(""))));
+        const add = el("button", label + "に追加", "button", {type: "button"});
+        const note = el("p", "", "hc-quiet", {role: "status"});
+        add.onclick = () => {
+          if (add.disabled || !box.isConnected || actor !== hc.actor) return;
+          if (key === "leftover" && none.checked) {
+            note.textContent = "残薬を記入する場合は「残薬なしを確認」を外してください。"; return;
+          }
+          const next = input.value ? input.value + "\n" + part.text : part.text;
+          if (next.length > limits[key]) {
+            note.textContent = limits[key] + "字を超えるため追加できません。元のメモを見ながら入力してください。"; return;
+          }
+          input.value = next;
+          input.dispatchEvent(new Event("input", {bubbles: true}));
+          draft.request = result.request;
+          add.disabled = true;
+          note.textContent = "追加しました。";
+          input.focus();
+        };
+        list.append(el("div", null, "note-memo-item", el("p", part.text, "hc-memo-old"), evidence, add, note));
+      }
+    }
+    if (remaining.length) list.append(el("h5", "振り分けていないメモ"),
+      ...remaining.map(part => el("p", part.text, "hc-memo-old")));
+    finish("追加したい文を選んでください。入力済みの欄には末尾に追加します。");
+    start.hidden = true;
+  };
+  const problem = state => finish(state === "stale" ? "メモか訪問が更新されました。もう一度分けてください。" :
+    state === "too_long" ? "メモが長いため分けられません。メモを見ながら入力できます。" :
+    "今は分けられません。メモを見ながら入力できます。");
+  start.onclick = async () => {
+    if (start.disabled || actor !== hc.actor) return;
+    const id = ++generation;
+    start.disabled = true; stop.hidden = false;
+    status.textContent = "保存済みのメモを確認しています…";
+    try {
+      const row = (await api("hc/visits", {patient, visit: visitId})).items[0];
+      if (!current(id)) return;
+      if (row?.visit_id !== visitId || row.patient_id !== patient) return problem("stale");
+      const memo = row.memo?.latest;
+      source.textContent = memo?.body || "";
+      if (!memo) return finish("この訪問に保存済みのメモは見つかりません。");
+      status.textContent = "メモを項目に分けています…";
+      const job = await hcPost("inference.start", {purpose, patient, id: memo.memo_id}, {quiet: true});
+      if (!current(id)) {cancel(job.run); return;}
+      if (job.state !== "running" || !job.run) return problem(job.state);
+      run = job.run;
+      pollUntil(async attempt => {
+        if (!current(id)) return true;
+        try {
+          const result = await api("hc/inference-run", {patient, actor, run: job.run});
+          if (!current(id)) return true;
+          if (result.state === "running" && attempt < 110) return false;
+          if (result.state === "done" && result.request === job.request && result.run === job.run) show(memo, result);
+          else problem(result.state);
+        } catch {if (current(id)) problem();}
+        return true;
+      }, 2000);
+    } catch {
+      if (current(id)) finish("メモの読取りか振り分けに失敗しました。入力を残しています。もう一度お試しください。");
+    }
+  };
+  box.append(start, stop, status, source, list);
+  return draft;
+}
+
+function visitRecordForm(patientId, visit, record, limits, reload, choiceData = null) {
+  const choices = {};
   const correction = record?.status === "confirmed";
   const title = correction ? "確定記録の訂正" : "訪問記録の下書き";
   const form = el("form", null, "pharmacy-note-form", {noValidate: true});
@@ -176,23 +284,31 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
   const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
+  const memoDraft = !correction && (visit.visit_status || visit.status) !== "cancelled" &&
+    hc.meta?.ready_inferences?.includes("pharmacy.visit_memo")
+    ? visitMemoDraft(visit.visit_id, patientId, fields, none, limits) : null;
+  if (memoDraft) actions.controls.append(memoDraft.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,
     el("p", correction ? "元の記録を残します。訂正の理由を入力してください。" : "下書きは途中で保存できます。確定するには患者個別の確認結果が必要です。", "hc-quiet"),
     issues.summary);
   for (const [heading, items] of PHARMACY_RECORD_GROUPS) {
     const group = el("fieldset", null, "note-group", el("legend", heading));
-    for (const [key, label] of items) {
+    for (const [key, label, options] of items) {
       const required = key === "patient_specific";
       const title = required ? label + (correction ? "（必須）" : "（確定時に必須）") : label;
-      const input = el("textarea", null, "", {name: key, rows: required ? 3 : 2, value: record?.[key] || "",
-        maxLength: limits[key], autocomplete: "off"});
+      const input = options ? rxSelect(key, options, record?.[key]) :
+        el("textarea", null, "", {name: key, rows: required ? 3 : 2, value: record?.[key] || "",
+          maxLength: limits[key], autocomplete: "off"});
       if (required && correction) input.required = true;
-      const wrap = reviewField(title, input, `${limits[key]}字まで`);
+      const wrap = reviewField(title, input, options ? "" : `${limits[key]}字まで`);
       wrap.classList.add("hc-field");
       fields.set(key, input);
       if (key === "leftover") group.append(el("div", null, "note-leftover", wrap,
         el("label", null, "hc-check", none, el("span", "残薬なしを確認"))));
+      else if (key === "leftover_adjustment") group.querySelector(".note-leftover").append(wrap);
+      else if (choiceData?.fields[key] && ["adherence", "storage", "support", "condition_change"].includes(key))
+        group.append(el("div", null, "", pharmacyChoiceField(key, label, input, choiceData, choices), wrap));
       else group.append(wrap);
     }
     actions.controls.append(group);
@@ -201,7 +317,9 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
   if (correction) actions.controls.append(reviewField("訂正の理由（必須）", reason, "200字まで"));
   actions.controls.append(check);
   form.append(actions.box);
-  reset = guardForm(form, title);
+  reset = guardForm(form, title, choiceData ? dirty => {
+    actions.message.textContent = dirty ? "保存できていません。" : record ? "下書き保存済み" : "";
+  } : null);
   none.onchange = () => {if (!none.checked) issues.unmark(fields.get("leftover"));};
   form.onsubmit = event => {
     event.preventDefault();
@@ -228,6 +346,8 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       actions.message.textContent = "変更された項目がありません。"; return;
     }
     const body = {values, expected_visit_version: visitVersion};
+    if (choiceData) body.choices = choices;
+    if (memoDraft?.request) body.inference_request = memoDraft.request;
     if (record) {body.id = record.record_id; body.expected_version = record.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const summary = recordOverview(patientId, visit, record);
@@ -251,7 +371,7 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
-    if (!timesChanged) return actions.submit({op, body, review, saved, clearDraft: acknowledge});
+    if (!timesChanged) return actions.submit({op, body, review, saved, failure: error => "保存できていません。" + error.message, clearDraft: acknowledge});
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
@@ -379,4 +499,22 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area, list);
   });
   return registerCard(title, [part.box], part.ready);
+}
+
+function pharmacyRunRecord(visit, current) {
+  const patientId = visit.patient_id;
+  return pharmacyPart("訪問記録", current, () => Promise.all([
+    api("hc/pharmacy/visit-records", {patient_id: patientId}),
+    api("hc/pharmacy/visit-choices", {patient: patientId, visit: visit.visit_id}),
+  ]), ([{records, limits}, data], reload) => {
+      const record = records.find(item => item.visit_id === visit.visit_id);
+      if (data.patient_id !== patientId || data.visit_id !== visit.visit_id || data.visit_version !== visit.version ||
+          data.record_version !== (record?.version ?? null) ||
+          record && (record.patient_id !== patientId || record.visit_version !== visit.version))
+        return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
+      if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
+      const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data);
+      if (record) form.querySelector(".record-result").textContent = "下書き保存済み";
+      return el("div", null, "", pharmacyRunDiff(visit, current, form), form);
+    }).box;
 }

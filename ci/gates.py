@@ -835,13 +835,13 @@ def gate_docstring_summary() -> list[str]:
     return bad
 
 
-_EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval")
+_EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval", MCS / "homecare" / "eval")
 # Operator-run setup commands (never scheduled) may read evaluation results.
 _EVAL_IMPORT_OPERATOR_DIR = MCS / "ops" / "setup"
 
 
 def gate_no_eval_import() -> list[str]:
-    """Scheduled jobs and runtime code never import extract/eval or semantic/eval;
+    """Scheduled jobs and runtime code never import evaluation modules;
     only the eval packages and operator-run setup commands do."""
     names = {p.stem for d in _EVAL_DIRS for p in d.glob("*.py")}
     bad = []

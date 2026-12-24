@@ -3,6 +3,7 @@
 どの handler も要求の値を文書の関数へ渡すだけで、規則は渡す先が持つ（homecare_documents・homecare_document_pipeline・
 homecare_document_lifecycle・homecare_document_delivery）。文書を開く経路はここに置かず、職種が自分の条件を課して開く。
 """
+import homecare_document_review as review
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
@@ -34,6 +35,12 @@ def read_version(db, params, ctx):
     document_id = _document_id(db, params, ctx)
     number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
     return {"record": documents.version(db, ctx.registry, document_id, number, allowed=ctx.allowed)}
+
+
+def read_review(db, params, ctx):
+    document_id = _document_id(db, params, ctx)
+    number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
+    return review.read(db, ctx.registry, document_id, number, allowed=ctx.allowed)
 
 
 def read_versions(db, params, ctx):
@@ -99,6 +106,7 @@ def write_output(db, body, op, ctx):
         return {"record": delivery.output_tx(
             db, ctx.registry, _id(body.get("id")), _id(body.get("confirmed_version")),
             expected_version=body.get("expected_version"), expected_digest=body.get("expected_digest"),
+            expected_check=body.get("expected_check"), checked=body.get("checked"),
             actor=body.get("actor"), allowed=ctx.allowed)}
 
 
@@ -125,3 +133,18 @@ def write_provision_reverse(db, body, op, ctx):
     with transaction(db):
         return {"record": delivery.reverse_provision_tx(
             db, ctx.registry, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed)}
+
+
+def write_suggest(db, body, op, ctx):
+    actor = body.get("actor")
+    records.require_actor(db, actor)
+    staff = (ctx.actor_context or {}).get("staff_id")
+    if staff is not None and staff != actor:
+        raise ValueError("actor_required")
+    document_id = _document_id(db, body, ctx)
+    row = documents.row(db, document_id)
+    drafter = ctx.registry.document_drafters.get(row["kind"])
+    code = getattr(drafter, "candidate_purpose", None)
+    if not ctx.inference_runs or not code or not getattr(drafter, "candidates", None):
+        return {"state": "unavailable"}
+    return ctx.inference_runs.suggest(db, actor, row["patient_id"], code, document_id, ctx.allowed)

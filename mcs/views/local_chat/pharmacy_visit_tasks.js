@@ -169,7 +169,7 @@ function otherCollectionsNote(found, open = null) {
     })));
 }
 
-function visitTaskEditor(visit, read, reload) {
+function visitTaskEditor(visit, read, reload, afterSave = null) {
   const data = read.visit_tasks, hold = billingHeld(data.billing), separate = COLLECTION_KINDS.includes(visit.kind);
   const form = el("form", null, "visit-task-form");
   const actions = recordActions("用件・集金の更新", reload), problems = formProblems(form);
@@ -227,19 +227,27 @@ function visitTaskEditor(visit, read, reload) {
           Object.keys(values).every(key => result.record.visit_tasks?.[key] === values[key]),
         saved, staleNotice: "予定または保険の確認状況が変わりました。読み直してください。",
         // Reading the page again closes this visit, so keep the next step on screen until it is chosen.
-        onResult: note || origin ? () => {
+        onResult: afterSave || note || origin ? ({record}) => {
           reset();
-          actions.controls.disabled = true;
-          actions.message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
-            el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
-          actions.message.focus();
+          let message = actions.message;
+          if (afterSave) {
+            afterSave(record);
+            // Rebuild the payment controls with the saved billing review and version.
+            const next = visitTaskEditor(visit, record, reload, afterSave);
+            form.before(next);
+            form.remove();
+            message = next.querySelector(".record-result");
+          } else actions.controls.disabled = true;
+          message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
+            !afterSave && el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
+          message.focus();
         } : null};
     });
   };
   return form;
 }
 
-function visitTaskControl(visit, reload) {
+function visitTaskControl(visit, reload, afterSave = null) {
   if (!visit.visit_tasks) return null;
   const box = el("details", null, "visit-task-control", el("summary", "用件・集金"));
   box.dataset.workVisit = String(visit.visit_id);
@@ -258,7 +266,7 @@ function visitTaskControl(visit, reload) {
         content.replaceChildren(readProblem("予定が更新されました。読み直してから変更してください。", null, reload)); return;
       }
       content.replaceChildren();
-      if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload));
+      if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload, afterSave));
       const back = outstandingReturn(visit);
       if (back) content.prepend(back);
       const history = taskHistory(result.items);
@@ -457,6 +465,7 @@ function selectedVisitWork(visit, id, current, openVisit) {
   return box;
 }
 
-const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
+const pharmacyVisitWork = {historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+  marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
   searchItem: selectedVisitWork, statuses: VISIT_WORK_STATUSES, review: paymentReview,
   summary: dayWorkSummary, collection: collectionVisitForm, outstanding: outstandingVisitTasks};

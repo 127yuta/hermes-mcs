@@ -65,6 +65,7 @@ canonical 絶対パスで指し、記録された bytes・SHA-256と実ファイ
 homecare の記録DBは含まれるが、患者ファイルの実体（`data/homecare_files/`）はこの形式の対象外で、
 v3 でも含めない。同じ端末の `data/backups/homecare_files/` には日次で写す（[ローカル日次 backup](#local)）。manifest と復元証拠には `homecare_files_included:false` と
 `homecare_files_status:"unsupported_format_absent"` を記録する。
+訪問の会話の録音（`data/homecare_audio/`）は、ローカル日次 backup にも暗号化 offsite にも写さない。保存期限（最長で確定から30日）が来たら消す音声を、複製に残さないためである。台帳の行（期限・削除の日時と理由）はバックアップに入る。古い台帳を戻しても、音声のファイルは戻らない。
 認証情報、`config.json`、`.env`、Keychain、ブラウザ profile、配送 journal、
 サービス設定も bundle の収集対象外。それぞれ別の回復手段を決める。暗号化媒体・鍵・
 独立 SHA receipt の保管先、アクセス権、回復責任は三者それぞれについて確認する。

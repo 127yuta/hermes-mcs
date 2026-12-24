@@ -147,7 +147,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 60), ("pharmacy", 30)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 66), ("pharmacy", 45)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -404,6 +404,22 @@ def test_a_stored_birth_date_out_of_range_does_not_block_other_edits(db):
         records.update(db, "patient", row["patient_id"], {"birth_date": "1891-01-01"},
                        expected_version=2, actor=me["staff_id"], registry=REGISTRY)
     assert error.value.fields == ["birth_date"]
+
+
+def test_the_sex_is_male_female_or_left_unregistered(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    assert row["sex"] is None  # 未登録のまま、どちらかに決め込まない
+    after = records.update(db, "patient", row["patient_id"], {"sex": "female"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert after["sex"] == "female"
+    cleared = records.update(db, "patient", row["patient_id"], {"sex": ""},
+                             expected_version=2, actor=me["staff_id"], registry=REGISTRY)
+    assert cleared["sex"] is None
+    with pytest.raises(records.InvalidFields) as error:
+        records.update(db, "patient", row["patient_id"], {"sex": "other"},
+                       expected_version=3, actor=me["staff_id"], registry=REGISTRY)
+    assert error.value.fields == ["sex"]
 
 
 def test_update_checks_version_merges_fields_and_audits(db):
@@ -1398,6 +1414,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["clinical.js"][0] == "clinical.js"
     assert chat.FILES["patient_profile.js"][0] == "patient_profile.js"
     assert chat.FILES["visit_memos.js"][0] == "visit_memos.js"
+    assert chat.FILES["visit_audio.js"][0] == "visit_audio.js"
     assert chat.FILES["series.js"][0] == "series.js"
     assert chat.FILES["absences.js"][0] == "absences.js"
     assert chat.FILES["coordination.js"][0] == "coordination.js"
@@ -1426,7 +1443,7 @@ def test_register_script_is_served_and_never_builds_html():
                                                         "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
     map_script = (chat.ASSETS / "visit_map.js").read_text()
     assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
@@ -1438,7 +1455,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
     assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_chart_copy.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js")
+    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_review.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_visit_choices.js", "pharmacy_chart_copy.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
         module_js = (chat.ASSETS / name).read_text()

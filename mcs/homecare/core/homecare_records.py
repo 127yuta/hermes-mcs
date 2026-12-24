@@ -26,11 +26,14 @@ EARLIEST_BIRTH = "1900-01-01"
 STAFF_FIELDS = ("name", "kana", "tailscale_login", "admin", "active", "qualifications")
 # The legacy keyperson_* columns stay in the table unread; key persons live in patient_keypersons now.
 PATIENT_FIELDS = {
-    "name": 60, "kana": 60, "birth_date": None, "postal_code": 8, "address": 200, "residence": 100,
+    "name": 60, "kana": 60, "birth_date": None, "sex": None, "postal_code": 8, "address": 200, "residence": 100,
     "phone": 20, "preferred_contact": None, "contact_phone": 20, "contact_note": 200, "access_note": 500,
     "caution_note": 500, "status": None}
 CONTACTS = ("patient", "keyperson", "facility", "other")
 STATUSES = ("active", "suspended", "ended")
+# 性別は男性・女性の2つと、未登録（NULL）。未登録をどちらかに決め込まない。
+SEXES = ("male", "female")
+SEX_LABELS = {"male": "男性", "female": "女性", None: "未登録"}
 
 
 def calendar_date(value):
@@ -177,6 +180,11 @@ def _clean_patient(values, *, awaiting_phone=False, held_birth=None):
             EARLIEST_BIRTH <= birth <= datetime.now(JST).date().isoformat())):
         bad.append("birth_date")
     row["birth_date"] = birth
+    # 消すのは空文字と None だけ。ほかの値（偽・0・空の並びなど）は未登録として黙って消さず、断る。
+    sex = values.get("sex")
+    row["sex"] = None if sex is None or sex == "" else sex
+    if row["sex"] is not None and (not isinstance(sex, str) or sex not in SEXES):
+        bad.append("sex")
     row["preferred_contact"] = values.get("preferred_contact", "patient")
     if row["preferred_contact"] not in CONTACTS:
         bad.append("preferred_contact")

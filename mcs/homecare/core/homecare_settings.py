@@ -21,6 +21,22 @@ CORE_SCHEMA = {
         "description": "設定と変更履歴に保存します。ほかの画面や帳票の事業所名には反映されません。",
         "admin_only": True, "implemented": True,
     },
+    # 文書の見出しに入る（homecare_documents.header）。書面に出るのは文書を作る経路ができてからなので、それまで未接続と示す。
+    "core.office.address": {
+        "label": "事業所の住所", "type": "str", "default": "", "max_length": 200,
+        "description": "報告書などの書面の見出しに出す事業所の住所です。",
+        "admin_only": True, "implemented": False,
+    },
+    "core.office.phone": {
+        "label": "事業所の電話番号", "type": "str", "default": "", "max_length": 20,
+        "description": "報告書などの書面の見出しに出す事業所の電話番号です。",
+        "admin_only": True, "implemented": False,
+    },
+    "core.office.fax": {
+        "label": "事業所のFAX番号", "type": "str", "default": "", "max_length": 20,
+        "description": "報告書などの書面の見出しに出す事業所のFAX番号です。",
+        "admin_only": True, "implemented": False,
+    },
     "core.office.lat": {
         "label": "事業所の緯度", "type": "number", "default": None, "nullable": True,
         "min": -90.0, "max": 90.0,
@@ -82,6 +98,18 @@ CORE_SCHEMA = {
     "core.schedule.generation_horizon_days": {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,
+    },
+    "core.audio.transcription_enabled": {
+        "label": "停止した訪問録音を文字にする", "type": "bool", "default": False,
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.audio.recording_enabled": {
+        "label": "訪問の会話を録音する", "type": "bool", "default": False,
+        "description": "録音の同意を記録した患者の訪問で、スマホなどから導入先のMacへ会話を録れるようにします。"
+                       "切っても、同意の取消しと音声の削除はこれまでどおり行います。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
     },
 }
 
