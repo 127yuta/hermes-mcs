@@ -14,7 +14,7 @@ import homecare_transcription as transcription
 from homecare_inference_contract import Purpose
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, strict_json
-from pharmacy_records_reports import CONTACT_FIELDS
+from pharmacy_record_fields import CONTACT_FIELDS
 
 CODE = "pharmacy.visit_conversation"
 SETTING = "pharmacy.inference.visit_conversation"
