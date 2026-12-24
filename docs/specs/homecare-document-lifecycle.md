@@ -105,7 +105,7 @@
 | 4 | 状態が `draft` か `correcting` か | `document_not_editable` |
 | 5 | digest が、今の下書きと見出しの表示名から計算した値と同じか | `version_conflict` |
 | 6 | 用途が今も成り立つか（患者・訪問・期間・提供先の有効と結びつき。B01 の `validate_request`） | B01 の符号（`unlinked_recipient` など） |
-| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか | 最初の問題の符号（`evidence_corrected`・`selection_changed` など） |
+| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか | 最初の問題の符号（`visit_changed`・`evidence_corrected`・`selection_changed` など） |
 | 8 | `rule` の値が、束縛の出力 digest と合うか。束縛の無い下書きが `rule` の値を持たないか | `invalid_binding` |
 | 9 | 下書きの値が、提供先の関係の組にある項目だけで、様式の版の型に合うか | `item_not_allowed`、`invalid_instance` |
 | 10 | 必須の項目が埋まっているか | `document_incomplete` |
@@ -124,7 +124,7 @@
 
 - 担当者を替える（`retarget_draft_tx`）: まだ確定していない下書き（`draft`）だけが対象で、ほかは `document_not_editable`。同じ事業所・関係のまま、担当者を今の結びつきの担当者に替える。新しい宛先は開くときと同じ検証で確かめる。人が書いた項目は残し、束縛を外して根拠を作り直させる。動いている生成は無効にし、版を1つ進めて監査（`document.retarget`。担当者の番号だけ）を書く。
 - 始める（`start_correction_tx`）: 文書の版、状態、用途（確定と同じ検査。担当の交代などで今の提供先でなくなった文書は `unlinked_recipient` で拒み、訂正を始めない）、理由の順に確かめる。理由は1〜200文字で（合わなければ `reason` の入力エラー）、前後の空白を除いて残す。最新の確定版の値と束縛を下書きへ写し、状態を `correcting` にする。確定版は残り、読むことも出力することもできる。その文書で動いている生成は無効にする（束縛は `stale`）。確定の前や、やめた訂正の中で始めた生成の結果が後から届いても、新しい訂正の下書きには入らない（`session_closed`）。根拠を読んでいる途中で束縛をまだ保存していない生成は、保存の時点で `version_conflict` で拒まれる（B02）。
-- 直す: 下書きの保存と生成は `draft` のときと同じに動く（B02）。写した束縛は確定のときの根拠を指すので、その後に元の記録が訂正されていれば `evidence_corrected` が出る。直すには生成をやり直す。
+- 直す: 下書きの保存と生成は `draft` のときと同じに動く（B02）。写した束縛は確定のときの根拠を指すので、その後に元の記録が訂正されていれば `evidence_corrected`、文書の対象の訪問が変わっていれば `visit_changed` が出る。直すには生成をやり直す。
 - 確定する（`confirm_tx`）: 次の番号の確定版ができ、訂正の理由はその版に残る。2版目からの確定版は必ず理由を持つ。
 - やめる（`cancel_correction_tx`）: 訂正の下書きを捨てて `confirmed` へ戻る。確定版は増えない。
 
