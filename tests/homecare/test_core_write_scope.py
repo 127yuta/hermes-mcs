@@ -72,6 +72,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
     db, actor, p = world
     for target in (p["outside"], p["unlinked"]):
         for op, body in (
+                ("inference.start", {"patient": target, "id": 1, "purpose": "sample.sort"}),
+                ("inference.cancel", {"patient": target, "run": "synthetic"}),
                 ("condition.create", {"patient": target, "values": {"name": "合成疾患", "source": "other"}}),
                 ("allergy.create", {"patient": target, "values": {"kind": "allergy", "cause": "合成薬"}}),
                 ("allergy.none", {"patient": target, "kind": "allergy", "confirmed_on": DAY}),

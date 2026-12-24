@@ -13,9 +13,9 @@ const SUITES = [
   "staff_enrollment", "timeline_detail", "patient_selection", "chat_screen", "chat_workflow", "chat_channels",
   "chat_defects", "chat_units", "chat_periods", "chat_focus", "visits", "facilities", "resident_session",
   "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination",
-  "patient_board", "patient_records", "operations_ux", "rx_reception", "rx_copy_usage", "rx_periods_rows",
+  "patient_board", "patient_records", "operations_ux", "rx_paper", "rx_reception", "rx_copy_usage", "rx_periods_rows",
   "rx_review", "rx_undo_sources", "rx_saving", "collab", "model_runs",
-  "sheet_pipeline", "visit_task_reviews", "day_overview", "route_planning",
+  "sheet_pipeline", "visit_task_reviews", "day_overview", "route_planning", "visit_run",
 ];
 // What a suite needs from an earlier one when --suite runs it without the rest (page state its checks start from).
 // Chat checks restore the screen's stubbed patient list when they leave the deck.

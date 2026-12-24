@@ -1084,6 +1084,7 @@ _READ_FIELDS = {
     "staff-security": frozenset({"actor", "staff_id"}),
     "staff-offboarding": frozenset({"actor", "staff_id"}),
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
+    "inference-run": frozenset({"actor", "patient", "run"}),
     "map-status": frozenset({"actor", "before"}),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
@@ -1130,6 +1131,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
             return homecare_api.read(db, route, params, registry=registry,
+                                     inference_runs=getattr(server, "inference_runs", None),
                                      map_downloads=getattr(server, "map_downloads", None),
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
                                      professional_posts=professional_reader(db, server.snapshot, server.allowed),
@@ -1146,6 +1148,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
             mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
             route_settings=server.route_settings, followup_items=items,
+            inference_runs=getattr(server, "inference_runs", None),
             map_downloads=getattr(server, "map_downloads", None),
             actor_context={"staff_id": session_member, "resident": resident,
                            "auth_method": "session" if resident else "none"},

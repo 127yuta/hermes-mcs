@@ -162,7 +162,8 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
   return times;
 }
 
-function visitRecordForm(patientId, visit, record, limits, reload) {
+function visitRecordForm(patientId, visit, record, limits, reload, choiceData = null) {
+  const choices = {};
   const correction = record?.status === "confirmed";
   const title = correction ? "確定記録の訂正" : "訪問記録の下書き";
   const form = el("form", null, "pharmacy-note-form", {noValidate: true});
@@ -193,6 +194,8 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       fields.set(key, input);
       if (key === "leftover") group.append(el("div", null, "note-leftover", wrap,
         el("label", null, "hc-check", none, el("span", "残薬なしを確認"))));
+      else if (choiceData?.fields[key] && ["adherence", "storage", "support", "condition_change"].includes(key))
+        group.append(el("div", null, "", pharmacyChoiceField(key, label, input, choiceData, choices), wrap));
       else group.append(wrap);
     }
     actions.controls.append(group);
@@ -201,7 +204,9 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
   if (correction) actions.controls.append(reviewField("訂正の理由（必須）", reason, "200字まで"));
   actions.controls.append(check);
   form.append(actions.box);
-  reset = guardForm(form, title);
+  reset = guardForm(form, title, choiceData ? dirty => {
+    actions.message.textContent = dirty ? "保存できていません。" : record ? "下書き保存済み" : "";
+  } : null);
   none.onchange = () => {if (!none.checked) issues.unmark(fields.get("leftover"));};
   form.onsubmit = event => {
     event.preventDefault();
@@ -228,6 +233,7 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       actions.message.textContent = "変更された項目がありません。"; return;
     }
     const body = {values, expected_visit_version: visitVersion};
+    if (choiceData) body.choices = choices;
     if (record) {body.id = record.record_id; body.expected_version = record.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const summary = recordOverview(patientId, visit, record);
@@ -251,7 +257,7 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
-    if (!timesChanged) return actions.submit({op, body, review, saved, clearDraft: acknowledge});
+    if (!timesChanged) return actions.submit({op, body, review, saved, failure: error => "保存できていません。" + error.message, clearDraft: acknowledge});
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
@@ -375,4 +381,23 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area, list);
   });
   return registerCard(title, [part.box], part.ready);
+}
+
+function pharmacyRunRecord(visit, current) {
+  if (!visit.kind.startsWith("pharmacy.")) return null;
+  const patientId = visit.patient_id;
+  return pharmacyPart("訪問記録", current, () => Promise.all([
+    api("hc/pharmacy/visit-records", {patient_id: patientId}),
+    api("hc/pharmacy/visit-choices", {patient: patientId, visit: visit.visit_id}),
+  ]), ([{records, limits}, data], reload) => {
+      const record = records.find(item => item.visit_id === visit.visit_id);
+      if (data.patient_id !== patientId || data.visit_id !== visit.visit_id || data.visit_version !== visit.version ||
+          data.record_version !== (record?.version ?? null) ||
+          record && (record.patient_id !== patientId || record.visit_version !== visit.version))
+        return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
+      if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
+      const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data);
+      if (record) form.querySelector(".record-result").textContent = "下書き保存済み";
+      return form;
+    }).box;
 }

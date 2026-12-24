@@ -292,7 +292,8 @@ def _request_turn(deadline, min_s, slot, *, held_slots=None):
         import llm_slot_schedule
         with llm_slot_schedule.turn(directory, realtime=os.environ.get(WORK_CLASS_ENV) == "RT",
                                     preferred=slot, deadline=deadline, min_s=min_s,
-                                    held_slots=held_slots, legacy_path=_turn_path()) as selected:
+                                    held_slots=held_slots, legacy_path=_turn_path(),
+                                    reserve_realtime=_metric_route().startswith("homecare.")) as selected:
             yield selected
     else:
         with _turn(deadline, min_s) as acquired:
@@ -576,6 +577,11 @@ def _wait_slot_idle(request, endpoint: str, slot: int,
     return idle >= SLOT_WAIT_IDLE_SAMPLES
 
 
+def _scheduled_route(route):
+    return route in ("mcs.extract", "mcs.semantic", "mcs.patient_context", "mcs.qc", "mcs.bench",
+                     "mcs.realtime", "mcs.homecare")
+
+
 def admitted_chat(client_route: str, prompt: str, *,
                   broker_path: str | None = None,
                   wait_s: float = 0, deadline: float | None = None,
@@ -583,7 +589,7 @@ def admitted_chat(client_route: str, prompt: str, *,
     """Preserve optional admission while binding scheduled MCS calls to physical slots."""
     broker = _broker(broker_path)
     if (scheduling_enabled() and client_route in broker.routes
-            and client_route in ("mcs.extract", "mcs.semantic", "mcs.patient_context", "mcs.qc", "mcs.bench", "mcs.realtime")
+            and _scheduled_route(client_route)
             and broker.is_open()):
         _validate_chat_args(prompt, kw.get("endpoint", ENDPOINT), kw.get("timeout", TIMEOUT),
                             kw.get("max_tokens", MAX_TOKENS), deadline, kw.get("history"),
@@ -731,7 +737,7 @@ def admitted_probe_format(client_route: str, endpoint: str, model: str,
     """Pin each admitted format-probe ladder to one scheduled physical slot."""
     broker = _broker(broker_path)
     if (scheduling_enabled() and client_route in broker.routes
-            and client_route in ("mcs.extract", "mcs.semantic", "mcs.patient_context", "mcs.qc", "mcs.bench", "mcs.realtime")
+            and _scheduled_route(client_route)
             and broker.is_open()):
         deadline = kw.get("deadline")
         _validate_chat_args('Reply with {"ok": true}', endpoint, kw.get("timeout", 10), 20, deadline)

@@ -84,6 +84,27 @@
 - 合格率と反復数は実測の根拠がない暫定値です。測定前に決め、結果を見て下げません。値や症例を変えると、報告のハッシュが変わります。
 - この資料も意味解析の評価と Jev の評価の許可一覧には足していません。
 
+## 在宅台帳の下書き（#636）
+
+`python3 mcs/homecare/eval/homecare_inference_bench.py run --purpose sample.sort --mock-ok`
+は通信せず、合成例の正解を採点します。`score --purpose sample.sort` は標準入力から
+「例の ID → 検査後の欄と値」の JSON を読みます。どちらも承認用の報告を保存しません。
+
+用途ごとに、確認済みの完全合成資料のファイル名とハッシュを `CORPORA` に登録します。
+資料には version 1、synthetic が true、purpose、cases が必要です。各例の id、tags、
+material、expect（正解）、forbid（根拠に反する値）を用意します。
+指標は例ごとの誤り・脱落・保留・禁止した値の混入・形式不正の割合です。
+第三者と命令混入の誤りは、それぞれのタグが付いた例を分母にします。
+
+所有者が承認した実機評価だけが、台帳の用途を有効にする判断に使えます。
+`run --purpose <用途> --confirm-human --reason <理由>` で実行し、
+`report --purpose <用途>` で数値とハッシュを確認します。
+`accept --purpose <用途> --digest <確認したハッシュ> --confirm-human --reason <理由>`
+は基準を満たす報告と承認記録を導入先の data/homecare_inference に保存します。
+基準は homecare_inference_criteria.json の用途ごとに corpus（資料ハッシュ）、cases（件数）、
+maximum（指標別の上限）を指定します。現在は空で、試験用の sample.sort も有効にできません。
+合成試験の結果から実際の患者での品質は判断できません。
+
 ## 訪問会話の文字起こしと要約（#1427）
 
 [合成台本と正解](homecare_visit_conversation_cases.json) は訪問60件分。否定、訂正、家族の発言、別の患者の話、似た薬名、数字と日付、沈黙、分割境界、指示の混入を各10件以上含む。薬名はすべて架空。時刻は台本上の予定で、録音の実測値ではない。
