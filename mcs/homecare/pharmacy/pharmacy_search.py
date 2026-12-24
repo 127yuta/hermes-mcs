@@ -132,8 +132,6 @@ def _reports(search):
         else:
             fields = []
             for key in visit_report.SCHEMA.provided_items(row["recipient_kind"]) or ():
-                if saved.get("prescription_omitted") and key in ("prescription_changes", "prescription_list"):
-                    continue
                 value = saved.get(key)
                 fields.extend(value if isinstance(value, list) else [value])
             identity = {"document_id": row["document_id"]}

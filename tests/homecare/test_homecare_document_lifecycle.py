@@ -710,6 +710,7 @@ def test_a_selection_changed_after_generation_stops_the_confirmation_until_regen
     chooser(monkeypatch)
     draft = ready(db, actor, document_id, "合成の選択A")
     assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択A"], [])
+    assert "合成の選択A" not in documents.row(db, document_id)["binding_json"]  # 束縛は人の文面を持たない
     draft = save(db, actor, document_id, {"memo": "合成の選択B"})
     assert draft["problems"] == ["selection_changed"]
     refuse(db, lambda: confirm(db, actor, draft), ContextError, "selection_changed")
@@ -719,6 +720,16 @@ def test_a_selection_changed_after_generation_stops_the_confirmation_until_regen
     assert document["problems"] == []  # 確定版の値と、読んだ選択は同じ
     assert documents.version(db, REGISTRY, document_id)["problems"] == []
     assert start(db, actor, document)["problems"] == []
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", [], False])
+def test_a_default_value_is_the_same_selection_as_no_selection(value):
+    assert documents.chosen_value(value) is None
+
+
+@pytest.mark.parametrize("value", [True, 0, "合成", ["1"]])
+def test_a_chosen_value_is_kept_as_it_is(value):
+    assert documents.chosen_value(value) == value
 
 
 def test_a_selection_saved_while_generating_is_not_taken_as_read(world, monkeypatch):
