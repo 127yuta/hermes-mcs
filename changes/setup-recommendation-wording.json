@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "導入と初期設定の案内を、ケアボードとSlackの推奨にそろえる",
+  "summary": "導入の選択画面と初期設定で、このMacで動くケアボード（MCS単独）を推奨と表示します。Hermes Agent との連携は、導入済みの方が続けて使う選択肢です。外部チャットを新しく使う場合の推奨はSlackです。Discord と LINE WORKS は非推奨ですが、既存の接続は続けて使えます。",
+  "upgrade": "追加操作は不要です。設定の値、既定の選択、既存の接続は変わりません。",
+  "details": [
+    "導入前の確認の「対処:」は、そのまま貼り付けて実行できるコマンドだけにしました。macOS 標準の zsh は、対話中のコマンドに続く # の説明を引数として扱うためです。",
+    "install.sh の --help と固定URLの選択画面に、--no-* の指定は次回に引き継がれないことを加えました。MCS単独の導入では、使わない HERMES_HOME の注意を表示しません。",
+    "初期設定の APIキーの入力を Ctrl+C で中断したとき、残りのログインと管理者の登録まで続けられるよう、mcs setup での再開を案内します。",
+    "医薬品辞書の案内を、そのまま実行できるコマンドに直しました。承認の質問では、伏せているMCSのログインIDを表示しません。",
+    "固定URLを使わない構成で、ケアボードが初回収集の前に示すコマンドに --local-staff を付けました。"
+  ],
+  "refs": [
+    "install.sh",
+    "deployment/install/runtime.sh",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/setup/setup_wizard.py",
+    "mcs/ops/mcs_drug.py",
+    "mcs/ops/mcs_local_chat.py"
+  ]
+}

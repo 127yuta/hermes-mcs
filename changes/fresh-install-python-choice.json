@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "python.org や pyenv の Python があるMacでも、導入を完了できるように修正",
+  "summary": "SQLite が安全なデータ保存の条件を満たさない Python 3.14（python.org 版など）が先に見つかるMacでは、導入が段階5で止まり、再実行しても直りませんでした。Python 3.14 が複数あるときは、条件を満たすもの（Homebrew の python@3.14 など）を優先して使います。",
+  "upgrade": "導入済みの環境は追加操作不要です。すでに作られた実行環境は作り直しません。初回導入が「常駐処理のSQLiteに安全なデータ保存の修正がありません」で止まっている場合は、docs/guides/INSTALLATION.md の対処表に従って実行環境を作り直してください。",
+  "details": [
+    "PATH で先に見つかる python3.14・python3 に加えて、brew コマンドと同じ場所の python3.14 も候補にします。起動できない pyenv の python3.14 が先にある場合も、Homebrew の Python を見つけられます。条件を満たすものがなければ、これまでどおり最初の候補を使います。",
+    "復旧用の Python が条件を満たさずに止まるときの表示に、Homebrew の Python を入れる（導入済みなら更新する）手順を加えました。止める条件は変わりません。"
+  ],
+  "refs": ["install.sh"]
+}
