@@ -438,7 +438,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     urgent = followup_queue.urgent_rows(db, since, until, ok, floor, rows=rows)
     if snapshot_data is None:
         snapshot_data = notify_morning_brief.snapshot(
-            db, cfg, since, until, ok=ok, previous_metrics=previous_metrics)
+            db, cfg, since, until, ok=ok, previous_metrics=previous_metrics,
+            rows=rows, urgent=urgent)
     if scope_state is not None:
         scope_state["morning_snapshot"] = snapshot_data
 
