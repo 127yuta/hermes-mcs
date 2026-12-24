@@ -3917,3 +3917,9 @@ button.is-loading > .icon { display: none; }
   .dispensing-layout:has(.dispensing-detail:not(:empty)) > :first-child { display: none; }
   .dispensing-columns section:not(:has(button)) { display: none; }
 }
+.visit-run .residual-counter { border-top: 1px solid var(--line); padding-block: 10px; }
+.visit-run .residual-counter .work-fields { grid-template-columns: minmax(0, 1fr) minmax(4rem, 22%); align-items: end; gap: 8px; }
+.residual-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: end; gap: 4px; }
+.residual-stepper .button { padding-inline: 0; }
+.residual-stepper input { text-align: center; width: 100%; }
+.residual-counter .work-fields > span { grid-column: 1 / -1; overflow-wrap: anywhere; font-weight: 600; }

@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button} = require("../runtime");
+const {document, sandbox, content, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
 async function checkVisitRun() {
@@ -111,7 +111,121 @@ async function checkChoiceDraft() {
 }
 
 module.exports = [
+  whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
+  whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   collected("visit stages and qualification", checkVisitRun),
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
   whenPharmacy(collected("draft survives a failed double tap", checkChoiceDraft)),
 ];
+
+async function checkVisitTodo() {
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
+  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4};
+  const item = {patient_id: 3, from_visit_id: 2, from_visit_date: "2026-12-19", carryover_id: 5, carried: 2,
+    state: "open", body: "合成の申し送り"};
+  const form = document.createElement("form"), input = document.createElement("textarea");
+  input.name = "guidance"; input.maxLength = 500;
+  form.append(input);
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    let diff = {state: "ok", items: ["合成の変更A", "合成の変更B"]};
+    sandbox.api = async route => route === "hc/visit-carryovers" ?
+      {items: [item, {...item, state: "checked"}, {...item, from_visit_date: visit.visit_date}]} :
+      {sheet: {patient_id: 3, prescription_diff: diff}};
+    sandbox.hcPost = async (op, body, options) => {
+      writes.push({op, body});
+      assert.ok(options.verify({mark: {carryover_id: 5, visit_id: 7, action: "checked"}}));
+    };
+    const draw = () => sandbox.pharmacyRunDiff(visit, () => true, form);
+    const carry = sandbox.visitRunCarryovers(visit, () => true), changes = draw();
+    host.append(carry, changes, form);
+    await settle();
+    assert.equal(carry.querySelectorAll("input").length, 1);
+    assert.ok(host.querySelectorAll("input").every(check => !check.checked));
+    assert.equal(input.value, "");
+    const mark = carry.querySelector("input");
+    mark.checked = true;
+    await Promise.all([mark.onchange(), mark.onchange()]);
+    assert.equal(carry.querySelectorAll("input").length, 0);
+    assert.equal(writes[0].op, "visit_carryover.mark");
+    assert.equal(writes[0].body.expected_version, 3);
+    assert.equal(writes[0].body.expected_visit_version, 4);
+    const check = changes.querySelector("input");
+    check.checked = true; check.onchange();
+    assert.match(input.value, /合成の変更A/);
+    assert.doesNotMatch(input.value, /合成の変更B/);
+    assert.equal(writes.length, 1);
+    check.checked = false; check.onchange();
+    assert.equal(input.value, "");
+    for (const [state, pattern] of [["no_change", /違いはありません/], ["unreadable_direction", /原本/]]) {
+      diff = {state, items: []};
+      const box = draw();
+      host.append(box);
+      await settle();
+      assert.match(content(box), pattern);
+    }
+  } finally {host.remove(); Object.assign(sandbox, old);}
+}
+
+async function checkRunResiduals() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
+  const drug = {drug_name: "合成薬A", code_system: "synthetic", drug_code: "abc", quantity_unit: "錠"};
+  const rx = {patient_id: 3, issued_on: "2026-12-19", lines: [drug, {...drug}, {drug_name: "合成薬B", total_unit: "包"}]};
+  const rows = sandbox.residualDrugRows(visit, rx, [{...drug, item_key: 6, quantity: 0, unit: "錠"}]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].item_key, 6);
+  assert.equal(rows[0].quantity, 0);
+  assert.equal(rows[1].quantity, null);
+  const box = sandbox.visitResiduals(visit, () => true);
+  document.body.append(box);
+  const writes = [];
+  try {
+    hc.actor = 1;
+    sandbox.api = async (route, params) => {
+      assert.equal(params.patient, 3);
+      if (route === "hc/pharmacy/prescriptions") return params.offset ?
+        {items: [rx]} : {items: [{patient_id: 3, voided_at: 1}], more: true};
+      assert.equal(params.visit, 5);
+      return {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version: 0}};
+    };
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body, options) => {
+      writes.push({op, body});
+      const answer = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
+      assert.ok(options.verify(answer));
+      return answer;
+    };
+    box.open = true;
+    box.ontoggle();
+    await settle();
+    assert.equal(button(box, "前回と同じ"), null);
+    const [first, second] = box.querySelectorAll("form");
+    const input = first.querySelector('[name="quantity"]');
+    assert.equal(input.value, "");
+    const submit = form => form.onsubmit({preventDefault() {}});
+    await submit(first);
+    assert.equal(writes.length, 0);
+    button(first, "＋").click();
+    assert.equal(input.value, "1");
+    button(first, "−").click();
+    assert.equal(input.value, "0");
+    button(second, "＋").click();
+    await Promise.all([submit(first), submit(first)]);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].op, "pharmacy/residual.save");
+    assert.equal(writes[0].body.values.quantity, 0);
+    assert.equal(writes[0].body.values.drug_code, "abc");
+    assert.equal(second.querySelector('[name="quantity"]').value, "1");
+    await submit(button(box, "残薬なし").closest("form"));
+    assert.equal(writes.length, 1, "other quantities are still pending");
+    button(second, "−").click();
+    await submit(second);
+    await submit(button(box, "残薬なし").closest("form"));
+    assert.equal(writes[2].op, "pharmacy/residual.check");
+    assert.equal(writes[2].body.values.state, "none");
+    assert.equal(writes[2].body.expected_version, 0);
+  } finally {box.remove(); hc.actor = actor; Object.assign(sandbox, old);}
+}

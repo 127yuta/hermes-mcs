@@ -1508,13 +1508,20 @@
   {
    "name": "patient_visits.js",
    "provides": [
+    "carryoverActions",
+    "carryoverSummary",
+    "nextCarryoverForm",
     "nextVisitLine",
     "patientVisitForm",
     "patientVisitSection",
     "patientVisits",
+    "previousCarryovers",
     "reviewPatientVisit",
     "visitDescription",
-    "visitHistoryFilter"
+    "visitHistoryFilter",
+    "visitHistoryMarks",
+    "visitPurposePicker",
+    "visitPurposeText"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1530,6 +1537,7 @@
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
+     "guardForm",
      "leaveEditors",
      "preserveEditors",
      "recordForm",
@@ -1544,6 +1552,9 @@
     "visit_memos.js": [
      "memoEditor"
     ],
+    "visit_run.js": [
+     "visitRunButton"
+    ],
     "schedule.js": [
      "bindVisitTime",
      "moveWhen",
@@ -1557,12 +1568,12 @@
     "homecare.js": [
      "HC_ERRORS",
      "VISIT_STATUS",
-     "clipped",
      "dayLabel",
      "emptyRow",
      "endedPatientVisits",
      "expandRow",
      "hc",
+     "hcPost",
      "historyPages",
      "kindLabel",
      "loadHcPatients",
@@ -1578,9 +1589,6 @@
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
-    ],
-    "visit_run.js": [
-     "visitRunButton"
     ]
    },
    "needs_at_load": {}
@@ -1589,14 +1597,20 @@
    "name": "visit_run.js",
    "provides": [
     "visitRunButton",
+    "visitRunCarryovers",
     "visitRunCompletion"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
-     "fail"
+     "fail",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
     ],
     "record_forms.js": [
+     "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
      "editingControls",
      "field",
@@ -1607,7 +1621,6 @@
      "recordProblems",
      "restrictToActor",
      "staffLabel",
-     "VISIT_ACTUAL_SPEC",
      "visitActualGroup",
      "visitActualIssue",
      "visitActualProblems",
@@ -1622,6 +1635,7 @@
     ],
     "homecare.js": [
      "hc",
+     "hcPost",
      "kindLabel",
      "ledgerPatient",
      "recordActions",
@@ -3023,6 +3037,9 @@
     "absences.js": [
      "ABSENCE_KINDS"
     ],
+    "visit_run.js": [
+     "visitRunButton"
+    ],
     "meetings.js": [
      "meetingTravelText",
      "meetingTravelTotal",
@@ -3087,9 +3104,6 @@
     "chat.js": [
      "chatFlowAvailable",
      "chatOpenButton"
-    ],
-    "visit_run.js": [
-     "visitRunButton"
     ]
    },
    "needs_at_load": {}
@@ -3197,6 +3211,7 @@
     "OFFICE_SECTIONS",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
+    "PATIENT_SEX",
     "PATIENT_STATUS",
     "ROUTE_LOOKUPS",
     "SHEET_STALE_MS",
@@ -3574,7 +3589,8 @@
      "filesCard"
     ],
     "patient_visits.js": [
-     "patientVisitSection"
+     "patientVisitSection",
+     "visitPurposeText"
     ],
     "facilities.js": [
      "facilityReturnAction",
@@ -4272,11 +4288,15 @@
     "residualBase",
     "residualChecks",
     "residualDescription",
+    "residualDrugRows",
     "residualEntry",
     "residualForm",
+    "residualLatestRx",
     "residualPeriod",
+    "residualStepper",
     "residualUseEntry",
-    "residualUseForm"
+    "residualUseForm",
+    "visitResiduals"
    ],
    "needs": {
     "ui_kit.js": [
@@ -4287,11 +4307,14 @@
     ],
     "record_forms.js": [
      "field",
+     "hasEditors",
+     "leaveEditors",
      "restrictToActor"
     ],
     "homecare.js": [
      "hc",
-     "hcPost"
+     "hcPost",
+     "visitWhen"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -4310,6 +4333,9 @@
     ],
     "pharmacy_history.js": [
      "rxEntry"
+    ],
+    "pharmacy.js": [
+     "pharmacyPart"
     ]
    },
    "needs_at_load": {}
@@ -4669,6 +4695,7 @@
    "name": "pharmacy_previsit.js",
    "provides": [
     "pharmacyEvidence",
+    "pharmacyRunDiff",
     "previsitReview"
    ],
    "needs": {
@@ -4864,11 +4891,14 @@
      "rxPatientHeading",
      "rxProfession"
     ],
-    "pharmacy.js": [
-     "pharmacyPart"
+    "pharmacy_previsit.js": [
+     "pharmacyRunDiff"
     ],
     "pharmacy_visit_choices.js": [
      "pharmacyChoiceField"
+    ],
+    "pharmacy.js": [
+     "pharmacyPart"
     ]
    },
    "needs_at_load": {}
@@ -5227,7 +5257,8 @@
      "pharmacyInquiries"
     ],
     "pharmacy_residuals.js": [
-     "pharmacyResiduals"
+     "pharmacyResiduals",
+     "visitResiduals"
     ],
     "pharmacy_history.js": [
      "rxHistory",
@@ -5288,15 +5319,42 @@
     "showDispensingBoard"
    ],
    "needs": {
-    "ui_kit.js": ["el", "fmt"],
-    "app.js": ["api", "shell"],
-    "record_forms.js": ["staffLabel"],
-    "meetings.js": ["scheduledPatientPicker"],
-    "homecare.js": ["HC_ERRORS", "hc", "hcMain", "hcScreen", "hcScreens", "pickList", "recordActions", "scopeAllowsPatient", "showPrintPreview"],
-    "pharmacy_history.js": ["rxIdentity", "rxLineLabel", "rxReadView"]
+    "ui_kit.js": [
+     "el",
+     "fmt"
+    ],
+    "app.js": [
+     "api",
+     "shell"
+    ],
+    "record_forms.js": [
+     "staffLabel"
+    ],
+    "meetings.js": [
+     "scheduledPatientPicker"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "hc",
+     "hcMain",
+     "hcScreen",
+     "hcScreens",
+     "pickList",
+     "recordActions",
+     "scopeAllowsPatient",
+     "showPrintPreview"
+    ],
+    "pharmacy_history.js": [
+     "rxIdentity",
+     "rxLineLabel",
+     "rxReadView"
+    ]
    },
    "needs_at_load": {
-    "homecare.js": ["HC_ERRORS", "hcScreens"]
+    "homecare.js": [
+     "HC_ERRORS",
+     "hcScreens"
+    ]
    }
   },
   {

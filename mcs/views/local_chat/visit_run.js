@@ -54,6 +54,8 @@ function visitRunButton(visit, reload, patient = null) {
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
           if (allergy) section.append(allergy);
         }
+        if (index === 1 && hc.meta.visit_purposes)
+          section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, current));
         const slot = ["prepare", "onsite", "followup"][index];
         for (const module of modules) {
           const part = module[slot]?.(row, current, reload);
@@ -150,4 +152,56 @@ function visitRunCompletion(row, root, reload) {
     });
   };
   return area;
+}
+
+// A checked handover is its own write. It must never ride a draft save or dirty the clinical form.
+function visitRunCarryovers(visit, current) {
+  const box = el("div", null, "visit-carryovers");
+  const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+  const load = async () => {
+    box.replaceChildren(status);
+    status.textContent = "申し送りを読み込んでいます…";
+    try {
+      const {items} = await api("hc/visit-carryovers", {patient: visit.patient_id});
+      if (!current() || !box.isConnected) return;
+      if (items.some(item => item.patient_id !== visit.patient_id)) throw new Error();
+      const open = items.filter(item => item.state === "open" && item.from_visit_id !== visit.visit_id &&
+        item.from_visit_date < visit.visit_date);
+      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" : "前回までの未確認の申し送りはありません。";
+      for (const item of open) {
+        const input = el("input", null, "", {type: "checkbox", checked: false});
+        const label = el("label", null, "hc-check", input, el("span", item.from_visit_date + "　" + item.body));
+        input.onchange = async () => {
+          if (!input.checked || input.disabled || !current() || !label.isConnected) return;
+          input.disabled = true;
+          label.setAttribute("aria-busy", "true");
+          try {
+            await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action: "checked",
+              expected_version: item.carried + 1, visit: visit.visit_id, expected_visit_version: visit.version},
+              {quiet: true, verify: data => data.mark?.carryover_id === item.carryover_id &&
+                data.mark.visit_id === visit.visit_id && data.mark.action === "checked"});
+            if (!current() || !label.isConnected) return;
+            label.remove();
+            status.textContent = "申し送りを「確かめた」と記録しました。";
+            status.focus();
+          } catch (error) {
+            if (!current() || !label.isConnected) return;
+            input.checked = false;
+            if (["outcome_unknown", "version_conflict"].includes(error.code)) {
+              status.textContent = "保存結果を確認できません。申し送りを読み直してください。";
+              status.append(el("button", "申し送りを読み直す", "text-button", {type: "button", onclick: load}));
+            } else {
+              input.disabled = false;
+              status.textContent = "申し送りを保存できていません。" + error.message;
+            }
+          } finally {label.removeAttribute("aria-busy");}
+        };
+        box.append(label);
+      }
+    } catch (error) {
+      if (current() && box.isConnected) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
+    }
+  };
+  load();
+  return box;
 }
