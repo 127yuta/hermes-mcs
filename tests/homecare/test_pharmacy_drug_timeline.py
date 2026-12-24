@@ -498,3 +498,32 @@ def test_a_direction_missing_what_the_comparison_reads_is_not_compared_and_is_fl
     assert set(flagged) <= set(SHAPE["line"]) | set(SHAPE["line_optional"])
     # The dispensing history read through the shared comparison may fail on the same line: it is named, not raised.
     assert result["prep_state"] in ("ok", "unavailable")
+
+
+def test_a_course_issued_in_the_window_and_starting_after_it_belongs_to_it(world):
+    db, actor, pid = world
+    saved = _rx(db, actor, pid, "2026-12-20", _drug(started_on="2027-01-05"))
+    result = _read(db, pid, "2026-07-01", "2026-12-31")
+    (item,) = _row(result, "合成薬A錠5mg")["items"]
+    assert item["prescription_id"] == saved["prescription_id"] and item["start"] == "2027-01-05"
+    assert [rx["prescription_id"] for rx in result["prescriptions"]] == [saved["prescription_id"]]
+
+
+def test_a_change_issued_before_the_window_is_read_with_the_visits_near_its_issue_day(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-04-20", _drug(started_on="2026-04-20", days=14))
+    _rx(db, actor, pid, "2026-05-10", _drug(amount="2", started_on="2026-05-10", days=90))
+    visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                         "visit_date": "2026-05-08", "start_time": "10:00", "status": "done"},
+                          actor=actor)
+    result = _read(db, pid, "2026-07-01", "2026-12-31")
+    (item,) = _row(result, "合成薬A錠5mg")["items"]
+    assert item["issued_on"] == "2026-05-10" and item["changes"]
+    assert visit["visit_id"] in [entry["visit_id"] for entry in result["visits"]]
+
+
+def test_a_window_at_the_calendars_end_still_reads(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    result = _read(db, pid, "9999-01-01", "9999-12-31")
+    assert result["rows"] == [] and result["to"] == "9999-12-31"

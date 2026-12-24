@@ -54,7 +54,12 @@ def _comparable(line):
 
 
 def _shift(day, days):
-    return (datetime.date.fromisoformat(day) + datetime.timedelta(days=days)).isoformat()
+    """``day`` moved by ``days``, held to the calendar's ends so a window at 9999-12-31 still reads."""
+    first = datetime.date.fromisoformat(day)
+    try:
+        return (first + datetime.timedelta(days=days)).isoformat()
+    except OverflowError:
+        return (datetime.date.max if days > 0 else datetime.date.min).isoformat()
 
 
 def _month_start(day, shift):
@@ -262,7 +267,9 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         per_drug.setdefault(key, []).append(_item(line, header))
     shown = {}
     for key, items in per_drug.items():
-        inside = [i for i in items if i["start"] <= end and _shown_end(i) >= start]
+        # A course issued in the window belongs to it even when it starts after it (issued in December,
+        # taken from January): its prescription is a column of the compare view and its row is listed.
+        inside = [i for i in items if (i["start"] <= end and _shown_end(i) >= start) or start <= i["issued_on"] <= end]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
         if latest is not None and latest["mark"] == "unknown":
@@ -303,7 +310,11 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         del row["_newest"]
     drawn = {i["prescription_id"] for items in shown.values() for i in items}
     causes = _causes(db, patient_id, drawn)
-    near_from, near_to = _shift(start, -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
+    # Visits and inquiries near every listed change, by the day its prescription was issued: a course issued
+    # in May and changed there is read with May's visits even in a window from July.
+    changed = [i["issued_on"] for row in rows for i in row["items"]
+               if i["changes"] or i["added"] or i["switched_from"]]
+    near_from, near_to = _shift(min([start, *changed]), -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
     asked, inquiries_more = inquiries.communicated(db, patient_id, near_from, near_to,
                                                    [c["inquiry_id"] for c in causes if c["inquiry_id"]])
     prep, prep_state = _prep_changes(db, patient_id, start, end)

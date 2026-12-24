@@ -62,7 +62,8 @@ function dtItemName(view, row, item) {
   const when = item.mark === "period" ? `服用期間 ${dtSpanText(item.start, item.end)}` :
     item.mark === "point" ? `処方日 ${dayLabel(item.start)}` : `開始 ${dayLabel(item.start)}`;
   const dose = line ? rxDose(line) : "";
-  return [item.drug_name || row.name, when, dose, `処方元 ${dtSource(rx)}`, ...dtMarkWords(item)].filter(Boolean).join("、");
+  const later = dtLater(view, item) ? `交付日 ${dayLabel(item.issued_on)}・この期間の後に服用開始` : "";
+  return [item.drug_name || row.name, when, later, dose, `処方元 ${dtSource(rx)}`, ...dtMarkWords(item)].filter(Boolean).join("、");
 }
 // A mark is two elements: the fill drawn with its true width (days), and, on screen, a press target of at least
 // 2.75rem over its start, so a 7-day course stays 7 days wide however narrow the screen is.
@@ -84,8 +85,17 @@ function dtMark(view, fill, start, end, lane, name, show) {
   hit.onclick = () => hit.showDetail();
   return [fill, hit];
 }
+// The drug a line names, spelled as the server's drug_key: a coded drug by its code, an uncoded one by its name.
+const dtKey = line => line.drug_code ? `code:${line.code_system || ""}:${line.drug_code}` : `name:${(line.drug_name || "").trim()}`;
+// A course issued in the window that starts after it is marked on its issue day, saying when it starts.
+const dtLater = (view, item) => item.start > view.to;
 function dtBar(view, row, item) {
   const {line} = dtLine(view, item);
+  if (dtLater(view, item)) {
+    const fill = el("span", `${item.drug_name && item.drug_name !== row.name ? item.drug_name + " " : ""}→${dayLabel(item.start)}開始`,
+      "dt-fill dt-bar dt-point dt-later");
+    return dtMark(view, fill, item.issued_on, null, item.lane || 0, dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
+  }
   const kind = item.mark === "period" ? "dt-period" : item.mark === "point" ? "dt-point" : "dt-unknown";
   const text = [];
   // A joined row carries several drugs: each bar names its own when it is not the row's name (on paper too).
@@ -401,7 +411,9 @@ function dtCompare(view) {
       const tr = el("tr"), name = el("th", row.name); name.scope = "row";
       tr.append(name);
       for (const rx of columns) {
-        const lines = rx.lines.filter(line => row.items.some(item => item.prescription_id === rx.prescription_id && item.position === line.position));
+        // By the drug each line names, so a line whose own bar lies outside the window is still read here.
+        const members = row.members || [row.key];
+        const lines = rx.lines.filter(line => members.includes(dtKey(line)));
         tr.append(el("td", lines.length ? lines.map(line => [line.drug_name !== row.name && line.drug_name, rxDose(line), dtUsage(line),
           rxLineCount(line)].filter(Boolean).join("　")).join("\n")
           : "この処方に記載なし", lines.length ? "" : "hc-quiet"));

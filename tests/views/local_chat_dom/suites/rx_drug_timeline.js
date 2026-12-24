@@ -6,6 +6,8 @@ const {collected, whenPharmacy} = require("../registry");
 
 // The keys the server sends (pinned by test_pharmacy_drug_timeline): material never carries a key it does not send.
 const SHAPE = require("../../../fixtures/drug_timeline_shape.json");
+// The drug keys as the server spells them for dtLine's codes (code:<system>:<code>), so lines and rows agree.
+const DT_A = "code:mhlw_medicine:690000011", DT_B = "code:mhlw_medicine:690000012", DT_C = "code:mhlw_medicine:690000013";
 // Fully synthetic: two drugs, one dose change, one gap, one temporary course, one as-needed drug.
 function dtLine(position, drug_name, amount, fields = {}) {
   return {position, drug_name, code_system: "mhlw_medicine", drug_code: "69000001" + position, line_kind: "regular",
@@ -20,7 +22,7 @@ function dtRx(prescription_id, issued_on, lines, fields = {}) {
 }
 // Every key the server sends for a bar, so the material has the reply's own shape.
 function dtItem(prescription_id, position, start, end, extra = {}) {
-  return {prescription_id, position, drug_key: "code:a", drug_name: "合成薬A錠", issued_on: start, temporary: false,
+  return {prescription_id, position, drug_key: DT_A, drug_name: "合成薬A錠", issued_on: start, temporary: false,
     line_kind: "regular", mark: "period", start, end, derivation: "started_days", reason: null, start_substituted: false,
     switched_from: null, lane: 0, changes: null, added: false, compared_with: null, confirmed: true, comparison: "first",
     ...extra};
@@ -30,7 +32,7 @@ function dtRow(key, name, items, extra = {}) {
     lanes: 1 + Math.max(0, ...items.map(item => item.lane)), items, gaps: [], ...extra};
 }
 function dtData(fields = {}) {
-  const prn = {drug_key: "code:b", drug_name: "合成頓服"};
+  const prn = {drug_key: DT_B, drug_name: "合成頓服"};
   return {
     from: "2026-07-01", to: "2026-12-31", today: "2026-12-24", history_revision: "r1", earlier_on: "2026-06-01",
     voided_count: 2, has_history: true,
@@ -39,11 +41,11 @@ function dtData(fields = {}) {
         direction: {form: "2", form_name: "", code: "0X0XXXXXXXXX0000", supplements: []}})]),
       dtRx(13, "2026-09-20", [dtLine(1, "合成薬A錠", "3", {days: 3})], {prescription_kind: "temporary"})],
     rows: [
-      dtRow("code:a", "合成薬A錠", [dtItem(11, 1, "2026-08-01", "2026-08-14", {derivation: "issue_day_substituted", start_substituted: true}),
+      dtRow(DT_A, "合成薬A錠", [dtItem(11, 1, "2026-08-01", "2026-08-14", {derivation: "issue_day_substituted", start_substituted: true}),
         dtItem(12, 1, "2026-09-01", "2026-09-14", {changes: ["変更 合成薬A錠（1日量 1錠 → 2錠）"], comparison: "ok", compared_with: 11}),
         dtItem(13, 1, "2026-09-20", "2026-09-22", {temporary: true, comparison: "temporary"})],
       {gaps: [{from: "2026-08-15", to: "2026-08-31", days: 17, estimated: true}]}),
-      dtRow("code:b", "合成頓服", [dtItem(12, 2, "2026-09-01", null, {...prn, mark: "point", line_kind: "prn", derivation: null,
+      dtRow(DT_B, "合成頓服", [dtItem(12, 2, "2026-09-01", null, {...prn, mark: "point", line_kind: "prn", derivation: null,
         added: true, changes: [], comparison: "ok", compared_with: 11})], {drug_code: "690000012"}),
     ],
     absences: [{absence_id: 1, kind: "hospital", started_on: "2026-08-20", ended_on: "2026-08-25"}],
@@ -301,20 +303,23 @@ async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
 // 「同じ薬の続き」: a joined row names each drug and the switch; only a pharmacist joins or removes, after review.
 function dtJoined() {
   const base = dtData();
-  const a = {drug_key: "code:a", drug_name: "合成薬A錠"}, b = {drug_key: "code:c", drug_name: "合成薬B錠"};
+  const a = {drug_key: DT_A, drug_name: "合成薬A錠"}, b = {drug_key: DT_C, drug_name: "合成薬B錠"};
   return dtData({
     prescriptions: [dtRx(11, "2026-08-01", [dtLine(1, "合成薬A錠", "1")]),
-      dtRx(12, "2026-09-01", [dtLine(1, "合成薬B錠", "2"), base.prescriptions[1].lines[1]])],
+      dtRx(12, "2026-09-01", [dtLine(1, "合成薬B錠", "2", {drug_code: "690000013"}), base.prescriptions[1].lines[1]])],
     rows: [
-      dtRow("code:a", "合成薬B錠", [dtItem(11, 1, "2026-08-01", "2026-08-14", a),
+      dtRow(DT_A, "合成薬B錠", [dtItem(11, 1, "2026-08-01", "2026-08-14", a),
         dtItem(12, 1, "2026-09-01", "2026-09-14", {...b, comparison: "ok", compared_with: 11,
-          switched_from: {key: "code:a", name: "合成薬A錠"}, changes: ["薬 合成薬A錠 → 合成薬B錠"]})],
-      {members: ["code:a", "code:c"], drug_code: "690000013"}),
-      dtRow("code:b", "合成頓服", [dtItem(12, 2, "2026-09-01", null, {drug_key: "code:b", drug_name: "合成頓服",
+          switched_from: {key: DT_A, name: "合成薬A錠"}, changes: ["薬 合成薬A錠 → 合成薬B錠"]})],
+      {members: [DT_A, DT_C], drug_code: "690000013"}),
+      dtRow(DT_B, "合成頓服", [dtItem(12, 2, "2026-09-01", null, {drug_key: DT_B, drug_name: "合成頓服",
         mark: "point", line_kind: "prn", derivation: null})], {drug_code: "690000012"}),
     ],
-    links: [{link_id: 5, version: 1, created_by: 7, created_at: 1797000000, a: {key: "code:a", name: "合成薬A錠", found: true},
-      b: {key: "code:c", name: "合成薬C錠", found: false}}],
+    // Every live join is listed: one to a drug no effective prescription carries any more, one that made the row.
+    links: [{link_id: 4, version: 1, created_by: 7, created_at: 1796990000, a: {key: DT_A, name: "合成薬A錠", found: true},
+      b: {key: "code:mhlw_medicine:690000014", name: "合成薬C錠", found: false}},
+    {link_id: 5, version: 1, created_by: 7, created_at: 1797000000, a: {key: DT_A, name: "合成薬A錠", found: true},
+      b: {key: DT_C, name: "合成薬B錠", found: true}}],
   });
 }
 
@@ -326,7 +331,7 @@ async function checkDrugTimelineJoinsAndRemovesDrugs() {
   sandbox.reviewAction = async options => {
     reviews.push(options);
     const select = options.controls?.length ? find(options.controls[0], node => node.tagName === "select") : null;
-    if (select) select.value = "code:b";
+    if (select) select.value = DT_B;
     return options.collect ? options.collect() : true;
   };
   sandbox.dtCanLink = () => true;
@@ -347,8 +352,8 @@ async function checkDrugTimelineJoinsAndRemovesDrugs() {
       assert.equal(reviews[0].fields[0][0], "患者");
       const options = findAll(reviews[0].controls[0], node => node.tagName === "option").map(node => node.textContent);
       assert.deepEqual(options, ["選んでください", `合成頓服（最新の処方日 ${day("2026-09-01")}）`], "only the other rows, unranked");
-      assert.deepEqual(posts, [["pharmacy/drug-link.create", {patient: 1, a: "code:c", b: "code:b",
-        a_members: ["code:a", "code:c"], b_members: ["code:b"]}]], "the rows as confirmed are sent with the join");
+      assert.deepEqual(posts, [["pharmacy/drug-link.create", {patient: 1, a: DT_C, b: DT_B,
+        a_members: [DT_A, DT_C], b_members: [DT_B]}]], "the rows as confirmed are sent with the join");
       assert.equal(h.requests.length, 2, "the timeline is read again after a join");
       assert.equal(document.activeElement.textContent, "合成薬B錠", "focus returns to the joined row");
       const links = find(h.box, node => node.className === "dt-links");
@@ -358,7 +363,7 @@ async function checkDrugTimelineJoinsAndRemovesDrugs() {
       await remove.onclick();
       await settle();
       assert.equal(reviews[1].title, "結びを外しますか？");
-      assert.deepEqual(posts[1], ["pharmacy/drug-link.remove", {id: 5, expected_version: 1}]);
+      assert.deepEqual(posts[1], ["pharmacy/drug-link.remove", {id: 4, expected_version: 1}]);
       assert.equal(h.requests.length, 3);
     } finally {
       h.leave();
@@ -478,7 +483,7 @@ async function checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged() {
   sandbox.dtCanLink = () => true;
   sandbox.reviewAction = options => {
     reviews.push(options);
-    find(options.controls[0], node => node.tagName === "select").value = "code:b";
+    find(options.controls[0], node => node.tagName === "select").value = DT_B;
     return new Promise(resolve => {answer = () => resolve(options.collect());});
   };
   sandbox.hcPost = () => Promise.reject(Object.assign(new Error("合成"), {code: "version_conflict"}));
@@ -527,8 +532,8 @@ async function checkDrugTimelineDrawsTwentyDrugs() {
     prescriptions.push(dtRx(100 + n, issued, Array.from({length: 20}, (_, d) => dtLine(d + 1, `合成薬${d}錠`, "1"))));
   }
   for (let d = 0; d < 20; d += 1) {
-    rows.push(dtRow(`code:${d}`, `合成薬${d}錠`, prescriptions.map(rx => dtItem(rx.prescription_id, d + 1, rx.issued_on,
-      rx.issued_on.slice(0, 8) + (rx.issued_on.endsWith("01") ? "14" : "28"), {drug_key: `code:${d}`, drug_name: `合成薬${d}錠`}))));
+    rows.push(dtRow(`code:mhlw_medicine:69000001${d + 1}`, `合成薬${d}錠`, prescriptions.map(rx => dtItem(rx.prescription_id, d + 1, rx.issued_on,
+      rx.issued_on.slice(0, 8) + (rx.issued_on.endsWith("01") ? "14" : "28"), {drug_key: `code:mhlw_medicine:69000001${d + 1}`, drug_name: `合成薬${d}錠`}))));
   }
   const h = dtHarness([dtData({prescriptions, rows})]);
   try {
@@ -559,6 +564,29 @@ async function checkDrugTimelineUnreadableUsageIsNamed() {
   } finally {h.leave();}
 }
 
+// The compare view reads each column's lines by the drug they name, and a course issued in the window that
+// starts after it is marked on its issue day.
+async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
+  const data = dtData();
+  // Prescription 12 also carries 合成薬A錠 on a line whose bar is not among the drawn items.
+  data.rows[0].items = data.rows[0].items.filter(item => item.prescription_id !== 12);
+  data.prescriptions.push(dtRx(14, "2026-12-20", [dtLine(1, "合成薬A錠", "1", {started_on: "2027-01-05"})]));
+  data.rows[0].items.push(dtItem(14, 1, "2027-01-05", "2027-01-18", {issued_on: "2026-12-20"}));
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const later = marks(h.box).find(node => kind(node, "dt-later"));
+    assert.ok(later, "a course starting after the window is marked");
+    assert.equal(later.dataset.start, "2026-12-20");
+    assert.match(later.fill.textContent, new RegExp(`→${day("2027-01-05")}開始`));
+    assert.match(label(later), /この期間の後に服用開始/);
+    const compare = find(h.box, node => node.className === "dt-compare");
+    const cells = findAll(compare, node => node.tagName === "tr").find(tr => content(tr).startsWith("合成薬A錠"));
+    assert.match(content(cells), /2錠/, "the line of prescription 12 is read by its drug, not by a drawn bar");
+  } finally {h.leave();}
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -577,4 +605,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineWindowEdges", checkDrugTimelineWindowEdges)),
   whenPharmacy(collected("1425 checkDrugTimelineDrawsTwentyDrugs", checkDrugTimelineDrawsTwentyDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineUnreadableUsageIsNamed", checkDrugTimelineUnreadableUsageIsNamed)),
+  whenPharmacy(collected("1425 checkDrugTimelineColumnsAndLinesFollowTheIssueDay", checkDrugTimelineColumnsAndLinesFollowTheIssueDay)),
 ];
