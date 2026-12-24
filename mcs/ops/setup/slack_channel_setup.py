@@ -15,6 +15,10 @@ import safe_io
 from mcs_util import payload_hash
 
 _ID = re.compile(r'[A-Z][A-Z0-9]{8,}')
+# A check that stopped at a read of the connection, the channel or its members. An explicit rerun reads
+# again: a created channel keeps its recorded ID, so no second create is sent.
+REREADABLE = ('slack_setup_identity_unverified', 'slack_setup_operators_required',
+              'slack_setup_channel_unverified', 'slack_setup_members_unverified')
 
 
 def _root(root):
@@ -183,6 +187,18 @@ def _legacy_plan_match(planned, desired, cfg):
         return (isinstance(target, str)
                 and re.fullmatch(r'slack:[CG][A-Z0-9]{8,}', target) is not None)
     return True
+
+
+def _unsent(state) -> bool:
+    """Whether nothing was asked of Slack for this intent except reads: no create and no invite.
+
+    The Slack owner marks a role record before each write, under this file's lock
+    (adapters.slack.provision), so untouched records prove it. A verified record
+    without a receipt is an existing channel that was only read."""
+    return state['state'] not in ('verified', 'applied') and all(
+        record['state'] in ('pending', 'existing')
+        or record['state'] == 'verified' and record.get('create_receipt') is None
+        for record in state['roles'].values())
 
 
 def _rebase_allowed(state, desired, cfg):
@@ -529,6 +545,12 @@ def prepare(root, cfg, *, users=None):
         if _flags_migration_pending(cfg, state):
             return None
         key = payload_hash(desired)
+        if state and _unsent(state) and (state['state'] != 'pending' or state['plan_hash'] != key
+                                         and not _legacy_plan_match(state['plan'], desired, cfg)):
+            # Nothing was sent, so nothing can be repeated: ask again for what the settings say now.
+            # The first setup stores this record before it asks for the tokens, and an answer corrected
+            # after that (or a dictionary dated another day) must not hold it for good.
+            state = None
         if state:
             if state.get('state') == 'verified' and state.get('candidate_hash') == payload_hash(cfg):
                 state.update(state='applied', applied_hash=state['candidate_hash'])
@@ -581,6 +603,12 @@ def candidate(root, cfg):
     return result
 
 
+def _raise_if_held(state):
+    """Stop with the reason the Slack owner recorded, not with a later step's code."""
+    if state and state.get('state') in ('blocked', 'unknown'):
+        raise ValueError(state.get('reason') or 'slack_setup_unverified')
+
+
 def run_setup(root, cfg, args):
     """Complete an explicit setup request before the caller's final config CAS."""
     import time
@@ -612,18 +640,18 @@ def run_setup(root, cfg, args):
         state = read(root)
         if state is None:
             raise ValueError('slack_setup_existing_intent_conflict')
-        if state and state['state'] == 'blocked' and state.get('reason') == 'slack_setup_scope_required':
+        if state['state'] == 'blocked':
             rejected = [record for record in state['roles'].values()
-                        if record['state'] == 'blocked' and not record['id']
+                        if state.get('reason') == 'slack_setup_scope_required'
+                        and record['state'] == 'blocked' and not record['id']
                         and record.get('create_error') == 'missing_scope']
-            if rejected:
+            if rejected or state.get('reason') in REREADABLE:
                 for record in rejected:
                     record['state'] = 'pending'
                     record.pop('create_error', None)
                 state.update(state='pending', reason=None)
                 save(root, state)
-    if state['state'] in ('blocked', 'unknown'):
-        raise ValueError(state.get('reason') or 'slack_setup_unverified')
+    _raise_if_held(state)
     if state.get('state') in ('verified', 'applied'):
         return candidate(root, cfg)
     if (state['plan']['runtime_mode'] == 'hermes'
@@ -640,6 +668,7 @@ def run_setup(root, cfg, args):
     if state['plan']['runtime_mode'] == 'standalone':
         from adapters.slack.standalone import setup_channels
         setup_channels(root, binding)
+        _raise_if_held(read(root))
     else:
         exe = mcs_util.hermes_exe(cfg)
         result = service_management.hermes_cli(exe, binding['profile'], 'gateway', 'status')
@@ -654,8 +683,7 @@ def run_setup(root, cfg, args):
             current = read(root)
             if current and current.get('state') == 'verified':
                 break
-            if current and current.get('state') in ('blocked', 'unknown'):
-                raise ValueError(current.get('reason') or 'slack_setup_unverified')
+            _raise_if_held(current)
             time.sleep(0.25)
         else:
             raise ValueError('slack_setup_receipt_pending')
@@ -682,34 +710,91 @@ def preflight_errors(cfg):
     return errors, warnings
 
 
-def report_problem(error):
-    code = str(error)
-    known = {'slack_setup_identity_required', 'slack_setup_identity_invalid',
-             'slack_setup_operators_required', 'slack_setup_patient_channel_invalid',
-             'slack_setup_existing_intent_conflict', 'slack_setup_scope_required',
-             'slack_setup_name_conflict', 'slack_setup_create_unverified',
-             'slack_setup_channel_unverified', 'slack_setup_members_unverified',
-             'slack_setup_invite_unverified', 'slack_setup_gateway_unavailable',
-             'slack_setup_receipt_pending', 'slack_setup_credentials_or_scope_required',
-             'slack_setup_profile_conflict', 'slack_setup_binding_mismatch',
-             'slack_setup_not_ready_or_config_changed', 'slack_setup_worker_pending'}
-    if code not in known:
-        code = 'slack_setup_unverified'
+def unsaved_request(root) -> bool:
+    """Whether a channel request is unfinished on record. For a config that asks for no channel, it means
+    that `mcs setup` stopped before its save. An unreadable record counts as none: it must not stop a
+    setup without Slack."""
+    import slack_summary_channel
+    for record in (read, slack_summary_channel.read):
+        try:
+            state = record(root)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if state is not None and state['state'] != 'applied':
+            return True
+    return False
+
+
+_MISMATCH = ('入力したアプリID・ワークスペースIDと、登録したトークンの組合せが一致しません。'
+             'この確認ではチャンネルを作成していません。IDが違う場合は、やり直すときに正しいIDを入力してください。')
+_TOKENS_AGAIN = ('~/.mcs/.env の SLACK_BOT_TOKEN と SLACK_APP_TOKEN の行を両方とも削除してください。'
+                 'やり直すときに、もう一度入力できます。')
+_CONNECTION = ('Slack接続の準備または設定反映が完了していません。トークン・操作許可ユーザーID・対象プロジェクト設定と、'
+               '常駐接続サービスの稼働（mcs setup check）を確認してください。')
+_NO_ANSWER = 'Slackの応答を確認できませんでした。インターネット接続を確認し、時間をおいてください。'
+_IDS = 'SlackのアプリID（Aで始まるID）とワークスペースID（Tで始まるID）を確認してください。'
+_CHANNEL = ('チャンネルの状態を確認できませんでした。Slackアプリにgroups:read（公開チャンネルはchannels:read）が'
+            '許可されていること、チャンネルにアプリが参加していること、アーカイブや外部共有をしていないことを確認してください。')
+# What the operator does for a stop. None: the code is shown as it is, and says enough on its own.
+_ADVICE = {
+    'slack_setup_scope_required': 'Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。',
+    'slack_setup_worker_pending': _CONNECTION,
+    'slack_setup_not_ready_or_config_changed': _CONNECTION,
+    'slack_setup_identity_unverified': _MISMATCH,
+    'slack_identity_unverified': _MISMATCH + '\nトークンが違う場合は、' + _TOKENS_AGAIN,
+    'credentials_missing': 'Slackのトークンが足りません。' + _TOKENS_AGAIN,
+    'slack_identity_unreachable': _NO_ANSWER,
+    'slack_setup_deadline': _NO_ANSWER,
+    'slack_setup_identity_required': _IDS,
+    'slack_setup_identity_invalid': _IDS,
+    'slack_setup_operators_required':
+        '操作を許可するSlackユーザーID（Uで始まるID）を確認してください。'
+        'IDは、Slackで本人のプロフィールを開き、⋮ の「メンバーIDをコピー」で取得できます。',
+    'slack_setup_channel_unverified': _CHANNEL,
+    'slack_setup_members_unverified': _CHANNEL,
+    'slack_setup_existing_intent_conflict':
+        '前回の準備の記録と今回の設定が一致しないため、続きから進められません。'
+        '前回と同じ設定でやり直すか、次の手順で前回の記録を退避してください。',
+    'slack_setup_binding_mismatch':
+        '指定したHermesの設定名が、Slackの接続に使う設定名（notify.slack.profile）と一致しません。'
+        '同じ設定名を指定してください。',
+    'slack_setup_patient_channel_invalid': None, 'slack_setup_credentials_or_scope_required': None,
+    'slack_setup_profile_conflict': None, 'slack_setup_gateway_unavailable': None,
+    'slack_setup_receipt_pending': None, 'slack_setup_unverified': None,
+    'slack_setup_create_unverified': None, 'slack_setup_name_conflict': None,
+    'slack_setup_invite_unverified': None}
+# A rerun alone cannot go on: what Slack did is unknown, or the record belongs to other settings.
+_HELD = frozenset({'slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict',
+                   'slack_setup_invite_unverified', 'slack_setup_existing_intent_conflict'})
+
+
+def report_problem(error, *, saved=True, summary=False):
+    """Say why the channel setup stopped and what to do next.
+
+    ``saved=False``: the answers of `mcs setup` are not in config.json yet, so
+    only that command can ask for them again. ``summary``: the まとめ配信
+    channel stopped; its record has no discard, its target takes any channel ID."""
+    import slack_summary_channel
+    code = str(error) if str(error) in _ADVICE else 'slack_setup_unverified'
+    held = code in _HELD
     print('Slackのチャンネル準備は未完了です（' + code + '）。既存の患者情報先は保持しています。')
-    if code == 'slack_setup_scope_required':
-        print('Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。')
-    elif code in ('slack_setup_worker_pending', 'slack_setup_not_ready_or_config_changed'):
-        print('Slack接続の準備または設定反映が完了していません。トークン・操作許可ユーザーID・対象プロジェクト設定と、'
-              '常駐接続サービスの稼働（mcs setup check）を確認してから mcs setup slack-channels を再実行してください。')
-    elif code in ('slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict'):
+    if _ADVICE[code]:
+        print(_ADVICE[code])
+    if held and summary:
+        print(f'Slackに #{slack_summary_channel.NAME} があるか確認してください。ない場合は、Slackでチャンネルを作り、'
+              'アプリを招待してください。')
+        print('そのチャンネルのIDを、まとめ配信の送り先（periodic_summary.target）に slack:<チャンネルID> の形で指定してください。')
+    elif held:
         print('作成結果を確認できないときは、作成を繰り返さず、まずSlackで同名のチャンネルがあるか確認してください。')
         print('保留中の準備記録を退避する場合だけ、次の手順を使います。記録は削除しません。')
         print('REQUEST_ID を data/slack-channel-setup.json の request_id に置き換えてください。')
         print("末尾の '' の間に、秘密や個人情報を含まない退避理由を入れます。")
         print("  mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''")
-    elif code == 'slack_setup_binding_mismatch':
-        print('指定したHermesの設定名が、Slackの接続に使う設定名（notify.slack.profile）と一致しません。'
-              '同じ設定名を指定して再実行してください。')
+    if not saved:
+        print('今回の設定はまだ保存していません。' + ('退避したあと、' if held and not summary else '条件を直してから、')
+              + '~/.local/bin/mcs setup をもう一度実行してください。')
+    elif not held:
+        print('条件を直してから、mcs setup slack-channels をもう一度実行してください。')
     return 1
 
 

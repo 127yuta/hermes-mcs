@@ -230,7 +230,7 @@ def cmd_init(args) -> int:
     try:
         errors, _ = slack_channel_setup.preflight_errors(cfg)
     except (OSError, ValueError) as error:
-        return slack_channel_setup.report_problem(error)
+        return slack_channel_setup.report_problem(error, saved=False)
     if errors:
         print("初期設定: 設定に誤りがあるため保存していません。次の項目を直してください")
         for error in errors:
@@ -264,7 +264,7 @@ def cmd_init(args) -> int:
     try:
         slack_channel_setup.check_profile(cfg, args)
     except ValueError as error:
-        return slack_channel_setup.report_problem(error)
+        return slack_channel_setup.report_problem(error, saved=False)
     if not args.yes:
         import cloud_cli
         # a missing config is published with the pending facility review (_init_save_config)
@@ -294,14 +294,14 @@ def cmd_init(args) -> int:
         if not setup_wizard.workspace_only(cfg):
             cfg = slack_channel_setup.run_setup(HOME, cfg, args)
     except (OSError, ValueError, TimeoutError) as error:
-        return slack_channel_setup.report_problem(error)
+        return slack_channel_setup.report_problem(error, saved=False)
     summary_first = slack_summary_channel.completes_connection(cfg)
     if summary_first:
         # Slack carries only まとめ配信: its channel ID completes the connection, so it is made before the save
         try:
             cfg = slack_summary_channel.run_setup(HOME, cfg, args)
         except (OSError, ValueError, TimeoutError) as error:
-            return slack_channel_setup.report_problem(error)
+            return slack_channel_setup.report_problem(error, saved=False, summary=True)
     errors, _ = validate_config(cfg)
     if errors:
         print('チャンネル準備後の設定検証に失敗しました。設定は保存せず、作成結果の記録を保持しています。')
@@ -532,6 +532,10 @@ def cmd_slack_channels(args):
     try:
         cfg, initial = _init_config_snapshot()
         if not slack_channel_setup.required(cfg):
+            import slack_summary_channel
+            if not slack_summary_channel.requested(cfg) and slack_channel_setup.unsaved_request(HOME):
+                print('Slackのチャンネル準備の記録が残っていますが、Slackの設定は保存されていません。'
+                      'Slackを使う場合は ~/.local/bin/mcs setup をもう一度実行し、Slackの設定を入力してください。')
             return _finish_summary_channel(args)   # a summary channel needs only the Slack connection
         if slack_channel_setup.creation_unneeded(cfg, slack_channel_setup.read(HOME)):
             print('既存の通知先を保持しました。チャンネルの新規作成はありません。')
@@ -572,7 +576,7 @@ def _finish_summary_channel(args) -> int:
               'mcs setup slack-channels で続けてください。')
         return 1
     except (OSError, ValueError, TimeoutError, RecursionError) as error:
-        return slack_channel_setup.report_problem(error)
+        return slack_channel_setup.report_problem(error, summary=True)
     print(f'まとめ配信のSlackチャンネル #{slack_summary_channel.NAME} を用意し、送り先に設定しました。')
     return 0
 
@@ -604,7 +608,8 @@ def _discard_slack_hold(args) -> int:
     if receipt['outcome'] == 'applied':
         print('保留中の準備記録を退避しました（data/slack-channel-setup.discarded-<request_id>.json）。'
               'Slack で同名のチャンネルが作られていないか確認し、作られている場合はその ID を通知先に設定してから、'
-              'mcs setup slack-channels を実行してください。')
+              'mcs setup slack-channels を実行してください。'
+              '初期設定の途中で止まっていた場合は、~/.local/bin/mcs setup をもう一度実行し、送り先の質問でその ID を入力してください。')
     return 0 if receipt['outcome'] == 'applied' else 1
 
 

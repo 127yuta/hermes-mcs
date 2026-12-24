@@ -1350,7 +1350,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     elif mode == "standalone" and not local_only:
         _tell("  独立接続: Slack・Discord・LINE WORKSの認証情報と接続設定は、"
               "\n    利用する接続について本人用の保存先へ保存します。")
-    _tell("  接続設定を中断しても保存内容は残ります。同じ手順で再開できます。"
+    _tell("  接続設定を中断しても、それまでに保存した内容は残ります。同じ手順で再開できます。"
           "\n  この確認は個別のスタンプ操作の承認や、別サービスへの登録同意を作成しません。"
           "\n\n  空欄のまま Enter で中止します。保存するときだけ「はい」か 1 を入力します。")
     return ask("setup.save", "bool", False, "表示した送り先と保存内容で続ける", None) is True

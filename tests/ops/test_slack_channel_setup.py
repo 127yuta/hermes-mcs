@@ -427,6 +427,7 @@ def test_existing_hermes_operators_read_without_copying_grants(tmp_path, monkeyp
 ])
 def test_cmd_slack_channels_noops_without_pending_slack(tmp_path, monkeypatch, cfg):
     import mcs_setup
+    monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
     monkeypatch.setattr(mcs_setup, '_init_config_snapshot', lambda: (cfg, {}))
     monkeypatch.setattr(setup, 'run_setup',
                         lambda *a, **k: pytest.fail('run_setup called'))
@@ -595,18 +596,23 @@ def test_text_only_command_preserves_an_older_channel_intent_without_side_effect
     assert setup.path(root).read_bytes() == before
 
 
-@pytest.mark.parametrize('state', ['pending', 'applied'])
+@pytest.mark.parametrize('state', ['partly_created', 'applied'])
 def test_text_only_valid_targets_conflict_with_sealed_card_intent(tmp_path, monkeypatch, state):
     import mcs_setup
     root = tmp_path
     monkeypatch.setattr(mcs_setup, 'HOME', str(root))
     cfg = config()
     setup.prepare(root, cfg)
+    consume(root, Client(), cfg)
     if state == 'applied':
-        consume(root, Client(), cfg)
         saved = setup.candidate(root, cfg)
         setup.applied(root, cfg, saved)
         cfg = saved
+    else:
+        record = setup.read(root)
+        record['state'] = 'pending'
+        record['roles']['system'] = {'name': 'mcslog', 'id': None, 'state': 'pending'}
+        setup.save(root, record)
     before = setup.path(root).read_bytes()
     cfg.update(notify_target='slack:C000000097', notify_system_target='slack:C000000096')
     cfg['notify']['interactive'] = 'off'
@@ -903,8 +909,9 @@ def test_v1_plan_resumes_when_same_config_already_has_text_target(tmp_path):
     assert resumed['plan_hash'] == state['plan_hash']
     new_channel = deepcopy(cfg)
     new_channel['notify_target'] = 'slack:new'
-    with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict'):
-        setup.prepare(tmp_path, new_channel)
+    # nothing was asked of Slack yet, so the request follows the changed settings
+    changed = setup.prepare(tmp_path, new_channel)
+    assert changed['plan'] == setup.plan(new_channel) and changed['request_id'] != state['request_id']
 
 
 def test_text_only_flags_publish_gates_completion_and_resume_converges(tmp_path, monkeypatch):
@@ -1276,6 +1283,115 @@ def test_rebase_history_is_hash_chained_to_the_current_plan(tmp_path, mutate):
         setup.read(tmp_path)
     with pytest.raises(ValueError):
         setup.prepare(tmp_path, drifted)
+
+
+def test_an_unsent_request_follows_corrected_settings(tmp_path):
+    """The first setup records the request before it saves any setting, so a corrected answer must pass."""
+    wrong, client = config(), Client()
+    wrong['notify']['slack']['application_id'] = 'A000000002'
+    first = setup.prepare(tmp_path, wrong)
+    assert setup.prepare(tmp_path, wrong)['request_id'] == first['request_id']      # unchanged: resumed
+    assert setup.prepare(tmp_path, config())['plan'] == setup.plan(config())
+    setup.prepare(tmp_path, wrong)
+    assert consume(tmp_path, client, wrong)['reason'] == 'slack_setup_identity_unverified'
+    assert setup.prepare(tmp_path, config())['state'] == 'pending'                  # a failed read is no hold
+    assert consume(tmp_path, client, config())['state'] == 'verified'
+    assert client.created == ['mcs', 'mcslog']
+
+
+def _standalone_setup(client, monkeypatch):
+    """``run_setup`` of a standalone config against the synthetic client."""
+    import setup_integration
+    from adapters.slack import standalone
+    monkeypatch.setattr(setup_integration, '_apply_plugin_integration', lambda *a: True)
+    monkeypatch.setattr(standalone, 'setup_channels',
+                        lambda root, binding: asyncio.run(provision.consume(root, client, binding)))
+    cfg = config()
+    cfg['runtime_mode'] = 'standalone'
+    cfg['notify']['slack']['project_ids'] = [101]
+    return cfg, lambda root: setup.run_setup(root, cfg, SimpleNamespace(yes=True, plugin_profile=None))
+
+
+@pytest.mark.parametrize('created', [[], ['mcs']])
+def test_a_channel_the_app_had_not_joined_is_checked_again_without_a_second_create(tmp_path, monkeypatch, created):
+    client = Client()
+    cfg, run = _standalone_setup(client, monkeypatch)
+    cfg['notify_system_target'] = 'slack:C000000099'
+    if not created:
+        cfg['notify_target'] = 'slack:C000000098'
+        cfg['notify']['slack']['channel_id'] = 'C000000098'
+        cfg['notify_system_target'] = ''
+    unjoined = 'C000000099' if created else 'C000000098'
+    client.channels[unjoined] = {'id': unjoined, 'is_private': True, 'is_member': False, 'is_archived': False}
+    with pytest.raises(ValueError, match='^slack_setup_channel_unverified$'):       # the recorded reason
+        run(tmp_path)
+    assert client.created == created
+    client.channels[unjoined]['is_member'] = True
+    saved = run(tmp_path)
+    assert setup.read(tmp_path)['state'] == 'verified'
+    assert client.created == (['mcs'] if created else ['mcslog'])
+    assert saved['notify_system_target'] == ('slack:C000000099' if created else 'slack:C000000001')
+
+
+def test_a_mistyped_operator_stops_before_a_channel_nobody_could_open(tmp_path):
+    cfg, client = config(), Client()
+
+    async def users_info(user):
+        return {'ok': True} if user == 'U000000001' else {'ok': False, 'error': 'user_not_found'}
+    client.users_info = users_info
+    cfg['notify']['slack']['allowed_user_ids'] = ['U000000001', 'U000000002']
+    setup.prepare(tmp_path, cfg)
+    assert consume(tmp_path, client, cfg)['reason'] == 'slack_setup_operators_required'
+    assert client.created == []
+    cfg['notify']['slack']['allowed_user_ids'] = ['U000000001']
+    setup.prepare(tmp_path, cfg)
+    assert consume(tmp_path, client, cfg)['state'] == 'verified'
+
+
+def test_a_late_identity_answer_is_an_outage_not_an_unknown_create(tmp_path, monkeypatch):
+    from adapters.slack import standalone
+    from mcs_standalone import config as standalone_config
+
+    class Session:
+        async def close(self):
+            pass
+
+    async def late(*_):
+        raise TimeoutError
+    monkeypatch.setattr(standalone_config, 'load_credentials', lambda *a: {})
+    monkeypatch.setattr(standalone, '_client', lambda *a: (object(), Session()))
+    monkeypatch.setattr(standalone, '_identity', late)
+    with pytest.raises(ValueError, match='^slack_identity_unreachable$'):
+        standalone.setup_channels(tmp_path, setup.plan(config())['binding'])
+
+
+@pytest.mark.parametrize('code', ['slack_identity_unverified', 'slack_identity_unreachable', 'credentials_missing',
+                                  'slack_setup_operators_required', 'slack_setup_channel_unverified'])
+def test_a_stop_before_any_create_asks_for_the_setup_again_not_for_a_discard(code, capsys):
+    assert setup.report_problem(ValueError(code), saved=False) == 1
+    text = capsys.readouterr().out
+    assert code in text and '~/.local/bin/mcs setup ' in text
+    assert '--discard-hold' not in text and 'slack-channels' not in text
+
+
+def test_a_held_summary_channel_is_pointed_at_by_its_id(capsys):
+    assert setup.report_problem(ValueError('slack_setup_name_conflict'), summary=True) == 1
+    text = capsys.readouterr().out
+    assert '#mcs-matome' in text and 'periodic_summary.target' in text and '--discard-hold' not in text
+
+
+def test_slack_channels_names_a_request_whose_settings_were_never_saved(tmp_path, monkeypatch, capsys):
+    import mcs_setup
+    monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
+    monkeypatch.setattr(mcs_setup, '_init_config_snapshot', lambda: ({'notify_target': 'off'}, {}))
+    assert mcs_setup.cmd_slack_channels(SimpleNamespace()) == 0
+    assert capsys.readouterr().out == ''
+    setup.prepare(tmp_path, config())
+    assert mcs_setup.cmd_slack_channels(SimpleNamespace()) == 0
+    assert '~/.local/bin/mcs setup ' in capsys.readouterr().out
+    setup.path(tmp_path).write_text('{broken')
+    assert mcs_setup.cmd_slack_channels(SimpleNamespace()) == 0
+    assert capsys.readouterr().out == ''
 
 
 def _held(tmp_path):
