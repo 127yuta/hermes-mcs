@@ -5,8 +5,9 @@
 | このMacの状態 | 従う手順書 |
 |---|---|
 | `~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md) |
-| 上の状態で、前回の導入コマンド（`install.sh`）が途中で止まっている（`~/.mcs` フォルダーや前回取得した checkout が残っている） | 新しく clone しない。前回と同じ checkout で、同じ導入コマンドを同じ引数で再実行する。一時フォルダから `scripts/install_local.py` で導入していた場合は、同じコマンドをもう一度実行し、`続きを行うコマンド:` が表示されたら、表示された1行をそのまま実行する。`--dry-run` などの確認だけの指定を付けて実行した場合は `導入先で確認だけを行うコマンド:` と表示され、その行を実行しても導入は進まない。止まり方ごとの次の操作は [SETUP_AGENT.md の「0. エージェントへの実行契約」](SETUP_AGENT.md#0-エージェントへの実行契約最初に読むこと)にある。`~/.mcs` の中のファイルは削除・編集しない |
-| 設定ファイルはあるが初期設定が未完了 | 既存の checkout と導入状況を確認し、ソフトの準備が完了していれば [SETUP_AGENT.md](SETUP_AGENT.md) の初期設定から再開する。設定ファイルの存在だけで導入完了とは判断しない。前回の導入コマンドが `ソフトの準備が完了しました` を表示せずに止まった場合や、`~/.mcs/data/install_progress.json` の `status` が `running` の場合は、準備が完了していない。導入コマンドが実行中でないことを確かめ、上の行と同じ進め方で、同じ導入コマンドを同じ引数で再実行する。記録の `invocation` が `update` なら更新が途中で止まっているので、下の「更新が途中で止まった」の行に従う |
+| 上の状態で、前回の導入が途中で止まっている（`~/.mcs` や前回の checkout が残っている） | 新しく clone せず、前回と同じ checkout で、同じ導入コマンドを同じ引数で再実行する。エラーで止まったときの次の操作は [SETUP_AGENT.md の「0. エージェントへの実行契約」](SETUP_AGENT.md#0-エージェントへの実行契約最初に読むこと)にある。`scripts/install_local.py` で導入していて1行のコマンドが表示された場合は、それを実行する（[LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md)）。`--dry-run` などの確認だけの指定では、導入は進まない。`~/.mcs` の中のファイルは削除・編集しない |
+| 設定ファイルはあるが、ソフトの準備が終わっていない（導入コマンドが `ソフトの準備が完了しました` を表示せずに止まった、または `~/.mcs/data/install_progress.json` の `status` が `running`） | 導入コマンドが実行中でないことを確かめ、上の行と同じように再実行する。記録の `invocation` が `update` の場合は、「更新が途中で止まった」の行に従う |
+| ソフトの準備は終わり、初期設定が未完了 | 同じ checkout で、[SETUP_AGENT.md](SETUP_AGENT.md) の初期設定から再開する。設定ファイルがあるだけでは、導入完了と判断しない |
 | 既存環境の更新・復旧 | [UPGRADE_AGENT.md](UPGRADE_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/UPGRADE_AGENT.md)）。checkout は `repo_path` の場所（`--no-recovery` で導入して無い場合は [§1](UPGRADE_AGENT.md#1-対象と-python-の特定) の手順で特定）を使い、新しく clone しない |
 | 更新が途中で止まった・`mcs/ops/mcs_update.py status` の `applying` が `null` でない | [UPGRADE_AGENT.md §7 失敗時・巻戻し](UPGRADE_AGENT.md#7-失敗時巻戻し) |
 
