@@ -688,7 +688,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
   }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
     if (saved?.patient_id === patientId) registered = saved.prescription_id;
     if (remaining?.length && redraw) await redraw(); else await added();
-  }, {doFrom: source})});
+  }, {doFrom: source, fromList: Boolean(source)})});
   section.openPrevious = previous => {
     const area = section.querySelector(".hc-adder");
     if (!current() || !area || area.firstChild) return;
