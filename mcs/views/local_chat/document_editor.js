@@ -4,7 +4,10 @@
 // and is never kept in browser storage.
 
 // A profession names the records a kind cites (evidence: {code: {label}}) and the lines its own heading adds to the
-// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note}.
+// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note, inputs}.
+// inputs[item](entry, value, id, record) may draw an item's own control: it returns {node, input, sync}, where input
+// holds the item's text exactly as the shared control would (documentControlText), node is what is shown, and
+// sync() redraws node after the editor wrote input.value.
 const documentKinds = {};
 // Refusals the editor explains itself. A stale state (version, not editable, not correcting) reads again instead.
 const DOCUMENT_PROBLEMS = {
@@ -191,10 +194,12 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
     const wrap = el("div", null, "hc-field document-field");
     const writer = documentMayWrite(entry);
     if (editable && entry.method !== "rule" && writer) {
-      const input = documentControl(entry, value, id);
+      const own = documentKinds[record.kind]?.inputs?.[entry.item]?.(entry, value, id, record);
+      const input = own?.input || documentControl(entry, value, id);
       input.setAttribute("aria-labelledby", `${id}-label`);
-      wrap.append(el("label", label, "", {id: `${id}-label`, htmlFor: id}), input);
-      editors.set(entry.item, {entry, input});
+      if (own) wrap.append(el("span", label, "", {id: `${id}-label`}), own.node);
+      else wrap.append(el("label", label, "", {id: `${id}-label`, htmlFor: id}), input);
+      editors.set(entry.item, {entry, input, node: own?.node, sync: own?.sync});
     } else {
       // A rule item is read, never typed: it changes when its record changes and the draft is made again.
       const output = el("p", documentValueText(entry, value), "document-value", {id, tabIndex: -1});
@@ -314,8 +319,8 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
   form.append(message);
   const texts = values => Object.fromEntries([...editors].map(([item, {entry}]) => [item, documentControlText(entry, values[item])]));
   let original = texts(live.record.values);
-  const lock = busy => {for (const {input} of editors.values()) input.inert = busy;};
-  const fill = values => {for (const [item, {input}] of editors) input.value = values[item];};
+  const lock = busy => {for (const {input, node} of editors.values()) (node || input).inert = busy;};
+  const fill = values => {for (const [item, {input, sync}] of editors) {input.value = values[item]; sync?.();}};
   save.onclick = async () => {
     if (save.disabled || live.operating || live.saving) return;
     const issues = [...editors.values()].map(({entry, input}) => ({input, text: documentInputIssue(entry, input)})).filter(issue => issue.text);

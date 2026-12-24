@@ -1402,6 +1402,43 @@ async function checkVisitReportMakerRereadsAndAsksBeforeLeaving() {
   });
 }
 
+// 「載せない処方」 offers the rule's prescriptions of the cited visit record as check boxes; a stored number that is not
+// among them stays checked and is named; a box writes the item's text; the editor's redraw (sync) follows the text.
+async function checkVisitReportExcludedPrescriptionsAreChosen() {
+  await withReportMaker(async h => {
+    h.materials = reportMaterials({prescriptions: {state: "since_previous", previous_visit_on: "2026-05-27", items: [
+      {prescription_id: 21, issued_on: "2026-06-01", institution: "合成 診療所", department: "内科", prescription_kind: "regular"},
+      {prescription_id: 22, issued_on: "2026-06-03", institution: "合成 病院", department: "外科", prescription_kind: "temporary"}]}});
+    const make = run('documentKinds["pharmacy.visit_report"].inputs.prescription_excluded');
+    const entry = {item: "prescription_excluded", type: "lines", max_length: 20};
+    const record = {patient_id: 3, evidence: {visit_date: [["pharmacy.visit_day", 40]], consultation: [["pharmacy.visit_record", 70]]}};
+    const part = make(entry, ["21", "１２"], "excluded", record);
+    document.body.append(part.node);
+    const box = key => find(part.node, node => node.type === "checkbox" && node.value === key);
+    assert.deepEqual([box("21").checked, box("１２").checked], [true, true], "stored numbers are drawn at once");
+    await settle();
+    assert.equal(h.reads.at(-1)[0], "hc/pharmacy/visit-report-materials");
+    assert.equal(h.reads.at(-1)[1].record_id, 70);
+    const text = content(part.node);
+    assert.match(text, /2026-06-01 ・ 合成 診療所 ・ 内科 ・ 定期（処方 21）/);
+    assert.match(text, /2026-06-03 ・ 合成 病院 ・ 外科 ・ 臨時（処方 22）/);
+    assert.match(text, /処方 １２（この訪問の載る処方の候補にありません。/);
+    assert.equal(box("22").checked, false, "a candidate nobody chose starts unchecked");
+    box("１２").checked = false;
+    box("１２").dispatchEvent({type: "change", bubbles: true});
+    box("22").checked = true;
+    box("22").dispatchEvent({type: "change", bubbles: true});
+    assert.equal(part.input.value, "21\n22");
+    part.input.value = "22";
+    part.sync();
+    assert.deepEqual([box("21").checked, box("22").checked, box("１２").checked], [false, true, false]);
+    part.node.remove();
+
+    const unknown = make(entry, [], "excluded-2", {patient_id: 3, evidence: {}});
+    assert.match(content(unknown.node), /元の訪問記録が分からないため、載る処方の候補を出せません。/);
+  });
+}
+
 // ---------- The set of one visit's reports ----------
 function setRow(overrides) {
   return {visit_id: 40, visit_date: "2026-06-10", patient_id: 3, patient_name: "合成 花子", record_id: 70, report_id: null,
@@ -1530,6 +1567,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportMakerDrawsAndSends)),
   whenPharmacy(each(checkVisitReportMakerEdges)),
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
+  whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),

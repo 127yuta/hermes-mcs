@@ -9,7 +9,61 @@ const visitReportOpenVisit = (row, record) => {
   return setScreen("patients", {patient: record.patient_id, tab: "visits",
     ...(typeof date === "string" && date ? {section: {visit: row, date}} : {})});
 };
+// 「載せない処方」: the rule's prescriptions for this visit as check boxes, read from the making materials of the cited
+// visit record. A stored number that is not among them stays checked and is named, so nothing passes unseen; unchecking
+// it drops it. The boxes for stored numbers are drawn at once, so the shared draft guard sees only what a person changed.
+function visitReportExcludedInput(entry, value, id, record) {
+  const holder = el("input", null, "", {type: "hidden", id, name: entry.item});
+  holder.value = documentControlText(entry, value);
+  const list = el("ul", null, "visit-report-excluded");
+  const status = el("p", "載る処方の候補を読み込んでいます…", "hc-quiet", {role: "status"});
+  const node = el("div", null, "visit-report-excluded-field", {role: "group", "aria-labelledby": `${id}-label`},
+    el("p", "印を付けた処方は書面に載りません。", "hc-quiet"), list, status);
+  const boxes = new Map(), names = new Map();
+  const stored = () => holder.value.split("\n").map(line => line.trim()).filter(Boolean);
+  const write = () => {holder.value = [...boxes].filter(([, box]) => box.checked).map(([key]) => key).join("\n");};
+  const add = key => {
+    const box = el("input", null, "", {type: "checkbox", id: `${id}-${key}`, value: key});
+    box.addEventListener("change", write);
+    const text = el("span", `処方 ${key}`);
+    names.set(key, text);
+    boxes.set(key, box);
+    list.append(el("li", null, "", el("label", null, "hc-field hc-check", {htmlFor: box.id}, box, text)));
+    return box;
+  };
+  let known = null;
+  const name = key => {
+    const found = known?.find(item => String(item.prescription_id) === key);
+    names.get(key).textContent = found ? [found.issued_on, found.institution, found.department,
+      VISIT_REPORT_KINDS[found.prescription_kind] ?? found.prescription_kind].filter(Boolean).join(" ・ ") + `（処方 ${key}）` :
+      known ? `処方 ${key}（この訪問の載る処方の候補にありません。外す意味が無いので、印を外してください）` : `処方 ${key}`;
+  };
+  const sync = () => {
+    const chosen = new Set(stored());
+    for (const key of chosen) if (!boxes.has(key)) add(key);
+    for (const [key, box] of boxes) {box.checked = chosen.has(key); name(key);}
+  };
+  sync();
+  const recordId = Object.values(record.evidence || {}).flat().find(ref => ref?.[0] === "pharmacy.visit_record")?.[1];
+  if (!Number.isSafeInteger(recordId)) {
+    status.textContent = "元の訪問記録が分からないため、載る処方の候補を出せません。";
+    return {node, input: holder, sync};
+  }
+  const patientId = record.patient_id;
+  api("hc/pharmacy/visit-report-materials", {record_id: recordId}).then(materials => {
+    if (hc.patient !== patientId || materials?.record?.record_id !== recordId) return;
+    known = materials.prescriptions?.items || [];
+    for (const item of known) if (!boxes.has(String(item.prescription_id))) add(String(item.prescription_id));
+    for (const key of boxes.keys()) name(key);
+    status.textContent = known.length ? "" : "この訪問で載る処方はありません。";
+  }, () => {
+    if (hc.patient === patientId) status.textContent = "載る処方の候補を読み込めませんでした。書面を開き直してください。";
+  });
+  return {node, input: holder, sync};
+}
+
 documentKinds["pharmacy.visit_report"] = {
+  inputs: {prescription_excluded: visitReportExcludedInput},
   evidence: {"pharmacy.visit_day": {label: "訪問", open: visitReportOpenVisit},
     "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
       openRegisterSearchHit({source: "records", patient_id: record.patient_id, record_id: row}, "records")},

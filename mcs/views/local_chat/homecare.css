@@ -2646,7 +2646,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-editor { display: grid; gap: 12px; min-width: 0; }
 /* Making the visit reports of one visit record: one column, the recipients and results as plain lists. */
 .visit-report-form > * { grid-column: 1 / -1; }
-.visit-report-form :is(.visit-report-recipients ul, .visit-report-prescriptions), .visit-report-results { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.visit-report-form :is(.visit-report-recipients ul, .visit-report-prescriptions), .visit-report-results, .visit-report-excluded { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .visit-report-recipient > p { margin: 2px 0 0 32px; }
 .visit-report-key-held { white-space: pre-wrap; color: var(--ink); }
 .visit-report-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
