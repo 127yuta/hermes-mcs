@@ -1691,6 +1691,9 @@
     "clinical.js": [
      "allergyNotice"
     ],
+    "patient_visits.js": [
+     "visitPurposeText"
+    ],
     "schedule.js": [
      "visitWork"
     ],
@@ -2493,6 +2496,7 @@
      "postTime",
      "readProblem",
      "reviewAction",
+     "reviewField",
      "rowTable"
     ],
     "app.js": [
