@@ -292,6 +292,9 @@ def main(argv=None, source=None):
     parser.add_argument("--dry-run", action="store_true",
                         help="計画だけを表示し、何も書き込まない（既存の置き場所を使うときは install.sh --dry-run も実行。新しく複製する場合は複製の計画だけ）")
     args, passthrough = parser.parse_known_args(argv)
+    install_args = (["--dry-run"] if args.dry_run else []) + passthrough
+    preflight = any(flag in passthrough for flag in ("--preflight", "--check-only"))
+    read_only = args.dry_run or preflight
     source = source or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     env = environment()
     print(f"実行場所: {env['platform']} / ホーム {env['home']}")
@@ -311,8 +314,10 @@ def main(argv=None, source=None):
         action, dest, notes = plan(source, args.dest)
     except Unfinished as error:
         print(f"install_local: {error}", file=sys.stderr)
-        print("続きを行うコマンド:", file=sys.stderr)
-        print("  " + shlex.join(["sh", os.path.join(error.dest, "install.sh"), *passthrough]), file=sys.stderr)
+        print("導入先で確認だけを行うコマンド:" if read_only else "続きを行うコマンド:", file=sys.stderr)
+        # Keep relative Hermes paths, the fixed data root and read-only flags identical to the normal launch.
+        command = shlex.join(["sh", "./install.sh", *install_args])
+        print(f'  (cd {shlex.quote(error.dest)} && MCS_ROOT="$HOME/.mcs" {command})', file=sys.stderr)
         return 2
     except Refused as error:
         print(f"install_local: {error}", file=sys.stderr)
@@ -325,20 +330,15 @@ def main(argv=None, source=None):
         print(f"注意: {note}")
     sys.stdout.flush()   # keep this summary ahead of install.sh output
     child_env = {**os.environ, "MCS_ROOT": os.path.abspath(os.path.expanduser(RUNTIME_ROOT))}
-    preflight = any(flag in passthrough for flag in ("--preflight", "--check-only"))
-    if args.dry_run or preflight:
-        if action == "clone":
-            # install.sh plans against its own location; the clone does not exist yet.
-            if preflight:
-                print("導入前の確認は未実施です。保管先にプログラムがないため確認できません。"
-                      "プログラムを配置した後に、同じ確認コマンドを実行してください。"
-                      "この操作では配置も変更も行っていません。", file=sys.stderr)
-                return 2
-            print("確認のみ: プログラムはまだ配置していません。配置後の詳細な確認は導入時に行います")
-            return 0
-        return _run_installer(["sh", os.path.join(dest, "install.sh"),
-                               *(["--dry-run"] if args.dry_run else []), *passthrough],
-                              cwd=dest, env=child_env)
+    if read_only and action == "clone":
+        # install.sh plans against its own location; the clone does not exist yet.
+        if preflight:
+            print("導入前の確認は未実施です。保管先にプログラムがないため確認できません。"
+                  "プログラムを配置した後に、同じ確認コマンドを実行してください。"
+                  "この操作では配置も変更も行っていません。", file=sys.stderr)
+            return 2
+        print("確認のみ: プログラムはまだ配置していません。配置後の詳細な確認は導入時に行います")
+        return 0
     if action == "clone":
         try:
             clone(source, dest)
@@ -350,7 +350,7 @@ def main(argv=None, source=None):
                   "途中の作業フォルダは削除しました。原因を直して再実行してください", file=sys.stderr)
             return 4
         print(f"ソースフォルダを作成しました: {dest}", flush=True)
-    return _run_installer(["sh", os.path.join(dest, "install.sh"), *passthrough],
+    return _run_installer(["sh", os.path.join(dest, "install.sh"), *install_args],
                           cwd=dest, env=child_env)
 
 

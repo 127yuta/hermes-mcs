@@ -63,8 +63,10 @@ def test_failure_brief_names_the_command_that_shows_each_failure(tmp_path):
                                sleep=lambda _: None, out=lambda _: None)
     assert rc == 1
     brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
-    assert "`mcs setup check --require-accounts`" in brief
-    assert "`mcs doctor --probe services --probe data`" in brief
+    assert "`~/.local/bin/mcs setup check --require-accounts --offline`" in brief
+    assert "`~/.local/bin/mcs doctor --probe services --probe data`" in brief
+    assert "`~/.local/bin/mcs setup postinstall`" in brief
+    assert "`mcs " not in brief
     # A standalone host passes only without warnings; the brief says so instead of looping.
     assert "注意が1件でも残る間は正常になりません" in brief
 
@@ -273,7 +275,7 @@ def test_first_collection_wait_still_fails_at_deadline(tmp_path):
     brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
     assert "first_collection_pending" in brief and "deadline" in brief
     # A wait that ran out names the sign-in to check instead of a repair.
-    assert "`mcs setup browser`" in brief
+    assert "`~/.local/bin/mcs setup browser`" in brief
 
 
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):

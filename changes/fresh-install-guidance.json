@@ -11,10 +11,10 @@
     "Hermes 連携で、実行できない既存の Hermes 実行環境を置き換える前に行う同じ確認で止まったときも、確認する場所を表示する。競合の有無を確認できなかった場合は、使っていない Hermes の取得済みフォルダー（hermes-agent）を別の場所へ移すと再実行で取得し直すことを表示する。",
     "「初期設定で用意するもの」の案内を実装に合わせた。MCSのパスワードは、初期設定の非表示の入力欄と専用Chromeのログイン画面の両方で本人が入力する。",
     "ローカルAIの起動を確認できずに止まったとき、待った秒数、ログの場所（data/mcs.log）、待つ秒数を指定する方法（MCS_INSTALL_LLM_WAIT_SECONDS）を表示する。",
-    "scripts/install_local.py: 導入先に設定がまだ無い（初回導入が途中）状態で別の版から実行した場合、導入先の install.sh で続きを行うコマンドを表示する。導入も版の変更もしない動作と終了コード2は変わらない。",
+    "初回導入が終わる前に別の版から scripts/install_local.py を実行すると、導入先の版を使うコマンドを表示し、何も変更せず終了コード2で止まります。表示するコマンドは --dry-run、--check-only、--preflight の指定を保ちます。Hermesの保存先を相対パスで指定した場合も、通常の導入と同じ場所を使います。",
     "scripts/install_local.py: 履歴を省いて取得した clone（--depth 1）どうしを、同じリモートから取得していれば同じプロジェクトと判定する。これまでは別のプロジェクトと表示していた。",
     "scripts/install_local.py: Ctrl-C で中断したとき、install.sh が再開方法を表示して終わるまで待つ。",
-    "mcs setup postinstall の修正依頼（agent-repair-brief.md）に、失敗した確認ごとの詳細表示コマンド（mcs setup check --require-accounts、mcs doctor --probe services --probe data）と理由の説明を加えた。初回収集の完了待ちのまま確認時間が切れたときは、専用ChromeでMCSにログイン済みかを確認するコマンド（mcs setup browser）を載せる。合否の条件は変えていない。",
+    "導入後の修正依頼（agent-repair-brief.md）には、失敗の理由と、PATH の設定前でも使えるコマンドを載せます。設定確認は ~/.local/bin/mcs setup check --require-accounts --offline、診断は ~/.local/bin/mcs doctor --probe services --probe data です。初回収集の待機時間が過ぎたときは、専用Chromeのログインを確認する ~/.local/bin/mcs setup browser を案内します。合否の条件は変わりません。",
     "独立動作で --no-llm を選んだ環境では、ローカルAIの常駐設定が無い注意が出なくなるため、ほかに注意が無ければ導入後の確認が正常終了する。",
     "既定の配置（ソースフォルダーが ~/.mcs）で、ローカルAIのモデル置き場 models/ が git の未追跡ファイルとして表示されないようにした。"
   ],

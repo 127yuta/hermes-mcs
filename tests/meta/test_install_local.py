@@ -122,7 +122,6 @@ def test_another_version_names_the_way_out_of_an_unfinished_first_install(home, 
     """A first install that stopped before saving settings has nothing the updater
     can work on: only the destination's own installer finishes it, so the refusal
     prints that exact command. A finished one still goes to the update guide."""
-    import shlex
     dest = home / ".mcs"
     subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
     if settings_saved:
@@ -131,14 +130,42 @@ def test_another_version_names_the_way_out_of_an_unfinished_first_install(home, 
     _git(source, "commit", "-qam", "newer fictional commit")
     assert install_local.main(["--mode", "standalone"], source=str(source)) == 2
     err = capsys.readouterr().err
-    commands = [row for row in err.splitlines() if row.startswith("  sh ")]
+    commands = [row for row in err.splitlines() if row.startswith("  ") and "install.sh" in row]
+    assert not (home / "install-ran").exists()
     if settings_saved:
         assert "導入済み" in err and not commands
     else:
         assert "初回導入の途中" in err
-        assert [shlex.split(row) for row in commands] == [
-            ["sh", str(dest.resolve() / "install.sh"), "--mode", "standalone"]]
+        command, = commands
+        subprocess.run(["sh", "-c", command], cwd=source, check=True)
+        here, cwd, args = _ran(home)
+        assert Path(here) == Path(cwd) == dest.resolve() and args == "--mode standalone"
+
+
+@pytest.mark.parametrize("flag", ["--dry-run", "--preflight", "--check-only", None])
+def test_resume_command_keeps_read_only_mode_and_relative_hermes_location(home, source, monkeypatch, capsys, flag):
+    # The only installer these commands can reach is this fixture's argument recorder.
+    (source / "install.sh").write_text('printf "%s\\n" "$PWD" "$MCS_ROOT" "$@" > "$HOME/install-ran"\n')
+    _git(source, "commit", "-qam", "record the synthetic command")
+    dest = home / "permanent source"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    (source / "README").write_text("synthetic newer checkout")
+    _git(source, "commit", "-qam", "a newer version")
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("MCS_ROOT", ".mcs")
+    args = (["--dry-run"] if flag == "--dry-run" else []) + ["--mode", "hermes", "relative 'work' folder"]
+    if flag and flag != "--dry-run":
+        args.append(flag)
+    assert install_local.main(["--dest", str(dest), *args], source=str(source)) == 2
     assert not (home / "install-ran").exists()
+    err = capsys.readouterr().err
+    assert ("確認だけ" in err) == bool(flag)
+    command, = [row for row in err.splitlines() if row.startswith("  ") and "install.sh" in row]
+    subprocess.run(["sh", "-c", command], cwd=home, check=True)
+    cwd, data_root, *received = _ran(home)
+    assert Path(cwd).resolve() == dest.resolve()
+    assert Path(data_root) == home / ".mcs"
+    assert received == args
 
 
 def test_history_less_clones_of_one_project_are_not_called_another_project(home, source, tmp_path, capsys):
