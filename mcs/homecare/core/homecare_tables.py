@@ -140,6 +140,8 @@ BACKUP_TABLES = {
     "patient_absences": 8,
     "patient_locations": 3,
     "facilities": 5,
+    "document_versions": 60,
+    "document_provisions": 60,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -147,7 +149,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions", "document_provisions", "document_sessions", "document_versions", "documents",
+    "developer_links", "developer_sessions", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",
