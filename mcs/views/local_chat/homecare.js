@@ -2890,7 +2890,9 @@ async function initHomecare() {
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || !keepInput && (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
+      // Switching the operator also rebuilds the shared messages and tasks, including open editors.
+      const rebuild = !keepInput && ["office", "visits", "collab"].includes(hc.mode);
+      if (reloadPatient || rebuild && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

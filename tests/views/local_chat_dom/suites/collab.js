@@ -1035,6 +1035,225 @@ async function checkFeedDetailNavigation(run) {
   }
 }
 
+async function checkCollabCardEditing(run) {
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+    collabChanged: sandbox.collabChanged};
+  const state = run("collabState"), before = {...state};
+  const host = document.createElement("div");
+  const button = (node, label) => node.querySelectorAll("button").find(b => content(b).trim() === label);
+  const submit = form => form.onsubmit({preventDefault() {}});
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    for (const kind of ["message", "reply", "task"]) {
+      const task = kind === "task", section = task ? "tasks" : "messages";
+      const reply = id => ({message_id: id, parent_id: id === 77 ? null : 77, author_staff_id: 1, body: "合成返信" + id,
+        version: 1, created_at: 1793491200});
+      const row = {title: "合成の記録", version: 1, priority: "normal", ...(task
+        ? {task_id: 88, status: "in_progress", assignee_staff_id: 1, detail: "合成詳細", comments: [],
+          checklist: [{id: 1, text: "合成手順", done: false}], checklist_total: 1, checklist_done: 0}
+        : {...reply(77), channel: "general", body: "合成本文", replies: [reply(78), reply(79)]})};
+      Object.assign(state, {tab: section, focusId: null});
+      run("resetMessageFilters(); resetTaskFilters()");
+      const writes = [], reviews = [];
+      let readBack, finish, reads = 0, discard = false;
+      sandbox.reviewAction = async options => {reviews.push(options.title); return discard;};
+      sandbox.api = async path => {
+        if (path === "hc/" + section) return {items: [row], counts: {}};
+        if (path === "hc/" + (task ? "task" : "message")) {
+          if (++reads === 1) await new Promise(resolve => {readBack = resolve;});
+          return {record: {...row, bookmarked: true}};
+        }
+        return {};
+      };
+      sandbox.hcPost = (op, body, options) => {
+        writes.push(op);
+        if (op === "bookmark.toggle") return Promise.resolve({bookmarked: true});
+        return new Promise((resolve, reject) => {finish = {op, body, resolve, reject, options};});
+      };
+      await run("mountCollabFeed")(host, section);
+      const card = () => host.querySelector(".feed-card");
+      const editor = () => card().querySelector(".collab-edit-form");
+      const edit = () => button(kind === "reply" ? card().querySelector(".collab-reply-actions")
+        : task ? card() : card().querySelector(".collab-message-extras"), "編集").onclick();
+      const change = async () => {
+        await edit();
+        const form = editor();
+        const text = form.querySelector("textarea");
+        text.value = "合成の変更";
+        text.dispatchEvent(new StubEvent("input", {bubbles: true}));
+        return form;
+      };
+      // A bookmark read can return during a later edit. Only an accepted cancel may apply it.
+      const pending = button(card(), "しおり").onclick();
+      await tick();
+      const original = await change();
+      readBack();
+      await pending;
+      assert.equal(editor(), original);
+      await button(original, "キャンセル").onclick();
+      assert.equal(editor(), original);
+      assert.equal(original.querySelector("textarea").value, "合成の変更");
+      discard = true;
+      await button(original, "キャンセル").onclick();
+      assert.equal(editor(), null);
+      assert.deepEqual(reviews, ["未保存の入力があります", "未保存の入力があります"]);
+      assert.ok(button(card(), "しおり解除"));
+      assert.equal(reads, 1, "cancelling reuses the latest record");
+      const form = await change();
+      await button(card(), "しおり解除").onclick();
+      assert.equal(editor(), form);
+      assert.match(content(form.querySelector(".feed-edit-hint")), /保存.*キャンセル/);
+      if (kind === "reply") {
+        button(card().querySelectorAll(".collab-reply-actions")[1], "編集").onclick();
+        assert.equal(card().querySelectorAll(".collab-edit-form").length, 1);
+        assert.equal(editor(), form);
+      }
+      assert.deepEqual(writes, ["bookmark.toggle"]);
+      const controls = form.querySelectorAll("input, textarea, select, button");
+      const locked = controls.map(field => Boolean(field.disabled));
+      const first = submit(form);
+      assert.ok(controls.every(field => field.disabled));
+      assert.equal(form.getAttribute("aria-busy"), "true");
+      submit(form);
+      assert.deepEqual(writes, ["bookmark.toggle", task ? "task.update" : "message.update"]);
+      finish.reject(new Error("合成の保存失敗"));
+      await first;
+      assert.equal(editor(), form);
+      assert.equal(form.querySelector("textarea").value, "合成の変更");
+      assert.deepEqual(controls.map(field => Boolean(field.disabled)), locked);
+      assert.ok(sandbox.hasEditors(form));
+      assert.notEqual(form.getAttribute("aria-busy"), "true");
+      const second = submit(form);
+      assert.equal(finish.op, task ? "task.update" : "message.update");
+      assert.equal(finish.body.values[task ? "detail" : "body"], "合成の変更");
+      const record = {...(kind === "reply" ? row.replies[0] : row), ...finish.body.values, version: 2, bookmarked: true};
+      if (finish.options.verify) assert.ok(finish.options.verify({record}));
+      finish.resolve({record});
+      await second;
+      assert.equal(editor(), null);
+      assert.ok(!sandbox.hasEditors(form));
+      await edit();
+      const next = editor();
+      assert.equal(next.querySelector("textarea").value, "合成の変更");
+      assert.equal(reads, 1, "the confirmed edit needs no second detail read");
+      if (kind !== "reply") assert.match(content(host.querySelector(".feed-row")), /合成の変更/);
+      const again = submit(next);
+      assert.equal(finish.body.values.version, 2, "re-editing uses the returned version");
+      finish.reject(new Error("合成の保存失敗"));
+      await again;
+      await button(next, "キャンセル").onclick();
+      if (task) {
+        // Adding a step and saving a title must never overwrite the newly saved step.
+        const add = card().querySelector(".collab-check-add");
+        add.querySelector("input").value = "追加手順";
+        const adding = submit(add);
+        await tick();
+        const opening = edit();
+        assert.equal(editor(), null, "editing waits for a pending step");
+        const toggle = card().querySelector(".collab-check-item").querySelector("input");
+        toggle.checked = true;
+        const toggling = toggle.onchange();
+        await tick();
+        assert.equal(finish.op, "task.update", "toggling waits for the step add receipt");
+        assert.equal(finish.body.values.version, 2);
+        const added = {...record, version: 3, checklist_total: 2,
+          checklist: [...record.checklist, {id: 2, text: "追加手順", done: false}]};
+        finish.resolve({record: added});
+        await adding;
+        await tick();
+        assert.equal(editor(), null);
+        assert.equal(finish.op, "task.toggle-check");
+        assert.equal(finish.body.version, 3);
+        const checked = {...added, version: 4, checklist_done: 1,
+          checklist: [{...added.checklist[0], done: true}, added.checklist[1]]};
+        finish.resolve({record: checked});
+        await toggling;
+        await opening;
+        if (!editor()) await edit();
+        const current = editor();
+        current.querySelector('[name="title"]').value = "変更後の件名";
+        const saving = submit(current);
+        assert.equal(finish.body.values.version, 4);
+        assert.deepEqual(Array.from(finish.body.values.checklist, step => [step.text, step.done]),
+          [["合成手順", true], ["追加手順", false]]);
+        finish.resolve({record: {...checked, title: "変更後の件名", version: 5}});
+        await saving;
+      }
+    }
+  } finally {
+    host.remove();
+    Object.assign(state, before);
+    Object.assign(sandbox, previous);
+  }
+}
+
+async function checkCollabPinDuringEdit(run) {
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+    collabChanged: sandbox.collabChanged};
+  const state = run("collabState"), before = {...state};
+  const host = document.createElement("div");
+  const action = (node, label) => node.querySelectorAll("button").find(b => content(b).trim() === label);
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    sandbox.reviewAction = async () => true;
+    for (const [save, duringRead] of [[false, false], [true, false], [false, true]]) {
+      Object.assign(state, {tab: "messages", focusId: null});
+      run("resetMessageFilters()");
+      const row = id => ({message_id: id, title: "合成の連絡" + id, body: "合成本文", author_staff_id: 1, channel: "general",
+        replies: [], priority: "normal", version: 1, created_at: 1793491200});
+      const target = row(52);
+      let finish, current = row(51), pinned = false, reads = 0;
+      sandbox.api = async path => {
+        if (path !== "hc/messages") return {};
+        if (++reads === 2 && duringRead) await new Promise(resolve => {finish = resolve;});
+        return {items: pinned ? [{...target, pinned: true, version: 2}, current] : [current, target]};
+      };
+      sandbox.hcPost = async (op, body) => {
+        if (op === "message.pin") {
+          if (!duringRead) await new Promise(resolve => {finish = resolve;});
+          pinned = true;
+          return {record: {message_id: 52, pinned: true, version: 2}};
+        }
+        assert.equal(op, "message.update");
+        current = {...current, ...body.values, version: 2};
+        return {record: current};
+      };
+      await run("mountCollabFeed")(host, "messages");
+      const rows = () => host.querySelectorAll(".feed-row");
+      rows()[1].onclick();
+      const operation = action(host, "ピン留め").onclick();
+      await tick();
+      rows()[0].onclick();
+      action(host, "編集").onclick();
+      const form = host.querySelector(".collab-edit-form");
+      const input = form.querySelector("textarea");
+      input.value = "入力を保護";
+      input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+      finish();
+      await operation;
+      assert.equal(host.querySelector(".collab-edit-form"), form);
+      assert.equal(input.value, "入力を保護");
+      const beforeClose = duringRead ? 2 : 1;
+      assert.equal(reads, beforeClose);
+      if (save) await form.onsubmit({preventDefault() {}});
+      else await action(form, "キャンセル").onclick();
+      await tick();
+      assert.equal(reads, beforeClose + 1, "refresh the order once after the edit ends");
+      assert.match(content(rows()[0]), /合成の連絡52/);
+      assert.equal(host.querySelector(".collab-msg-card").dataset.messageId, "51");
+      if (save) assert.match(content(rows()[1]), /入力を保護/);
+      rows()[0].onclick();
+      assert.ok(action(host, "ピン解除"));
+    }
+  } finally {
+    host.remove();
+    Object.assign(state, before);
+    Object.assign(sandbox, previous);
+  }
+}
+
 async function checkFeedWriteOrder(run) {
   const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
   const state = run("collabState"), previous = {...state};
@@ -1430,6 +1649,8 @@ async function checkTenantCollabAndNotifications() {
     checkComposerRecipients(run);
     await checkComposerPatientLookup(run);
     await checkCollabWriteSafety(run);
+    await checkCollabCardEditing(run);
+    await checkCollabPinDuringEdit(run);
     await checkFeedWriteOrder(run);
     checkTaskFilterCombinations(run);
     await checkCollabSearchConsistency(run);
@@ -3252,13 +3473,44 @@ async function checkTenantCollabAndNotifications() {
       await tick();
     }
     // Use the account menu's change handler. A late result and an old query belong to the first operator.
-    const choose = async id => {
+    const choose = async (id, expected = id) => {
       const select = document.getElementById("hc-actor");
       select.value = String(id);
       await select.onchange();
       await tick();
-      assert.equal(run("hc.actor"), id);
+      assert.equal(run("hc.actor"), expected);
+      assert.equal(String(select.value), String(expected));
     };
+    const previousReview = sandbox.reviewAction;
+    try {
+      for (const [section, actor, next] of [["messages", 2, 1], ["tasks", 1, 2]]) {
+        const row = {title: "合成の記録", priority: "normal", version: 1, ...(section === "messages"
+          ? {message_id: 80, channel: "general", author_staff_id: actor, body: "合成本文", created_at: 1793491200}
+          : {task_id: 81, status: "open", assignee_staff_id: actor, checklist: [], comments: []})};
+        sandbox.api = async (kind, params) => ({items: kind === "hc/" + section && params.actor === actor ? [row] : [],
+          counts: {}, new_items: [], next_before: null});
+        await run('setScreen("collab", {section: "' + section + '"})');
+        await tick();
+        const card = panelView.querySelector(".feed-card");
+        await findBtn(card, "編集").onclick();
+        const input = card.querySelector(".collab-edit-form").querySelector("textarea");
+        input.value = "合成の未保存入力";
+        input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+        let discard = false;
+        const decisions = [];
+        sandbox.reviewAction = async options => {decisions.push(options.title); return discard;};
+        await choose(next, actor);
+        assert.equal(panelView.querySelector(".collab-edit-form").querySelector("textarea"), input);
+        assert.equal(input.value, "合成の未保存入力");
+        discard = true;
+        await choose(next);
+        assert.deepEqual(decisions, ["未保存の入力があります", "未保存の入力があります"]);
+        assert.ok(!panelView.querySelectorAll("textarea").includes(input));
+        assert.equal(panelView.querySelector(".collab-edit-form"), null);
+      }
+    } finally {
+      sandbox.reviewAction = previousReview;
+    }
     const feedSearchInput = () => panelView.querySelector(".collab-search-form").querySelector("input");
     const lookups = [];
     let release;
