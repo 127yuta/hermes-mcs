@@ -836,7 +836,7 @@ async function checkDocumentPrintRecordsThenOpens() {
     const shown = synthetic({status: "correcting", confirmed_version: 1, version: 4});
     h.routes["hc/document-version"] = () => ({record: h.version({status: "correcting", version: 4})});
     h.write = async (op, body) => ({record: {...h.version({status: "correcting", version: 4}), output_id: 7}});
-    const box = run("documentPrint")(shown, {load: () => {}});
+    const box = run("documentPrint")(shown);
     document.body.append(box);
     await button(box, "印刷内容を確認").onclick();
     await settle();
@@ -859,7 +859,7 @@ async function checkDocumentPrintRecordsThenOpens() {
     // A version that is no longer the latest is not offered for printing.
     h.routes["hc/document-version"] = () => ({record: h.version({current: false})});
     const posts = h.posts.length;
-    const fresh = run("documentPrint")(shown, {load: () => {}});
+    const fresh = run("documentPrint")(shown);
     document.body.append(fresh);
     await button(fresh, "印刷内容を確認").onclick();
     await settle();
@@ -1152,8 +1152,9 @@ async function checkCorrectionSurvivesPrintReadBack() {
     h.write = async () => {throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});};
     const box = await open(h);
     const output = box.querySelector(".document-delivery");
-    assert.match(content(output), /確定の/);
-    assert.doesNotMatch(content(output), /下書き10mg|下書き\s+10mg/);
+    const excerpt = content(output.querySelector(".document-checks"));
+    assert.match(excerpt, /確定の\s+10mg/);
+    assert.doesNotMatch(excerpt, /下書き/);
     type(box, "observed", "合成の未保存の訂正");
     await button(box, "印刷内容を確認").onclick();
     await button(output, "画面を読み直す").onclick();
@@ -1245,7 +1246,7 @@ async function checkEarlierVersionsAreReadOnly() {
     assert.deepEqual(h.printed, []);
     part.remove();
 
-    const single = run("documentDelivery")(synthetic({status: "confirmed", confirmed_version: 1, version: 3}), {load: () => {}});
+    const single = run("documentDelivery")(synthetic({status: "confirmed", confirmed_version: 1, version: 3}));
     document.body.append(single);
     await settle();
     assert.equal(find(single, node => node.className === "document-earlier"), null);
