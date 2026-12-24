@@ -18,18 +18,24 @@ MAX_COMPARISONS = 2_000_000
 # clinical_scope.source_axes に渡す規則の版。
 AXIS_VERSION = 12
 
-# 文末の記号。clinical_scope が文の区切りと読む記号と同じ。
-_MARKS = "。！？!?;；"
-_OPENERS, _CLOSERS = "「『（(【［[〔〈《｢“‘", "」』）)】］]〕〉》｣”’"
-_NESTING = re.compile(f"[{re.escape(_OPENERS + _CLOSERS + _MARKS)}\n]")
+# 文末の記号。; と ； は項目と値の区切りにも使われるので、文末とは読まない。その前後で切った引用は文の一部になる。
+_MARKS = "。！？!?"
+# 括弧と引用符の組（開き → 閉じ）。種類ごとに数え、全角と半角は別の種類として扱う。
+_PAIRS = dict(zip("「『（(【［[〔〈《｢“‘〝｛{〖〘〚«‹", "」』）)】］]〕〉》｣”’〟｝}〗〙〛»›"))
+_CLOSES = {close: opened for opened, close in _PAIRS.items()} | {"〞": "〝"}
+_NESTING = re.compile(f"[{re.escape(''.join((*_PAIRS, *_CLOSES, _MARKS)))}\n]")
+# 文末のすぐ後ろに続くと、前の文への注記と読める括弧。
+_NOTES = "（(［[〔"
 # 以下の正規表現は、書き方をそろえて括弧の中の記号を隠した写し（_canonical と _outline）に掛ける。
-_SENTENCE = re.compile(rf"([^{_MARKS}\n ](?:[^{_MARKS}\n]*[^{_MARKS}\n ])?) *([{_MARKS}]*)")
+_SENTENCE = re.compile(rf"([^{_MARKS}\n ](?:[^{_MARKS}\n]*[^{_MARKS}\n ])?)([ {_MARKS}]*)")
 _BREAK = re.compile(rf"[{_MARKS}\n]")
-# 引用のすぐ後ろ。空白をはさんで続く文末の記号まで。
-_AFTER = re.compile(rf" *([{_MARKS}]*)")
+# 引用のすぐ後ろに続く、文末の記号と空白。
+_AFTER = re.compile(rf"[ {_MARKS}]*")
 _NOTHING_BELOW = re.compile(r"[ \n]*\Z")
 # 文末の記号で終わらない行の終わり。
 _OPEN_LINE = re.compile(rf"[^{_MARKS}\n ] *$", re.M)
+# 「見出し：」の区切り。数字にはさまれたコロン（時刻、比）は見出しと読まない。
+_LABEL = re.compile(r"(?<![0-9０-９])[:：]|[:：](?![0-9０-９])")
 _BLANK = re.compile(r"[^\S\n]")
 _HALFWIDTH = str.maketrans("｡､", "。、")
 _HIDDEN = "\0"
@@ -39,7 +45,7 @@ _NARROW = str.maketrans("０１２３４５６７８９．，", "0123456789.,")
 _NUMBER = re.compile(r"(?<![0-9])\.[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?")
 # 主体も時期も持たない1文字。手前の文面だけが決める読みを確かめるために、文の代わりに置く。
 _PROBE = "x"
-_CLOSED, _LINE, _CUT = "closed", "line", "cut"
+_CLOSED, _LINE, _FIELD, _CUT = "closed", "line", "field", "cut"
 
 
 @dataclass(frozen=True)
@@ -85,27 +91,34 @@ def _canonical(text):
 def _outline(text):
     """括弧の中の文末の記号を隠した、同じ長さの写し。文の区切りはこの写しで読む。
 
-    括弧の中の記号は文末と読まない。括弧は行をまたがないものとして、行ごとに数え直す。"""
-    out, depth, last = [], 0, 0
+    括弧の中の記号は文末と読まない。括弧は行をまたがないものとして、行ごとに数え直す。
+    閉じ括弧は、最後に開いた括弧と同じ種類のときだけ数える。箇条書きの「1)」が外側の「を閉じないようにする。"""
+    out, opened, last = [], [], 0
     for found in _NESTING.finditer(text):
         mark = found.group()
         if mark == "\n":
-            depth = 0
-        elif mark in _OPENERS:
-            depth += 1
-        elif mark in _CLOSERS:
-            depth = max(depth - 1, 0)
-        elif depth:
+            opened.clear()
+        elif mark in _PAIRS:
+            opened.append(mark)
+        elif mark in _CLOSES:
+            if opened and opened[-1] == _CLOSES[mark]:
+                opened.pop()
+        elif opened:
             out += text[last:found.start()], _HIDDEN
             last = found.end()
     return "".join(out) + text[last:]
 
 
+def _open_at(outline):
+    """記号で終わらない最初の行の終わり。無ければ末尾。"""
+    found = _OPEN_LINE.search(outline)
+    return found.end() if found else len(outline)
+
+
 def _read(body):
     """原文1つを、区切りを読む写し・記号で終わらない最初の行の終わり・照合の形と一緒に持つ。"""
     outline = _outline(body)
-    open_line = _OPEN_LINE.search(outline)
-    return (body, outline, open_line.end() if open_line else len(body), *fold_map(body))
+    return (body, outline, _open_at(outline), *fold_map(body))
 
 
 def _occurrences(sources, needle):
@@ -123,26 +136,39 @@ def _occurrences(sources, needle):
 
 
 def _before(outline, start, open_at):
-    """引用の手前の切れ目。文の途中なら _CUT、上に記号で終わらない行があれば _LINE、ほかは _CLOSED。"""
+    """文の手前の切れ目。文の途中なら _CUT、上に記号で終わらない行があれば _LINE、
+    同じ行の手前に「見出し：」があれば _FIELD、ほかは _CLOSED。"""
     lead = outline[:start].rstrip(" ")
     if lead and lead[-1] not in _MARKS and lead[-1] != "\n":
         return _CUT
     # 記号で終わらない行は見出しかもしれず、見出しは下の行すべてに掛かる。
-    return _LINE if open_at < start else _CLOSED
+    if open_at < start:
+        return _LINE
+    # 「見出し：」は、同じ行の後ろの文にも掛かることがある。
+    return _FIELD if _LABEL.search(outline, outline.rfind("\n", 0, start) + 1, start) else _CLOSED
 
 
 def _after(outline, end, asks):
-    """引用の後ろの切れ目と、文末の記号の後ろの位置。asks は値の側の文が疑問の記号で終わるかどうか。"""
-    tail = _AFTER.match(outline, end)
-    marks, stop = tail[1], tail.end()
+    """文の後ろの切れ目と、文末の記号の後ろの位置。asks は値の側の文が疑問の記号で終わるかどうか。"""
+    stop = _AFTER.match(outline, end).end()
+    marks, follows = outline[end:stop].strip(" "), outline[stop:stop + 1]
     if marks:
-        # 疑問の記号の有無が原文と違えば、まるごとの引用とみなさない。
-        return (_CLOSED if _asks(marks) == asks else _CUT), stop
-    if asks or stop < len(outline) and outline[stop] != "\n":
+        # 疑問の記号の有無が原文と違う引用と、文末のすぐ後ろに括弧の注記が続く引用は、まるごととみなさない。
+        return (_CUT if _asks(marks) != asks or follows and follows in _NOTES else _CLOSED), stop
+    if asks or follows not in ("", "\n"):
         return _CUT, stop
     if not _NOTHING_BELOW.match(outline, stop):
         return _LINE, stop  # 記号なしで行が終わり、下に行が続く。文が次の行へ続くかもしれない。
     return (_CUT if outline.endswith(_COMMAS, 0, end) else _CLOSED), stop
+
+
+def _placed(left, right):
+    """切れ目だけで決まる結果。文がまるごとで、見出しの下にも無ければ None。"""
+    if _CUT in (left, right):
+        return Finding("partial_sentence", held=True)
+    if _LINE in (left, right):
+        return Finding("unmarked_line", held=True)
+    return Finding("label_before", held=True) if left is _FIELD else None
 
 
 def _axes(text, at):
@@ -188,10 +214,9 @@ def _source_finding(sentence, asks, sources):
         # 否定が続くと分かるときだけ捨てる。None（分からない）は安全とは読まず、保留のままにする。
         if clinical_scope.source_polarity(body, start, limit.start() if limit else len(body), target_end=end) is True:
             return Finding("negation_cut")
-    if _CUT in (left, right):
-        return Finding("partial_sentence", held=True)
-    if _LINE in (left, right):
-        return Finding("unmarked_line", held=True)
+    placed = _placed(left, right)
+    if placed is not None:
+        return placed
     # 照合は空白を無視し、丸数字なども数字に直すので、数の並びは原文の書き方のまま比べ直す。
     if _figures(body[start:end]) != _figures(sentence):
         return Finding("digits_differ", held=True)
@@ -209,20 +234,22 @@ def excerpt(value, texts):
     if not bodies:
         return Finding("no_source")
     parts = [_canonical(part) for part in parts]
-    quoted = [(part, found) for part in parts for found in _SENTENCE.finditer(_outline(part))]
+    quoted = [(part, outline, _open_at(outline), found)
+              for part, outline in zip(parts, map(_outline, parts)) for found in _SENTENCE.finditer(outline)]
     if not quoted:  # 記号や空白だけの値は、何も引用していない
         return Finding("not_in_source")
     if len(quoted) * sum(map(len, bodies + parts)) > MAX_COMPARISONS:
         return Finding("source_too_large", held=True)
     sources = [_read(body) for body in bodies]
     seen, findings = {}, []
-    for part, found in quoted:
+    for part, outline, open_at, found in quoted:
         start, end = found.span(1)
         key = part[start:end], _asks(found[2])
         if key not in seen:  # 同じ文の繰り返しは、原文とは1回だけ突き合わせる
             seen[key] = _source_finding(*key, sources)
         findings.append(seen[key])
-        # 値の中でも、手前の文が後ろの文の主体か時期を決めていないこと。
+        # 値の中でも、文を見出しの下に置かず、手前の文が後ろの文の主体か時期を決めていないこと。
+        findings.append(_placed(_before(outline, start, open_at), _after(outline, end, key[1])[0]))
         if _context_enters(part, start, end, found.end()):
             findings.append(Finding("context_changed", held=True))
     return _worst(findings)

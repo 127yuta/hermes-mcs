@@ -13,6 +13,7 @@ PARTIAL = Finding("partial_sentence", held=True)
 CONTEXT = Finding("context_changed", held=True)
 LINE = Finding("unmarked_line", held=True)
 DIGITS = Finding("digits_differ", held=True)
+LABEL = Finding("label_before", held=True)
 
 
 def excerpt(value, *texts):
@@ -46,7 +47,7 @@ def test_sentences_from_several_sources_are_accepted_together():
     texts = (DISCHARGE, HEARSAY, PLANNED)
     assert excerpt(DISCHARGE + PLANNED, *texts) is None
     assert excerpt([DISCHARGE, HEARSAY], *texts) is None
-    assert excerpt("本人は退院していません\n来週は採血の予定", *texts) is None
+    assert excerpt("本人は退院していません。\n来週は採血の予定", *texts) is None
 
 
 def test_a_quote_that_drops_the_negation_is_refused():
@@ -159,6 +160,47 @@ def test_lines_that_all_end_with_a_sentence_mark_are_sentences(monkeypatch):
     assert excerpt(body, body) is None
 
 
+@pytest.mark.parametrize("value,texts,found", [
+    ("家族歴\n糖尿病。", ("家族歴", "糖尿病。"), LINE), ("来週の予定\n採血", ("来週の予定", "採血"), LINE),
+    ("本人は退院していません\n来週は採血の予定", (DISCHARGE, PLANNED), LINE),
+    ("前回：発熱あり。咳あり。", ("前回：発熱あり。", "咳あり。"), LABEL),
+])
+def test_a_value_cannot_put_a_sentence_under_a_heading_of_its_own(value, texts, found):
+    """原文を1行ずつ別に渡しても、値の中で、ある行をほかの行の見出しにできない。行ごとの値は並びで渡す。"""
+    assert excerpt(value, *texts) == found
+
+
+@pytest.mark.parametrize("value,source", [
+    ("糖尿病。", "既往：脳梗塞。糖尿病。"), ("糖尿病。", "主訴：発熱。既往：脳梗塞。糖尿病。"),
+    ("咳あり。", "前回:発熱あり。咳あり。"), ("点滴。", "主訴：発熱。来週の予定：採血。点滴。"),
+])
+def test_a_label_earlier_on_the_line_holds_the_quote(value, source):
+    """「見出し：」は、同じ行の後ろの文にも掛かることがある。見出しの語を見分けられなくても保留にする。"""
+    assert excerpt(value, source) == LABEL
+
+
+def test_a_colon_that_is_not_a_label_before_the_quote_does_not_hold_it():
+    assert excerpt("体温は36.5℃です。", "10:30に訪問。体温は36.5℃です。") is None  # 時刻のコロン
+    assert excerpt("既往：脳梗塞。", "既往：脳梗塞。糖尿病。") is None  # 見出しごと引用した文
+    assert excerpt("体温：36.5℃。", "体温：36.5℃。") is None
+
+
+def test_a_semicolon_does_not_end_a_sentence():
+    """; と ； は項目と値の区切りにも使われる。その前後で切った引用は、文の一部として保留にする。"""
+    assert excerpt("疼痛", "疼痛；なし。") == PARTIAL
+    assert excerpt("発熱。", "母；発熱。") == PARTIAL
+    assert excerpt("合成の記録1;", "合成の記録1; 合成の記録2。") == PARTIAL
+    assert excerpt("疼痛；なし。", "疼痛；なし。") is None
+
+
+def test_a_note_or_a_mark_right_after_the_sentence_holds_the_quote():
+    """文末のすぐ後ろに括弧の注記が続く文と、空白をはさんで疑問の記号が続く文は、まるごとの引用とみなさない。"""
+    assert excerpt("発熱あり。", "発熱あり。（母のこと）") == PARTIAL
+    assert excerpt("発熱あり。", "発熱あり。 (母のこと)") == PARTIAL
+    assert excerpt("本人は退院しました。", "本人は退院しました。 ？") == PARTIAL
+    assert excerpt("訪問した。", "訪問した。「調子はよい」と話された。") is None  # かぎ括弧で始まる次の文は注記と読まない
+
+
 def test_a_text_that_ends_with_a_comma_is_not_a_whole_sentence():
     assert excerpt("朝は合成の記録があり、", "朝は合成の記録があり、") == PARTIAL
     assert excerpt("朝は合成の記録があり､", "朝は合成の記録があり､ \n") == PARTIAL
@@ -178,6 +220,10 @@ def test_lines_joined_into_one_sentence_are_held(newline):
     ("薬は飲んでいる。", "「薬は飲んでいる。問題はない。」とは言っていない。"),
     ("合成の所見あり。", "（合成の所見あり。）は誤り。"), ("痛い。", "本人は「痛い。」と話した。"),
     ("本人は「痛い。", "本人は「痛い。つらい。」と話した。"), ("つらい。", "本人は「痛い。つらい。」と話した。"),
+    ("本人は「もう痛くない", "本人は「もう痛くない。」とは言っていません"), ("（右膝の痛みは軽減", "（右膝の痛みは軽減。）とは言えない"),
+    ("問題はない。", "〝薬は飲んでいる。問題はない。〟とは言っていない。"),
+    # 箇条書きの「1)」は、種類の違う外側の括弧を閉じない。
+    ("問題はない。", "「薬は1)朝食後に飲む。問題はない。」とは言っていない。"),
 ])
 def test_a_sentence_inside_brackets_is_a_part_of_the_sentence_around_it(value, source):
     """括弧の中の句点は文末と読まない。括弧の外に、打ち消しや伝聞が続くことがある。"""
@@ -238,7 +284,7 @@ def test_the_subject_or_time_of_an_earlier_sentence_does_not_leak_into_the_quote
     family = "長女は発熱している。"
     assert excerpt("食欲がない。", family + "食欲がない。") == CONTEXT
     assert excerpt("嘔吐あり、本人は発熱なし。", family + "嘔吐あり、本人は発熱なし。") == CONTEXT  # 文末の主体は本人でも
-    assert excerpt("糖尿病。", "既往：脳梗塞。糖尿病。") == CONTEXT
+    assert excerpt("糖尿病。", "【既往】脳梗塞。糖尿病。") == CONTEXT
     assert excerpt("本人は平熱。", family + "本人は平熱。") is None  # 文頭で主体を書き直した文は、その文だけで読める
 
 
