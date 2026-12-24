@@ -73,6 +73,7 @@
 ## 4. canonical 証拠と患者 context 統合
 
 - `care_event_sources` の canonical 一律 `unconfirmed` を単に解除しない。借用 read snapshot 内で原文/revision/source_binding/患者 scope/権限/現契約/QC/bundle fp/保存 doc hash/audit PASS/投影一致/provider 証拠を既存共通経路で確認する。成功 fixture と各 1 要素損傷 negative を必須とする。
+- 修復の証明（所有者の決定 2026-12-24、#1332）: ローカルのモデルが修復した投稿は、同じ台帳の中で修復の記録どうしが矛盾しないことまでを証明とする。外部の受領記録は求めない。修復していないローカルの抽出と同じ基準である。応答を保存する前の版で修復した投稿は証明できないため、対象外のままにし、証跡を後から作らない。クラウドのモデルが修復した投稿には、受領記録との照合を引き続き求める。
 - canonical が存在するのに良好な旧 local へ fallback しない。新 detail へ旧 audit を流用せず、内部 contract/hash は候補固定時に正直に更新し、public 1.0 は不変。
 - 読取経路は `semantic_extraction.rebuild_facts_v2_cached`（no model/preflight dispatch・writes・TX ownership の既存関数）、`semantic_publication.reproject_doc`、`_member_bundle`、`_projection_provenance` を再利用し、新しい resolver を乱立させない。実 call graph と synthetic no-write/no-call で証明する。
 - `views.patient_context_view`/`notify_views` の既存「経過タイムライン」を拡張し、care_events 別表示と同じ原資料 projection を共有する。「患者さんの全体像」に事業所別『記録上の介入状況』と timeline 導線、previsit にも関連直近イベントを出す。timeline は既存背景/OCR 資料等を落とさず source identity で重複整理する。元 MCS リンクは既存 `project_url`/投稿参照 helper を使い、未実証 deep link を発明しない。本人専用・スコープ・全 transport 制限は維持する。

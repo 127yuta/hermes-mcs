@@ -841,8 +841,8 @@ FILES_BACKUP_DIR = os.path.join(HOME, "data", "backups", "homecare_files")
 HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
-def homecare_file_rows(path, deadline=None, *, active_only=False):
-    """Read attachment references from a home-care snapshot."""
+def homecare_file_rows(path, deadline=None):
+    """The (sha256, size) of every attachment a home-care ledger still shows; a withdrawn row names no content."""
     _check_backup_deadline(deadline)
     timeout = 5.0 if deadline is None else max(0.0, min(5.0, deadline - monotonic()))
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout)) as probe:
@@ -853,14 +853,17 @@ def homecare_file_rows(path, deadline=None, *, active_only=False):
             if versions is not None and versions["core"] < PATIENT_FILES_VERSION:
                 return []
             raise sqlite3.DatabaseError("missing patient_files")
-        query = "SELECT sha256,size FROM patient_files"
-        if active_only:
-            query += " WHERE withdrawn_at IS NULL"
-        return probe.execute(query).fetchall()
+        return probe.execute("SELECT sha256,size FROM patient_files WHERE withdrawn_at IS NULL").fetchall()
+
+
+def _files_digest(payload):
+    """Checksum heading a ``.files`` list. The prefix keeps lists that also named withdrawn rows from being
+    reused: they, and by an older version these, are read again from the copy once."""
+    return hashlib.sha256(b"active\n" + payload).hexdigest().encode("ascii")
 
 
 def _referenced_file_hashes(db_path, *, deadline=None):
-    """The ``{sha256: size}`` every patient_files row of one home-care copy names; ``None`` when unreadable.
+    """The ``{sha256: size}`` the attachments one home-care copy still shows; ``None`` when unreadable.
 
     Read once per copy and kept in a ``<copy>.files`` sidecar: the daily pass does not re-open
     a copy it already knows, and a copy whose sidecar is lost or malformed is simply read once more.
@@ -878,7 +881,7 @@ def _referenced_file_hashes(db_path, *, deadline=None):
         length = os.lstat(sidecar).st_size
         raw = read_regular_nofollow(sidecar, length, ValueError)
         header, separator, payload = raw.partition(b"\n")
-        if len(raw) == length and separator and header == hashlib.sha256(payload).hexdigest().encode("ascii"):
+        if len(raw) == length and separator and header == _files_digest(payload):
             known = {}
             for line in payload.decode("ascii").splitlines():
                 _check_backup_deadline(deadline)
@@ -909,7 +912,7 @@ def _referenced_file_hashes(db_path, *, deadline=None):
         if not valid_hash(sha) or type(size) is not int or size < 0 or referenced.setdefault(sha, size) != size:
             return None  # An incomplete inventory cannot authorize pruning.
     payload = "".join(f"{sha} {size}\n" for sha, size in sorted(referenced.items())).encode("ascii")
-    header = hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n"
+    header = _files_digest(payload) + b"\n"
     _check_backup_deadline(deadline)
     with suppress(OSError):
         atomic_write(sidecar, lambda out: out.write(header + payload), mode=0o600, tmp_prefix="files-", binary=True)
@@ -960,6 +963,8 @@ def _files_to_check(names, deadline):
 def daily_homecare_files_backup(*, deadline: float | None = None):
     """Copy the content files the newest home-care copy names, after the ledger copy; prune what no copy names.
 
+    Withdrawn content is pruned once no kept copy predates its withdrawal.
+
     Order is the point: the ledger copy is taken first, then the files, so a row in the copy never names
     content the copy side lacks.  Counts only — no names, titles or hashes leave this function.
     """
@@ -970,7 +975,7 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
                                   deadline, prune=True)
 
 
-def _backup_homecare_files(backups, deadline, *, prune, missing=None):
+def _backup_homecare_files(backups, deadline, *, prune):
     """Verify the last snapshot's content and optionally prune against all retained snapshots."""
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
     if not stat.S_ISDIR(os.lstat(FILES_BACKUP_DIR).st_mode):
@@ -995,8 +1000,6 @@ def _backup_homecare_files(backups, deadline, *, prune, missing=None):
                     counts["skipped_deadline"] = len(names) - index
                     counts["prune_skipped"] = 1
                     return counts
-                if outcome == "missing_source" and missing is not None:
-                    missing.add(sha)
                 counts[outcome] += 1
         _check_backup_deadline(deadline)
     except MaintenanceError as error:
@@ -1311,14 +1314,10 @@ def _homecare_copy_with_files(db_path, prefix, deadline):
     """Verified copy of a home-care ledger together with the content its live rows name, or no copy at all."""
     path = _stamped_copy(db_path, prefix, _valid_homecare, deadline)
     try:
-        missing = set()
-        counts = _backup_homecare_files([path], deadline, prune=False, missing=missing)
+        counts = _backup_homecare_files([path], deadline, prune=False)
         if counts["skipped_deadline"]:
             raise MaintenanceError("backup_deadline_exceeded")
-        if counts["unreadable_copies"] or counts["failed"]:
-            raise MaintenanceError("backup_files_failed")
-        # Cleanup leaves withdrawn rows behind. A later retention change cannot restore deleted bytes.
-        if missing and any(sha in missing for sha, _ in homecare_file_rows(Path(path), deadline, active_only=True)):
+        if counts["unreadable_copies"] or counts["failed"] or counts["missing_source"]:
             raise MaintenanceError("backup_files_failed")
     except BaseException as error:
         _remove_homecare_copy(path)
@@ -1430,13 +1429,13 @@ def missing_homecare_files(db_path: str) -> int:
             return False
         return stat.S_ISREG(found.st_mode) and found.st_size == size
     return sum(not (held(HOMECARE_FILES_DIR, sha, size) or held(FILES_BACKUP_DIR, sha, size))
-               for sha, size in set(homecare_file_rows(Path(db_path), active_only=True)))
+               for sha, size in set(homecare_file_rows(Path(db_path))))
 
 
 def restore_homecare_files(copy: str) -> int:
     """Return the content files ``copy`` names to the live store when they are gone; how many could not be found."""
     missing = 0
-    for sha, size in set(homecare_file_rows(Path(copy), active_only=True)):
+    for sha, size in set(homecare_file_rows(Path(copy))):
         try:
             homecare_content.read_verified(Path(HOMECARE_FILES_DIR), sha, size)
             continue
