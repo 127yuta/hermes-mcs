@@ -419,6 +419,15 @@ async function checkCareSearch() {
     const {box, input} = tool;
     const submit = () => box.querySelector("form").onsubmit({preventDefault() {}});
     const filters = box.querySelectorAll("select"), output = box.querySelector(".search-output");
+    // Reset stays in the toolbar as the result list scrolls and as reads replace its children.
+    const reset = box.querySelector(".search-controls").querySelector(".search-reset");
+    assert.ok(reset.hidden);
+    assert.match(reset.getAttribute("aria-label"), /すべての種類に戻る/);
+    const resetGroup = () => {
+      assert.equal(reset.hidden, false);
+      assert.equal(box.querySelector(".search-reset"), reset);
+      return reset.onclick();
+    };
     const choose = value => {filters[0].value = value; return filters[0].onchange();};
     sandbox.api = async (kind, options) => {
       assert.equal(kind, "search-all");
@@ -434,8 +443,11 @@ async function checkCareSearch() {
     assert.equal(reads[0].order, "relevance");
     assert.deepEqual(output.querySelectorAll(".search-group").map(g => g.getAttribute("aria-label")), ["タスク", "MCS投稿"]);
     assert.match(content(output), /10件一致/);
+    assert.equal(output.querySelector(".search-filter").getAttribute("aria-label"), "タスク 1件に絞り込む");
+    assert.equal(output.querySelector(".search-more").getAttribute("aria-label"), "MCS投稿の検索結果を一覧表示");
     const oldRow = output.querySelector(".search-hit");
     await choose("tasks");
+    assert.equal(reset.hidden, false);
     await oldRow.onclick();
     assert.equal(opened.length, 0);
     assert.equal(reads.length, 1); // A complete group needs no second request.
@@ -445,6 +457,8 @@ async function checkCareSearch() {
     await choose("chat");
     assert.equal(reads[1].limit, 100);
     await choose("all");
+    assert.ok(reset.hidden);
+    await reset.onclick();
     assert.equal(reads.length, 2);
     assert.match(content(output.querySelector(".search-count")), /2件一致/, "reuse the unchanged prefix with the new count");
     filters[1].value = "latest"; await filters[1].onchange();
@@ -469,12 +483,14 @@ async function checkCareSearch() {
     layout.fit();
     assert.equal(toggle.hidden, false);
     assert.match(content(toggle), /2種類を展開/);
+    assert.equal(toggle.getAttribute("aria-label"), "2種類を展開");
     toggle.onclick();
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(toggle.getAttribute("aria-label"), "折りたたむ");
     assert.ok(strip.classList.contains("is-expanded"));
     await strip.children[0].onclick();
     assert.equal(watching.size, 0);
-    await output.querySelector(".search-reset").onclick();
+    await resetGroup();
     assert.equal(watching.size, 1);
     assert.equal(reads.length, 3);
     const restored = output.querySelector(".search-types");
@@ -492,7 +508,7 @@ async function checkCareSearch() {
     await output.querySelector(".search-filter").onclick();
     assert.equal(output.scrollTop, 0);
     assert.equal(document.activeElement, filters[0]);
-    await output.querySelector(".search-reset").onclick();
+    await resetGroup();
     assert.equal(output.scrollTop, 80);
     assert.equal(output.querySelector(".search-filters").scrollLeft, 33);
     assert.equal(document.activeElement, output.querySelector(".search-filter"));
@@ -502,7 +518,7 @@ async function checkCareSearch() {
     output.scrollTop = 310;
     await output.querySelector(".search-more").onclick();
     assert.match(content(output.querySelector(".search-count")), /9件一致（上位2件を表示）/);
-    await output.querySelector(".search-reset").onclick();
+    await resetGroup();
     assert.equal(document.activeElement, output.querySelector(".search-more"));
     assert.equal(output.scrollTop, 310);
     assert.doesNotMatch(content(output.querySelector(".search-count")), /上位/);
@@ -524,7 +540,7 @@ async function checkCareSearch() {
       await submit();
       assert.match(content(output), /取り下げ前の抜粋/);
       await output.querySelector(".search-more").onclick();
-      await output.querySelector(".search-reset").onclick();
+      await resetGroup();
       assert.equal(allReads, 2);
       assert.doesNotMatch(content(output), /取り下げ前の抜粋/);
       assert.match(content(output), /受け取りの確認/);
@@ -550,6 +566,7 @@ async function checkCareSearch() {
     box.checkScope();
     finish(broad); await stale;
     assert.equal(input.value, "");
+    assert.ok(reset.hidden);
     assert.equal(output.querySelectorAll(".search-hit").length, 0);
     await oldActorResult.onclick();
     assert.equal(opened.length, 1);
@@ -592,7 +609,7 @@ async function checkCareSearch() {
     await retry.onclick();
     assert.deepEqual(attempts, [["範囲", "all", "relevance"], ["範囲", "tasks", "relevance"]]);
     assert.equal(output.querySelectorAll(".search-hit").length, 1);
-    await output.querySelector(".search-reset").onclick();
+    await resetGroup();
     assert.equal(document.activeElement, output.querySelector(".search-retry-kind"));
     assert.ok(output.querySelector(".search-coverage").open);
     await retry.onclick();  // Superseded rows cannot launch a new request.
@@ -600,7 +617,7 @@ async function checkCareSearch() {
     let finishRetry;
     sandbox.api = () => new Promise(resolve => {finishRetry = resolve;});
     const loading = document.activeElement.onclick();
-    await output.querySelector(".search-reset").onclick();
+    await resetGroup();
     finishRetry({items: [task], groups: [{source: "tasks", count: 1}]});
     await loading;
     assert.ok(output.querySelector(".search-coverage").open);
@@ -609,10 +626,16 @@ async function checkCareSearch() {
     await output.querySelector(".search-retry-kind").onclick();
     assert.ok(output.querySelector(".read-problem"));
     sandbox.api = async () => broad;
-    await output.querySelector(".search-reset").onclick();
+    await resetGroup();
     assert.equal(output.querySelectorAll(".search-hit").length, 2); // Fresh broad read, not the old timeout.
     input.value = "編集中"; input.oninput(); input.value = ""; input.oninput();
     assert.ok(output.querySelector(".search-guide"));
+    await choose("screens");
+    assert.ok(filters[1].disabled);
+    await resetGroup();
+    assert.ok(reset.hidden);
+    assert.equal(filters[1].disabled, false);
+    assert.equal(document.activeElement, input);
     input.value = "再検索";
     sandbox.api = async () => broad;
     await submit();
@@ -679,6 +702,7 @@ async function checkCareSearch() {
       return record(task, {...reply, comment_id: 44}, {...reply, excerpt: "再取得後の内容"});
     };
     await tool.resume(previousSearch);
+    assert.equal(reset.hidden, false);
     assert.deepEqual(conditions, [["受け取り", "tasks", "latest"]]);
     assert.equal(document.activeElement, output.querySelectorAll(".search-hit")[2]);
     assert.match(content(document.activeElement), /前回開いた結果[\s\S]*再取得後の内容/);
