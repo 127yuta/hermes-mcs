@@ -97,10 +97,13 @@ from update_services import (
     _gateway_restart_if_needed,
     _quiesce_for_mode,
     _restart_runtime_mode,
+    acknowledge_restart,
     care_board_held,
+    pending_restart,
     quiesce,
     restart_agents,
     restart_services,
+    resume_restart,
     start_care_board,
     take_care_board_failure,
 )
@@ -202,35 +205,37 @@ def _complete_done_bookkeeping(state: dict) -> int:
     cid = (applied[-1] or {}).get("command_id") if applied else None
     if cid:
         _record_executed(state, cid, "applied")
-    state["stages"] = []
+    pending_restart(state, applied[-1].get("sha") if applied else None)
     journal_store.save_state(STATE_PATH, state)
     _rotate_homecare_copies()
     _remove_marker()
     _report("resumed_done", "completed bookkeeping after crash")
     _enqueue_notice("[MCS] 中断された更新の後処理を完了しました", notice_code="recovery_completed")
-    _gateway_restart_if_needed(state)
-    return 0
+    return acknowledge_restart(state, STATE_PATH, _gateway_restart_if_needed(state))
 
 
-def _drop_reverted(state: dict, rollback: dict) -> None:
+def _drop_reverted(state: dict, rollback: dict) -> str | None:
     """A finished rollback removes the version it reverted from applied."""
     applied = state.get("applied") or []
     if applied and applied[-1].get("sha") == rollback.get("prev_sha"):
         journal_store.record_reverted(state, applied, time.time())
+        return applied[-1].get("tag") or "?"
+    return None
 
 
 def _finish_resumed(state: dict, applying: dict) -> int:
     """Record a resumed apply or rollback as complete and restart services."""
     if not _provider_recovery_ready():
         return 1
+    rollback_tag = None
     if applying.get("rollback"):
-        _drop_reverted(state, applying)
+        rollback_tag = _drop_reverted(state, applying) or ""
         result = "rolled_back"
     else:
         state.setdefault("applied", []).append(applying)
         result = "applied"
     state["applying"] = None
-    state["stages"] = []
+    pending_restart(state, applying.get("sha"), rollback_tag)
     state.pop("restore_consent", None)
     cid = applying.get("command_id")
     if cid:
@@ -244,8 +249,8 @@ def _finish_resumed(state: dict, applying: dict) -> int:
         "[MCS] 更新の中断を検出し、post-merge を完了しました", notice_code="recovery_completed")
     # recover_interrupted holds run.lock through this call, so the restart
     # may hand the notice off like apply and rollback do
-    restart_services(mcs_util.load_config(), applying.get("plugin_changed"), notice_handoff=True)
-    return 0
+    requested = restart_services(mcs_util.load_config(), applying.get("plugin_changed"), notice_handoff=True)
+    return acknowledge_restart(state, STATE_PATH, requested)
 
 
 def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None) -> int | str:
@@ -406,6 +411,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         if not applying and not stages:
             if not _provider_recovery_ready():
                 return 1
+            if "standalone_restart" in state:
+                return resume_restart(state, _head_sha(), STATE_PATH)
             _remove_marker()           # orphan marker — writer is dead
             return 0
         try:

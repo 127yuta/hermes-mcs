@@ -12,7 +12,7 @@ import notify_reconcile
 import notify_spool
 from ops_testkit import _git
 from test_mcs_recover import (
-    _applying, _consent, _mk_db, _rollback_state, gateway_restarts, rec,
+    _applying, _consent, _mk_db, _rollback_state, _standalone_recovery, gateway_restarts, rec,
 )
 
 __all__ = ["gateway_restarts", "rec"]
@@ -181,6 +181,8 @@ def test_compatible_schema_restore_reconciles_and_resumes(
     shutil.copy2(source, backup)
     consent = _consent(rec, live, backup)
     assert consent["backup_schema"] == ledger.SCHEMA_VERSION
+    # Recovery now requires a live host before it can acknowledge an independent restart.
+    host = _standalone_recovery(rec) if runtime_mode == "standalone" else None
     assert rec.recover() == 0
     assert calls == [True] and not Path(rec.mcs_recovery_core.MARKER_PATH).exists()
     assert rec.mcs_recovery_database._db_version(str(live)) == ledger.SCHEMA_VERSION
@@ -188,6 +190,12 @@ def test_compatible_schema_restore_reconciles_and_resumes(
     assert json.loads(Path(rec.mcs_recovery_core.STATE_PATH).read_text())["applying"] is None
     assert rec.mcs_recovery_core._load_state()["executed"]["cid-rb"]["result"] == "rolled_back"
     assert len(gateway_restarts) == (1 if runtime_mode == "hermes" else 0)
+    request = Path(rec.mcs_recovery_core.DATA, "standalone-restart.request")
+    if host:
+        assert json.loads(request.read_bytes())["generation"] == host["generation"]
+        assert request.stat().st_mode & 0o777 == 0o600
+    else:
+        assert not request.exists()
     witness = notify_spool.restore_pending(str(live.parent))
     assert witness is not None
     assert witness["phase"] == "restored" and witness["report_id"] == consent["report_id"]

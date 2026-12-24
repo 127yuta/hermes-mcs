@@ -4921,7 +4921,6 @@
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
     "rxConfirmation",
-    "rxConflictScope",
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
@@ -4948,6 +4947,7 @@
     "rxSourcePicker",
     "rxVisibleTime",
     "rxWrite",
+    "rxWriteScope",
     "sameDoSource"
    ],
    "needs": {
@@ -6727,10 +6727,12 @@
      "chip",
      "el",
      "fmt",
-     "kv"
+     "kv",
+     "readProblem"
     ],
     "app.js": [
      "api",
+     "listContinuation",
      "shell"
     ],
     "record_forms.js": [
@@ -6741,7 +6743,8 @@
      "guardForm",
      "hasEditors",
      "leaveEditors",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
     ],
     "meetings.js": [
      "scheduledPatientPicker"

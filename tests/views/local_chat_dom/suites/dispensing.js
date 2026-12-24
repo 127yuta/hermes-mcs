@@ -1,7 +1,7 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
-const {direct, whenPharmacy} = require("../registry");
+const {collected, direct, whenPharmacy} = require("../registry");
 
 async function openSchedule(root) {
   const schedule = find(root, node => node.tagName === "details" && content(node).includes("関連訪問と配達予定を変更"));
@@ -564,4 +564,244 @@ async function checkRegistrationLink() {
     assert.ok(button(history, label));
   } finally {sandbox.rxEntry = original;}
 }
-module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink))];
+const edit = (field, value) => {
+  field.value = value;
+  field.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+};
+async function withDispensingDraft(test) {
+  const run = code => vm.runInContext(code, sandbox);
+  const model = run("hc"), shell = run("shell"), prior = {...model};
+  const saved = {api: sandbox.api, hcMain: sandbox.hcMain, reviewAction: sandbox.reviewAction,
+    hcPost: sandbox.hcPost, readPatientRows: sandbox.readPatientRows};
+  const heading = shell.heading, root = document.createElement("div");
+  const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20",
+    kind: "regular", current_digest: "synthetic", priority: "normal", status: "open", step: "audit", version: 1,
+    started: false, events: [], workers: [2]};
+  const rx = id => ({patient_id: 17, prescription_id: id, issued_on: "2026-11-20", version: 3, lines: []});
+  const h = {root, model, row, rx, posts: [], reads: [], reviews: [], discard: false,
+    page: () => ({items: [rx(23), rx(24)], more: false}), write: () => ({record: {...row}})};
+  document.body.append(root);
+  try {
+    Object.assign(model, {actor: 1, scope: "all", enabled: true, readOnly: false, meta: {...model.meta, write_level: "clinical_confirm"},
+      staff: [{staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]}], patients: [], people: []});
+    shell.heading = () => {};
+    sandbox.hcMain = node => root.replaceChildren(node);
+    sandbox.readPatientRows = async () => [{patient_id: 17, name: "合成 花子", status: "active"}];
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board")) return {items: [{...row}]};
+      if (route.endsWith(".order")) return {record: {...row}, prescription: rx(row.prescription_id), allow_exception: false};
+      if (route.endsWith("/episodes")) return {items: []};
+      if (route.endsWith("/prescriptions")) {h.reads.push({...params}); return h.page(params.offset || 0);}
+      throw new Error("unexpected read " + route);
+    };
+    sandbox.reviewAction = async review => {
+      h.reviews.push(review);
+      return ["未保存の入力があります", "保存結果を確認しています"].includes(review.title) ? h.discard : true;
+    };
+    sandbox.hcPost = async (op, body) => {h.posts.push([op, body]); return h.write(body);};
+    run("showDispensingBoard()");
+    await settle();
+    h.detail = root.querySelector(".dispensing-detail");
+    h.create = async () => {
+      await button(root, "処方から起こす").onclick();
+      await settle();
+      const patient = h.detail.querySelector("select");
+      patient.value = "17";
+      patient.onchange();
+      await settle();
+    };
+    await test(h);
+  } finally {
+    for (const editor of sandbox.editingControls(root)) sandbox.trackEditor(editor, false);
+    root.remove();
+    shell.heading = heading;
+    Object.assign(sandbox, saved);
+    Object.assign(model, prior);
+  }
+}
+
+async function checkAuditDraft() {
+  await withDispensingDraft(async ({root, detail, row, posts, reviews, model}) => {
+    await root.querySelector(".dispensing-entry").onclick();
+    const results = detail.querySelectorAll(".cards").filter(item => item.tagName === "fieldset");
+    assert.equal(results.length, 5);
+    for (const item of results) {
+      const [result, person] = item.querySelectorAll("select");
+      edit(result, "done");
+      edit(person, "1");
+    }
+    row.started = true;
+    row.version++;
+    await button(detail, "始める").onclick();
+    await settle();
+    assert.equal(posts[0][1].action, "start");
+    assert.equal(posts[0][1].checks, undefined);
+    assert.match(reviews[0].description, /「完了」で記録/);
+    assert.equal(detail.querySelector(".cards").querySelector("select").value, "done", "starting must keep audit results");
+    assert.ok(sandbox.hasEditors(detail));
+    await button(detail, "一覧に戻る").onclick();
+    assert.equal(reviews.at(-1).title, "未保存の入力があります");
+    assert.equal(document.activeElement, results[0].querySelector("select"));
+    const schedule = await openSchedule(root), visit = schedule.querySelector("select"), day = schedule.querySelector("input");
+    visit.selectedOptions = [visit.children[0]];
+    day.validity = {valid: true};
+    edit(day, "2026-11-26");
+    await button(detail, "完了").onclick();
+    button(detail, "予定の変更に戻る").click();
+    assert.equal(document.activeElement, day);
+    row.due_on = day.value;
+    row.version++;
+    await button(schedule, "予定を保存").onclick();
+    assert.equal(posts[1][0], "pharmacy/dispensing.schedule");
+    assert.equal(detail.querySelector(".cards").querySelector("select").value, "done");
+    const review = sandbox.reviewAction;
+    sandbox.reviewAction = () => {model.meta.write_level = "nonclinical_write"; return true;};
+    await button(detail, "完了").onclick();
+    assert.equal(posts.length, 2, "lost permission during review");
+    assert.ok(sandbox.hasEditors(detail));
+    model.meta.write_level = "clinical_confirm";
+    sandbox.reviewAction = review;
+    row.step = "stapling";
+    row.version++;
+    await button(detail, "完了").onclick();
+    assert.equal(posts.length, 3);
+    assert.equal(posts[2][1].expected_version, 3);
+    assert.equal(Object.keys(posts[2][1].checks).length, 5);
+    assert.equal(posts[2][1].checks.patient.staff_id, 1);
+    assert.equal(reviews.at(-1).title, "監査を完了");
+    assert.equal(sandbox.hasEditors(detail), false);
+  });
+}
+
+async function checkOrderDraft() {
+  await withDispensingDraft(async h => {
+    await h.create();
+    const picker = h.detail.querySelector("select");
+    picker.value = "23";
+    await picker.onchange();
+    const editor = h.detail.querySelector(".record-actions"), visit = editor.querySelectorAll("select")[2];
+    visit.selectedOptions = [visit.children[0]];
+    let finish;
+    h.write = () => new Promise(resolve => {finish = () => resolve({record: {...h.row}});});
+    const sent = button(editor, "指図を作成").onclick();
+    await settle();
+    picker.value = "24";
+    await picker.onchange();
+    assert.equal(h.reviews.at(-1).title, "保存結果を確認しています", "unchanged defaults are still being saved");
+    assert.equal(picker.value, "23");
+    assert.equal(h.posts.length, 1);
+    finish();
+    await sent;
+    assert.equal(sandbox.hasEditors(h.root), false);
+  });
+  await withDispensingDraft(async h => {
+    await h.create();
+    const picker = h.detail.querySelector("select");
+    const pick = id => {picker.value = String(id); return picker.onchange();};
+    await pick(23);
+    const editor = h.detail.querySelector(".record-actions");
+    const priority = editor.querySelectorAll("select")[1], day = editor.querySelector("input");
+    edit(priority, "urgent");
+    edit(day, "2026-11-26");
+    await pick(24);
+    assert.equal(picker.value, "23", "declining a change keeps the selected prescription");
+    await button(h.root, "患者を選び直す").onclick();
+    assert.equal(h.detail.querySelector(".record-actions"), editor);
+    assert.equal(day.value, "2026-11-26");
+    assert.equal(document.activeElement, priority);
+    assert.equal(h.reviews.length, 2);
+    h.discard = true;
+    await pick(24);
+    assert.equal(picker.value, "24");
+    assert.notEqual(h.detail.querySelector(".record-actions"), editor);
+    assert.equal(h.detail.querySelector(".record-actions").querySelectorAll("select")[1].value, "normal");
+    assert.equal(sandbox.hasEditors(h.root), false);
+    assert.equal(h.posts.length, 0);
+    const selected = h.detail.querySelector(".record-actions"), visit = selected.querySelectorAll("select")[2];
+    visit.selectedOptions = [visit.children[0]];
+    edit(selected.querySelector("input"), "2026-12-01");
+    h.row.prescription_id = 24;
+    h.discard = false;
+    const save = button(selected, "指図を作成");
+    await Promise.all([save.onclick(), save.onclick()]);
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][1].prescription, 24);
+    assert.equal(h.posts[0][1].due_on, "2026-12-01");
+    assert.equal(h.reviews.at(-1).title, "調剤の指図を確認");
+    assert.equal(sandbox.hasEditors(h.root), false);
+    assert.ok(button(h.detail, "始める"));
+  });
+}
+
+async function checkOlderDispensingPrescriptions() {
+  await withDispensingDraft(async h => {
+    const skipped = Array.from({length: 20}, (_, i) => ({...h.rx(i + 30),
+      ...(i % 2 ? {voided_at: 1} : {lines: [{unreadable_direction: true}]})}));
+    let finish;
+    h.page = offset => offset ? new Promise(resolve => {finish = resolve;}) :
+      {items: skipped, more: true, history_revision: "40"};
+    await h.create();
+    const more = button(h.detail, "以前の処方を表示");
+    assert.doesNotMatch(content(h.detail), /起票できる処方がありません/);
+    assert.match(content(h.detail), /未取得/);
+    const pending = more.onclick();
+    await more.onclick();
+    assert.deepEqual(h.reads, [{patient: 17}, {patient: 17, offset: 20}]);
+    finish({items: [h.rx(23), h.rx(23)], more: true, history_revision: "40"});
+    await pending;
+    const picker = h.detail.querySelector("select");
+    assert.deepEqual(picker.options.map(option => option.value), ["", "23"]);
+    picker.value = "23";
+    await picker.onchange();
+    const day = h.detail.querySelector(".record-actions").querySelector("input");
+    edit(day, "2026-11-26");
+    h.page = () => {throw new Error("合成の読込エラー");};
+    await more.onclick();
+    assert.match(content(h.detail), /読み込めませんでした/);
+    h.page = () => ({items: [h.rx(23), h.rx(12)], more: false, history_revision: "40"});
+    await more.onclick();
+    assert.deepEqual(h.reads.slice(-2).map(params => params.offset), [22, 22]);
+    assert.deepEqual(picker.options.map(option => option.value), ["", "23", "12"]);
+    assert.equal(button(h.detail, "以前の処方を表示"), null);
+    assert.equal(picker.value, "23");
+    assert.equal(h.detail.querySelector(".record-actions").querySelector("input"), day);
+    assert.ok(sandbox.hasEditors(h.detail));
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+async function checkDispensingPageChanges() {
+  await withDispensingDraft(async h => {
+    let finish;
+    h.page = offset => offset ? new Promise(resolve => {finish = resolve;}) :
+      {items: [h.rx(23)], more: true, history_revision: "4"};
+    await h.create();
+    const more = button(h.detail, "以前の処方を表示"), picker = h.detail.querySelector("select");
+    const pending = more.onclick();
+    h.model.actor = 2;
+    finish({items: [h.rx(22)], more: true, history_revision: "4"});
+    await pending;
+    h.model.actor = 1;
+    assert.deepEqual(picker.options.map(option => option.value), ["", "23"]);
+    const mismatch = more.onclick();
+    finish({items: [{...h.rx(21), patient_id: 18}], more: true, history_revision: "4"});
+    await mismatch;
+    assert.match(content(h.detail), /照合できません/);
+    const changed = more.onclick();
+    finish({items: [h.rx(20)], more: false, history_revision: "5"});
+    await changed;
+    assert.match(content(h.detail), /処方歴が変わりました/);
+    assert.deepEqual(picker.options.map(option => option.value), ["", "23"]);
+    await button(h.detail, "もう一度読み込む").onclick();
+    const stale = button(h.detail, "以前の処方を表示").onclick();
+    await button(h.detail, "患者を選び直す").onclick();
+    finish({items: [h.rx(19)], more: false, history_revision: "4"});
+    await stale;
+    assert.match(content(h.detail), /患者を探す/);
+    assert.doesNotMatch(content(h.detail), /処方 19/);
+  });
+}
+
+module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
+  ...[checkAuditDraft, checkOrderDraft, checkOlderDispensingPrescriptions, checkDispensingPageChanges]
+    .map(check => whenPharmacy(collected(check.name, check)))];
