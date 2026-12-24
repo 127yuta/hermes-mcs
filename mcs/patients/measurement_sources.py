@@ -120,10 +120,10 @@ def _vitals(message, doc, ref, verified, *, patient_name=None):
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches, uncertain = _readings(folded, key, _vital_matches(folded, key, value), patient_name=patient_name)
-        match = matches[0] if len(matches) == 1 else None
+        readings = _readings(folded, key, _vital_matches(folded, key, value), patient_name=patient_name)
+        match, uncertain = readings[0] if len(readings) == 1 else (None, True)
         if match:
-            span = vital_evidence_span(folded, *match.span())
+            span = vital_evidence_span(folded, *match.span(), patient_name=patient_name)
             quote = body[slice(*span)]
             subject, period = source_axes(folded, *match.span(), patient_name=patient_name, dated_vital=True)
             date_value = clinical_dates.measurement_day(quote)
