@@ -1,0 +1,188 @@
+"""合成の処方提案と疑義照会。伝達事務と確定を分け、処方の原文を保存する。"""
+import json
+
+import pytest
+
+import homecare_api
+import homecare_links
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_api
+import pharmacy_inquiries
+import pharmacy_prescriptions as rx
+from rx_testkit import line
+
+SENT = "2026-12-10T09:00"
+ANSWER = {"answered_at": "2026-12-10T10:00", "answer": "合成の回答", "answer_source": "合成医に電話で確認"}
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = kit.connect(tmp_path / "ledger.db")
+    pharmacist = kit.first_staff(db)["staff_id"]
+    clerk = kit.staff(db, pharmacist)["staff_id"]
+    a, b = [kit.patient(db, pharmacist, name=name)["patient_id"] for name in ("合成 甲", "合成 乙")]
+    homecare_links.link(db, a, 11, actor=pharmacist)
+    homecare_links.link(db, b, 12, actor=pharmacist)
+    yield db, pharmacist, clerk, a, b
+    db.close()
+
+
+def draft(patient, **values):
+    return {"patient_id": patient, "kind": "proposal", "category": "residual", "target_drug": "合成薬A",
+            "content": "合成の提案", "rationale": "合成の検討", "to_whom": "合成医", "channel": "phone", **values}
+
+
+def write(db, actor, op, row=None, *, allowed=None, session=True, **body):
+    if row:
+        body.update(id=row["inquiry_id"], expected_version=row["version"])
+    context = {"staff_id": actor if session else None, "auth_method": "session" if session else "none",
+               "resident": session}
+    return homecare_api.write(db, "pharmacy/inquiry." + op, {"actor": actor, **body},
+                              registry=kit.REGISTRY, allowed=allowed, actor_context=context)["record"]
+
+
+def prescription(db, actor, patient):
+    return rx.create(db, {"patient_id": patient, "issued_on": "2026-12-10",
+                          "lines": [line("合成薬A", days=7)]}, actor=actor)["prescription_id"]
+
+
+def test_clerk_can_record_but_cannot_confirm_and_a_call_does_not_change_rx(world):
+    db, pharmacist, clerk, a, b = world
+    rid = prescription(db, pharmacist, a)
+    other = prescription(db, pharmacist, b)
+    original = rx.prescription(db, rid)
+    row = write(db, clerk, "save", values=draft(a, prescription_id=rid), session=False)
+    for actor, session, error in [(clerk, True, "pharmacist_required"), (pharmacist, False, "auth_required")]:
+        with pytest.raises(ValueError, match=error):
+            write(db, actor, "send", row, sent_at=SENT, session=session)
+    sent = write(db, pharmacist, "send", row, sent_at=SENT)
+    assert sent["sent_by"] == pharmacist
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, pharmacist, "resolve", sent, status="rejected")
+    answered = write(db, clerk, "answer", sent, session=False, **ANSWER)
+    assert answered["status"] == "sent" and answered["reflected_prescription_id"] is None
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, clerk, "answer", sent, **ANSWER, status="reflected", reflected_prescription_id=rid)
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        write(db, clerk, "withdraw", answered, reason="合成理由")
+    for status in ("reflected", "partial", "rejected"):
+        with pytest.raises(ValueError, match="pharmacist_required"):
+            write(db, clerk, "resolve", answered, status=status)
+    for status in ("reflected", "partial"):
+        for target in (None, other):
+            with pytest.raises(ValueError, match="invalid_fields"):
+                write(db, pharmacist, "resolve", answered, status=status, reflected_prescription_id=target,
+                      reflected_scope="合成薬A")
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            write(db, pharmacist, "resolve", answered, status=status, reflected_prescription_id=other, allowed={11})
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, pharmacist, "resolve", answered, status="partial", reflected_prescription_id=rid)
+    assert rx.prescription(db, rid) == original
+    rx.void(db, rid, "duplicate", "", expected_version=1, actor=pharmacist)
+    with pytest.raises(ValueError, match="prescription_voided"):
+        write(db, pharmacist, "resolve", answered, status="reflected", reflected_prescription_id=rid)
+
+
+def test_outcomes_and_links_on_both_prescriptions(world):
+    db, actor, clerk, pid, _ = world
+    source, target = (prescription(db, actor, pid) for _ in range(2))
+    for status in ("reflected", "partial", "rejected"):
+        row = write(db, clerk, "save", values=draft(pid, kind="inquiry", prescription_id=source))
+        sent = write(db, actor, "send", row, sent_at=SENT)
+        answered = write(db, clerk, "answer", sent, **ANSWER)
+        fields = {} if status == "rejected" else {"reflected_prescription_id": target, "reflected_scope": "合成薬A"}
+        final = write(db, actor, "resolve", answered, status=status, **fields)
+        assert final["status"] == status
+        for op in ("save", "answer", "send", "withdraw", "resolve"):
+            with pytest.raises(ValueError, match="bad_transition"):
+                write(db, actor, op, final, **({"status": "rejected"} if op == "resolve" else {}))
+    for rid, count in ((source, 3), (target, 2)):
+        rows = pharmacy_api.read(db, "inquiries.of-prescription", {"patient": pid, "prescription": rid})["items"]
+        assert len(rows) == count and rx.prescription(db, rid)["version"] == 1
+
+
+@pytest.mark.parametrize("sent_first", [False, True])
+def test_withdrawal_and_correction_keep_history(world, sent_first):
+    db, actor, clerk, pid, _ = world
+    row = write(db, clerk, "save", values=draft(pid))
+    with pytest.raises(ValueError, match="bad_transition"):
+        write(db, actor, "resolve", row, status="reflected")
+    changed = write(db, clerk, "save", row, values=draft(pid, content="合成の訂正"))
+    with pytest.raises(ValueError, match="version_conflict"):
+        write(db, actor, "send", row, sent_at=SENT)
+    if sent_first:
+        sent = write(db, actor, "send", changed, sent_at=SENT)
+        with pytest.raises(ValueError, match="bad_transition"):
+            write(db, clerk, "save", sent, values=draft(pid))
+        answered = write(db, clerk, "answer", sent, **ANSWER)
+        with pytest.raises(ValueError, match="invalid_fields"):
+            write(db, clerk, "answer", answered, **ANSWER)
+        changed = write(db, clerk, "answer", answered, **{**ANSWER, "answer": "合成の訂正回答"}, reason="合成の訂正理由")
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, actor, "withdraw", changed)
+    final = write(db, actor, "withdraw", changed, reason="合成の取消理由")
+    assert final["status"] == "withdrawn"
+    with pytest.raises(ValueError, match="bad_transition"):
+        write(db, actor, "send", final, sent_at=SENT)
+    history = [(json.loads(r[0]), json.loads(r[1])) for r in db.execute(
+        "SELECT before_json,after_json FROM audit_events WHERE kind LIKE 'pharmacy.inquiry.%' "
+        "AND before_json IS NOT NULL ORDER BY event_id")]
+    assert history[0][0]["content"] == "合成の提案" and history[0][1]["content"] == "合成の訂正"
+    assert history[-1][1]["reason"] == "合成の取消理由"
+    if sent_first:
+        assert history[-2][0]["answer"] == ANSWER["answer"] and history[-2][1]["answer"] == "合成の訂正回答"
+
+
+def test_scope_and_nested_links(world):
+    db, actor, clerk, a, b = world
+    visit = homecare_visits.create(db, kit.REGISTRY, {"kind": "pharmacy.home_visit", "patient_id": b,
+                                   "visit_date": "2026-12-10"}, actor=actor)["visit_id"]
+    foreign = prescription(db, actor, b)
+    for fields in ({"visit_id": visit}, {"prescription_id": foreign}):
+        for allowed, error in [(None, "invalid_fields"), ({11}, "project_not_allowed")]:
+            with pytest.raises(ValueError, match=error):
+                write(db, clerk, "save", values=draft(a, **fields), allowed=allowed)
+    row = write(db, clerk, "save", values=draft(b, visit_id=visit))
+    for op in ("save", "send", "answer", "resolve", "withdraw"):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            write(db, actor, op, row, allowed={11})
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, clerk, "save", row, values=draft(a))
+    for route in ("inquiries", "inquiries.timeline", "inquiries.of-prescription"):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            pharmacy_api.read(db, route, {"patient": b}, allowed={11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        pharmacy_api.read(db, "inquiries.of-prescription", {"patient": a, "prescription": foreign}, allowed={11})
+
+
+def test_timeline_dates_are_inclusive_scoped_and_bounded(world, monkeypatch):
+    db, actor, _, a, b = world
+    params = {"patient": a, "from": "2026-12-10", "to": "2026-12-11"}
+    for patient, at in [(a, "2026-12-09T23:59"), (a, "2026-12-10T00:00"), (b, SENT),
+                        (a, "2026-12-11T23:59"), (a, "2026-12-12T00:00")]:
+        row = write(db, actor, "save", values=draft(patient))
+        write(db, actor, "send", row, sent_at=at)
+    assert pharmacy_api.read(db, "inquiries.timeline", params)["items"] == [
+        {"date": day, "kind": "proposal", "status": "sent"} for day in ("2026-12-11", "2026-12-10")]
+    monkeypatch.setattr(pharmacy_inquiries, "TIMELINE_LIMIT", 1)
+    result = pharmacy_api.read(db, "inquiries.timeline", params, allowed={11})
+    assert result["more"] and len(result["items"]) == 1
+    with pytest.raises(ValueError, match="bad_request"):
+        pharmacy_api.read(db, "inquiries.timeline", {**params, "patient": None})
+
+
+def test_reflection_keeps_version_after_changes_and_void(world):
+    db, actor, _, pid, _ = world
+    rid = prescription(db, actor, pid)
+    row = write(db, actor, "save", values=draft(pid, prescription_id=rid))
+    sent = write(db, actor, "send", row, sent_at=SENT)
+    answered = write(db, actor, "answer", sent, **ANSWER)
+    write(db, actor, "resolve", answered, status="reflected", reflected_prescription_id=rid)
+    assert pharmacy_api.read(db, "prescriptions", {"patient": pid})["items"][0]["inquiry_count"] == 1
+    db.execute("UPDATE pharmacy_prescriptions SET version=version+1 WHERE prescription_id=?", (rid,))
+    item = pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]
+    assert (item["reflected_version"], item["current_version"]) == (1, 2)
+    rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
+    item = pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]
+    assert item["reflected_voided_at"] and item["target_voided_at"]

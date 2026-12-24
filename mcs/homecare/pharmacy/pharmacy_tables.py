@@ -8,6 +8,8 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
+    "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -50,6 +52,8 @@ TABLES = {
                                          note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
                                               "content columns are immutable while the import still updates "
                                               "patient_id/case_id/match_state as matching proceeds"),
+    "pharmacy_inquiries": Table(MUTABLE_ROOT, audit="audited as pharmacy.inquiry.*"),
+    "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
@@ -73,6 +77,11 @@ BACKUP_TABLES = {
     "pharmacy_episode_events": 24,
     "pharmacy_work_items": 24,
     "pharmacy_usage_presets": 25,
+    "pharmacy_rx_receipts": 31,
+    "pharmacy_inquiries": 32,
+    "pharmacy_residual_items": 34,
+    "pharmacy_residual_checks": 34,
+    "pharmacy_visit_record_choices": 35,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -85,7 +94,6 @@ BACKUP_UNCOUNTED = frozenset({
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
     "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
     "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
-    "pharmacy_visit_record_choices",
     "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
     "pharmacy_visit_tasks",
 })

@@ -67,6 +67,10 @@ class VisitTasksTest(VisitMapCase):
         return files.add(self.db, {"patient_id": patient or self.a, "kind": "document", "title": name},
                          b"%PDF-1.4\n% synthetic " + name.encode("utf-8"), actor=self.clerk)["file_id"]
 
+    def test_delivery_and_errands_do_not_infer_a_purpose(self):
+        for kind in ("pharmacy.delivery", "pharmacy.task.collection"):
+            self.assertEqual(self.appointment(kind)["purposes"], [])
+
     def test_one_visit_can_have_several_marks_and_clerks_can_record_payment_without_clinical_edits(self):
         v = self.appointment("pharmacy.home_visit", staff_id=self.actor,
                              tasks={"collection": "pending", "method": "cash", "amount_yen": 1234,

@@ -1398,6 +1398,8 @@ function visitItem(visit, big = false) {
 function visitChangeValue(label, value) {
   if (value == null || value === "") return "登録なし";
   if (label === "種類") return kindLabel(value);
+  if (label === "目的" && Array.isArray(value)) return visitPurposeText({purposes: value});
+  if (label === "きっかけ") return hc.meta.visit_causes?.[value] || value;
   if (label === "状態") return VISIT_STATUS[value] || value;
   if (label === "担当") return `職員ID ${value}`;
   if (label === "患者") return `患者ID ${value}`;

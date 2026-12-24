@@ -293,6 +293,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
     db, *_ = world
     probes = (
         ("external-visit-occurrences", "id", "external_visits", "external_id"),
+        ("visit-carryovers", "visit", "visits", "visit_id"),
         ("history/visit", "id", "visits", "visit_id"),
         ("visit-move-preview", "id", "visits", "visit_id"),
         ("visit-move-slots", "id", "visits", "visit_id"),
@@ -303,11 +304,15 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("document-version", "id", "documents", "document_id"),
         ("document-versions", "id", "documents", "document_id"),
         ("document-provisions", "id", "documents", "document_id"),
+        ("pharmacy/residual.history", "item_key", "pharmacy_residual_items", "item_key"),
+        ("pharmacy/residuals", "visit", "visits", "visit_id"),
         ("pharmacy/visit-choices", "visit", "visits", "visit_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),
         ("pharmacy/visit-candidates", "prescription_id", "pharmacy_prescriptions", "prescription_id"),
+        ("pharmacy/inquiries.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
+        ("pharmacy/receipts.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
         ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),
