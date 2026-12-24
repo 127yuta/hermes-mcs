@@ -159,7 +159,10 @@ class BuildTiming(unittest.TestCase):
         refused.__cause__ = urllib.error.HTTPError("https://example.invalid", 403, "denied", {}, None)
         certificate = RuntimeError("network")
         certificate.__cause__ = urllib.error.URLError(ssl.SSLCertVerificationError("certificate"))
-        for error in (RuntimeError("checksum"), RuntimeError("format"), refused, certificate):
+        direct = RuntimeError("network")
+        direct.__cause__ = ssl.SSLError("certificate")
+        direct.__cause__.reason = "CERTIFICATE_VERIFY_FAILED"
+        for error in (RuntimeError("checksum"), RuntimeError("format"), refused, certificate, direct):
             with self.subTest(error=error), patch("time.sleep") as wait:
                 self.source.download = Mock(side_effect=error)
                 with self.assertRaises(RuntimeError):

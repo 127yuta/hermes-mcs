@@ -208,7 +208,7 @@ def map_assets(root, output, timing=None):
             except source.MapError as error:
                 cause = error.__cause__
                 if (error.args != ("network",) or attempt == len(delays)
-                        or isinstance(getattr(cause, "reason", cause), ssl.SSLError)
+                        or isinstance(cause, ssl.SSLError) or isinstance(getattr(cause, "reason", None), ssl.SSLError)
                         or getattr(cause, "code", None) not in (None, 408, 500, 502, 503, 504)):
                     raise
                 print("Kitakyushu map: temporary network failure, retrying in", delays[attempt], "s", flush=True)
