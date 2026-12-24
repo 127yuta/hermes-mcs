@@ -21,7 +21,7 @@ WRITE_FIELDS = {
     "inquiry.withdraw": ("reason",),
     "inquiry.resolve": ("status", "reflected_prescription_id", "reflected_scope"),
 }
-DRAFT_FIELDS = ("patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
+DRAFT_FIELDS = ("residual_item_key", "patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
                 "content", "rationale", "channel", "to_whom")
 
 
@@ -44,7 +44,13 @@ def _draft(db, values, before):
     rx = values.get("prescription_id")
     if rx is not None:
         rx = active_prescription(db, patient, rx)["prescription_id"]
-    fields = {"patient_id": patient, "visit_id": visit, "prescription_id": rx}
+    key = values.get("residual_item_key", before and before["residual_item_key"])
+    if key is not None:
+        key = patient_reference(db, patient, "pharmacy_residual_items", "item_key", key)
+        if not db.execute("SELECT 1 FROM pharmacy_residual_items WHERE item_key=? AND removed=0 "
+                          "AND (? IS NULL OR visit_id IS NULL OR visit_id=?)", (key, visit, visit)).fetchone():
+            raise InvalidFields(["residual_item_key"])
+    fields = {"residual_item_key": key, "patient_id": patient, "visit_id": visit, "prescription_id": rx}
     for key, choices in (("kind", ("proposal", "inquiry")),
                          ("category", ("residual", "duplicate", "interaction", "form", "support", "other")),
                          ("channel", ("", "phone", "fax", "visit", "ict"))):
@@ -102,7 +108,8 @@ def _transition(db, op, body, before, actor, registry):
             if rx is None:
                 bad.append("reflected_prescription_id")
             else:
-                result["reflected_prescription_id"] = active_prescription(db, before["patient_id"], rx)["prescription_id"]
+                target = active_prescription(db, before["patient_id"], rx)
+                result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"])
             result["reflected_scope"] = text_field(body, bad, "reflected_scope", 500, required=status == "partial")
         elif rx is not None or body.get("reflected_scope"):
             bad.append("reflected_prescription_id")
@@ -145,6 +152,20 @@ def write_tx(db, op, body, *, actor, registry):
     return after
 
 
+def attach_counts(db, patient, rows):
+    if not rows:
+        return
+    ids = tuple(row["prescription_id"] for row in rows)
+    marks = ",".join("?" for _ in ids)
+    counts = dict(db.execute(
+        "SELECT rx,count(*) FROM ("
+        f"SELECT prescription_id AS rx,inquiry_id FROM pharmacy_inquiries WHERE patient_id=? AND prescription_id IN ({marks}) "
+        f"UNION SELECT reflected_prescription_id,inquiry_id FROM pharmacy_inquiries WHERE patient_id=? "
+        f"AND reflected_prescription_id IN ({marks})) GROUP BY rx", (patient, *ids, patient, *ids)))
+    for row in rows:
+        row["inquiry_count"] = counts.get(row["prescription_id"], 0)
+
+
 def listing(db, patient, params, prescription=None):
     where, args = "i.patient_id=?", (patient,)
     if prescription is not None:
@@ -153,7 +174,10 @@ def listing(db, patient, params, prescription=None):
 
     def fetch(limit, offset):
         return [dict(row) for row in db.execute(
-            "SELECT i.*, s.name AS sender, v.visit_date FROM pharmacy_inquiries i "
+            "SELECT i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at, "
+            "r.voided_at AS reflected_voided_at,r.version AS current_version FROM pharmacy_inquiries i "
+            "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
+            "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
             "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
             f"WHERE {where} ORDER BY i.inquiry_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
 

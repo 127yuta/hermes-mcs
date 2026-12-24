@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訪問先で申し送りと処方の違いを確かめる",
+  "summary": "現地の「今日確かめること」に前回までの未確認の申し送りと処方の違いが並びます。初めはすべて未選択です。申し送りは印を付けるとその場で「確かめた」と記録し、処方の違いは選んだ項目だけが下書きの「指導の内容」に入ります。",
+  "upgrade": "設定は不要です。更新後にケアボードを開き直してください。",
+  "details": ["下書きを破棄しても申し送りの確認は残ります。処方の比較には「訪問前の1枚」と同じ結果を使います。"],
+  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/pharmacy_previsit.js", "mcs/views/local_chat/pharmacy_records.js"]
+}

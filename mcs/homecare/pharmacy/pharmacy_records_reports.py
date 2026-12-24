@@ -22,6 +22,10 @@ TEXT_LIMITS = {"adherence": 1000, "storage": 500, "leftover": 500, "concurrent":
                "interactions": 500, "support": 500, "guidance": 1000, "consultation": 500, "points": 1000,
                "patient_specific": 1000}
 RECORD_FIELDS = tuple(TEXT_LIMITS)
+# The fields an old-form report (pharmacy_reports) copies, shows and compares. Written out rather than taken from the
+# record's fields: a column added to the record must not change the text, digest or source_changed of saved reports.
+REPORT_FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change", "interactions", "support",
+                 "guidance", "consultation", "points", "patient_specific")
 RECIPIENT_LIMIT = 100
 PROVIDED_NOTE_LIMIT = 200
 RECIPIENTS = {"physician": "医師", "caremanager": "ケアマネジャー"}
@@ -46,7 +50,13 @@ def _clean_texts(values):
 
 
 def _snapshot(row):
+    """The record as a revision keeps it."""
     return {field: row[field] for field in (*RECORD_FIELDS, "leftover_none")}
+
+
+def _report_snapshot(row):
+    """The record as an old-form report copies and compares it."""
+    return {field: row[field] for field in (*REPORT_FIELDS, "leftover_none")}
 
 
 def _record(db, record_id):
@@ -81,7 +91,22 @@ def _write_texts(db, record_id, cleaned, values):
                 time.time(), record_id))
 
 
-def create_tx(db, values, *, actor, expected_visit_version=None):
+def _memo_reference(db, actor, visit_id, request):
+    if request is None:
+        return {}
+    from pharmacy_memo_draft import CODE
+    if not positive(request) or not db.execute(
+            "SELECT 1 FROM audit_events a JOIN visit_memos m ON m.memo_id=a.entity_id "
+            "JOIN audit_events r ON r.kind='inference.result' AND r.entity_id=m.memo_id "
+            "AND r.actor_staff_id=a.actor_staff_id AND json_extract(r.after_json,'$.request')=a.event_id "
+            "WHERE a.event_id=? AND a.actor_staff_id=? AND m.visit_id=? AND a.kind='inference.request' "
+            "AND json_extract(a.after_json,'$.purpose')=? AND json_extract(r.after_json,'$.state')='done'",
+            (request, actor, visit_id, CODE)).fetchone():
+        raise records.InvalidFields(["inference_request"])
+    return {"inference_request": request}
+
+
+def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
@@ -94,6 +119,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
     _visit_version(db, visit_id, expected_visit_version)
+    reference = _memo_reference(db, actor, visit_id, inference_request)
     if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
         raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
@@ -102,12 +128,12 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
         "INSERT INTO pharmacy_visit_records(visit_id,patient_id,leftover_none,created_at,updated_at,"
         + ",".join(RECORD_FIELDS) + ") VALUES(?,?,?,?,?" + ",?" * len(RECORD_FIELDS) + ")",
         (visit_id, patient_id, leftover_none, now, now, *[row[field] for field in RECORD_FIELDS]))
-    audit(db, actor, "visit_record.create", cursor.lastrowid, None, {"visit_id": visit_id})
+    audit(db, actor, "visit_record.create", cursor.lastrowid, None, {"visit_id": visit_id, **reference})
     return {"record_id": cursor.lastrowid, "visit_id": visit_id, "patient_id": patient_id, "status": "draft",
             "version": 1, **row, "leftover_none": leftover_none}
 
 
-def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None):
+def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
@@ -115,8 +141,9 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
     cleaned = _clean_texts(values)
+    reference = _memo_reference(db, actor, row["visit_id"], inference_request)
     _write_texts(db, record_id, cleaned, values)
-    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1})
+    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
     return dict(_record(db, record_id))
 
 
@@ -134,7 +161,12 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     now = time.time()
     db.execute("UPDATE pharmacy_visit_records SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE record_id=?", (actor, now, now, record_id))
-    audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"}, {"status": "confirmed"})
+    references = [r[0] for r in db.execute(
+        "SELECT DISTINCT json_extract(after_json,'$.inference_request') FROM audit_events "
+        "WHERE entity_id=? AND kind IN ('visit_record.create','visit_record.update') "
+        "AND json_type(after_json,'$.inference_request')='integer'", (record_id,))]
+    audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
+          {"status": "confirmed", **({"inference_requests": references} if references else {})})
     return dict(_record(db, record_id))
 
 
@@ -218,7 +250,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
                            (record_id, recipient_kind)).fetchone()[0]
         if type(expected_report_count) is not int or count != expected_report_count:
             raise Conflict("version_conflict")
-    snapshot = _snapshot(row)
+    snapshot = _report_snapshot(row)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -307,7 +339,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     source = _source(db, row["record_id"], row["patient_id"])
     title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
     fields = [("患者", patient["name"]), ("宛先", row["recipient"])]
-    for field in RECORD_FIELDS:
+    for field in REPORT_FIELDS:
         value = snapshot.get(field) or ""
         if field == "leftover" and snapshot.get("leftover_none"):
             value = "　".join(filter(None, ("残薬なし", value)))
@@ -317,7 +349,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
-    changed = any(snapshot.get(key) != value for key, value in _snapshot(source).items())
+    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(source).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
               "digest": review_digest(identity, rendered)}
     # The live visit is review context only for a selected patient and report version.
