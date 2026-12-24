@@ -37,6 +37,7 @@ KIND_LABELS = {
     "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
+    "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",
     "pharmacy.receipt.record": "処方箋の受取の記録", "pharmacy.receipt.link": "受取と処方の紐付け",
     "pharmacy.receipt.unlink": "受取と処方の紐付け解除", "pharmacy.receipt.cancel": "処方箋の受取の取消し",
     "pharmacy.inquiry.save": "提案・照会の下書き保存", "pharmacy.inquiry.send": "提案・照会の実施記録",

@@ -45,7 +45,7 @@ def test_one_prescription_in_either_order(world, first, second, reverse):
     rid = prescription(db, actor, pid)
     a = record(db, actor, pid, first)
     b = record(db, actor, pid, second, "2026-12-10T10:00")
-    assert "residual_instruction" not in a
+    assert a["residual_instruction"] == ""
     for row in ((b, a) if reverse else (a, b)):
         change(db, actor, row, "link", prescription=rid)
     assert [tuple(row) for row in db.execute("SELECT received_at,version FROM pharmacy_prescriptions")] == [
@@ -53,7 +53,7 @@ def test_one_prescription_in_either_order(world, first, second, reverse):
     assert not pharmacy_api.read(db, "receipts.pending", {})["items"]
     rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
     rows = pharmacy_api.read(db, "receipts", {"patient": pid})["items"]
-    assert len(rows) == 2 and all(r["voided_at"] and "residual_instruction" not in r for r in rows)
+    assert len(rows) == 2 and all(r["voided_at"] and r["residual_instruction"] == "" for r in rows)
 
 
 def test_scope_patient_and_visit(world):
@@ -112,3 +112,17 @@ def test_cancelling_reselects_earliest_and_preserves_manual_date(world):
     db.execute("UPDATE pharmacy_prescriptions SET received_at='2026-12-10T13:00' WHERE prescription_id=?", (rid,))
     change(db, actor, rows[2], "unlink", reason="合成の訂正")
     assert rx.prescription(db, rid)["received_at"] == "2026-12-10T13:00"
+
+
+def test_instruction_correction_requires_reason_and_version(world):
+    db, actor, pid, _ = world
+    row = record(db, actor, pid, residual_instruction="none")
+    for fields in ({"residual_instruction": "inform"}, {"residual_instruction": "other", "reason": "合成理由"}):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            change(db, actor, row, "instruction", **fields)
+    updated = change(db, actor, row, "instruction", residual_instruction="inquiry", reason="合成理由")
+    assert updated["residual_instruction"] == "inquiry"
+    with pytest.raises(ValueError, match="version_conflict"):
+        change(db, actor, row, "instruction", residual_instruction="inform", reason="合成理由")
+    event = db.execute("SELECT before_json FROM audit_events WHERE kind='pharmacy.receipt.instruction'").fetchone()
+    assert json.loads(event[0])["residual_instruction"] == "none"

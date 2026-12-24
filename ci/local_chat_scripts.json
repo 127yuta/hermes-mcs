@@ -4081,6 +4081,7 @@
    "name": "pharmacy_receipts.js",
    "provides": [
     "RECEIPT_CHANNELS",
+    "RECEIPT_INSTRUCTION",
     "pharmacyReceipts",
     "receiptEntry",
     "rxPaperAction",

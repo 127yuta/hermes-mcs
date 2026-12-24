@@ -763,6 +763,7 @@ _WRITE_ROW_REFS = {
     "receipt.record": (("visit_id", "visits", "visit_id", True), ("file_id", "patient_files", "file_id", True)),
     "receipt.link": (("id", "pharmacy_rx_receipts", "receipt_id", False),
                      ("prescription", "pharmacy_prescriptions", "prescription_id", False)),
+    "receipt.instruction": (("id", "pharmacy_rx_receipts", "receipt_id", False),),
     "receipt.unlink": (("id", "pharmacy_rx_receipts", "receipt_id", False),),
     "receipt.cancel": (("id", "pharmacy_rx_receipts", "receipt_id", False),),
     "external-visit.accompany": (("id", "external_visits", "external_id", False),),
@@ -1181,6 +1182,8 @@ def _write_inquiry(db, body, op, ctx):
 def _write_receipt(db, body, op, ctx):
     fields = ("values",) if op == "receipt.record" else (
         "id", "expected_version", "prescription" if op == "receipt.link" else "reason")
+    if op == "receipt.instruction":
+        fields = (*fields, "residual_instruction")
     if unknown_fields(body, ("actor", *fields)):
         raise InvalidFields(["values"])
     with transaction(db):
@@ -1380,6 +1383,7 @@ WRITES = {
     "inquiry.withdraw": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
     "receipt.record": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.link": homecare_registry.write(_write_receipt, level="nonclinical_write"),
+    "receipt.instruction": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.unlink": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.cancel": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm"),

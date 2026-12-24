@@ -7,6 +7,8 @@ async function receiptStates() {
   const row = {patient_id: 1, receipt_id: 1, channel: "fax", received_at: "2026-12-10T09:00", version: 1};
   const draw = props => sandbox.receiptEntry({...row, ...props}, () => {});
   const pending = draw({});
+  assert.match(content(pending), /未確認/);
+  assert.match(content(draw({residual_instruction: "none"})), /指示なし/);
   assert.match(content(pending), /FAX・未入力/);
   assert.ok(button(pending, "既存の処方に結ぶ"));
   button(pending, "受取を取り消す").onclick();
