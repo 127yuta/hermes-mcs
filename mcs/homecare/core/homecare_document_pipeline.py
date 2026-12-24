@@ -1,13 +1,14 @@
 """在宅文書の生成の流れ。根拠の固定、値の作成、下書きへの反映の3段に分ける（documents B02, #1104）。
 
 begin が台帳を読んで根拠を固定し、transaction の外で職種の作り手が値を作り、finish が束縛を点検して下書きへ
-入れる。台帳の書込みロックを持ったまま、職種の計算や推論を待たない。推論の候補は応答で返すだけで保存しない。
-規則の正本は docs/specs/homecare-document-pipeline.md。
+入れる。台帳の書込みロックを持ったまま、職種の計算や推論や検査を待たない。推論の候補は応答で返すだけで保存しない。
+規則の正本は docs/specs/homecare-document-pipeline.md（候補の検査は homecare-document-checks.md）。
 """
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import homecare_document_checks as checks
 import homecare_document_context as context
 import homecare_documents as documents
 import homecare_links as links
@@ -48,10 +49,15 @@ class Reading:
         self.items = items
         self.session = session
         self.evidence = {}
+        self.texts = {}
         self._db, self._sources, self._allowed, self._now = db, sources, allowed, now
 
-    def pin(self, source, row_id, *, items=()):
-        """読んだ行を根拠として固定し、items の項目の根拠として残す。"""
+    def pin(self, source, row_id, *, items=(), text=None):
+        """読んだ行を根拠として固定し、items の項目の根拠として残す。
+
+        text はその行の文面で、items の項目の候補を検査する原文になる。台帳には保存しない。"""
+        if text is not None and not isinstance(text, str):
+            raise TypeError("the source text must be a string")
         if source not in self._sources:
             raise ContextError("unknown_evidence_source")
         if any(item not in self.items for item in items):
@@ -61,16 +67,21 @@ class Reading:
             refs = self.evidence.setdefault(item, [])
             if [source.code, row_id] not in refs:
                 refs.append([source.code, row_id])
+            if text is not None and text.strip():
+                held = self.texts.setdefault(item, [])
+                if text not in held:
+                    held.append(text)
 
 
 @dataclass(frozen=True)
 class Job:
-    """開始した生成1回。materials は作り手の材料で、台帳の接続を持たない。"""
+    """開始した生成1回。materials は作り手の材料で、台帳の接続を持たない。texts は項目ごとの原文。"""
     session_id: str
     document_id: int
     kind: str
     items: tuple
     materials: object
+    texts: dict = field(default_factory=dict, repr=False)
 
 
 def _outside_transaction(db):
@@ -117,7 +128,8 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
                    (session.session_id, document_id, actor, documents.dump_binding(session, reading.evidence),
                     session.opened_at, session.expires_at))
-    return Job(session.session_id, document_id, row["kind"], items, materials)
+    return Job(session.session_id, document_id, row["kind"], items, materials,
+               {item: tuple(held) for item, held in reading.texts.items()})
 
 
 def _own_session(db, session_id, actor):
@@ -188,28 +200,66 @@ def _candidate_problem(registry, row, schema, items, evidence, item, value):
     return "no_evidence" if method == "llm_candidate" and not evidence.get(item) else None
 
 
-def _screen_candidates(registry, row, evidence, candidates, state):
-    """候補の検査。(返す候補, 落とした項目と理由, 候補の状態)。保存はしない。"""
+def _sift_candidates(registry, row, evidence, candidates, state):
+    """候補の項目・型・根拠を確かめる。(残った候補, 落とした項目と理由, 候補の状態) を返す。
+
+    残った候補は (項目, 値, その項目が挙げた検査の名前) の並び。"""
     if candidates is None:
-        return {}, {}, state or "none"
+        return [], {}, state
     if not isinstance(candidates, dict) or any(not isinstance(item, str) for item in candidates):
-        return {}, {}, "invalid"
+        return [], {}, "invalid"
     schema = registry.document_schema(row["kind"], row["schema_version"])
     items = documents.allowed_items(schema, documents.request_of(row).recipient)
-    problems = {item: _candidate_problem(registry, row, schema, items, evidence, item, value)
-                for item, value in candidates.items()}
-    accepted = {item: value for item, value in candidates.items() if problems[item] is None}
-    return accepted, {item: code for item, code in problems.items() if code}, state or ("ok" if accepted else "none")
+    named = {f.item: f.checks for f in schema.fields}
+    kept, dropped = [], {}
+    for item, value in candidates.items():
+        problem = _candidate_problem(registry, row, schema, items, evidence, item, value)
+        if problem is None:
+            kept.append((item, value, named[item]))
+        else:
+            dropped[item] = problem
+    return kept, dropped, state
 
 
-def finish(db, registry, session_id, values, *, candidates=None, candidate_state=None, actor, allowed=None, now=None,
-           today=None):
+def _screen_candidates(document_checks, kept, dropped, state, texts):
+    """残った候補に項目の検査を掛け、返すもの・保留・落としたものに分ける。保存はしない。
+
+    下書きを commit した後に呼ぶ。checks.screen は例外を出さないので、入った下書きが失敗に見えることはない。"""
+    result = {"candidates": {}, "held": {}, "dropped": dict(dropped)}
+    for item, value, names in kept:
+        finding = checks.screen(document_checks, names, value, texts.get(item, ()))
+        if finding is None:
+            result["candidates"][item] = value
+        elif finding.held:
+            result["held"][item] = {"value": value, "reason": finding.code}
+        else:
+            result["dropped"][item] = finding.code
+    result["candidate_state"] = state or ("ok" if result["candidates"] or result["held"] else "none")
+    return result
+
+
+def _require_texts(texts):
+    """項目 → 原文の並び。形の違いは、台帳を変える前に呼出し側の誤りとして拒む。"""
+    if texts is None:
+        return {}
+    if not isinstance(texts, dict) or any(
+            not isinstance(item, str) or not isinstance(held, (list, tuple)) or any(not isinstance(text, str) for text in held)
+            for item, held in texts.items()):
+        raise TypeError("source texts must map an item to a sequence of strings")
+    return texts
+
+
+def finish(db, registry, session_id, values, *, candidates=None, candidate_state=None, texts=None, actor, allowed=None,
+           now=None, today=None):
     """生成を終える。束縛が保たれていれば rule の値を下書きへ入れ、候補は検査して応答で返す。
 
+    texts は項目ごとの原文（Job.texts）。候補の項目・型・根拠は transaction の中で確かめ、項目が挙げた検査は
+    職種のコードを呼び得るので、下書きを commit した後に掛ける。
     拒むときは束縛に failed か stale の印を付け、commit してから例外にする。下書きは変わらない。"""
     _outside_transaction(db)
+    texts = _require_texts(texts)
     now = time.time() if now is None else now
-    result = None
+    document, kept, dropped = None, [], {}
     with homecare_store.transaction(db):
         held = _own_session(db, session_id, actor)
         if held["state"] != "running":
@@ -219,12 +269,12 @@ def finish(db, registry, session_id, values, *, candidates=None, candidate_state
         if refusal is not None:
             _end(db, session_id, state, now)
         else:
-            accepted, dropped, candidate_state = _screen_candidates(registry, row, evidence, candidates, candidate_state)
-            result = {"document": documents.get(db, registry, row["document_id"], allowed=allowed, today=today),
-                      "candidates": accepted, "dropped": dropped, "candidate_state": candidate_state}
+            kept, dropped, candidate_state = _sift_candidates(registry, row, evidence, candidates, candidate_state)
+            document = documents.get(db, registry, row["document_id"], allowed=allowed, today=today)
     if refusal is not None:
         raise refusal
-    return result
+    return {"document": document,
+            **_screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)}
 
 
 def cancel(db, session_id, *, actor, now=None):
@@ -270,7 +320,7 @@ def generate(db, registry, document_id, *, actor, allowed=None, now=None, today=
         values = drafter.compose(job.materials, job.items)
         candidates, candidate_state = _candidates(drafter, job)
         return finish(db, registry, job.session_id, values, candidates=candidates, candidate_state=candidate_state,
-                      actor=actor, allowed=allowed, now=now, today=today)
+                      texts=job.texts, actor=actor, allowed=allowed, now=now, today=today)
     except BaseException:
         _abandon(db, job.session_id, time.time() if now is None else now)
         raise

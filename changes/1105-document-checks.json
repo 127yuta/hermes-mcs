@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "在宅台帳の文書の候補を原文と突き合わせる検査の土台を追加",
+  "summary": "画面と操作は変わりません。今後追加する文書の作成画面が使う土台で、入力欄の候補を元の記録の文面と突き合わせ、否定を落とした引用や記録に無い数字を含む候補を除くか保留にします。今の画面や定期処理からはまだ使いません。",
+  "upgrade": "追加の操作は不要です。台帳の表と設定は変わりません。",
+  "details": [
+    "共通の検査を2つ追加する。1つは値が原文の文をまるごと一意に引用しているか、もう1つは値の数字が原文にあるかを確かめる。",
+    "職種モジュールは自分の検査を登録できる。登録されていない検査を挙げた文書の宣言は、起動時に拒む。",
+    "推論の候補を受ける項目は、検査を1つ以上挙げなければ宣言できない。",
+    "生成の応答は、候補を、通ったもの・理由つきの保留・捨てたものに分けて返す。原文と候補は台帳に保存しない。",
+    "検査は下書きを保存した後に行い、検査が失敗しても、台帳から起こした値は下書きに残る。人が保存する値には掛けない。",
+    "文書の読取りで、まだ記入していない必須の項目が分かるようにする。確定の拒否はまだ行わない。"
+  ],
+  "refs": [
+    "#1105",
+    "#1098",
+    "mcs/homecare/core/homecare_document_checks.py",
+    "mcs/homecare/core/homecare_document_contract.py",
+    "mcs/homecare/core/homecare_document_pipeline.py",
+    "mcs/homecare/core/homecare_documents.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "docs/specs/homecare-document-checks.md"
+  ]
+}

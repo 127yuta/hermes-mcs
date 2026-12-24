@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
@@ -229,10 +230,36 @@ class Registry:
                     raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
+        # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
+        for module in self.bundled:
+            self._refuse_bad_checks(module)
+        self.document_checks = {**document_checks.CORE_CHECKS, **{
+            name: check for module in self.modules for name, check in self._checks_of(module).items()}}
 
     @staticmethod
     def _drafters_of(module):
         return getattr(module.api, "DRAFTERS", None) or {}
+
+    @staticmethod
+    def _checks_of(module):
+        declared = getattr(module.api, "DOCUMENT_CHECKS", None)
+        return {} if declared is None else declared
+
+    def _refuse_bad_checks(self, module):
+        """Refuse a malformed check of the module, and a schema of it that names a check nobody registered."""
+        own = self._checks_of(module)
+        if not isinstance(own, dict):
+            raise ValueError(f"{module.name} requires a dict of document checks")
+        for name, check in own.items():
+            # 項目が挙げられる名前（<module>.<name>）だけを登録できる。形の違う名前は、どの項目からも呼べない。
+            if not document_contract.is_qualified_name(name) or not name.startswith(module.name + "."):
+                raise ValueError(f"{module.name} declares a document check that is not a name in its namespace: {name}")
+            if not callable(check):
+                raise ValueError(f"{name} is not a callable document check")
+        for schema in module.documents:
+            for name in (name for declared in schema.fields for name in declared.checks):
+                if name not in document_checks.CORE_CHECKS and name not in own:
+                    raise ValueError(f"{schema.kind} names an unregistered check: {name}")
 
     def document_schema(self, kind, version):
         """The schema for writing a document: known to the contract and declared by an enabled module."""

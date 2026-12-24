@@ -6,8 +6,9 @@
 
 - **文書種別（document kind）**: `<module>.<name>` の名前空間つきの符号（例: `pharmacy.care_plan`）。名前空間の検査は職種モジュール契約と同じ形で、Registry への搭載時に `<module>.` の接頭辞が強制される。
 - **版（version）**: 種別ごとに1から増える整数。同じ種別の複数の版は共存できる。
-- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length`・`generation`（項目ごとの生成方式。任意）を持つ。
+- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length`・`generation`（項目ごとの生成方式。任意）・`checks`（候補の検査の名前）を持つ。
 - **生成方式（generation）**: 文書の内容の作られ方。`rule`（台帳から規則で起こす）・`manual`（人が書く）・`llm_candidate`（推論の候補。#664 のとおり候補は永続化せず確定は人の操作）。スキーマの値がその版の既定で、`Field.generation` を書いた項目だけはその値を使う。項目の生成方式は `Schema.method(item)` で引く。
+- **候補の検査（checks）**: 推論の候補を原文と突き合わせる検査の名前の並び。名前は `<module>.<name>` の形で、検査の登録と規則は `homecare-document-checks.md` に置く。
 - **提供先の項目の組（audiences）**: 提供先の関係ごとに、渡してよい項目を挙げた宣言。`{"physician": ("a", "b")}` のような辞書か、関係と項目の組を対にして並べた形で書き、関係の昇順にそろえて持つ。宣言の無い種別は提供先を取らない。ある関係の項目の組は `Schema.provided_items(relation)` で引き、宣言に無い関係は `None` になる。提供先と項目の組の検査は、下書きを開くとき・保存するとき・生成を入れるとき（`homecare-document-pipeline.md`）に行う。
 - **確認条件（confirmation）**: 確定に必要な条件の宣言。`qualification`（確定する人に必要な資格の符号）と `role`（必要なケアチームの役割）。実際の照合は確定の経路（B04）が行い、この契約は宣言の形だけを定める。
 - **文書対象（subject）**: 文書が誰・何についてのものか。`patient`・`encounter`・`period`・`facility`・`office` の語彙を持つ型付き識別子で、初期実装では単一患者（`patient` 1件）だけを許可する。将来の施設・事業所の文書は語彙の検査を緩めるだけで足せる。
@@ -33,6 +34,8 @@
 - 名前空間の無い種別（`invalid_document_kind`）、形の不正な項目ID（`invalid_item_id`）、1未満の版（`invalid_version`）
 - 未知の項目の型（`invalid_field_type`）、未知の生成方式（スキーマと項目のどちらでも `unknown_generation`）
 - `choices` の無い `choice`、あるいは `choice` でない項目の `choices`、項目の無いスキーマ（`invalid_field`・`invalid_schema`）
+- 形の違う名前か重複のある `checks`、生成方式が `rule` の項目の `checks`（`invalid_field`）
+- 生成方式が `llm_candidate` なのに `checks` の無い項目（`candidate_checks_required`）
 - 未知の文書対象の種類（`unknown_subject_kind`）、名前空間の無い確認条件の符号（`invalid_confirmation`）
 - 提供先の項目の組の誤り（`invalid_audience`）: 対の形でない宣言、形の不正な関係、関係の重複、空の組、組の中の項目の重複、スキーマに宣言していない項目
 

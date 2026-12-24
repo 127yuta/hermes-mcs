@@ -160,6 +160,19 @@ def test_a_refused_context_keeps_its_own_code_and_writes_nothing(world):
     assert count(db) == 0
 
 
+def test_a_save_by_someone_who_is_not_active_staff_is_refused_like_any_ledger_write(world):
+    """人の保存は、台帳のほかの書込みと同じ符号（actor_required）で拒む。開くときと生成の unknown_actor とは別の符号。"""
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    with pytest.raises(ValueError, match="actor_required") as refused:
+        save(db, 9999, draft, {"memo": "合成"})
+    assert not isinstance(refused.value, ContractError)
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    with pytest.raises(ValueError, match="actor_required"):
+        save(db, actor, draft, {"memo": "合成"})
+    assert documents.get(db, REGISTRY, draft["document_id"])["values"] == {}
+
+
 def test_a_recipient_is_taken_only_as_the_kind_declares(world):
     db, actor, pid = world
     physician, nurse = new_recipient(db, actor, pid, "physician"), new_recipient(db, actor, pid, "nursing")
@@ -230,6 +243,23 @@ def test_empty_values_are_removed_from_the_draft(world):
     db, actor, pid = world
     draft = save(db, actor, open_draft(db, actor, pid), {"memo": "合成", "count": 3, "tasks": ["合成"]})
     assert save(db, actor, draft, {"memo": " \n", "count": None, "tasks": []})["values"] == {}
+
+
+def test_unfilled_required_items_are_listed_while_the_draft_is_open(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    assert draft["missing"] == ["visit_day", "memo"]  # スキーマの順。必須でない項目は挙げない
+    assert save(db, actor, draft, {"memo": "合成"})["missing"] == ["visit_day"]
+    for status, missing in (("correcting", ["visit_day", "memo"]), ("confirmed", []), ("discarded", [])):
+        set_status(db, draft, status)
+        assert documents.get(db, REGISTRY, draft["document_id"])["missing"] == missing
+
+
+def test_an_item_outside_the_recipients_set_is_not_missing(world):
+    db, actor, pid = world
+    manager = new_recipient(db, actor, pid, "caremanager")
+    letter = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(manager, relation="caremanager"))
+    assert letter["missing"] == ["memo"]  # 必須の visit_day は、この相手の組に無い
 
 
 def test_a_stale_or_missing_version_is_refused(world):
