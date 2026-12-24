@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "地図の取得に失敗したときに接続を解放",
+  "summary": "訪問用の地図を取得中に配信元がエラーを返したときも、応答をすぐに閉じるようにしました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "再試行の判断に使うエラーの種類とHTTPステータスは変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_map_source.py"
+  ]
+}
