@@ -2040,9 +2040,9 @@ async function checkVisitReportSetConfirmsInOrder() {
     await settle();
     const {controls, fields} = h.reviews.at(-1);
     assert.equal(controls.length, 3, "both papers are read before the one press, and what the check found");
-    assert.match(content(controls[0]), /文書 16：確かめる所 1件[\s\S]*合成の10mg[\s\S]*合成の5mg/);
-    assert.match(JSON.stringify(fields), /文書 16 ・ 確かめる所 1件/);
-    assert.doesNotMatch(JSON.stringify(fields[1]), /確かめる所/);
+    assert.match(content(controls[0]), /文書 16：照合の指摘 1件[\s\S]*合成の10mg[\s\S]*合成の5mg/);
+    assert.match(JSON.stringify(fields), /文書 16 ・ 照合の指摘 1件/);
+    assert.doesNotMatch(JSON.stringify(fields[1]), /照合の指摘/);
     assert.deepEqual(h.posts.map(([op, body]) => [op, body.id, body.expected_version, body.expected_digest]),
       [["document.confirm", 16, 2, "合成の照合値"], ["document.confirm", 15, 2, "合成の照合値"]]);
     assert.match(content(box), /文書 16：確定しました[\s\S]*文書 15：できませんでした（/);

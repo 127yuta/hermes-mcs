@@ -495,8 +495,8 @@ function visitReportSetReasons(row, record) {
 
 // What the shared check found in a draft, shown before its paper: one press for several papers must not pass it unseen.
 const visitReportSetIssues = (record, check) => check.issues.length || check.notices.length || check.unread_dates ? [el("section", null, "document-checks",
-  {"aria-label": `${visitReportRunName(record)}の確かめる所`}, el("h5", `${visitReportRunName(record)}：` +
-    (check.issues.length ? `確かめる所 ${check.issues.length}件` : "照合の注意")),
+  {"aria-label": `${visitReportRunName(record)}の照合の指摘`}, el("h5", `${visitReportRunName(record)}：` +
+    (check.issues.length ? `照合の指摘 ${check.issues.length}件` : "照合の注意")),
   ...documentReview.details(record, check))] : [];
 
 function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
@@ -656,7 +656,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       message.textContent = "";
       const choice = await reviewAction({title: `${fresh.length}通をこの内容で確定しますか`, owner: box,
         fields: fresh.map((record, index) => [visitReportRunName(record), [documentPaperTitle(record), `文書 ${record.document_id}`,
-          checks[index].issues.length && `確かめる所 ${checks[index].issues.length}件`].filter(Boolean).join(" ・ ")]),
+          checks[index].issues.length && `照合の指摘 ${checks[index].issues.length}件`].filter(Boolean).join(" ・ ")]),
         controls: fresh.flatMap((record, index) => [...visitReportSetIssues(record, checks[index]),
           documentPaper(record, {stage: "確定する内容"})]),
         description: "宛先ごとに順に確定します。途中で断られた文書があっても、確定できた文書はそのままです。確定した版は変えられません。直すときは「訂正する」で次の版を作ります。",

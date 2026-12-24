@@ -40,7 +40,7 @@ const documentReview = (() => {
         if (!current()) return;
         panel.replaceChildren();
         if (result.issues.length) panel.append(el("details", null, "",
-          el("summary", "保存した下書きで確かめる所 " + result.issues.length + "件"), ...details(record, result)));
+          el("summary", "保存した下書きの照合の指摘 " + result.issues.length + "件"), ...details(record, result)));
       } catch {
         if (current()) panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
       }
