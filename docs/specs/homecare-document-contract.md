@@ -47,7 +47,7 @@
 
 書きかけの下書きは `read_instance(..., partial=True)` で読む。このときだけ必須項目の欠落を問題にせず、型と未知の項目の検査は変わらない。確定した文書は既定（`partial=False`）で読む。
 
-文書の対象は `validate_subject` で別に検査する。対象は患者1人に限る。未対応の対象は `unsupported_subject`、患者番号の誤りは `invalid_subject` として、入力値をエラーに含めずに拒む。
+文書の対象の形は `validate_subject` で検査できる。文書を開く流れはこの関数を呼ばない（「版の約束」）。対象は患者1人に限る。語彙に無い種類は `unknown_subject_kind`、未対応の対象は `unsupported_subject`、患者番号の誤りは `invalid_subject` として、入力値をエラーに含めずに拒む。
 
 ## 版の約束
 
