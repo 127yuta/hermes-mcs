@@ -262,10 +262,11 @@ def test_a_correction_and_a_changed_name_are_told_apart(world):
     homecare_records.update(db, "patient", pid, {"name": "合成 花子"}, expected_version=2, actor=actor, registry=REGISTRY)
     # A correction that comes back to the same text still says the record was corrected.
     with homecare_store.transaction(db):
-        changed = records_reports.correct_tx(db, record["record_id"], {**FILLED, "points": "合成の訂正"},
+        changed = records_reports.correct_tx(db, record["record_id"],
+                                             {**FILLED, "leftover_none": True, "points": "合成の訂正"},
                                              reason="合成の理由", expected_version=record["version"], actor=actor)
     with homecare_store.transaction(db):
-        records_reports.correct_tx(db, record["record_id"], FILLED, reason="合成の理由",
+        records_reports.correct_tx(db, record["record_id"], {**FILLED, "leftover_none": True}, reason="合成の理由",
                                    expected_version=changed["version"], actor=actor)
     back = read(db, record["record_id"])
     assert (back["corrected"], back["text_changed"], back["changed"]) == (True, False, True)

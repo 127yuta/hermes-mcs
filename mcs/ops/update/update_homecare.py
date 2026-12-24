@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import homecare_audio_retention  # noqa: E402
 import homecare_sessions  # noqa: E402
 import homecare_store  # noqa: E402
 import local_backup  # noqa: E402
@@ -185,9 +186,11 @@ def restore(entry: dict, replace) -> str:
 
 
 def _carry_access_ends(path, aside) -> None:
-    """Sign-ins, passkeys and devices ended since the update stay ended in the ledger just put back."""
+    """Sign-ins, passkeys and devices ended since the update stay ended in the ledger just put back, and so do
+    recording consents taken back and visits refused; recording is turned off until a person turns it on again."""
     with closing(homecare_store.connect(path, (), migrate=False)) as db, closing(_static(aside)) as newer:
         homecare_sessions.carry_access_ends(db, newer)
+        homecare_audio_retention.after_rollback(db, newer)
 
 
 def _older_program(applying) -> str | None:

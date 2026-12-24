@@ -719,7 +719,6 @@ class PatientImportTest(unittest.TestCase):
         path = self.root / "previous.db"
         old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
         with closing(homecare_store.connect(path, [old])) as db:
-            actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
             pid = old_row(db, "patients", name="合成 花子", phone="000")
             db.executemany("INSERT INTO mcs_patient_channels VALUES(?,90,?,?,1.0)",
                            [(1, "medical", pid), (2, "patient", None)])

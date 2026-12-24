@@ -149,6 +149,7 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     assert show("document-versions", id=document_id) == {"versions": [{**confirmed["confirmed"], "current": True}]}
     assert show("document-provisions", id=document_id)["provisions"] == [{**handed, "reversed": True}, undone]
     [listed] = show("documents", patient_id=pid)["documents"]
+    assert listed.pop("visit_date") is None  # 一覧だけが持つ訪問の日。訪問に結んでいない文書には無い
     assert listed == {key: confirmed[key] for key in listed}
 
 
@@ -196,15 +197,33 @@ def test_a_bundle_outputs_every_confirmed_version_in_one_transaction(world):
     assert made == [read(db, "document-version", id=plan["document_id"])["record"] for plan in plans]
 
 
+def test_a_bundle_binds_each_review_and_never_accepts_answers(world):
+    db, actor, pid = world
+    entries = []
+    for n in range(2):
+        plan = confirmed_plan(db, actor, pid, memo=f"合成の点検{n}")
+        check = read(db, "document-review", id=plan["document_id"], confirmed_version=plan["confirmed_version"])
+        entries.append({**bundled(plan), "expected_check": check["digest"]})
+
+    def submit(last):
+        return write(db, actor, "document.output-bundle", documents=[entries[0], last])
+
+    assert refused(ValueError, lambda: submit({**entries[1], "checked": {}})) == {"error": "bad_request"}
+    assert refused(Conflict, lambda: submit({**entries[1], "expected_check": entries[0]["expected_check"]})) == {
+        "error": "version_conflict", "batch_index": 2}
+    assert outputs(db) == 0
+    assert len(submit(entries[1])["records"]) == outputs(db) == 2
+
+
 def test_a_bundle_records_nothing_when_one_document_has_changed(world):
     db, actor, pid = world
     first, second = confirmed_plan(db, actor, pid), confirmed_plan(db, actor, pid)
     stale = {**bundled(second), "expected_digest": "0" * 64}
     assert refused(Conflict, lambda: write(db, actor, "document.output-bundle",
-                                           documents=[bundled(first), stale])) == {"error": "version_conflict"}
+                                           documents=[bundled(first), stale])) == {"error": "version_conflict", "batch_index": 2}
     draft = open_draft(db, actor, pid, "nursing.plan")
     assert refused(ValueError, lambda: write(db, actor, "document.output-bundle", documents=[
-        bundled(first), {**bundled(draft, 1), "expected_digest": draft["digest"]}])) == {"error": "not_found"}
+        bundled(first), {**bundled(draft, 1), "expected_digest": draft["digest"]}])) == {"error": "not_found", "batch_index": 2}
     assert outputs(db) == 0
 
 

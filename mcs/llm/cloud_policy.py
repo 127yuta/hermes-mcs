@@ -29,6 +29,7 @@ from cloud_usage_accounting import (
     JST as JST,
     KINDS as KINDS,
     ROUTES as ROUTES,
+    accounted_routes as accounted_routes,
     OPENAI_PRICE_VERSION as OPENAI_PRICE_VERSION,
     OPENAI_PRICE_CHECKED_ON as OPENAI_PRICE_CHECKED_ON,
     OPENAI_PRICE_VALID_UNTIL as OPENAI_PRICE_VALID_UNTIL,
@@ -196,7 +197,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
             out["provider_profiles"] = {name: dict(mapping) for name, mapping in value.items()}
     routes = block.get("routes", list(ROUTES))
     if (not isinstance(routes, list)
-            or any(not isinstance(r, str) or r not in ROUTES for r in routes)):
+            or any(not isinstance(r, str) or r not in accounted_routes() for r in routes)):
         errors.append("config: cloud_llm_routes_invalid")
     else:
         out["routes"] = sorted(set(routes))
@@ -627,7 +628,7 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
 
 def send_route(route):
     """Routes still permitted to create new cloud requests."""
-    return route == "patient_context"
+    return route in ("patient_context", "homecare")
 
 
 # Set by the pool for its stored-message backlog workers only.

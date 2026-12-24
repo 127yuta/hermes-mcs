@@ -3,11 +3,17 @@
 
 ``page`` は完全に合成の内容の QR を A4 に 1・3・6 個並べた印刷用のページと、元のバイト列の指紋を作る。
 ``read`` は写真 1 枚の QR を macOS の標準機能で読み、版の行・レコードの番号ごとの件数と列の数・薬と用法の
-コードの種別の件数・コードの個数・バイト数・患者の情報の有無だけを出す。氏名・薬の名前・コードの値・
-医療機関名は出さない。写真も読んだ中身も保存しない。実際の患者の QR は、導入先の Mac の中だけで扱う。
+コードの種別の件数・コードの個数・バイト数・患者の情報の有無と、QR の構造的連接（何枚目・全体の枚数）だけを
+出す。氏名・薬の名前・コードの値・医療機関名は出さない。写真も読んだ中身も保存しない。実際の患者の QR は、導入先の Mac の中だけで扱う。
 
     python3 scripts/development/check_pharmacy_qr.py page --codes 6 --out <空のフォルダ>
     python3 scripts/development/check_pharmacy_qr.py read <写真> [--expect <フォルダ>/expected.json]
+
+導入先で確かめる項目（読み取りを有効にする前）:
+- 合成のページの全部のコードが ``matches_expected`` になり、``expected_not_read`` が空になる。
+- 漢字モード・混在モードのコードは、この道具では作れない。架空の患者をレセコンで印刷した薬剤情報提供書を撮り、
+  版の行が読め、レコードの件数がレセコンの画面と合い、``error`` が出ないことを確かめる。
+- 分割されたデータを撮った時、``split`` がそろい、``structured_append`` が ``unknown`` でないかを書き留める。
 """
 from __future__ import annotations
 
@@ -157,11 +163,15 @@ def main(argv=None):
         return 0
     expected = json.loads(Path(args.expect).read_text(encoding="utf-8")) if args.expect else None
     try:
-        payloads, unreadable = local_chat_qr.extract(Path(args.image).read_bytes())
+        symbols, unreadable = local_chat_qr.extract(Path(args.image).read_bytes())
     except local_chat_qr.QrError as error:
         print(json.dumps({"error": error.reason}))
         return 1
-    print(json.dumps(describe(payloads, unreadable, expected), ensure_ascii=False, indent=1, sort_keys=True))
+    report = describe([symbol.data for symbol in symbols], unreadable, expected)
+    # 構造的連接: 何枚目（0 から）と全体の枚数。パリティは中身から計算される値なので出さない。
+    report["structured_append"] = [list(s.append[:2]) if isinstance(s.append, tuple) else s.append or "none"
+                                   for s in symbols]
+    print(json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True))
     return 0
 
 

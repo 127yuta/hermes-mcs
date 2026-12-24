@@ -1,5 +1,5 @@
 -- 訪問の会話を録音することの同意（#1421）。患者ごとに行を足すだけで、最新の行（version が最大）が効く。
--- recording は録音の同意、cloud_text は外の事業者へ文字を送ることの同意で、別々に人が選ぶ。
+-- 会話は外の事業者へ送らない（所有者の決定）。その同意の列は持たず、要るようになったら列を足す。
 -- 取り消しは recording='revoked' の行を足して表し、revoked_on に取り消した日を持つ。
 CREATE TABLE audio_consents (
   consent_id INTEGER PRIMARY KEY,
@@ -8,8 +8,7 @@ CREATE TABLE audio_consents (
   explained_on TEXT NOT NULL CHECK (date(explained_on) IS explained_on),
   recipient TEXT NOT NULL CHECK (recipient IN ('self', 'family', 'other')),
   recording TEXT NOT NULL CHECK (recording IN ('agreed', 'declined', 'revoked')),
-  cloud_text TEXT NOT NULL DEFAULT 'unset' CHECK (cloud_text IN ('unset', 'agreed', 'declined')),
-  revoked_on TEXT CHECK (revoked_on IS NULL OR date(revoked_on) IS revoked_on),
+  revoked_on TEXT CHECK (revoked_on IS NULL OR (date(revoked_on) IS revoked_on AND revoked_on >= explained_on)),
   actor INTEGER NOT NULL REFERENCES staff(staff_id),
   created_at REAL NOT NULL,
   UNIQUE (patient_id, version),
