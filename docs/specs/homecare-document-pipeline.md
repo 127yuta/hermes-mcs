@@ -44,7 +44,7 @@
 
 ## 提供先の項目の組
 
-提供先のある文書では、相手に渡してよい項目を種別が宣言する。宣言は `Schema.audiences` で、提供先の関係（`physician`・`nursing`・`caremanager`・`other`）ごとに項目の組を挙げる（相手別の予定表の `FIELDS` と同じ形）。
+提供先のある文書では、相手に渡してよい項目を種別が宣言する。宣言は `Schema.audiences` で、提供先の関係（`physician`・`nursing`・`caremanager`・`other`）ごとに項目の組を挙げる（相手別の予定表の `FIELDS` と同じ形）。登録の検査が確かめるのは関係の符号の形までで、この4つに無い関係を宣言しても登録は通る。その関係の文書は、患者と事業所の結びつきの語彙と合わないので開けない。
 
 - 宣言のない種別は提供先を取れない（`unsupported_context`）。宣言のある種別は提供先が要る（`recipient_required`）。
 - 提供先は関係を挙げて指定する（`recipient_relation_required`）。その関係の組が宣言に無ければ拒む（`recipient_not_allowed`）。
