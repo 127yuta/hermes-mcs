@@ -1,14 +1,14 @@
 "use strict";
 Object.assign(HC_ERRORS, {
   order_exists: "この処方・種別の指図は作成済みです。調剤ボードで既存の指図を開いてください。",
-  same_person_audit: "入力・ピッキングや一包化を担当していない薬剤師が監査してください。",
+  same_person_audit: "入力や一包化を担当していない薬剤師が監査してください。",
   audit_incomplete: "監査が完了していません。監査を終えてからセットに進んでください。"
 });
 // Only numeric references travel between the prescription register and this screen.
 function showDispensingBoard(options = {}) {
   const current = hcScreen();
   shell.heading("調剤ボード", "処方ごとの作業と監査");
-  const steps = {input: "入力・ピッキング", packaging: "一包化", audit: "監査", stapling: "ホチキス止め", set: "セット"};
+  const steps = {input: "入力", packaging: "一包化（ピッキング含む）", audit: "監査", stapling: "ホチキス止め", set: "セット"};
   const kinds = {regular: "定期", temporary: "臨時", partial: "一部"};
   const priorities = {normal: "通常", high: "優先", urgent: "至急"};
   const actions = {start: "開始", done: "完了", not_applicable: "対象外", remand: "差し戻し", removal: "抜薬", restart: "訂正した処方で再開", cancel: "取消し"};
@@ -85,7 +85,7 @@ function showDispensingBoard(options = {}) {
     const visit = choose([["", "結び付けない"], ...episodes.filter(e => e.phase !== "cancelled")
       .map(e => [e.episode_id, "訪問ID " + e.visit_id + " ・ エピソード " + e.episode_id])]);
     const imported = ["import", "read"].includes(rx.entry_method);
-    const done = choose([["", "入力・ピッキングから"], ["done", "入力・ピッキング済みとして記録"]]);
+    const done = choose([["", "入力から"], ["done", "入力済みとして記録"]]);
     const action = recordActions("調剤の指図", () => begin(patient, rx.prescription_id));
     action.controls.append(field("種別", kind), field("優先度", priority), field("配達予定日", delivery), field("関連訪問", visit));
     if (imported) action.controls.append(field("取込・読み取り後の作業", done));
@@ -108,7 +108,7 @@ function showDispensingBoard(options = {}) {
       }, review: {title: "調剤の指図を確認", accept: "作成する",
         fields: [...rxIdentity(rx), ["種別", kinds[body.kind]], ["優先度", priorities[body.priority]],
           ["配達予定", body.due_on || "未定"], ["関連訪問", visit.selectedOptions[0].textContent],
-          ["開始工程", body.input_done ? "入力・ピッキング済み。一包化から" : steps.input]]},
+          ["開始工程", body.input_done ? "入力済み。一包化から" : steps.input]]},
         onResult: ({record}) => {reset(); show(record.order_id);}});
     }, true));
     return el("div", null, "", rxReadView(rx), action.box);
@@ -175,10 +175,10 @@ function showDispensingBoard(options = {}) {
     const reason = input(), recheck = input("datetime-local");
     if (same) {
       if (!data.allow_exception) {
-        controls.append(el("p", "入力・ピッキングや一包化を担当していない薬剤師が監査してください。", "hc-caution"));
+        controls.append(el("p", "入力や一包化を担当していない薬剤師が監査してください。", "hc-caution"));
         return null;
       }
-      controls.append(el("p", "入力・ピッキングまたは一包化と同じ人が監査しています。", "hc-caution"),
+      controls.append(el("p", "入力または一包化と同じ人が監査しています。", "hc-caution"),
         field(data.reason_required ? "例外の理由（必須）" : "例外の理由", reason), field("再確認の時刻", recheck));
     }
     return () => {
@@ -221,7 +221,7 @@ function showDispensingBoard(options = {}) {
       if (row.changed && !row.voided) {
         controls.append(button("新しい内容で続ける", () => save("新しい内容で続ける", {action: "restart"},
           data.prescription.lines.map((line, i) => ["訂正後", rxLineLabel(line, i, data.prescription)]),
-          {description: "これまでの履歴を残し、入力・ピッキングからやり直します。監査も再度必要です。"})));
+          {description: "これまでの履歴を残し、入力からやり直します。監査も再度必要です。"})));
       }
       if (row.status === "open" && !row.stale) {
         if (!row.started) controls.append(button("始める", () => save("始める", {action: "start"})));
@@ -259,13 +259,13 @@ function showDispensingBoard(options = {}) {
             const lines = prescription.lines.map((line, i) => el("li", "□ " + rxLineLabel(line, i, prescription)));
             const history = record.events.map(event => el("li", eventText(event)));
             showPrintPreview(title, print, el("h1", title), el("p", caption(record)),
-              el("p", sheet === "work" ? "□ 入力・ピッキング　□ 一包化　□ 監査" : "□ ホチキス止め　□ セット　□ 配達予定の確認"),
+              el("p", sheet === "work" ? "□ 入力　□ ピッキング　□ 一包化　□ 監査" : "□ ホチキス止め　□ セット　□ 配達予定の確認"),
               el("ol", null, "", lines), el("h2", "工程の記録"), el("ol", null, "", history));
           }}));
         controls.append(print);
       }
     }
-    if (row.status !== "cancelled") controls.append(button("指図を取り消す", () => save("指図を取り消す", {action: "cancel"}, [], required)));
+    if (row.status !== "cancelled") controls.append(button("調剤しない（指図を取り消す）", () => save("指図を取り消す", {action: "cancel"}, [], required)));
     panel(caption(row), el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"), rxReadView(data.prescription)), action.box,
       el("h3", "工程の記録"), el("ol", null, "", row.events.map(event => el("li", eventText(event)))));
   }

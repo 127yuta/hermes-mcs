@@ -223,3 +223,21 @@ def test_void_keeps_visit_marker_and_allows_only_removal_and_cancel(world):
                    removal={"drug": "合成薬A", "quantity": 1, "unit": "錠", "disposition": "store"})
     cancelled = write(db, clerk, "cancel", id=order["order_id"], expected_version=removed["version"], reason="合成の取消")
     assert cancelled["status"] == "cancelled"
+
+
+def test_registration_records_input_and_edit_keeps_one_order(world):
+    db, actor, _, clerk, existing = world
+    assert not pharmacy_api.read(db, "dispensing.board", {})["items"]
+    values = {"patient_id": existing["patient_id"], "issued_on": "2026-11-21",
+              "prescription_kind": "temporary", "lines": [line(days=3)]}
+    rx = pharmacy_api.write(db, "prescription.create", {"values": values}, actor=actor, registry=kit.REGISTRY)["record"]
+    item, = pharmacy_api.read(db, "dispensing.board", {"prescription": rx["prescription_id"], "active": "1"})["items"]
+    order = pharmacy_api.read(db, "dispensing.order", {"id": item["order_id"]})["record"]
+    assert (order["kind"], order["step"], order["workers"]) == ("temporary", "packaging", [actor])
+    audit = step(db, clerk, order)
+    with pytest.raises(homecare_store.Conflict, match="same_person_audit"):
+        step(db, actor, audit, checks=checks(clerk))
+    pharmacy_api.write(db, "prescription.update", {"id": rx["prescription_id"], "expected_version": rx["version"],
+                       "values": {"issued_on": "2026-11-22"}}, actor=actor, registry=kit.REGISTRY)
+    changed, = pharmacy_api.read(db, "dispensing.board", {})["items"]
+    assert changed["order_id"] == order["order_id"] and changed["changed"]

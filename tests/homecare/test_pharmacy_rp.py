@@ -594,7 +594,8 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
     assert record["period_confirmed_by"] == actor and record["version"] == 2
     kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE entity_id=? AND kind LIKE 'pharmacy.%' "
                                           "ORDER BY event_id", (record["prescription_id"],))]
-    assert kinds == ["pharmacy.prescription.create", "pharmacy.prescription.confirm-periods"]
+    assert kinds == ["pharmacy.prescription.create", "pharmacy.prescription.confirm-periods",
+                     "pharmacy.dispensing.create", "pharmacy.dispensing.done"]
     # The office clerk's registration stays a registration; the pharmacist confirms it later.
     plain = pharmacy_api.write(db, "prescription.create", {"values": body["values"]}, actor=clerk, registry=REGISTRY)
     assert plain["record"]["period_confirmed_at"] is None and plain["record"]["version"] == 1

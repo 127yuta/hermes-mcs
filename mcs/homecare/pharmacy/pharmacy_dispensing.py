@@ -102,7 +102,7 @@ def _order(db, key):
         events.append(item)
     order["events"] = events
     order["workers"] = sorted({e["actor_staff_id"] for e in events if e["step"] in STEPS[:2]
-                               and e["action"] in ("start", "done")})
+                               and e["action"] in ("start", "done", "not_applicable")})
     order["started"] = bool(events and events[-1]["action"] == "start")
     return order
 
@@ -180,6 +180,18 @@ def _create(db, body, actor):
     input_done = body.get("input_done", False)
     if type(input_done) is not bool or (input_done and rx["entry_method"] not in ("import", "read")):
         raise InvalidFields(["input_done"])
+    return _insert(db, rx, actor, kind, priority, due, episode, input_done)
+
+
+def from_registration_tx(db, rx, actor):
+    """The registering staff member completed input. No separate visit or second registration is required."""
+    if not db.in_transaction:
+        raise RuntimeError("dispensing registration outside transaction")
+    return _insert(db, rx, actor, rx["prescription_kind"] or "regular", "normal", None, None, True)
+
+
+def _insert(db, rx, actor, kind, priority, due, episode, input_done):
+    patient = rx["patient_id"]
     _unique_active(db, rx["prescription_id"], kind)
     now = time.time()
     key = db.execute("INSERT INTO pharmacy_dispensing_orders(patient_id,prescription_id,"

@@ -1011,6 +1011,7 @@ def _register_prescription(db, body, ctx):
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
                                                       actor=ctx.actor, registry=ctx.registry)
+        dispensing.from_registration_tx(db, record, ctx.actor)
         return _prescription_result(db, record)
 
 

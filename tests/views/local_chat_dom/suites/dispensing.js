@@ -17,7 +17,7 @@ async function checkDispensingBoard() {
     shell.heading = () => {};
     sandbox.hcScreen = () => () => true;
     sandbox.hcMain = node => root.replaceChildren(node);
-    const row = {order_id: 8, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
+    const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
       current_digest: "synthetic", priority: "normal", status: "open", step: "input", version: 1, events: [], workers: [1]};
     sandbox.api = async (route, params) => {
       reads.push([route, {...params}]);
@@ -65,6 +65,13 @@ async function checkDispensingBoard() {
     assert.ok(button(root, "取り外しを記録"));
     assert.equal(button(root, "差し戻す"), null);
     assert.equal(button(root, "新しい内容で続ける"), null);
+    Object.assign(row, {step: "packaging", status: "open", changed: false, voided: false, stale: false});
+    run("showDispensingBoard({patient: 17, prescription: 23})");
+    await settle();
+    assert.ok(button(root, "一包化なし・対象外"));
+    assert.ok(button(root, "調剤しない（指図を取り消す）"));
+    assert.equal(button(root, "指図を作成"), null);
+    assert.equal(reads.at(-1)[1].id, 8);
   } finally {
     root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
   }
