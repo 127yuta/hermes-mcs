@@ -6,7 +6,9 @@ import pytest
 
 import attachment_inference as worker
 import attachment_ocr
+import extract_llm_engine
 import original_source_keys
+from extract_testkit import _message
 from test_anthropic_runtime import routed
 from test_cloud_after_local import local_then_cloud
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -144,7 +146,7 @@ def test_page_save_refusal_and_unproven_hold_report_exact_causes_without_retry(p
 def _visit_local(ledger, cfg, **options):
     # An exhausted priority scan and an exhausted keyset scan can both precede a wrap.
     for _ in range(4):
-        stats = worker.run_pending(ledger, cfg, deadline=time.monotonic() + 300, **options)
+        stats = worker.run_pending(ledger, cfg, **{'deadline': time.monotonic() + 300, **options})
         if stats['done'] or stats['deferred']:
             return stats
     raise AssertionError('no eligible page')
@@ -157,12 +159,13 @@ def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot
     with monkeypatch.context() as scope:
         scope.setattr(worker.upgrade_scope, 'attachment_admitted',
                       lambda db, scope, pid, k, *a: k == key)
-        for _ in range(3):
+        for visit in range(1, 4):
             assert _visit_local(ledger, cfg) == {
                 'done': 0, 'deferred': 1, 'defer_reasons': {'quality_unresolved': 1}}
-        assert len(local_calls) == 4  # one first pass plus three repairs of the same checkpoint
+            assert len(local_calls) == 2  # the first pass and its one repair; later visits replay them
+            assert len(ledger.artifacts(cp.REPAIR_KIND)) == visit
         assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
-        assert len(local_calls) == 4 and not ledger.artifacts(worker.KIND)
+        assert len(local_calls) == 2 and not ledger.artifacts(worker.KIND)
     records = [json.loads(row[0]) for row in ledger.db.execute(
         'SELECT content FROM artifacts WHERE kind=?', (cp.REPAIR_KIND,))]
     assert len(records) == 3 and records[0] == records[1] == records[2]
@@ -170,13 +173,185 @@ def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot
     # Both pages are now admitted. Start this bounded scan at the first page.
     (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
     assert _visit_local(ledger, cfg) == {'done': 1, 'deferred': 1, 'defer_reasons': {'quality_paused': 1}}
-    assert len(local_calls) == 5 and worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
+    assert len(local_calls) == 3 and worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
     assert not worker.current(ledger.db, 1, key, cfg=cfg)
     answers['local'] = {'symptoms': [], 'vitals': {'bt': 38.5}}
     assert _visit_local(ledger, cfg, retry_failed_before=time.time()+1)['done'] == 1
-    assert len(local_calls) == 6 and not cloud_calls
+    assert len(local_calls) == 4 and not cloud_calls
     assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
     assert attachment_ocr.current(ledger.db, 1, project_id=1)
+
+
+@pytest.fixture
+def held_run_lock(page_store, monkeypatch):
+    """A fake clock, a slow model and a run lock that another job holds until ``release``."""
+    state = {'now': 1000.0, 'release': 0.0, 'call_s': 290, 'waits': []}
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: state['now'])
+    original = worker.extract_llm.local_llm.chat
+
+    def slow(prompt, **kwargs):
+        response = original(prompt, **kwargs)
+        state['now'] += state['call_s']
+        return response
+
+    def wait(path, *, wait_s, **kwargs):
+        state['waits'].append(wait_s)
+        if state['now'] + wait_s < state['release']:
+            state['now'] += wait_s
+            worker.writer_lock.record_writer_refusal('run_lock_not_acquired', 'write_lock')
+            return None
+        state['now'] = max(state['now'], state['release'])
+        state.pop('on_release', lambda: None)()
+        return worker.writer_lock.acquire_run_lock(path)
+
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', slow)
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'admitted_chat', lambda client, prompt, **kw: slow(prompt, **kw))
+    monkeypatch.setattr(worker.writer_lock, 'wait_run_lock', wait)
+    return state
+
+
+@pytest.mark.parametrize('page_store', [('完全合成の経過記録です。', '別の合成記録。')], indirect=True)
+def test_answer_near_the_call_deadline_is_saved_when_the_lock_is_released_later(page_store, held_run_lock):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    held_run_lock['release'] = 1400.0
+    # Another job frees the lock after the call deadline (1300) and before the write deadline (1800).
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, limit=2, write_deadline=1800.0)
+    assert result == {'done': 1, 'deferred': 0}
+    assert held_run_lock['waits'][0] == 509.0 and held_run_lock['now'] == 1400.0
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+    assert len(local_calls) == 1  # the call deadline has passed: the second page is not started
+
+
+@pytest.mark.parametrize('change', ['withdrawn', 'disabled', 'code_changed', 'updating'])
+def test_answer_kept_through_a_long_wait_is_not_saved_once_its_inputs_changed(page_store, held_run_lock,
+                                                                              monkeypatch, change):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    updating, stamp = worker.writer_lock.updater_state()
+
+    def changed():
+        # Another job changes what the answer was made from while this page waits for the lock.
+        if change == 'withdrawn':
+            with ledger.db:
+                ledger.db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
+        elif change == 'disabled':
+            cfg['attachment_ocr']['enabled'] = False
+        else:
+            state = (True, stamp) if change == 'updating' else (updating, ('changed', stamp))
+            monkeypatch.setattr(worker.writer_lock, 'updater_state', lambda *args, **kwargs: state)
+
+    held_run_lock.update(release=1400.0, on_release=changed)
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, write_deadline=1800.0)
+    assert (result['done'], result['deferred']) == (0, 1) and len(local_calls) == 1
+    assert held_run_lock['waits'][0] == 509.0  # the answer did wait past the call deadline
+    assert not ledger.artifacts(worker.KIND) and not ledger.artifacts(worker._CHECKPOINT_KIND)
+    assert worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+@pytest.mark.parametrize('write_deadline', [None, 1300.0, 1200.0])
+def test_without_a_later_write_deadline_the_wait_still_ends_with_the_call(page_store, held_run_lock, write_deadline):
+    ledger, cfg, _key, local_calls, _, _ = page_store
+    held_run_lock['release'] = 1400.0
+    options = {} if write_deadline is None else {'write_deadline': write_deadline}
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, **options)
+    assert result == {'done': 0, 'deferred': 1, 'defer_reasons': {'writer_refused': 1}}
+    assert held_run_lock['waits'] == [9.0] and len(local_calls) == 1
+    assert not ledger.artifacts(worker.KIND) and not ledger.artifacts(worker._CHECKPOINT_KIND)
+    held_run_lock['waits'].clear()
+    held_run_lock['call_s'] = 10
+    held_run_lock['now'] = 2000.0
+    assert _visit_local(ledger, cfg, deadline=2300.0)['done'] == 1
+    assert held_run_lock['waits'][0] == 60  # an early answer keeps the ordinary limit
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。',)], indirect=True)
+def test_a_wait_past_the_call_deadline_starts_no_further_model_call(page_store, held_run_lock):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    # The first answer needs a repair that would still fit before the lock wait.
+    held_run_lock.update(release=1400.0, call_s=100)
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, write_deadline=1800.0)
+    assert result['defer_reasons'] == {'llm_deadline': 1} and len(local_calls) == 1
+    # The answer is kept: the next visit sends the repair only.
+    assert _visit_local(ledger, cfg, deadline=1700.0, write_deadline=1800.0)['deferred'] == 1
+    assert len(local_calls) == 2
+    assert not ledger.artifacts(worker.KIND) and worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+def test_cloud_stage_keeps_its_write_wait_and_takes_no_write_deadline(page_store, monkeypatch):
+    ledger, cfg, *_ = page_store
+    waits = []
+    monkeypatch.setattr(worker.writer_lock, 'wait_run_lock',
+                        lambda path, *, wait_s, **kw: waits.append(wait_s) or worker.writer_lock.acquire_run_lock(path))
+    assert worker.run_pending(ledger, cfg, deadline=time.monotonic() + 300,
+                              write_deadline=time.monotonic() + 800)['done'] == 1
+    assert waits and all(wait > 700 for wait in waits)
+    waits.clear()
+    cfg['cloud_llm']['mode'] = 'on'
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+    assert waits and set(waits) == {60}
+    for invalid in ({'stage': 'cloud', 'write_deadline': time.monotonic() + 800},
+                    {'stage': 'local', 'write_deadline': float('nan')}, {'stage': 'local', 'write_deadline': 'soon'}):
+        with pytest.raises(ValueError, match='attachment_inference_args'):
+            worker.run_pending(ledger, cfg, **invalid)
+
+
+def _rescan(ledger):
+    (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。', '別の合成記録。')], indirect=True)
+def test_replayed_visit_leaves_its_slot_to_the_next_page(page_store):
+    ledger, cfg, key, local_calls, cloud_calls, _ = page_store
+    # The model was called for the first page, so the visit used the only slot.
+    unresolved = {'quality_unresolved': 1}
+    assert worker.run_pending(ledger, cfg, limit=1) == {'done': 0, 'deferred': 1, 'defer_reasons': unresolved}
+    assert len(local_calls) == 2
+    _rescan(ledger)
+    # The first page is only replayed. The second page gets the slot, and the third one waits.
+    assert worker.run_pending(ledger, cfg, limit=1) == {'done': 1, 'deferred': 1, 'defer_reasons': unresolved}
+    assert len(local_calls) == 3
+    assert worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
+    assert worker.current(ledger.db, 1, key[:-1] + '3', cfg=cfg) is None
+    # A replay that can be saved does not use the slot either.
+    with ledger.db:
+        ledger.db.execute('DELETE FROM artifacts WHERE kind=?', (worker.KIND,))
+    _rescan(ledger)
+    assert worker.run_pending(ledger, cfg, limit=1) == {'done': 2, 'deferred': 1, 'defer_reasons': unresolved}
+    assert len(local_calls) == 4 and not cloud_calls
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。')], indirect=True)
+def test_refused_repair_call_keeps_its_slot(page_store, monkeypatch):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    assert worker.run_pending(ledger, cfg, limit=1)['deferred'] == 1
+    source = original_source_keys.source(ledger.db, 1, key)
+    checkpoint = worker._local_checkpoints(ledger, source, cfg, worker.writer_lock.updater_state())
+    finished = checkpoint['chunks_in'][0]
+    leaf = worker.extract_llm._EvidenceLeaf(
+        {name: value for name, value in finished.items() if name != '_quality_result'}, finished.provider_evidence)
+    leaf['_quality_status'] = 'pending'
+    assert checkpoint['on_chunk'](0, leaf)
+    asked = []
+
+    def busy(*args, **kwargs):
+        asked.append(kwargs['kind'])
+        extract_llm_engine._CALL_NOTES.defer_reason = 'busy'
+        return worker.extract_llm._DEFERRED
+
+    monkeypatch.setattr(extract_llm_engine, '_llm_call', busy)
+    _rescan(ledger)
+    result = worker.run_pending(ledger, cfg, limit=1)
+    assert result['done'] == 0 and result['deferred'] == 1
+    assert asked == ['repair'] and len(local_calls) == 2  # the next page is not tried while the model is busy
+
+
+@pytest.mark.parametrize('entry', [None, 'unresolved', {}, {'state': 'dispatch_unknown'}])
+def test_malformed_or_unfinished_chunk_is_not_a_replay(entry):
+    replayed = worker.attachment_inference_checkpoints.replayed
+    finished = {'state': 'unresolved', 'remaining_hint_candidates': 1}
+    assert replayed({'calls': 0, 'completeness': {'0': finished}})
+    assert not replayed({'calls': 0, 'completeness': {'0': finished, '1': entry}})
+    assert not replayed({'calls': 1, 'completeness': {'0': finished}})
 
 
 def test_only_completed_local_repairs_with_identical_evidence_count(page_store, monkeypatch):
@@ -192,17 +367,40 @@ def test_only_completed_local_repairs_with_identical_evidence_count(page_store, 
         return cp.record_unresolved(ledger, source, cfg, result or {'symptoms': []}, {**meta, **kw},
                                     write=lambda fn: fn())
 
-    assert not record(repair_calls=0) and not record(repair_calls=True)
+    assert not cp.record_unresolved(ledger, source, cfg, {'meds': []}, meta, write=lambda fn: fn())
     assert not record(_quality_hold=True) and not record(completeness_chunks=2)
     assert not record(_provider_evidence={'complete': True, 'providers': ['cloud']})
     assert not record(_provider_evidence={'complete': 1, 'providers': ['local']})
     for state in ('pending', 'dispatch_unknown', 'skipped_budget', 'hint_gaps_resolved'):
         assert not record(completeness={'0': {'state': state, 'remaining_hint_candidates': 1}})
+        # One finished chunk does not make a visit count while another chunk is still open.
+        if state != 'hint_gaps_resolved':
+            assert not record(completeness_chunks=2, completeness={
+                **meta['completeness'], '1': {'state': state, 'remaining_hint_candidates': 1}})
+    resolved = {'state': 'hint_gaps_resolved', 'remaining_hint_candidates': 0}
+    assert not record(completeness={'0': resolved})  # a page that can be saved is never counted
     assert not ledger.artifacts(cp.REPAIR_KIND)
+    # The repairs sent in this visit do not matter: a replayed unresolved result counts as well.
+    assert record(repair_calls=0) and record(completeness_chunks=2, completeness={
+        **meta['completeness'], '1': meta['completeness']['0']})
     assert record() and record() and record({'symptoms': [], 'vitals': {'bt': 37.5}})
     assert not cp.repair_paused(ledger.db, source, cfg)
     assert record() and record() and not cp.repair_paused(ledger.db, source, cfg)
-    assert record() and cp.repair_paused(ledger.db, source, cfg)
+    # Newer chunk work is looked up only for a page whose last three records are identical.
+    lookups = []
+    monkeypatch.setattr(cp, '_saved_after', lambda *args, real=cp._saved_after: lookups.append(args) or real(*args))
+    assert not cp.repair_paused(ledger.db, source, cfg) and not lookups
+    assert record() and cp.repair_paused(ledger.db, source, cfg) and len(lookups) == 1
+    # Newer chunk work of another page or another post does not reopen this one.
+    ledger.save_messages([_message(mid=2, project_id=1, body='合成の別の投稿')], project_id=1)
+    binding = worker.payload_hash(cp._identity(source, cfg))
+    for message_id, source_key, paused in ((2, key, True), (1, key[:-1] + '2', True), (1, key, False)):
+        ledger.artifact_add(cp.KIND, '{}', project_id=1, message_id=message_id,
+                            meta={'source_key': source_key, 'binding': binding})
+        assert cp.repair_paused(ledger.db, source, cfg) is paused
+    ledger.db.execute('DELETE FROM artifacts WHERE kind=?', (cp.KIND,))
+    ledger.db.commit()
+    assert cp.repair_paused(ledger.db, source, cfg)
     assert not cp.repair_paused(ledger.db, {**source, '_feedback_revision': 1}, cfg)
     monkeypatch.setattr(worker.attachment_extraction, 'local_model', lambda cfg: 'changed-synthetic')
     assert not cp.repair_paused(ledger.db, source, cfg)

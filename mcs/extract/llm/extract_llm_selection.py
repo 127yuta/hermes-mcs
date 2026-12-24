@@ -241,7 +241,7 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    prioritize_patients: bool = False, bounded: bool = True,
                    cloud_followup: bool = False, include_projection: bool = True,
                    include_protected_holds: bool = True, terminal_cloud_loss: bool = False,
-                   existence: bool = False) -> str:
+                   existence: bool = False, recent_first: bool = False) -> str:
     """run_pending's due-row selection.
 
     Retry state is read through correlated subqueries instead of a
@@ -255,7 +255,10 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
     ties, which were unordered before (M5). ``fresh`` True/False keeps
     only never-extracted / previously-extracted messages (M12).
     ``archived`` partitions patients without adding a sort before LIMIT;
-    ``rehold`` likewise splits off update-released automatic holds."""
+    ``rehold`` likewise splits off update-released automatic holds.
+    ``recent_first`` puts every patient's posts at or after one more bound
+    time (between the clock and the limit) ahead of the patient order; older
+    and undated posts follow together, in the order they had without it."""
     fresh_sql = ("" if fresh is None else
                  f" AND {_FRESH_SQL}" if fresh else f" AND NOT {_FRESH_SQL}")
     rehold_sql = ("" if rehold is None else
@@ -291,8 +294,9 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
              ({_human_flagged_sql()}) AS human_src,
              COALESCE((SELECT MAX(COALESCE(json_extract(e.meta,'$.attempts'),0))
                        {_ERROR_ROWS_SQL}), 0) AS attempts"""
+    recent = "COALESCE(m.posted_at_ts >= ?, 0) DESC, " if recent_first else ""
     ordering = ("" if existence else
-                f"ORDER BY {priority}m.posted_at_ts {order}, m.message_id {order}\n      ")
+                f"ORDER BY {recent}{priority}m.posted_at_ts {order}, m.message_id {order}\n      ")
     return f"""
       SELECT {projection}
       FROM messages m
@@ -882,11 +886,14 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # version error artifacts whose backoff expired (attempts < 5,
     # next_try <= now). Error rows of older schema versions neither
     # count toward attempts nor gate the retry — a v1 permanent failure
-    # gets a fresh v2 budget. Every caller takes DESC (newest first) so
+    # gets a fresh v2 budget. Callers take DESC (newest first) so
     # a missed arrival is not stuck behind the whole backlog; claim
-    # leases keep concurrent callers off each other's rows. oldest_first
-    # (ASC) remains for callers that must walk the tail.
+    # leases keep concurrent callers off each other's rows. With patient
+    # priority, each archive/hold class takes every patient's recent posts
+    # first, then each patient's history in turn. oldest_first (ASC) remains
+    # for callers that must walk the tail, and has no recent band.
     order = "ASC" if oldest_first else "DESC"
+    recent_first = prioritize_patients and not oldest_first
     # Canonical fact source closes legacy inference; conversion cohorts
     # never grant it an exception. Explicit admission sets from callers
     # stay inside the query so a large backlog cannot starve an admitted
@@ -955,6 +962,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # time.time(), so it is compared against the same Python clock —
     # never SQLite's unixepoch(), which can disagree with it.
     now = time.time()
+    recent_since = patient_priority.recent_since(now) if recent_first else None
     if terminal_cloud_loss:
         terminal_cloud_loss = _terminal_loss_rows_exist(ledger.db)
     # Every approved local rebuild (active, adopted or lapsed and held) stays off the cloud
@@ -975,7 +983,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         return _selection_sql(ledger.db, order, sql, fresh, archived, rehold, bounded=not cloud_only,
                               prioritize_patients=prioritize_patients, cloud_followup=cloud_only,
                               terminal_cloud_loss=terminal_cloud_loss, include_projection=include_projection,
-                              include_protected_holds=include_protected_holds)
+                              include_protected_holds=include_protected_holds, recent_first=recent_first)
 
     def _select(fresh, n, archived, rehold=None, scope="", scope_params=(), adm=None,
                 include_projection=True, include_protected_holds=True):
@@ -988,7 +996,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             *params, *scope_params,
             *_shard_params(shard),
             now,
-            now, *((n,) if not cloud_only else ())))
+            now, *((recent_since,) if recent_first else ()), *((n,) if not cloud_only else ())))
         try:
             if not cloud_only:
                 return cursor.fetchall()
@@ -1022,7 +1030,9 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         if not isinstance(state, dict) or state.get('identity') != identity:
             upper = ledger.db.execute('SELECT message_id FROM messages ORDER BY message_id DESC LIMIT 1').fetchone()
             state = {'identity': identity, 'upper': upper[0] if upper else None, 'after': None,
-                     'maxima': {}, 'ordered': None, 'phase': 0, 'position': 0, 'message_after': None, 'ready': []}
+                     'maxima': {}, 'ordered': None, 'phase': 0, 'position': 0, 'message_after': None, 'ready': [],
+                     # fixed for the whole walk: a boundary that moved with the clock could meet a post twice
+                     'recent_since': recent_since}
             owner._cloud_priority_progress = state
         while state['ordered'] is None:
             if time.monotonic() >= deadline:
@@ -1057,9 +1067,11 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 if time.monotonic() >= deadline:
                     raise _CloudSelectionIncomplete('deadline')
 
-        # each class walks its update-released holds after its other rows
-        phases = [(archived, rehold) for archived in ((True, False) if archived_first else (False, True))
-                  for rehold in (False, True)]
+        # Each class walks its update-released holds after its other rows, as the SQL walk
+        # below does. Newest first, every patient's recent posts lead within each of those.
+        phases = [(archived, rehold, recent) for archived in ((True, False) if archived_first else (False, True))
+                  for rehold in (False, True)
+                  for recent in ((True, False) if recent_first else (None,))]
         state['phase_count'] = len(phases)
         held = _cloud_priority_held(owner, identity)
         selected, ready = [], []
@@ -1085,17 +1097,22 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 state['position'] = 0
                 state['message_after'] = None
                 continue
+            archived, rehold, recent = phases[state['phase']]
             pid = state['ordered'][state['position']]
             scope, params = '', [pid, state['upper']]
+            if recent is not None:
+                scope = (' AND posted_at_ts>=?' if recent else
+                         ' AND (posted_at_ts<? OR posted_at_ts IS NULL)')
+                params.append(state['recent_since'])
             if state['message_after'] is not None:
                 posted, mid = state['message_after']
                 comparison = '>' if oldest_first else '<'
                 if posted is None:
-                    scope = f' AND ((posted_at_ts IS NULL AND message_id{comparison}?)' + (
+                    scope += f' AND ((posted_at_ts IS NULL AND message_id{comparison}?)' + (
                         ' OR posted_at_ts IS NOT NULL)' if oldest_first else ')')
                     params.append(mid)
                 else:
-                    scope = f' AND ((posted_at_ts,message_id){comparison}(?,?)' + (
+                    scope += f' AND ((posted_at_ts,message_id){comparison}(?,?)' + (
                         ')' if oldest_first else ' OR posted_at_ts IS NULL)')
                     params.extend((posted, mid))
             # Rank patients once; walk each patient's existing time index in bounded pages.
@@ -1103,7 +1120,6 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 'WHERE project_id=? AND message_id<=?' + scope +
                 f' ORDER BY posted_at_ts {order},message_id {order} LIMIT ?',
                 (*params, _CLOUD_PRIORITY_PAGE)).fetchall()
-            archived, rehold = phases[state['phase']]
             for mid, posted in page:
                 if selected and deadline - time.monotonic() <= 1.0:
                     break

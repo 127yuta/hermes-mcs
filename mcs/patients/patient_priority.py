@@ -8,6 +8,11 @@ def priority_key(project_id: int | None, latest_activity: float | None, *, archi
             project_id is not None, project_id if project_id is not None else 0)
 
 
+def recent_since(now: float) -> float:
+    """Oldest post time that still counts as recent (30 days, inclusive) when newest work goes first."""
+    return now - 30 * 86400
+
+
 def latest_activity_sql(project_id_column: str) -> str:
     """Return the shared activity projection for a fixed caller-owned SQL column."""
     if project_id_column not in ('m.project_id', 'p.project_id', 'j.project_id', 'fetch_jobs.project_id'):
