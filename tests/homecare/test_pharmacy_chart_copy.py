@@ -3,11 +3,14 @@
 範囲外の訪問記録と存在しない番号の応答がそろうことは test_scope_guard_remaining.py と
 test_patient_read_scope_matrix.py、段階は test_write_levels.py が持つ。
 """
+import sqlite3
+
 import pytest
 
 import homecare_api
 import homecare_catalog
 import homecare_history
+import homecare_outputs
 import homecare_records
 import homecare_store
 import homecare_visits
@@ -108,6 +111,20 @@ def test_a_text_is_refused_for_a_draft_a_changed_record_or_without_a_review(worl
         write(db, actor, "chart-copy.text", id=999999, expected_version=1, expected_digest=digest)
     assert outputs(db) == []
 
+
+def test_no_text_is_returned_when_its_output_record_cannot_be_written(world, monkeypatch):
+    db, actor, pid, record = world
+    record = confirm(db, actor, record)
+    digest = read(db, record["record_id"])["digest"]
+
+    def refuse(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(homecare_outputs, "record_output", refuse)
+    with pytest.raises(sqlite3.OperationalError):
+        write(db, actor, "chart-copy.text", id=record["record_id"], expected_version=record["version"],
+              expected_digest=digest)
+    assert outputs(db) == [] and not db.in_transaction
 
 # ---- 印 ----
 

@@ -4,7 +4,8 @@
 // The text arrives only with its output record, and the screen never keeps it. The "copied to the chart" mark is
 // set only when the pharmacist presses for it (owner decision 2026-12-24, 20-7); copying alone never marks.
 
-const CHART_COPY_CHANGED = "薬歴へ写した後に、この記録が訂正されました。訂正後の内容を写し直してください。";
+// The digest covers the whole text, names and the visit day included, so the wording says only that the content changed.
+const CHART_COPY_CHANGED = "薬歴へ写した後に内容が変わりました。今の内容を写し直してください。";
 const CHART_COPY_STALE = "記録が変わりました。最新の記録を読み直してから写してください。";
 
 function chartCopyMarkText(mark) {
@@ -76,12 +77,13 @@ function pharmacyChartCopy(record, reload) {
       progress: "出力を記録しています…", staleNotice: "確認中に記録が変わりました。出力を止めました。最新の記録を読み直してください。",
       verify: data => answers(state)(data) && typeof data.record.text === "string",
       onResult: async ({record: copied}) => {
+        // The mark is the pharmacist's own step; copying points to it and never sets it.
+        const marked = state.mark && !state.changed;
         await copyOrSelect(copied.text, {area, message: actions.message, label: "薬歴へ写す内容（患者名を含む）",
-          done: "患者名を含む内容を写しました。薬歴に貼り付けたら「薬歴へ写したことを記録」を押してください。",
+          done: "患者名を含む内容を写しました。" + (marked ? "この内容は薬歴へ写したことを記録済みです。" :
+            "薬歴に貼り付けたら「薬歴へ写したことを記録」を押してください。"),
           fallback: "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。出力は記録済みです。",
           onClose: () => copy.focus()});
-        // The mark is the pharmacist's own step; copying shows the way to it and never sets it.
-        if (box.isConnected) draw(state);
       }}));
   };
 

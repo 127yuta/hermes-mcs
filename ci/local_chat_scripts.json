@@ -1796,6 +1796,7 @@
   {
    "name": "staff.js",
    "provides": [
+    "AUDIT_COPIES",
     "AUDIT_FIELDSETS",
     "AUDIT_FORMATS",
     "AUDIT_REPORTS",

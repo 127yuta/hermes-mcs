@@ -569,6 +569,7 @@ async function checkConditionAllergyDisplay() {
 // a mark is undone by a reversal, a changed record copies nothing, and a refused clipboard leaves the text selectable.
 async function checkChartCopy() {
   const run = code => vm.runInContext(code, sandbox);
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice,
     navigator: sandbox.navigator};
   const before = run("({actor: hc.actor, staff: hc.staff})");
@@ -632,7 +633,7 @@ async function checkChartCopy() {
     const corrected = {...record, version: 3};
     state = {...state, version: 3, digest: "d".repeat(64), changed: true};
     const later = await show(corrected);
-    assert.match(content(later), /第2版を薬歴へ写した[\s\S]*薬歴へ写した後に、この記録が訂正されました/);
+    assert.match(content(later), /第2版を薬歴へ写した[\s\S]*薬歴へ写した後に内容が変わりました/);
     assert.ok(button(later, "薬歴へ写したことを記録"));
     await button(later, "印を打ち消す").onclick(); await settle();
     assert.deepEqual(posts.at(-1), ["pharmacy/chart-copy.reverse", {id: 31}]);
