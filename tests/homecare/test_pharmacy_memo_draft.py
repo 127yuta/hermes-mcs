@@ -41,6 +41,12 @@ def test_limits_and_untrusted_numbers():
     assert set(draft.FIELDS) == TEXT_LIMITS.keys() - {"interactions", "patient_specific"}
 
 
+def test_contact_text_is_eligible_but_clinical_selections_are_not():
+    result = assign("合成の連絡。", (1, ["contact_physician", "contact_team", "adverse_event", "leftover_adjustment"]))
+    assert set(result) == {"contact_physician", "contact_team"}
+    assert result["contact_physician"][0]["text"] == result["contact_team"][0]["text"] == "合成の連絡。"
+
+
 def test_synthetic_cases_and_default():
     purpose, rows, _, level = bench.load(draft.CODE)
     assert level is None and purpose is kit.REGISTRY.inferences[draft.CODE]

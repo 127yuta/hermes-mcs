@@ -1,18 +1,18 @@
 "use strict";
+// The visit report (pharmacy.visit_report): the records it cites and what its first version cannot make.
+// Its opener (open) is registered with the form switch, so the old 「報告を作る」 and the new entry never show together.
+// A cited visit record or prescription opens the patient's own screen for it.
+documentKinds["pharmacy.visit_report"] = {
+  evidence: {"pharmacy.visit_day": {label: "訪問"},
+    "pharmacy.visit_record": {label: "訪問記録", open: (row, record) => setScreen("pharmacy.episode", {patient: record.patient_id})},
+    "pharmacy.coverage": {label: "保険の別"},
+    "pharmacy.prescription": {label: "処方", open: (row, record) => pharmacyPatientOpen(record.patient_id, "prescriptions")()}},
+  note: "医師あては主治医だけに作れます。主治医以外の医師・歯科医師あての報告書は、最初の版では作れません。",
+};
 // Build the local preview as text. Reuse the print tray, so the current page and patient list stay off paper.
 function pharmacyDocument(doc, trigger) {
-  const table = el("table"), body = el("tbody");
-  const status = el("th", doc.watermark || "確定済み", "", {colSpan: 2});
-  if (doc.watermark) status.className = "draft-label";
-  const title = el("h1", doc.title);
-  table.setAttribute("aria-label", doc.title);
-  table.append(el("colgroup", null, "", el("col"), el("col")), el("thead", null, "", el("tr", null, "", status)), body);
-  for (const [key, value] of doc.fields) {
-    body.append(el("tr", null, "", el("th", key, "", {scope: "row"}), el("td", value)));
-  }
-  const paper = el("article", null, "pharmacy-document", title, table);
-  if (doc.watermark) paper.append(el("div", doc.watermark, "draft-watermark", {"aria-hidden": "true"}));
-  return showPrintPreview(doc.title, trigger, paper);
+  const head = [{text: doc.watermark || "確定済み", className: doc.watermark ? "draft-label" : ""}];
+  return showPrintPreview(doc.title, trigger, carePaper({title: doc.title, head, rows: doc.fields, watermark: doc.watermark}));
 }
 function planRef(plan) {
   return `計画 ${plan.plan_id} ・ 第${plan.version}版 ・ ${plan.status === "confirmed" ? "確定済み" : "下書き"}`;

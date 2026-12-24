@@ -47,6 +47,16 @@ def test_preparation_positions_survive_renumbering_and_removal():
     assert twins["marks"]["groups"][0]["state"] == "uncertain"
 
 
+def test_identical_members_mark_both_preparations_without_changing_mix_text():
+    a = _line("合成甲", mix_no=1)
+    pack = {"group_no": 1, "kind": "one_pack", "label": "", "note": "", "positions": [1], "timings": []}
+    mix = {"mix_no": 1, "ratio_text": "", "note": ""}
+    result = copying.compare_details([a, a], [a, a], current_groups=[pack], current_mixes=[mix])
+    for bucket in ("groups", "mixes"):
+        assert result["marks"][bucket][0]["state"] == "uncertain"
+    assert result["differences"][-1] == "今回の混合1　1行目 合成甲＋2行目 合成甲"
+
+
 def test_review_digest_excludes_display_marks():
     selection = {"previous": None, "state": "none", "differences": [], "unchosen": []}
     digest = rx._review_digest(None, None, {}, [], {}, selection)

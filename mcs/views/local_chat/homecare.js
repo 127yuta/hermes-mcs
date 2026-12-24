@@ -36,6 +36,9 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   auth_required: "この操作は常駐ログインが必要です",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   visit_warnings_changed: "注意事項が変わったため、保存していません。入力内容はそのままです。もう一度確認してください。",
+  audio_not_allowed: "この訪問はいま録音できません。同意の記録と訪問の予定を確かめてください。手入力はこのまま使えます。",
+  audio_out_of_order: "録音の途中で通信が途切れました。届いていない区間があります。",
+  audio_too_long: "この訪問の録音は合わせて60分までです。",
   billing_on_hold: "保険請求と自己負担金の回収を保留しています。患者の保険情報と対象日を確認してください。",
   visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
@@ -82,7 +85,9 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
 const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...ROUTE_LOOKUPS, "visit-proposal.preview",
-  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
+  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview",
+  // A recording sends a piece every second; none of its writes changes a count.
+  "audio.start", "audio.piece", "audio.stop"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false, verify = null, signal = null} = {}) {
   const upload = op === "file.upload", view = hc.view, actor = hc.actor;
@@ -279,7 +284,7 @@ function recordActions(label, reload, refreshScope = null) {
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
-          "already_confirmed", "not_confirmed", "already_provided"].includes(error.code) ||
+          "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
@@ -323,6 +328,26 @@ function recordActions(label, reload, refreshScope = null) {
     }
   };
   return {box, controls, message, submit};
+}
+
+// A reviewed text goes to the clipboard. When the browser refuses, the text is shown read-only to select by hand.
+// The output was recorded before the text arrived, so both messages say so. Shared by the prescription copy and the
+// visit record's chart copy (#1418).
+async function copyOrSelect(text, {area, message, label, done, fallback, onClose = null}) {
+  try {
+    await navigator.clipboard.writeText(text);
+    message.textContent = done;
+    return true;
+  } catch {
+    if (!area.isConnected || !area.getClientRects().length) return false;
+    const field = el("textarea", null, "copy-selectable", {readOnly: true, rows: 6, value: text});
+    const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
+    close.onclick = () => {area.replaceChildren(); onClose?.();};
+    area.replaceChildren(reviewField(label, field), close);
+    message.textContent = fallback;
+    field.focus(); field.select();
+    return false;
+  }
 }
 
 // ---------- Shared layout: expandable record tables and "＋ …" forms ----------
@@ -472,6 +497,7 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
 const hcViewReads = sectionRuntime(hc, "view");
 function hcScreen() {
+  closePrintSheet();
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
   shell.openList(false);
@@ -962,6 +988,7 @@ function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
 function invalidatePatient() {
+  closePrintSheet();
   hcViewReads.cancel();
   hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
   stopPatientReads();
@@ -1684,6 +1711,8 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));
+  tools.append(audioConsentCard(patient, current));
   related.append(tools);
   grid.append(related);
 }
@@ -2060,15 +2089,18 @@ function showPrintPreview(label, trigger, ...parts) {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault(); close.click();
   };
-  close.onclick = () => {
+  // A screen change shuts the sheet without the "close" event: whoever opened it must not redraw over the new screen.
+  sheet.shut = ({navigating = false} = {}) => {
     document.removeEventListener("keydown", escape);
     window.removeEventListener?.("afterprint", restore);
     restorePrintAddress();
     setModal(sheet, false);
     sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
+    if (navigating) return;
     if (trigger?.isConnected) trigger.focus();
     sheet.dispatchEvent?.(new Event("close"));
   };
+  close.onclick = () => sheet.shut();
   document.addEventListener("keydown", escape);
   window.addEventListener?.("afterprint", restore);
   tools.append(again, close);
@@ -2077,6 +2109,8 @@ function showPrintPreview(label, trigger, ...parts) {
   setModal(sheet, true); close.focus();
   return sheet;
 }
+// No paper outlives the screen beneath it: a later patient or scope must not inherit the earlier patient's sheet.
+function closePrintSheet() {hc.printSheet?.shut({navigating: true});}
 function printSheet(result, staffName, patientScope, trigger) {
   const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});
   for (const values of result.rows) {
@@ -2608,6 +2642,7 @@ async function refreshAssignments() {
   if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
+    closePrintSheet();
     hcViewReads.cancel();
     stopPatientReads();
     if (hc.mode === "patients") await loadHcPatients();
@@ -3329,7 +3364,16 @@ function watchScreenLinks() {
   });
 }
 async function restoreScreenFromHash({sameTab = false} = {}) {
-  if (closingSession || printReturn) return;
+  if (closingSession) return;
+  // 「戻る」 while a sheet is open closes the sheet and stays: the address returns to the screen still shown beneath.
+  // A reread (「更新」, a restored connection) leaves an open sheet as it is.
+  if (printReturn) {
+    if (sameTab) {
+      if (hc.printSheet) hc.printSheet.shut();
+      else restorePrintAddress();
+    }
+    return;
+  }
   const params = hashParams();
   if (sameTab && !["item", "screen", "mode", "project", "patient", "id"].some(key => params.has(key))) return;
   const {screen, options} = hashScreenRequest(params);
