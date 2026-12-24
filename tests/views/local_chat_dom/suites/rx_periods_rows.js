@@ -335,6 +335,30 @@ async function checkPrescriptionDoKeepsTyping() {
     assert.match(content(form), /前回Do を写していません/);
     assert.equal(form.grid.rows()[0].inputs.amount.value, "3");
     assert.equal(form.grid.rows()[0].inputs.drug_code.value, "");
+    // A date picker can commit with change only. Partly entered dates may still expose an empty value.
+    for (const scenario of ["change", "input-change", "partial", "start", "memo"]) {
+      const pending = h.run("rxForm")(1, null, () => {});
+      await settle();
+      const copying = pending.querySelector(".rx-do").onclick();
+      await settle();
+      const name = scenario === "start" ? "start_all" : scenario === "memo" ? "note" : "issued_on";
+      const input = pending.querySelector(`[name="${name}"]`);
+      const value = scenario === "memo" ? "見本の追記" : "2026-12-25";
+      if (scenario === "partial") {
+        input.value = "";
+        input.validity = {badInput: true, valid: false};
+      } else {
+        input.value = value;
+        if (scenario === "input-change") input.dispatchEvent({type: "input", bubbles: true});
+        input.dispatchEvent({type: "change", bubbles: true});
+      }
+      release();
+      await copying;
+      await settle();
+      assert.match(content(pending), /前回Do を写していません/, scenario);
+      assert.equal(pending.querySelector('[name="drug_name"]').value, "", scenario);
+      if (scenario !== "partial") assert.equal(input.value, value, scenario);
+    }
     // A removed drug's undo leaves with the rows it belonged to.
     release = false;
     const second = h.run("rxForm")(1, null, () => {});
