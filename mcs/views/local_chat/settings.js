@@ -540,14 +540,19 @@ function reportChecklistSettings(current) {
     details.append(button);
     button.onclick = async () => {
       if (busy || !current() || !canDecide() || !list.contains(button)) return;
+      const until = active ? null : el("input", null, "", {type: "date", min: row.effective_from});
       const accepted = await reviewAction({title: action, fields: [["事項", title], ...fields], accept: action,
+        controls: until ? [reviewField("適用終了日（任意）", until, "開始日以降の日付を選びます。空欄なら期限はありません。")] : [],
         description: active ? "過去の訪問も点検の対象から外れます。" : "この行だけを適用開始日から使います。"});
       if (!accepted || busy || !current() || !canDecide() || !list.contains(button)) return;
       busy = true;
       open.disabled = button.disabled = true;
       const values = {code: row.code, edition: row.edition, expected_decision_id: row.decision_id,
         row_digest: row.row_digest, state: active ? "stopped" : "approved"};
-      if (!active) values.effective_from = row.effective_from;
+      if (!active) {
+        values.effective_from = row.effective_from;
+        values.effective_until = until.value;
+      }
       let message;
       try {
         await hcPost("pharmacy/checklist.decide", {values}, {quiet: true, verify: data =>
