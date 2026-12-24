@@ -87,7 +87,7 @@ def board(db, params, ctx):
         result = []
         while batch := rows.fetchmany(limit):
             for order in _summaries(db, batch):
-                if order["status"] == "ready" and not order["changed"]:
+                if order["status"] == "ready" and not order["stale"]:
                     continue
                 if offset:
                     offset -= 1

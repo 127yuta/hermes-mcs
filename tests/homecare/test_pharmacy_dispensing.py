@@ -302,3 +302,19 @@ def test_open_pages_count_changed_ready_only(world, monkeypatch):
     assert [row["order_id"] for row in first["items"]] == [ready["order_id"], *ids[:-1]]
     last = pharmacy_api.read(db, "dispensing.board", {"status": "open", "offset": "50"})
     assert not last["more"] and [row["order_id"] for row in last["items"]] == ids[-1:]
+
+
+def test_ongoing_board_keeps_voided_ready_order_but_not_period_confirmation(world):
+    db, actor, other, clerk, rx = world
+    rid = rx["prescription_id"]
+    updated = pharmacy_prescriptions.update(db, rid, {"lines": [line(days=7, started_on="2026-11-21")],
+                                                       "prep_groups": [], "mixes": []}, expected_version=1, actor=actor)
+    order = step(db, actor, step(db, actor, create(db, actor, updated)))
+    audited = step(db, other, order, checks=checks(clerk))
+    ready = step(db, clerk, step(db, clerk, audited))
+    assert ready["ready"]
+    pharmacy_prescriptions.confirm_periods(db, rid, expected_version=2, actor=actor, registry=kit.REGISTRY)
+    assert pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"] == []
+    pharmacy_prescriptions.void(db, rid, "other", "合成の取消", expected_version=3, actor=actor)
+    item, = pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"]
+    assert item["order_id"] == ready["order_id"] and item["voided"] and not item["changed"]
