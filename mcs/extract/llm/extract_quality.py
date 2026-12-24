@@ -263,6 +263,12 @@ def _items(v, key):
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
+def _current_vital_hints(hints, body, *, published_v12):
+    if not published_v12:
+        hints = rules_message.scoped_vital_hints(hints, body)
+    return clinical_values.patient_current_vitals(hints.get("vitals") or {}, body, published_v12=published_v12)
+
+
 def thin_cue_gaps(v: dict, body: str, *, published_v12=False) -> list[str]:
     """Kinds of patient-current source cues with no extracted item of their kind.
 
@@ -276,8 +282,8 @@ def thin_cue_gaps(v: dict, body: str, *, published_v12=False) -> list[str]:
     except Exception:  # pathological input: no cue is proven
         hints = {}
     vitals = v.get("vitals")
-    if clinical_values.patient_current_vitals(hints.get("vitals") or {}, body, published_v12=published_v12) \
-            and not (isinstance(vitals, dict) and vitals):
+    if (not (isinstance(vitals, dict) and vitals)
+            and _current_vital_hints(hints, body, published_v12=published_v12)):
         gaps.append("vitals")
     if not _items(v, "labs") and _lab_cue(body):
         gaps.append("labs")
@@ -416,12 +422,12 @@ def completeness_repair_exhausted(meta: dict):
             "remaining_hint_candidates": sum(entry["remaining_hint_candidates"] for entry in unresolved)}
 
 
-def _current_cue(body, surface):
+def _current_cue(body, surface, *, dated_vital=False):
     """A literal patient-current occurrence can invite review without confirming a fact."""
     if not isinstance(surface, str) or not surface:
         return False
     for match in re.finditer(re.escape(surface), body):
-        if clinical_scope.patient_source_scope(body, *match.span()) != "patient":
+        if clinical_scope.patient_source_scope(body, *match.span(), dated_vital=dated_vital) != "patient":
             continue
         left = re.split(r"[。！？!?;；\r\n]", body[:match.start()])[-1]
         right = re.split(r"[。！？!?;；\r\n]", body[match.end():])[0]
@@ -438,10 +444,10 @@ def completeness_issues(v, hints, body, *, published_v12=False):
     if not isinstance(hints, dict):
         return issues
 
-    current = clinical_values.patient_current_vitals(hints.get("vitals") or {}, body, published_v12=published_v12)
+    current = _current_vital_hints(hints, body, published_v12=published_v12)
     for key, value in current.items():
         if key not in (v.get("vitals") or {}) and any(
-                float(match[0].replace("．", ".")) == value and _current_cue(body, match[0])
+                float(match[0].replace("．", ".")) == value and _current_cue(body, match[0], dated_vital=not published_v12)
                 for match in re.finditer(clinical_values.VITAL_NUMBER_TOKEN, body)):
             issues.append(f"本文の測定候補 {key}={value} が未収載です。原文で再確認してください")
     names = {med.get("name") for med in v.get("meds") or []

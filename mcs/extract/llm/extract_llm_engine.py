@@ -70,7 +70,7 @@ def _call_prompt(prompt, thead, piece, start, body, piece_hints,
                  medication_hints, *, private, reference=None):
     """Compose one piece's dispatch prompt — the single source both the
     engine call and the migration's financial guard must share."""
-    hint = _hint_block(piece_hints) if piece_hints else ""
+    hint = _hint_block(piece_hints, body=piece) if piece_hints else ""
     if reference is None:
         reference = _piece_reference(body, start, len(piece))
     scoped = prompt + reference + (_HINT_HEAD + hint + _HINT_TAIL if hint else "")
@@ -658,7 +658,7 @@ def llm_extract(body: str, *, context: str | None = None,
         local = provider is None and repair_client is None
         medication_reference = extraction_medications.block(medication_hints, body, start, piece, private=local)
         repair_prompt = _repair_prompt(
-            posted_at, issues, document, piece_hints, reference, medication_reference,
+            posted_at, issues, document, piece_hints, reference, medication_reference, body=piece,
             **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
         scope = (_repair_scope(head, first_prompt, document, issues, piece_prior, piece_slot)
                  if local else contextlib.nullcontext())

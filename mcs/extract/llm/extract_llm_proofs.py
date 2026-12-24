@@ -250,7 +250,7 @@ def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, 
         hints = _rule_hints(r) if piece == r["body_text"] else _rule_hints(
             {"body_text": piece, "posted_at": r["posted_at"]})
         reference = _piece_reference(r["body_text"], start, len(piece))
-        hint = _hint_block(hints) if hints else ""
+        hint = _hint_block(hints, body=None if published_v12 else piece) if hints else ""
         prompt = prefix + reference + (_HINT_HEAD + hint + _HINT_TAIL if hint else "")
         prompt += extraction_medications.block(_frame_medications(r), r["body_text"], start, piece, private=False)
         prompt += _target_head(r["posted_at"]) + piece + _PROMPT_TAIL
@@ -445,7 +445,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         medication_reference = extraction_medications.block(
             _frame_medications(r), r["body_text"], start, piece, private=False)
         prompt = _repair_prompt(r["posted_at"], issues, original, hints, reference,
-                               medication_reference, published_v12=published_v12,
+                               medication_reference, published_v12=published_v12, body=piece,
                                **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
         response = repair["response"]
         if (not isinstance(response, dict) or set(response) != {"version", "answer_text", "reservation_artifact_id",
@@ -1017,6 +1017,7 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
         lookup = {row["artifact_id"]: row for row in rows}
         latest = {}
         extract_version, binding = retained or (EXTRACT_VERSION, _chunk_context(r, context, checkpoint=True))
+        published_v12 = retained is not None and extract_version == 12
         for row in rows:
             meta = _provider_strict_dict(row["meta"])
             key = meta.get("chunk") if meta is not None else None
@@ -1071,7 +1072,8 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
                     # count and resolved claim must reproduce from the actual
                     # piece; dispatch history stays as stored.
                     expected = _hint_coverage(
-                        leaf, _rule_hints({"body_text": piece, "posted_at": r.get("posted_at")}), piece)
+                        leaf, _rule_hints({"body_text": piece, "posted_at": r.get("posted_at")}), piece,
+                        published_v12=published_v12)
                     if not _quality_record_consistent(record, expected):
                         return False
                 leaves.append(leaf)
@@ -1086,7 +1088,8 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
             return False
         result = leaves[0] if len(leaves) == 1 else extract_validation.merge(leaves)
         if proof["vital_policy"]:
-            extract_validation.apply_vital_policy(result, r["body_text"], proof["vital_policy"])
+            extract_validation.apply_vital_policy(result, r["body_text"], proof["vital_policy"],
+                                                  published_v12=published_v12)
         if not context:
             result.pop("reply", None)
         if len(leaves) > 1:

@@ -134,6 +134,8 @@ class ChatRecordsTest(unittest.TestCase):
                     (33, "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。連絡の基準値は訂正します。", {"bt": 36.5}),
                     (34, "合成試験さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", {"bt": 36.5}),
                     (35, "合成別人さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", {"bt": 36.5}),
+                    (36, "妻の体温36.5℃。本人の2026-09-19測定で体温36.5℃。", {"bt": 36.5}),
+                    (37, "妻の2026-09-19測定で体温36.5℃。", {"bt": 36.5}),
                 ):
                     _seed(store, mid, body, extract_validation.validate({"vitals": readings}, body))
             snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
@@ -277,7 +279,7 @@ class ChatRecordsTest(unittest.TestCase):
                                      [["70"], ["１２０", "７０"]])
 
     def test_a_shared_number_links_to_the_patient_in_either_order(self):
-        for mid in (28, 29, 33, 34):
+        for mid in (28, 29, 33, 34, 36):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 body = message["body_text"]
@@ -289,7 +291,7 @@ class ChatRecordsTest(unittest.TestCase):
                 self.assertEqual(item["spans"][0][0], body.index("36.5", body.index(owner)))
 
     def test_ambiguous_or_retracted_readings_supply_no_link_or_headline(self):
-        for mid in (15, 16, 23, 25, 26, 30, 31, 32, 35):
+        for mid in (15, 16, 23, 25, 26, 30, 31, 32, 35, 37):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 self.assertNotIn("headline", [z["key"] for z in message["summary_zones"]])

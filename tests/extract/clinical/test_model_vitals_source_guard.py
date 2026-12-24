@@ -24,6 +24,56 @@ def test_a_family_members_blood_pressure_is_not_the_patients():
     assert _validated(FAMILY, {"hr": 72, "sbp": 180, "dbp": 110}) == {"hr": 72.0}
 
 
+def test_dated_family_measurement_keeps_the_original_rule_input_only_for_published_replay():
+    import copy
+    import json
+
+    import extract_llm_prompts as prompts
+    import rules_message
+
+    body = "妻の2026-09-19測定でSpO2 88%。"
+    hints = rules_message.extract_message(body, "")
+    original = copy.deepcopy(hints)
+    block = prompts._hint_block(hints, body=body)
+    current = json.loads(block)
+    assert "vitals" not in current and current["vital_mentions"][0]["scope"] == "family"
+    assert block in extract_llm_engine.first_request_prompt(
+        body, context=None, hints=hints, medication_hints=None, references=None, feedback=None, posted_at=None)
+    assert block in prompts._batch_prompt([(body, None, hints)])
+    assert block in prompts._repair_prompt(None, [], {}, hints, body=body)
+    assert prompts._hint_coverage({}, hints, body)["remaining_hint_candidates"] == 0
+    assert "vitals" not in extract_quality.thin_cue_gaps({}, body)
+    raw = {"vitals": {"spo2": 88}, "summary": "SpO2 88%"}
+    result = extract_validation.validate(raw, body) or {}
+    assert "vitals" not in result and "summary" not in result
+    assert not clinical_values.vital_threshold_flags(raw["vitals"], body, {"spo2_lte": 90})
+    # The stored v1 artifact and both paid prompts have to reproduce exactly.
+    assert hints == original and hints["vitals"] == raw["vitals"]
+    legacy = prompts._hint_block(hints)
+    assert legacy in prompts._repair_prompt(None, [], {}, hints, body=body, published_v12=True)
+    assert prompts._hint_coverage({}, hints, body, published_v12=True)["remaining_hint_candidates"] == 1
+    assert "vitals" in extract_quality.thin_cue_gaps({}, body, published_v12=True)
+    saved = extract_validation.validate(raw, body, published_v12=True)
+    assert saved["vitals"] == raw["vitals"] and saved["summary"] == raw["summary"]
+    extract_validation.apply_vital_policy(saved, body, {"mode": "high", "thresholds": {"spo2_lte": 90}},
+                                          published_v12=True)
+    assert saved["urgency"] == "high"
+
+
+def test_dated_patient_measurement_can_follow_the_same_value_in_a_family_report():
+    import rules_message
+
+    body = "母のSpO2 88%。本人の2026-09-19測定でSpO2 88%。"
+    hints = rules_message.extract_message(body, "")
+    vitals = {"spo2": 88}
+    assert _validated(body, vitals) == vitals
+    assert rules_message.scoped_vital_hints(hints, body)["vitals"] == vitals
+    assert extract_quality.completeness_issues({}, hints, body)
+    assert not extract_quality.completeness_issues({"vitals": vitals}, hints, body)
+    assert clinical_values.vital_threshold_flags(vitals, body, {"spo2_lte": 90})
+    assert not clinical_values.vital_threshold_flags(vitals, body, {"spo2_lte": 90}, published_v12=True)
+
+
 @pytest.mark.parametrize("vitals,expected", [
     ({"sbp": 120, "dbp": 80}, {}),
     ({"sbp": 90, "dbp": 80}, {"sbp": 90}),

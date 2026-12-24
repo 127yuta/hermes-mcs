@@ -296,7 +296,7 @@ def _candidate(record):
             matching = _vital_token_matches(validation_quote, span[0], day, record["key"], value, unit)
             verified_source = (len(matching) == 1
                                and patient_item_scope(record, body, patient_name=record.get("patient_name"),
-                                                      surface=matching[0][0]) in allowed_scope)
+                                                      surface=matching[0][0], dated_vital=True) in allowed_scope)
             comparison = (float(value), unicodedata.normalize("NFKC", unit).casefold() if unit else None)
         else:
             verified_source = False

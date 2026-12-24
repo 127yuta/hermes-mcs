@@ -680,7 +680,7 @@ class Validator(EvidenceChecks):
                     continue
                 bs, be = span[0] + m.start(), span[0] + m.end()
                 if clinical_scope.patient_source_scope(
-                        self.body, bs, be, measurement=True) != "patient":
+                        self.body, bs, be, measurement=True, dated_vital=not self.published_v12) != "patient":
                     continue
                 hit = (bs, be)
                 break
@@ -735,7 +735,7 @@ class Validator(EvidenceChecks):
 
     def current_prose(self, text: str, field: str) -> bool:
         """Account for prose rejected by the canonical source/current measurement guard."""
-        if not clinical_values.prose_preserves_current_readings(text, self.body):
+        if not clinical_values.prose_preserves_current_readings(text, self.body, published_v12=self.published_v12):
             self.drop_item(field, f"{field}の測定値は本文では本人の現在の値ではありません。"
                            "要約・要点でも対象者・時点・条件を保持し、未測定の値を補わないでください。")
             return False

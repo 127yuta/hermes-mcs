@@ -320,6 +320,17 @@ def test_a_repeat_cannot_confirm_an_unassigned_uncertain_or_retracted_reading(bo
     assert invalid == 0 and record["verification"] == "unverified"
 
 
+def test_dated_family_measurement_is_excluded_from_the_patient_history():
+    body = "妻の2026-09-19測定で体温36.5℃。"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    records, invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.5}}, 1, True)
+    assert invalid == 0 and records[0]["subject"] == "family"
+    assert records[0]["verification"] == "unverified"
+    history = measurement_timeline.project_measurements(records, source_complete=False)
+    assert history["items"] == [] and history["coverage"]["excluded_other"] == 1
+
+
 def test_neither_half_of_a_declined_pressure_pair_is_a_measured_value():
     body = "血圧128/80mmHg。血圧120/75mmHgに訂正する必要はありません。"
     original = {"sbp": 128, "dbp": 80}

@@ -10,7 +10,8 @@ from clinical_dates import _is_unambiguous_bp_date_marker as _is_unambiguous_bp_
 from clinical_medication_text import medication_source_dose_unrecorded as medication_source_dose_unrecorded
 
 
-def patient_item_scope(item, body, *, patient_name=None, surface=None, default="patient", provider_fields=False):
+def patient_item_scope(item, body, *, patient_name=None, surface=None, default="patient", provider_fields=False,
+                       dated_vital=False):
     """Resolve one stored item's original span before using it as patient current data."""
     if not isinstance(item, dict) or not isinstance(body, str):
         return "unknown"
@@ -26,7 +27,7 @@ def patient_item_scope(item, body, *, patient_name=None, surface=None, default="
             return "unknown"  # no clause end to check (a non-empty body always has `$`)
         scopes = (clinical_scope.patient_source_scope(body, max(0, m.start() - 1), m.start(),
                                                patient_name=patient_name, default=default,
-                                               provider_fields=provider_fields)
+                                               provider_fields=provider_fields, dated_vital=dated_vital)
                   for m in re.finditer(r"[。！？!?;；、,\n]|$", body) if m.start() > 0)
         return "patient" if all(scope == "patient" for scope in scopes) else "unknown"
     # A full-sentence quote may start before its explicit subject. Locate the
@@ -42,7 +43,7 @@ def patient_item_scope(item, body, *, patient_name=None, surface=None, default="
             span = (span[0] + inner[0], span[0] + inner[1])
             break
     return clinical_scope.patient_source_scope(body, *span, patient_name=patient_name, default=default,
-                                               provider_fields=provider_fields)
+                                               provider_fields=provider_fields, dated_vital=dated_vital)
 
 
 def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True, published_v12=False):
@@ -72,7 +73,7 @@ def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True,
                         and not _FLOW_AFTER.match(body, match.end())
                         and clinical_scope.patient_source_scope(body, max(starts) if starts else match.start(),
                                                          match.end(), patient_name=patient_name,
-                                                         measurement=True) == "patient"):
+                                                         measurement=True, dated_vital=not published_v12) == "patient"):
                     grounded[label] = values[label]
             else:
                 # A symptom whose place another vital's label took (脈拍 発熱 38.5) names no value, but the body
@@ -82,7 +83,7 @@ def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True,
                     observed.add(symptom.lastgroup)
         legacy = ({key: value for key, value in values.items() if key not in observed}
                   if unmentioned else {})
-        return _possible({**legacy, **_current_only(grounded, body, patient_name), **kept})
+        return _possible({**legacy, **_current_only(grounded, body, patient_name, published_v12=published_v12), **kept})
     return _possible(kept)
 
 
@@ -111,14 +112,15 @@ def _possible(vitals: dict) -> dict:
             or _POSSIBLE[key][0] <= value <= _POSSIBLE[key][1]}
 
 
-def _current_only(vitals: dict, body: str, patient_name=None) -> dict:
+def _current_only(vitals: dict, body: str, patient_name=None, *, published_v12=False) -> dict:
     """Leave out oxygen-flow numbers and readings superseded by explicitly current ones."""
     def superseded(key, value):
         if key not in _VITAL_CLASS or type(value) not in (int, float):
             return False
         spans = [m.span() for m in _vital_numbers(body) if _bp_number(m[0]) == value]
         return bool(spans) and (all(_FLOW_AFTER.match(body, end) for _, end in spans)
-                                or _vital_superseded(body, _VITAL_CLASS[key], spans, patient_name))
+                                or _vital_superseded(body, _VITAL_CLASS[key], spans, patient_name,
+                                                     published_v12=published_v12))
     return {key: value for key, value in vitals.items() if not superseded(key, value)}
 
 
@@ -379,11 +381,12 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
                 or _FINDING_PRESENT.fullmatch(body, finding.end(), s))
 
 
-def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
+def _vital_superseded(body: str, cls: str, spans, patient_name=None, *, published_v12=False) -> bool:
     """True when the patient's same vital is explicitly reported as current and none of spans is that report."""
 
     def patient(start, end):
-        return clinical_scope.patient_source_scope(body, start, end, patient_name=patient_name) == "patient"
+        return clinical_scope.patient_source_scope(body, start, end, patient_name=patient_name,
+                                                   dated_vital=not published_v12) == "patient"
 
     # Only the value's own same-vital readings of the patient count, never another person's equal value.
     own = [(s, e) for s, e in spans if _nearest_vital_label(body, s, e) == cls
@@ -442,7 +445,7 @@ def grounded_vitals(body: str | None, vit: dict, drops: dict | None = None, *, p
         # 酸素2L: a number followed by a flow unit is oxygen delivery, never a vital
         hits = [(s, e) for s, e in hits if not _FLOW_AFTER.match(body, e)]
         hits = [(s, e) for s, e in hits
-                if clinical_scope.patient_source_scope(body, s, e) not in _NOT_PATIENT_CURRENT]
+                if clinical_scope.patient_source_scope(body, s, e, dated_vital=not published_v12) not in _NOT_PATIENT_CURRENT]
         if not hits:
             note(f"vitals.{k}={val:g} は本文では本人以外・条件付き・予定・過去の記述です")
             continue
@@ -453,7 +456,7 @@ def grounded_vitals(body: str | None, vit: dict, drops: dict | None = None, *, p
         if not hits:
             note(f"vitals.{k}={val:g} は本文で{k}の測定として書かれていません")
             continue
-        if _vital_superseded(body, _VITAL_CLASS[k], hits):
+        if _vital_superseded(body, _VITAL_CLASS[k], hits, published_v12=published_v12):
             note(f"vitals.{k}={val:g} は本文の現在の測定ではありません")
             continue
         out[k] = val
@@ -508,7 +511,7 @@ def _patient_vitals(values, body, patient_name, *, published_v12=False):
     for key, pattern in patterns.items():
         for match in re.finditer(pattern, body):
             if clinical_scope.patient_source_scope(body, match.start(), match.end(), patient_name=patient_name,
-                                    measurement=True) != "patient":
+                                    measurement=True, dated_vital=not published_v12) != "patient":
                 continue
             actual = vital_match_values(key, match)
             present = [field for field in actual if type(values.get(field)) in (int, float)]
@@ -530,16 +533,16 @@ def _patient_vitals(values, body, patient_name, *, published_v12=False):
         if side is None and label is not None:
             side = "sbp" if label[1] == "収縮期" else "dbp"
         if side is None or clinical_scope.patient_source_scope(body, start, end, patient_name=patient_name,
-                                                measurement=True) != "patient":
+                                                measurement=True, dated_vital=not published_v12) != "patient":
             continue
         if side in partial and grounded.get(side) == partial[side] == float(match[0].replace("．", ".")):
             kept[side] = partial[side]
     if "sbp" in kept and "dbp" in kept and _bp_pair_unproven(
             body, kept["sbp"], kept["dbp"],
             keep=lambda s, e: clinical_scope.patient_source_scope(
-                body, s, e, patient_name=patient_name) == "patient"):
+                body, s, e, patient_name=patient_name, dated_vital=not published_v12) == "patient"):
         del kept["sbp"], kept["dbp"]  # two readings never make one pair
-    return _current_only(kept, body, patient_name)  # an earlier reading is not the current one
+    return _current_only(kept, body, patient_name, published_v12=published_v12)
 
 _HEART_RATE_LABEL = r"(?:脈拍|(?<!静)(?<!動)(?<!整)脈|HR|心拍数?)"
 VITAL_PATTERNS = {
@@ -587,7 +590,7 @@ _VITAL_UNMEASURED = re.compile(r"測定不能|測れ(?:な|ませ|ず)|測定で
 
 
 def vital_threshold_flags(vit: dict, body: str | None,
-                           thresholds: dict) -> list[dict]:
+                           thresholds: dict, *, published_v12=False) -> list[dict]:
     """Deterministic threshold crossings on validated vitals.
 
     Returns [{key, value, rule, evidence}] — the reading's own body
@@ -619,16 +622,20 @@ def vital_threshold_flags(vit: dict, body: str | None,
             cls = _nearest_vital_label(folded, s, e)
             if cls == "bp":
                 cls = _bp_side(folded, s, e) or cls
-            if cls == key:
+            if cls != key:
+                continue
+            scope = clinical_scope.patient_source_scope(folded, s, e, measurement=True, dated_vital=not published_v12)
+            if scope == "patient":
                 span = (s, e)
+                break
+            if published_v12 or scope not in ("family", "other"):
                 break
         if span is None:
             continue
         s, e = span
         clause = clinical_scope.source_assertion_span(folded, folded[s:e], anchor=(s, e))
         text = folded[clause[0]:clause[1]] if clause else ""
-        if (clinical_scope.patient_source_scope(folded, s, e, measurement=True) != "patient"
-                or _VITAL_UNMEASURED.search(text)):
+        if _VITAL_UNMEASURED.search(text):
             continue
         out.append({"key": key, "value": val,
                     "rule": f"{key}_{op}_{limit:g}",
@@ -637,7 +644,7 @@ def vital_threshold_flags(vit: dict, body: str | None,
     return out
 
 
-def prose_preserves_current_readings(text: str, body) -> bool:
+def prose_preserves_current_readings(text: str, body, *, published_v12=False) -> bool:
     """Do not present a source's explicitly noncurrent reading without its qualifier."""
     if not isinstance(body, str):
         return True
@@ -649,7 +656,7 @@ def prose_preserves_current_readings(text: str, body) -> bool:
                 for m in re.finditer(pattern, text) for group in range(1, (m.lastindex or 0) + 1)]
     for start, end in readings:
         cls = _nearest_vital_label(text, start, end)
-        if cls is None or clinical_scope.patient_source_scope(text, start, end) != "patient":
+        if cls is None or clinical_scope.patient_source_scope(text, start, end, dated_vital=not published_v12) != "patient":
             continue
         left = max(text.rfind(mark, 0, start) for mark in "。！？!?\n") + 1
         if (re.search(_OTHER_TIME, text[left:start])
@@ -658,8 +665,8 @@ def prose_preserves_current_readings(text: str, body) -> bool:
         hits = [m.span() for m in re.finditer(r"\d+(?:[.．]\d+)?", body)
                 if _bp_number(m[0]) == _bp_number(text[start:end])
                 and _nearest_vital_label(body, *m.span()) == cls]
-        if hits and (all(clinical_scope.patient_source_scope(body, s, e)
+        if hits and (all(clinical_scope.patient_source_scope(body, s, e, dated_vital=not published_v12)
                          in _NOT_PATIENT_CURRENT for s, e in hits)
-                     or _vital_superseded(body, cls, hits)):
+                     or _vital_superseded(body, cls, hits, published_v12=published_v12)):
             return False
     return True

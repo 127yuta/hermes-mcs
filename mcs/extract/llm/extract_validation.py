@@ -39,13 +39,13 @@ def vital_threshold_policy(cfg) -> dict | None:
 
 
 def apply_vital_policy(out: dict, body: str | None,
-                        vital_policy: dict) -> None:
+                        vital_policy: dict, *, published_v12=False) -> None:
     """Deterministic vital thresholds on a finished extraction —
     applied post-merge/post-validate so single, chunked and batch
     paths agree. "flag" annotates only; "high" (explicit clinical
     policy) raises urgency with the flagged spans as its evidence."""
     flags = clinical_values.vital_threshold_flags(out.get("vitals") or {}, body,
-                                   vital_policy["thresholds"])
+                                   vital_policy["thresholds"], published_v12=published_v12)
     if not flags:
         return
     out["vital_flags"] = flags

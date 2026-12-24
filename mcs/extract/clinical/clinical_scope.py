@@ -65,6 +65,11 @@ _BARE_OWNER = re.compile(
 
 _DIRECT_OWNER = re.compile(rf"(?P<person>{_COMPOUND_PERSON}|{_SELF_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON})の{_OWNER_MODIFIER}[ \t　]*$")
 
+DATED_MEASUREMENT = re.compile(
+    r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
+    r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
+)
+
 _CLINICAL_ACTOR = re.compile(r"(?:が|は)[、,\s]*[^。！？!?;；\n、,]*?を(?:開始|中止|増量|減量|変更|処方|投与|測定)")
 
 _CLINICAL_RECIPIENT = re.compile(rf"(?:{_COMPOUND_PERSON}|{_SELF_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON})(?:に対して|に対し|への)")
@@ -507,14 +512,24 @@ class _Boundaries(NamedTuple):
     clauses: tuple[int, ...]
     sentences: tuple[int, ...]
     measurements: tuple[int, ...]
+    dated_owners: tuple[tuple[int, int, int], ...]
 
 
 @functools.lru_cache(maxsize=32)
 def _scope_puncts(body):
-    """Index the single-character clause, sentence and measurement breaks in one scan."""
+    """Index breaks and the original offsets of people explicitly owning dated measurements."""
     clauses = tuple(m.start() for m in re.finditer(rf"[。！？!?;；、,\n]|{_PERIOD_BREAK}", body))
     sentences = tuple(i for i in clauses if body[i] not in "、,")
-    return _Boundaries(clauses, sentences, tuple(i for i in sentences if body[i] not in ";；"))
+    dated = []
+    if "測定" in body or "検査" in body or "採血" in body:
+        previous = 0
+        for marker in DATED_MEASUREMENT.finditer(body):
+            left = max(previous, _sentence_start(body, marker.start(), clauses))
+            owner = _DIRECT_OWNER.search(body, left, marker.start())
+            if owner:
+                dated.append((marker.end(), *owner.span("person")))
+            previous = marker.end()
+    return _Boundaries(clauses, sentences, tuple(i for i in sentences if body[i] not in ";；"), tuple(dated))
 
 
 def _sentence_start(body, start, stops):
@@ -706,7 +721,7 @@ def _scope_events(body, patient_name, provider_fields, axis_version=11):
     return owners, periods
 
 def _source_scope_axes(body, start, end, *, patient_name=None, default="patient", provider_fields=False,
-                         measurement=False, axis_version=11, medication=False, label=None):
+                         measurement=False, axis_version=11, medication=False, label=None, dated_vital=False):
     """Parse the existing person and period axes without collapsing either one."""
     if not isinstance(body, str) or not 0 <= start < end <= len(body):
         return "unknown", "unknown"
@@ -732,6 +747,14 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
         break
     if owner is not None and owner.start() >= named:
         scope, named = person_scope(owner["person"], patient_name), owner.start()
+    if dated_vital and boundaries.dated_owners:
+        # In 妻の2026-09-19測定で体温…, the date is the immediate object
+        # of の. Never carry it to another sentence or past a newer owner.
+        index = bisect.bisect_right(boundaries.dated_owners, start, key=lambda event: event[0])
+        if index:
+            _, position, tail = boundaries.dated_owners[index - 1]
+            if position >= max(named, _sentence_start(body, start, boundaries.sentences)):
+                scope, named = person_scope(body[position:tail], patient_name), position
     if axis_version >= 13:
         own_start, own_end = label or (start, end)
         mark = _axis13_owner(body, own_start, own_end, medication)
@@ -778,10 +801,10 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
     return scope, "current"
 
 def patient_source_scope(body, start, end, *, patient_name=None, default="patient", provider_fields=False,
-                         measurement=False):
+                         measurement=False, dated_vital=False):
     """Preserve the legacy scope projection for existing current-state consumers."""
     subject, period = _source_scope_axes(body, start, end, patient_name=patient_name, default=default,
-                                        provider_fields=provider_fields, measurement=measurement)
+                                        provider_fields=provider_fields, measurement=measurement, dated_vital=dated_vital)
     return subject if subject != "patient" or period == "current" else period
 
 
@@ -841,14 +864,14 @@ def axis_version_for_extraction(extract_version):
 
 
 def source_axes(body, start, end, *, default="patient", axis_version=11, medication=False, label=None,
-                provider_fields=False, patient_name=None):
+                provider_fields=False, patient_name=None, dated_vital=False):
     """Return independent reported person and period axes for a grounded assertion.
 
     ``label`` is the span of the item's whole label when the located target is a part of it.
     ``provider_fields`` leaves a provider assignment or signature field (担当看護師：…) out of the owners."""
     subject, period = _source_scope_axes(body, start, end, patient_name=patient_name, default=default,
                                          axis_version=axis_version, medication=medication, label=label,
-                                         provider_fields=provider_fields)
+                                         provider_fields=provider_fields, dated_vital=dated_vital)
     if period in ("conditional", "unknown"):
         return subject, period
     left = assertion_start(body, start)

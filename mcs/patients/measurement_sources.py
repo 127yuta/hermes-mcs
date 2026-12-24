@@ -52,10 +52,6 @@ _MEASUREMENT_DOUBT = (
 _UNCERTAIN = re.compile(rf"(?:では|じゃ|で)?(?:ない|ありません)|認めず|{_MEASUREMENT_DOUBT}")
 _SENTENCE_ENDS = "。！？!?;；\n"
 _SENTENCE = re.compile(f"[{_SENTENCE_ENDS}]")
-DATED_MEASUREMENT = re.compile(
-    r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
-    r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
-)
 _UNIT = re.compile(r"^(℃|mmHg|mg/dL|回/分|回／分|%|％)", re.I)
 _VALUE_CORRECTION = re.compile(
     r"正しくは(?:ない|ありません|なく)|"
@@ -306,9 +302,7 @@ def measurement_retracted(body, span, *, target, unit=None):
 
 def _measurement_owner(clause, start, end, *, patient_name=None):
     """A date between the owner and the vital can carry the only explicit subject."""
-    subject, _ = source_axes(clause, start, end, default="unknown", patient_name=patient_name)
-    if subject == "unknown" and (marker := DATED_MEASUREMENT.search(clause, 0, start)):
-        subject, _ = source_axes(clause, *marker.span(1), default="unknown", patient_name=patient_name)
+    subject, _ = source_axes(clause, start, end, default="unknown", patient_name=patient_name, dated_vital=True)
     return subject
 
 
@@ -616,7 +610,7 @@ def _vitals(message, doc, ref, verified, *, patient_name=None):
             right = _SENTENCE.search(body, match.end())
             span = (left, right.end() if right else len(body))
             quote = body[slice(*span)]
-            subject, period = source_axes(folded, *match.span(), patient_name=patient_name)
+            subject, period = source_axes(folded, *match.span(), patient_name=patient_name, dated_vital=True)
             date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
             unit = _vital_unit(body, folded, match, key)

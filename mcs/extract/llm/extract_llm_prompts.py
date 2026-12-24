@@ -6,6 +6,7 @@ import extract_validation_vocab
 import extract_quality
 from extract_evidence_checks import LOSS_COUNTERS
 import clinical_chunking
+import rules_message
 import extraction_medications
 
 
@@ -438,7 +439,7 @@ def _batch_prompt(jobs: list, *, medication_hints=None) -> str:
             if block:
                 prompt += f"対象{i}だけの薬剤確認:\n" + block
         if hints:
-            block = _hint_block(hints)
+            block = _hint_block(hints, body=body)
             if block:
                 prompt += _BATCH_HINT.format(i=i, hints=block)
         prompt += _BATCH_TARGET.format(
@@ -490,7 +491,8 @@ _REPAIR_CLOSE = """
 
 def _repair_prompt(posted_at: str | None, issues: list[str],
                    prior: dict, hints: dict | None = None,
-                   reference: str = "", medication_reference: str = "", *, protected_prior=None, published_v12=False) -> str:
+                   reference: str = "", medication_reference: str = "", *, protected_prior=None,
+                   published_v12=False, body=None) -> str:
     """Feedback prompt for the bounded repair retry — ends with the
     OPEN target fence; the caller appends the body then _PROMPT_TAIL.
     `issues` are the concrete validation failures; `prior` is
@@ -513,7 +515,7 @@ def _repair_prompt(posted_at: str | None, issues: list[str],
                    + "\n>>>\n"
                    "各属性を対象本文で再確認し、同じ主体・否定・状態を保持する完全一致引用へ結び付ける。"
                    "参考データだけを根拠に転記・補完しない。本文で裏付けられない属性を創作しない。\n")
-    hint = _hint_block(hints) if hints else ""
+    hint = _hint_block(hints, body=None if published_v12 else body) if hints else ""
     if hint:
         prompt += _HINT_HEAD + hint + _HINT_TAIL
     prompt += medication_reference
@@ -552,9 +554,10 @@ def _piece_reference(body: str, start: int, length: int) -> str:
     return _CTX_HEAD + _sanitize_ctx(reference) + _CTX_TAIL if reference else ""
 
 
-def _hint_coverage(value, hints, body, *, state=None):
+def _hint_coverage(value, hints, body, *, state=None, published_v12=False):
     """Record rule-hint comparison, without claiming complete semantic understanding."""
-    remaining = len(extract_quality.completeness_issues(value, hints, body))
+    reading = {"published_v12": True} if published_v12 else {}
+    remaining = len(extract_quality.completeness_issues(value, hints, body, **reading))
     if state is None:
         state = ("dispatch_unknown" if not isinstance(hints, dict) or not isinstance(value, dict)
                  else "unresolved" if remaining else "hint_gaps_resolved")
@@ -617,12 +620,13 @@ def _sanitize_ctx(text: str) -> str:
 _HINT_MAX = 3500        # serialized rule-hints block cap — candidates
 
 
-def _hint_block(hints: dict) -> str:
+def _hint_block(hints: dict, *, body=None) -> str:
     """Serialize rule-parser output for the hint block — values are
     body substrings, i.e. the same trust class as the untrusted
     context, so the rendered JSON is fence/label-sanitized too. The
     parser's own version marker carries no signal for the model and
     is stripped; an all-marker parse yields no block at all."""
+    hints = rules_message.scoped_vital_hints(hints, body)
     hints = {k: v for k, v in hints.items() if k != "v" and v not in (None, "", [], {})}
     if not hints:
         return ""

@@ -36,7 +36,7 @@ def _posted_measurement_day(m, value):
 
 def _dated_vitals(m, values, patient_name):
     """Return only source-bound, unretracted values and their date, if known."""
-    from measurement_sources import DATED_MEASUREMENT, uncertain_vital_tail, unretracted_vitals
+    from measurement_sources import uncertain_vital_tail, unretracted_vitals
 
     body = m["body_text"]
     source_spans = {}
@@ -53,7 +53,7 @@ def _dated_vitals(m, values, patient_name):
                    if vital_match_values(pattern_key, match).get(key) == value
                    and (key not in source_spans or match.span(2 if key == "dbp" else 1) == source_spans[key])
                    and clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
-                                                           measurement=True) == "patient"]
+                                                           measurement=True, dated_vital=True) == "patient"]
         if len(matches) != 1:
             return {}, None
         # The same text may occur again as a contact threshold. Only the
@@ -71,7 +71,7 @@ def _dated_vitals(m, values, patient_name):
     clause = body[start:end]
     if any(not start <= s < e <= end for s, e in spans):
         return {}, None
-    marker = list(DATED_MEASUREMENT.finditer(clause))
+    marker = list(clinical_scope.DATED_MEASUREMENT.finditer(clause))
     day = written_day(clause)
     if (len(marker) != 1 or day is None or day[0] != "ymd"
             or clause[marker[0].end():min(s for s, _ in spans) - start].strip()
@@ -107,7 +107,7 @@ def _has_patient_vital(body, patient_name):
         return False
 
     return any(clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
-                                                    measurement=True) == "patient"
+                                                    measurement=True, dated_vital=True) == "patient"
                for key, pattern in STORED_VITAL_PATTERNS.items()
                for match in re.finditer(pattern, body, re.I)
                if written(key, match))

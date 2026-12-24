@@ -121,10 +121,10 @@ REVIEWED = {
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
     # An explicit symptom or ongoing use can precede a separate proposal in the same sentence.
-    'clinical_scope': '10c1e7f24932109bd44a572ba6d0dbbc11d42f6739ab1d5f5932411de61b1aef',
+    'clinical_scope': 'f4f4aef4cac77123d6e2cbded2db2b37a39665135ca0d59bf9c645f2e32785d2',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
-    'clinical_values': '18914628ef7ad1ae68b867f996503abdd171942ff986a26b0c9906b77ef20b54',
+    'clinical_values': '24e604cdd7d35c36cc564a06a1be6d7d58252bd9825fdc7f5996b8782ef77321',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
     'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
@@ -141,26 +141,26 @@ REVIEWED = {
     # A quoted medication denial is checked against the original predicate ending and owner.
     # A continued condition can span the quoted measurement and contact clauses.
     # Use the same denial check after a simple statement, a dose or a schedule.
-    'extract_field_validator': 'f8d3ec21fb77cffe858e1f35ef5eb61daeb617514a95e47e244846398d7c39a2',
+    'extract_field_validator': '9d56859a638e20a91c7bf64c47aecb53de064f471e5ef8f44ef07e32120a2cd7',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
     # A private failure marker distinguishes two rejected local answers from a missed call.
     # Generation 13: only an item or evidence loss demotes a replayed completeness record, and a
     # checkpoint read again keeps the detail count it already carried.
-    'extract_llm_engine': '9f82ce70606a24053b6f454b6fa6803b2844fc6921e9444bdf5abb2a16297900',
+    'extract_llm_engine': 'f352ef8f5bdcfb3a6c73282f9493ac61bd787889cb34f7b6e5a0024520d29caf',
     # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
     # Initial and correction prompts require the measurement trigger and separate stock from use.
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
-    'extract_llm_prompts': '52140a6d24f6b4d8c2963b4f8b1cafd36f0041c01afce85410bf0e9c07b8b9ba',
+    'extract_llm_prompts': 'e0b938c16dce9ee89d7019284072e98e93498091eff94cf2a55624ab022b06d9',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.
     'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
     # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
     # first answer and its repair weighs the same removals as before.
     # Only a published scan replays its protection check with the generation-12 validator.
-    'extract_quality': '4951ab17add7e24ddec4bacb517762ea8720bd5517e1181a95a7bb824971ad1e',
+    'extract_quality': '69ce85b6db142135ec10098cbfffc9a26323c8b9f56a9c4c050b8ec12188aea1',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: check the address, preceding condition and action separately.
     # 念のため、 may precede the whole condition. It cannot stand in for a missing qualifier.
@@ -173,7 +173,7 @@ REVIEWED = {
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
     # Generation 13: a result records its removed descriptive attributes under _details_dropped,
     # through its pieces and merged chunks; the key is absent while nothing was removed.
-    'extract_validation': '90ff0597a3db7a6fc56c465097eacdb4df3aa3ea7786b9fc02908f5304916c71',
+    'extract_validation': '010a44f6fbed14f2ed10801c7da2f4ab791eb2dd848d81ed8c809e9fcdde42fb',
     'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
     # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
@@ -183,7 +183,7 @@ REVIEWED = {
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
     'patient_state_context': 'fac3ff9bfaf7a1b40ef5acce4dcfe878793e6bc78749d78d1da989d69aaf6dda',
-    'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
+    'rules_message': 'db0bc8ab5eddd79109239e54902080aa77f99091e6ae97c03d7b09343b53c74f',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
 }

@@ -133,13 +133,18 @@ def test_rollup_binds_only_a_unique_patient_reading_to_its_date(complete_store, 
         assert key not in out.get("latest_vitals", {})
 
 
-@pytest.mark.parametrize(("registered", "expected"), [
-    ("合成 例甲", True), ("合成例乙", False), (None, False),
+@pytest.mark.parametrize(("registered", "body", "expected"), [
+    ("合成 例甲", "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", True),
+    ("合成例乙", "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", False),
+    (None, "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", False),
+    ("合成例甲", "妻の体温36.5℃。合成例甲さんの2026-09-19測定で体温36.5℃。", True),
+    ("合成例乙", "妻の体温36.5℃。合成例甲さんの2026-09-19測定で体温36.5℃。", False),
+    (None, "妻の体温36.5℃。本人の2026-09-19測定で体温36.5℃。", True),
 ])
-def test_rollup_and_history_share_the_registered_owner_without_returning_the_name(complete_store, registered, expected):
+def test_rollup_and_history_share_the_registered_owner_without_returning_the_name(
+        complete_store, registered, body, expected):
     with complete_store.db as db:
         db.execute("UPDATE patients SET patient_name=? WHERE project_id=1", (registered,))
-    body = "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。"
     _save_bound(complete_store, 1, body, {"bt": 36.5})
     out = rollup.build_rollup(db, 1, cfg={})
     history = measurement_reader.read_measurements(db, 1, cfg={})
