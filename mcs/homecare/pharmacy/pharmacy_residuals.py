@@ -10,7 +10,7 @@ from homecare_store import Conflict, audit
 import pharmacy_directions
 import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
-from pharmacy_receipts import active_prescription, local_minute, patient_reference
+from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -124,7 +124,11 @@ def write_tx(db, op, body, *, actor):
         if unknown_fields(values, ("patient_id", "visit_id", "state")) or "item_key" in body:
             raise InvalidFields(["values"])
         patient = record_id(values.get("patient_id"))
-        return _check_tx(db, patient, _visit(db, patient, values.get("visit_id")), values.get("state"),
+        visit = _visit(db, patient, values.get("visit_id"))
+        if visit is not None and not db.execute(
+                "SELECT 1 FROM pharmacy_residual_checks WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone():
+            active_visit(db, patient, visit)
+        return _check_tx(db, patient, visit, values.get("state"),
                          body.get("expected_version"), actor)
     before = None if op == "residual.save" and "item_key" not in body else item(db, body.get("item_key"))
     if before:
@@ -141,6 +145,8 @@ def write_tx(db, op, body, *, actor):
         visit = _visit(db, patient, values.get("visit_id", before and before["visit_id"]))
         if before and (patient != before["patient_id"] or visit != before["visit_id"]):
             raise InvalidFields(["patient_id", "visit_id"])
+        if before is None:
+            active_visit(db, patient, visit)
         fields = _clean(db, values, before, patient, visit)
     elif op == "residual.take-back":
         fields = _take(db, values, before)
@@ -170,6 +176,7 @@ _RECOUNT = """
 SELECT max(coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')))
 FROM pharmacy_residual_items n LEFT JOIN visits v ON v.visit_id=n.visit_id
 WHERE n.patient_id=i.patient_id AND n.removed=0
+  AND (v.visit_id IS NULL OR v.status<>'cancelled')
   AND CASE WHEN n.drug_code='' OR i.drug_code='' THEN n.drug_name=i.drug_name
            ELSE n.code_system=i.code_system AND n.drug_code=i.drug_code END
   AND (coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')),n.item_key)
@@ -179,21 +186,27 @@ WHERE n.patient_id=i.patient_id AND n.removed=0
 
 
 def listing(db, patient, visit, params):
-    where, args = "patient_id=? AND removed=0", (patient,)
+    where, args = "i.patient_id=? AND i.removed=0", (patient,)
     if "id" in params:
-        where += " AND item_key=?"
+        where += " AND i.item_key=?"
         args += (record_id(params["id"]),)
     if visit is not None:
         _visit(db, patient, visit)
-        where += " AND visit_id=?"
+        where += " AND i.visit_id=?"
         args += (visit,)
 
     def fetch(limit, offset):
-        return [dict(r) for r in db.execute(
-            f"SELECT i.*, ({_RECOUNT}) AS recounted_on, "
-            "(SELECT visit_date FROM visits v WHERE v.visit_id=i.visit_id) AS visit_date "
-            f"FROM pharmacy_residual_items i WHERE {where} ORDER BY item_key DESC LIMIT ? OFFSET ?",
-            (*args, limit, offset))]
+        rows = []
+        for r in db.execute(
+                f"SELECT i.*, ({_RECOUNT}) AS recounted_on, "
+                "v.visit_date, v.status='cancelled' AS visit_cancelled "
+                f"FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id "
+                f"WHERE {where} ORDER BY i.item_key DESC LIMIT ? OFFSET ?",
+                (*args, limit, offset)):
+            row = dict(r)
+            row["visit_cancelled"] = bool(row["visit_cancelled"])
+            rows.append(row)
+        return rows
 
     result = page(fetch, params, size=50)
     _attach_uses(db, result["items"])
@@ -241,6 +254,9 @@ def _attach_uses(db, rows):
 
 def _plan(db, row, rx, body, uses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
+        raise Conflict("bad_transition")
+    if row["visit_id"] is not None and db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND status='cancelled'", (row["visit_id"],)).fetchone():
         raise Conflict("bad_transition")
     if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
         raise Conflict("residual_duplicate")

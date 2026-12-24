@@ -29,6 +29,14 @@ def patient_reference(db, patient, table, key, value):
     return ident
 
 
+def active_visit(db, patient, value):
+    ident = patient_reference(db, patient, "visits", "visit_id", value)
+    if ident is not None and not db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND status<>'cancelled'", (ident, patient)).fetchone():
+        raise InvalidFields(["visit_id"])
+    return ident
+
+
 def active_prescription(db, patient, ident):
     rx = prescriptions.prescription(db, record_id(ident))
     if rx["patient_id"] != patient:
@@ -54,7 +62,7 @@ def record_tx(db, values, *, actor):
     bad = unknown_fields(values, FIELDS)
     patient = record_id(values.get("patient_id"))
     get(db, "patient", patient)
-    visit = patient_reference(db, patient, "visits", "visit_id", values.get("visit_id"))
+    visit = active_visit(db, patient, values.get("visit_id"))
     file_id = patient_reference(db, patient, "patient_files", "file_id", values.get("file_id"))
     if file_id and not db.execute("SELECT 1 FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone():
         raise InvalidFields(["file_id"])
