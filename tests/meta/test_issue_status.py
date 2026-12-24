@@ -339,8 +339,9 @@ def test_workflow_is_read_only_except_issue_comments():
     text = (ROOT / ".github/workflows/issue-status.yml").read_text()
     triggers = _top_level(text, "on")
     assert "pull_request_target" not in text
-    for event in ("issues:", "workflow_run:", "pull_request_review:", "schedule:", "workflow_dispatch:"):
+    for event in ("issues:", "workflow_run:", "schedule:", "workflow_dispatch:"):
         assert event in triggers
+    assert "pull_request_review:" not in triggers
     assert "permissions: {}" in text
     granted = re.findall(r"^      ([a-z-]+): (read|write)$", text, re.M)
     assert sorted(granted) == sorted([("issues", "write"), ("pull-requests", "read"), ("actions", "read"),
@@ -351,11 +352,17 @@ def test_workflow_is_read_only_except_issue_comments():
         "${{ github.event.repository.default_branch && format('refs/heads/{0}', github.event.repository.default_branch)"
         " || github.ref }}"]
     assert "github.event.workflow_run.conclusion != 'skipped'" in text
+    assert "!(github.event.workflow.name == 'Agent control' && github.event.action == 'requested')" in text
     # Running Claude runs are fetched by status, so skipped runs cannot crowd them off the page.
     assert "runs requested queued pending waiting in_progress success failure cancelled timed_out" in text
     assert "wf=agent-claude-repair.yml runs requested queued pending waiting in_progress" in text
     assert "sparse-checkout: ci" in text and "persist-credentials: false" in text
-    assert "group: issue-status" in text
+    group_line = next(line for line in text.splitlines() if line.strip().startswith("group:"))
+    assert "github.event.workflow_run.conclusion == 'skipped'" in group_line
+    assert "github.event.workflow.name == 'Agent control' && github.event.action == 'requested'" in group_line
+    assert "format('issue-status-skip-{0}', github.run_id)" in group_line
+    assert "|| 'issue-status'" in group_line
+    assert "github.event.workflow_run.name" not in text
     assert "/labels" not in text and "gh issue close" not in text and "state=closed" not in text.split("gh api -X PATCH")[1]
     # Event text reaches the script only through env, never interpolated into the shell.
     run = text.split("run: |", 1)[1].split("\n      - name: ", 1)[0]
