@@ -185,11 +185,14 @@ function rxPrepEditor(grid, unmark) {
 
 function rxApplyPrep(grid, plan) {
   const {type, item, rows, values, row, remove} = plan;
-  const {groups, mixes} = grid.prep;
+  let {groups, mixes} = grid.prep;
   const packed = drug => grid.prep.groups.some(group => group.kind === "one_pack" && group.keys.includes(drug.dataset.key));
   const drugs = grid.rows();
   const before = drugs.filter(packed);
-  if (type === "exclude") {
+  if (type === "defaults") {
+    groups = plan.groups;
+    for (const [target, mark] of plan.marks) Object.assign(target.line, mark);
+  } else if (type === "exclude") {
     row.line.pack_exclusion = plan.reason || "";
     row.line.pack_exclusion_note = plan.note || "";
     if (!remove) {
@@ -224,7 +227,7 @@ function rxApplyPrep(grid, plan) {
   grid.prep.groups.forEach((group, index) => {group.group_no = index + 1;});
   for (const drug of drugs) {
     if (packed(drug)) drug.line.one_pack = true;
-    else if (before.includes(drug)) drug.line.one_pack = null;
+    else if (type !== "defaults" && before.includes(drug)) drug.line.one_pack = null;
   }
   grid.prepEdited();
 }

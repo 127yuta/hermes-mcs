@@ -435,7 +435,7 @@ hc.modules.pharmacy = {
   patient(patientId, current, readPart = api) {
     const previsit = previsitReview(patientId, current, readPart);
     const prescriptions = rxHistory(patientId, current, previsit.refresh, readPart);
-    prescriptions.append(pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
+    prescriptions.append(rxDefaultsSection(patientId, current, readPart), pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
     prescriptions.dataset.registerSection = "prescriptions";
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);

@@ -764,6 +764,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The same form is now an editor. Never start a copy into a saved or saving record.
   let doReading = false;
   const canCopy = () => !doReading && !busy && !current && form.isConnected;
+  const defaults = current ? null : rxDefaultBar(grid, patientId, () => canCopy() && !blocked, () => edits);
+  if (defaults) main.insertBefore(defaults, grid.legend);
   const showStarts = () => {
     const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
     const bulk = el("div", null, "rx-bulk-days");
@@ -888,6 +890,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       message.textContent = "処方日を入力してください。";
       draft = true;
       changed();
+      defaults.apply();
       issued.focus();
     } catch {
       if (form.isConnected) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
@@ -1176,6 +1179,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const details = [identity(), ...form.allergyFields(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
+      if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
       if (copiedFrom && !current) details.push(["写し元の処方", `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + " " : ""}（処方ID ${copiedFrom.id}）`]);
       grid.rps().filter(rp => grid.rowsOf(rp).some(row => row.inputs.drug_name.value.trim())).forEach((rp, index) => {
         if (rp.periodWarning.textContent) details.push([`剤${index + 1}の期間`, rp.periodWarning.textContent]);
@@ -1311,6 +1315,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     starts.replaceChildren();
+    defaults?.remove();
     grid.saved(current);
     saved();
     doButton.hidden = true;
