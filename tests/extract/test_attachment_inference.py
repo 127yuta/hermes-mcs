@@ -377,7 +377,7 @@ def test_a_lost_retry_marker_refuses_dispatch_and_keeps_the_previous_pause(page_
     ledger.db.execute(f"""CREATE TEMP TRIGGER ignore_reopening BEFORE INSERT ON artifacts
                           WHEN NEW.kind='{cp.REPAIR_KIND}' BEGIN SELECT RAISE(IGNORE); END""")
     answers['local'] = {'symptoms': []}
-    assert _visit_local(ledger, cfg, retry_failed_before=time.time() + 1)['deferred'] == 1
+    assert _visit_local(ledger, cfg, retry_failed_before=time.time() + 1)['defer_reasons'] == {'save_deferred': 1}
     assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
     assert len(calls) == 2 and worker.current(ledger.db, 1, key, cfg=cfg) is None
 

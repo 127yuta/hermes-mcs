@@ -7,6 +7,7 @@ import json
 import attachment_ocr
 import attachment_extraction
 import attachment_feedback
+from attachment_inference_deferral import PageDefer
 import extract_llm
 import extract_quality
 import extract_validation
@@ -256,12 +257,12 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
                 _record_visit_tx(ledger, source, marker)
                 latest = _repair_rows(ledger.db, source)
                 if not latest or latest[0][2] <= visits[0][2] or loads_dict(latest[0][1]) != marker:
-                    raise ValueError('attachment_inference_retry_unverified')
+                    raise PageDefer('checkpoint_invalid', 'save_deferred')
         return True
 
     if reopened or reopen_rejection:
         if not write(lambda: append(reopened.values(), restarting=reopen_rejection)):
-            raise ValueError('attachment_inference_retry_unverified')
+            raise PageDefer('checkpoint_invalid', 'save_deferred')
         records.update(reopened)
 
     def advance(key):
