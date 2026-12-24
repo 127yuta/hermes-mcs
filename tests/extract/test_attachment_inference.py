@@ -6,6 +6,7 @@ import pytest
 
 import attachment_inference as worker
 import attachment_ocr
+import extract_llm_engine
 import original_source_keys
 from test_anthropic_runtime import routed
 from test_cloud_after_local import local_then_cloud
@@ -180,6 +181,56 @@ def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot
     assert attachment_ocr.current(ledger.db, 1, project_id=1)
 
 
+def _rescan(ledger):
+    (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。', '別の合成記録。')], indirect=True)
+def test_replayed_visit_leaves_its_slot_to_the_next_page(page_store):
+    ledger, cfg, key, local_calls, cloud_calls, _ = page_store
+    # The model was called for the first page, so the visit used the only slot.
+    unresolved = {'quality_unresolved': 1}
+    assert worker.run_pending(ledger, cfg, limit=1) == {'done': 0, 'deferred': 1, 'defer_reasons': unresolved}
+    assert len(local_calls) == 2
+    _rescan(ledger)
+    # The first page is only replayed. The second page gets the slot, and the third one waits.
+    assert worker.run_pending(ledger, cfg, limit=1) == {'done': 1, 'deferred': 1, 'defer_reasons': unresolved}
+    assert len(local_calls) == 3
+    assert worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
+    assert worker.current(ledger.db, 1, key[:-1] + '3', cfg=cfg) is None
+    # A replay that can be saved does not use the slot either.
+    with ledger.db:
+        ledger.db.execute('DELETE FROM artifacts WHERE kind=?', (worker.KIND,))
+    _rescan(ledger)
+    assert worker.run_pending(ledger, cfg, limit=1) == {'done': 2, 'deferred': 1, 'defer_reasons': unresolved}
+    assert len(local_calls) == 4 and not cloud_calls
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。')], indirect=True)
+def test_refused_repair_call_keeps_its_slot(page_store, monkeypatch):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    assert worker.run_pending(ledger, cfg, limit=1)['deferred'] == 1
+    source = original_source_keys.source(ledger.db, 1, key)
+    checkpoint = worker._local_checkpoints(ledger, source, cfg, worker.writer_lock.updater_state())
+    finished = checkpoint['chunks_in'][0]
+    leaf = worker.extract_llm._EvidenceLeaf(
+        {name: value for name, value in finished.items() if name != '_quality_result'}, finished.provider_evidence)
+    leaf['_quality_status'] = 'pending'
+    assert checkpoint['on_chunk'](0, leaf)
+    asked = []
+
+    def busy(*args, **kwargs):
+        asked.append(kwargs['kind'])
+        extract_llm_engine._CALL_NOTES.defer_reason = 'busy'
+        return worker.extract_llm._DEFERRED
+
+    monkeypatch.setattr(extract_llm_engine, '_llm_call', busy)
+    _rescan(ledger)
+    result = worker.run_pending(ledger, cfg, limit=1)
+    assert result['done'] == 0 and result['deferred'] == 1
+    assert asked == ['repair'] and len(local_calls) == 2  # the next page is not tried while the model is busy
+
+
 def test_only_completed_local_repairs_with_identical_evidence_count(page_store, monkeypatch):
     ledger, cfg, key, _, _, _ = page_store
     cp = worker.attachment_inference_checkpoints
@@ -212,7 +263,11 @@ def test_only_completed_local_repairs_with_identical_evidence_count(page_store, 
     assert record() and record() and record({'symptoms': [], 'vitals': {'bt': 37.5}})
     assert not cp.repair_paused(ledger.db, source, cfg)
     assert record() and record() and not cp.repair_paused(ledger.db, source, cfg)
-    assert record() and cp.repair_paused(ledger.db, source, cfg)
+    # Newer chunk work is looked up only for a page whose last three records are identical.
+    lookups = []
+    monkeypatch.setattr(cp, '_saved_after', lambda *args, real=cp._saved_after: lookups.append(args) or real(*args))
+    assert not cp.repair_paused(ledger.db, source, cfg) and not lookups
+    assert record() and cp.repair_paused(ledger.db, source, cfg) and len(lookups) == 1
     assert not cp.repair_paused(ledger.db, {**source, '_feedback_revision': 1}, cfg)
     monkeypatch.setattr(worker.attachment_extraction, 'local_model', lambda cfg: 'changed-synthetic')
     assert not cp.repair_paused(ledger.db, source, cfg)

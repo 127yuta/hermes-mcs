@@ -380,6 +380,8 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                         counts['deferred'] += 1
                     else:
                         counts['done'] += 1
+                    if stage == 'local' and isinstance(result, dict) and attachment_inference_checkpoints.replayed(meta):
+                        used -= 1  # no model call was needed: the slot is still free for the next page
                 except (cloud_inference.CloudFallback, cloud_client.CloudNotSent, OSError, ValueError, sqlite3.Error) as err:
                     # Paid response uncertainty is retained by the shared unit; never local-fallback or discard.
                     # A permanent cloud loss may instead receipt the page's paid request as
