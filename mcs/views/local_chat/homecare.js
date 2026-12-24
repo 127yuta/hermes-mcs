@@ -1943,7 +1943,7 @@ function focusRegisterSection(section, target = section?.querySelector("h3")) {
   // Sections above this one finish reading independently. Keep the chosen
   // heading or record in view only until the reader interacts or leaves the register.
   if (!globalThis.AbortController) return;
-  const register = target.closest(".hc-register");
+  const register = target.closest(".hc-register, .hc-sheet");
   if (!register) return;
   const top = target.getBoundingClientRect().top;
   const changes = new AbortController();
