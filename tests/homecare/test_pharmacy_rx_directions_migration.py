@@ -19,10 +19,13 @@ def _header(db):
                "created_at, updated_at) VALUES(?, '2026-12-01', ?, 3, 1, 2)", (pid, actor))
 
 
-def _related(db):
+def _related(db, columns=None):
+    """関係する表の行。columns を渡すと、その列だけを読む（後の migration が足した列は比べない）。"""
     tables = ("pharmacy_prescriptions", "pharmacy_prescription_prep_groups",
               "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes")
-    return {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")] for table in tables}
+    columns = columns or {table: [row["name"] for row in db.execute(f"PRAGMA table_info({table})")] for table in tables}
+    return columns, {table: [tuple(row) for row in db.execute(
+        f"SELECT {','.join(columns[table])} FROM {table} ORDER BY rowid")] for table in tables}
 
 
 def test_0027_preserves_the_old_ledger_and_a_restored_copy(tmp_path):
@@ -46,14 +49,14 @@ def test_0027_preserves_the_old_ledger_and_a_restored_copy(tmp_path):
         db.executemany("INSERT INTO pharmacy_prescription_prep_members VALUES(1,1,?)", [(1,), (2,)])
         db.execute("INSERT INTO pharmacy_prescription_mixes VALUES(1,1,1,'1:2','合成混合')")
         lines = [dict(row) for row in db.execute(select)]
-        related = _related(db)
+        columns, related = _related(db)
         with closing(sqlite3.connect(restored)) as copy:
             db.backup(copy)
 
     for path in (source, restored):
         with closing(connect(path)) as db:
             assert [dict(row) for row in db.execute(select)] == [dict(row, direction=None, dosage=None) for row in lines]
-            assert _related(db) == related
+            assert _related(db, columns) == (columns, related)
             assert [r["name"] for r in db.execute("PRAGMA index_info(rx_lines_period)")] == ["started_on", "ended_on"]
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

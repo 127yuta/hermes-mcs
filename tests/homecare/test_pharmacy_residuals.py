@@ -1,0 +1,96 @@
+"""合成の残薬、訪問確認と完了証跡。"""
+import pytest
+
+import homecare_links
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_api
+import pharmacy_records_reports
+import homecare_store
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = kit.connect(tmp_path / "ledger.db")
+    pharmacist = kit.first_staff(db)["staff_id"]
+    actor = kit.staff(db, pharmacist)["staff_id"]
+    pid, other = [kit.patient(db, actor, name=n)["patient_id"] for n in ("合成 甲", "合成 乙")]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "visit_date": "2026-12-10",
+                                   "kind": "pharmacy.home_visit"}, actor=actor)["visit_id"]
+    yield db, actor, pid, other, visit
+    db.close()
+
+
+def write(db, actor, op, row=None, allowed=None, **fields):
+    if row:
+        fields.update(item_key=row["item_key"], expected_version=row["version"])
+    return pharmacy_api.write(db, "residual." + op, fields, actor=actor, allowed=allowed, registry=kit.REGISTRY)["record"]
+
+
+def test_explicit_none_zero_and_conflict(world):
+    db, actor, pid, _, visit = world
+    ids = {"patient_id": pid, "visit_id": visit}
+
+    def state():
+        return pharmacy_api.read(db, "residuals", {"patient": pid, "visit": visit})["check"]
+
+    assert state()["state"] == "unchecked"
+    row = write(db, actor, "save", values={**ids, "drug_name": "合成薬A", "quantity": 0, "unit": "錠"})
+    assert state()["state"] == "unchecked"
+    write(db, actor, "check", values={**ids, "state": "none"}, expected_version=0)
+    assert state()["state"] == "none"
+    with pytest.raises(ValueError, match="version_conflict"):
+        write(db, actor, "check", values={**ids, "state": "unchecked"}, expected_version=0)
+    write(db, actor, "check", values={**ids, "state": "unchecked"}, expected_version=1)
+    with homecare_store.transaction(db):
+        pharmacy_records_reports.create_tx(db, {**ids, "leftover_none": True, "guidance": "合成"}, actor=actor)
+    saved = write(db, actor, "save", row, values={"quantity": 7})
+    assert state()["state"] == "present" and state()["conflict"]
+    with pytest.raises(ValueError, match="version_conflict"):
+        write(db, actor, "save", row, values={"quantity": 6})
+    with pytest.raises(ValueError, match="bad_transition"):
+        write(db, actor, "check", values={**ids, "state": "none"}, expected_version=2)
+    write(db, actor, "remove", saved, reason="合成の訂正")
+    assert not pharmacy_api.read(db, "residuals", {"patient": pid})["items"]
+    history = pharmacy_api.read(db, "residual.history", {"item_key": row["item_key"]})["items"]
+    assert [r["quantity"] for r in history] == [7, 7, 0] and history[0]["removed"]
+
+
+@pytest.mark.parametrize("coded", [True, False])
+def test_drug_identity_and_patient_scope(world, coded):
+    db, actor, pid, other, visit = world
+    values = {"patient_id": pid, "visit_id": visit, "drug_name": "合成薬A"}
+    if coded:
+        values.update(code_system="synthetic", drug_code="S001")
+    row = write(db, actor, "save", values=values)
+    assert row["quantity"] is None and not row["reuse"]
+    assert pharmacy_api.read(db, "residuals", {"patient": pid, "visit": visit})["check"]["state"] == "present"
+    with pytest.raises(ValueError, match="bad_transition"):
+        write(db, actor, "check", values={"patient_id": pid, "visit_id": visit, "state": "none"}, expected_version=0)
+    with pytest.raises(ValueError, match="residual_duplicate"):
+        write(db, actor, "save", values={**values, "drug_name": "合成別名" if coded else "合成薬A"})
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, actor, "save", values={**values, "patient_id": other})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write(db, actor, "save", row, allowed={12}, values={"quantity": 2})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        pharmacy_api.read(db, "residual.history", {"item_key": row["item_key"]}, allowed={12})
+
+
+@pytest.mark.parametrize("disposition", ["returned_to", "disposed", "kept_at_office"])
+def test_take_back_requires_all_evidence(world, disposition):
+    db, actor, pid, _, _ = world
+    row = write(db, actor, "save", values={"patient_id": pid, "drug_name": "合成薬A", "quantity": 6, "unit": "錠"})
+    values = {"taken_at": "2026-12-10T09:00", "taken_by": actor, "taken_quantity": 6,
+              "disposition": disposition, "disposition_to": "合成先"}
+    for missing in values:
+        with pytest.raises(ValueError, match="invalid_fields"):
+            write(db, actor, "take-back", row, values={k: v for k, v in values.items() if k != missing})
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, actor, "take-back", row, values={**values, "taken_quantity": 7})
+    done = write(db, actor, "take-back", row, values=values)
+    assert all(done[k] == v for k, v in values.items())
+    with pytest.raises(ValueError, match="bad_transition"):
+        write(db, actor, "take-back", done, values=values)

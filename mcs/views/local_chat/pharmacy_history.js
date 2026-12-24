@@ -1,8 +1,6 @@
 "use strict";
 // Only the server may format a copy, and only after its output event has been stored.
-// New prescriptions are registered from a wide screen (design v4 decision 19): a full prescription is multi-line
-// entry where a mistake reaches the patient. Narrow screens keep reading and correction. Every create path carries
-// the `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
+// Manual entry and copying use the wide-screen gate. The QR review also runs on the phone that took the photo.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 function rxAsNeeded(line) {
   return line.direction ? line.direction.form === "2" : line.line_kind === "prn" || Boolean(line.times);
@@ -156,6 +154,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
 function rxEntryInfo(rx) {
   const details = [rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力",
     rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力"];
+  if (rx.dispensed_on) details.push("調剤日　" + dayLabel(rx.dispensed_on));
   if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
   return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
@@ -299,21 +298,10 @@ function rxCopyButtons(rx, reload) {
   const actions = recordActions("処方を写す", reload);
   const area = el("div", null, "rx-output");
   const clear = () => area.replaceChildren();
-  const delivered = async ({record}) => {
-    const value = record.text;
-    try {
-      await navigator.clipboard.writeText(value);
-      actions.message.textContent = "患者名を含む内容を写しました。貼り付け先を確認してください。";
-    } catch {
-      if (!area.isConnected || !area.getClientRects().length) return;
-      const field = el("textarea", null, "rx-selectable", {readOnly: true, rows: 6, value});
-      const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
-      close.onclick = () => {clear(); full.focus();};
-      area.replaceChildren(reviewField("写す内容（患者名を含む）", field), close);
-      actions.message.textContent = "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。出力は記録済みです。";
-      field.focus(); field.select();
-    }
-  };
+  const delivered = ({record}) => copyOrSelect(record.text, {area, message: actions.message, label: "写す内容（患者名を含む）",
+    done: "患者名を含む内容を写しました。貼り付け先を確認してください。",
+    fallback: "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。出力は記録済みです。",
+    onClose: () => full.focus()});
   const choose = (format, index = null) => {
     clear();
     return actions.submit(async () => {
@@ -383,7 +371,7 @@ function rxDraftFrom(rx, reload) {
         lines: rx.lines.map(line => ({...line, started_on: null, ended_on: null}))};
       const form = rxForm(id, draft, async saved => {
         showNotice(`${patientRef(patient)[1]}に処方を登録しました。`, "done");
-        await reload(saved);
+        await reload(saved, {registered: true});
       }, {copiedFrom: {id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on, patient}});
       box.replaceChildren(form);
       for (const row of form.grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
@@ -407,8 +395,68 @@ function rxHeadline(rx, reason) {
     el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on))),
     el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at || unreadable ? "hc-caution" : "hc-quiet"));
 }
+// A timing is either recorded or supplied by the matching official entry. Never parse the patient's usage.
+function rxDoseSlots(line, master) {
+  const dir = line.direction;
+  if (line.unreadable_direction) return {reason: "用法を読み取れません"};
+  if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
+  if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) return {reason: "隔日・間隔指定"};
+  if (!dir && line.usage_read !== "manual") return {reason: "時点の記録なし"};
+  if (line.timings?.length) return {slots: line.timings};
+  const times = master?.timings;
+  if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
+      master.name === line.usage && (!master.forms?.length || master.forms.includes(dir.form)) &&
+      Array.isArray(times) && times.length && new Set(times).size === times.length &&
+      times.every(key => Object.hasOwn(RX_TIMINGS, key)) && master.per_day === times.length &&
+      (line.per_day == null || line.per_day === times.length)) return {slots: times, fromCode: true};
+  return {reason: "時点の記録なし"};
+}
+
+function rxDoseTable(read) {
+  const body = el("div");
+  const panel = el("details", null, "rx-dose-table", el("summary", "服用時点の表"), body);
+  panel.ontoggle = () => {
+    if (!panel.open) {body.replaceChildren(); return;}
+    const rx = read();
+    const rows = rx.lines.map((line, index) => {
+      const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
+      return {line, position: index + 1, ...rxDoseSlots(line, master)};
+    });
+    const columns = ["morning", "noon", "evening", "bedtime"];
+    if (rows.some(row => row.slots?.includes("waking"))) columns.unshift("waking");
+    const {table, body: list} = rowTable(["薬品名", ...columns.map(key => RX_TIMINGS[key])], {label: "服用時点と一包化", className: "rx-dose-grid"});
+    const outside = el("ul");
+    for (const {line, position, slots, reason, fromCode} of rows) {
+      const name = position + "行目　" + line.drug_name;
+      const exclusion = line.pack_exclusion ? "包外（" + (RX_PACK_EXCLUSIONS[line.pack_exclusion] || "その他") + "）" : "";
+      if (reason) {outside.append(el("li", [name, reason, exclusion].filter(Boolean).join("　"))); continue;}
+      const packs = (rx.prep_groups || []).filter(group => group.kind === "one_pack" && group.positions.includes(position));
+      const dose = line.dosage;
+      const parts = dose?.portions?.length ? "不均等 " + dose.portions.map(value => rxRecordedQuantity(value, dose.unit)).join("・") : "";
+      const heading = el("span", name);
+      for (const note of [fromCode && "用法コードの時点", parts, exclusion, !packs.length && line.one_pack && "一包化（包みの記録なし）"]) {
+        if (note) heading.append(el("small", note));
+      }
+      const row = el("tr", null, "", el("th", null, "", {scope: "row"}, heading));
+      for (const key of columns) {
+        if (!slots.includes(key)) {row.append(el("td", "—", "hc-quiet", {"aria-label": "この時点の記録なし"})); continue;}
+        const names = exclusion ? [] : packs.filter(group => !group.timings?.length || group.timings.includes(key))
+          .map(group => group.label || "一包化" + group.group_no);
+        const single = !parts && dose?.single ? rxRecordedQuantity(dose.single, dose.unit) : "";
+        row.append(el("td", ["○", ...names, single].filter(Boolean).join("　")));
+      }
+      list.append(row);
+    }
+    body.replaceChildren(el("p", "○は服用時点、—はその時点の記録なし。包みの名前と、記録のある1回量を添えます。", "hc-quiet"));
+    if (list.children.length) body.append(el("div", null, "rx-dose-scroll", {tabIndex: 0, role: "region", "aria-label": "服用時点の表"}, table));
+    if (outside.children.length) body.append(el("h4", "時点の表に入らない薬"), outside);
+    if (!rows.length) body.append(el("p", "薬品名を入力すると、ここに表示します。", "hc-quiet"));
+  };
+  return panel;
+}
+
 function rxReadView(rx) {
-  const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines, rx));
+  const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines, rx), rxDoseTable(() => rx));
   // The patient's own cautions sit on the same screen as every prescription detail:
   // a note about the person changes how the lines are read.
   const person = ledgerPatient(rx.patient_id);
@@ -515,6 +563,10 @@ function rxEntry(rx, reload, initial = "read") {
     const readable = !rx.lines.some(line => line.unreadable_direction);
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
+      view.append(rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
+        () => true, receiptEntry, null, {prescription: rx.prescription_id}));
+      if (readable && !rx.voided_at) view.append(el("button", "調剤を始める", "button", {type: "button",
+        onclick: () => setScreen("pharmacy.dispensing", {patient: rx.patient_id, prescription: rx.prescription_id})}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
@@ -582,7 +634,7 @@ function rxSourceManagement(readPart = api) {
 
 function rxHistory(patientId, current, refreshBrief, readPart = api) {
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
-  let redraw = null;
+  let redraw = null, registered = null;
   let generation = 0;
   const fetchPage = async (offset, id) => {
     const data = await readPart("hc/pharmacy/prescriptions",
@@ -592,17 +644,33 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     }
     return data;
   };
-  return registerSection("処方", async (box, reload, initial) => {
+  let source = null;
+  // Every save path tells the views beside the list at once (the timeline reads again), even while another editor
+  // holds the list back; a newly registered one is offered on the dispensing board.
+  const saved = (rx, register = true) => {
+    if (register && rx?.patient_id === patientId) registered = rx.prescription_id;
+    refreshBrief?.();
+  };
+  const section = registerSection("処方", async (box, reload, initial) => {
     redraw = reload;
     const turn = ++generation;
-    if (!initial) refreshBrief?.();
     try {
       const data = await fetchPage(0);
       if (turn !== generation || !current() || preserveEditors(box, reload, "処方")) return;
       const list = el("div", null, "rx-history");
-      list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
+      if (registered) {
+        const prescription = registered;
+        list.append(el("button", "登録した処方を調剤ボードで開く", "button", {type: "button",
+          onclick: () => setScreen("pharmacy.dispensing", {patient: patientId, prescription})}));
+        registered = null;
+      }
+      const afterEntry = (rx, options) => {
+        saved(rx, options?.registered === true);
+        return reload();
+      };
+      list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
-      const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示",
+      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry), fetchPage, "以前の処方を表示",
         current, reload, "prescription_id");
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
     } catch (error) {
@@ -610,7 +678,21 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }
-  }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
+  }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
+    saved(rx);
     if (remaining?.length && redraw) await redraw(); else await added();
-  })});
+  }, {doFrom: source, fromList: Boolean(source)})});
+  rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
+    rxReadQueue(area, drafts, close, active, patientId, rx => {
+      saved(rx);
+      return redraw?.();
+    }));
+  section.openPrevious = previous => {
+    const area = section.querySelector(".hc-adder");
+    if (!current() || !area || area.firstChild) return;
+    source = previous;
+    try {area.reveal();} finally {source = null;}
+    area.firstChild?.focusEntry?.();
+  };
+  return section;
 }

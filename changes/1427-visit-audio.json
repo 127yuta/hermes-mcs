@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "合成した訪問会話で文字起こしと要約を評価する準備",
+  "summary": "文字起こしの承認には、固定した台本の合成音声を導入先の実行物とモデルで文字にした測定報告が必要です。入力した文字は採点だけに使えます。録音や要約は有効になりません。",
+  "upgrade": "既定で無効です。実測時は日本語の声を2つ指定します。台本、音声、実行物、モデル、認識結果のハッシュがない報告は承認できません。",
+  "details": ["実機試験では固定した合成台本だけを読み上げ、測定終了時に一時ファイルを削除します。"],
+  "refs": ["mcs/homecare/eval/homecare_audio_bench.py", "mcs/homecare/eval/homecare_conversation_score.py", "mcs/homecare/eval/homecare_inference_bench.py"]
+}

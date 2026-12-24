@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "薬局の画面の共通部品を、互いを呼ばないファイルへ分ける",
+  "summary": "薬局の画面が共通で使う部品4つを専用のファイルへ移しました。表示・並び・操作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "読み込みと読み直しの枠、元の記録を開く行、患者の登録内容を開く操作、処方の呼び名を pharmacy.js と pharmacy_previsit.js から pharmacy_parts.js へ移した。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_previsit.js"
+  ]
+}

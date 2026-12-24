@@ -559,11 +559,22 @@ async function checkOfficeReloads() {
     assert.ok(home.page.querySelector(".audit-log-list"), "a late refresh cannot return to the staff list");
 
     sandbox.api = async kind => kind === "hc/settings" ?
-      {settings:{key:{label:"合成設定", type:"int", value:1, version:1}}} : {items:[], more:false};
+      {settings:{key:{label:"合成設定", type:"int", value:1, version:1}}} : kind === "hc/inference-purposes" ?
+        {purposes: [
+          {label: "合成の有効用途", state: "ready",
+            evaluation: {cases: 10, error: 0, held: 0.1, dropped: 0, bad_refs: 0},
+            decisions: {accepted: 3, edited: 2, rejected: 1}},
+          ...["off", "no_report", "expired", "contract_changed", "model_changed"].map(state =>
+            ({label: "合成の用途", state})),
+        ]} : {items:[], more:false};
     let confirmations = 0;
     sandbox.reviewAction = async () => ++confirmations === 1 ? "合成変更" : false;
     sandbox.hcPost = async () => {throw Object.assign(new Error("合成の更新競合"), {code:"version_conflict"});};
     await run("showOfficeSettings()");
+    for (const reason of ["利用できます", "設定が無効", "評価報告がありません", "期限が切れ", "指示文", "モデルが変わり",
+      "保存時の欄の累計", "採用 3", "修正して採用 2", "不採用 1"]) {
+      assert.ok(content(home.page).includes(reason), reason);
+    }
     const form = home.page.querySelector(".settings-form"), field = form.querySelector("input");
     const editSetting = control => control.dispatchEvent(new StubEvent("input", {bubbles: true}));
     field.value = "2"; editSetting(field);

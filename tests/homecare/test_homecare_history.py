@@ -236,6 +236,14 @@ def test_audit_kind_labels_never_show_the_internal_code():
         assert homecare_history.kind_label(unknown) == "その他の操作"
 
 
+def test_every_document_operation_has_a_name():
+    """文書の操作は、内部の符号でも「その他の操作」でもない名前で監査ログに出る。"""
+    names = {"create": "登録", "save": "保存", "generate": "生成", "confirm": "確定", "correct": "訂正",
+             "correct_cancel": "訂正の取りやめ", "retarget": "担当者の変更", "withdraw": "取下げ", "provided": "提供の記録"}
+    for verb, name in names.items():
+        assert homecare_history.kind_label(f"document.{verb}") == f"文書の{name}"
+
+
 def test_audit_kinds_sharing_a_name_are_one_choice_that_reads_them_all(db, world):
     """Two kinds this version cannot name are both 「その他の操作」: one choice, both read, no code on the list."""
     actor, pid = world

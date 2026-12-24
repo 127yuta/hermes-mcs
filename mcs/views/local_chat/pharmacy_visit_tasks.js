@@ -6,7 +6,7 @@ const COLLECTION_STATUS = {none: "集金なし", pending: "未集金", waiting: 
 const PICKUP_STATUS = {none: "なし", pending: "未回収", done: "回収済み"};
 const CLAIM_STATUS = {none: "対象にしない", pending: "未請求", submitted: "請求済み"};
 const PICKUPS = [["prescription", "処方せん"], ["paperwork", "書類"]];
-const OUTSTANDING_TITLE = "この日までの未集金・未回収・未請求";
+const OUTSTANDING_TITLE = "この日までの未集金・未回収・未請求・訪問業務";
 // The list a reader came from, and the one to reopen with the same filters. Never outlives the page.
 let outstandingOrigin = null, outstandingResume = null;
 
@@ -169,7 +169,7 @@ function otherCollectionsNote(found, open = null) {
     })));
 }
 
-function visitTaskEditor(visit, read, reload) {
+function visitTaskEditor(visit, read, reload, afterSave = null) {
   const data = read.visit_tasks, hold = billingHeld(data.billing), separate = COLLECTION_KINDS.includes(visit.kind);
   const form = el("form", null, "visit-task-form");
   const actions = recordActions("用件・集金の更新", reload), problems = formProblems(form);
@@ -227,19 +227,27 @@ function visitTaskEditor(visit, read, reload) {
           Object.keys(values).every(key => result.record.visit_tasks?.[key] === values[key]),
         saved, staleNotice: "予定または保険の確認状況が変わりました。読み直してください。",
         // Reading the page again closes this visit, so keep the next step on screen until it is chosen.
-        onResult: note || origin ? () => {
+        onResult: afterSave || note || origin ? ({record}) => {
           reset();
-          actions.controls.disabled = true;
-          actions.message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
-            el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
-          actions.message.focus();
+          let message = actions.message;
+          if (afterSave) {
+            afterSave(record);
+            // Rebuild the payment controls with the saved billing review and version.
+            const next = visitTaskEditor(visit, record, reload, afterSave);
+            form.before(next);
+            form.remove();
+            message = next.querySelector(".record-result");
+          } else actions.controls.disabled = true;
+          message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
+            !afterSave && el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
+          message.focus();
         } : null};
     });
   };
   return form;
 }
 
-function visitTaskControl(visit, reload) {
+function visitTaskControl(visit, reload, afterSave = null) {
   if (!visit.visit_tasks) return null;
   const box = el("details", null, "visit-task-control", el("summary", "用件・集金", null,
     {"aria-label": visitActionLabel("用件・集金", visit)}));
@@ -259,7 +267,7 @@ function visitTaskControl(visit, reload) {
         content.replaceChildren(readProblem("予定が更新されました。読み直してから変更してください。", null, reload)); return;
       }
       content.replaceChildren();
-      if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload));
+      if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload, afterSave));
       const back = outstandingReturn(visit);
       if (back) content.prepend(back);
       const history = taskHistory(result.items);
@@ -338,7 +346,7 @@ function outstandingTotal({count, collections, amount_yen: amount, without_amoun
 function outstandingVisitTasks(date) {
   let resume = outstandingResume?.date === date && outstandingResume.actor === hc.actor ? outstandingResume : null;
   outstandingResume = null;
-  const group = field(["task", "確認する用件", "select", {all: "すべて", collection: "未集金・入金待ち",
+  const group = field(["task", "確認する用件", "select", {all: "集金・回収・請求のすべて", work: "訪問業務", collection: "未集金・入金待ち",
     prescription: "処方せん未回収", paperwork: "書類未回収", claim: "未請求", hold: "介護保険の保留"}], resume?.task || "all", "outstanding");
   const payment = field(["method", "集金方法", "select", {...COLLECTION_METHODS, "": "すべての方法"}], resume?.method || "", "outstanding");
   const task = group.querySelector("select"), method = payment.querySelector("select");
@@ -353,7 +361,8 @@ function outstandingVisitTasks(date) {
   const picks = new Map();
   const staffName = () => staff === "all" ? "全員" : staff === hc.actor ? "自分" : outer.name;
   const describe = () => {
-    status.textContent = date + "まで ・ 担当 " + staffName() + " ・ " + scopeLabel() + "。保留分を含め、古い順に表示します。";
+    status.textContent = date + "まで ・ 担当 " + staffName() + " ・ " + scopeLabel() +
+      (task.value === "work" ? "。業務の担当で絞り、登録の新しい順に表示します。" : "。保留分を含め、古い順に表示します。");
     narrowed.hidden = staff === "all" || staff !== outer.key;
     narrowed.textContent = narrowed.hidden ? "" : "この日の表示を担当「" + outer.name + "」で絞り込んでいるため、この一覧もその担当の訪問だけです。";
     for (const [key, pick] of picks) pick.setAttribute("aria-pressed", String(key === staff));
@@ -377,6 +386,8 @@ function outstandingVisitTasks(date) {
       scope === hc.scope && view === hc.view && sameReader(actor);
     results.replaceChildren();
     if (!current()) return;
+    describe();
+    if (task.value === "work") return outstandingWork(results, date, staff, current, load);
     const params = scopeParams({through: date, staff, task: task.value, method: task.value === "collection" ? method.value : ""});
     const page = async offset => {
       const data = await api("hc/pharmacy/outstanding-visits", {...params, offset});
@@ -420,6 +431,73 @@ function outstandingVisitTasks(date) {
 
 const VISIT_WORK_STATUSES = {...TASK_STATUSES, blocked: "中断"};
 
+async function outstandingWork(results, through, staff, current, reload) {
+  const params = scopeParams({through, ...(staff === "all" ? {} : {assignee: staff})});
+  const page = async offset => {
+    const data = await api("hc/pharmacy/work-items", {...params, offset});
+    if (!Array.isArray(data?.items) || data.items.some(row => !scopeAllowsPatient(row.patient_id) ||
+        !row.visit_date || row.visit_date > through || !["open", "in_progress", "blocked"].includes(row.status)))
+      throw new Error();
+    return data;
+  };
+  const refresh = async () => {
+    if (!current()) return;
+    await reload();
+    if (results.isConnected) results.focus();
+  };
+  results.tabIndex = -1;
+  results.replaceChildren(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
+  try {
+    const data = await page(0);
+    if (!current()) return;
+    if (!data.items.length) {
+      results.replaceChildren(el("p", "該当する未完了の訪問業務はありません。", "hc-quiet", {role: "status"}));
+      return;
+    }
+    const list = el("ol", null, "care-records");
+    results.replaceChildren(list, historyPages(list, data, row => visitWorkRow(row, current, refresh),
+      page, "さらに表示", current, reload));
+  } catch (error) {
+    if (current()) results.replaceChildren(readProblem("訪問業務を取得できませんでした。", error, reload));
+  }
+}
+
+function visitWorkRow(row, current, reload) {
+  const patient = row.patient_name + "（患者ID " + row.patient_id + "）";
+  const owner = row.assignee_name || "未定", day = longDay(row.visit_date);
+  const blocked = row.status === "blocked";
+  const item = el("li", null, "outstanding-visit",
+    el("small", "訪問 " + day + "　期限 " + (row.due_date ? longDay(row.due_date) : "なし")),
+    el("strong", patient + "　" + row.title),
+    el("span", "担当 " + owner + "　" + VISIT_WORK_STATUSES[row.status]),
+    ...(blocked ? [el("p", "中断の理由　" + row.blocked_reason, "state-note")] : []));
+  if (hc.readOnly || !hc.actor) return item;
+  const action = recordActions("訪問業務 " + row.title, reload);
+  const fields = [["患者", patient], ["訪問日", day], ["業務", row.title], ["担当", owner]];
+  const target = {id: row.work_item_id, expected_version: row.version};
+  const assign = el("button", "担当を割り当てる", "button", {type: "button"});
+  assign.onclick = () => {
+    const choice = field(["staff_id", "新しい担当", "staff"], null, "visit-work");
+    const input = choice.querySelector("select");
+    action.submit({op: "pharmacy/work_item.assign", body: staff_id => ({...target, staff_id}),
+      review: {title: "訪問業務の担当を決めますか", fields, controls: [choice], accept: "割り当てる",
+        collect: problems => problems.show(input.value ? [] : [{input, text: "担当を選んでください。"}]) ? null : Number(input.value)},
+      saved: "担当を割り当てました。", cancelFocus: assign}, {guard: current});
+  };
+  action.controls.append(assign);
+  for (const [to, label] of blocked ? [["open", "再開する"]] : [["done", "済みにする"], ["blocked", "中断する"]]) {
+    const button = el("button", label, "button", {type: "button"});
+    button.onclick = () => action.submit({op: "pharmacy/work_item.transition",
+      body: reason => ({...target, to_status: to, ...(to === "blocked" ? {reason} : {})}),
+      review: {title: "訪問業務を" + label, fields, accept: label,
+        reason: to === "blocked" ? {label: "中断の理由", limit: 500} : null},
+      saved: "訪問業務を更新しました。", cancelFocus: button}, {guard: current});
+    action.controls.append(button);
+  }
+  item.append(action.box);
+  return item;
+}
+
 // A work item belongs to an episode, separately from payment and pickup. Read the
 // selection in its current patient/day, without opening a memo or a change form.
 function selectedVisitWork(visit, id, current, openVisit) {
@@ -458,6 +536,7 @@ function selectedVisitWork(visit, id, current, openVisit) {
   return box;
 }
 
-const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
+const pharmacyVisitWork = {historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+  marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
   searchItem: selectedVisitWork, statuses: VISIT_WORK_STATUSES, review: paymentReview,
   summary: dayWorkSummary, collection: collectionVisitForm, outstanding: outstandingVisitTasks};

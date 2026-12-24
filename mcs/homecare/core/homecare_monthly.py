@@ -34,7 +34,7 @@ def review(db, registry, year_month):
 
     All fact, no billing judgment. Counts cover care visits; the checks and each patient's list keep errands too."""
     start, end = records.month_bounds(year_month)
-    rows = [dict(row) for row in db.execute(
+    rows = [visits.visit_row(row) for row in db.execute(
         "SELECT v.*,p.name AS patient_name,s.name AS staff_name FROM visits v "
         "JOIN patients p USING(patient_id) LEFT JOIN staff s ON s.staff_id=v.staff_id "
         "WHERE v.visit_date>=? AND v.visit_date<=? ORDER BY v.visit_date,v.start_time IS NULL,v.start_time",
@@ -78,7 +78,7 @@ def review(db, registry, year_month):
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
-                                "start_time": row["start_time"],
+                                "start_time": row["start_time"], "purposes": row["purposes"],
                                 **{field: row[field] for field in visits.ACTUAL_FIELDS}})
     for row in care:
         patients[row["patient_id"]][row["status"]] += 1

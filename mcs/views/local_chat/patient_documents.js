@@ -1,0 +1,125 @@
+"use strict";
+// A patient's documents (api/hc/documents): one list for every profession, each opened in the shared editor.
+// The list never makes a document by itself. A profession offers a kind by registering documentKinds[kind].open.
+
+// Existing documents stay readable even when the server stops offering this kind for creation.
+// open({patientId, visitId, done}) returns the form that makes the document; done(documentId) is called once it exists.
+function documentOpener(kind) {
+  const open = documentKinds[kind]?.open;
+  return hc.meta?.documents?.[kind] && hc.meta.open_documents?.includes(kind) && typeof open === "function" ? open : null;
+}
+const documentsEnabled = () => Object.keys(hc.meta?.documents || {}).length > 0;
+
+// The recipient as the office names it. The list carries only the numbers; names come from the organization register.
+function documentRowRecipient(row, organizations) {
+  const recipient = row.recipient;
+  if (!recipient) return "";
+  const relation = organizations?.relations?.[recipient.relation] || "";
+  const found = organizations?.items?.find(item => item.organization_id === recipient.organization_id);
+  const name = found?.name || `事業所ID ${recipient.organization_id}`;
+  return `宛先　${name}${relation ? `（${relation}）` : ""}`;
+}
+// Which visit or period a document is about, in the words of the screen: the visit day first, its number as well.
+function documentRowTarget(row) {
+  const visit = row.visit_id == null ? "" :
+    row.visit_date ? `訪問　${longDay(row.visit_date)}（訪問番号 ${row.visit_id}）` : `訪問番号 ${row.visit_id}`;
+  const period = Array.isArray(row.period) ? `対象期間　${longDay(row.period[0])}〜${longDay(row.period[1])}` : "";
+  return [visit, period];
+}
+function documentRowText(row, organizations) {
+  return [documentStage(row), documentRowRecipient(row, organizations), ...documentRowTarget(row),
+    `更新　${postTime(row.updated_at)}`, `文書 ${row.document_id}`].filter(Boolean).join(" ・ ");
+}
+
+// The kinds this operator can start here: one 「＋ …を作る」 each, with the limits the profession states.
+function documentMakers(patientId, visitId, made) {
+  const box = el("div", null, "document-makers");
+  for (const kind of Object.keys(hc.meta?.documents || {})) {
+    const open = documentOpener(kind);
+    if (!open) continue;
+    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, done: documentId => {
+      add.close();
+      made(documentId);
+    }}));
+    const note = documentKinds[kind].note;
+    box.append(add.button, ...(note ? [el("p", note, "hc-quiet")] : []), add.area);
+  }
+  return box.childElementCount ? box : null;
+}
+
+// The list of one patient, or of one visit when visitId is given. Opening a row draws the editor under the list;
+// answers that arrive after the patient changed, or after a newer read, are dropped. A profession that shows some of the
+// same documents beside the list names them (covered), so printing them together is not offered twice, and hears what
+// was made or changed here (onChanged). Returns {node, refresh}.
+function patientDocuments(patientId, {visitId = null, read = api, covered = () => false, onChanged = null} = {}) {
+  const box = el("div", null, "patient-documents");
+  const status = el("p", null, "hc-quiet", {role: "status"});
+  const list = el("ul", null, "document-list"), detail = el("div", null, "document-detail");
+  const bundle = el("div", null, "document-bundle");
+  const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
+  const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
+  let shown = null;
+  const valid = () => box.isConnected && hc.patient === patientId;
+  function open(documentId, button) {
+    leaveEditors(detail, () => {
+      const closing = shown === documentId;
+      shown = closing ? null : documentId;
+      for (const other of list.querySelectorAll("button[aria-expanded]")) {
+        other.setAttribute("aria-expanded", String(Number(other.dataset.document) === shown));
+      }
+      // A save or an operation in the editor reads the list again, so its stage and the bundle follow.
+      detail.dataset.editingDocument = closing ? "" : String(documentId);
+      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: moved})]));
+      if (closing) button?.focus();
+    }).catch(fail);
+  }
+  function row(item, organizations) {
+    const button = el("button", "開く", "text-button", {type: "button", "aria-expanded": String(item.document_id === shown),
+      "aria-label": `${documentTitle(item)}（文書 ${item.document_id}）を開く`, "data-document": String(item.document_id)});
+    button.onclick = () => open(item.document_id, button);
+    const tone = EDITABLE_DOCUMENT.includes(item.status) ? "hc-caution" : "hc-quiet";
+    return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
+      el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone)), button);
+  }
+  async function refresh() {
+    const {current} = reads.begin(valid);
+    status.textContent = "文書を読み込んでいます…";
+    let rows, organizations;
+    try {
+      const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}),
+        read("hc/organizations", {picker: "1"}).catch(() => null)]);
+      if (!current()) return;
+      if (!Array.isArray(answer?.documents) || answer.documents.some(item => item.patient_id !== patientId)) {
+        throw new Error("患者と文書を照合できませんでした。");
+      }
+      rows = answer.documents.filter(item => visitId == null || item.visit_id === visitId);
+      organizations = register;
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = "";
+      list.replaceChildren(el("li", null, "", readProblem("文書の一覧を読み込めませんでした。", error, () => refresh())));
+      return;
+    }
+    status.textContent = rows.length ? `${rows.length}件` : "";
+    // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
+    const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
+    bundle.replaceChildren(...(printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
+      [documentBundlePrint(printable, {load: () => refresh()})] : []));
+    list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
+    if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
+      shown = null;
+      detail.replaceChildren();
+    }
+  }
+  const moved = () => {onChanged?.(); return refresh();};
+  const made = documentId => moved().then(() => {if (shown !== documentId) open(documentId);});
+  const makers = documentMakers(patientId, visitId, made);
+  box.append(...(makers ? [makers] : []), status, bundle, list, detail);
+  refresh();
+  return {node: box, refresh};
+}
+// The patient sheet's card. Shown only while some enabled profession declares a document kind.
+function patientDocumentsCard(patientId) {
+  const part = patientDocuments(patientId);
+  return card("作成した文書", [part.node], {wide: true});
+}

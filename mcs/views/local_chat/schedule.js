@@ -1101,11 +1101,12 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
-function appendVisitShortcuts(parent, visit) {
+function appendVisitShortcuts(parent, visit, start = null) {
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
-  if (!task && !chat) return;
+  if (!start && !task && !chat) return;
   const tools = el("div", null, "visit-shortcuts");
   parent.append(tools);
+  if (start) tools.append(start);
   // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
   if (task) tools.append(visitQuickTaskButton(visit));
   if (chat) tools.append(chatOpenButton(visit.patient_id, visit.patient_name, parent));
@@ -1123,7 +1124,7 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
     button.onclick = () => changeVisit(visit, button, status, reload);
     wrap.append(button, status);
   }
-  appendVisitShortcuts(wrap, visit);
+  appendVisitShortcuts(wrap, visit, visitRunButton(visit, reload));
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.

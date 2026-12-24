@@ -805,16 +805,20 @@ function csvSafeCell(value) {
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
 const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき", document: "書面",
   patient: "患者向け", facility: "施設向け", organization: "関係機関向け",
-  full: "処方の全体", diff: "前回との違い", line: "1行だけ"};
+  full: "処方の全体", diff: "前回との違い", line: "1行だけ", drug_timeline: "年表", chart: "記入のある欄すべて"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
 const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan-document": "薬学的管理指導計画書",
   "meeting-answer-document": "照会回答書", "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
-  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方"};
-// A prescription text is recorded as print before the clipboard is used. Its count covers the whole prescription.
+  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方", "pharmacy.drug-timeline": "薬の年表",
+  "pharmacy.visit-record.chart-text": "訪問記録の薬歴への写し", document: "文書"};
+// A text to copy is recorded as print before the clipboard is used. A prescription's count covers the whole prescription;
+// a visit record's counts the lines of the text copied to the chart.
+const AUDIT_COPIES = {"pharmacy.prescription.copy-text": rows => `処方全体: ${rows}行`,
+  "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`};
 function auditOutput(row) {
-  const copy = row.report === "pharmacy.prescription.copy-text";
+  const copy = AUDIT_COPIES[row.report];
   return {title: AUDIT_REPORTS[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
-    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? `処方全体: ${row.row_count}行` : `件数: ${row.row_count}件`};
+    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
 }
 const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
 const auditWord = (words, value) => words[value] || "その他";
@@ -893,6 +897,7 @@ function renderAuditLog(root, current) {
       headers = ["日時", "操作者", "帳票", "形式", "項目", "件数", "範囲"];
       rows = lastItems.map(r => {
         const item = auditOutput(r);
+        // Unlike the screen, the file keeps the recorded name of a report that has no word above.
         return [fmt(r.at), r.actor, item.title || r.report, item.format, item.fields, r.row_count, r.scope_json];
       });
     } else {

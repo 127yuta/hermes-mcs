@@ -708,6 +708,11 @@ async function checkElementAttributes() {
     assert.match(content(record), /見本の確認/);
     assert.match(content(record), /残薬なし/);
     assert.match(content(record), /見本の補足/);
+    assert.match(content(record), /薬物有害事象の有無\s*未記入/);
+    assert.match(content(record), /残薬の調整の要否\s*未記入/);
+    const selected = run("pharmacyRecordContents({adverse_event:'no', leftover_adjustment:'not_needed'})");
+    assert.match(content(selected), /薬物有害事象の有無\s*なし/);
+    assert.match(content(selected), /残薬の調整の要否\s*要らない/);
     const voided = run("rxVoidForm({prescription_id: 1, version: 1, issued_on: '2026-12-01'}, () => {})");
     assert.equal(voided.querySelector("select").options[0].value, "", "a reason must be chosen deliberately");
     assert.deepEqual(voided.querySelector("select").options.map(item => item.value),
@@ -1546,7 +1551,9 @@ async function checkRoundFailures() {
   await Promise.all([first, second]); await tick();
   assert.equal(remaining(overlay), 2, "one withdrawal restores one item");
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
-  overlay.remove();
+  // Its own exit would load 今日 over this stub: give the page behind back the way that exit does.
+  const leave = node => {run("setModal")(node, false); node.remove();};
+  leave(overlay);
   // Round screen "MCSの外で対応済み" must pass frame.status as status and frame as 4th argument.
   const externalItem = {...mark(3, 3), external_target: {target_kind: "message", message_id: 13}};
   sandbox.queue = [externalItem];
@@ -1568,7 +1575,8 @@ async function checkRoundFailures() {
     assert.equal(capturedExternal.item.item_id, "i3");
     assert.ok(capturedExternal.frameObj && capturedExternal.statusNode === capturedExternal.frameObj.status,
       "frame.status and frame must be passed in order");
-    extOverlay.remove();
+    leave(extOverlay);
+    assert.equal(document.getElementById("workspace").inert, false, "the page behind is operable again");
   } finally {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }

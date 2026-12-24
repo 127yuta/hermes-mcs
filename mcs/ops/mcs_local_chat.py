@@ -38,6 +38,7 @@ import local_chat_passkeys as passkeys
 from local_chat_assets import ASSETS, FILES
 import local_chat_notifications
 import local_chat_files
+import local_chat_pharmacy_read
 import local_chat_requests
 import local_chat_closing
 import local_chat_developer
@@ -56,6 +57,8 @@ import periodic_summary_view
 import homecare_api
 import homecare_catalog
 import homecare_map_downloads
+import homecare_inference_runs
+import homecare_transcription
 import homecare_route
 import homecare_store
 
@@ -750,6 +753,10 @@ class ChatServer(ThreadingHTTPServer):
         # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
         self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
         self.route_settings = route_settings
+        self.inference_runs = (homecare_inference_runs.Runs(self.homecare, self.homecare_registry)
+                               if self.homecare is not None and not read_only else None)
+        self.transcription = (homecare_transcription.Worker(self.homecare, self.homecare_registry)
+                              if self.homecare is not None and resident and not read_only and allowed is None else None)
         self.map_downloads = (homecare_map_downloads.MapDownloads(self.homecare, self.homecare_registry)
                               if self.homecare is not None and not read_only else None)
         self.cmd_int = None if cmd_int is None else Path(cmd_int)
@@ -920,6 +927,10 @@ class ChatServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
     def server_close(self):
+        if getattr(self, "transcription", None):
+            self.transcription.close()
+        if getattr(self, "inference_runs", None):
+            self.inference_runs.close()
         if getattr(self, "map_downloads", None):
             self.map_downloads.close()
         self.stop_service_thread()
@@ -1035,6 +1046,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        # Only the care board page may ask for the microphone (to record a visit with consent); it says so itself.
+        if not any(name.lower() == "permissions-policy" for name, _ in headers):
+            self.send_header("Permissions-Policy", "microphone=()")
         # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
         enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
         scripts = ENROLL_SCRIPT_HASH if enrollment else ""
@@ -1587,6 +1601,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         if route == "api/hc/file.upload":
             local_chat_files.upload(self, _query)
             return
+        if route == local_chat_pharmacy_read.ROUTE:
+            # 写真の生のバイト列を受ける。JSON の上限・読み方は通さない。
+            local_chat_pharmacy_read.scan(self)
+            return
         prescription = route in ("api/hc/pharmacy/prescription.create", "api/hc/pharmacy/prescription.update",
                                  "api/hc/pharmacy/prescription.preview")
         body = self._read_json(MAX_PRESCRIPTION_BODY if prescription else MAX_BODY)
@@ -1618,6 +1636,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     # the token being revoked is the one this request was authenticated with,
                     # never one the page supplies — the cookie is HttpOnly for a reason
                     body["session"] = hc.session_cookie(self._cookie_header())
+                    local_chat_pharmacy_read.signed_out(self.user and self.user["staff_id"])
             hc.handle(self, "POST", route[7:], body=body)
 
 

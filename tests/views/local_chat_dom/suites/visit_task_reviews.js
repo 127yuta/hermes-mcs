@@ -125,6 +125,20 @@ async function checkOutstandingVisitList() {
     button(box, "自分").onclick();
     await tick();
     assert.deepEqual([asked.at(-1).staff, asked.at(-1).task, asked.at(-1).method], [1, "collection", "cash"]);
+    const payments = sandbox.api;
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/pharmacy/work-items");
+      assert.equal(params.assignee, 1);
+      assert.equal(params.through, "2026-12-21");
+      return {items: [{...visit, title: "合成の入力", work_item_id: 8, assignee_name: "合成 一",
+        due_date: null, status: "open"}], more: false};
+    };
+    home.readOnly = false;
+    task.value = "work"; task.onchange(); await settle();
+    assert.match(content(box), /合成の入力/);
+    assert.ok(button(box, "担当を割り当てる") && button(box, "済みにする") && button(box, "中断する"));
+    sandbox.api = payments;
+    task.value = "collection"; task.onchange(); await settle();
     // Open one visit, then come back to the same list with the same filters.
     button(box, run("visitIdentity")(visit)).onclick();
     assert.equal(moves.at(-1)[1].section.visit, 31);
@@ -193,6 +207,25 @@ async function checkCollectionReceiptNextSteps() {
     const second = await settle();
     assert.match(content(reviews[1].controls[0]), /ほかの未集金を確認できませんでした/);
     assert.match(content(second.querySelector(".record-result")), /更新しました/);
+    const host = document.createElement("div"), versions = [];
+    document.body.append(host);
+    try {
+      sandbox.hcPost = async (_op, body, {verify}) => {
+        const result = {record: {visit_id: 41, version: body.expected_version + 1, visit_tasks: {...tasks, ...body.values}}};
+        assert.ok(verify(result));
+        return result;
+      };
+      host.append(run("visitTaskEditor")(visit, {visit_tasks: tasks, version: 1}, () => {}, row => versions.push(row.version)));
+      for (const state of ["collected", "pending"]) {
+        const editor = host.querySelector("form");
+        assert.ok(!editor.querySelector(".record-actions").disabled);
+        editor.querySelector('[name="collection"]').value = state;
+        editor.querySelector('[name="amount_yen"]').valueAsNumber = 980;
+        await editor.onsubmit({preventDefault() {}});
+        if (state === "collected") assert.match(content(host), /ほかの未集金を確認できませんでした/);
+      }
+      assert.deepEqual(versions, [2, 3]);
+    } finally {host.remove();}
   } finally {
     Object.assign(home, before);
     Object.assign(sandbox, saved);

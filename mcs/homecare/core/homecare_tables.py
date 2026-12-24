@@ -59,12 +59,25 @@ TABLES = {
     "external_visits": Table(MUTABLE_ROOT, audit="audited as external_visit.*",
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
+    "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
+    "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
+    "visit_transcript_segments": Table(CHILD),
+    # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
+    "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
     "output_event_chain": Table(APPEND_ONLY),
     "patient_mcs_links": Table(APPEND_ONLY),
     "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
+    # 録音の同意（#1421）: 患者ごとに行を足すだけで、最新の行が効く。
+    "audio_consents": Table(APPEND_ONLY),
+    "visit_audio_refusals": Table(APPEND_ONLY),
+    # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
+    "document_versions": Table(APPEND_ONLY),
+    "document_provisions": Table(APPEND_ONLY),
+    "visit_carryovers": Table(APPEND_ONLY),
+    "visit_carryover_marks": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
     "visit_points": Table(APPEND_ONLY, note="only outdated can transition from 0 to 1 after an address change"),
     "visit_map_updates": Table(APPEND_ONLY, note="only pending requests can be cancelled or receive a final result"),
@@ -118,10 +131,20 @@ TABLES = {
     "notification_sync_state": Table(PROJECTION),
     # Answered create requests kept for a day so a resent form returns the same answer.
     "write_requests": Table(PROJECTION),
+    # One generation run's evidence IDs and versions, without text; ended runs are deleted after 30 days.
+    "document_sessions": Table(PROJECTION),
 }
 
 # The core's part of the backup inventory: table -> the core migration that introduced it.
 # homecare_backup_tables explains what listing a table here means.
+# 暗号化前の作業用の写しだけで、本文の表を空にしてから親の状態を更新する。
+OFFSITE_EXCLUDED = {
+    "visit_transcript_segments": (
+        "UPDATE visit_transcripts SET state='offsite_excluded',segment_count=0,version=version+1 "
+        "WHERE state IN ('ready','queued','running','failed')"
+    ),
+}
+
 BACKUP_TABLES = {
     "schema_migrations": 1,
     "staff": 1,
@@ -130,10 +153,19 @@ BACKUP_TABLES = {
     "care_team": 1,
     "patient_mcs_links": 1,
     "audit_events": 1,
+    "visit_transcripts": 66,
+    "visit_transcript_segments": 66,
     "visits": 2,
+    "visit_carryovers": 62,
+    "visit_carryover_marks": 62,
     "patient_absences": 8,
     "patient_locations": 3,
     "facilities": 5,
+    "document_versions": 60,
+    "document_provisions": 60,
+    "audio_consents": 64,
+    "visit_audio": 65,
+    "visit_audio_refusals": 65,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -141,7 +173,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions",
+    "developer_links", "developer_sessions", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",

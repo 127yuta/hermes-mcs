@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "文字起こしの未受付と順番待ちを区別",
+  "summary": "まだ受け付けていない録音には「まだ文字にしていません」と表示します。準備が整うと「文字にする」から依頼できます。",
+  "upgrade": "追加操作は不要です。録音と文字起こしは既定で無効のままです。",
+  "details": ["依頼時に設定・同意・音声の期限・実行物の承認を再確認します。すでに受け付けた録音を重ねて処理しません。"],
+  "refs": ["mcs/homecare/core/homecare_transcript_routes.py", "mcs/views/local_chat/visit_transcript.js"]
+}

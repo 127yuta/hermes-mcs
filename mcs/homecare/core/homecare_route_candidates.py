@@ -86,7 +86,7 @@ def visited(db, patients, first, last):
 def unassigned(db, patients, day, registry):
     """Offer only stops the planner can route, both for display and for a submitted selection."""
     clause, args = links.patients_clause(patients, "v.patient_id")
-    return [dict(r) for r in db.execute(
+    return [visits.visit_row(r) for r in db.execute(
         "SELECT v.*,p.name AS patient_name FROM visits v JOIN patients p USING(patient_id) "
         "WHERE v.visit_date=? AND v.staff_id IS NULL AND v.status='planned' AND v.round_id IS NULL" + clause +
         " ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (day, *args))

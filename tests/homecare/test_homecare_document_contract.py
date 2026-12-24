@@ -105,6 +105,35 @@ def test_invalid_declaration_types_raise_contract_errors():
                                     confirmation=Confirmation(role=[]))]), "invalid_confirmation")
 
 
+def test_a_label_or_group_must_be_one_short_line_of_text():
+    for bad in ({"label": 1}, {"label": "合成\n名前"}, {"group": None}, {"group": "見" * 101}):
+        reject(lambda: Contract([care_plan(fields=(Field("x", "text", **bad),))]), "invalid_field")
+    assert Contract([care_plan(fields=(Field("x", "text", label="合成の名前", group="合成の見出し"),))])
+
+
+def test_the_paper_layout_is_one_of_three_and_only_explicit_manual_or_candidate_items_stay_off_paper():
+    assert Contract([care_plan(fields=(Field("x", "multiline", generation="llm_candidate", checks=("core.excerpt",),
+                                            paper="none"),))])
+    for bad in ({"paper": ""}, {"paper": "side"}, {"paper": None}, {"paper": "none"}, {"paper": "none", "generation": "rule"}):
+        reject(lambda: Contract([care_plan(fields=(Field("x", "text", **bad),))]), "invalid_field")
+    assert Contract([care_plan(fields=(Field("x", "text", paper="lead"), Field("y", "text", paper="none",
+                                                                                generation="manual")))])
+
+
+def test_the_form_lists_the_given_items_in_schema_order_with_their_method():
+    schema = care_plan(fields=(Field("issued_on", "date", label="発行日"),
+                               Field("kind", "choice", required=False, choices=("あり", "なし"), generation="manual",
+                                     label="区分", group="合成の見出し"),
+                               Field("memo", "multiline", max_length=80, generation="manual")))
+    assert schema.form(("memo", "issued_on")) == [
+        {"item": "issued_on", "label": "発行日", "group": "", "type": "date", "required": True, "choices": [],
+         "max_length": 500, "method": "rule", "paper": "row", "qualification": ""},
+        {"item": "memo", "label": "", "group": "", "type": "multiline", "required": True, "choices": [],
+         "max_length": 80, "method": "manual", "paper": "row", "qualification": ""}]
+    assert schema.form(("kind",))[0]["choices"] == ["あり", "なし"]
+    assert schema.form(()) == []
+
+
 # ---- 確定文書の読取り ----
 
 def test_unknown_kind_version_and_item_are_refused_when_reading():
@@ -249,3 +278,118 @@ def test_lines_values_are_copied_not_shared():
                            {"patient_name": "合成", "issued_on": "2026-12-20", "medications": lines})
     lines.append("2行目")
     assert read["medications"] == ["1行目"], "the read result is detached from the caller's list"
+
+
+# ---- 項目ごとの生成方式・提供先の項目の組・下書きの読取り（#1104）----
+
+def letter(audiences=(), fields=None):
+    return Schema("nursing.letter", 1, "manual",
+                  (Field("visit_day", "date", generation="rule"), Field("memo", "multiline"),
+                   Field("count", "integer", required=False)) if fields is None else fields, audiences=audiences)
+
+
+def test_an_item_uses_its_own_generation_or_the_schemas():
+    schema = Contract([letter()]).schema("nursing.letter", 1)
+    assert (schema.method("visit_day"), schema.method("memo")) == ("rule", "manual")
+    reject(lambda: schema.method("unknown"), "unknown_item")
+    for method in ("magic", None):
+        reject(lambda: Contract([letter(fields=(Field("x", "text", generation=method),))]), "unknown_generation")
+
+
+def test_audiences_are_kept_as_ordered_pairs_detached_from_the_declaration():
+    declared = {"physician": ["visit_day", "memo"], "caremanager": ("memo",)}
+    schema = letter(declared)
+    declared["physician"].append("count")
+    assert schema.audiences == (("caremanager", ("memo",)), ("physician", ("visit_day", "memo")))
+    assert letter([["physician", ["memo"]]]).audiences == (("physician", ("memo",)),)
+    assert Contract([schema]).schema("nursing.letter", 1).provided_items("physician") == ("visit_day", "memo")
+    assert schema.provided_items("nursing") is None
+    assert letter().provided_items("physician") is None
+
+
+@pytest.mark.parametrize("audiences", [
+    None, "physician", iter(()), ("physician",), (("physician", "memo"),), (("physician", ("memo",), "x"),),
+    {"Physician": ("memo",)}, {1: ("memo",)}, {"physician\n": ("memo",)},
+    (("physician", ("memo",)), ("physician", ("count",))),
+    {"physician": ()}, {"physician": ("memo", "memo")}, {"physician": ("unknown",)}, {"physician": (["memo"],)},
+])
+def test_a_malformed_audience_is_refused(audiences):
+    reject(lambda: Contract([letter(audiences)]), "invalid_audience")
+
+
+def test_a_partial_reading_only_forgives_missing_items():
+    c = Contract([letter()])
+    assert c.read_instance("nursing.letter", 1, {"memo": "合成"}, partial=True) == {"memo": "合成"}
+    assert c.read_instance("nursing.letter", 1, {}, partial=True) == {}
+    reject(lambda: c.read_instance("nursing.letter", 1, {"count": "1"}, partial=True), "invalid_instance")
+    reject(lambda: c.read_instance("nursing.letter", 1, {"unknown": 1}, partial=True), "unknown_item")
+    reject(lambda: c.read_instance("nursing.letter", 1, {"memo": "合成"}), "invalid_instance")
+
+
+# ---- 候補の検査の名指し（#1105）----
+
+def checked(checks, generation="manual"):
+    return letter(fields=(Field("memo", "multiline", generation=generation, checks=checks),))
+
+
+def test_a_field_names_its_checks():
+    names = ["core.excerpt", "nursing.dose"]
+    schema = Contract([checked(names, "llm_candidate")]).schema("nursing.letter", 1)
+    names.append("core.figures")
+    assert schema.fields[0].checks == ("core.excerpt", "nursing.dose")
+    assert Contract([checked(("core.excerpt",))]).schema("nursing.letter", 1).fields[0].checks == ("core.excerpt",)
+
+
+@pytest.mark.parametrize("checks", [
+    "core.excerpt", None, {"core.excerpt"}, ("excerpt",), ("core.excerpt\n",), ("Core.excerpt",), (1,), (["core.excerpt"],),
+    ("core.excerpt", "core.excerpt"),
+])
+def test_malformed_checks_are_refused(checks):
+    reject(lambda: Contract([checked(checks)]), "invalid_field")
+
+
+def test_a_rule_item_takes_no_checks():
+    reject(lambda: Contract([checked(("core.excerpt",), "rule")]), "invalid_field")
+    inherited = Schema("nursing.letter", 1, "rule", (Field("memo", "multiline", checks=("core.excerpt",)),))
+    reject(lambda: Contract([inherited]), "invalid_field")
+
+
+def test_an_llm_candidate_item_must_name_a_check():
+    reject(lambda: Contract([checked((), "llm_candidate")]), "candidate_checks_required")
+    inherited = Schema("nursing.letter", 1, "llm_candidate", (Field("memo", "multiline"),))
+    reject(lambda: Contract([inherited]), "candidate_checks_required")
+
+
+def test_field_qualification_requires_a_qualified_name_and_manual_method():
+    assert Contract([care_plan(generation="rule", fields=(
+        Field("memo", "multiline", generation="manual", qualification="pharmacy.pharmacist"),))])
+    assert Contract([care_plan(generation="manual", fields=(
+        Field("memo", "multiline", qualification="pharmacy.pharmacist"),))])
+    for schema in (
+        care_plan(generation="rule", fields=(Field("memo", "multiline", qualification="pharmacy.pharmacist"),)),
+        care_plan(generation="manual", fields=(
+            Field("memo", "multiline", generation="rule", qualification="pharmacy.pharmacist"),)),
+        care_plan(generation="manual", fields=(
+            Field("memo", "multiline", generation="llm_candidate", checks=("core.excerpt",),
+                  qualification="pharmacy.pharmacist"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification="pharmacist"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification="pharmacy.Pharmacist"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification="pharmacy.pharmacist\n"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification=1),)),
+    ):
+        reject(lambda schema=schema: Contract([schema]), "invalid_field")
+
+
+def test_contract_read_errors_never_echo_untrusted_inputs():
+    c = Contract([care_plan()])
+    for call, code in (
+        (lambda: c.versions("患者 花子"), "unknown_document_kind"),
+        (lambda: c.schema("患者 花子", 1), "unknown_document_kind"),
+        (lambda: c.schema("pharmacy.care_plan", "患者 花子"), "invalid_version"),
+        (lambda: c.schema("pharmacy.care_plan", 99999), "unknown_version"),
+        (lambda: c.read_instance("pharmacy.care_plan", 1, {"患者 花子": "x"}), "unknown_item"),
+    ):
+        with pytest.raises(ContractError) as err:
+            call()
+        assert err.value.code == code
+        assert "花子" not in str(err.value) and "99999" not in str(err.value)

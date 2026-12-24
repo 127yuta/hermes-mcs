@@ -1,0 +1,207 @@
+"""合成台帳と遅延実行のスタブで依頼の分離と上限を確かめる。"""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_api as api
+import homecare_inference_runs as runs
+import homecare_links
+import homecare_testkit as kit
+from homecare_modules import Registry
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    path = tmp_path / "data/homecare.db"
+    db = kit.connect(path)
+    actor = kit.first_staff(db)["staff_id"]
+    other = kit.staff(db, actor)["staff_id"]
+    pid = kit.patient(db, actor)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    registry = Registry(kit.REGISTRY.modules[1:])
+    versions = [1]
+    registry.inferences["sample.sort"] = runs.contract.Purpose(
+        "合成", "sample.enabled", {"part": str}, lambda db, ids: pid if ids["id"] < 10 else None,
+        lambda db, ids: ({"part": "合成抜粋", "phone": "合成電話"}, versions),
+        "合成", {"type": "object"}, 20, 100, 1, dict)
+    queue = []
+    def thread(*, target, args, daemon):
+        return SimpleNamespace(start=lambda: queue.append(lambda: target(*args)))
+    monkeypatch.setattr(runs, "threading", SimpleNamespace(Thread=thread, Lock=runs.threading.Lock,
+                                                          Timer=runs.threading.Timer))
+    monkeypatch.setattr(runs, "load_config_checked", lambda **kw: {})
+    monkeypatch.setattr(runs.contract, "readiness", lambda *a, **kw: "ready")
+    monkeypatch.setattr(runs.local_llm, "resolve", lambda cfg: ("", "合成"))
+    def ask(db, registry, code, data, cfg, **kw):
+        assert data == {"part": "合成抜粋"} and not db.in_transaction
+        return "done", "合成結果"
+    actual_ask = runs.inference.ask
+    monkeypatch.setattr(runs.inference, "ask", ask)
+    manager = runs.Runs(path, registry, root=tmp_path)
+    shared = dict(registry=registry, inference_runs=manager, allowed={11})
+
+    def post(target=1, **extra):
+        return api.write(db, "inference.start", dict(actor=actor, patient=pid, purpose="sample.sort",
+                                                     id=target, **extra), **shared)
+
+    def read(token, who=actor):
+        return api.read(db, "inference-run", dict(actor=str(who), patient=str(pid), run=token), **shared)
+
+    yield SimpleNamespace(**locals())
+    manager.close()
+    db.close()
+
+
+def test_owner_stale_and_audit(world):
+    w = world
+    first = w.post()
+    token = first["run"]
+    assert w.post() == first and first["state"] == "running" and len(w.queue) == 1
+    assert w.read(token, w.other) == w.read("unknown") == {"state": "gone"}
+    w.queue.pop()()
+    assert w.read(token)["value"] == "合成結果"
+    rows = [row[0] for row in w.db.execute("SELECT after_json FROM audit_events WHERE kind LIKE 'inference.%' "
+                                          "ORDER BY event_id")]
+    assert len(rows) == 2 and "合成" not in str(rows)
+    assert json.loads(rows[0])["fields"] == ["part"]
+    assert json.loads(rows[1])["request"] == first["request"]
+    w.versions[0] += 1
+    assert w.read(token)["state"] == "stale" and "value" not in w.read(token)
+    w.manager.jobs[token].expires = 1e-10
+    assert w.read(token) == {"state": "gone"}
+
+
+def test_cancel_keeps_capacity_and_daily_count(world, monkeypatch):
+    w = world
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        w.post(10)
+    token = w.post()["run"]
+    api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+    assert w.read(token) == {"state": "gone"}
+    assert w.post(2)["state"] == "running" and w.post(3)["state"] == "busy"
+    w.queue.pop(0)()
+    assert w.read(token) == {"state": "gone"}
+    monkeypatch.setattr(runs, "DAILY", 2)
+    assert w.post(3)["state"] == "daily_limit"
+    w.manager.close()
+    w.queue.pop()()
+    assert not w.manager.jobs and w.post()["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("change,expected", [("none", "done"), ("revision", "stale"),
+                                              ("refused", "stale"), ("invalid", "invalid"), ("cancel", "gone")])
+def test_parts_share_one_request_and_never_publish_partial_results(world, monkeypatch, change, expected):
+    from dataclasses import replace
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    purpose = w.registry.inferences["sample.sort"]
+    revoked = False
+    calls = []
+    merged = []
+
+    def collect(db, ids):
+        if revoked:
+            raise ValueError("not_found")
+        return purpose.collect(db, ids)
+
+    def merge(values):
+        merged.append(values)
+        return "".join(values)
+
+    w.registry.inferences["sample.sort"] = replace(
+        purpose, collect=collect, split=lambda row: [{"part": x} for x in "甲乙丙"],
+        accept=lambda data, answer: data["part"] if answer.get("ok") else None, merge=merge)
+
+    def run(*args, input_text, **kwargs):
+        nonlocal revoked
+        status = w.read(token)
+        assert status["completed"] == len(calls) and status["total"] == 3
+        assert "value" not in status and "合成" not in str(status)
+        calls.append(json.loads(input_text)["data"]["part"])
+        if len(calls) == 2:
+            if change == "revision":
+                w.versions[0] += 1
+            if change == "refused":
+                revoked = True
+            if change == "cancel":
+                api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+        ok = len(calls) != 2 or change != "invalid"
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"state": "answered", "answer": {"ok": ok}}))
+
+    monkeypatch.setattr(runs.inference, "run_owned", run)
+    token = w.post()["run"]
+    w.queue.pop()()
+    result = w.read(token)
+    assert result["state"] == expected
+    if expected == "done":
+        assert result["value"] == "甲乙丙" and result["completed"] == result["total"] == 3
+        assert merged == [["甲", "乙", "丙"]]
+    else:
+        assert calls == ["甲", "乙"] and not merged and "value" not in result
+    events = w.db.execute("SELECT after_json FROM audit_events WHERE kind LIKE 'inference.%'").fetchall()
+    assert len(events) == 2 and all("甲" not in row[0] for row in events)
+
+
+def test_decisions_are_counts_for_an_unrestricted_admin_only(world):
+    w = world
+    with runs.store.transaction(w.db):
+        runs.store.audit(w.db, w.actor, "visit_record.create", 1, None, {
+            "inference_decisions": {"sample.sort": {"request": 1, "fields": {
+                "a": "edited", "b": "edited", "c": "accepted", "d": "rejected"}}}})
+
+    def details(actor, allowed):
+        result = api.read(w.db, "inference-purposes", dict(details="1", actor=str(actor)),
+                          registry=w.registry, inference_runs=w.manager, allowed=allowed)
+        return next(p for p in result["purposes"] if p["code"] == "sample.sort")
+
+    assert details(w.actor, None)["decisions"] == {"accepted": 1, "edited": 2, "rejected": 1}
+    assert "decisions" not in details(w.other, None)
+    assert "decisions" not in details(w.actor, {11})
+
+
+def test_conversation_requires_the_signed_in_owner_for_start_and_result(world):
+    import pharmacy_conversation as conversation
+
+    w = world
+    body = dict(actor=w.actor, patient=w.pid, purpose=conversation.CODE, id=1)
+    with pytest.raises(ValueError, match="auth_required"):
+        api.write(w.db, "inference.start", body, **w.shared)
+
+    token = "synthetic"
+    w.manager.jobs[token] = runs.Run(w.actor, w.pid, conversation.CODE, 1, "revision", 1, 1)
+    params = dict(actor=str(w.actor), patient=str(w.pid), run=token)
+    with pytest.raises(ValueError, match="auth_required"):
+        w.read(token)
+    with pytest.raises(ValueError, match="actor_required"):
+        api.read(w.db, "inference-run", params, actor_context={"auth_method": "session", "staff_id": w.other},
+                 **w.shared)
+    session = {"auth_method": "session", "staff_id": w.actor}
+    assert api.read(w.db, "inference-run", params, actor_context=session, **w.shared)["state"] == "running"
+    w.manager.jobs[token].state = "done"
+    w.manager.jobs[token].value = "合成の要約"
+    with pytest.raises(ValueError, match="auth_required"):
+        w.read(token)
+
+
+def test_start_maps_cloud_read_value_error_to_unavailable_and_keeps_conflict(world, monkeypatch):
+    from dataclasses import replace
+    w = world
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [12], "routes": ["homecare"]}}
+    monkeypatch.setattr(runs, "load_config_checked", lambda **kw: cfg)
+    monkeypatch.setattr(runs.contract, "uses_cloud", lambda *a, **kw: True)
+    monkeypatch.setattr(runs.contract, "resolve", lambda *a, **kw: ("cloud", {"model": "合成"}))
+    w.registry.inferences["sample.sort"] = replace(
+        w.registry.inferences["sample.sort"], cloud_read=lambda *a: (_ for _ in ()).throw(ValueError("invalid_fields")))
+    with monkeypatch.context() as blocked:
+        blocked.setitem(w.registry.inferences, "sample.sort", replace(
+            w.registry.inferences["sample.sort"], cloud_read=lambda *a: pytest.fail("対象外の部屋")))
+        assert w.post() == {"state": "unavailable"} and not w.queue
+    cfg["cloud_llm"]["project_ids"] = [11]
+    assert w.post() == {"state": "unavailable"} and not w.queue
+    assert w.db.execute("SELECT count(*) FROM audit_events WHERE kind='inference.request'").fetchone()[0] == 0
+    w.registry.inferences["sample.sort"] = replace(
+        w.registry.inferences["sample.sort"],
+        cloud_read=lambda *a: (_ for _ in ()).throw(runs.store.Conflict("not_confirmed")))
+    with pytest.raises(runs.store.Conflict, match="not_confirmed"):
+        w.post()

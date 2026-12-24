@@ -1,0 +1,353 @@
+"""訪問時の残薬確認と薬ごとの数量・持ち帰りを記録する。"""
+from decimal import Decimal
+import json
+import math
+import time
+
+from homecare_records import (InvalidFields, get, page, record_id, require_actor, require_same_version,
+                              text_field, unknown_fields)
+from homecare_store import Conflict, audit
+import pharmacy_directions
+import pharmacy_dispensing as dispensing
+import pharmacy_prescriptions as prescriptions
+from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
+from pharmacy_staff import require_pharmacist
+
+TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
+        "storage": 200, "appearance": 200, "note": 300}
+FIELDS = (*TEXT, "quantity", "action", "reason", "reuse")
+ACTIONS = ("unknown", "continue", "adjust", "return", "disposal_consult", "take_back")
+REASONS = ("", "forgot", "stopped", "prn", "surplus", "other")
+TAKE = ("taken_at", "taken_by", "taken_quantity", "disposition", "disposition_to")
+
+
+def item(db, key):
+    row = db.execute("SELECT * FROM pharmacy_residual_items WHERE item_key=?", (record_id(key),)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return dict(row)
+
+
+def _visit(db, patient, visit):
+    return patient_reference(db, patient, "visits", "visit_id", visit)
+
+
+def check(db, patient, visit):
+    row = db.execute("SELECT * FROM pharmacy_residual_checks WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
+    legacy = db.execute("SELECT leftover_none FROM pharmacy_visit_records WHERE visit_id=? AND patient_id=?",
+                        (visit, patient)).fetchone()
+    none = bool(legacy and legacy[0])
+    present = db.execute("SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND patient_id=? AND removed=0 "
+                         "AND (quantity IS NULL OR quantity>0) LIMIT 1", (visit, patient)).fetchone()
+    state = row["state"] if row else "none" if none else "unchecked"
+    return {"visit_id": visit, "patient_id": patient, "version": row["version"] if row else 0,
+            "state": "present" if present else state, "declared": state,
+            "conflict": bool(present and (none or state == "none") or none and state != "none")}
+
+
+def _check_tx(db, patient, visit, state, expected, actor):
+    if visit is None or state not in ("none", "unchecked"):
+        raise InvalidFields(["visit_id", "state"])
+    before = check(db, patient, visit)
+    require_same_version(before, expected)
+    if state == "none" and before["state"] == "present":
+        raise Conflict("bad_transition")
+    now = time.time()
+    db.execute("INSERT INTO pharmacy_residual_checks(visit_id,patient_id,state,actor_staff_id,created_at,updated_at) "
+               "VALUES(?,?,?,?,?,?) ON CONFLICT(visit_id) DO UPDATE SET state=excluded.state,version=version+1,"
+               "actor_staff_id=excluded.actor_staff_id,updated_at=excluded.updated_at", (visit, patient, state, actor, now, now))
+    after = check(db, patient, visit)
+    audit(db, actor, "pharmacy.residual.check", visit, before, after)
+    return after
+
+
+def quantity(value):
+    return type(value) in (int, float) and 0 <= value <= 9999 and math.isfinite(value)
+
+
+def _clean(db, values, before, patient, visit):
+    bad = unknown_fields(values, (*FIELDS, "patient_id", "visit_id"))
+    merged = {**(before or {}), **values}
+    data = {k: text_field(merged, bad, k, limit, required=k == "drug_name") for k, limit in TEXT.items()}
+    if bool(data["code_system"]) != bool(data["drug_code"]):
+        bad.append("drug_code")
+    amount = merged.get("quantity")
+    if amount is not None and (not quantity(amount) or not data["unit"]):
+        bad.extend(["quantity", "unit"])
+    for key, choices in (("reason", REASONS), ("action", ACTIONS)):
+        data[key] = merged.get(key, choices[0])
+        if data[key] not in choices:
+            bad.append(key)
+    reuse = merged.get("reuse", False)
+    if type(reuse) not in (int, bool) or reuse not in (0, 1):
+        bad.append("reuse")
+    if bad:
+        raise InvalidFields(bad)
+    data.update(patient_id=patient, visit_id=visit, quantity=amount, reuse=int(reuse))
+    if visit and db.execute(
+            "SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND removed=0 AND code_system=? AND "
+            "CASE WHEN drug_code='' THEN drug_name ELSE drug_code END=? AND item_key<>?",
+            (visit, data["code_system"], data["drug_code"] or data["drug_name"], before["item_key"] if before else 0)).fetchone():
+        raise Conflict("residual_duplicate")
+    return data
+
+
+def _take(db, values, before):
+    bad = unknown_fields(values, TAKE)
+    fields = {key: values.get(key) for key in TAKE}
+    if not local_minute(fields["taken_at"]):
+        bad.append("taken_at")
+    amount = fields["taken_quantity"]
+    if not quantity(amount) or not amount or not before["quantity"] or amount > before["quantity"]:
+        bad.append("taken_quantity")
+    if fields["disposition"] not in ("returned_to", "disposed", "kept_at_office"):
+        bad.append("disposition")
+    fields["disposition_to"] = text_field(values, bad, "disposition_to", 100, required=True)
+    if not fields["taken_by"]:
+        bad.append("taken_by")
+    if bad:
+        raise InvalidFields(bad)
+    fields["taken_by"] = record_id(fields["taken_by"])
+    get(db, "staff", fields["taken_by"])
+    fields["action"] = "return" if fields["disposition"] == "returned_to" else "take_back"
+    return fields
+
+
+def write_tx(db, op, body, *, actor):
+    if not db.in_transaction:
+        raise RuntimeError("residual outside transaction")
+    require_actor(db, actor)
+    values = body.get("values", {})
+    if not isinstance(values, dict) or unknown_fields(body, ("actor", "values", "item_key", "expected_version", "reason")):
+        raise InvalidFields(["values"])
+    if op == "residual.check":
+        if unknown_fields(values, ("patient_id", "visit_id", "state")) or "item_key" in body:
+            raise InvalidFields(["values"])
+        patient = record_id(values.get("patient_id"))
+        visit = _visit(db, patient, values.get("visit_id"))
+        if visit is not None and not db.execute(
+                "SELECT 1 FROM pharmacy_residual_checks WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone():
+            active_visit(db, patient, visit)
+        return _check_tx(db, patient, visit, values.get("state"),
+                         body.get("expected_version"), actor)
+    before = None if op == "residual.save" and "item_key" not in body else item(db, body.get("item_key"))
+    if before:
+        require_same_version(before, body.get("expected_version"))
+        if before["removed"] or before["taken_at"] and op != "residual.remove":
+            raise Conflict("bad_transition")
+        if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL",
+                      (before["item_key"],)).fetchone():
+            raise Conflict("bad_transition")
+    extra = {}
+    if op == "residual.save":
+        patient = record_id(values.get("patient_id", before and before["patient_id"]))
+        get(db, "patient", patient)
+        visit = _visit(db, patient, values.get("visit_id", before and before["visit_id"]))
+        if before and (patient != before["patient_id"] or visit != before["visit_id"]):
+            raise InvalidFields(["patient_id", "visit_id"])
+        if before is None:
+            active_visit(db, patient, visit)
+        fields = _clean(db, values, before, patient, visit)
+    elif op == "residual.take-back":
+        fields = _take(db, values, before)
+    else:
+        bad = []
+        extra["removal_reason"] = text_field(body, bad, "reason", 200, required=True)
+        if bad or values:
+            raise InvalidFields(["reason"])
+        fields = {"removed": 1}
+    fields.update(actor_staff_id=actor, updated_at=time.time())
+    if before:
+        key = before["item_key"]
+        assignments = ",".join(f"{k}=?" for k in fields)
+        db.execute(f"UPDATE pharmacy_residual_items SET {assignments},version=version+1 WHERE item_key=?",
+                   (*fields.values(), key))
+    else:
+        fields["created_at"] = fields["updated_at"]
+        key = db.execute(f"INSERT INTO pharmacy_residual_items({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                         tuple(fields.values())).lastrowid
+    after = item(db, key)
+    audit(db, actor, "pharmacy." + op, key, before, {**after, **extra})
+    return after
+
+
+# A late entry for an older visit must not supersede a later count. Without a visit use the JST entry date.
+# Cancelling a visit does not undo a use. Keep the earlier balance unavailable until the last use is cancelled.
+_RECOUNT = """
+SELECT max(coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')))
+FROM pharmacy_residual_items n LEFT JOIN visits v ON v.visit_id=n.visit_id
+WHERE n.patient_id=i.patient_id AND n.removed=0
+  AND (v.visit_id IS NULL OR v.status<>'cancelled' OR EXISTS (
+       SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=n.item_key AND u.cancelled_at IS NULL))
+  AND CASE WHEN n.drug_code='' OR i.drug_code='' THEN n.drug_name=i.drug_name
+           ELSE n.code_system=i.code_system AND n.drug_code=i.drug_code END
+  AND (coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')),n.item_key)
+      > (coalesce((SELECT visit_date FROM visits WHERE visit_id=i.visit_id),
+                  date(i.created_at,'unixepoch','+9 hours')),i.item_key)
+"""
+
+
+def listing(db, patient, visit, params):
+    where, args = "i.patient_id=? AND i.removed=0", (patient,)
+    if "id" in params:
+        where += " AND i.item_key=?"
+        args += (record_id(params["id"]),)
+    if visit is not None:
+        _visit(db, patient, visit)
+        where += " AND i.visit_id=?"
+        args += (visit,)
+
+    def fetch(limit, offset):
+        rows = []
+        for r in db.execute(
+                f"SELECT i.*, ({_RECOUNT}) AS recounted_on, "
+                "v.visit_date, v.status='cancelled' AS visit_cancelled "
+                f"FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id "
+                f"WHERE {where} ORDER BY i.item_key DESC LIMIT ? OFFSET ?",
+                (*args, limit, offset)):
+            row = dict(r)
+            row["visit_cancelled"] = bool(row["visit_cancelled"])
+            rows.append(row)
+        return rows
+
+    result = page(fetch, params, size=50)
+    _attach_uses(db, result["items"])
+    dispensing.attach_removals(db, patient, result["items"], "item_key")
+    if visit is not None:
+        result["check"] = check(db, patient, visit)
+    return result
+
+
+def history(db, key, params):
+    item(db, key)
+
+    def fetch(limit, offset):
+        return [json.loads(r[0]) for r in db.execute(
+            "SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN "
+            "('pharmacy.residual.save','pharmacy.residual.take-back','pharmacy.residual.remove','pharmacy.residual.balance') "
+            "ORDER BY event_id DESC LIMIT ? OFFSET ?", (key, limit, offset))]
+
+    return page(fetch, params, size=50)
+
+
+def _remaining(row, uses):
+    if row["quantity"] is None:
+        return None
+    total = Decimal(str(row["quantity"])) - Decimal(str(row["taken_quantity"] or 0))
+    return total - sum(Decimal(str(u["used_quantity"])) for u in uses if u["cancelled_at"] is None)
+
+
+def _attach_uses(db, rows):
+    if not rows:
+        return
+    by_key = {r["item_key"]: [] for r in rows}
+    for use in db.execute(
+            "SELECT u.*,p.issued_on,p.institution,p.voided_at,p.version AS current_version "
+            "FROM pharmacy_residual_uses u JOIN pharmacy_prescriptions p USING(prescription_id) "
+            f"WHERE u.item_key IN ({','.join('?' for _ in rows)}) ORDER BY u.use_id DESC", tuple(by_key)):
+        by_key[use["item_key"]].append(dict(use))
+    dispensing.attach_content_changes(db, [u for uses in by_key.values() for u in uses],
+                                      "prescription_id", "prescription_version")
+    for row in rows:
+        uses = by_key[row["item_key"]]
+        remaining = _remaining(row, uses)
+        row.update(uses=uses, remaining=None if remaining is None else float(remaining))
+
+
+def _plan(db, row, rx, body, uses):
+    if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
+        raise Conflict("bad_transition")
+    if row["visit_id"] is not None and db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND status='cancelled'", (row["visit_id"],)).fetchone():
+        raise Conflict("bad_transition")
+    if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
+        raise Conflict("residual_duplicate")
+
+    def matches(line):
+        if row["drug_code"]:
+            return (row["code_system"], row["drug_code"]) == (line["code_system"], line["drug_code"])
+        return row["drug_name"] == line["drug_name"]
+
+    if db.execute(f"SELECT ({_RECOUNT}) FROM pharmacy_residual_items i WHERE i.item_key=?", (row["item_key"],)).fetchone()[0]:
+        raise Conflict("residual_recounted")
+    lines = {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
+    if not lines:
+        raise InvalidFields(["prescription"])
+    number = body.get("line_no", next(iter(lines)) if len(lines) == 1 else None)
+    if type(number) is not int or number not in lines:
+        raise InvalidFields(["line_no"])
+    line = lines[number]
+    system, drug = line["code_system"] or "", line["drug_code"] or line["drug_name"]
+    if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND drug_system=? AND drug_key=? "
+                  "AND cancelled_at IS NULL", (rx["prescription_id"], system, drug)).fetchone():
+        raise Conflict("residual_duplicate")
+    unit = line.get("quantity_unit") or line.get("total_unit")
+    if unit and row["unit"] != unit:
+        raise InvalidFields(["unit"])
+    daily = line.get("daily_quantity") if unit and line.get("line_kind") == "regular" else None
+    if any(pharmacy_directions.spacing(line)):
+        daily = None
+    amount = body.get("used_quantity")
+    if "days" in body:
+        days = body["days"]
+        if not daily or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
+            raise InvalidFields(["days"])
+        amount = float(Decimal(str(daily)) * days)
+    if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
+        raise InvalidFields(["used_quantity"])
+    # Only whole days are proposed. Do not round a partial dose into an extra day.
+    ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily else None
+    days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
+    return {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
+            "line_no": number, "rp_no": line.get("rp_no"), "drug_system": system, "drug_key": drug,
+            "prescription_digest": dispensing.content_digest(rx),
+            "used_quantity": amount, "suggested_days": days, "started_on": line["started_on"],
+            "suggested_end": prescriptions.period_end(line["started_on"], days)}
+
+
+def use_tx(db, op, body, *, actor, registry):
+    if not db.in_transaction:
+        raise RuntimeError("residual use outside transaction")
+    require_pharmacist(db, actor, registry)
+    cancel = op == "residual.cancel-use"
+    keys = ("reason",) if cancel else ("used_quantity", "days", "prescription_version", "line_no")
+    if unknown_fields(body, ("actor", "item_key", "expected_version", "prescription", *keys)):
+        raise InvalidFields(["values"])
+    row = item(db, body.get("item_key"))
+    require_same_version(row, body.get("expected_version"))
+    key, patient = row["item_key"], row["patient_id"]
+    ident = record_id(body.get("prescription"))
+    now = time.time()
+    if cancel:
+        bad = []
+        reason = text_field(body, bad, "reason", 200, required=True)
+        if bad:
+            raise InvalidFields(bad)
+        current = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND prescription_id=? "
+                             "AND cancelled_at IS NULL", (key, ident)).fetchone()
+        if current is None:
+            raise Conflict("bad_transition")
+        before = dict(current)
+        use_id = before["use_id"]
+        db.execute("UPDATE pharmacy_residual_uses SET cancelled_by=?,cancelled_at=?,reason=?,version=version+1,"
+                   "updated_at=? WHERE use_id=?", (actor, now, reason, now, use_id))
+    else:
+        rx = active_prescription(db, patient, ident)
+        require_same_version(rx, body.get("prescription_version"))
+        uses = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL", (key,)).fetchall()
+        plan = _plan(db, row, rx, body, uses)
+        if op == "residual.preview":
+            return {"plan": plan}
+        before = None
+        use_id = db.execute(
+            "INSERT INTO pharmacy_residual_uses(patient_id,item_key,created_by,created_at,updated_at,"
+            f"{','.join(plan)}) VALUES(?,?,?,?,?,{','.join('?' for _ in plan)})",
+            (patient, key, actor, now, now, *plan.values())).lastrowid
+    after = dict(db.execute("SELECT * FROM pharmacy_residual_uses WHERE use_id=?", (use_id,)).fetchone())
+    db.execute("UPDATE pharmacy_residual_items SET version=version+1,updated_at=?,actor_staff_id=? WHERE item_key=?",
+               (now, actor, key))
+    audit(db, actor, "pharmacy." + op, use_id, before, after)
+    updated = item(db, key)
+    audit(db, actor, "pharmacy.residual.balance", key, row, {**updated, "use_id": use_id})
+    _attach_uses(db, [updated])
+    return {"record": updated}

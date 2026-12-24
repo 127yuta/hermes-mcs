@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "会話の要約は発言の言葉をすべて残すときだけ採用し、推論停止中も会話の文字を表示",
+  "summary": "会話の要約は、元の発言の言葉を落とさず、足さず、否定と時を変えていないときだけ採用し、ほかは発言のまま示します。推論が無効または停止中でも、訪問記録の入力画面で会話の文字を見ながら手入力できます。訪問行を閉じていても訂正画面で会話の文字を読めます。メモや会話の候補を入れた欄を空にするか、追加前の内容に戻して保存すると、不採用に数えます。",
+  "upgrade": "追加操作は不要です。会話の要約とメモの振り分けは既定で無効のままで、利用には承認済みの評価と合格基準が必要です。",
+  "details": [
+    "助詞・語順・否定・時制・分数や範囲の記号を残して全文を比べます。病気の疑いや薬の増減・変更を勧める発言は関連発言だけに残します。薬をやめる、抜くなどの発言もここから開けます。",
+    "「二週間」「一時」などの数を拾い、「一包化」「一時停止」などは除きます。空白で離れた数を分けて処方と照合します。",
+    "訪問会話の下書き設定を動作連携済みとして説明を補いました。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_conversation.py",
+    "mcs/homecare/pharmacy/pharmacy_conversation_summary.py",
+    "mcs/homecare/pharmacy/pharmacy_conversation_terms.py",
+    "mcs/homecare/pharmacy/pharmacy_settings.py",
+    "mcs/views/local_chat/pharmacy_conversation.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "mcs/views/local_chat/visit_transcript.js"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訪問先で薬ごとの残薬を数える",
+  "summary": "現地で直近の取り消していない処方を開き、薬ごとに「−」「＋」で数量を入れて保存できます。空欄は未確認で、0とは区別します。訪問全体の「残薬なし」は人が選んだときだけ記録します。",
+  "upgrade": "設定は不要です。更新後にケアボードを開き直してください。",
+  "details": ["残薬の台帳を使い、下書きとは別に保存します。同じ薬が複数の行にあるときは1回だけ数えます。単位が空欄のときは入力が必要です。"],
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "mcs/views/local_chat/pharmacy_receipts.js", "mcs/views/local_chat/pharmacy.js"]
+}

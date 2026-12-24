@@ -1,33 +1,6 @@
 "use strict";
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
-function pharmacyEvidence(label, read, refresh) {
-  const details = el("details", null, "review-evidence", el("summary", label));
-  const body = el("div", null, "pharmacy-evidence");
-  details.append(body);
-  // The live region is in place before the first read so the loading text is announced.
-  const status = el("p", "", "hc-quiet", {role: "status"}), result = el("div");
-  body.append(status, result);
-  let turn = 0;
-  const load = async () => {
-    const now = ++turn;
-    if (!details.open) {status.textContent = ""; result.replaceChildren(); return;}
-    status.textContent = "元の記録を読み込んでいます…";
-    result.replaceChildren();
-    try {
-      const value = await read();
-      if (turn !== now || !details.isConnected) return;
-      status.textContent = "";
-      result.replaceChildren(value || readProblem("表示後に記録が変わりました。最新の記録を読み直してください。", null, refresh));
-    } catch (error) {
-      if (turn !== now || !details.isConnected) return;
-      status.textContent = "";
-      result.replaceChildren(readProblem("元の記録を読み込めませんでした。", error, load));
-    }
-  };
-  details.ontoggle = load;
-  return details;
-}
 function previsitReview(patientId, current, readPart = api) {
   const title = "訪問前の1枚";
   const part = pharmacyPart(title, current, async () => {
@@ -99,4 +72,47 @@ function previsitReview(patientId, current, readPart = api) {
     return area;
   });
   return {node: card(title, [part.box], {wide: true}), refresh: part.refresh};
+}
+
+function pharmacyRunDiff(visit, current, form) {
+  const input = form.querySelector('[name="guidance"]');
+  return pharmacyPart("処方の違い", current, () => api("hc/pharmacy/previsit-sheet", {patient: visit.patient_id}),
+    ({sheet}, reload) => {
+      if (sheet.patient_id !== visit.patient_id) throw new Error();
+      const diff = sheet.prescription_diff;
+      if (diff.state === "unreadable_direction")
+        return readProblem("用法を読み取れません。処方の原本を確認してください。", null, reload);
+      if (!diff.items.length) return el("p", diff.state === "no_change" ? "処方の違いはありません。" :
+        "比較できる処方がそろっていません。", "hc-quiet");
+      const box = el("fieldset", null, "note-group", el("legend", "処方の違い"),
+        el("p", "確かめた項目に印を付けると、下書きの「指導の内容」に入ります。", "hc-quiet"));
+      const message = el("p", "", "hc-quiet", {role: "status"});
+      for (const text of diff.items) {
+        const check = el("input", null, "", {type: "checkbox", checked: false});
+        const line = "処方の違いを確認　" + text;
+        let added = false;
+        check.onchange = () => {
+          if (!current() || !form.isConnected || input.closest("fieldset.record-actions")?.disabled ||
+              form.getAttribute("aria-busy") === "true") {check.checked = !check.checked; return;}
+          const lines = input.value ? input.value.split("\n") : [];
+          if (check.checked) {
+            added = !lines.includes(line);
+            if (added) lines.push(line);
+          } else if (added && lines.includes(line)) lines.splice(lines.lastIndexOf(line), 1);
+          const value = lines.join("\n");
+          if (value.length > input.maxLength) {
+            message.textContent = "「指導の内容」の字数を超えるため、追加できません。";
+            check.checked = false;
+            added = false;
+            return;
+          }
+          input.value = value;
+          input.dispatchEvent(new Event("input", {bubbles: true}));
+          message.textContent = check.checked ? "「指導の内容」に入れました。" : "印を外しました。編集した文は残ります。";
+        };
+        box.append(el("label", null, "hc-check", check, el("span", text)));
+      }
+      box.append(message);
+      return box;
+    }).box;
 }
