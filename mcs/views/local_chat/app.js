@@ -359,6 +359,7 @@ function syncPipelineBand() {
 // coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
   refreshDayHeadings();
+  $("panel-view")?.querySelector(".today-visit-line")?.updateVisit?.();
   const ageSeconds = state.snapshotAt == null ? null : Date.now() / 1000 - state.snapshotAt;
   syncStaleBands(ageSeconds);
   syncPipelineBand();

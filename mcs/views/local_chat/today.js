@@ -887,32 +887,65 @@ async function adoptLoopCandidate(item, button, status, selected) {
 
 // The day at a glance, from the visits screen's own read. Errands (集金 and the like) are not visits, and a failed
 // read says so: it must not look like a day without visits.
-function visitsLeftText(visits, now) {
+function visitsLeft(visits, now) {
   const today = visits.filter(visit => visit.status !== "cancelled" && !visit.kind?.includes(".task."));
   const left = today.filter(visit => visit.status !== "done");
-  if (!today.length) return "今日の訪問予定はありません";
-  if (!left.length) return `今日の訪問 残り 0件（実施 ${today.length}件）`;
-  const next = left.filter(visit => visit.start_time >= now).sort((a, b) => a.start_time < b.start_time ? -1 : 1)[0];
-  if (!next) return `今日の訪問 残り ${left.length}件`;
+  if (!today.length) return {text: "今日の訪問予定はありません"};
+  if (!left.length) return {text: `今日の訪問 残り 0件（実施 ${today.length}件）`};
+  const text = `今日の訪問 残り ${left.length}件`;
+  let next = null;
+  for (const visit of left) {
+    if (visit.start_time >= now && (!next || visit.start_time < next.start_time)) next = visit;
+  }
+  if (!next) return {text};
   const name = sameNameLabels(left, visit => visit.patient_name || "")(next);
-  return `今日の訪問 残り ${left.length}件・次は ${next.start_time} ${name}${next.patient_name ? "さん" : ""}`;
+  const {visit_id, patient_id, start_time, version, created_at} = next;
+  return {text: `${text}・次は ${start_time} ${name}${next.patient_name ? "さん" : ""}`,
+    next: {visit_id, patient_id, start_time, version, created_at}};
 }
 function todayVisitLine() {
   const line = el("section", null, "today-collab-banner today-visit-line", {"aria-label": "今日の訪問", role: "status"});
+  const label = el("span"), button = el("button", null, "today-metric", {type: "button"}, label, icon("chevron"));
+  let date, visits, current, next;
+  function problem(message) {
+    visits = next = null;
+    label.textContent = "";
+    line.replaceChildren(el("span", message, "state-note"),
+      el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: read}));
+  }
+  // The existing minute and foreground ticks move the clock without polling for patient data.
+  line.updateVisit = () => {
+    if (!visits || !line.isConnected) return;
+    if (!current()) return problem("表示範囲が変わりました。");
+    if (document.hidden) return;
+    if (date !== siteToday()) return read();
+    const now = fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"});
+    const summary = visitsLeft(visits, now);
+    next = summary.next;
+    if (label.textContent !== summary.text) label.textContent = summary.text;
+    if (line.firstElementChild !== button) line.replaceChildren(button);
+  };
+  button.onclick = () => {
+    if (!button.isConnected || !current() || date !== siteToday()) return line.updateVisit();
+    return setScreen("visits", {date, todayTarget: {date, next, current}});
+  };
   async function read() {
+    visits = next = null;
+    label.textContent = "";
     line.replaceChildren(el("span", "今日の訪問予定を読み込んでいます…", "hc-quiet"));
+    date = siteToday();
+    current = careScopeGuard();
     try {
-      const data = await api("hc/schedule", {date: siteToday()});
+      const data = await api("hc/schedule", {date});
       if (!line.isConnected) return;
+      if (!current()) return problem("表示範囲が変わりました。");
       if (!Array.isArray(data?.visits)) throw new Error("invalid_schedule");
-      const now = fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"});
-      line.replaceChildren(el("button", null, "today-metric",
-        {type: "button", onclick: () => setScreen("visits", {date: siteToday()})},
-        el("span", visitsLeftText(scopedRows(data.visits, "patient"), now)), icon("chevron")));
+      // Keep only the fields the minute tick needs, never the address, notes or clinical details.
+      visits = scopedRows(data.visits, "patient").map(({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}) =>
+        ({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}));
+      return line.updateVisit();
     } catch {
-      if (!line.isConnected) return;
-      line.replaceChildren(el("span", "今日の訪問予定を読み込めませんでした。", "state-note"),
-        el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: read}));
+      if (line.isConnected) problem("今日の訪問予定を読み込めませんでした。");
     }
   }
   return {line, read};

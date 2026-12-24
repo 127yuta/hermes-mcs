@@ -7,7 +7,8 @@
 function changeScheduleDay(date, options) {
   return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
 }
-async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null, availability = null} = {}) {
+async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
+  todayTarget = null, availability = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
@@ -102,17 +103,19 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
       api("hc/rounds", {date}, {signal}).catch(() => null),
     ]);
     if (!current()) return;
-    const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
+    const data = Array.isArray(schedule?.visits) ? {items: schedule.visits, events: schedule.events} : null;
     const hits = searchTarget?.active() && Array.isArray(data?.events) ?
       data.events.filter(event => event.event_date === date && event.event_id === searchTarget.id &&
         event.created_at === searchTarget.created) : [];
     const found = hits.length === 1 ? hits[0] : null;
-    board = dayBoard(date, data, rounds, meetingJump, found, signal);
+    const fromToday = todayTarget?.current() && canFocusCareTarget() && todayTarget.date === date ? todayTarget : null;
+    board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, fromToday, signal});
     board.querySelector(".day-visits").append(meetings);
     placeMeetings();
     body.replaceChildren(board);
     board.showSelectedStaff?.();
     if (availability) board.showAvailability?.(availability);
+    board.focusTodayVisit?.();
     if (searchTarget && board.querySelector(".day-entries")) {
       const row = found && board.querySelector('.event-card[data-search-match="1"]');
       searchTarget.show(board.querySelector(".day-visits"), row, row?.querySelector(".visit-body"));
@@ -244,9 +247,24 @@ function scheduledStaffName({staff_id, staff_name}) {
   if (person && person.name !== staff_name) return `${staff_name}（職員ID ${staff_id}）`;
   return staffOptionLabel(person || {staff_id, name: staff_name, active: true});
 }
+function matchDayVisit(rows, date, next) {
+  if (date !== siteToday() || !Number.isSafeInteger(next.visit_id) || next.visit_id < 1) return null;
+  const matches = rows.filter(row => row.visit_id === next.visit_id);
+  const visit = matches[0];
+  return matches.length === 1 && visit.status === "planned" && visit.visit_date === date &&
+    visit.patient_id === next.patient_id && visit.start_time === next.start_time &&
+    visit.created_at === next.created_at && visit.version === next.version ? visit : null;
+}
+function dayVisitButton(visit, cls, planned) {
+  const button = el("button", null, planned ? cls + " day-planned-target" : cls, {type: "button"});
+  if (planned) button.dataset.visitId = String(visit.visit_id);
+  return button;
+}
+function focusDayVisit(target) {
+  focusReadingStart(target, target?.closest(".round-card") || target);
+}
 function visitCard(visit) {
-  const target = visit.status === "planned" ? " day-planned-target" : "";
-  const box = el("button", null, `visit-card visit-${visit.status}${target}`, {type: "button"});
+  const box = dayVisitButton(visit, `visit-card visit-${visit.status}`, visit.status === "planned");
   // When a whole visit is taller than the reading area, Tab may center its
   // notes and hide the patient and time behind the pinned date.
   box.onfocus = () => {
@@ -532,7 +550,7 @@ function roundCard(round, date = round.round_date) {
   let mismatched = false;
   for (const visit of round.visits) {
     const planned = visit.status === "planned" && (!visit.visit_date || visit.visit_date === date);
-    const item = el("li"), link = el("button", null, planned ? "round-patient day-planned-target" : "round-patient", {type: "button"});
+    const item = el("li"), link = dayVisitButton(visit, "round-patient", planned);
     const difference = roundVisitDifferences(round, visit);
     if (difference && visit.status === "planned") mismatched = true;
     const name = named(visit), where = [roundMemberLabel(visit, name), difference].filter(Boolean);
@@ -1132,7 +1150,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null, signal = null) {
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday, signal} = {}) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -1166,17 +1184,32 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null, sig
   const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
   for (const [key, name] of booked) staff.set(key, name);
   let who = dayStaffStart(staff, booked);
-  // Only this day follows the selected event. Preserve the operator's saved filter
-  // for other days, even if today's meeting participants arrive after the event.
+  // Follow a shortcut for this day only. A count without a specific visit covers all staff.
+  if (fromToday) {
+    const visit = fromToday.next && matchDayVisit(data.items, date, fromToday.next);
+    if (who !== "all") who = visit ? (visit.staff_id ?? "none") : "all";
+    if (fromToday.next) board.focusTodayVisit = () => {
+      const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
+      if (row) return focusDayVisit(row);
+      const note = el("p", "「今日の対応」で選んだ訪問予定を現在の一覧で確認できません。日時や担当を確認してください。", "state-note",
+        {role: "status", tabIndex: -1});
+      entriesBox.prepend(note);
+      focusReadingStart(note);
+    };
+  }
   if (searchedEvent && who !== "all") who = searchedEvent.staff_id;
   const operator = hc.actor, turn = hc.view;
   const selectStaff = key => {
     const current = () => hc.actor === operator && hc.view === turn;
     if (!current()) return false;
-    if (who === key) {searchedEvent = null; hc.dayStaff = {actor: hc.actor, key}; return;}
+    const remember = () => {
+      searchedEvent = fromToday = null;
+      hc.dayStaff = {actor: hc.actor, key};
+    };
+    if (who === key) {remember(); return;}
     return leaveEditors(entriesBox, () => {
-      searchedEvent = null;
-      who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
+      remember();
+      who = key; route.pick(key); draw();
     }, {also: route.panel, current});
   };
   const controls = boardTools("時間表・予定追加", tools.box);
@@ -1241,7 +1274,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null, sig
     if (joining.size) {
       for (const id of joining) staff.set(id ?? "none", assignedName(id));
       drawPeople();
-      const chosen = hc.dayStaff && !searchedEvent ? dayStaffStart(staff, booked) : who;
+      const chosen = hc.dayStaff && !searchedEvent && !fromToday ? dayStaffStart(staff, booked) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
       const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
@@ -1289,10 +1322,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null, sig
       if (count && status === "planned") {
         const jump = el("button", label, "day-jump day-planned-jump", {type: "button",
           "aria-label": label + "件、表示中の最初の訪問予定へ"});
-        jump.onclick = () => {
-          const target = entriesBox.querySelector(".day-planned-target");
-          focusReadingStart(target, target?.closest(".round-card") || target);
-        };
+        jump.onclick = () => focusDayVisit(entriesBox.querySelector(".day-planned-target"));
         counts.append(jump);
       } else if (count || status !== "cancelled") counts.append(chip(label, status));
     }

@@ -8,7 +8,7 @@ async function checkTodayVisitLine() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const visit = (id, start, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id, start_time: start,
     status: "planned", kind: "pharmacy.visit", ...attrs});
-  const text = (rows, now = "10:00") => run("visitsLeftText")(rows, now);
+  const text = (rows, now = "10:00") => run("visitsLeft")(rows, now).text;
   assert.equal(text([]), "今日の訪問予定はありません");
   assert.equal(text([visit(1, "09:30"), visit(2, "13:30"), visit(3, "11:30"), visit(4, null),
     visit(5, "10:10", {status: "done"}), visit(6, "10:20", {status: "cancelled"}), visit(7, "10:30", {kind: "pharmacy.task.collection"})]),
@@ -19,12 +19,13 @@ async function checkTodayVisitLine() {
   assert.match(text([visit(1, "11:00", {patient_name: "合成 同名"}), visit(2, "12:00", {patient_name: "合成 同名"})]), /患者ID 1/);
 
   const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, home = run("hc"), before = {...home};
-  const reads = [], moves = [];
+  const reads = [], moves = [], realNow = run("Date.now"), targets = [];
   let schedule = {visits: [visit(1, "23:59"), visit(2, "23:58")], events: []};
   try {
     Object.assign(home, {enabled: true, actor: 1, scope: "mine", scopeResolved: {patients: [1], projects: []}, todayKind: "", user: null,
       resident: false, todayPlaces: new Map()});
-    sandbox.setScreen = (key, options) => moves.push([key, options.date]);
+    run("Date.now = () => Date.UTC(2026, 5, 16, 2, 0)");
+    sandbox.setScreen = (key, options) => {moves.push([key, options.date]); targets.push(options.todayTarget);};
     sandbox.api = async (kind, params) => {
       reads.push([kind, params?.date]);
       if (kind === "hc/schedule") {if (schedule instanceof Error) throw schedule; return schedule;}
@@ -37,6 +38,27 @@ async function checkTodayVisitLine() {
     assert.deepEqual(reads.filter(([kind]) => kind === "hc/schedule"), [["hc/schedule", run("siteToday()")]], "one read for the day");
     line().querySelector("button").onclick();
     assert.deepEqual(moves, [["visits", run("siteToday()")]]);
+    assert.equal(targets[0].next.visit_id, 1);
+    assert.doesNotMatch(JSON.stringify(targets[0]), /患者/);
+    schedule = {visits: [visit(1, "11:30"), visit(1, "14:00")], events: []};
+    await run("showToday()"); await tick(); await tick();
+    const first = line().querySelector("button");
+    assert.match(content(first), /次は 11:30/);
+    const n = reads.length;
+    run("Date.now = () => Date.UTC(2026, 5, 16, 2, 31); snapshotNote()");
+    assert.equal(first, line().querySelector("button"), "the clock keeps keyboard focus on the same button");
+    assert.match(content(first), /次は 14:00/);
+    assert.equal(reads.length, n, "same-day clock updates do not reread the schedule");
+    schedule = {visits: [visit(1, "09:15")], events: []};
+    run("Date.now = () => Date.UTC(2026, 5, 16, 15); snapshotNote(); snapshotNote()");
+    await tick();
+    assert.deepEqual(reads.slice(n), [["hc/schedule", "2026-06-17"]], "one new day in JST, one read");
+    assert.match(content(line()), /次は 09:15/);
+    home.scopeResolved = {patients: [], projects: []};
+    line().querySelector("button").onclick();
+    assert.equal(moves.length, 1);
+    assert.doesNotMatch(content(line()), /患者1|09:15/);
+    assert.equal(targets[0].current(), false);
     for (const failure of [new Error("合成の失敗"), {items: []}]) {
       schedule = failure;
       await run("showToday()"); await tick(); await tick();
@@ -46,7 +68,7 @@ async function checkTodayVisitLine() {
     schedule = {visits: [], events: []};
     await button(line(), "訪問予定を読み直す").onclick(); await tick();
     assert.match(content(line()), /今日の訪問予定はありません/);
-  } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
+  } finally {run("Date").now = realNow; Object.assign(sandbox, saved); Object.assign(home, before);}
 }
 
 async function checkTodayUncounted() {

@@ -1213,6 +1213,42 @@ async function checkDayScheduleAndOutput() {
     }
     assert.equal(await open([selected], true), null);
     assert.equal(document.activeElement, page().querySelector(".day-today"));
+    // The 今日 shortcut names one visit in the current patient scope, not necessarily the operator's.
+    const today = run("siteToday()");
+    const planned = {...visit(21, "11:30", null), staff_id: 2, staff_name: "合成 二", visit_date: today,
+      version: 1, created_at: 555};
+    const todayTarget = {date: today, next: run("visitsLeft")([planned], "11:00").next, current: run("careScopeGuard")()};
+    const follow = async (rows, {move = false, round = null, target = todayTarget} = {}) => {
+      sandbox.api = async kind => {
+        if (kind === "hc/schedule") return {visits: [visit(1, "09:00", null), ...rows], events};
+        if (kind === "hc/rounds") return {items: round ? [round] : []};
+        if (kind === "hc/meetings-on") return {items: [{meeting_id: 1, patient_id: 1, staff_ids: [7], start_time: "10:00"}]};
+        return scheduleApi(kind);
+      };
+      document.body.focus();
+      const reading = run("hcScreens").definition("visits").show({date: today, todayTarget: target});
+      if (move) page().querySelector(".day-today").focus();
+      await reading;
+      assert.equal(run("hc.dayStaff.key"), 1);
+      return document.activeElement;
+    };
+    const hit = await follow([planned]);
+    assert.equal(hit, page().querySelector(".day-planned-target"));
+    assert.equal(hit.dataset.visitId, "21");
+    assert.equal(page().querySelectorAll(".day-planned-target").length, 1);
+    const member = {...planned, round_id: 5}, other = {...member, visit_id: 22, patient_id: 22};
+    const round = {round_id: 5, round_date: today, staff_id: 2, staff_name: "合成 二",
+      facility_name: "合成施設", start_time: "11:30", status: "planned", visits: [other, member]};
+    assert.equal(await follow([member, other], {round}), page().querySelectorAll(".round-patient")[1]);
+    for (const rows of [[], [planned, planned], ...[{version: 2}, {created_at: 556}, {patient_id: 22},
+      {start_time: "12:00"}, {status: "cancelled"}, {status: "done"}, {visit_date: "2001-01-01"}].map(change => [{...planned, ...change}])]) {
+      assert.match(content(await follow(rows)), /選んだ訪問予定を現在の一覧で確認できません/);
+    }
+    await follow([planned], {target: {...todayTarget, next: undefined}});
+    assert.equal(page().querySelectorAll(".day-planned-target").length, 2, "the remaining count covers all staff");
+    assert.equal(await follow([planned], {move: true}), page().querySelector(".day-today"));
+    assert.equal(await follow([planned], {target: {...todayTarget, current: () => false}}), document.body);
+    assert.equal(page().querySelector(".day-planned-target").dataset.visitId, "1");
   } finally {
     sandbox.api = scheduleApi;
     document.activeElement = originalFocus;

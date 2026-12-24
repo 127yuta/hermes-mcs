@@ -2126,7 +2126,7 @@ hcScreens.register("patients", {label: "患者", order: 40, show: options => sho
   listKind: () => hc.enabled ? "unified" : "mcs"});
 hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50,
-  show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget}),
+  show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget, todayTarget: options.todayTarget}),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 
@@ -2615,6 +2615,16 @@ function showOutsideUrgent(data) {
 // Whether the acting staff member may use this office's notices, messages and tasks now.
 function notifEnabled() {
   return Boolean(hc.enabled && hc.actor && !hc.readOnly && (typeof closingSession === "undefined" || !closingSession));
+}
+// A shortcut belongs to the operator and scope that produced it, even while the destination reloads.
+function careScopeGuard() {
+  const {scope, scopeResolved, actor, user, enabled, readOnly, assignmentRevision} = hc;
+  return () => !closingSession && hc.actor === actor && hc.user === user && hc.scope === scope &&
+    hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
+    hc.assignmentRevision === assignmentRevision;
+}
+function canFocusCareTarget() {
+  return !document.hidden && (document.activeElement === document.body || document.activeElement === $("patient-name"));
 }
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.projects.includes(Number(project)));

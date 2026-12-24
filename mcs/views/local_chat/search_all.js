@@ -37,12 +37,6 @@ function careSearchGroups() {
   return groups;
 }
 
-function careSearchScope() {
-  const {scope, scopeResolved, actor, user, enabled, readOnly, assignmentRevision} = hc;
-  return () => !closingSession && hc.actor === actor && hc.user === user && hc.scope === scope &&
-    hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
-    hc.assignmentRevision === assignmentRevision;
-}
 function checkCareSearchScope() {
   $("open-search-all")?.checkSearchScope?.();
   for (const box of document.querySelectorAll?.(".care-search") || []) box.checkScope?.();
@@ -70,7 +64,7 @@ function installCareSearch() {
     forget();
     if (closingSession || document.hidden || !q || group === "screens") return;
     const lifetime = 120000;
-    recent = {q, group, order, key, current: careSearchScope(), until: Date.now() + lifetime};
+    recent = {q, group, order, key, current: careScopeGuard(), until: Date.now() + lifetime};
     expiry = setTimeout(forget, lifetime);
     button.dataset.resume = "1";
     button.title = "直前の条件で再検索（⌘K / Ctrl+K）";
@@ -202,7 +196,7 @@ function searchBackButton(opener) {
 }
 function openCollabSearchHit(section, id, reply) {
   if (!Number.isSafeInteger(reply) || reply <= 0) return setScreen("collab", {section, id});
-  const current = careSearchScope(), focus = document.activeElement;
+  const current = careScopeGuard(), focus = document.activeElement;
   const task = section === "tasks", name = task ? "コメント" : "返信";
   return setScreen("collab", {section, id, onOpened: opened => {
     if (opened !== id || !current() || hc.mode !== "collab" || !hc.page?.isConnected) return;
@@ -255,9 +249,8 @@ function searchListTarget(source, id, created) {
   if (!Number.isSafeInteger(id) || id <= 0) return null;
   // Staff events may be deleted. SQLite can give their row number to a later event.
   if (source === "events" && !Number.isFinite(created)) return null;
-  const current = careSearchScope();
-  const active = () => current() && !document.hidden &&
-    (document.activeElement === document.body || document.activeElement === $("patient-name"));
+  const current = careScopeGuard();
+  const active = () => current() && canFocusCareTarget();
   return {id, created, active, current, show(list, row, heading, missing = "") {
     if (!active() || !list?.isConnected) return;
     const label = "検索した" + CARE_SEARCH_GROUPS[source];
@@ -323,7 +316,7 @@ function openRegisterSearchHit(item, section) {
   const key = field && registerRecordKey(item, field);
   const options = {patient, tab: "edit", section};
   if (key) {
-    const current = careSearchScope();
+    const current = careScopeGuard();
     const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
@@ -383,7 +376,7 @@ function searchHitAction(item) {
   if (source === "requests" && (!Number.isSafeInteger(item.request_id) || item.request_id <= 0)) return null;
   if (["registered", "requests", "handoffs"].includes(source) ||
       !message && ["signals", "background", "measurements"].includes(source)) return async () => {
-    const current = careSearchScope();
+    const current = careScopeGuard();
     const opening = openLinkedPatient(project);
     const request = state.patientRequest;
     await opening;
@@ -671,7 +664,7 @@ function careSearchSection(current, close = null) {
   }
   function start() {
     cancel();
-    inScope = careSearchScope();
+    inScope = careScopeGuard();
     scope.textContent = "対象　" + scopeLabel();
     scope.title = scope.textContent;
     groups = new Set(careSearchGroups());
