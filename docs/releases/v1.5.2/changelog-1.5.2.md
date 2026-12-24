@@ -3276,7 +3276,8 @@
 #### 服用期間の確定と管理指導計画の編集に必要な権限を入力前に案内
 
 - 通常起動で処方を登録できる場合も、服用期間の確定はログインした薬剤師が行います。
-- 閲覧専用のときは、保存済みの処方や訪問候補、計画の内容や確定履歴を引き続き確認できます。
-- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_plans.js、mcs/views/local_chat/pharmacy.js
+- 閲覧専用でも、保存した処方、訪問候補、計画の内容と確定履歴を確認できます。
+- 計画を編集できないときも、処方の違いや訪問記録、調剤方法の変更を参照できます。閲覧専用では、発行せずに計画書の内容を確認できます。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_plans.js、mcs/views/local_chat/pharmacy_documents.js、mcs/views/local_chat/pharmacy.js
 
 </details>

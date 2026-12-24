@@ -6005,6 +6005,9 @@
     "document_delivery.js": [
      "documentBundlePrint"
     ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence"
+    ],
     "pharmacy_defaults.js": [
      "rxPrepWarning"
     ],

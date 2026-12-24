@@ -845,34 +845,44 @@ function planRef(plan) {
   return `計画 ${plan.plan_id} ・ 第${plan.version}版 ・ ${plan.status === "confirmed" ? "確定済み" : "下書き"}`;
 }
 function planDocumentAction(patientId, plan, reload) {
-  if (!canWriteNonclinical()) return el("p", "閲覧のみのため、計画書は発行できません。", "hc-quiet");
-  const action = recordActions(`${planRef(plan)}の書面`, reload);
   const draft = plan.status === "draft";
-  const print = el("button", draft ? "下書きの書面を確認" : "書面を確認", "text-button", {type: "button"});
-  const stale = "計画か台帳の内容が変わりました。書面は発行していません。読み直して内容を確認してください。";
-  // Closing a plan keeps its controls mounted. Do not open a dialog over a different plan.
-  const closed = () => print.closest("details")?.open === false;
+  const label = draft ? "下書きの書面を確認" : "書面を確認";
+  const source = "病名・保険・処方・担当者は現在の台帳から補っています。";
   const matches = doc => doc?.patient_id === patientId && doc.plan_id === plan.plan_id &&
     doc.version === plan.version && doc.confirmed === !draft && Boolean(doc.watermark) === draft &&
     doc.digest && doc.fields?.length;
-  print.onclick = () => action.submit(async () => {
-    let doc;
+  const read = async () => {
     try {
-      const result = await api("hc/pharmacy/care-plan-document", {patient_id: patientId,
+      const {document: doc} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId,
         plan_id: plan.plan_id, version: plan.version, draft: draft ? "1" : "0"});
-      doc = result.document;
+      return matches(doc) ? doc : null;
     } catch (error) {
-      if (["version_conflict", "not_found"].includes(error.code)) return {notice: stale, stale: true};
+      if (["version_conflict", "not_found"].includes(error.code)) return null;
       throw error;
     }
+  };
+  if (!canWriteNonclinical()) {
+    return el("div", null, "", el("p", "閲覧のみのため、計画書は発行できません。", "hc-quiet"),
+      pharmacyEvidence(label, async () => {
+        const doc = await read();
+        return doc && el("div", null, "pharmacy-record-text", el("p", source, "hc-quiet"), kv(doc.fields));
+      }, reload));
+  }
+  const action = recordActions(`${planRef(plan)}の書面`, reload);
+  const print = el("button", label, "text-button", {type: "button"});
+  const stale = "計画か台帳の内容が変わりました。書面は発行していません。読み直して内容を確認してください。";
+  // Closing a plan keeps its controls mounted. Do not open a dialog over a different plan.
+  const closed = () => print.closest("details")?.open === false;
+  print.onclick = () => action.submit(async () => {
+    const doc = await read();
     if (closed()) return {notice: "計画を閉じたため、発行していません。"};
-    if (!matches(doc)) return {notice: stale, stale: true};
+    if (!doc) return {notice: stale, stale: true};
     return {
       op: "pharmacy/care-plan-document.issue",
       body: {patient: patientId, plan_id: plan.plan_id, expected_version: plan.version, draft, expected_digest: doc.digest},
       review: {title: draft ? "下書きの書面を確認" : "計画書の内容を確認",
         fields: [rxPatient(patientId), ["対象", planRef(plan)], ...doc.fields.map(([k, v]) => [k === "患者" ? "書面の氏名" : k, v])],
-        description: "病名・保険・処方・担当者は現在の台帳から補っています。印刷を取り消しても発行記録は残ります。",
+        description: source + "印刷を取り消しても発行記録は残ります。",
         accept: "発行して印刷画面へ"},
       staleNotice: stale, progress: "書面を確認して発行しています…",
       onResult: ({document: issued}) => {

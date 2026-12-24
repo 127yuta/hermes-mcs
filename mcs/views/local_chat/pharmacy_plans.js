@@ -107,6 +107,7 @@ function planPrepChanges(patientId, input) {
     for (const item of items) {
       const source = item.kind === "default" ? "いつもの調剤方法" : "処方";
       const line = item.date + " " + source + " " + item.text + "（理由 " + item.reason + "）";
+      if (!input) {box.append(el("p", line)); continue;}
       const copy = el("button", "管理方法に追記", "button", {type: "button"});
       copy.onclick = () => {
         if (input.value.split("\n").includes(line)) {
@@ -189,8 +190,10 @@ function carePlanForm(patientId, plan, limits, reload) {
   };
   return form;
 }
-function planReading(plan, reload) {
+function planReading(plan, reload, editable) {
   const box = el("div", null, "note-confirm", planInfo(plan), el("p", PLAN_PRINT_HINT, "hc-quiet"));
+  // When the edit tab is unavailable, keep its read-only references with the saved plan.
+  if (!editable) box.append(planSources(plan), planPrepChanges(plan.patient_id));
   if (plan.status === "draft" && canConfirmClinical()) {
     const decide = recordActions("計画の確定", reload);
     const confirm = el("button", "計画を確定する", "button", {type: "button"});
@@ -226,8 +229,9 @@ function planEntry(plan, latest, limits, reload) {
     const confirmed = !draft && plan.confirmed_at;
     body.append(el("p", confirmed ? `確定　${postTime(plan.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + plan.confirmed_by}` :
       `更新　${postTime(plan.updated_at)}`, "hc-quiet"));
-    const panels = new Map([["read", ["計画の内容", () => planReading(plan, reload)]]]);
-    if (draft ? canDraftClinical() : canConfirmClinical()) {
+    const editable = draft ? canDraftClinical() : canConfirmClinical();
+    const panels = new Map([["read", ["計画の内容", () => planReading(plan, reload, editable)]]]);
+    if (editable) {
       panels.set("edit", [draft ? "下書きを編集" : "見直す", () => carePlanForm(plan.patient_id, plan, limits, reload)]);
     }
     panels.set("history", ["確定履歴", () => planHistory(plan)]);
