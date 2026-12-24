@@ -663,6 +663,16 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
     assert.equal(later.dataset.start, "2026-12-20");
     assert.match(later.fill.textContent, new RegExp(`→${day("2027-01-05")}開始`));
     assert.match(label(later), /この期間の後に服用開始/);
+    // The day list names it on its issue day, with its start, and opens the same detail.
+    const input = find(h.box, node => node.tagName === "input" && node.type === "date");
+    input.value = "2026-12-20";
+    input.onchange();
+    const dayList = find(h.box, node => node.className === "dt-day-list");
+    const long = vm.runInContext("longDay", sandbox);
+    assert.match(content(dayList), new RegExp(`この日に交付し、表示期間の後に服用を始める薬[\\s\\S]*合成薬A錠.*（開始は${long("2027-01-05")}）`));
+    input.value = "2027-01-05";
+    input.onchange();
+    assert.ok(!content(dayList).includes("表示期間の後に服用を始める薬"));
     const compare = find(h.box, node => node.className === "dt-compare");
     const cells = findAll(compare, node => node.tagName === "tr").find(tr => content(tr).startsWith("合成薬A錠"));
     assert.match(content(cells), /2錠/, "the line of prescription 12 is read by its drug, not by a drawn bar");

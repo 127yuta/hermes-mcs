@@ -136,18 +136,27 @@ def gaps(items):
     return out
 
 
-def lanes(items):
-    """The stacking level of each overlapping item in one row, decided here so every reader draws the same."""
+def _drawn(item, end):
+    """The days a mark covers on screen: a course starting after the window is marked on its issue day."""
+    if item["start"] > end:
+        return item["issued_on"], item["issued_on"]
+    return item["start"], _shown_end(item)
+
+
+def lanes(items, end):
+    """The stacking level of each overlapping item in one row, by the days each is drawn on up to the window's
+    ``end``, decided here so every reader draws the same."""
     ends = []
-    for item in sorted(items, key=lambda i: (i["start"], _shown_end(i), i["prescription_id"], i["position"])):
+    for item in sorted(items, key=lambda i: (*_drawn(i, end), i["prescription_id"], i["position"])):
+        first, last_day = _drawn(item, end)
         for lane, last in enumerate(ends):
-            if last < item["start"]:
-                ends[lane] = _shown_end(item)
+            if last < first:
+                ends[lane] = last_day
                 item["lane"] = lane
                 break
         else:
             item["lane"] = len(ends)
-            ends.append(_shown_end(item))
+            ends.append(last_day)
     return items
 
 
@@ -279,7 +288,7 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         kind, _sep, rest = latest["drug_key"].partition(":")
         system, code = rest.split(":", 1) if kind == "code" else ("", "")
         newest = latest["issued_on"]
-        placed = lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"])))
+        placed = lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"])), end)
         rows.append({"key": key, "name": latest["drug_name"], "code_system": system, "drug_code": code,
                      "members": sorted({i["drug_key"] for i in per_drug[key]}),
                      "lanes": 1 + max(i["lane"] for i in placed), "items": placed,

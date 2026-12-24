@@ -567,6 +567,20 @@ def test_a_course_issued_in_the_window_and_starting_after_it_belongs_to_it(world
     assert [rx["prescription_id"] for rx in result["prescriptions"]] == [saved["prescription_id"]]
 
 
+def test_a_course_starting_after_the_window_takes_a_lane_by_its_issue_day(world):
+    db, actor, pid = world
+    running = _rx(db, actor, pid, "2026-12-01", _drug(days=28, started_on="2026-12-01"))
+    later = _rx(db, actor, pid, "2026-12-20", _drug(started_on="2027-01-05"), institution="合成クリニック")
+    lanes = {item["prescription_id"]: item["lane"]
+             for item in _row(_read(db, pid, "2026-07-01", "2026-12-31"), "合成薬A錠5mg")["items"]}
+    # Drawn on 12-20, inside the bar of 12-01〜12-28: never on the same lane.
+    assert lanes[running["prescription_id"]] != lanes[later["prescription_id"]]
+    # Read in a window that holds its own start, it is drawn there, after the first bar, on the first lane.
+    lanes = {item["prescription_id"]: item["lane"]
+             for item in _row(_read(db, pid, "2026-12-01", "2027-01-31"), "合成薬A錠5mg")["items"]}
+    assert lanes == {running["prescription_id"]: 0, later["prescription_id"]: 0}
+
+
 def test_a_change_issued_before_the_window_is_read_with_the_visits_near_its_issue_day(world):
     db, actor, pid = world
     _rx(db, actor, pid, "2026-04-20", _drug(started_on="2026-04-20", days=14))

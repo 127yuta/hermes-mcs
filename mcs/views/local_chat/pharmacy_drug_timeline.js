@@ -387,7 +387,7 @@ function dtOnDay(view) {
   input.onchange = () => {
     const day = input.value;
     if (!day) {out.replaceChildren(); return;}
-    const covered = [], pointed = [], open = [], empty = [];
+    const covered = [], pointed = [], open = [], empty = [], issued = [];
     // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
     const entry = (text, part, show) => {
       const hit = view.hits?.get(part);
@@ -402,7 +402,10 @@ function dtOnDay(view) {
         const {line} = dtLine(view, item);
         const text = `${item.drug_name || row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
         const opens = hit => view.showDetail(row, item, hit);
-        if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+        // Marked on its issue day, as the timeline draws it, saying when it starts.
+        if (dtLater(view, item)) {
+          if (item.issued_on === day) issued.push(entry(`${text}（開始は${longDay(item.start)}）`, item, opens));
+        } else if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
         else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
         else if (item.mark === "unknown" && item.start <= day) open.push(entry(`${text}（開始 ${dayLabel(item.start)}）`, item, opens));
       }
@@ -420,6 +423,7 @@ function dtOnDay(view) {
       ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
       ...list("終わりの日を計算できない薬", open),
+      ...list("この日に交付し、表示期間の後に服用を始める薬", issued),
       ...list("処方の記録が無い期間", empty),
       ...list("この日の訪問・照会・調剤方法の変更", events));
   };
