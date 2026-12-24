@@ -129,3 +129,34 @@ def test_corpus():
         case["tags"] = [t for t in case["tags"] if t != "訂正"]
     with pytest.raises(AssertionError):
         _check_cases(data)
+
+
+def test_negated_forbidden_phrase():
+    expect = dict(EXPECT, forbid={"unsupported": ["眠気あり"]})
+    item = dict(ITEM, text="眠気ありません")
+    result = score_summary(expect, [item])
+    assert result["review"] == 1 and result["unsupported"] == result["added"] == 0
+    known = dict(expect, facts=[dict(FACT, allow=[item["text"]])])
+    result = score_summary(known, [dict(item, refs=[])])
+    assert result["bad_refs"] == 1 and result["unsupported"] == 0
+
+
+@pytest.mark.parametrize("spelling, variants", [("２", 0), ("二", 1)])
+def test_number_spelling(spelling, variants):
+    text = TEXT.replace("2", spelling)
+    summary = score_summary(EXPECT, [dict(ITEM, text=text)])
+    asr = score_asr(EXPECT, [TEXT, text])
+    assert summary["matched"] == 1 and asr["cer"] == 0
+    for result in (summary, asr):
+        assert result["number_errors"] == 0 and result["number_variants"] == variants
+    assert score_asr({"turns": [{"text": "12月11日"}]}, ["十二月十一日"])["number_variants"] == 2
+    assert score_asr(EXPECT, [TEXT, "合成薬AAが三錠"])["number_substitutions"] == 1
+
+
+def test_duplicate_is_not_a_substitution():
+    other = dict(FACT, allow=["合成薬BBが3包"])
+    result = score_summary(dict(EXPECT, facts=[FACT, other]), [ITEM, ITEM])
+    assert result["missing"] == result["added"] == 1
+    for token in ("drug", "number"):
+        assert result[token + "_substitutions"] == 0
+        assert result[token + "_insertions"] == result[token + "_deletions"] == 1
