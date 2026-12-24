@@ -2152,30 +2152,47 @@ function postCollabButtons(row, room) {
   // The reference is local to the dialog. Do not copy patient text into a shared title.
   const source = () => postOriginal(row, postBody(row), true);
   const wrap = el("span", null, "post-collab-actions");
+  // The post can arrive before the patient links. Only the action needs to wait.
+  const withPatient = open => async () => {
+    const reading = hc.peopleRead;
+    if (!reading) return open(postLedgerPatient(projectId));
+    if (wrap.getAttribute("aria-busy") === "true") return;
+    const valid = careScopeGuard(), view = hc.view, request = hc.request, focus = document.activeElement;
+    const note = el("span", "患者を照合中…", "hc-quiet", {role: "status"});
+    wrap.append(note);
+    wrap.setAttribute("aria-busy", "true");
+    let loaded = false;
+    try {await reading; loaded = true;}
+    catch { /* The directory shows the read error. Never suggest a patient from a stale list. */ }
+    finally {wrap.removeAttribute("aria-busy"); note.remove();}
+    if (!wrap.isConnected || !valid() || view !== hc.view || request !== hc.request ||
+        focus !== document.activeElement || !notifEnabled()) return;
+    return open(loaded ? postLedgerPatient(projectId) : null);
+  };
   const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "事業所内で連絡"), {
     type: "button",
     title: "このMCS投稿について事業所内で連絡する",
-    onclick: () => openQuickMessageDialog({
+    onclick: withPatient(suggestedPatientId => openQuickMessageDialog({
       channel: "patient",
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      suggestedPatientId: postLedgerPatient(projectId),
+      suggestedPatientId,
       source,
       defaultTitle: row.body_text ? `MCS投稿 #${row.message_id} の確認` : "",
-    }),
+    })),
   });
   const taskBtn = el("button", null, "text-button", icon("task"), el("span", "タスク化"), {
     type: "button",
     title: "このMCS投稿からタスクを割り当てる",
-    onclick: () => openQuickTaskDialog({
+    onclick: withPatient(suggestedPatientId => openQuickTaskDialog({
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      suggestedPatientId: postLedgerPatient(projectId),
+      suggestedPatientId,
       source,
       defaultTitle: `MCS投稿 #${row.message_id} への対応`,
-    }),
+    })),
   });
   wrap.append(msgBtn, taskBtn);
   return wrap;

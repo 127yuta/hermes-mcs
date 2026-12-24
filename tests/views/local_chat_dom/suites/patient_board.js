@@ -719,16 +719,20 @@ async function checkPatientDirectory() {
 }
 async function checkDirectPatientDirectory() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
-  const hc = run("hc"), shell = run("shell"), before = {...hc}, previous = {api: sandbox.api, drawPatientData: sandbox.drawPatientData};
+  const hc = run("hc"), shell = run("shell"), before = {...hc}, previous = {api: sandbox.api, drawPatientData: sandbox.drawPatientData,
+    notifEnabled: sandbox.notifEnabled, openQuickMessageDialog: sandbox.openQuickMessageDialog, openQuickTaskDialog: sandbox.openQuickTaskDialog};
   const patient = {patient_id: 1, project_id: 101, name: "合成 一", link_kind: "patient_room", mcs_state: "in_scope"};
   const direct = () => run('setScreen("patients", {patient: 1, tab: "edit", section: "records"})');
-  let lists = 0, details = 0, finish;
+  let lists = 0, details = 0, finish, failDirectory;
   try {
     Object.assign(hc, {enabled: true, scope: "all", mode: "visits", people: [{patient_id: 2, name: "合成 二"}]});
     sandbox.api = async (kind, args) => {
       if (kind === "people") {
         lists++;
-        return new Promise(resolve => {finish = () => resolve({items: [patient]});});
+        return new Promise((resolve, reject) => {
+          finish = () => resolve({items: [patient]});
+          failDirectory = () => reject(new Error("合成の読み込み失敗"));
+        });
       }
       if (kind === "hc/patient" && args.patient === 1 && args.register === "1") details++;
       else assert.equal(kind, "hc/sheet-timeline");
@@ -758,18 +762,48 @@ async function checkDirectPatientDirectory() {
     assert.equal(lists, 1);
     const posts = run('showHcPatient(1, "timeline")');
     assert.equal(lists, 2, "post actions need the current directory links");
-    finish(); await posts; await settle();
+    await posts;
+    const presets = [];
+    sandbox.notifEnabled = () => true;
+    sandbox.openQuickMessageDialog = options => presets.push(["message", options.suggestedPatientId]);
+    sandbox.openQuickTaskDialog = options => presets.push(["task", options.suggestedPatientId]);
+    const actions = sandbox.postCollabButtons({project_id: 101, message_id: 1}, null);
+    document.body.append(actions);
+    const [message, task] = actions.querySelectorAll("button");
+    const pending = task.onclick();
+    await task.onclick();
+    assert.deepEqual(presets, [], "the post is readable before the link is ready, but must not lose the patient");
+    assert.match(content(actions), /患者を照合中/);
+    finish(); await pending; await settle();
+    assert.deepEqual(presets, [["task", 1]]);
+    assert.doesNotMatch(content(actions), /患者を照合中/);
+    await message.onclick();
+    assert.deepEqual(presets[1], ["message", 1]);
     assert.equal(run("postLedgerPatient(101)"), 1);
     await direct();
     const refresh = run("loadHcPatients()");
     assert.equal(lists, 3);
     shell.openList(true);
     assert.equal(lists, 3, "an explicit search or refresh takes over");
+    const stale = message.onclick();
     await direct();
-    finish(); await refresh;
+    finish(); await refresh; await stale;
+    assert.equal(presets.length, 2, "never open a composer after leaving the post");
     assert.equal(hc.people.length, 0, "a late response from the previous screen is ignored");
+    const failedRead = run("loadHcPatients()");
+    const manual = task.onclick();
+    failDirectory(); await failedRead; await manual;
+    assert.deepEqual(presets[2], ["task", null], "a failed lookup may never use an old suggestion");
+    const switchRead = run("loadHcPatients()");
+    const switched = message.onclick();
+    const actor = hc.actor;
+    hc.actor = 949;
+    finish(); await switchRead; await switched;
+    assert.equal(presets.length, 3, "do not open the previous operator's composer");
+    hc.actor = actor;
+    actions.remove();
     const directory = run('setScreen("patients", {directory: true})');
-    assert.equal(lists, 4, "the directory itself still loads immediately");
+    assert.equal(lists, 6, "the directory itself still loads immediately");
     finish(); await directory;
     assert.equal(hc.people[0].patient_id, 1);
   } finally {

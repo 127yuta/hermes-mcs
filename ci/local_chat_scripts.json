@@ -6857,6 +6857,7 @@
      "closingSession"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "hcPost",
      "ledgerIdentity",

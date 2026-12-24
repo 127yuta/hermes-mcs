@@ -5,10 +5,12 @@
   "upgrade": "更新後にケアボードを開き直してください。",
   "details": [
     "表示した患者の照合には登録内容の応答を使い、前の画面の一覧は使いません。",
-    "一覧を開き直しても読み込み中の通信を重ねず、検索中の入力を保ちます。"
+    "一覧を開き直しても読み込み中の通信を重ねず、検索中の入力を保ちます。",
+    "MCS投稿を先に表示できた場合、連絡やタスクの作成時に患者の照合を待ちます。画面や操作者が変わると入力欄は開きません。"
   ],
   "refs": [
     "mcs/views/local_chat/homecare.js",
-    "mcs/views/local_chat/app.js"
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/notifications.js"
   ]
 }

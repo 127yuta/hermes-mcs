@@ -1009,8 +1009,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       return false;
     }
     let imported, mcsUnavailable = false;
-    const rows = await readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
+    const reading = readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
       onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;}});
+    if (unified) hc.peopleRead = reading;
+    const rows = await reading;
     if (request !== hc.request) return;
     const typed = search.value.trim();
     if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
@@ -1043,7 +1045,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     $("patients").replaceChildren(readProblem("患者一覧を読み込めませんでした。", error, loadHcPatients), ...directoryActions(true));
     return false;
   } finally {
-    if (request === hc.request) $("patients").removeAttribute("aria-busy");
+    if (request === hc.request) {
+      hc.peopleRead = null;
+      $("patients").removeAttribute("aria-busy");
+    }
   }
 }
 // Other modules use a care-board-only picker. The patient screen always uses the shared directory.
@@ -3488,6 +3493,7 @@ function setScreen(key, options = {}) {
   state.openPatient = null; state.patients = [];
   if (!keep) {
     ++hc.request;
+    hc.peopleRead = null;
     $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = ""; $("more-patients").hidden = true;
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
