@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
-import {request} from "node:http";
+import {request, ServerResponse} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
@@ -118,16 +118,25 @@ test("the journal distinguishes unavailable files and never includes raw URL or 
   assert.ok(!JSON.stringify(server.entries).includes(held));
 });
 
-test("a partial server send has no known complete body count", async t => {
-  const server = await open(t, fixture(t, {"index.html": "demo", "office.zip": Buffer.alloc(16 * 1024 * 1024)}));
-  await new Promise((resolve, reject) => {
+test("a partial server send has no known complete body count", {timeout: 5000}, async t => {
+  const bytes = Buffer.from("synthetic archive");
+  const server = await open(t, fixture(t, {"index.html": "demo", "office.zip": bytes}));
+  // A large body can reach the socket before the client reads anything. Hold back
+  // the rest of this one response so disconnecting must precede its finish event.
+  t.mock.method(ServerResponse.prototype, "end", function(body) {
+    this.write(body.subarray(0, 1));
+    return this;
+  }, {times: 1});
+  const fragment = await new Promise((resolve, reject) => {
     const req = request(server.home + "office.zip", {agent: false}, res => {
-      res.once("data", () => {res.destroy(); resolve();});
+      res.once("error", reject);
+      res.once("data", part => {res.destroy(); resolve({part, length: res.headers["content-length"]});});
     });
     req.on("error", reject);
     req.end();
   });
   await server.close();
+  assert.deepEqual(fragment, {part: bytes.subarray(0, 1), length: String(bytes.length)});
   assert.equal(server.entries[0].outcome, "aborted");
   assert.equal(server.entries[0].bodyBytes, null);
 });
