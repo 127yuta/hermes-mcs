@@ -866,11 +866,16 @@ def compare_course(previous, current):
     return course_details(previous, current)["differences"]
 
 
-def course_details(previous, current):
+_UNSET = object()
+
+
+def course_details(previous, current, *, generics=_UNSET):
     """Use the same matching and wording for review and display."""
     if not previous:
         return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
-    return compare_details(previous["lines"], current["lines"], generics=generic_resolver(),
+    if generics is _UNSET:
+        generics = generic_resolver()
+    return compare_details(previous["lines"], current["lines"], generics=generics,
                          previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()),
                          previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
 
