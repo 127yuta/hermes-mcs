@@ -55,6 +55,15 @@ try {
   await page.getByText("登録しました。", {exact: true}).first().waitFor();
   await page.getByText("患者ID 101", {exact: true}).filter({visible: true}).first().waitFor();
 
+  // v1.5.1 predates the grouped search. Exercise the private header through the worker.
+  if (version.tag !== "v1.5.1") {
+    await button("全体検索").click();
+    const search = page.getByRole("dialog", {name: "全体検索"});
+    await search.getByRole("searchbox", {name: "全体検索のキーワード"}).fill("見本 つばさ");
+    await search.locator(".search-hit").filter({hasText: "見本 つばさ"}).first().waitFor();
+    await button("全体検索を閉じる").click();
+  }
+
   await page.locator("#demo-help").click();
   await page.locator("[data-path=rx]").click();
   await prescriptions(3);

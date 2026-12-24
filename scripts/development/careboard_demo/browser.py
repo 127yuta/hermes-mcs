@@ -68,7 +68,8 @@ class BrowserRequest(board.ChatHandler):
         self.headers["Origin"] = "http://" + self.headers["Host"]
         self.headers["Sec-Fetch-Site"] = "same-origin"
         self.headers["Content-Length"] = str(len(content))
-        for name in ("content-type", "if-none-match", "x-mcs-csrf"):
+        # Keep the query in the private request header all the way to ChatHandler.
+        for name in ("content-type", "if-none-match", "x-mcs-csrf", "x-mcs-search"):
             if name in headers:
                 self.headers[name] = headers[name]
         route = target.partition("?")[0]
