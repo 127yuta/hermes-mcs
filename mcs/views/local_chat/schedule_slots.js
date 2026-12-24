@@ -117,6 +117,61 @@ function daySlotWeek(week, date, slotsByDay, choose, action = "") {
   return available;
 }
 
+// Follow the day tab until the user has picked the people for a meeting.
+function slotStaffPicker(roster, selected, render) {
+  const box = el("div", null, "day-slot-roster");
+  const list = el("div", null, "day-slot-labels");
+  const people = el("fieldset", null, "day-slot-people", el("legend", "予定を合わせる職員"), list);
+  const fields = new Map(), names = new Map();
+  const rows = roster.map(person => {
+    const id = person.staff_id, name = staffOptionLabel(person);
+    const field = el("input", null, "", {type: "checkbox", value: String(id)});
+    const card = el("label", null, "", field, el("span", name));
+    fields.set(id, field); names.set(id, name);
+    list.append(card);
+    return {card, matches: () => true, key: directoryKey(`${person.name} ${person.kana || ""} ${id}`)};
+  });
+  const search = el("input", null, "day-slot-search", {type: "search", autocomplete: "off",
+    placeholder: "氏名・フリガナ・職員ID", "aria-label": "空き時間を調べる職員を絞り込む"});
+  const chosen = el("span", null, "day-slot-chosen", {role: "status", "aria-atomic": "true"});
+  const reset = el("button", null, "text-button", {type: "button"});
+  const review = el("div", null, "day-slot-selection", chosen, reset);
+  const preferred = () => selected() === "all" ? hc.actor : selected();
+  const ids = () => [...fields].filter(([, input]) => input.checked).map(([id]) => id);
+  let manual = false;
+  const describe = () => {
+    const picked = ids(), name = names.get(preferred());
+    review.hidden = !manual && !search.value;
+    chosen.textContent = picked.length ? `選択中の${picked.length}人　` + picked.map(id => names.get(id)).join("、") : "選択なし";
+    reset.hidden = !manual || !name;
+    reset.textContent = name ? picked.length === 1 && picked[0] === preferred() ? "職員タブに合わせる" : name + "だけにする" : "";
+  };
+  if (roster.length > 8) box.append(search, directoryResults(search, [], rows, {label: "職員", unit: "人", sync: describe}));
+  box.append(people, review);
+  const follow = filters => {
+    const id = preferred();
+    manual = !!filters && (filters.manual === true || filters.ids.length !== 1 || filters.ids[0] !== id);
+    for (const [key, field] of fields) field.checked = filters ? filters.ids.includes(key) : key === id;
+    if (search.value) {search.value = ""; search.oninput();} else describe();
+    // Scroll only the choices, keeping the active staff tab and the outer page in place.
+    const current = fields.get(filters ? filters.ids[0] : id)?.parentNode;
+    if (current && list.scrollHeight > list.clientHeight) {
+      const row = current.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+      if (row.top < bounds.top || row.bottom > bounds.bottom) list.scrollTop += row.top - bounds.top;
+    }
+  };
+  people.addEventListener("change", () => {manual = true; describe();});
+  reset.onclick = () => {
+    follow(); render();
+    fields.get(preferred())?.focus();
+  };
+  const pick = () => {
+    if (manual) return describe();
+    follow(); render();
+  };
+  return {box, ids, pick, follow, has: id => fields.has(id), manual: () => manual};
+}
+
 // A week is opt-in. Changing staff, the earliest time or the duration uses the current snapshot.
 function dayAvailability(date, selected, draft, signal) {
   const roster = hc.staff.filter(person => person.active);
@@ -129,20 +184,15 @@ function dayAvailability(date, selected, draft, signal) {
   const more = el("button", "7日間で探す", "button day-slot-range", {type: "button", hidden: date > "9999-12-25",
     "aria-controls": "day-slot-week", "aria-expanded": "false"});
   const week = el("div", null, "day-slot-week", {id: "day-slot-week", role: "group", "aria-label": "空き時間を比べる7日間"});
-  const people = el("fieldset", null, "day-slot-people", el("legend", "予定を合わせる職員"));
-  const fields = new Map(), duration = pickList([15, 30, 45, 60, 90, 120].map(n => [String(n), n + "分"]));
+  const people = slotStaffPicker(roster, selected, () => render());
+  const duration = pickList([15, 30, 45, 60, 90, 120].map(n => [String(n), n + "分"]));
   duration.value = "30";
   const after = el("input", null, "", {type: "time"}), clock = slotTimeFilter();
   const lunch = el("input", null, "", {type: "checkbox", checked: true});
   const info = el("p", null, "day-slot-status", {role: "status", tabIndex: -1, "aria-atomic": "true"});
   const choices = el("div", null, "day-slot-choices", {tabIndex: -1});
-  for (const person of roster) {
-    const field = el("input", null, "", {type: "checkbox", value: String(person.staff_id)});
-    fields.set(person.staff_id, field);
-    people.append(el("label", null, "", field, el("span", staffOptionLabel(person))));
-  }
   panel.append(el("div", null, "day-slot-heading", el("h3", dayLabel(date) + "の空き時間"), refresh, close),
-    people, el("div", null, "day-slot-params", el("label", "所要時間", "hc-field", duration),
+    people.box, el("div", null, "day-slot-params", el("label", "所要時間", "hc-field", duration),
       el("label", "開始はこの時刻以降", "hc-field", after),
       el("label", null, "hc-check", lunch, el("span", "12:00〜13:00を除く")), clock.label),
     el("div", null, "day-slot-summary", info, more), week, choices,
@@ -163,7 +213,7 @@ function dayAvailability(date, selected, draft, signal) {
     if (!open) return;
     clock.update(open);
     clear();
-    const ids = [...fields].filter(([, input]) => input.checked).map(([id]) => id);
+    const ids = people.ids();
     if (!ids.length) {info.textContent = "職員を1人以上選んでください。"; return;}
     const earliest = after.value ? slotMinute(after.value) : 0, minutes = Number(duration.value);
     if (after.validity?.badInput || !Number.isInteger(earliest)) {info.textContent = "開始時刻を分まで入力してください。"; return;}
@@ -172,7 +222,7 @@ function dayAvailability(date, selected, draft, signal) {
     const who = ids.length > 1 ? ids.length + "人に共通の" : staffLabel(ids[0]) + "の";
     const summary = slots.length ? "　" + slots.length + "件" : "はこの条件では見つかりませんでした。";
     if (compare) {
-      const availability = {actor, user, scope, ids, minutes, after: after.value, lunch: lunch.checked, fromNow: clock.input.checked};
+      const availability = {actor, user, scope, ids, manual: people.manual(), minutes, after: after.value, lunch: lunch.checked, fromNow: clock.input.checked};
       const rows = Array.from(open.keys(), day => [day, day === date ? slots : find(day)]);
       const count = daySlotWeek(week, date, rows, day => {
         if (!current()) return;
@@ -244,14 +294,13 @@ function dayAvailability(date, selected, draft, signal) {
     if (filters && (filters.actor !== actor || filters.user !== user || filters.scope !== scope)) return;
     inScope = careScopeGuard();
     toggleWeek(false);
-    const chosen = fields.get(selected()) || fields.get(hc.actor);
-    for (const [id, input] of fields) input.checked = filters ? filters.ids.includes(id) : input === chosen;
     panel.hidden = false; button.setAttribute("aria-expanded", "true");
+    people.follow(filters);
     focusReadingStart(panel, button);
     if (filters) {
       duration.value = String(filters.minutes); after.value = filters.after; lunch.checked = filters.lunch;
       clock.input.checked = filters.fromNow !== false;
-      if (filters.ids.some(id => !fields.has(id))) {
+      if (filters.ids.some(id => !people.has(id))) {
         info.textContent = "在籍状況が変わりました。職員を選び直して再取得してください。";
         return;
       }
@@ -265,7 +314,7 @@ function dayAvailability(date, selected, draft, signal) {
     if (!open || compare && open.size < 7) return load();
     render();
   };
-  panel.addEventListener("change", event => {if (event.target !== after) render();});
+  panel.addEventListener("change", event => {if (event.target !== after && event.target.type !== "search") render();});
   after.oninput = render;
   refresh.onclick = () => {if (refresh.getAttribute("aria-disabled") !== "true") return load();};
   close.onclick = () => hide(true);
@@ -275,7 +324,7 @@ function dayAvailability(date, selected, draft, signal) {
       event.preventDefault(); event.stopPropagation(); hide(true);
     }
   };
-  return {button, panel, show};
+  return {button, panel, show, pick: () => {if (current()) people.pick();}};
 }
 
 // Show alternatives in the visit editor. Inspecting a day never changes the draft.

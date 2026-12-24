@@ -1193,6 +1193,48 @@ async function checkDayAvailability() {
     assert.equal(own.querySelector('[name="end_time"]').value, "11:20");
     assert.equal(own.querySelector("form").dataset.unsaved, "true");
     assert.equal(home.actor, 1);
+    // An accepted tab change updates the candidates, including during the initial read.
+    const follow = show(1), tabs = follow.board.querySelector(".day-staff").querySelectorAll("button");
+    let respond, pendingReads = 0;
+    sandbox.api = () => new Promise(resolve => {respond = resolve; pendingReads++;});
+    const opening = follow.toggle.onclick();
+    await tabs[2].onclick();
+    respond(reply); await opening;
+    assert.deepEqual(follow.inputs.map(input => input.checked), [false, true, false]);
+    assert.match(follow.results()[0], /10:50〜11:20/);
+    await tabs[3].onclick();
+    assert.equal(follow.results().length, 0);
+    await tabs[2].onclick();
+    change(follow.inputs[0], true);
+    await tabs[1].onclick();
+    assert.deepEqual(follow.inputs.map(input => input.checked), [true, true, false], "keep a meeting's attendees");
+    assert.match(content(follow.panel.querySelector(".day-slot-chosen")), /合成職員1、合成職員2/);
+    button(follow.panel, "合成職員1だけにする").onclick();
+    assert.equal(document.activeElement, follow.inputs[0]);
+    assert.deepEqual(follow.inputs.map(input => input.checked), [true, false, false]);
+    await tabs[2].onclick();
+    button(follow.panel, "職員の予定に入力").onclick();
+    assert.equal(follow.board.querySelector(".day-staff-event").querySelector('[name="staff_id"]').value, "2");
+    assert.equal(pendingReads, 1);
+    assert.equal(home.actor, 1);
+    // Name filtering never unchecks people who move out of view.
+    const roster = Array.from({length: 10}, (_, i) => ({staff_id: i + 1, active: true, name: "職員" + (i + 1)}));
+    roster[9].kana = "あおい";
+    const chooser = run("slotStaffPicker")(roster, () => 1, () => {});
+    chooser.follow();
+    const lookup = chooser.box.querySelector(".day-slot-search");
+    const shown = () => chooser.box.querySelectorAll("label").filter(label => !label.hidden)
+      .map(label => label.querySelector("span").textContent);
+    lookup.value = "ｱｵｲ"; lookup.oninput();
+    assert.deepEqual(shown(), ["職員10"]);
+    change(chooser.box.querySelector(".day-slot-people").querySelectorAll("input")[9], true);
+    lookup.value = "該当しない名前"; lookup.oninput();
+    assert.deepEqual(shown(), []);
+    assert.deepEqual([...chooser.ids()], [1, 10]);
+    assert.match(content(chooser.box.querySelector(".day-slot-chosen")), /職員1、職員10/);
+    button(chooser.box, "検索条件をリセット").onclick();
+    assert.equal(shown().length, 10);
+    assert.deepEqual([...chooser.ids()], [1, 10]);
     // Opt-in week comparison reuses its reply for filtering. Only filters travel to another day.
     const week = show(2), next = "2026-12-25";
     const weekDays = week.panel.querySelector(".day-slot-week");

@@ -1507,6 +1507,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   // The output and the uncollected list follow the staff filter. Meetings arriving later leave them as the reader set them.
   const draw = () => {
     markStaff();
+    openings.pick();
     week?.pickStaff(who, staff.get(who) || "全員");
     output.pick(who, staff.get(who) || "全員", shownVisits());
     outstanding?.pick(who, staff.get(who) || "全員");
