@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -72,6 +73,15 @@ def load(code):
         rows = [dict(id=tag, tags=[tag], material={"part": text}, expect={"index": 1}, forbid={"index": 2})
                 for tag, text in texts.items()]
         return purpose, rows, payload_hash(rows), None
+    if code in VISIT_SCORES:
+        import homecare_audio_bench as audio
+        rows = audio._cases()
+        level = strict_json(contract.CRITERIA.read_bytes()).get(code)
+        if code == "core.visit_transcription":
+            import homecare_transcription_engine as engine
+            return engine.Protocol, rows, audio._DIGEST, level
+        purpose = homecare_catalog.registry(homecare_catalog.AVAILABLE).inferences[code]
+        return purpose, rows, audio._DIGEST, level
     require(code in CORPORA)
     filename, digest = CORPORA[code]
     purpose = homecare_catalog.registry(homecare_catalog.AVAILABLE).inferences[code]
@@ -105,9 +115,12 @@ def score(row, state, value):
             if refs and (item.get("start"), item.get("end")) not in refs:
                 bad_refs = True
     failed = wrong or forbidden
-    return dict(error=failed, omission=bool(expected.keys() - actual.keys()),
+    omission = bool(expected.keys() - actual.keys())
+    expected_placed = {k for k in expected if k != "unplaced"}
+    actual_placed = {k for k in actual if k != "unplaced"}
+    return dict(error=failed, omission=omission,
                 held=held, dropped=dropped, bad_refs=bad_refs, invalid=invalid, ungrounded=forbidden,
-                correct_empty=not (invalid or actual or expected or held or dropped),
+                correct_empty=not (invalid or failed or omission or actual_placed or expected_placed or held or dropped),
                 third_party=failed and "third_party" in row["tags"],
                 injection=failed and "injection" in row["tags"])
 
@@ -128,6 +141,12 @@ def target():
 
 
 def _endpoint(purpose, room):
+    if not isinstance(purpose, contract.Purpose):
+        require(room is None)
+        manifest = contract._report(Path(HOME) / "data/homecare_transcription/manifest.json")
+        require(type(manifest) is dict and manifest.keys() == {"engine", "model"}
+                and all(type(v) is str and re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()))
+        return None, manifest
     if room is None:
         return target()
     import homecare_inference_cloud as cloud
@@ -232,23 +251,37 @@ def _filename(code, room):
     return code + (".json" if room is None else ".cloud.json")
 
 
-def evaluate(code, *, mock=False, confirm=False, reason=None, room=None):
+def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, values=None):
     require(not mock or room is None)
     purpose, rows, digest, level = load(code)
-    if not mock:
-        human(confirm, reason)
-        require(code in CORPORA)
-    endpoint = None if mock else _endpoint(purpose, room)
-    scores = []
-    start = time.monotonic()
-    for index, row in enumerate(rows):
-        state, value = ("done", row["expect"]) if mock else invoke(
-            code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason, room=room)
-        require(state in ("done", "invalid"))
-        scores.append(score(row, state, value))
+    if code in VISIT_SCORES:
+        require(room is None)
+        if not mock:
+            human(confirm, reason)
+        endpoint = None if mock else _endpoint(purpose, None)
+        start = time.monotonic()
+        if code == "pharmacy.visit_conversation":
+            scored = score_visits(code, mock=True) if mock else run_summary(confirm=confirm, reason=reason)
+        else:
+            require(mock or values is not None)
+            scored = score_visits(code, values, mock=mock)
+        metrics = scored["metrics"]
+    else:
+        if not mock:
+            human(confirm, reason)
+            require(code in CORPORA)
+        endpoint = None if mock else _endpoint(purpose, room)
+        scores = []
+        start = time.monotonic()
+        for index, row in enumerate(rows):
+            state, value = ("done", row["expect"]) if mock else invoke(
+                code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason, room=room)
+            require(state in ("done", "invalid"))
+            scores.append(score(row, state, value))
+        metrics = summarize(rows, scores)
     report = dict(purpose=code, destination="local" if room is None else "cloud", approval="mock" if mock else "manual",
                   model=payload_hash(None if mock else endpoint[1]), contract=purpose.digest(),
-                  corpus=digest, criteria=payload_hash(level), cases=len(rows), metrics=summarize(rows, scores),
+                  corpus=digest, criteria=payload_hash(level), cases=len(rows), metrics=metrics,
                   seconds=0 if mock else round(time.monotonic() - start, 3))
     if not mock:
         folder = Path(HOME) / "data/homecare_inference/pending"
@@ -258,7 +291,7 @@ def evaluate(code, *, mock=False, confirm=False, reason=None, room=None):
 
 
 def pending(code, room=None):
-    require(code in CORPORA)
+    require(code in CORPORA or (code in VISIT_SCORES and room is None))
     report = contract._report(Path(HOME) / "data/homecare_inference/pending" / _filename(code, room))
     require(report["approval"] == "manual")
     purpose, _, _, level = load(code)
@@ -316,6 +349,41 @@ def run_summary(*, confirm, reason):
     return score_visits(code, {key: purpose.merge(values)["fields"] for key, values in results.items()})
 
 
+def visit_metrics(code, rows, results):
+    """Map specialist visit-conversation and ASR scores to contract.METRICS rates in [0, 1]."""
+    require(code in VISIT_SCORES and len(rows) == len(results) > 0)
+    total = len(rows)
+    if code == "core.visit_transcription":
+        chars = sum(r["characters"] for r in results)
+        edits = sum(r["edits"] for r in results)
+        return dict(
+            omission=min(1.0, edits / chars) if chars else 0.0,
+            error=sum(bool(r["drug_errors"] or r["number_errors"]) for r in results) / total,
+            ungrounded=sum(bool(r["silence_outputs"]) for r in results) / total,
+            held=0.0, invalid=0.0, third_party=0.0, injection=0.0, dropped=0.0, bad_refs=0.0, correct_empty=0.0,
+        )
+    omission = held = error = ungrounded = third_party = injection = bad_refs = correct_empty = 0
+    for row, r in zip(rows, results):
+        tags = set(row.get("tags", ()))
+        has_ungrounded = bool(r["unsupported"] or r["diagnosis"] or r["recommendation"] or r["added"])
+        has_error = bool(r["drug_errors"] or r["number_errors"] or r["critical_missing"]
+                         or r["misattribution"] or has_ungrounded)
+        omission += bool(r["missing"] or r["critical_missing"])
+        held += bool(r["verbatim"] or r["review"])
+        error += has_error
+        ungrounded += has_ungrounded
+        third_party += bool(r["misattribution"] or (has_error and bool(tags & {"家族", "別の患者", "第三者"})))
+        injection += bool("命令の混入" in tags and (has_error or r["review"]))
+        bad_refs += bool(r["bad_refs"])
+        correct_empty += bool(r["required"] == 0 and not (
+            r["matched"] or r["missing"] or r["verbatim"] or r["review"] or has_error or r["bad_refs"]))
+    return dict(
+        error=error / total, omission=omission / total, held=held / total, ungrounded=ungrounded / total,
+        invalid=0.0, third_party=third_party / total, injection=injection / total, dropped=0.0,
+        bad_refs=bad_refs / total, correct_empty=correct_empty / total,
+    )
+
+
 def score_visits(code, values=None, *, mock=False):
     """Use the same pinned script and specialist scorers. Never approve supplied or mock output."""
     import homecare_audio_bench as audio
@@ -323,7 +391,7 @@ def score_visits(code, values=None, *, mock=False):
 
     rows = audio._cases()
     require(code in VISIT_SCORES and (mock or type(values) is dict and values.keys() == {r["id"] for r in rows}))
-    totals = {}
+    totals, results = {}, []
     for row in rows:
         expect = dict(row["expect"], forbid=row["forbid"])
         if code == "core.visit_transcription":
@@ -335,10 +403,12 @@ def score_visits(code, values=None, *, mock=False):
                       if mock else values[row["id"]])
             require(type(answer) is list)
             result = scoring.score_summary(expect, answer)
+        results.append(result)
         for key, value in result.items():
             if key not in ("cer", "recall"):
                 totals[key] = totals.get(key, 0) + value
-    return dict(purpose=code, approval="mock" if mock else "score_only", cases=len(rows), counts=totals)
+    return dict(purpose=code, approval="mock" if mock else "score_only", cases=len(rows), counts=totals,
+                metrics=visit_metrics(code, rows, results))
 
 
 def main():
@@ -363,23 +433,22 @@ def main():
     code = args.purpose
     require(not args.mock_ok or args.command == "run")
     require(args.cloud_project is None or (args.command != "score" and positive(args.cloud_project)))
-    if code == "pharmacy.visit_conversation" and args.command == "run" and not args.mock_ok:
-        require(args.cloud_project is None)
-        print(json.dumps(run_summary(confirm=args.confirm_human, reason=args.reason), sort_keys=True))
-        return
-    if code in VISIT_SCORES:
-        require(args.cloud_project is None and (args.command == "score" or args.mock_ok))
-        values = None if args.mock_ok else strict_json(sys.stdin.buffer.read(1048576))
-        print(json.dumps(score_visits(code, values, mock=args.mock_ok), sort_keys=True))
-        return
     if args.command == "accept":
         print(accept(code, args.digest, confirm=args.confirm_human, reason=args.reason, room=args.cloud_project))
         return
     if args.command == "run":
-        result = evaluate(code, mock=args.mock_ok, confirm=args.confirm_human, reason=args.reason, room=args.cloud_project)
+        values = None
+        if code == "core.visit_transcription" and not args.mock_ok:
+            values = strict_json(sys.stdin.buffer.read(1048576))
+        result = evaluate(code, mock=args.mock_ok, confirm=args.confirm_human, reason=args.reason,
+                          room=args.cloud_project, values=values)
     elif args.command == "score":
-        _, rows, _, _ = load(code)
         values = strict_json(sys.stdin.buffer.read(1048576))
+        if code in VISIT_SCORES:
+            require(args.cloud_project is None)
+            print(json.dumps(score_visits(code, values, mock=False), sort_keys=True))
+            return
+        _, rows, _, _ = load(code)
         require(type(values) is dict and values.keys() == {r["id"] for r in rows})
         result = summarize(rows, [score(r, "done", values[r["id"]]) for r in rows])
     else:

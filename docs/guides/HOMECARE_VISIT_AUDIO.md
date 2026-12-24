@@ -97,6 +97,12 @@ INF-5の担当者と開始時刻、試行番号、負荷条件を合わせます
 
 ## 有効にする条件と止め方
 
-所有者が水準を決め、実機の測定報告を用途ごとに確認して承認した後に、導入先が明示的に有効にします。自動テストの結果だけでは使い始めません。モデル、入出力の仕様、台本、水準を変えた場合は再測定と再承認が必要です。
+所有者が `evaluation/homecare_inference_criteria.json` に水準を決め、実機の測定報告を用途ごとに確認して承認した後に、導入先が明示的に有効にします。自動テストやモック（`--mock-ok`）・`score` の結果からは承認用の報告を作れません。モデル、入出力の仕様、台本、水準を変えた場合は再測定と再承認が必要です。
+
+承認用の報告の登録は、ほかの台帳用途と同じ `mcs/homecare/eval/homecare_inference_bench.py` を使います。
+
+1. 会話の要約は `run --purpose pharmacy.visit_conversation --confirm-human --reason "<理由>"`、文字起こしは実測した文字の JSON を標準入力から渡して `run --purpose core.visit_transcription --confirm-human --reason "<理由>"` を実行し（導入先の `data/homecare_transcription/manifest.json` を照合）、`data/homecare_inference/pending/` に報告を作ります。
+2. `report --purpose <用途>` で指標とハッシュ（`digest`）を確認します。
+3. `accept --purpose <用途> --digest <確認したハッシュ> --confirm-human --reason "<理由>"` で合格基準と照合し、承認済みの報告と承認記録を `data/homecare_inference/` に保存します。
 
 最初は同意を得た少人数の訪問に限ります。下書きの採用、修正、不採用は本文を残さず件数だけ集計します。薬名や数字の取り違え、別人の発言の混入、同意の扱いの誤り、新着処理の遅れがあれば、録音と要約の利用を止めます。手入力に戻し、管理者に連絡します。原因を直し、再測定と承認を終えるまで再開しません。
