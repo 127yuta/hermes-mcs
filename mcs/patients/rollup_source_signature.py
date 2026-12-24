@@ -79,6 +79,61 @@ def _verify_artifact_schema(db):
         raise rollup_builder.RollupSourceUnverified('rollup_artifact_rowid_unverified')
 
 
+def _inline_blob_sql(column_expr: str) -> str:
+    """SQL snippet returning typeof, octet_length, and inline bytes up to 32 KiB."""
+    return (f"typeof({column_expr}),octet_length({column_expr}),"
+            f"CASE WHEN typeof({column_expr}) NOT IN ('text','blob') THEN {column_expr} "
+            f"WHEN octet_length({column_expr})<=32768 THEN CAST({column_expr} AS BLOB) END")
+
+
+def _hash_sqlite_bytes(db, table, field, rowid, size, inline, digest, *,
+                       verify_utf8, encoding_error, truncated_error,
+                       unavailable_error, deadline=None):
+    """Feed one TEXT/BLOB column into ``digest`` from inline bytes or incremental blobopen."""
+    if not callable(getattr(db, 'blobopen', None)):
+        raise rollup_builder.RollupSourceUnverified(unavailable_error)
+    if size is not None and (type(size) is not int or size < 0):
+        raise rollup_builder.RollupSourceUnverified(unavailable_error)
+    if inline is not None:
+        if size is None or not isinstance(inline, bytes) or len(inline) != size:
+            raise rollup_builder.RollupSourceUnverified(truncated_error)
+        if verify_utf8:
+            try:
+                inline.decode('utf-8', 'strict')
+            except UnicodeError:
+                if encoding_error is None:
+                    raise
+                raise rollup_builder.RollupSourceUnverified(encoding_error) from None
+        digest.update(inline)
+        return
+    decoder = codecs.getincrementaldecoder('utf-8')('strict') if verify_utf8 else None
+    try:
+        with db.blobopen(table, field, rowid, readonly=True) as blob:
+            if size is None:
+                while chunk := blob.read(32768):
+                    rollup_source_pages._check_deadline(deadline)
+                    if decoder is not None:
+                        decoder.decode(chunk, final=False)
+                    digest.update(chunk)
+            else:
+                remaining = size
+                while remaining:
+                    rollup_source_pages._check_deadline(deadline)
+                    chunk = blob.read(min(32768, remaining))
+                    if not chunk or len(chunk) > remaining:
+                        raise rollup_builder.RollupSourceUnverified(truncated_error)
+                    if decoder is not None:
+                        decoder.decode(chunk, final=False)
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+            if decoder is not None:
+                decoder.decode(b'', final=True)
+    except UnicodeError:
+        if encoding_error is None:
+            raise
+        raise rollup_builder.RollupSourceUnverified(encoding_error) from None
+
+
 def _extraction_source_signature(db, project_id, *, deadline=None, shared=None):
     """Bind extraction rows without materializing large TEXT/BLOB columns."""
     shared = {} if shared is None else shared
@@ -89,90 +144,92 @@ def _extraction_source_signature(db, project_id, *, deadline=None, shared=None):
         raise rollup_builder.RollupSourceUnverified('rollup_text_factory_unverified')
     digest = hashlib.sha256()
     fields = ('content', 'model', 'meta')
-    selected = ','.join(
-        f"typeof(a.{field}),octet_length(a.{field}),"
-        f"CASE WHEN typeof(a.{field}) NOT IN ('text','blob') THEN a.{field} END"
-        for field in fields)
-    # CROSS JOIN fixes the order (the patient's messages first): left to the
-    # planner, every patient walked all extraction rows of the whole ledger.
-    for row in db.execute(f"""
-        SELECT a.artifact_id,a.message_id,a.project_id,a.kind,{selected},a._rowid_
-        FROM messages m CROSS JOIN artifacts a ON a.message_id=m.message_id
-        WHERE m.project_id=? AND a.kind IN
-          ('extract_v1','extract_llm','canonical_projection','semantic_facts_v4')
-        ORDER BY a.artifact_id
-    """, (project_id,)):
+    selected = ','.join(_inline_blob_sql(f'a.{field}') for field in fields)
+    # Two-stage lookup: sort only artifact_ids on covering indexes so ORDER BY
+    # never spills inline column payloads into a temporary B-tree.
+    artifact_ids = [
+        row[0] for row in db.execute("""
+            SELECT a.artifact_id
+            FROM messages m CROSS JOIN artifacts a ON a.message_id=m.message_id
+            WHERE m.project_id=? AND a.kind IN
+              ('extract_v1','extract_llm','canonical_projection','semantic_facts_v4')
+            ORDER BY a.artifact_id
+        """, (project_id,))
+    ]
+    for start in range(0, len(artifact_ids), 250):
         rollup_source_pages._check_deadline(deadline)
-        if type(row[0]) is not int or row[0] != row[-1]:
+        batch = artifact_ids[start:start + 250]
+        if any(type(aid) is not int for aid in batch):
             raise rollup_builder.RollupSourceUnverified('rollup_artifact_rowid_unverified')
-        for value in row[:4]:
-            if value is None:
-                tag, encoded = b'n', b''
-            elif isinstance(value, bytes):
-                tag, encoded = b'b', value
-            elif isinstance(value, str):
-                tag, encoded = b's', value.encode('utf-8', 'surrogatepass')
-            else:
-                tag, encoded = b'v', repr(value).encode('ascii')
-            digest.update(tag)
-            digest.update(len(encoded).to_bytes(8, 'big'))
-            digest.update(encoded)
-        for offset, field in enumerate(fields):
-            kind, size, value = row[4 + 3 * offset:7 + 3 * offset]
-            if isinstance(kind, bytes):
-                kind = kind.decode('ascii')
-            if kind in ('text', 'blob'):
-                if (type(size) is not int or size < 0
-                        or not callable(getattr(db, 'blobopen', None))):
-                    raise rollup_builder.RollupSourceUnverified('rollup_artifact_blob_unavailable')
-                tag = b'b' if kind == 'blob' or db.text_factory is bytes else b's'
-                digest.update(tag)
-                digest.update(size.to_bytes(8, 'big'))
-                decoder = codecs.getincrementaldecoder('utf-8')('strict') if tag == b's' else None
-                remaining = size
-                try:
-                    with db.blobopen('artifacts', field, row[0], readonly=True) as blob:
-                        while remaining:
-                            rollup_source_pages._check_deadline(deadline)
-                            chunk = blob.read(min(32768, remaining))
-                            if not chunk or len(chunk) > remaining:
-                                raise rollup_builder.RollupSourceUnverified('rollup_artifact_blob_truncated')
-                            if decoder is not None:
-                                decoder.decode(chunk, final=False)
-                            digest.update(chunk)
-                            remaining -= len(chunk)
-                        if decoder is not None:
-                            decoder.decode(b'', final=True)
-                except UnicodeError:
-                    raise rollup_builder.RollupSourceUnverified('rollup_artifact_encoding_unverified') from None
-            else:
-                tag, encoded = ((b'n', b'') if value is None else
-                                (b'v', repr(value).encode('ascii')))
-                digest.update(tag)
-                digest.update(len(encoded).to_bytes(8, 'big'))
-                digest.update(encoded)
+        placeholders = ','.join('?' * len(batch))
+        seen = 0
+        with contextlib.closing(db.execute(
+            f"SELECT a.artifact_id,a.message_id,a.project_id,a.kind,{selected},a._rowid_ "
+            f"FROM artifacts a WHERE a.artifact_id IN ({placeholders}) ORDER BY a.artifact_id",
+            batch,
+        )) as rows:
+            for row in rows:
+                rollup_source_pages._check_deadline(deadline)
+                if seen >= len(batch) or type(row[0]) is not int or row[0] != row[-1] or row[0] != batch[seen]:
+                    raise rollup_builder.RollupSourceUnverified('rollup_artifact_rowid_unverified')
+                seen += 1
+                for value in row[:4]:
+                    if value is None:
+                        tag, encoded = b'n', b''
+                    elif isinstance(value, bytes):
+                        tag, encoded = b'b', value
+                    elif isinstance(value, str):
+                        tag, encoded = b's', value.encode('utf-8', 'surrogatepass')
+                    else:
+                        tag, encoded = b'v', repr(value).encode('ascii')
+                    digest.update(tag)
+                    digest.update(len(encoded).to_bytes(8, 'big'))
+                    digest.update(encoded)
+                for offset, field in enumerate(fields):
+                    kind, size, value = row[4 + 3 * offset:7 + 3 * offset]
+                    if isinstance(kind, bytes):
+                        kind = kind.decode('ascii')
+                    if kind in ('text', 'blob'):
+                        if (type(size) is not int or size < 0
+                                or not callable(getattr(db, 'blobopen', None))):
+                            raise rollup_builder.RollupSourceUnverified('rollup_artifact_blob_unavailable')
+                        tag = b'b' if kind == 'blob' or db.text_factory is bytes else b's'
+                        digest.update(tag)
+                        digest.update(size.to_bytes(8, 'big'))
+                        _hash_sqlite_bytes(
+                            db, 'artifacts', field, row[0], size, value, digest,
+                            verify_utf8=(tag == b's'),
+                            encoding_error='rollup_artifact_encoding_unverified',
+                            truncated_error='rollup_artifact_blob_truncated',
+                            unavailable_error='rollup_artifact_blob_unavailable',
+                            deadline=deadline,
+                        )
+                    else:
+                        tag, encoded = ((b'n', b'') if value is None else
+                                        (b'v', repr(value).encode('ascii')))
+                        digest.update(tag)
+                        digest.update(len(encoded).to_bytes(8, 'big'))
+                        digest.update(encoded)
+        if seen != len(batch):
+            raise rollup_builder.RollupSourceUnverified('rollup_artifact_rowid_unverified')
     return digest.hexdigest()
 
 
-def _body_source_fingerprint(db, rowid, body_type, *, deadline=None):
+def _body_source_fingerprint(db, rowid, body_type, *, size=None, inline=None, deadline=None):
     """Hash one SQLite body in bounded byte chunks on the borrowed snapshot."""
     digest = hashlib.sha256()
     if body_type == 'null':
         digest.update(b'n')
     elif body_type == 'text':
         digest.update(b's')
-        if not callable(getattr(db, 'blobopen', None)):
-            raise rollup_builder.RollupSourceUnverified('rollup_blob_read_unavailable')
-        decoder = codecs.getincrementaldecoder('utf-8')('strict')
-        try:
-            with db.blobopen('messages', 'body_text', rowid, readonly=True) as body:
-                while chunk := body.read(32768):
-                    rollup_source_pages._check_deadline(deadline)
-                    decoder.decode(chunk, final=False)
-                    digest.update(chunk)
-                decoder.decode(b'', final=True)
-        except UnicodeError:
-            raise rollup_builder.RollupSourceUnverified('rollup_body_encoding_unverified') from None
+        _hash_sqlite_bytes(
+            db, 'messages', 'body_text', rowid, size, inline, digest,
+            verify_utf8=True,
+            encoding_error='rollup_body_encoding_unverified',
+            truncated_error='rollup_body_blob_truncated',
+            unavailable_error='rollup_blob_read_unavailable',
+            deadline=deadline,
+        )
     else:
         raise rollup_builder.RollupSourceUnverified('rollup_body_type_unverified')
     return digest.hexdigest()
@@ -216,11 +273,18 @@ def _message_source_signature_snapshot(db, project_id, now, *, deadline=None, sh
         m.parent_id, m.body_state, typeof(m.body_text),
         CASE WHEN m.body_text='' THEN 1 ELSE 0 END,
         (SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r WHERE r.message_id=m.message_id),
-        m.updated_seen
+        m.updated_seen,
+        octet_length(m.body_text),
+        CASE WHEN typeof(m.body_text)='text' AND octet_length(m.body_text)<=32768
+             THEN CAST(m.body_text AS BLOB) END
       FROM messages m WHERE m.project_id=? ORDER BY m.posted_at_ts DESC, m.message_id DESC
     """, (project_id,)):
         rollup_source_pages._check_deadline(deadline)
-        rows.append((*row[:4], _body_source_fingerprint(db, row[4], row[12], deadline=deadline), *row[5:]))
+        rows.append((
+            *row[:4],
+            _body_source_fingerprint(db, row[4], row[12], size=row[16], inline=row[17], deadline=deadline),
+            *row[5:16],
+        ))
     empty_proofs = rollup_source_pages._empty_body_proofs(db, project_id, html_available=shared["html_available"],
                                                            deadline=deadline)
     empty_sources = [(r[0], empty_proofs.get(r[0], False))
@@ -287,9 +351,7 @@ def _publication_source_signature(db, project_id, *, deadline=None):
                                       or field.lower() in ('rowid', 'oid', '_rowid_') for field in columns)):
             raise rollup_builder.RollupSourceUnverified('rollup_publication_schema_unverified')
         digest.update(definition.encode('utf-8') + b'\0')
-        selected = ','.join(f'typeof("{field}"),octet_length("{field}"),'
-                            f'CASE WHEN typeof("{field}") NOT IN (\'text\',\'blob\') THEN "{field}" END'
-                            for field in columns)
+        selected = ','.join(_inline_blob_sql(f'"{field}"') for field in columns)
         with contextlib.closing(db.execute(
                 f'SELECT _rowid_,{selected} FROM {table} WHERE {scope} ORDER BY _rowid_', params)) as rows:
             for row in rows:
@@ -308,20 +370,14 @@ def _publication_source_signature(db, project_id, *, deadline=None):
                     if (type(size) is not int or size < 0 or not callable(getattr(db, 'blobopen', None))):
                         raise rollup_builder.RollupSourceUnverified('rollup_publication_blob_unavailable')
                     digest.update(size.to_bytes(8, 'big'))
-                    decoder = codecs.getincrementaldecoder('utf-8')('strict') if kind == 'text' else None
-                    with db.blobopen(table, field, row[0], readonly=True) as blob:
-                        remaining = size
-                        while remaining:
-                            rollup_source_pages._check_deadline(deadline)
-                            chunk = blob.read(min(32768, remaining))
-                            if not chunk or len(chunk) > remaining:
-                                raise rollup_builder.RollupSourceUnverified('rollup_publication_blob_truncated')
-                            if decoder is not None:
-                                decoder.decode(chunk, final=False)
-                            digest.update(chunk)
-                            remaining -= len(chunk)
-                        if decoder is not None:
-                            decoder.decode(b'', final=True)
+                    _hash_sqlite_bytes(
+                        db, table, field, row[0], size, value, digest,
+                        verify_utf8=(kind == 'text'),
+                        encoding_error=None,
+                        truncated_error='rollup_publication_blob_truncated',
+                        unavailable_error='rollup_publication_blob_unavailable',
+                        deadline=deadline,
+                    )
         digest.update(b'end\0')
     rollup_source_pages._check_deadline(deadline)
     return digest.hexdigest()
