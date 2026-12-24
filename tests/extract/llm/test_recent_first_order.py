@@ -1,13 +1,17 @@
-"""Rebuild order: every patient's last 30 days first, then patient by patient (fully synthetic).
+"""Selection order: every patient's last 30 days first, then patient by patient (fully synthetic).
 
-Only the order moves: each case also pins that no post is skipped or selected twice."""
+The archive and released-hold classes stay outside that band, on the local query and the cloud walk
+alike. Only the order moves: each case also pins that no post is skipped or selected twice."""
 from contextlib import nullcontext
+import json
 from types import SimpleNamespace
 
 import pytest
 
 import extract_llm_qc
 import extract_llm_selection as selection
+from extract_llm_source_contract import UPGRADE_KIND
+from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger
 from mcs_contract import Message
 
@@ -17,9 +21,13 @@ EDGE = NOW - 30 * DAY
 # (message, patient, posted): patient 1 is the most recently active, patient 3 is archived.
 POSTS = [(1, 1, NOW - DAY), (2, 1, EDGE), (3, 1, EDGE - 1), (4, 1, NOW - 200 * DAY), (5, 1, None),
          (6, 2, NOW - 2 * DAY), (7, 2, NOW - 100 * DAY), (8, 2, None),
-         (9, 3, NOW - 3 * DAY), (10, 3, NOW - 90 * DAY)]
-CLOUD_ORDER = [1, 2, 6, 9, 3, 4, 5, 7, 8, 10]
-OLDEST_ORDER = [5, 4, 3, 2, 1, 8, 7, 6, 10, 9]
+         (9, 3, NOW - 3 * DAY), (10, 3, NOW - 90 * DAY),
+         (11, 2, NOW - 5 * DAY), (12, 1, NOW - 50 * DAY), (13, 3, NOW - 4 * DAY)]
+RELEASED = (11, 12, 13)     # automatic holds of older code, released by an update
+# active (recent, history), active released holds (recent, history), then the archived patient's
+ACTIVE, ARCHIVED = [1, 2, 6, 3, 4, 5, 7, 8, 11, 12], [9, 10, 13]
+ORDER = ACTIVE + ARCHIVED
+OLDEST_ACTIVE, OLDEST_ARCHIVED = [5, 4, 3, 2, 1, 8, 7, 6, 12, 11], [10, 9, 13]
 
 
 @pytest.fixture
@@ -57,6 +65,15 @@ def env(tmp_path, monkeypatch):
         for pid in (1, 2, 3):
             led.db.execute("INSERT OR IGNORE INTO patients(project_id) VALUES(?)", (pid,))
         led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
+    patients = {mid: pid for mid, pid, _posted in POSTS}
+    for mid in RELEASED:
+        chash = led.db.execute("SELECT content_hash FROM messages WHERE message_id=?", (mid,)).fetchone()[0]
+        prior = led.artifact_add(selection.KIND, "{}", project_id=patients[mid], message_id=mid,
+                                 meta={"hash": chash, "extract_version": selection.EXTRACT_VERSION - 1})
+        led.artifact_add(UPGRADE_KIND, json.dumps({
+            "state": "held_prior", "reason": "protected_loss", "hash": chash, "prior_artifact_id": prior,
+            "target_version": selection.EXTRACT_VERSION, "contract": "older-code"}),
+            project_id=patients[mid], message_id=mid, meta={VERSION_KEY: CURRENT_VERSION})
     yield led, clock
     led.close()
 
@@ -66,14 +83,19 @@ def _local(led, *, limit=50, oldest_first=False):
     return [row["message_id"] for row in rows]
 
 
-def _cloud(led, clock, *, limit=50, oldest_first=False, budget=600):
-    rows, _fresh = selection._select_pending(led, limit, None, None, oldest_first, cloud_only=True,
-                                             prioritize_patients=True, deadline=clock.mono + budget)
+def _cloud(led, clock, *, limit=50, oldest_first=False, archived_first=False, budget=600):
+    # without a budget the same selection runs as one query instead of the resumable walk
+    rows, _fresh = selection._select_pending(
+        led, limit, None, None, oldest_first, archived_first=archived_first, cloud_only=True,
+        prioritize_patients=True, **({} if budget is None else {"deadline": clock.mono + budget}))
     return [row["message_id"] for row in rows]
 
 
 def _drain(led, clock, *, budget=600, between=lambda: None):
-    """Consume the walk one unit per pass, as the cloud worker does -> (order, expired passes)."""
+    """Select one post per pass and drop it from the walk -> (order, expired passes).
+
+    The cloud runner selects up to 64 posts per unit; one at a time puts a pass boundary,
+    and so a resume, after every post."""
     order, expired = [], 0
     for _ in range(100):
         try:
@@ -94,9 +116,9 @@ def _drain(led, clock, *, budget=600, between=lambda: None):
 
 def test_local_selection_takes_every_patients_recent_posts_before_any_history(env):
     led, _clock = env
-    # the edge itself is recent; undated posts stay behind their own patient's history,
-    # and an archived patient still waits behind every active one
-    assert _local(led) == [1, 2, 6, 3, 4, 5, 7, 8, 9, 10]
+    # the edge itself is recent; undated posts stay behind their own patient's history;
+    # released holds and archived patients still wait behind the classes ahead of them
+    assert _local(led) == ORDER
     assert _local(led, limit=3) == [1, 2, 6]
 
 
@@ -104,14 +126,25 @@ def test_local_selection_takes_every_patients_recent_posts_before_any_history(en
 def test_cloud_walk_takes_every_patients_recent_posts_before_any_history(env, monkeypatch, page):
     led, clock = env
     monkeypatch.setattr(selection, "_CLOUD_PRIORITY_PAGE", page)
-    assert _cloud(led, clock) == CLOUD_ORDER
-    assert clock.receipts == CLOUD_ORDER                     # each post is checked once
+    assert _cloud(led, clock) == ORDER
+    assert clock.receipts == ORDER                           # each post is checked once
+
+
+@pytest.mark.parametrize("archived_first", [False, True])
+@pytest.mark.parametrize("oldest_first", [False, True])
+def test_the_cloud_walk_and_the_single_query_agree(env, oldest_first, archived_first):
+    led, clock = env
+    active, archived = (OLDEST_ACTIVE, OLDEST_ARCHIVED) if oldest_first else (ACTIVE, ARCHIVED)
+    expected = archived + active if archived_first else active + archived
+    turn = {"oldest_first": oldest_first, "archived_first": archived_first}
+    assert _cloud(led, clock, **turn) == expected
+    assert _cloud(led, clock, **turn, budget=None) == expected
 
 
 def test_oldest_first_turn_has_no_recent_band(env):
     led, clock = env
-    assert _local(led, oldest_first=True) == OLDEST_ORDER
-    assert _cloud(led, clock, oldest_first=True) == OLDEST_ORDER
+    assert _local(led, oldest_first=True) == OLDEST_ACTIVE + OLDEST_ARCHIVED
+    assert _cloud(led, clock, oldest_first=True) == OLDEST_ACTIVE + OLDEST_ARCHIVED
 
 
 def test_interrupted_cloud_walk_resumes_without_skipping_or_repeating(env, monkeypatch):
@@ -120,7 +153,7 @@ def test_interrupted_cloud_walk_resumes_without_skipping_or_repeating(env, monke
     # every third receipt check outlasts its pass, in the recent band and in the history alike
     clock.cost = lambda count: 10.0 if count % 3 == 0 else 0.0
     order, expired = _drain(led, clock, budget=5)
-    assert order == CLOUD_ORDER and expired >= 3
+    assert order == ORDER and expired >= 3
 
 
 def test_the_recent_edge_stays_fixed_while_one_walk_runs(env):
@@ -129,14 +162,4 @@ def test_the_recent_edge_stays_fixed_while_one_walk_runs(env):
     def two_days_pass():
         clock.now += 2 * DAY
 
-    assert _drain(led, clock, between=two_days_pass)[0] == CLOUD_ORDER
-
-
-def test_a_saved_walk_without_the_recent_edge_is_rebuilt(env):
-    led, clock = env
-    assert _cloud(led, clock, limit=1) == [1]
-    old = led._cloud_priority_progress
-    del old["recent_since"]
-    old.update(phase=3, ready=[])
-    assert _cloud(led, clock) == CLOUD_ORDER
-    assert led._cloud_priority_progress is not old
+    assert _drain(led, clock, between=two_days_pass)[0] == ORDER

@@ -889,9 +889,9 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # gets a fresh v2 budget. Callers take DESC (newest first) so
     # a missed arrival is not stuck behind the whole backlog; claim
     # leases keep concurrent callers off each other's rows. With patient
-    # priority every patient's recent posts come first, then each patient's
-    # history in turn. oldest_first (ASC) remains for callers that must walk
-    # the tail, and has no recent band.
+    # priority, each archive/hold class takes every patient's recent posts
+    # first, then each patient's history in turn. oldest_first (ASC) remains
+    # for callers that must walk the tail, and has no recent band.
     order = "ASC" if oldest_first else "DESC"
     recent_first = prioritize_patients and not oldest_first
     # Canonical fact source closes legacy inference; conversion cohorts
@@ -1027,7 +1027,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                     _cloud_priority_identity(ledger.db, cfg, admitted_ids, shard,
                                              oldest_first, archived_first, fair_oldest))
         state = getattr(owner, '_cloud_priority_progress', None)
-        if not isinstance(state, dict) or state.get('identity') != identity or 'recent_since' not in state:
+        if not isinstance(state, dict) or state.get('identity') != identity:
             upper = ledger.db.execute('SELECT message_id FROM messages ORDER BY message_id DESC LIMIT 1').fetchone()
             state = {'identity': identity, 'upper': upper[0] if upper else None, 'after': None,
                      'maxima': {}, 'ordered': None, 'phase': 0, 'position': 0, 'message_after': None, 'ready': [],
@@ -1067,11 +1067,11 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 if time.monotonic() >= deadline:
                     raise _CloudSelectionIncomplete('deadline')
 
-        # Newest first, every patient's recent posts are walked before anyone's history.
-        # Within each, a class walks its update-released holds after its other rows.
-        phases = [(recent, archived, rehold) for recent in ((True, False) if recent_first else (None,))
-                  for archived in ((True, False) if archived_first else (False, True))
-                  for rehold in (False, True)]
+        # Each class walks its update-released holds after its other rows, as the SQL walk
+        # below does. Newest first, every patient's recent posts lead within each of those.
+        phases = [(archived, rehold, recent) for archived in ((True, False) if archived_first else (False, True))
+                  for rehold in (False, True)
+                  for recent in ((True, False) if recent_first else (None,))]
         state['phase_count'] = len(phases)
         held = _cloud_priority_held(owner, identity)
         selected, ready = [], []
@@ -1097,7 +1097,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 state['position'] = 0
                 state['message_after'] = None
                 continue
-            recent, archived, rehold = phases[state['phase']]
+            archived, rehold, recent = phases[state['phase']]
             pid = state['ordered'][state['position']]
             scope, params = '', [pid, state['upper']]
             if recent is not None:
