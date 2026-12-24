@@ -9,6 +9,7 @@ import time
 
 import homecare_auth
 import homecare_document_context as context
+import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_records as records
 import homecare_states as states
@@ -114,7 +115,7 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
 # ---- 訂正と取り下げ ----
 
 def start_correction_tx(db, registry, document_id, reason, *, expected_version, actor, allowed=None, today=None):
-    """訂正を始める。最新の確定版の値と束縛を下書きへ写し、確定版は残す。"""
+    """訂正を始める。最新の確定版の値と束縛を下書きへ写し、確定版は残す。その文書で動いている生成は無効にする。"""
     row, _schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     records.require_same_version(row, expected_version)
     if not states.allows(states.DOCUMENT, row["status"], "correcting"):
@@ -123,8 +124,9 @@ def start_correction_tx(db, registry, document_id, reason, *, expected_version, 
     reason = records.text_field({"reason": reason}, bad, "reason", 200, required=True)
     if bad:
         raise records.InvalidFields(bad)
-    latest = documents.latest_row(db, row)
-    _update(db, row, time.time(), status="correcting", draft_json=latest["values_json"],
+    latest, now = documents.latest_row(db, row), time.time()
+    pipeline.retire_running_tx(db, document_id, now)
+    _update(db, row, now, status="correcting", draft_json=latest["values_json"],
             binding_json=latest["binding_json"], correction_reason=reason)
     _audit_status(db, actor, "document.correct", row, "correcting")
     return documents.get(db, registry, document_id, allowed=allowed, today=today)

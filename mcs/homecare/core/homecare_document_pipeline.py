@@ -96,8 +96,14 @@ def _require_idle(db, document_id, now):
         raise Conflict("generation_running")
 
 
+def _require_unchanged(db, row):
+    # 読取りの後に確定と訂正の開始が挟まると、その前に読んだ材料の生成が、訂正の下書きへ届いてしまう。
+    if documents.row(db, row["document_id"])["version"] != row["version"]:
+        raise Conflict("version_conflict")
+
+
 def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT):
-    """生成を始める。根拠を固定し、束縛を running として保存する。"""
+    """生成を始める。根拠を固定し、束縛を running として保存する。読取りの後に文書が変わっていれば拒む。"""
     _outside_transaction(db)
     now = time.time() if now is None else now
     with homecare_store.read_snapshot(db):
@@ -124,6 +130,7 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
                    (now, now))
         db.execute("DELETE FROM document_sessions WHERE state<>'running' AND opened_at<?", (now - SESSION_RETENTION,))
         _require_idle(db, document_id, now)
+        _require_unchanged(db, row)
         db.execute("INSERT INTO document_sessions(session_id,document_id,actor_staff_id,state,binding_json,opened_at,"
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
                    (session.session_id, document_id, actor, documents.dump_binding(session, reading.evidence),
@@ -145,6 +152,13 @@ def _own_session(db, session_id, actor):
 def _end(db, session_id, state, now):
     db.execute("UPDATE document_sessions SET state=?,ended_at=? WHERE session_id=? AND state='running'",
                (state, now, session_id))
+
+
+def retire_running_tx(db, document_id, now):
+    """訂正の開始が呼ぶ。その文書で動いている生成を stale にして、確定の前や、やめた訂正の中で始めた生成の
+    結果を、新しい訂正の下書きへ入れさせない。呼出し側の transaction の中で動く。"""
+    db.execute("UPDATE document_sessions SET state='stale',ended_at=? WHERE document_id=? AND state='running'",
+               (now, document_id))
 
 
 def _rule_values(registry, row, schema, items, values):

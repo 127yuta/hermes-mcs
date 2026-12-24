@@ -217,6 +217,34 @@ def test_a_start_that_loses_the_race_while_collecting_is_refused(world):
     assert states(db) == ["running"]
 
 
+def test_a_start_that_spans_a_correction_while_collecting_is_refused(world):
+    """読取りの後に文書が確定されて訂正が始まっていれば、保存の時点で拒む。訂正の開始は、まだ保存されていない
+    生成を無効にできない。"""
+    db, actor, _visit, document_id = world
+    save(db, actor, document_id, {"memo": "確定した所見"})
+    draft = generate(db, actor, document_id)["document"]
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
+
+    def racing(own, reading):
+        other = homecare_store.connect(path, REGISTRY.modules)
+        try:
+            with homecare_store.transaction(other):
+                confirmed = lifecycle.confirm_tx(other, REGISTRY, document_id, expected_version=draft["version"],
+                                                 expected_digest=draft["digest"], actor=actor)
+                lifecycle.start_correction_tx(other, REGISTRY, document_id, "合成の理由",
+                                              expected_version=confirmed["version"], actor=actor)
+        finally:
+            other.close()
+        return collect(own, reading)
+
+    with pytest.raises(Conflict, match="version_conflict"):
+        begin(db, actor, document_id, registry=registry_with(collect=racing), now=NOW + 120)
+    correcting = get(db, document_id)
+    assert states(db) == ["closed"] and (correcting["status"], correcting["version"]) == ("correcting", 5)
+    # 読み直して始めれば通る。
+    assert generate(db, actor, document_id, now=NOW + 180)["document"]["version"] == 6
+
+
 def test_a_cancelled_generations_result_is_discarded(world):
     db, actor, _visit, document_id = world
     before = get(db, document_id)
@@ -393,6 +421,31 @@ def test_a_document_under_correction_is_written_like_a_draft(world):
         again = documents.open_draft_tx(
             db, REGISTRY, ContextRequest(visit["patient_id"], "nursing.note", 1, visit_id=visit["visit_id"]), actor=actor)
     assert again["document_id"] == document_id
+
+
+def test_a_generation_begun_before_a_correction_does_not_reach_its_draft(world):
+    """確定の前や、やめた訂正の中で始めた生成の結果は、後から始めた訂正の下書きに入らない。"""
+    db, actor, _visit, document_id = world
+    save(db, actor, document_id, {"memo": "確定した所見"})
+    draft = generate(db, actor, document_id)["document"]
+    early = begin(db, actor, document_id, now=NOW + 120)  # 確定の前に始めて、まだ終わっていない
+    with homecare_store.transaction(db):
+        confirmed = lifecycle.confirm_tx(db, REGISTRY, document_id, expected_version=draft["version"],
+                                         expected_digest=draft["digest"], actor=actor)
+        correcting = lifecycle.start_correction_tx(db, REGISTRY, document_id, "合成の理由",
+                                                   expected_version=confirmed["version"], actor=actor)
+    reject(lambda: finish(db, actor, early, now=NOW + 180), "session_closed")
+    assert states(db) == ["closed", "stale"] and get(db, document_id) == correcting
+    # 無効にした生成は、訂正の中の次の生成を待たせない。
+    regenerated = generate(db, actor, document_id, now=NOW + 240)["document"]
+    late = begin(db, actor, document_id, now=NOW + 300)  # 訂正の中で始めて、まだ終わっていない
+    with homecare_store.transaction(db):
+        back = lifecycle.cancel_correction_tx(db, REGISTRY, document_id, expected_version=regenerated["version"],
+                                              actor=actor)
+        again = lifecycle.start_correction_tx(db, REGISTRY, document_id, "合成の理由", expected_version=back["version"],
+                                              actor=actor)
+    reject(lambda: finish(db, actor, late, now=NOW + 360), "session_closed")
+    assert states(db) == ["closed", "stale", "closed", "stale"] and get(db, document_id) == again
 
 
 def test_a_kind_without_a_drafter_is_refused(world):
