@@ -24,24 +24,55 @@ function showDispensingBoard(options = {}) {
     return select;
   };
   const filter = choose([["", "進行中"], ...Object.entries(steps), ["ready", "完了"], ["cancelled", "取消済み"]]);
-  const due = input("date"), list = el("div"), detail = el("section", null, "dispensing-detail", {"aria-label": "指図の詳細"});
+  const dueOn = input("date"), list = el("div"), detail = el("section", null, "dispensing-detail", {"aria-label": "指図の詳細"});
   const status = el("p", null, "hc-quiet", {role: "status"});
-  let generation = 0, selection = 0, offset = 0, origin = null;
+  const entries = new Map();
+  let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
   const state = row => row.status === "cancelled" ? "取消済み" : row.voided ? "処方が取り消されました" :
     row.changed ? "処方の内容が変わりました" :
     row.status === "ready" ? "セット完了" : steps[row.step] + (row.started ? "・作業中" : "");
   const subject = row => row.patient_name + "（患者ID " + row.patient_id + "）";
+  // The board and the detail lead with the person and what needs attention; caption() keeps every fact in one printed line.
+  const flags = {urgent: "urgent", high: "warn"};
+  const flag = row => flags[row.priority] ? chip(priorities[row.priority], flags[row.priority]) : null;
+  const tone = row => row.status === "cancelled" ? "muted" : row.voided || row.changed ? "warn" :
+    row.status === "ready" ? "done" : row.started ? "info" : "";
+  const line = (cls, ...parts) => parts.some(Boolean) ? el("span", null, cls, ...parts.filter(Boolean)) : null;
+  const due = (row, label = "") => {
+    const today = siteToday(), open = row.status === "open";
+    return line("dispensing-line", row.due_on && label + dayLabel(row.due_on), open && row.due_on && row.due_on < today &&
+      chip("予定日を過ぎています", "warn"), open && row.due_on === today && chip("今日", "info"));
+  };
+  function entry(row) {
+    const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => {origin = open; show(row.order_id);}},
+      line("dispensing-line", el("strong", row.patient_name), flag(row)),
+      line("dispensing-line", tone(row) && chip(tone(row) === "info" ? "作業中" : state(row), tone(row)),
+        row.assignee && staffLabel(row.assignee)),
+      due(row, "配達 "),
+      line("dispensing-line dispensing-facts", ...[kinds[row.kind], dayLabel(row.issued_on) + " 交付", "患者ID " + row.patient_id,
+        "指図 " + row.order_id, row.visit_id && "訪問ID " + row.visit_id].filter(Boolean).map(text => el("span", text))));
+    entries.set(row.order_id, open);
+    return open;
+  }
+  function mark() {
+    for (const [id, node] of entries) {
+      if (id === shown) node.setAttribute("aria-current", "true"); else node.removeAttribute("aria-current");
+    }
+  }
   const caption = row => [subject(row), row.issued_on + " 交付", kinds[row.kind], priorities[row.priority],
     row.visit_id && "訪問ID " + row.visit_id, row.due_on && "配達 " + row.due_on,
     state(row), row.assignee && "担当 " + staffLabel(row.assignee),
     "指図 " + row.order_id].filter(Boolean).join(" ・ ");
   function close() {
+    const back = origin?.isConnected ? origin : entries.get(shown) || filter;
     ++selection;
+    shown = null;
+    mark();
     detail.replaceChildren();
-    (origin?.isConnected ? origin : filter).focus();
+    back.focus();
   }
   function panel(title, ...nodes) {
-    const heading = el("h2", title, "", {tabIndex: -1});
+    const heading = el("h2", null, "", {tabIndex: -1}, title);
     detail.replaceChildren(heading, button("一覧に戻る", close), ...nodes);
     heading.focus();
   }
@@ -49,8 +80,9 @@ function showDispensingBoard(options = {}) {
     const turn = ++generation, key = filter.value;
     const params = {status: Object.hasOwn(steps, key) ? "open" : key || "open", offset};
     if (Object.hasOwn(steps, key)) params.step = key;
-    if (due.value) params.due_on = due.value;
+    if (dueOn.value) params.due_on = dueOn.value;
     list.replaceChildren();
+    entries.clear();
     status.textContent = "指図を読み込んでいます…";
     try {
       const data = await api("hc/pharmacy/dispensing.board", params);
@@ -58,27 +90,25 @@ function showDispensingBoard(options = {}) {
       const rows = data.items.filter(row => scopeAllowsPatient(row.patient_id));
       const columns = el("div", null, "dispensing-columns");
       for (const [step, name] of Object.entries(steps)) {
-        const entries = rows.filter(row => row.step === step);
-        if (!entries.length && (key || !rows.length)) continue;
-        const section = el("section", null, "cards", el("h3", name + "（このページ " + entries.length + "）"));
-        for (const row of entries) {
-          const open = button(caption(row), () => {origin = open; show(row.order_id);});
-          section.append(open);
-        }
-        columns.append(section);
+        const items = rows.filter(row => row.step === step);
+        if (!items.length && (key || !rows.length)) continue;
+        columns.append(el("section", null, "cards", el("h3", name, "", el("span", items.length + "件", "hc-quiet")),
+          items.map(entry)));
       }
       const page = el("div", null, "hc-inline");
       const move = delta => {offset += delta; filter.focus(); load();};
       if (offset) page.append(button("前の50件", () => move(-50)));
       if (data.more) page.append(button("次の50件", () => move(50)));
-      status.textContent = rows.length ? "このページに" + rows.length + "件" : "このページに該当する指図はありません。";
+      const here = offset || data.more ? "このページに" : "";
+      status.textContent = here + (rows.length ? rows.length + "件" : "該当する指図はありません。");
       list.append(columns, page);
+      mark();
     } catch {
       if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", load));
     }
   }
-  const reset = () => {offset = 0; ++selection; detail.replaceChildren(); load();};
-  filter.onchange = due.onchange = reset;
+  const reset = () => {offset = 0; ++selection; shown = null; detail.replaceChildren(); load();};
+  filter.onchange = dueOn.onchange = reset;
 
   function visitPicker(episodes, selected = "") {
     return choose([["", "結び付けない"], ...episodes.filter(e => e.phase !== "cancelled" && e.visit_status !== "cancelled")
@@ -120,6 +150,8 @@ function showDispensingBoard(options = {}) {
 
   async function begin(patient, prescription, kind) {
     const turn = ++selection;
+    shown = null;
+    mark();
     if (!patient) {
       const picker = scheduledPatientPicker("患者", {changed: id => {if (id) begin(id);}});
       panel("処方から起こす", ...picker.fields, picker.note);
@@ -298,11 +330,17 @@ function showDispensingBoard(options = {}) {
       }
     }
     if (row.status !== "cancelled") controls.append(button("調剤しない（指図を取り消す）", () => save("指図を取り消す", {action: "cancel"}, [], required)));
-    panel(caption(row), el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"), rxReadView(data.prescription)), action.box,
+    panel([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
+      kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
+        ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
+        ["関連訪問", row.visit_id && "訪問ID " + row.visit_id], ["指図", row.order_id]]),
+      el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"), rxReadView(data.prescription)), action.box,
       el("h3", "工程の記録"), el("ol", null, "", row.events.map(event => el("li", eventText(event), "", ...removalTargets(row.patient_id, event.removal)))));
   }
   async function show(id) {
     const turn = ++selection;
+    shown = id;
+    mark();
     panel("指図を読み込んでいます…");
     try {
       const data = await api("hc/pharmacy/dispensing.order", {id});
@@ -315,7 +353,7 @@ function showDispensingBoard(options = {}) {
   }
   const create = button("処方から起こす", () => {origin = create; begin();});
   hcMain(el("div", null, "dispensing-board", el("div", null, "hc-inline", field("工程・状態", filter),
-    field("配達予定日", due), create, button("更新", reset)), status, el("div", null, "dispensing-layout", list, detail)));
+    field("配達予定日", dueOn), create, button("更新", reset)), status, el("div", null, "dispensing-layout", list, detail)));
   load();
   if (options.prescription && options.patient) begin(options.patient, options.prescription);
 }
