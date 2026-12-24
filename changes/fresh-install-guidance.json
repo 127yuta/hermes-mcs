@@ -13,7 +13,7 @@
     "scripts/install_local.py: 導入先に設定がまだ無い（初回導入が途中）状態で別の版から実行した場合、導入先の install.sh で続きを行うコマンドを表示する。導入も版の変更もしない動作と終了コード2は変わらない。",
     "scripts/install_local.py: 履歴を省いて取得した clone（--depth 1）どうしを、同じリモートから取得していれば同じプロジェクトと判定する。これまでは別のプロジェクトと表示していた。",
     "scripts/install_local.py: Ctrl-C で中断したとき、install.sh が再開方法を表示して終わるまで待つ。",
-    "mcs setup postinstall の修正依頼（agent-repair-brief.md）に、失敗した確認ごとの詳細表示コマンド（mcs setup check --require-accounts、mcs doctor --probe services --probe data）と理由の説明を加えた。合否の条件は変えていない。",
+    "mcs setup postinstall の修正依頼（agent-repair-brief.md）に、失敗した確認ごとの詳細表示コマンド（mcs setup check --require-accounts、mcs doctor --probe services --probe data）と理由の説明を加えた。初回収集の完了待ちのまま確認時間が切れたときは、専用ChromeでMCSにログイン済みかを確認するコマンド（mcs setup browser）を載せる。合否の条件は変えていない。",
     "独立動作で --no-llm を選んだ環境では、ローカルAIの常駐設定が無い注意が出なくなるため、ほかに注意が無ければ導入後の確認が正常終了する。",
     "既定の配置（ソースフォルダーが ~/.mcs）で、ローカルAIのモデル置き場 models/ が git の未追跡ファイルとして表示されないようにした。"
   ],

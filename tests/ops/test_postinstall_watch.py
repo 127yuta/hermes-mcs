@@ -272,6 +272,8 @@ def test_first_collection_wait_still_fails_at_deadline(tmp_path):
     assert status["healthy"] is False and status["reason"] == "deadline"
     brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
     assert "first_collection_pending" in brief and "deadline" in brief
+    # A wait that ran out names the sign-in to check instead of a repair.
+    assert "`mcs setup browser`" in brief
 
 
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):

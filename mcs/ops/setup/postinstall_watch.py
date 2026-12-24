@@ -268,6 +268,11 @@ _REASON_NOTES = {
     "collection": "収集の状態が正常ではありません",
     "diagnosis_unverified": "診断結果を読み取れませんでした",
     "deadline": "確認時間内に、連続して正常になりませんでした",
+    # Waiting reasons reach the brief only at the deadline: first check the sign-in, then give it time.
+    "first_collection_pending": "初回の収集がまだ結果を記録していません。専用ChromeでMCSにログイン済みか"
+                                "（`mcs setup browser`）を確認し、ログイン済みなら時間を置いて再実行してください",
+    "first_collection_converging": "初回の取込みが続いている可能性があります。時間を置いて再実行し、"
+                                   "変わらなければ `mcs doctor` で収集の状態を確認してください",
 }
 
 
