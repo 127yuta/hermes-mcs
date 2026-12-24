@@ -1578,6 +1578,54 @@
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
+    ],
+    "visit_run.js": [
+     "visitRunButton"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "visit_run.js",
+   "provides": [
+    "visitRunButton",
+    "visitRunCompletion"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail"
+    ],
+    "record_forms.js": [
+     "canChangeDoneVisit",
+     "editingControls",
+     "field",
+     "formProblems",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
+     "recordProblems",
+     "restrictToActor",
+     "staffLabel",
+     "VISIT_ACTUAL_SPEC",
+     "visitActualGroup",
+     "visitActualIssue",
+     "visitActualProblems",
+     "visitActualRead",
+     "visitActualText"
+    ],
+    "clinical.js": [
+     "allergyNotice"
+    ],
+    "schedule.js": [
+     "visitWork"
+    ],
+    "homecare.js": [
+     "hc",
+     "kindLabel",
+     "ledgerPatient",
+     "recordActions",
+     "visitWhen"
     ]
    },
    "needs_at_load": {}
@@ -3037,6 +3085,9 @@
     "chat.js": [
      "chatFlowAvailable",
      "chatOpenButton"
+    ],
+    "visit_run.js": [
+     "visitRunButton"
     ]
    },
    "needs_at_load": {}
@@ -4684,6 +4735,18 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_visit_choices.js",
+   "provides": [
+    "pharmacyChoiceField"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_records.js",
    "provides": [
     "PHARMACY_RECORD_FIELDS",
@@ -4693,6 +4756,7 @@
     "pharmacyConfirmation",
     "pharmacyRecordContents",
     "pharmacyRecordEntry",
+    "pharmacyRunRecord",
     "pharmacyVisitRecords",
     "recordCorrections",
     "recordOverview",
@@ -4752,6 +4816,9 @@
     ],
     "pharmacy.js": [
      "pharmacyPart"
+    ],
+    "pharmacy_visit_choices.js": [
+     "pharmacyChoiceField"
     ]
    },
    "needs_at_load": {}
@@ -5135,6 +5202,7 @@
      "previsitReview"
     ],
     "pharmacy_records.js": [
+     "pharmacyRunRecord",
      "pharmacyVisitRecords"
     ],
     "pharmacy_plans.js": [

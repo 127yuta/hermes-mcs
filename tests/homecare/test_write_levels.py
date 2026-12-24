@@ -67,7 +67,7 @@ def test_a_done_clinical_visit_needs_a_session_to_create_change_or_cancel(world)
 def test_clinical_drafts_follow_the_setting_and_confirmation_never_does(world):
     db, actor, pid = world
     visit_id = write(db, actor, "visit.create", visit(actor, pid, "done"), session(actor))["record"]["visit_id"]
-    record = {"values": {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認"}}
+    record = {"choices": {"support": ["family"]}, "values": {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認"}}
     with pytest.raises(ValueError, match="^auth_required$"):
         write(db, actor, "pharmacy/visit-record.create", record, NORMAL)
     level(db, actor, "clinical_draft")

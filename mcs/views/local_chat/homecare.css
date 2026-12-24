@@ -3857,3 +3857,20 @@ button.is-loading > .icon { display: none; }
 }
 .stamp-operator-row .button { min-height: 44px; }
 .stamp-operator-detail { display: inline-block; max-width: 100%; }
+
+.visit-run { grid-column: 1 / -1; display: flex; flex-direction: column; width: 100%; max-width: 46rem; min-width: 0;
+  max-height: 80dvh; margin-inline: auto; background: var(--bg); overflow-wrap: anywhere; }
+.visit-run-head, .visit-run-foot { padding: 8px 12px; flex: none; }
+.visit-run-head { display: grid; grid-template-columns: minmax(0,1fr) auto; border-bottom: 1px solid var(--line); }
+.visit-run-head button { grid-column: 2; grid-row: 1 / 3; }
+.visit-run-body { overflow: auto; padding: 12px; }
+.visit-run-foot { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); }
+.visit-run-foot .record-result:not(:empty) { width: 100%; }
+.visit-run-foot .button-primary, .visit-run .record-actions > .button-primary { flex: 1; width: 100%; }
+.visit-run :is(button,summary,select,textarea,input:not([type=checkbox]),.hc-check), .button.visit-run-start { min-height: 44px; }
+.visit-run :is(.note-group,.visit-actual-fields,.hc-form,.record-actions) { grid-template-columns: minmax(0,1fr); min-width: 0; }
+.visit-run :is(textarea,select,input) { font-size: 1rem; max-width: 100%; }
+.visit-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
+.visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
+.visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }
+.visit-run-head details { grid-column: 1 / -1; max-height: 24dvh; overflow: auto; }

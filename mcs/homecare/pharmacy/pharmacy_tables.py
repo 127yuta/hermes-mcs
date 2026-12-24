@@ -32,6 +32,7 @@ TABLES = {
     "pharmacy_care_plans": Table(MUTABLE_ROOT, audit="audited as care_plan.*"),
     "pharmacy_care_plan_revisions": Table(APPEND_ONLY),
     "pharmacy_visit_records": Table(MUTABLE_ROOT, audit="audited as visit_record.* with content snapshots in pharmacy_visit_record_revisions"),
+    "pharmacy_visit_record_choices": Table(APPEND_ONLY),
     "pharmacy_visit_record_revisions": Table(APPEND_ONLY),
     "pharmacy_reports": Table(MUTABLE_ROOT, audit="audited as report.*"),
     "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
@@ -80,6 +81,7 @@ BACKUP_TABLES = {
     "pharmacy_inquiries": 32,
     "pharmacy_residual_items": 34,
     "pharmacy_residual_checks": 34,
+    "pharmacy_visit_record_choices": 35,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
