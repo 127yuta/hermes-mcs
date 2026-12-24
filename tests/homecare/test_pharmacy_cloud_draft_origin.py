@@ -1,4 +1,6 @@
-"""会話の下書きを採用した訪問記録を、報告の短縮のクラウド経路へ渡さない — 完全合成。"""
+"""会話の下書きを一度でも入れた訪問記録を、報告の短縮のクラウド経路へ渡さない — 完全合成。"""
+import json
+
 import pytest
 
 import homecare_memos
@@ -69,5 +71,22 @@ def test_an_earlier_save_keeps_its_origin_after_later_saves_and_corrections(worl
         record = confirmed(world, [used(world, conversation.CODE, "accepted")], None, [used(world, memo.CODE, "edited")])
         records.correct_tx(db, record, {"guidance": "合成の訂正。", "patient_specific": "合成の確認"}, reason="合成の理由",
                            expected_version=4, actor=actor)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        sources.report(db, patient, record)
+
+
+def test_moved_conversation_counts_as_rejected_but_stays_out_of_cloud(world):
+    db, _, patient, *_ = world
+    with homecare_store.transaction(db):
+        entry = used(world, conversation.CODE, "rejected")
+        # 保管欄から切り取って指導欄だけに残し、次の保存では依頼番号を送らない。
+        entry["fields"] = {"storage": "rejected"}
+        record = confirmed(world, [dict(entry, inserted=True)], None)
+    events = [json.loads(row[0]) for row in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' AND entity_id=? ORDER BY event_id", (record,))]
+    assert events[0]["inference_decisions"] == {conversation.CODE: entry}
+    assert events[-1]["inference_requests"] == [entry["request"]]
+    assert "合成の説明" not in str(events)
+    assert not sources.record_allowed(db, record)
     with pytest.raises(ValueError, match="invalid_fields"):
         sources.report(db, patient, record)

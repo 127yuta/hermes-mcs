@@ -617,6 +617,9 @@ def test_visit_draft_decisions_bound_once_without_text(world):
         values = {"visit_id": visit, "patient_id": patient, "patient_specific": "合成の確認", "storage": "合成の本文"}
         for who, items in ((other, decisions), (actor, [dict(decisions[1], request=wrong)]),
                            (actor, [decisions[1]] * 2), (actor, [dict(decisions[1], text="混入")]),
+                           (actor, [dict(decisions[0], inserted=True)]),
+                           (actor, [dict(decisions[1], inserted=1)]),
+                           (actor, [dict(decisions[1], inserted=False)]),
                            (actor, [dict(decisions[1], fields={"interactions": "accepted"})])):
             with pytest.raises(homecare_records.InvalidFields):
                 records_reports.create_tx(db, values, actor=who, inference_request=items)
