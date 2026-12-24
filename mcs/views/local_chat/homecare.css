@@ -2971,15 +2971,15 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 
 /* ---------- Tenant Notifications, Internal Messages, Tasks & Handover ---------- */
 .notif-bell {
-  position: relative; display: inline-flex; align-items: center; justify-content: center;
-  min-width: 44px; min-height: 44px; padding: 6px 10px; border-radius: 8px;
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-width: 44px; min-height: 44px; padding: 2px; border-radius: 8px;
   color: #e0eeef; flex: none; transition: background-color 160ms ease-out;
 }
 .notif-bell:hover { background: var(--nav-hover); }
 .notif-bell.has-unread { color: var(--nav-light); }
 .notif-badge {
-  position: absolute; top: 4px; right: 3px; min-width: 18px; height: 18px; padding: 0 5px;
-  border-radius: 999px; font-size: .7rem; font-weight: 700; line-height: 18px; text-align: center;
+  min-width: 18px; min-height: 18px; padding: 1px 5px; white-space: nowrap;
+  border-radius: 999px; font-size: .7rem; font-weight: 700; line-height: 1.2; text-align: center;
   background: var(--warn-bg); color: var(--warn-ink); font-variant-numeric: tabular-nums;
 }
 .notif-badge.urgent { background: var(--danger); color: #fff; }

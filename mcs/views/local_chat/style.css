@@ -1,5 +1,4 @@
-/* Shared workspace. Controls sit beside their results. Below 900px the directory is a drawer.
-   The main navigation moves to the bottom below 700px. */
+/* Shared workspace. The directory is a drawer. Main navigation moves to the bottom below 900px. */
 :root {
   --font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", sans-serif;
   --fs-xs: .75rem;
@@ -324,6 +323,7 @@ button.chip:hover { filter: brightness(.96); }
 .bar-search:is(:hover, :active, :focus-visible) { background: var(--nav-light); color: #0c403a; }
 .bar-search:is(:hover, :active, :focus-visible) .icon { color: currentColor; }
 @media (min-width: 900px) and (max-width: 1199px) {
+  .app-bar { --search-reserve: 44px; }
   .bar-search { padding: 5px; }
   .bar-search span { display: none; }
 }
@@ -598,8 +598,17 @@ main:focus-visible { outline-offset: -3px; }
 .detail.open { display: block; }
 body:has([aria-modal="true"]) { overflow: hidden; }
 [aria-modal="true"] { overscroll-behavior: contain; }
-@media (min-width: 700px) {
+@media (min-width: 900px) {
   .hc-modes { flex: 1 1 0; container: main-navigation / inline-size; }
+  .app-bar:has(.hc-tools:not([hidden])) { container: app-bar / inline-size; flex-wrap: wrap; row-gap: 4px; }
+  /* Give navigation the first line at larger text sizes. Keep scope and operator together. */
+  @container app-bar (max-width: 60rem) {
+    /* Allow for the mark, both gaps and either the icon or the labelled search button. */
+    .hc-modes { flex-basis: calc(100% - 96px - var(--search-reserve, calc(50px + 2.5rem))); justify-content: space-evenly; }
+    .app-bar .brand span { display: none; }
+    .app-bar .notif-bell, .app-bar .notif-bell[hidden] + .hc-scope-bar { margin-left: auto; }
+    .app-bar .hc-account-summary { max-width: 45vw; }
+  }
 }
 @container main-navigation (max-width: 70rem) {
   .hc-modes > button, .nav-other > summary { gap: 5px; padding: 5px 9px; }
@@ -624,9 +633,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-width: 1019px) {
   .app-bar { gap: 10px; }
-  .hc-modes > button, .nav-other > summary { padding: 7px 8px; }
-  .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
   .hc-tools[hidden] ~ .local-badge { display: inline-flex; }
+}
+@container main-navigation (max-width: 32rem) {
+  .hc-modes > button, .nav-other > summary { min-width: 44px; padding-inline: 5px; gap: 3px; white-space: normal; flex-wrap: wrap; }
 }
 @media (max-width: 899px) {
   :root { --control: 44px; }
@@ -715,22 +725,38 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   :where(button, select, input, textarea, summary, a, [tabindex]) { scroll-margin-block: 6px 8px; }
   #sidebar *, #detail *, [aria-modal="true"] * { scroll-margin-block: 10px; }
 }
+/* A wrapped account button can start on the left. Keep its menu inside the usable viewport. */
+@media (max-width: 899px), (max-height: 600px) {
+  .hc-account-menu, .viewer-menu {
+    --menu-top: clamp(8px, 100dvh - var(--mobile-nav-height) - min(12rem, 304px), var(--site-height) + 6px);
+    position: fixed; top: var(--menu-top); right: 8px;
+    max-height: calc(100dvh - var(--mobile-nav-height) - var(--menu-top) - 8px);
+    overflow: auto; overscroll-behavior: contain;
+  }
+}
 @media (max-width: 899px) {
   body:has(#hc-tools:not([hidden])) { padding-bottom: var(--mobile-nav-height); }
   :root:has(#hc-tools:not([hidden])) { scroll-padding-block-end: calc(var(--mobile-nav-height) + 6px); }
   .hc-modes { position: fixed; z-index: 40; inset: auto 0 0; min-height: calc(var(--bar-h) + env(safe-area-inset-bottom)); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); flex-wrap: nowrap; justify-content: space-evenly; gap: 0; background: var(--bg); border-top: 1px solid var(--line); }
   .hc-modes :focus-visible { --focus: #075fcc; outline-offset: -2px; }
-  .hc-modes > button, .nav-other { flex: 1; min-width: 0; }
-  .hc-modes > button, .nav-other > summary { font-size: var(--fs-xs); color: var(--muted); padding: 4px 0; gap: 3px; white-space: normal; line-height: 1.25; overflow-wrap: normal; word-break: keep-all; }
+  .hc-modes > button, .nav-other { flex: 1; min-width: max(44px, 2em); }
+  .hc-modes > button, .nav-other > summary {
+    align-content: center; flex-flow: row wrap; gap: 1px 3px; padding: 2px 0;
+    color: var(--muted); font-size: var(--fs-xs); line-height: 1.25; white-space: normal; word-break: keep-all;
+  }
+  .hc-modes > button:first-child { min-width: max(44px, 4em); }
+  .hc-modes > button:where(.nav-collab) { flex-grow: 1.65; min-width: 6em; }
+  .nav-other { min-width: max(44px, 2.25rem); }
+  .hc-modes > button .nav-label { order: 1; flex-basis: 100%; }
   .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--bg-hover); }
   .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
   .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 19px; height: 19px; }
-  .nav-other > summary { width: 100%; height: 100%; }
+  .nav-other > summary { width: 100%; height: 100%; flex-direction: column; }
   .nav-other-list {
     top: auto; right: 4px; bottom: calc(100% + 10px); width: min(17rem, 94vw);
     max-height: min(24rem, calc(100dvh - 100% - 20px));
   }
-  .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
+  .nav-badge { min-width: 17px; padding: 0; background: none; font-size: 0; white-space: nowrap; }
   .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
 }
 @media (max-height: 600px) and (min-width: 900px) {
@@ -745,8 +771,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-width: 699px) {
   :root { --head-h: 46px; --gutter: 8px; }
-  body:has(#hc-tools:not([hidden])) { padding-bottom: var(--mobile-nav-height); }
-  :root:has(#hc-tools:not([hidden])) { scroll-padding-block-end: calc(var(--mobile-nav-height) + 6px); }
   .brand span { display: inline; }
   .app-bar:has(#hc-tools:not([hidden])) .brand span { display: none; }
   .brand-mark { width: 26px; height: 26px; }
@@ -758,16 +782,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .app-bar .hc-scope { flex: 1 1 0; min-width: 0; }
   .app-bar .scope-choice { width: 100%; min-width: 0; max-width: none; }
   .scope-choice { min-height: 44px; font-size: 1rem; }
-  .hc-modes { position: fixed; z-index: 40; inset: auto 0 0; min-height: calc(var(--bar-h) + env(safe-area-inset-bottom)); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); flex-wrap: nowrap; justify-content: space-evenly; gap: 0; background: var(--bg); border-top: 1px solid var(--line); }
-  .hc-modes :focus-visible { --focus: #075fcc; outline-offset: -2px; }
-  .hc-modes > button, .nav-other { flex: 1; min-width: 0; }
-  .hc-modes > button, .nav-other > summary { font-size: var(--fs-xs); color: var(--muted); padding: 4px 0; gap: 3px; white-space: normal; line-height: 1.25; overflow-wrap: normal; word-break: keep-all; }
-  .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--bg-hover); }
-  .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
-  .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 19px; height: 19px; }
-  .nav-other > summary { width: 100%; height: 100%; }
-  .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
-  .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
   .page-head { container: patient-bar / inline-size; min-height: var(--head-h); padding-block: 1px; gap: 2px 5px; border-bottom: 1px solid var(--line); }
   .page-head .button { padding: 4px 8px; }
   .page-sub .page-meta { flex: 1 1 auto; }
@@ -799,13 +813,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes > button, .nav-other > summary { font-size: .75rem; }
   .page-head { gap: 1px 4px; }
   .page-head .button { padding: 4px 5px; }
-  .nav-badge { max-width: 100%; white-space: normal; }
 }
 @media (max-width: 899px) {
   :root { --bar-h: 52px; }
   .hc-modes { padding-block: 2px calc(2px + env(safe-area-inset-bottom)); }
-  .hc-modes > button, .nav-other > summary { flex-direction: column; min-height: 44px; padding-block: 2px; gap: 1px; }
-  .hc-modes > .nav-collab { flex-grow: 1.65; }
   .page-head .button, .board-options > summary { min-width: 44px; min-height: 44px; }
   .heading-actions:has(> .patient-tabs) { flex: 1 1 8rem; }
   .page-sub:has(.patient-tabs) > .page-meta { flex-basis: 100%; }
@@ -831,10 +842,11 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 @media (max-width: 899px) {
   .hc-create { display: flex; margin-left: auto; }
   .app-bar:has(.hc-create:not([hidden])) { justify-content: flex-start; }
-  .app-bar:has(.hc-create:not([hidden])) .hc-account { margin-left: 0; }
+  .app-bar .hc-account { margin-left: auto; }
 }
 @media (max-width: 699px) {
   .app-bar { gap: 5px; }
+  .app-bar:has(.hc-create:not([hidden])) .hc-account { margin-left: 0; }
   .hc-create button { flex-direction: column; gap: 2px; padding: 3px 8px; font-size: var(--fs-xs); }
   .hc-create .icon { width: 18px; height: 18px; }
   .app-bar .scope-choice, .app-bar .hc-account-summary { gap: 3px; padding-inline: 6px; font-size: var(--fs-sm); }
@@ -856,27 +868,37 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .app-bar:has(.hc-create:not([hidden])) .hc-account-summary .icon { display: none; }
 }
 @container app-bar (max-width: 21.5rem) {
-  .app-bar .hc-create { flex-basis: 50%; }
-  .app-bar .hc-create button { flex: 1; }
+  .app-bar .hc-create { flex: 1 0 auto; }
+  .app-bar .hc-create button { flex: auto; }
   .app-bar #hc-scope-bar, .app-bar #hc-account { flex: 1 1 47%; min-width: 0; max-width: none; }
-  .app-bar #hc-scope-bar, .app-bar #hc-scope-bar .scope-choice { align-self: stretch; }
+  .app-bar #hc-scope-bar, .app-bar #hc-scope-bar .hc-scope, .app-bar #hc-scope-bar .scope-choice { align-self: stretch; }
   .app-bar #hc-scope-bar .scope-choice, .app-bar #hc-account .hc-account-summary { width: 100%; max-width: none; }
   .app-bar #hc-account-name { margin-right: auto; }
 }
-@container app-bar (max-width: 17rem) {
-  .hc-modes:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
-  .hc-modes > button, .nav-other > summary { justify-content: center; min-height: 44px; padding: 3px 1px; flex-direction: row; flex-wrap: wrap; }
+@container app-bar (max-width: 14rem) {
+  .app-bar .hc-create button { padding-inline: 2px; }
+  .app-bar .bar-search { padding-inline: 2px; }
+  .app-bar #hc-scope-bar { flex-basis: 32%; }
+}
+/* Keep the number in the icon row when the two no longer fit side by side. */
+@container app-bar (max-width: 26rem) {
+  .hc-modes > button:has(.nav-badge) .icon { display: none; }
+}
+@container app-bar (max-width: 16.5rem) {
+  .hc-modes:has(> :nth-child(4)) { display: grid; grid-template-columns: 1.68fr 1.52fr 1fr; gap: 2px; }
+  .hc-modes:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hc-modes > button, .nav-other > summary { min-width: 44px; padding: 3px 0; display: block; text-align: center; }
   .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
-  .hc-modes > button .nav-badge { position: static; }
+  .hc-modes > button .nav-badge { display: inline-block; margin-inline-start: 2px; vertical-align: middle; }
+  .nav-badge::after { padding-inline: 2px; }
 }
 /* Give short screens a row back when the labels fit. Counts can wrap separately. */
 @media (max-width: 699px) and (max-height: 480px) {
-  @container app-bar (min-width: 13.75rem) {
-    .hc-modes:has(> :nth-child(4)) { display: flex; gap: 0; }
-    .hc-modes > button, .nav-other { flex: 1 1 auto; min-width: min-content; }
-    .hc-modes > button, .nav-other > summary { flex-flow: row wrap; white-space: nowrap; }
+  @container app-bar (min-width: 16.51rem) {
+    .hc-modes > button, .nav-other { flex-basis: auto; }
+    .hc-modes > button, .nav-other > summary { display: block; text-align: center; }
     .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
-    .hc-modes > button .nav-badge { position: static; }
+    .hc-modes > button .nav-badge { display: inline-block; margin-inline-start: 2px; vertical-align: middle; }
   }
 }
 @container patient-bar (max-width: 25rem) {

@@ -1161,6 +1161,13 @@ async function checkTenantCollabAndNotifications() {
       Object.assign(run("collabState"), previousFilters);
       sandbox.setScreen = screen;
     }
+    run("notifState.unreadTotal = 142; updateBellBadge()");
+    const unread = run('navButton(hcScreens.items.collab)');
+    assert.equal(unread.querySelector(".nav-label").textContent.replace(/\u200b/g, ""), "連絡・タスク");
+    assert.equal(unread.querySelector(".nav-badge").dataset.count, "99+");
+    assert.equal(unread.querySelector(".nav-badge").getAttribute("aria-label"), "未読 142件");
+    assert.equal(document.getElementById("notif-badge").textContent, "99+");
+    assert.match(document.getElementById("notif-bell").getAttribute("aria-label"), /未読 142件/);
     run("notifState.unreadTotal = 0; updateBellBadge()");
     assert.equal(slot.querySelector(".today-metric").hidden, true);
     assert.equal(slot.hidden, false);

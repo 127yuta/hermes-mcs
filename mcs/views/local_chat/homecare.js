@@ -2281,8 +2281,7 @@ function navButton(definition) {
   const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
   if (definition.key === "collab") button.classList.add("nav-collab");
-  button.textContent = definition.label.replace("・", "・\u200b");
-  button.prepend(icon(primaryIcons[definition.key] || "notes"));
+  button.append(icon(primaryIcons[definition.key] || "notes"), el("span", definition.label.replace("・", "・\u200b"), "nav-label"));
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
   button.onclick = () => openMenuScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
