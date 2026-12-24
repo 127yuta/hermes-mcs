@@ -423,6 +423,31 @@ async function checkParticipationCard() {
     details.ontoggle();
     assert.equal(details.querySelectorAll(".item-row").length, 13, "reopening the summary keeps a single list");
     assert.doesNotMatch(content(panel), /未対応|見ていない/);
+    button(details, "対象者を閉じる").click();
+    assert.equal(details.open, false);
+    assert.equal(document.activeElement, details.firstChild);
+
+    const counts = {out_of_scope: 3, incomplete: 2, no_posts: 7, profession_unknown: 1, shared_room: 4};
+    let response = {unlinked: [], narrow: []};
+    sandbox.api = async () => response;
+    const card = run("unlinkedPatientsCard()");
+    panel.append(card);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.match(content(card), /集計に必要な情報が不足/);
+    assert.doesNotMatch(content(card), /0人|undefined|null/);
+    response = {...response, unmeasured: {...counts, incomplete: -1}};
+    await button(card, "もう一度読み込む").onclick();
+    assert.match(content(card), /集計に必要な情報が不足/);
+    response = {...response, unmeasured: counts};
+    await button(card, "もう一度読み込む").onclick();
+    const breakdown = card.querySelector("details");
+    assert.equal(document.activeElement, breakdown.firstChild);
+    assert.match(content(breakdown.firstChild), /集計外 17件.*取得未完了2件/);
+    breakdown.open = true; breakdown.ontoggle(); breakdown.ontoggle();
+    assert.equal(breakdown.querySelectorAll(".participation-reasons").length, 1);
+    assert.match(content(breakdown), /直近の記録なし7件[\s\S]*職種不明1件[\s\S]*共用ルーム4件[\s\S]*閲覧範囲外3件/);
+    assert.equal(breakdown.querySelectorAll(".item-row").length, 0);
+    card.remove();
   } finally {sandbox.api = prior;}
 }
 function checkSelectEnterKeepsForm() {

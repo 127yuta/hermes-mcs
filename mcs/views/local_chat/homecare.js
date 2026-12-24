@@ -2910,13 +2910,14 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+const PARTICIPATION_PAGE_SIZE = 10;
 function participationList(rows, title, describe) {
   const section = el("section", null, "hc-participation-section", el("h3", `${title} ${rows.length}人`));
   const list = el("div", null, "hc-card-list"), more = el("button", null, "text-button", {type: "button"});
   let offset = 0;
   function appendPage() {
     const start = offset;
-    for (const row of rows.slice(start, start + 10)) {
+    for (const row of rows.slice(start, start + PARTICIPATION_PAGE_SIZE)) {
       const name = `${row.name}（患者ID ${row.patient_id}）`;
       list.append(itemRow({...row, patient_name: name}, {
         meta: [row.kana, describe(row)].filter(Boolean).join(" · "),
@@ -2934,31 +2935,59 @@ function participationList(rows, title, describe) {
   return section;
 }
 function unlinkedPatientsCard() {
-  const host = el("div", null, "hc-participation");
+  const host = el("div", null, "hc-participation", el("span", "MCSの連携状況を確認中…", "hc-quiet", {role: "status"}));
+  const reasons = {incomplete: "取得未完了", no_posts: "直近の記録なし", profession_unknown: "職種不明",
+    shared_room: "共用ルーム", out_of_scope: "閲覧範囲外"};
+  const validRows = rows => Array.isArray(rows) && rows.every(row =>
+    Number.isSafeInteger(row?.patient_id) && row.patient_id > 0 && typeof row.name === "string");
+  const replace = (...nodes) => {
+    const restore = holdFocus(host);
+    // The scoped list can be ready before the participation counts.
+    const browser = $("patient-browser"), active = document.activeElement;
+    const anchor = browser?.contains(active) ? visibleListAnchor(browser, [active], node => node) : null;
+    host.replaceChildren(...nodes);
+    anchor?.restore(active, scroller());
+    restore(host.querySelector("summary") || host.querySelector("button"));
+  };
   const load = async () => {
-    host.replaceChildren(el("span", "MCSの連携状況を確認中…", "hc-quiet"));
     try {
       const data = await api("hc/participation");
       if (!host.isConnected) return;
+      const counts = data?.unmeasured;
+      if (!validRows(data?.unlinked) || !validRows(data?.narrow) ||
+          !data.narrow.every(row => row.profession && Number.isSafeInteger(row.posts) && row.posts > 0) ||
+          !Object.keys(reasons).every(key => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)) {
+        throw new Error("集計に必要な情報が不足しています。");
+      }
       const unlinked = scopedRows(data.unlinked, "patient"), narrow = scopedRows(data.narrow, "patient");
-      const counts = data.unmeasured;
-      const missing = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"],
-        [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
-        .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
-      const expandable = unlinked.length || narrow.length;
+      const missing = Object.keys(reasons).filter(key => counts[key] > 0);
+      const describe = key => reasons[key] + counts[key] + "件";
+      const individuals = unlinked.length || narrow.length;
+      const expandable = individuals || missing.length > 1;
       host.classList.toggle("participation-empty", !expandable && !missing.length);
       const summary = el(expandable ? "summary" : "div", null, "participation-summary",
         chip(`MCS未連携 ${unlinked.length}人`, unlinked.length ? "warn" : "muted"),
         chip(`投稿が1職種 ${narrow.length}人`, narrow.length ? "warn" : "muted"));
       // The API reports exclusions for the entire directory, without identifiers to re-filter by unit.
-      if (missing.length) summary.append(el("span", `${hc.scope === "all" ? "" : "全体の"}集計外　${missing.join("・")}`));
+      const outside = hc.scope === "all" ? "集計外" : "全体の集計外";
+      if (missing.length) {
+        const total = missing.reduce((n, key) => n + counts[key], 0);
+        const note = missing.length === 1 ? describe(missing[0]) :
+          total + "件" + (counts.incomplete ? "（うち" + describe("incomplete") + "）" : "");
+        summary.append(el("span", outside + " " + note, "participation-missing"));
+      }
       const help = actionHelp("MCSの連携状況",
         `MCS未連携は、MCSと対応付けていない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
-      if (!expandable) {host.replaceChildren(summary, help); return;}
-      summary.append(el("span", "対象者", "participation-label", icon("chevron")));
+      if (!expandable) {replace(summary, help); return;}
+      const label = individuals ? (missing.length > 1 ? "対象者・内訳" : "対象者") : "内訳";
+      summary.append(el("span", null, "participation-label", el("span", label), icon("chevron")));
       const details = el("details", null, "", summary);
+      bindDisclosureEscape(details);
       details.ontoggle = () => {
         if (!details.open || details.children.length > 1) return;
+        if (missing.length > 1) details.append(el("div", null, "participation-reasons",
+          el("strong", outside + "の内訳"), missing.map(key => el("span", describe(key)))));
+        if (!individuals) return;
         const groups = el("div", null, "participation-groups");
         if (unlinked.length) groups.append(participationList(unlinked, "MCS未連携", patient => {
           const visit = patient.next_visit;
@@ -2967,10 +2996,16 @@ function unlinkedPatientsCard() {
         if (narrow.length) groups.append(participationList(narrow, "投稿が1職種", patient =>
           `直近${data.window_days || 30}日　${patient.profession}のみ ${patient.posts}件`));
         details.append(groups);
+        if (unlinked.length + narrow.length > PARTICIPATION_PAGE_SIZE) {
+          details.append(el("button", "対象者を閉じる", "text-button", {type: "button", onclick: () => {
+            details.open = false;
+            summary.focus();
+          }}, icon("chevron")));
+        }
       };
-      host.replaceChildren(details, help);
+      replace(details, help);
     } catch (error) {
-      host.replaceChildren(readProblem("MCSの連携状況を取得できませんでした。", error, load));
+      if (host.isConnected) replace(readProblem("MCSの連携状況を取得できませんでした。", error, load));
     }
   };
   load();

@@ -1504,25 +1504,41 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .hc-card-list { display: grid; gap: 6px; margin-top: 8px; }
 .hc-participation {
+  container: participation / inline-size; min-height: var(--control);
   display: grid; grid-template-columns: minmax(0, auto) auto; justify-content: start; align-items: start; gap: 4px;
   margin-bottom: 6px; font-size: var(--fs-sm); color: var(--ink-2);
 }
 .hc-participation .read-problem { grid-column: 1 / -1; }
+.hc-participation .text-button { min-height: 44px; text-wrap: balance; }
+.hc-participation:has(> details[open]) { grid-template-columns: minmax(0, 1fr) auto; }
 .board-reading .hc-participation.participation-empty:not(:has(.read-problem)) { display: none; }
 .participation-summary {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; min-height: var(--control);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; min-height: var(--control);
   padding: 4px 0; list-style: none;
 }
+.participation-missing { font-size: var(--fs-xs); text-wrap: pretty; }
+.participation-reasons { display: flex; flex-wrap: wrap; gap: 3px 14px; padding-block: 6px; font-variant-numeric: tabular-nums; }
 .participation-summary::-webkit-details-marker { display: none; }
 .participation-label { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-ink); font-weight: 600; }
 summary:hover .participation-label { text-decoration: underline; }
 details[open] > .participation-summary .icon { transform: rotate(180deg); }
+.hc-participation details > .text-button .icon { transform: rotate(180deg); }
+@container participation (max-width: 17.5rem) {
+  .participation-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px; }
+  .participation-summary > .chip { grid-column: 1; justify-self: start; line-height: 1.35; }
+  .participation-label { grid-column: 2; grid-row: 1 / 3; }
+  .participation-label > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .participation-missing { grid-column: 1 / -1; line-height: 1.32; text-wrap: balance; }
+}
 .participation-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 12px; margin-block: 4px 10px; }
 .hc-participation-section { min-width: 0; }
-.hc-participation-section .hc-card-list { gap: 0; }
+.hc-participation-section .hc-card-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .hc-participation-section .item-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 10px; min-height: 44px; border-radius: 0; }
 .hc-participation-section .item-row + .item-row { border-top: 0; }
-.hc-participation-section .item-meta { margin: 0; }
+.hc-participation-section .item-patient { white-space: normal; text-wrap: pretty; overflow-wrap: anywhere; }
+.hc-participation-section .item-meta { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .hc-participation-section h3 { margin: 0 0 4px; font-size: var(--fs); }
 /* Facilities. Keep the list short, with the selected task next to its residents. */
 .facility-directory { max-width: 1080px; margin-inline: auto; overflow-wrap: anywhere; }
