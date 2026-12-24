@@ -5,8 +5,18 @@ const {rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 async function checkScan() {
-  const h = rxWorkspaceHarness();
+  const h = rxWorkspaceHarness(), navigator = sandbox.navigator;
   try {
+    const history = () => h.run("rxHistory")(1, () => true, null);
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: false}}};
+    const off = history();
+    await settle();
+    assert.ok(button(off, "お薬手帳QR").hidden);
+    assert.ok(button(off, "＋ 処方を受け付ける"));
+    h.answers["hc/settings"].settings["pharmacy.read.enabled"].value = true;
+    const on = history();
+    await settle();
+    assert.ok(!button(on, "お薬手帳QR").hidden);
     const calls = [], drafts = [];
     const open = () => h.run("openScan")(1, (_, rows) => drafts.push(rows), () => true, () => {});
     const send = panel => {
@@ -19,6 +29,18 @@ async function checkScan() {
       calls.push({path, body, options});
       return {ok: true, data: await answer};
     };
+    sandbox.navigator = {mediaDevices: {getUserMedia: async () => {throw new Error("refused");}}};
+    const noCamera = open();
+    await button(noCamera, "コードを撮る").onclick();
+    assert.match(content(noCamera), /カメラを使えません.*手入力/);
+    noCamera.leave();
+    let stopped = false, allow;
+    sandbox.navigator.mediaDevices.getUserMedia = () => new Promise(resolve => {allow = resolve;});
+    const waiting = open(), pending = button(waiting, "コードを撮る").onclick();
+    waiting.leave();
+    allow({getTracks: () => [{stop() {stopped = true;}}]});
+    await pending;
+    assert.ok(stopped);
     const panel = open();
     await send(panel);
     assert.match(content(panel), /対象外2個.*あと1個です/);
@@ -46,6 +68,6 @@ async function checkScan() {
     assert.equal(drafts.length, 1);
     assert.equal(calls.at(-1).body.scan_id, "late");
     assert.equal(h.created().length, 0);
-  } finally {h.restore();}
+  } finally {sandbox.navigator = navigator; h.restore();}
 }
 module.exports = [whenPharmacy(collected("1429 checkScan", checkScan))];

@@ -1,8 +1,6 @@
 "use strict";
 // Only the server may format a copy, and only after its output event has been stored.
-// New prescriptions are registered from a wide screen (design v4 decision 19): a full prescription is multi-line
-// entry where a mistake reaches the patient. Narrow screens keep reading and correction. Every create path carries
-// the `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
+// Manual entry and copying use the wide-screen gate. The QR review also runs on the phone that took the photo.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 function rxAsNeeded(line) {
   return line.direction ? line.direction.form === "2" : line.line_kind === "prn" || Boolean(line.times);
@@ -156,6 +154,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
 function rxEntryInfo(rx) {
   const details = [rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力",
     rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力"];
+  if (rx.dispensed_on) details.push("調剤日　" + dayLabel(rx.dispensed_on));
   if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
   return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
@@ -675,7 +674,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
         if (options?.registered && saved?.patient_id === patientId) registered = saved.prescription_id;
         return reload();
       };
-      list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
+      list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, afterEntry), fetchPage, "以前の処方を表示",
         current, reload, "prescription_id");
@@ -689,6 +688,11 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     if (saved?.patient_id === patientId) registered = saved.prescription_id;
     if (remaining?.length && redraw) await redraw(); else await added();
   }, {doFrom: source, fromList: Boolean(source)})});
+  rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
+    rxReadQueue(area, drafts, close, active, patientId, saved => {
+      registered = saved.prescription_id;
+      return redraw?.();
+    }));
   section.openPrevious = previous => {
     const area = section.querySelector(".hc-adder");
     if (!current() || !area || area.firstChild) return;

@@ -97,7 +97,10 @@ function openScan(patientId, onDraft, current, onClose) {
       status.textContent = notices.join("　");
       onDraft(area, drafts, () => close(true), active);
     } catch {
-      if (active()) status.textContent = "読み取れませんでした。撮り直すか、手入力してください。";
+      if (active()) {
+        controls.hidden = false;
+        status.textContent = "読み取れませんでした。撮り直すか、手入力してください。";
+      }
     } finally {
       controller = null;
       busy(false);
@@ -157,7 +160,11 @@ function rxScanEntry(section, patientId, current, onDraft) {
   section.querySelector(".card-actions").append(open);
   section.insertBefore(host, section.firstChild.nextElementSibling);
   api("hc/settings", {module: "pharmacy"}).then(data => {
-    if (current() && data.settings?.["pharmacy.read.enabled"]?.value === true) open.hidden = false;
+    if (!current() || data.settings?.["pharmacy.read.enabled"]?.value !== true) return;
+    section.scanEnabled = true;
+    const note = section.querySelector(".rx-mobile-note");
+    if (note) note.textContent = "手入力と前回Doは、画面の広い端末で行えます。";
+    open.hidden = false;
   }).catch(() => {});
   open.onclick = () => {
     if (open.hidden || !current() || !hc.actor || hc.patient !== patientId) return;
