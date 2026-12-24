@@ -6,7 +6,7 @@
 
 - **文書種別（document kind）**: `<module>.<name>` の名前空間つきの符号（例: `pharmacy.care_plan`）。名前空間の検査は職種モジュール契約と同じ形で、Registry への搭載時に `<module>.` の接頭辞が強制される。
 - **版（version）**: 種別ごとに1から増える整数。同じ種別の複数の版は共存できる。
-- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length`・`generation`（項目ごとの生成方式。任意）・`checks`（候補の検査の名前）・`label`（画面と紙面に出す表示名）・`group`（項目が入る見出し）を持つ。`label` と `group` は空でもよく、改行を含まない100文字までの文字列に限る。
+- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length`・`generation`（項目ごとの生成方式。任意）・`checks`（候補の検査の名前）・`label`（画面と紙面に出す表示名）・`group`（項目が入る見出し）を持つ。`label` と `group` は空でもよく、改行を含まない100文字までの文字列に限る。画面と紙面は項目の符号を出さず、`label` が空の項目は「（表示名のない欄）」と出す。同梱の職種が宣言する種別は、どの項目にも `label` を持つ（`tests/homecare/test_homecare_document_registry.py` が確かめる。合成の種別を使うテストが多いので、登録の検査では強制しない）。
 - **生成方式（generation）**: 文書の内容の作られ方。`rule`（台帳から規則で起こす）・`manual`（人が書く）・`llm_candidate`（推論の候補。#664 のとおり候補は永続化せず確定は人の操作）。スキーマの値がその版の既定で、`Field.generation` を書いた項目だけはその値を使う。項目の生成方式は `Schema.method(item)` で引く。
 - **候補の検査（checks）**: 推論の候補を原文と突き合わせる検査の名前の並び。名前は `<module>.<name>` の形で、検査の登録と規則は `homecare-document-checks.md` に置く。
 - **提供先の項目の組（audiences）**: 提供先の関係ごとに、渡してよい項目を挙げた宣言。`{"physician": ("a", "b")}` のような辞書か、関係と項目の組を対にして並べた形で書き、関係の昇順にそろえて持つ。宣言の無い種別は提供先を取らない。ある関係の項目の組は `Schema.provided_items(relation)` で引き、宣言に無い関係は `None` になる。提供先と項目の組の検査は、下書きを開くとき・保存するとき・生成を入れるとき（`homecare-document-pipeline.md`）と、確定と出力の前（`homecare-document-lifecycle.md`）に行う。

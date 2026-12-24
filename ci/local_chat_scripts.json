@@ -3693,8 +3693,11 @@
    "provides": [
     "carePaper",
     "documentBlank",
+    "documentFinal",
+    "documentIsVersion",
     "documentLabel",
     "documentPaper",
+    "documentRecipientText",
     "documentRows",
     "documentStage",
     "documentTitle",
@@ -3715,6 +3718,7 @@
    "provides": [
     "DOCUMENT_PROBLEMS",
     "EDITABLE_DOCUMENT",
+    "documentChoiceText",
     "documentCompare",
     "documentControl",
     "documentControlText",
@@ -3728,11 +3732,13 @@
     "documentOperations",
     "documentProblem",
     "documentSaving",
-    "documentSourceLink"
+    "documentSourceLink",
+    "documentSourceRow"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
+     "fail",
      "kv",
      "readProblem",
      "sectionRuntime"
@@ -3744,21 +3750,26 @@
      "compareBeforeSaving",
      "formProblems",
      "guardForm",
+     "leaveEditors",
      "preserveEditors",
      "recordControlId"
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "confirmPatientDifferences",
      "focusOperator",
      "hc",
      "hcPost",
+     "patientDifferences",
      "recordActions",
+     "scopeAllowsPatient",
      "showNotice"
     ],
     "document_paper.js": [
      "documentBlank",
      "documentLabel",
-     "documentRows",
+     "documentPaper",
+     "documentRecipientText",
      "documentStage",
      "documentTitle",
      "documentValueText"
@@ -3771,7 +3782,7 @@
    "provides": [
     "documentMakers",
     "documentOpener",
-    "documentRecipientText",
+    "documentRowRecipient",
     "documentRowText",
     "documentsEnabled",
     "patientDocuments",
@@ -4753,6 +4764,7 @@
     ],
     "homecare.js": [
      "recordActions",
+     "setScreen",
      "showNotice",
      "showPrintPreview"
     ],
@@ -4764,6 +4776,9 @@
     ],
     "pharmacy_editor.js": [
      "rxPatient"
+    ],
+    "pharmacy.js": [
+     "pharmacyPatientOpen"
     ]
    },
    "needs_at_load": {

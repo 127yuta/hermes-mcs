@@ -2591,6 +2591,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-materials ul { margin: 8px 0 0; padding-left: 1.2em; }
 .document-materials li { display: grid; gap: 2px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .document-value { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-source { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
 .document-editor .text-button, .document-row .text-button { justify-self: start; min-height: 44px; }
 .patient-documents { display: grid; gap: 8px; min-width: 0; }
 .document-list { margin: 0; padding: 0; list-style: none; }

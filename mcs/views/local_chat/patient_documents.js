@@ -12,7 +12,7 @@ function documentOpener(kind) {
 const documentsEnabled = () => Object.keys(hc.meta?.documents || {}).length > 0;
 
 // The recipient as the office names it. The list carries only the numbers; names come from the organization register.
-function documentRecipientText(row, organizations) {
+function documentRowRecipient(row, organizations) {
   const recipient = row.recipient;
   if (!recipient) return "";
   const relation = organizations?.relations?.[recipient.relation] || "";
@@ -21,7 +21,7 @@ function documentRecipientText(row, organizations) {
   return `宛先　${name}${relation ? `（${relation}）` : ""}`;
 }
 function documentRowText(row, organizations) {
-  return [documentStage(row), documentRecipientText(row, organizations), row.visit_id ? `訪問番号 ${row.visit_id}` : "",
+  return [documentStage(row), documentRowRecipient(row, organizations), row.visit_id ? `訪問番号 ${row.visit_id}` : "",
     `更新　${postTime(row.updated_at)}`, `文書 ${row.document_id}`].filter(Boolean).join(" ・ ");
 }
 

@@ -26,12 +26,23 @@ function documentValueText(entry, value) {
   if (Array.isArray(value)) return value.join("\n");
   return String(value);
 }
-// The item code stands in only when a kind declared no label; the kind's own check is meant to prevent that.
-const documentLabel = entry => entry.label || entry.item;
+// An internal item code never reaches paper. A shipped kind declares every label (its registry test checks that);
+// an unlabelled item of another kind is named neutrally.
+const documentLabel = entry => entry.label || "（表示名のない欄）";
 function documentTitle(record) {return hc.meta?.drafters?.[record.kind] || "文書";}
+// A confirmed version (api/hc/document-version, an output) carries `current`; its status is the document's now, so a
+// version read while the document is being corrected is still that confirmed version, never a draft.
+const documentIsVersion = record => typeof record?.current === "boolean";
 function documentStage(record) {
-  if (record.status === "confirmed") return `確定 第${record.confirmed_version}版`;
+  if (documentIsVersion(record) || record.status === "confirmed") return `確定 第${record.confirmed_version}版`;
   return {draft: "下書き", correcting: "訂正中", discarded: "取り下げ済み"}[record.status] || "状態を確認できません";
+}
+const documentFinal = record => documentIsVersion(record) || record.status === "confirmed";
+// The recipient as the paper names it: office, then the contact person and role.
+function documentRecipientText(recipient) {
+  if (!recipient) return "";
+  const contact = [recipient.contact, recipient.contact_role].filter(Boolean).join("・");
+  return `${recipient.organization}${contact ? `（${contact}）` : ""}`;
 }
 // Rows in the form's order, with a heading row wherever the group changes.
 function documentRows(record) {
@@ -45,15 +56,13 @@ function documentRows(record) {
   return rows;
 }
 // The paper of a document read through api/hc/document or document-version: only what the answer itself carries.
-function documentPaper(record) {
+// `stage` replaces the stage text, as the confirm review does for the content about to be confirmed.
+function documentPaper(record, {stage = null} = {}) {
   const title = documentTitle(record), patient = record.header?.patient?.name || "";
-  const recipient = record.header?.recipient;
-  const head = [{text: `${patient}　文書 ${record.document_id}・${documentStage(record)}`,
-    className: record.status === "confirmed" ? "" : "draft-label"}];
-  if (recipient) {
-    const contact = [recipient.contact, recipient.contact_role].filter(Boolean).join("・");
-    head.push({text: `宛先　${recipient.organization}${contact ? `（${contact}）` : ""}`});
-  }
-  return carePaper({title, head, rows: documentRows(record), watermark: record.status === "confirmed" ? "" : "下書き",
+  const recipient = record.header?.recipient, final = documentFinal(record);
+  const head = [{text: `${patient}　文書 ${record.document_id}・${stage || documentStage(record)}`,
+    className: final || stage ? "" : "draft-label"}];
+  if (recipient) head.push({text: `宛先　${documentRecipientText(recipient)}`});
+  return carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
     className: "care-paper"});
 }
