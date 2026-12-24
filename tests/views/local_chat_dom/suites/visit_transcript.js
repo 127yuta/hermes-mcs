@@ -67,7 +67,7 @@ function fakeBoard(reads, {recordings = [recording()], segments = SEGMENTS, refu
     assert.equal(query.patient, 7);
     if (path === "hc/transcript") {
       if (refused) throw Object.assign(new Error("サインインが必要です。"), {code: refused});
-      return {visit_id: 41, patient_id: 7, recordings, listen_blocked: null};
+      return {visit_id: 41, patient_id: 7, recordings};
     }
     if (path === "hc/pharmacy/conversation-marks") return {marks: {}};
     if (path === "hc/transcript-segments") {
@@ -192,6 +192,8 @@ async function checkOneStatementIsHeardAndStops() {
     // The next 10 seconds are asked for shortly before these end, not all at once.
     await runTimers();
     assert.deepEqual(reads.filter(read => read.path === "hc/audio-clip").map(read => read.query.offset), [0, 160000]);
+    // The board records the listen once in this display: the later reads say they follow one.
+    assert.deepEqual(reads.filter(read => read.path === "hc/audio-clip").map(read => read.query.again ?? null), [null, 1]);
     assert.deepEqual(log.slice(3), ["buffer 1 80000 16000", "start 10"]);
     made.sources.at(-1).onended();
     assert.equal(play.textContent, "02:14 から聞く");

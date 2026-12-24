@@ -1068,7 +1068,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
-    "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
+    "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset", "again"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes"}),

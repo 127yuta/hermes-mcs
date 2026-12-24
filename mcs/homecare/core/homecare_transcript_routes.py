@@ -3,6 +3,7 @@
 文字と音はサインインした職員だけに返す。文字は同意を取り消した後も、音声を消した後も見られる（所有者 2026-12-24）。音は、まだ聞ける録音（homecare_audio.playable）
 の、選んだ1つの発言の中だけを最大10秒ずつ返す。範囲はサーバーが発言から決め、呼出し側の任意の範囲は受けない。
 音はサインインした職員だけに返し、応答は端末に残さない（no-store。画面は Web Audio で鳴らして捨てる）。
+音を返すときは、写真の閲覧と同じく、聞いた記録（患者・訪問・録音・職員・日時）を先に監査に書き、書けなければ返さない。
 話者を推測して出す処理は持たない。
 """
 import base64
@@ -12,7 +13,7 @@ import homecare_audio as audio
 import homecare_links as links
 import homecare_transcription as transcription
 from homecare_records import InvalidFields, record_id as _id, require_actor
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, read_snapshot, transaction
 
 PAGE = 100
 CLIP_SAMPLES = 10 * audio.SAMPLE_RATE
@@ -58,7 +59,7 @@ def read_transcript(db, params, ctx):
     if audio.caller_blocker(db, ctx.actor_context) is not None and db.execute(
             "SELECT 1 FROM visit_audio WHERE visit_id=? LIMIT 1", (visit_id,)).fetchone() is None:
         # Nothing was recorded for this visit: an empty list, so a launch without a sign-in shows nothing at all.
-        return {"visit_id": visit_id, "patient_id": patient_id, "recordings": [], "listen_blocked": None}
+        return {"visit_id": visit_id, "patient_id": patient_id, "recordings": []}
     _signed_in(db, ctx)
     now = time.time()
     texts = {row["audio_id"]: row for row in transcription.status(db, visit_id)}
@@ -77,8 +78,7 @@ def read_transcript(db, params, ctx):
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
             "retryable": state in ("failed", "unprocessed") and transcription.retryable(db, row["audio_id"])})
-    # listen_blocked stays in the answer so its shape does not change; a caller who reaches here is signed in.
-    return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings, "listen_blocked": None}
+    return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 
 
 def read_segments(db, params, ctx):
@@ -120,6 +120,31 @@ def read_clip(db, params, ctx):
             "start_sample": start, "end_sample": end,
             "next_offset": end - statement["start_sample"] if end < min(statement["end_sample"], row["samples"]) else None,
             "pcm": base64.b64encode(data).decode("ascii")}
+
+
+def serve_clip(db, params, ctx):
+    """``read_clip`` with the listen recorded, as a file view is (homecare_files.serve): the sound is read in one
+    snapshot, the record is written in its own transaction, and the sound is returned only once that committed. The
+    screen sends ``again=1`` for the later reads of a recording it already played in this display, so a display
+    counts once; ``again`` is honoured only when this staff member's listen to this recording is already recorded,
+    so a first listen is never left out. Only who, when, and which patient, visit and recording are kept."""
+    staff = (ctx.actor_context or {}).get("staff_id")
+    with read_snapshot(db):
+        clip = read_clip(db, params, ctx)
+        if params.get("again") == "1" and db.execute(
+                "SELECT 1 FROM audit_events WHERE kind='audio.listen' AND entity_id=? AND actor_staff_id=? LIMIT 1",
+                (clip["audio_id"], staff)).fetchone():
+            return clip
+    with transaction(db):
+        # The scope, the sign-in or the consent may have changed during the read: asked again under the write lock.
+        visit_id, patient_id = _visit(db, params, ctx)
+        _signed_in(db, ctx)
+        row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND visit_id=?",
+                         (clip["audio_id"], visit_id)).fetchone()
+        if row is None or not audio.playable(db, row):
+            raise ValueError("not_found")
+        audit(db, staff, "audio.listen", clip["audio_id"], None, {"patient_id": patient_id, "visit_id": visit_id})
+    return clip
 
 
 def write_transcribe(db, body, op, ctx):

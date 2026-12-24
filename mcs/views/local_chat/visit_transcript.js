@@ -116,6 +116,7 @@ function visitTranscript(visit, patient) {
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   box.append(head, message, list);
   let generation = 0;
+  const heard = new Set(); // recordings whose listen the board has recorded in this display
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
 
   // The visit names its patient; the patient object may be only what the screen had at hand.
@@ -254,13 +255,16 @@ function visitTranscript(visit, patient) {
     document.addEventListener("visibilitychange", transcriptAway);
     globalThis.addEventListener?.("pagehide", transcriptAway);
     play.textContent = "止める";
-    const fetchClip = offset => api("hc/audio-clip", params({audio: item.row.audio_id, version: item.row.version,
-      segment: segment.n, offset}), {signal: controller.signal});
+    // The board records a listen once per recording in this display: the later reads say they follow one.
+    const audioId = item.row.audio_id;
+    const fetchClip = offset => api("hc/audio-clip", params({audio: audioId, version: item.row.version,
+      segment: segment.n, offset, ...(heard.has(audioId) ? {again: 1} : {})}), {signal: controller.signal});
     try {
       await audioWithin(Promise.resolve(context.resume?.()));
       let at = 0, pending = fetchClip(0);
       for (;;) {
         const clip = await pending;
+        heard.add(audioId);
         if (turn !== transcriptPlayer.turn) return;
         if (!audioShown(play)) return transcriptPlayer.stop();
         const samples = transcriptSamples(clip.pcm);
