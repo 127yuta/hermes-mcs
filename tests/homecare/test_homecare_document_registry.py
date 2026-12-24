@@ -268,6 +268,8 @@ def test_a_schema_may_not_name_another_modules_check():
 @pytest.mark.parametrize("declared,match", [
     ({"nursing.any": passing}, "namespace"), ({"core.excerpt": passing}, "namespace"), ({"dose": passing}, "namespace"),
     ({1: passing}, "namespace"),
+    # 項目が挙げられない形の名前は、登録もできない。
+    ({"pharmacy.": passing}, "namespace"), ({"pharmacy.Dose": passing}, "namespace"), ({"pharmacy.a.b": passing}, "namespace"),
     ({"pharmacy.dose": None}, "callable"), ({"pharmacy.dose": "合成"}, "callable"),
     ([], "dict of document checks"), (("pharmacy.dose",), "dict of document checks"),
 ])

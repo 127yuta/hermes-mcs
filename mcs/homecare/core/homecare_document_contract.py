@@ -17,6 +17,12 @@ _SYMBOL = re.compile(r"[a-z][a-z0-9_]{0,62}")
 # 種別は `<module>.<name>` の名前空間つき。名前空間の検査は Registry（A03）が行うので、ここでは形だけを見る。
 _KIND = re.compile(r"[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}")
 
+
+def is_qualified_name(name):
+    """`<module>.<name>` の形の名前かどうか。種別と、候補の検査の名前がこの形を取る。"""
+    return isinstance(name, str) and _KIND.fullmatch(name) is not None
+
+
 # 項目の型。未知の型は定義時に拒む。
 FIELD_TYPES = ("text", "multiline", "date", "integer", "number", "boolean", "choice", "lines")
 
@@ -159,7 +165,7 @@ def _check_field(kind, version, seen, f):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の max_length")
     if f.generation not in ("", *GENERATION_METHODS):
         raise ContractError("unknown_generation", f"{kind} v{version}: {f.item} は {f.generation!r}")
-    if (not isinstance(f.checks, tuple) or any(not isinstance(name, str) or not _KIND.fullmatch(name) for name in f.checks)
+    if (not isinstance(f.checks, tuple) or any(not is_qualified_name(name) for name in f.checks)
             or len(set(f.checks)) != len(f.checks)):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の checks")
 

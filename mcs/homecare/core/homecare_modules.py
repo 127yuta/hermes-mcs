@@ -251,8 +251,9 @@ class Registry:
         if not isinstance(own, dict):
             raise ValueError(f"{module.name} requires a dict of document checks")
         for name, check in own.items():
-            if not isinstance(name, str) or not name.startswith(module.name + "."):
-                raise ValueError(f"{module.name} declares a document check outside its namespace: {name}")
+            # 項目が挙げられる名前（<module>.<name>）だけを登録できる。形の違う名前は、どの項目からも呼べない。
+            if not document_contract.is_qualified_name(name) or not name.startswith(module.name + "."):
+                raise ValueError(f"{module.name} declares a document check that is not a name in its namespace: {name}")
             if not callable(check):
                 raise ValueError(f"{name} is not a callable document check")
         for schema in module.documents:
