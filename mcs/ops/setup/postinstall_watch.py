@@ -250,6 +250,27 @@ def _publish(home: str, status: dict, brief: str | None) -> None:
         os.fsync(directory)
 
 
+# The probes discard their own output, so the brief names the command that shows
+# each failure in full. Fixed text only: no output, value or path of this host.
+_DETAIL_COMMANDS = {
+    "check": "mcs setup check --require-accounts",
+    "doctor": "mcs doctor --probe services --probe data",
+}
+_PROBE_NOTES = {
+    "check": "設定確認が「問題」を報告しています。固定URLを使う構成では、専用ChromeでのMCSログイン、固定URLの有効化、"
+             "テナント管理者の登録が済むまで問題として数えます（`mcs setup accounts` は本人がターミナルで実行します）",
+}
+_REASON_NOTES = {
+    "services": "常駐サービスの確認が正常ではありません。内容は `mcs setup check` の「注意」「問題」の行に出ます。"
+                "独立動作（standalone）では、注意が1件でも残る間は正常になりません",
+    "card_worker": "通知カードの配送処理の状態を確認できません",
+    "restore_delivery": "復元後の配信保留の状態を確認できません",
+    "collection": "収集の状態が正常ではありません",
+    "diagnosis_unverified": "診断結果を読み取れませんでした",
+    "deadline": "確認時間内に、連続して正常になりませんでした",
+}
+
+
 def _agent_brief(cycle: int, probes: list[dict]) -> str:
     failed = [probe for probe in probes if probe["rc"] != 0]
     parts = [
@@ -267,6 +288,12 @@ def _agent_brief(cycle: int, probes: list[dict]) -> str:
     ]
     for probe in failed:
         parts.append(f"- {probe['name']} (exit {probe['rc']}): {probe['reason']}")
+        note = _REASON_NOTES.get(probe["reason"]) or _PROBE_NOTES.get(probe["name"])
+        if note:
+            parts.append(f"  - {note}")
+        command = _DETAIL_COMMANDS.get(probe["name"])
+        if command:
+            parts.append(f"  - 詳細を表示するコマンド: `{command}`")
         if probe.get("attention"):
             parts.append("  - 自動では解消しない取得未完了の理由: " + ", ".join(probe["attention"])
                          + "（`mcs doctor` で収集の状態を確認してから対処）")
@@ -277,6 +304,8 @@ def _agent_brief(cycle: int, probes: list[dict]) -> str:
         "設定値・秘密値・患者データをこのファイルや会話へ貼らないでください。",
         "実データ・稼働サービス・外部送信を変える操作は、利用者の明示承認がある範囲だけで行ってください。",
         "修正後は `mcs setup postinstall` が終了コード0になるまで確認を続けてください。",
+        "同じ失敗が続くときは修正を繰り返さず、docs/guides/SETUP_AGENT.md の「7-1」にある"
+        "正常にならない条件（固定URLの見送り、復旧監視を省いた導入など）を確認し、利用者へ報告してください。",
     ])
     return "\n".join(parts) + "\n"
 
