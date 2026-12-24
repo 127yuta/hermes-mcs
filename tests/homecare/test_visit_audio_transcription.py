@@ -66,6 +66,36 @@ def test_ready_and_revoke(queued):
         "SELECT after_json FROM audit_events WHERE kind='transcription.state'"))
 
 
+def confirm_record(db, visit):
+    """What confirming the visit's record does to its sound: the keeping period starts again (not a new version)."""
+    import homecare_audio_retention as retention
+    import homecare_store
+    with homecare_store.transaction(db):
+        assert retention.mark_confirmed_tx(db, visit, time.time()) == 1
+
+
+def test_a_record_confirmed_while_queued_still_gets_its_text(queued):
+    db, _actor, _patient, root, visit, key = queued
+    confirm_record(db, visit)
+    jobs.run_one(db, root=root)
+    state, = jobs.status(db, visit)
+    assert state["state"] == "ready" and jobs.segments(db, visit, key, state["version"]) == [SEGMENT]
+
+
+def test_a_record_confirmed_while_the_text_is_made_still_gets_its_text(queued, monkeypatch):
+    db, _actor, _patient, root, visit, key = queued
+
+    def confirmed_meanwhile(pcm, argv, deadline, current, **kwargs):
+        confirm_record(db, visit)
+        assert current(), "the confirmation is no change to the sound"
+        return [SEGMENT]
+
+    monkeypatch.setattr(engine, "transcribe", confirmed_meanwhile)
+    jobs.run_one(db, root=root)
+    state, = jobs.status(db, visit)
+    assert state["state"] == "ready" and jobs.segments(db, visit, key, state["version"]) == [SEGMENT]
+
+
 @pytest.mark.parametrize("change", ["revoked", "version", "disabled", "expired", "report", "refused"])
 def test_change_before_publication(queued, monkeypatch, change):
     db, actor, patient, root, visit, key = queued
