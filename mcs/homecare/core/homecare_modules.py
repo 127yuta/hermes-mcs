@@ -250,6 +250,16 @@ class Registry:
         self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
+        self.document_reviews = {}
+        for module in self.bundled:
+            reviews = getattr(module.api, "DOCUMENT_REVIEWS", {})
+            if not isinstance(reviews, dict):
+                raise ValueError(f"{module.name} requires a dict of document reviews")
+            for kind, provider in reviews.items():
+                if kind not in {schema.kind for schema in module.documents} or not callable(provider):
+                    raise ValueError(f"{module.name} requires a review function for its own document kind")
+                if module in self.modules:
+                    self.document_reviews[kind] = provider
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
         for module in self.bundled:
             self._refuse_bad_checks(module)

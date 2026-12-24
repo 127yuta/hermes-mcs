@@ -82,7 +82,7 @@ import homecare_tasks
 import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
-ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
+ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "visit_warnings_changed",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
@@ -821,7 +821,9 @@ def _read_sheet_brief(db, params, ctx):
 
 
 def _read_meta(db, params, ctx):
+    ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
     return {**ctx.registry.describe(),
+            **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
@@ -1356,6 +1358,7 @@ READS = {
     "files": homecare_registry.read(_read_files, subject="patient"),
     "documents": homecare_registry.read(document_routes.read_list, subject="patient"),
     "document": homecare_registry.read(document_routes.read_one, subject="patient"),
+    "document-review": homecare_registry.read(document_routes.read_review, subject="patient"),
     "document-version": homecare_registry.read(document_routes.read_version, subject="patient"),
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),

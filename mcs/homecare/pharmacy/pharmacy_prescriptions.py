@@ -10,7 +10,7 @@ import homecare_conditions
 import homecare_states
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 import pharmacy_directions as directions
 import pharmacy_rp as rp
@@ -171,10 +171,12 @@ def period_end(started_on, days):
         return None
 
 
-def _with_lines(db, rows, *, for_review=False):
+def _with_lines(db, rows, *, for_review=False, positions=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
-    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back."""
+    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
+    ``positions`` adds each line's stored position for readers that match lines to groups or bars by it (the
+    timeline); every other reply keeps its shape and digest."""
     rows = [dict(row) for row in rows]
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
@@ -182,7 +184,8 @@ def _with_lines(db, rows, *, for_review=False):
     mixes = {key: [] for key in ids}
     if ids:
         where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
-        for line in db.execute(f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
+        columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
+        for line in db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
                                f"{where}, position", ids):
             decoded = _line(line, for_review=for_review)
             lines[decoded.pop("prescription_id")].append(decoded)
@@ -663,24 +666,27 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
-def effective_history(db, patient_id, limit):
-    """Return the newest effective rows and their comparison partners, loading each course once."""
-    get(db, "patient", patient_id)
-    page = list(db.execute(
-        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
-    ids = dict.fromkeys(row["prescription_id"] for row in page)
+def history_headers(db, patient_id):
+    """Every effective prescription header of a patient, oldest first, with the merge-resolved source key.
+
+    Headers only: callers decide which courses to load in full."""
+    return list(db.execute(
+        "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+        "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
+        "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+        f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)))
+
+
+def comparison_partners(headers, ids):
+    """``prescription_id -> (source key, same-source partner id, last earlier regular header)`` for ``ids``.
+
+    ``headers`` come from ``history_headers``. The partner is the newest earlier non-temporary prescription of
+    the same merge-resolved source, the rule pharmacy_copy.select_comparison applies to one prescription; the
+    last header lets the caller say why there is no partner. A temporary prescription gets no entry."""
     partners = {}
     latest = {}
     last = None
-    total = 0
-    # Scan headers only, including older courses beyond the page boundary.
-    for row in db.execute(
-            "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
-            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
-            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-            f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)):
-        total += 1
+    for row in headers:
         if row["prescription_kind"] == "temporary":
             continue
         key = row["source_key"]
@@ -689,6 +695,32 @@ def effective_history(db, patient_id, limit):
         if key is not None:
             latest[key] = row["prescription_id"]
         last = row
+    return partners
+
+
+def courses_by_id(db, ids, *, positions=False):
+    """Full prescriptions for review readers (history, timeline), by id; an unusable direction is flagged, not raised.
+
+    ``positions`` as in ``_with_lines``."""
+    if not ids:
+        return {}
+    marks, args = in_values(sorted(ids))
+    rows = db.execute(f"SELECT * FROM pharmacy_prescriptions WHERE prescription_id IN ({marks}) "
+                      "ORDER BY issued_on, prescription_id", args)
+    return {rx["prescription_id"]: rx for rx in _with_lines(db, rows, for_review=True, positions=positions)}
+
+
+def effective_history(db, patient_id, limit):
+    """Return the newest effective rows and their comparison partners, loading each course once."""
+    get(db, "patient", patient_id)
+    page = list(db.execute(
+        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
+    ids = dict.fromkeys(row["prescription_id"] for row in page)
+    # Scan headers only, including older courses beyond the page boundary.
+    headers = history_headers(db, patient_id)
+    total = len(headers)
+    partners = comparison_partners(headers, ids)
     missing = {prior for _, prior, _ in partners.values() if prior is not None and prior not in ids}
     if missing:
         page.extend(db.execute(

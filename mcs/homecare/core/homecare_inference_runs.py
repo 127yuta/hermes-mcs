@@ -183,7 +183,7 @@ class Runs:
 
 
 def purposes(db, params, ctx):
-    if not ctx.inference_runs or not ctx.registry.inferences:
+    if not getattr(ctx, "inference_runs", None) or not ctx.registry.inferences:
         return {"purposes": []}
     cfg = load_config_checked(wait=False)
     return {"purposes": [{"code": code, "label": p.label, "state": contract.readiness(

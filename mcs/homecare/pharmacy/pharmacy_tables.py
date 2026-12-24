@@ -14,6 +14,7 @@ TABLES = {
     "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
     "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
     "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
+    "pharmacy_checklist_decisions": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -59,6 +60,7 @@ TABLES = {
     "pharmacy_inquiries": Table(MUTABLE_ROOT, audit="audited as pharmacy.inquiry.*"),
     "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
+    "pharmacy_drug_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.drug-link.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
@@ -72,9 +74,6 @@ TABLES = {
 # The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
 # homecare_backup_tables explains what listing a table here means.
 BACKUP_TABLES = {
-    "pharmacy_patient_prep_defaults": 38,
-    "pharmacy_prep_reasons": 39,
-    "pharmacy_rx_entry_stats": 40,
     "pharmacy_prescriptions": 1,
     "pharmacy_prescription_lines": 1,
     "pharmacy_prescription_prep_groups": 20,
@@ -94,6 +93,11 @@ BACKUP_TABLES = {
     "pharmacy_dispensing_orders": 36,
     "pharmacy_dispensing_events": 36,
     "pharmacy_residual_uses": 37,
+    "pharmacy_checklist_decisions": 38,
+    "pharmacy_drug_links": 39,
+    "pharmacy_patient_prep_defaults": 40,
+    "pharmacy_prep_reasons": 41,
+    "pharmacy_rx_entry_stats": 42,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

@@ -410,7 +410,8 @@ function pharmacyPart(title, current, read, render) {
 hc.modules.pharmacy = {
   visitRun: {
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
-    onsite: pharmacyRunRecord,
+    onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
+      el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current)) : null,
   },
   visitWork: pharmacyVisitWork,
   reviewEvents: rxReviewEvents,
@@ -451,7 +452,9 @@ hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current, readPart = api) {
     const previsit = previsitReview(patientId, current, readPart);
-    const prescriptions = rxHistory(patientId, current, previsit.refresh, readPart);
+    const timeline = drugTimeline(patientId, current, readPart);
+    // A saved, voided or corrected prescription also redraws an open timeline beside it.
+    const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readPart);
     prescriptions.append(rxDefaultsSection(patientId, current, readPart), pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
     prescriptions.dataset.registerSection = "prescriptions";
     const requirements = pharmacyRequirements(patientId, current, readPart);
@@ -463,7 +466,7 @@ hc.modules.pharmacy = {
     notes[1].dataset.registerSection = "reports";
     carePlans.dataset.registerSection = "plans";
     const cooperation = coopPatientSection(patientId, current, readPart);
-    return [previsit.node, prescriptions, cooperation, coverage, requirements.node, ...notes, carePlans];
+    return [previsit.node, prescriptions, timeline, cooperation, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {

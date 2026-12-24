@@ -91,7 +91,22 @@ def _write_texts(db, record_id, cleaned, values):
                 time.time(), record_id))
 
 
-def create_tx(db, values, *, actor, expected_visit_version=None):
+def _memo_reference(db, actor, visit_id, request):
+    if request is None:
+        return {}
+    from pharmacy_memo_draft import CODE
+    if not positive(request) or not db.execute(
+            "SELECT 1 FROM audit_events a JOIN visit_memos m ON m.memo_id=a.entity_id "
+            "JOIN audit_events r ON r.kind='inference.result' AND r.entity_id=m.memo_id "
+            "AND r.actor_staff_id=a.actor_staff_id AND json_extract(r.after_json,'$.request')=a.event_id "
+            "WHERE a.event_id=? AND a.actor_staff_id=? AND m.visit_id=? AND a.kind='inference.request' "
+            "AND json_extract(a.after_json,'$.purpose')=? AND json_extract(r.after_json,'$.state')='done'",
+            (request, actor, visit_id, CODE)).fetchone():
+        raise records.InvalidFields(["inference_request"])
+    return {"inference_request": request}
+
+
+def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
@@ -104,6 +119,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
     _visit_version(db, visit_id, expected_visit_version)
+    reference = _memo_reference(db, actor, visit_id, inference_request)
     if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
         raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
@@ -112,12 +128,12 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
         "INSERT INTO pharmacy_visit_records(visit_id,patient_id,leftover_none,created_at,updated_at,"
         + ",".join(RECORD_FIELDS) + ") VALUES(?,?,?,?,?" + ",?" * len(RECORD_FIELDS) + ")",
         (visit_id, patient_id, leftover_none, now, now, *[row[field] for field in RECORD_FIELDS]))
-    audit(db, actor, "visit_record.create", cursor.lastrowid, None, {"visit_id": visit_id})
+    audit(db, actor, "visit_record.create", cursor.lastrowid, None, {"visit_id": visit_id, **reference})
     return {"record_id": cursor.lastrowid, "visit_id": visit_id, "patient_id": patient_id, "status": "draft",
             "version": 1, **row, "leftover_none": leftover_none}
 
 
-def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None):
+def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
@@ -125,8 +141,9 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
     cleaned = _clean_texts(values)
+    reference = _memo_reference(db, actor, row["visit_id"], inference_request)
     _write_texts(db, record_id, cleaned, values)
-    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1})
+    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
     return dict(_record(db, record_id))
 
 
@@ -144,7 +161,12 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     now = time.time()
     db.execute("UPDATE pharmacy_visit_records SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE record_id=?", (actor, now, now, record_id))
-    audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"}, {"status": "confirmed"})
+    references = [r[0] for r in db.execute(
+        "SELECT DISTINCT json_extract(after_json,'$.inference_request') FROM audit_events "
+        "WHERE entity_id=? AND kind IN ('visit_record.create','visit_record.update') "
+        "AND json_type(after_json,'$.inference_request')='integer'", (record_id,))]
+    audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
+          {"status": "confirmed", **({"inference_requests": references} if references else {})})
     return dict(_record(db, record_id))
 
 

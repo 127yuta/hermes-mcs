@@ -1,0 +1,15 @@
+{
+  "note": "The keys the drug timeline read returns (#1425). test_pharmacy_drug_timeline pins the server to these and the rx_drug_timeline DOM suite refuses material with a key the server never sends.",
+  "line": ["position", "drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
+           "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read",
+           "one_pack", "mixing", "comment", "rp_no", "times", "total_quantity", "total_unit", "route",
+           "administration", "mix_no", "pack_exclusion", "pack_exclusion_note", "kind_source", "direction", "dosage"],
+  "row": ["key", "name", "code_system", "drug_code", "members", "lanes", "items", "gaps"],
+  "item": ["prescription_id", "position", "drug_key", "drug_name", "issued_on", "temporary", "line_kind", "mark",
+           "start", "end", "derivation", "reason", "start_substituted", "switched_from", "lane", "changes", "added",
+           "compared_with", "confirmed", "comparison"],
+  "gap": ["from", "to", "days", "estimated"],
+  "link": ["link_id", "version", "created_by", "created_at", "a", "b"],
+  "visit": ["visit_id", "visit_date", "kind", "status"],
+  "absence": ["absence_id", "kind", "started_on", "ended_on"]
+}

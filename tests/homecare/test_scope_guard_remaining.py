@@ -107,8 +107,8 @@ def test_every_write_op_carries_a_scope_decision():
     direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
-              "prescription.preview", "prep-default.save"}
-    reference = {"adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
+              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save"}
+    reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
                  "usage-preset.reorder", "usage-preset.preview", "usage-preset.import"}
     classified = direct | reference | pharmacy_api._OFFICE_WIDE_WRITES | set(pharmacy_api._WRITE_ROW_REFS)
@@ -140,6 +140,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         ("cooperation/incident.create", {"actor": actor, "values": {"patient_id": outside}}),
         ("supply.adjust", {"actor": actor, "patient": outside, "kind": "next", "date": "2026-02-01",
                            "reason": "合成", "basis_prescription": 1}),
+        ("drug-link.create", {"actor": actor, "patient": outside, "a": "name:合成薬", "b": "name:合成薬B"}),
         ("building.confirm", {"actor": actor, "patient_a": inside, "patient_b": outside, "same_building": True}),
         ("building.confirm", {"actor": actor, "patient_a": outside, "patient_b": inside, "same_building": True}),
     )
@@ -305,6 +306,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),
         ("document", "id", "documents", "document_id"),
+        ("document-review", "id", "documents", "document_id"),
         ("document-version", "id", "documents", "document_id"),
         ("document-versions", "id", "documents", "document_id"),
         ("document-provisions", "id", "documents", "document_id"),

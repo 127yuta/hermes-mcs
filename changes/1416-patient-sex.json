@@ -9,7 +9,7 @@
   ],
   "refs": [
     "#1416",
-    "mcs/homecare/core/migrations/0061_patient_sex.sql",
+    "mcs/homecare/core/migrations/0063_patient_sex.sql",
     "mcs/homecare/core/homecare_records.py",
     "mcs/homecare/core/homecare_documents.py",
     "mcs/views/local_chat/homecare.js",
