@@ -168,8 +168,7 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         if confirming:
             # login_needed also covers a check that could not reach MCS: Chrome may use a proxy, the check never does.
             print("  ログインを確認できませんでした。Chromeでログイン済みなら、少し待ってからもう一度 Enter を押してください。"
-                  "\n  続く場合は、このMacからMCS（www.medical-care.net）へプロキシを通さずに接続できるかを"
-                  "管理担当者に確認してください。")
+                  "\n  続く場合は、このMacからMCSへプロキシを通さずに接続できるかを管理担当者に確認してください。")
         print("\n  開いた専用ChromeでMCSのログイン画面に、ログインIDとパスワードを入力してログインしてください。"
               "\n  パスワードはChromeの画面にだけ入力し、ここやチャットには入力しません。")
         try:
