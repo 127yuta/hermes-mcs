@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "連絡やタスクの宛先候補を入力欄のそばに表示",
+  "summary": "本文に「@」を入力すると、画面の空きに合わせて候補が入力欄の上か下に開きます。小さな画面でも上下キーで選んだ宛先を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "氏名や読みがなは、全角と半角、ひらがなとカタカナを区別せずに絞り込めます。候補はクリック、タップ、Enter、Tabで確定できます。",
+    "日本語の変換中や、選択範囲を変えた後に、宛先が意図せず入るのを防ぎました。個別連絡の返信で候補に出す職員や、通知の範囲は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/notifications.js",
+    "mcs/views/local_chat/homecare.css"
+  ],
+  "meaning_contract": "unchanged"
+}

@@ -288,7 +288,7 @@ function mentionStaff(participants) {
 }
 
 function buildMentionCandidates(query, participants) {
-  const q = String(query || "").trim().toLowerCase();
+  const q = directoryKey(query);
   const groups = participants ? [] : [
     {token: "@当番", sub: "現在当番中の職員へ通知"},
     {token: "@全員", sub: "在籍職員全員へ通知"},
@@ -297,35 +297,62 @@ function buildMentionCandidates(query, participants) {
     ...groups,
     ...mentionStaff(participants).map(s => ({
       token: "@" + s.label, sub: s.kana || "在籍職員",
-      search: [s.label, s.compact, s.kana].join(" ").toLowerCase(),
+      search: [s.label, s.kana],
     })),
   ];
-  return base.filter(item => !q || (item.search || item.token + " " + item.sub).includes(q)).slice(0, 7);
+  return base.filter(item => !q || (item.search || [item.token, item.sub]).some(text => directoryKey(text).includes(q))).slice(0, 7);
+}
+
+// Place the list within the editor's own scroll area, excluding its sticky heading and action bar.
+function revealMentionOption(textarea, popup, option) {
+  if (!option || !textarea.getBoundingClientRect) return;
+  const details = textarea.closest(".review-details"), area = details || scroller();
+  const bounds = area.getBoundingClientRect();
+  const frame = textarea.getBoundingClientRect();
+  const page = area === document.scrollingElement;
+  const top = details ? Math.max(bounds.top, details.querySelector(".review-header")?.getBoundingClientRect().bottom ?? bounds.top)
+    : readingEdge(area);
+  const bottom = (page ? area.clientHeight : bounds.bottom) - (parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0);
+  const below = bottom - frame.bottom - 6, above = frame.top - top - 6;
+  const minimum = option.offsetHeight + 10;
+  const up = below < popup.scrollHeight + 2 && above > below && above >= minimum;
+  popup.classList.toggle("opens-up", up);
+  popup.style.setProperty("--mention-room", Math.max(minimum, Math.floor(up ? above : below)) + "px");
+  option.scrollIntoView({block: "nearest", inline: "nearest"});
 }
 
 // Inline @mention autocomplete popup attached to a textarea wrapper.
+let mentionListSequence = 0;
 function attachMentionAutocomplete(textarea, participants) {
   const host = el("div", null, "mention-autocomplete-wrap");
-  const popup = el("div", null, "mention-suggest", {role: "listbox", "aria-label": "メンション候補", hidden: true});
+  const popup = el("div", null, "mention-suggest",
+    {id: "mention-options-" + ++mentionListSequence, role: "listbox", "aria-label": "メンション候補", hidden: true});
+  textarea.setAttribute("aria-controls", popup.id);
+  textarea.setAttribute("aria-autocomplete", "list");
   let items = [];
   let activeIndex = 0;
   let matchStart = -1;
   let matchEnd = -1;
+  let typedToken = "", composing = false, layout = null;
 
   const closePopup = () => {
+    layout?.disconnect();
+    layout = null;
+    textarea.removeAttribute("aria-activedescendant");
     popup.hidden = true;
     popup.replaceChildren();
     items = [];
+    typedToken = "";
     matchStart = -1;
     matchEnd = -1;
   };
 
+  const caretAtToken = () => textarea.selectionStart === matchEnd && textarea.selectionEnd === matchEnd;
   const applyChoice = idx => {
     const picked = items[idx];
     if (!picked || matchStart < 0) return false;
     const val = textarea.value || "";
-    const curPos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
-    if (curPos !== matchEnd) {
+    if (!caretAtToken() || val.slice(matchStart, matchEnd) !== typedToken) {
       closePopup();
       return false;
     }
@@ -338,9 +365,26 @@ function attachMentionAutocomplete(textarea, participants) {
     textarea.focus();
     try {textarea.setSelectionRange(caret, caret);} catch {}
     textarea.dispatchEvent?.(new Event("input", {bubbles: true}));
+    textarea.scrollIntoView({block: "nearest", inline: "nearest"});
     return true;
   };
 
+  const revealActive = () => {
+    const option = popup.children[activeIndex];
+    if (!option) return;
+    textarea.setAttribute("aria-activedescendant", option.id);
+    revealMentionOption(textarea, popup, option);
+  };
+  const move = delta => {
+    const before = popup.children[activeIndex];
+    before.classList.remove("is-active");
+    before.setAttribute("aria-selected", "false");
+    activeIndex = (activeIndex + delta + items.length) % items.length;
+    const option = popup.children[activeIndex];
+    option.classList.add("is-active");
+    option.setAttribute("aria-selected", "true");
+    revealActive();
+  };
   const renderPopup = () => {
     if (!items.length) {
       closePopup();
@@ -352,35 +396,42 @@ function attachMentionAutocomplete(textarea, participants) {
         el("strong", item.token),
         el("span", item.sub, "hc-quiet"),
         {
-          type: "button",
+          type: "button", tabIndex: -1, id: popup.id + "-" + idx,
           role: "option",
           "aria-selected": String(idx === activeIndex),
         },
       );
-      opt.addEventListener("pointerdown", ev => {
-        if (ev.pointerType === "touch") return;
-        ev.preventDefault();
-        applyChoice(idx);
-      });
+      opt.addEventListener("pointerdown", ev => {if (ev.pointerType !== "touch") ev.preventDefault();});
       opt.onclick = ev => {
         ev.preventDefault();
-        applyChoice(idx);
+        if (popup.children[idx] === opt) applyChoice(idx);
       };
       return opt;
     }));
     popup.hidden = false;
+    revealActive();
+    if (!layout && globalThis.ResizeObserver) {
+      layout = new ResizeObserver(() => {
+        if (!textarea.isConnected || !textarea.clientHeight) return closePopup();
+        revealActive();
+      });
+      layout.observe(textarea);
+      const details = textarea.closest(".review-details");
+      if (details) layout.observe(details);
+    }
   };
 
   const inspectCaret = () => {
     const val = textarea.value || "";
-    const pos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
+    const pos = textarea.selectionStart;
     const before = val.slice(0, pos);
     const m = before.match(/(?:^|\s)([@＠]([^\s@＠]{0,60}))$/);
-    if (!m) {
+    if (!m || composing || textarea.selectionEnd !== pos) {
       closePopup();
       return;
     }
     const rawToken = m[1];
+    typedToken = rawToken;
     const query = m[2] || "";
     matchStart = pos - rawToken.length;
     matchEnd = pos;
@@ -393,28 +444,24 @@ function attachMentionAutocomplete(textarea, participants) {
     if (event?.isComposing) return;
     inspectCaret();
   });
-  textarea.addEventListener("compositionend", inspectCaret);
+  textarea.addEventListener("compositionstart", () => {composing = true; closePopup();});
+  textarea.addEventListener("compositionend", () => {composing = false; inspectCaret();});
   textarea.addEventListener("click", inspectCaret);
-  textarea.addEventListener("select", inspectCaret);
+  // A delayed select event from replacing text must not reopen a dismissed list.
+  const caretMoved = () => {if (!popup.hidden && !caretAtToken()) closePopup();};
+  textarea.addEventListener("select", caretMoved);
+  textarea.addEventListener("selectionchange", caretMoved);
   textarea.addEventListener("keydown", event => {
-    if (popup.hidden || !items.length || event.isComposing) return;
+    if (popup.hidden || !items.length || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing ||
+        event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      activeIndex = (activeIndex + 1) % items.length;
-      renderPopup();
+      move(1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      activeIndex = (activeIndex - 1 + items.length) % items.length;
-      renderPopup();
-    } else if ((event.key === "Enter" && !event.metaKey && !event.ctrlKey) || event.key === "Tab") {
-      const val = textarea.value || "";
-      const curPos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
-      if (curPos !== matchEnd) {
-        closePopup();
-        return;
-      }
-      event.preventDefault();
-      applyChoice(activeIndex);
+      move(-1);
+    } else if (event.key === "Enter" || event.key === "Tab") {
+      if (applyChoice(activeIndex)) event.preventDefault();
     } else if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation?.();
@@ -422,7 +469,7 @@ function attachMentionAutocomplete(textarea, participants) {
     }
   });
   textarea.addEventListener("blur", () => {
-    if (globalThis.setTimeout) setTimeout(closePopup, 140);
+    if (globalThis.setTimeout) setTimeout(() => {if (document.activeElement !== textarea) closePopup();}, 140);
     else closePopup();
   });
 
