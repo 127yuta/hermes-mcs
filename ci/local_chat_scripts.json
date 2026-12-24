@@ -2719,6 +2719,7 @@
      "outputList"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "dayLabel",
      "hc",
      "longDay",
@@ -2728,6 +2729,9 @@
      "showNotice",
      "showPrintPreview",
      "siteToday"
+    ],
+    "document_review.js": [
+     "documentReview"
     ]
    },
    "needs_at_load": {}
@@ -4000,6 +4004,9 @@
      "documentTitle",
      "documentValueText"
     ],
+    "document_review.js": [
+     "documentReview"
+    ],
     "document_delivery.js": [
      "documentDelivery"
     ]
@@ -4019,9 +4026,13 @@
      "sectionRuntime"
     ],
     "app.js": [
-     "api"
+     "api",
+     "scopeParams"
     ],
     "homecare.js": [
+     "WRITE_GUARD_MOVED",
+     "careScopeGuard",
+     "dayLabel",
      "hc"
     ],
     "document_paper.js": [

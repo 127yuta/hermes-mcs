@@ -134,6 +134,9 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     assert draft["version"] == saved["version"] + 1
     assert draft["values"] == {"visit_day": "2026-06-10", "memo": "合成の連絡"}  # 候補は保存しない
     assert show("document-review", id=document_id)["issues"] == []
+    assert show("document-review", id=document_id, expected_version=draft["version"])["issues"] == []
+    with pytest.raises(Conflict, match="version_conflict"):
+        show("document-review", id=document_id, expected_version=saved["version"])
     confirmed = post("document.confirm", **seen(draft, digest=True))["record"]
     assert show("document-review", id=document_id, confirmed_version=1)["issues"] == []
     assert confirmed["status"] == "confirmed"

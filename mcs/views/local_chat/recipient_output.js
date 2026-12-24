@@ -143,7 +143,10 @@ function buildRecipientOutput(view, target, data, reopen) {
       const action = recordActions("予定表の発行", reset);
       const issue = el("button", "印刷内容を確認", "button button-primary", {type: "button"});
       printButton = issue;
-      issue.onclick = () => action.submit({op: "recipient-schedule.issue", body: {month, recipient_type, recipient_id, ...locked},
+      const checks = el("div", null, "document-checks", {"aria-live": "polite"});
+      action.box.append(checks);
+      issue.onclick = () => action.submit(() => documentReview.schedule(data, checks, {
+        op: "recipient-schedule.issue", body: {month, recipient_type, recipient_id, ...locked},
         review: {title: "この予定表を発行しますか", fields, description: "発行を記録して印刷画面を開きます。印刷を取り消しても発行記録は残ります。相手への送信や受け渡しの記録は行いません。",
           accept: "発行して印刷へ"},
         onResult: ({issued}) => {
@@ -159,7 +162,7 @@ function buildRecipientOutput(view, target, data, reopen) {
             print.addEventListener("close", reset, {once: true});
             window.print();
           } else reset();
-        }});
+        }}), {guard: careScopeGuard()});
       action.controls.append(issue);
       view.append(action.box);
     }

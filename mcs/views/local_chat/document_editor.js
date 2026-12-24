@@ -164,6 +164,7 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
   const head = el("header", null, "document-head", heading, stage, kv(facts));
   const notice = el("div", null, "document-notice", {role: "status"});
   const nodes = [head, notice];
+  if (editable && record.generated) nodes.push(documentReview.draft(record, here));
   if (record.status === "correcting" && record.correction_reason) {
     head.append(el("p", `訂正の理由　${record.correction_reason}`, "hc-quiet"));
   }
