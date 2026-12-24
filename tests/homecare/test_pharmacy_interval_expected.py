@@ -94,6 +94,9 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
     db.execute("UPDATE pharmacy_prescription_lines SET ended_on='2026-12-05' WHERE prescription_id=?", (rid,))
     assert previsit.sheet(db, pid)["expected_next"] == "2026-12-06"
     assert expected.expected_with_width(db, pid)["basis"]["derivation"] == "entered_end"
+    assert expected.expected_with_width_many(db, [pid, other])[pid]["expected"] == "2026-12-06"
+    db.execute("UPDATE pharmacy_prescription_lines SET ended_on=NULL WHERE prescription_id=?", (rid,))
+    assert expected.expected_next(db, pid) is None
 
 
 def test_unreadable_direction_survives_void_and_restore_until_explicit_correction(desk):

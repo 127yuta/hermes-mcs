@@ -1356,13 +1356,10 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                                       [str(rb_error) if rb_error else None,
                                        ",".join(problems)])))
             state = journal_store.load_state(STATE_PATH)
-            state["applied"] = applied[:-1]
+            journal_store.record_reverted(state, applied, time.time())
             state["applying"] = None
             state["stages"] = []
             state.pop("restore_consent", None)
-            state.setdefault("attempts", {})[
-                entry.get("tag") or "?"] = {
-                "result": "rolled_back", "at": time.time()}
             if command_id:
                 _record_executed(state, command_id, "rolled_back")
             journal_store.save_state(STATE_PATH, state)

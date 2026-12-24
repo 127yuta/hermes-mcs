@@ -62,8 +62,8 @@ def _expected_after(lines, issued_on):
 WHOLE_UNKNOWN = frozenset({"unreadable", "out_of_range"})
 
 
-def line_period(line, issued_on):
-    """One line's dosing period by the rule the expectation uses, for any reader of a prescription's lines.
+def line_period(line, issued_on, *, for_forecast=False):
+    """One line's period, or its recorded end alone when forecasting the next issue.
 
     ``mark`` is ``period`` for a counted line with a computable end, ``point`` for a line whose period is not
     counted (as-needed, topical, injection, other: shown on its issue day), and ``unknown`` with a ``reason``
@@ -71,7 +71,9 @@ def line_period(line, issued_on):
     ``spacing`` (an interval without an entered end) only skip the line."""
     if (line["line_kind"] or "") not in _COUNTED_KINDS:
         return {"mark": "point", "start": issued_on}
-    if line.get("unreadable_direction"):
+    # The user-entered end is evidence for the next issue, even if the direction is lost.
+    # It cannot reconstruct a course for the timeline or justify drawing a gap.
+    if line.get("unreadable_direction") and not (for_forecast and line["ended_on"]):
         return {"mark": "unknown", "reason": "unreadable"}
     try:
         found = _line_end(line, issued_on)
@@ -89,7 +91,7 @@ def _counted_ends(lines, issued_on):
     """Every counted line's end with its derivation; uncountable lines (no period) are absent, never zero."""
     ends = []
     for line in lines:
-        found = line_period(line, issued_on)
+        found = line_period(line, issued_on, for_forecast=True)
         if found["mark"] == "point":
             continue
         if found["mark"] == "unknown":

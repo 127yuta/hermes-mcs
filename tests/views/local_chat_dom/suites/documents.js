@@ -2641,6 +2641,95 @@ async function checkVisitReportSetWaitsForEditor() {
   });
 }
 
+async function checkVisitReportSetGuardsPendingConfirmation() {
+  await withReportMaker(async h => {
+    h.status = [setRow(), setRow({document_id: 15, recipient_kind: "caremanager", organization_id: 6})];
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    for (const leave of [false, true]) {
+      const box = run("visitReportResults")(3, madeAnswer({record_id: 70}).record.results,
+        h.materials.recipients, id => {h.opened.push(id); box.remove();}, h.materials.visit, () => {}).node;
+      parent.append(box);
+      await settle();
+      let finish;
+      h.posts.length = 0;
+      h.review = () => true;
+      h.write = async (op, body) => {
+        if (body.id === 16) await new Promise(resolve => {finish = resolve;});
+        return {record: {document_id: body.id, status: "confirmed"}};
+      };
+      const saving = button(box, "2通をまとめて確定").onclick();
+      await settle();
+      assert.deepEqual(h.posts.map(([, body]) => body.id), [16]);
+      h.review = () => false;
+      await button(box, "作成を終える").onclick();
+      assert.equal(h.reviews.at(-1).title, "保存結果を確認しています");
+      assert.match(JSON.stringify(h.reviews.at(-1).fields), /未送信/);
+      assert.deepEqual(h.opened, []);
+      let decide;
+      h.review = () => new Promise(resolve => {decide = resolve;});
+      const navigation = run("leaveEditors")(parent, () => {run("hc.patient = 4"); box.remove();});
+      assert.equal(h.reviews.at(-1).accept, "結果を待たずに閉じる");
+      finish();
+      await settle();
+      assert.deepEqual(h.posts.map(([, body]) => body.id), [16], "do not send the next report under a pending leave decision");
+      decide(leave);
+      await navigation;
+      assert.equal(box.isConnected, !leave);
+      await saving;
+      assert.deepEqual(h.posts.map(([, body]) => body.id), leave ? [16] : [16, 15]);
+      assert.equal(run("hasEditors")(parent), false);
+      box.remove();
+    }
+    parent.remove();
+  });
+}
+
+async function checkVisitReportSetReadsBackConfirmation() {
+  await withReportMaker(async h => {
+    for (const outcome of ["draft", "confirmed", "edited"]) {
+      h.drafts = {};
+      h.posts.length = 0;
+      h.status = [setRow()];
+      const box = run("visitReportResults")(3, madeAnswer({record_id: 70}).record.results,
+        h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+      document.body.append(box);
+      button(box, "書面を開く").onclick();
+      await settle();
+      const editor = box.querySelector(".document-editor");
+      const input = named(editor, "observed");
+      h.write = () => {
+        if (outcome !== "draft") {
+          h.drafts[16] = {version: 3, confirmed_version: 1, status: "confirmed"};
+          h.status = [setRow({...h.drafts[16], digest: "合成1", message: ""})];
+        }
+        throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});
+      };
+      await button(box, "1通をまとめて確定").onclick();
+      assert.equal(run("hasEditors")(box), false);
+      if (outcome === "edited") {
+        input.value = "合成の追記";
+        input.dispatchEvent({type: "input", bubbles: true});
+      }
+      await button(box.querySelector(".visit-report-set"), "画面を読み直す").onclick();
+      await settle();
+      assert.deepEqual(h.posts.map(([op, body]) => [op, body.id]), [["document.confirm", 16]]);
+      if (outcome === "draft") {
+        assert.equal(named(editor, "observed"), input);
+        assert.ok(button(box, "1通をまとめて確定"));
+      } else if (outcome === "edited") {
+        assert.match(content(editor), /書面は確定済みです/);
+        assert.equal(named(editor, "observed").value, "合成の追記");
+        assert.ok(run("hasEditors")(editor));
+      } else {
+        assert.match(content(editor), /確定 第1版/);
+        assert.equal(button(editor, "変更を保存"), null);
+      }
+      box.remove();
+    }
+  });
+}
+
 async function checkVisitReportSetRechecksEachDraft() {
   await withReportMaker(async h => {
     h.status = [setRow(), setRow({document_id: 15, recipient_kind: "caremanager", organization_id: 6})];
@@ -3117,14 +3206,26 @@ async function checkVisitReportSetRecordsEachProvision() {
     const [first, second] = findAll(sheet, node => node.name === "method");
     first.value = "hand";
     const form = find(sheet, node => node.tagName === "form");
-    h.write = (op, body) => ({record: {document_id: body.id, confirmed_version: body.confirmed_version}});
+    let finish;
+    h.write = async (op, body) => {
+      if (body.id === 16) await new Promise(resolve => {finish = resolve;});
+      return {record: {document_id: body.id, confirmed_version: body.confirmed_version}};
+    };
     await form.onsubmit({preventDefault() {}});
     assert.equal(h.posts.length, 0, "each chosen recipient needs its own method");
     second.value = "fax";
     findAll(sheet, node => node.name === "provided_on")[1].value = "2026-06-11";
-    await form.onsubmit({preventDefault() {}});
+    const saving = form.onsubmit({preventDefault() {}});
     await settle();
     assert.equal(h.reviews.at(-1).fields.length, 2);
+    h.review = () => false;
+    await run("leaveEditors")(box, () => assert.fail("left during provision"));
+    assert.equal(h.reviews.at(-1).title, "保存結果を確認しています");
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /未送信/);
+    finish();
+    await saving;
+    await settle();
+    assert.equal(run("hasEditors")(box), false);
     assert.deepEqual(h.posts.map(([op, body]) => [op, body.id, body.confirmed_version, body.expected_version, body.values.method,
       body.values.provided_on === "2026-06-11"]), [["document.provided", 16, 1, 3, "hand", false],
       ["document.provided", 15, 1, 3, "fax", true]]);
@@ -3178,6 +3279,8 @@ module.exports = [
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
   whenPharmacy(each(checkVisitReportLinkedContextAndRetarget)),
   whenPharmacy(each(checkVisitReportSetWaitsForEditor)),
+  whenPharmacy(each(checkVisitReportSetGuardsPendingConfirmation)),
+  whenPharmacy(each(checkVisitReportSetReadsBackConfirmation)),
   whenPharmacy(each(checkVisitReportSetRechecksEachDraft)),
   whenPharmacy(each(checkVisitReportSetLatestHeadingAndNotes)),
   whenPharmacy(each(checkVisitReportSetPermissions)),

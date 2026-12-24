@@ -736,6 +736,101 @@ function visitTimesSetup(run) {
   hc.meta = {qualifications: {}, roles: {}, event_kinds: {}, visit_kinds: {"core.other": "合成の訪問", "pharmacy.home_visit": "合成の薬局訪問"}};
   return () => Object.assign(hc, before);
 }
+async function checkVisitCompletionPending() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc");
+  const before = {...home}, original = {api: sandbox.api, visitReceipts: sandbox.visitReceipts, visitProposals: sandbox.visitProposals,
+    visitVoiceBorrow: sandbox.visitVoiceBorrow, visitWork: sandbox.visitWork,
+    reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const host = document.createElement("div");
+  document.body.append(host);
+  const base = {visit_id: 71, patient_id: 7, visit_date: "2099-04-02", staff_id: 2, version: 3, status: "planned", kind: "core.other"};
+  try {
+    visitTimesSetup(run);
+    home.readOnly = false;
+    home.modules = {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun}}};
+    sandbox.visitReceipts = sandbox.visitProposals = () => document.createElement("div");
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.visitWork = () => null;
+    const cases = [{closeEarly: true}, {closeEarly: false}, {closeEarly: false, lost: true}, {closeEarly: true, switchActor: true}];
+    if (pharmacyLoaded) cases.push({closeEarly: true, pharmacy: true});
+    for (const {closeEarly, lost, switchActor, pharmacy} of cases) {
+      const sample = pharmacy && require("../../../fixtures/visit_run_reply.json");
+      const visit = pharmacy ? {...base, kind: sample.visit.kind} : base;
+      const operation = pharmacy ? "pharmacy/visit-run.finish" : "visit.update";
+      home.meta.modules = pharmacy ? [{name: "pharmacy"}] : [];
+      sandbox.api = async () => ({...sample, visit, missing: []});
+      const checks = [], posts = [];
+      let respond, reads = 0, done = false;
+      sandbox.reviewAction = async review => {
+        if (review.title === "訪問を実施として記録しますか？") return true;
+        checks.push(review.title);
+        return closeEarly;
+      };
+      sandbox.hcPost = async (op, body, {verify}) => {
+        posts.push(op);
+        await new Promise(resolve => {respond = resolve;});
+        const saved = {record: {...visit, ...body.values, version: visit.version + 1}};
+        if (pharmacy) saved.record.status = "done";
+        if (pharmacy) saved.run = {...sample, visit: saved.record, episode: {version: 5, phase: "visit_finished"}};
+        assert.ok(verify(saved));
+        done = true;
+        if (lost) throw Object.assign(new Error("合成の応答なし"), {code: "outcome_unknown"});
+        return saved;
+      };
+      const start = run("visitRunButton")(visit, () => {
+        reads++;
+        if (done && (!lost || reads > 1)) host.replaceChildren(document.createElement("div"));
+      }, {name: "合成 太郎"});
+      host.replaceChildren(start);
+      await start.onclick();
+      button(host, pharmacy ? "処方箋へ" : "現地へ").onclick();
+      button(host, "後工程へ").onclick();
+      const form = button(host, "実施として記録").closest("form");
+      assert.equal(actualField(form, "staff_id").value, "2");
+      assert.equal(actualField(form, "actual_start_time").value, "");
+      assert.equal(run("hasEditors")(host), false);
+      const submit = () => form.onsubmit({preventDefault() {}});
+      const pending = submit();
+      await settle();
+      assert.deepEqual(posts, [operation]);
+      await button(host, "閉じる").onclick();
+      assert.deepEqual(checks, ["保存結果を確認しています"], "a sent write is protected even with untouched defaults");
+      assert.equal(Boolean(host.querySelector(".visit-run")), !closeEarly);
+      if (closeEarly) {
+        assert.ok(start.disabled || start.hidden, "the same visit cannot be started again while saving");
+        await start.onclick();
+        assert.equal(host.querySelector(".visit-run"), null);
+      } else await submit();
+      assert.equal(reads, 0, "a read before the reply can still return a planned visit");
+      if (switchActor) home.actor = 3;
+      respond();
+      await pending;
+      await settle();
+      if (switchActor) {
+        assert.equal(reads, 0, "a late reply must not reopen a different operator's visits");
+        assert.doesNotMatch(content(start), /確認中/);
+        home.actor = 2;
+        continue;
+      }
+      if (lost) {
+        assert.ok(button(host, "画面を読み直す"));
+        await submit();
+        await button(host, "閉じる").onclick();
+        assert.equal(reads, 1);
+        // Even if a first refresh leaves the old row on screen, the next click can only read.
+        await button(host, "訪問予定を読み直す").onclick();
+      }
+      assert.equal(reads, lost ? 2 : 1);
+      assert.deepEqual(posts, [operation]);
+      assert.equal(host.querySelector(".visit-run-start"), null);
+      assert.equal(checks.length, 1, "the saved form must not prompt on its own refresh");
+    }
+  } finally {
+    for (const control of sandbox.editingControls(host)) sandbox.trackEditor(control, false);
+    host.remove(); Object.assign(home, before); Object.assign(sandbox, original);
+  }
+}
+
 async function checkVisitActualTimesForm() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -3144,6 +3239,7 @@ module.exports = [
   direct(checkVisitSlots),
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
+  collected("visit completion pending with unchanged defaults", checkVisitCompletionPending),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),

@@ -274,8 +274,12 @@ def test_an_entered_end_cannot_restore_an_unreadable_course_or_imply_a_gap(world
     assert expected.expected_next(db, pid) == "2026-09-15"
     db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
                ('{"form":"1","form_name":"","supplements":null}', first["prescription_id"]))
-    assert expected.expected_next(db, pid) is None
-    assert expected.expected_with_width(db, pid) is None
+    assert expected.expected_next(db, pid) == "2026-09-15"
+    forecast = expected.expected_with_width(db, pid)
+    assert (forecast["expected"], forecast["basis"]["derivation"]) == ("2026-09-15", "entered_end")
+    saved = prescriptions.effective_for_patient(db, pid)[0]
+    assert saved["lines"][0]["unreadable_direction"]
+    assert expected.expected_after(saved["lines"], saved["issued_on"]) == "2026-09-15"
     _rx(db, actor, pid, "2026-10-01", _drug(started_on="2026-10-01"))
     row = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")
     assert [(i["mark"], i["reason"], i["end"]) for i in row["items"]] == [

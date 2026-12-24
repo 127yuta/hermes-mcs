@@ -550,6 +550,9 @@ const visitReportSetIssues = (record, check) => check.issues.length || check.not
 // Both the creation results and the visit's document list can have the same paper open.
 const visitReportEditors = id => [...document.body.querySelectorAll(`[data-editing-document="${id}"]`)]
   .map(holder => holder.querySelector(".document-editor")).filter(Boolean);
+function refreshVisitReportConfirmation(record) {
+  for (const editor of visitReportEditors(record.document_id)) editor.refreshConfirmed();
+}
 function refreshVisitReportHistory(id) {
   for (const editor of visitReportEditors(id)) editor.querySelector(".document-provisions")?.refresh();
 }
@@ -571,9 +574,9 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     tools.inert = value;
     if (!busy) resume();
   }
-  function unknown(documentId) {
+  function unknown(documentId, op) {
     reads.cancel();
-    uncertain = documentId;
+    uncertain = {documentId, op};
     tools.hidden = true;
   }
   const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown});
@@ -625,7 +628,11 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     draw(rows, drafts);
     tools.hidden = false;
     if (uncertain) {
-      refreshVisitReportHistory(uncertain);
+      const {documentId, op} = uncertain;
+      if (op === "document.confirm") {
+        const row = rows.find(item => item.document_id === documentId);
+        if (row?.status === "confirmed") refreshVisitReportConfirmation(row);
+      } else refreshVisitReportHistory(documentId);
       uncertain = null;
       changed();
       message.replaceChildren("読み直しました。宛先ごとの結果を確かめてから続けてください。");
@@ -742,7 +749,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
       {message, here, unknown, progress: "確定しています", done: "確定しました",
         skip: record => unsaved(record.document_id) && "未保存の入力があるため、確定していません",
-        recorded: record => visitReportEditors(record.document_id).forEach(editor => editor.refreshConfirmed())});
+        recorded: refreshVisitReportConfirmation});
       if (!outcome) return;
       changed();
       await refresh();
@@ -777,13 +784,23 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
     }
     message.firstChild.textContent = `${progress}（${index + 1}/${targets.length}通）…`;
     const [op, body, verify] = request(target);
+    // Even without edits, closing the results or leaving the page stops the rest of this run.
+    const label = op === "document.confirm" ? "報告書の確定" : "報告書の提供記録";
+    const warning = index + 1 < targets.length ? "（画面を離れると、未送信の分は処理しません）" : "";
+    message.setAttribute("aria-busy", "true");
+    trackEditor(message, true, label + warning);
+    let error;
+    try {await hcPost(op, body, {quiet: true, verify});}
+    catch (failure) {error = failure || {code: "outcome_unknown"};}
     try {
-      await hcPost(op, body, {quiet: true, verify});
-      if (!here()) return null;
-    } catch (error) {
-      if (!here()) return null;
+      if (!await editorCanContinue(message) || !here()) return null;
+      if (!error) {
+        recorded?.(target);
+        lines.append(el("li", `${name}：${done}`));
+        continue;
+      }
       if (error.code === "outcome_unknown") {
-        unknown(target.document_id);
+        unknown(target.document_id, op);
         lines.append(el("li", `${name}：応答が届かず、記録できたかどうか分かりません`, "hc-caution"));
         for (const rest of targets.slice(index + 1)) {
           lines.append(el("li", `${visitReportRunName(rest)}：まだ送っていません`, "hc-quiet"));
@@ -794,10 +811,10 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
         return null;
       }
       lines.append(el("li", `${name}：できませんでした（${documentProblem(error)}）`, "hc-caution"));
-      continue;
+    } finally {
+      trackEditor(message, false);
+      message.removeAttribute("aria-busy");
     }
-    recorded?.(target);
-    lines.append(el("li", `${name}：${done}`));
   }
   message.firstChild.textContent = `${targets.length}通の操作が終わりました。`;
   return lines;
