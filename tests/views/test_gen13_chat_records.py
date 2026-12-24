@@ -113,6 +113,9 @@ class ChatRecordsTest(unittest.TestCase):
                     (21, "体温38℃。訂正、体温は38℃以上なら連絡してください。", {"bt": 38}),
                     (22, "P72。訂正、P72以上なら連絡。", {"hr": 72}),
                     (23, "体温38℃を37℃に訂正、体温37℃以上なら連絡してください。", {"bt": 38}),
+                    (24, "体温38℃。37℃に訂正する必要はありません。", {"bt": 38}),
+                    (25, "体温38℃。体温は37℃に訂正はしません。", {"bt": 37}),
+                    (26, "体温38℃ではありません。37℃に訂正はしません。", {"bt": 38}),
                 ):
                     _seed(store, mid, body, extract_validation.validate({"vitals": readings}, body))
             snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
@@ -216,7 +219,7 @@ class ChatRecordsTest(unittest.TestCase):
 
     def test_measurements_link_the_written_number_of_the_matching_vital(self):
         for mid, expected in ((13, ["38"]), (14, ["１２０", "７０", "70"]), (18, ["38"]), (19, ["１２０"]),
-                              (20, ["38"]), (21, ["38"]), (22, ["72"])):
+                              (20, ["38"]), (21, ["38"]), (22, ["72"]), (24, ["38"])):
             with self.subTest(mid=mid):
                 with patch.object(clinical_values, "patient_current_vitals",
                                   wraps=clinical_values.patient_current_vitals) as scope:
@@ -232,7 +235,7 @@ class ChatRecordsTest(unittest.TestCase):
                                      [["70"], ["１２０", "７０"]])
 
     def test_ambiguous_or_retracted_readings_supply_no_link_or_headline(self):
-        for mid in (15, 16, 23):
+        for mid in (15, 16, 23, 25, 26):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 self.assertNotIn("headline", [z["key"] for z in message["summary_zones"]])

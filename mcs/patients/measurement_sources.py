@@ -68,12 +68,27 @@ _TRIGGER_TAIL = re.compile(
 _TRIGGER_LABEL = rf"(?:{_FOLLOWUP_ITEM}|{clinical_labs._LAB_SPELLINGS})値?[ \t　]*+(?:[はが:：][ \t　]*+)?"
 _TRIGGER_START = re.compile(rf"[\s:：、,，]*+(?:{_TRIGGER_LABEL})?{_REPLACEMENT_NUMBER.pattern}{_TRIGGER_TAIL.pattern}", re.I)
 _NOT_TRIGGER = rf"(?!(?i:{_TRIGGER_START.pattern}))"
-_REPLACEMENT_START = re.compile(rf"(?:正しくは|実際は|訂正(?=[\s:：、,，])){_NOT_TRIGGER}[\s:：、,，]*")
+# Declining a change preserves the reading. The proposed number itself is
+# not evidence, and an obligation such as 訂正しないといけません is not a refusal.
+_NO_CHANGE = (
+    r"[ \t　]*+(?:[はがもを][ \t　]*+)?"
+    r"(?:不要|(?:(?:する|の)?必要[はがも]?)?(?:ない|なし|無し|ありません|ございません)"
+    r"|(?:し|いたし|してい)(?:ません|ない)|しておりません)"
+    r"(?:です|でした|で(?:ください|下さい))?(?=$|[\s、，,。！!;；]|ので|から|が)")
+_CORRECTION_VERB = rf"訂正(?!{_NO_CHANGE})"
+_REPLACEMENT_START = re.compile(rf"(?:正しくは|実際は|{_CORRECTION_VERB}(?=[\s:：、,，])){_NOT_TRIGGER}[\s:：、,，]*")
 # A verb closing a replacement (37℃に訂正、…) belongs to the preceding
 # value even when the next clause opens with a contact threshold.
-_CORRECTION_VERB = r"訂正(?!は(?:不要|ありません)|し(?:ない|ません)|する必要はない)"
-_REPLACEMENT_END = re.compile(
-    rf"(?<!\d){_REPLACEMENT_NUMBER.pattern}(?:[ \t　]*{_WRITTEN_UNIT})?[ \t　]*[にへと][ \t　]*{_CORRECTION_VERB}", re.I)
+_CHANGE_TO = rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+[にへと][ \t　]*+"
+_REPLACEMENT_END = re.compile(rf"(?<!\d){_REPLACEMENT_NUMBER.pattern}{_CHANGE_TO}{_CORRECTION_VERB}", re.I)
+_DECLINED_REPLACEMENT = re.compile(rf"(?<=\d){_CHANGE_TO}訂正{_NO_CHANGE}", re.I)
+_VITAL_UNCERTAIN_TAIL = re.compile(
+    rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)[ \t　]*+)?"
+    r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
+    r"(?:は|が)?(?:未確認|不明|未測定|未実施)|"
+    r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
+    rf"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:誤り|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
+    r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))", re.I)
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
 _SCOPED_CORRECTION = re.compile(
@@ -368,12 +383,16 @@ def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name
     else:
         quote = None
         span = None
+    # The denial applies to changing the number, not to the original reading.
+    # Keep the evidence verbatim and check every other uncertainty in it.
+    wording = _DECLINED_REPLACEMENT.sub(" ", quote) if kind == "vital" and quote and "訂正" in quote else quote
+    asserted = bool(wording and not _UNCERTAIN.search(wording))
     return {"project_id": message["project_id"], "message_id": message["message_id"],
             "content_hash": message["content_hash"], "kind": kind, "key": key,
             "name": name, "value": value, "unit": unit, "measured_on": measured_on, "condition": condition,
             "posted_at": message["posted_at"], "subject": subject, "status": status,
-            "negated": False if quote and not _UNCERTAIN.search(quote) else None,
-            "verification": "quote_supported" if verified else "unverified",
+            "negated": False if asserted else None,
+            "verification": "quote_supported" if verified and asserted else "unverified",
             "source_body": body, "evidence": quote, "evidence_span": span,
             "source_ref": {"artifact_id": ref, "field": "labs" if kind == "lab" else "vitals",
                            **({"index": index} if kind == "lab" else {})}}
@@ -436,9 +455,33 @@ def _vital_matches(folded, key, value):
             and clinical_values._nearest_vital_label(folded, *m.span()) == clinical_values._VITAL_CLASS[key]]
 
 
-def _readings(folded, matches):
-    """A threshold may repeat the measured number. Neither side of a conditional BP pair is a reading."""
-    return [m for m in matches if not _TRIGGER_TAIL.match(folded, clinical_values._reading_span(folded, *m.span())[1])]
+def uncertain_vital_tail(body, end):
+    """Whether the predicate immediately after a measurement casts doubt on the reading."""
+    return _VITAL_UNCERTAIN_TAIL.match(body, end) is not None
+
+
+_NON_VITAL_UNIT = re.compile(clinical_values._OTHER_UNIT, re.I)
+_GLUCOSE_UNIT = re.compile(r"[ \t]*mg/dL(?![a-z])", re.I)
+
+
+def _readings(folded, key, matches):
+    """Return the possible readings and preserve an uncertain reading's original evidence."""
+    readings = []
+    uncertain = False
+    for match in matches:
+        # A different unit may accompany the same number (体温38℃、体重38kg).
+        if clinical_values._FLOW_AFTER.match(folded, match.end()):
+            continue
+        if _NON_VITAL_UNIT.match(folded, match.end()):
+            if key != "bs" or not _GLUCOSE_UNIT.match(folded, match.end()):
+                continue
+        # Both numbers of a pressure pair share the same condition or correction.
+        end = clinical_values._reading_span(folded, *match.span())[1]
+        if _TRIGGER_TAIL.match(folded, end) or _DECLINED_REPLACEMENT.match(folded, end):
+            continue
+        uncertain |= uncertain_vital_tail(folded, end)
+        readings.append(match)
+    return readings, uncertain
 
 
 def _vital_unit(body, folded, match, key):
@@ -446,20 +489,11 @@ def _vital_unit(body, folded, match, key):
     return suffix[0] if suffix else None
 
 
-_NON_VITAL_UNIT = re.compile(clinical_values._OTHER_UNIT, re.I)
-_GLUCOSE_UNIT = re.compile(r"[ \t]*mg/dL(?![a-z])", re.I)
-
-
 def _vital_source_span(folded, key, matches):
     """Locate a single labelled reading, keeping the offsets of the original text."""
     found = None
     for match in matches:
         start, end = match.span()
-        if clinical_values._FLOW_AFTER.match(folded, end):
-            continue
-        if _NON_VITAL_UNIT.match(folded, end):
-            if key != "bs" or not _GLUCOSE_UNIT.match(folded, end):
-                continue
         # The broad label search can reach across a sentence boundary. Recheck
         # the actual sentence, including which side of a blood pressure is cited.
         left = max(folded.rfind(mark, 0, start) for mark in _SENTENCE_ENDS) + 1
@@ -483,8 +517,8 @@ def unretracted_vitals(body, values, *, source_spans=None):
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             continue
         candidates = _vital_matches(folded, key, value)
-        matches = _readings(folded, candidates)
-        if candidates and not matches:
+        matches, uncertain = _readings(folded, key, candidates)
+        if uncertain or candidates and not matches:
             kept.pop(key)
             continue
         for match in matches:
@@ -510,7 +544,7 @@ def _vitals(message, doc, ref, verified):
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches = _readings(folded, _vital_matches(folded, key, value))
+        matches, uncertain = _readings(folded, key, _vital_matches(folded, key, value))
         match = matches[0] if len(matches) == 1 else None
         if match:
             left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)
@@ -524,8 +558,7 @@ def _vitals(message, doc, ref, verified):
         else:
             span = quote = measured = unit = None
             subject = period = "unknown"
-        source_ok = bool(verified and match and subject == "patient" and period in ("current", "past")
-                         and quote and not _UNCERTAIN.search(quote)
+        source_ok = bool(verified and match and not uncertain and subject == "patient" and period in ("current", "past")
                          and not measurement_retracted(folded, match.span(), target=key, unit=unit)
                          and not ambiguous_patient_context(folded, match.start()))
         out.append(_source_record(message, ref, "vital", key, value, unit, quote, span,

@@ -221,6 +221,54 @@ def test_a_bare_replacement_in_the_next_sentence_must_match_the_measurement():
     assert measurement_sources.unretracted_vitals(body, {"hr": 72}) == {"hr": 72}
 
 
+@pytest.mark.parametrize("separator", ["。", "。体温は", "を"])
+@pytest.mark.parametrize(("ending", "keep"), [
+    ("訂正する必要はありません。", True), ("訂正する必要はない。", True), ("訂正はしません。", True),
+    ("訂正不要です。", True), ("訂正の必要がありません。", True), ("訂正しないでください。", True),
+    ("訂正しました。", False), ("訂正する必要があります。", False), ("訂正しないといけません。", False),
+    ("訂正はしませんが、体温は誤りです。", False),
+])
+def test_declining_a_correction_keeps_only_the_actual_reading(separator, ending, keep):
+    body = "体温38℃" + separator + "37℃に" + ending
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    for value in (38, 37):
+        readings = {"bt": value}
+        expected = keep and value == 38
+        [record], invalid = measurement_sources._vitals(message, {"vitals": readings}, 1, True)
+        assert invalid == 0 and (record["verification"] == "quote_supported") is expected
+        spans = {}
+        kept = measurement_sources.unretracted_vitals(body, readings, source_spans=spans)
+        assert kept == (readings if expected else {})
+        assert spans == ({"bt": (2, 4)} if expected else {})
+    assert measurement_sources._correction_candidate(body) is not keep
+
+
+@pytest.mark.parametrize("suffix", ["ではありません。", "は未確認です。", "かもしれません。"])
+def test_declined_change_cannot_confirm_an_uncertain_reading(suffix):
+    body = "体温38℃" + suffix + "37℃に訂正する必要はありません。"
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}) == {}
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+    assert record["evidence"] == "体温38℃" + suffix
+
+
+def test_denied_weight_cannot_discredit_the_temperature_with_the_same_number():
+    body = "体温38℃。体重38kgは未確認です。"
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {"bt": 38}
+    assert spans == {"bt": (2, 4)}
+
+
+def test_neither_half_of_a_declined_pressure_pair_is_a_measured_value():
+    body = "血圧128/80mmHg。血圧120/75mmHgに訂正する必要はありません。"
+    original = {"sbp": 128, "dbp": 80}
+    assert measurement_sources.unretracted_vitals(body, original) == original
+    assert measurement_sources.unretracted_vitals(body, {"sbp": 120, "dbp": 75}) == {}
+
+
 @pytest.mark.parametrize(("text", "values"), [
     ("訂正、体温は37℃以上なら連絡。", {"bt": 37}),
     ("訂正、血圧は160/90mmHg以上なら連絡。", {"sbp": 160, "dbp": 90}),

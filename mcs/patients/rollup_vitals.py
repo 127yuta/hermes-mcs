@@ -15,17 +15,6 @@ _DATED_MEASUREMENT = re.compile(
 )
 
 
-_VITAL_UNCERTAIN_TAIL = re.compile(
-    # the optional lead owns its trailing blanks, so a run of blanks is read once
-    r"^\s*(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)\s*)?"
-    r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
-    r"(?:は|が)?(?:未確認|不明|未測定|未実施)|"
-    r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    r"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:誤り|訂正|撤回)|"
-    r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))"
-)
-
-
 _VITAL_UNCERTAIN_PREFIX = re.compile(r"(?:未測定|未確認|推定|推測)(?:の|された)?\s*$")
 
 
@@ -53,7 +42,7 @@ def _posted_measurement_day(m, value):
 
 def _dated_vitals(m, values, patient_name):
     """Return only source-bound, unretracted values and their date, if known."""
-    from measurement_sources import unretracted_vitals
+    from measurement_sources import uncertain_vital_tail, unretracted_vitals
 
     body = m["body_text"]
     values = unretracted_vitals(body, values)
@@ -76,9 +65,8 @@ def _dated_vitals(m, values, patient_name):
         assertion = clinical_scope.source_assertion_span(body, matches[0].group(), anchor=matches[0].span())
         if assertion is None:
             return {}, None
-        left, right = assertion
-        if (_VITAL_UNCERTAIN_PREFIX.search(body[left:matches[0].start()])
-                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])):
+        if (_VITAL_UNCERTAIN_PREFIX.search(body[assertion[0]:matches[0].start()])
+                or uncertain_vital_tail(body, matches[0].end())):
             return {}, None
         spans.append(matches[0].span())
     start = max((body.rfind(mark, 0, min(s for s, _ in spans)) for mark in "。！？!?;；\n"), default=-1) + 1

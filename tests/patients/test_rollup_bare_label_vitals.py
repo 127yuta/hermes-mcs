@@ -108,6 +108,10 @@ def test_rollup_latest_vitals_keeps_bare_p_pulse(complete_store):
     ("P72。訂正、P72以上なら連絡。", {"hr": 72}, True),
     ("体温38℃。訂正、体温は37℃です。", {"bt": 38}, False),
     ("体温38℃を37℃に訂正、体温37℃以上なら連絡してください。", {"bt": 38}, False),
+    ("体温38℃。37℃に訂正する必要はありません。", {"bt": 38}, True),
+    ("体温38℃を37℃に訂正はしません。", {"bt": 38}, True),
+    ("体温38℃。体温37℃に訂正はしません。", {"bt": 37}, False),
+    ("体温38℃ではありません。37℃に訂正はしません。", {"bt": 38}, False),
     ("体温38℃。体温38℃。", {"bt": 38}, False),
 ])
 def test_rollup_binds_only_a_unique_patient_reading_to_its_date(complete_store, report, vitals, expected):
