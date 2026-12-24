@@ -864,7 +864,9 @@ def _reported_medication_use(tail):
     """A timing or dose may intervene, but no other medicine or person may supply the predicate."""
     from extract_schema import RX_DOSE_ONE
 
-    schedule = rf"(?:(?:{MEDICATION_SCHEDULE})(?:に|の)?)?"
+    # A list of dosing times belongs to this predicate, not to a new medicine.
+    times = r"朝・?昼(?:・?[夕晩夜])?|[朝昼]・?[夕晩夜]"
+    schedule = rf"(?:(?:{times}|{MEDICATION_SCHEDULE})(?:に|の)?)?"
     return re.fullmatch(
         rf"(?:の残薬を|を|は|も|の)?{schedule}(?:{RX_DOSE_ONE}(?:ずつ|を)?{schedule})?"
         rf"(?:{_CURRENT_MED_USE}|(?:服用|内服|使用|投与)を?継続して(?:います|いる)|(?:飲んで|飲めて|使って)(?:います|いる))",

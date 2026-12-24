@@ -65,7 +65,8 @@ PERMIT_STATES = frozenset({UNAPPROVED, ACTIVE, ADOPTED, PROOF_CHANGED, UNVERIFIE
 # tuple even when extraction inputs change: the test pins it, so the author must keep the
 # previous value here instead of invalidating every already approved rebuild.
 _APPROVED_CONTRACTS = (
-    '1d62913a45b7b5e37dbd299d8e9bfe751a456646935015275a10f9303a14225b',  # gen 13
+    'b7016e4bec836bbbf97e4fdbc4d11d0b681213eca229d1262da796111f992a34',  # gen 13
+    '1d62913a45b7b5e37dbd299d8e9bfe751a456646935015275a10f9303a14225b',  # earlier gen 13 prompt
     '272d85b9a3fdc06ce05e1466526051a1000e1e59e2ba9b51821341562e1fc94b',  # v1.5.0 (gen 12)
     '1319bc783559cfddf3d5d51e633ba8d00beef97cba7a02fcd9186a71793b530c',  # v1.3.3
     '1319c85df396a347e8ce623129212b53cfbf71ed91095905a424a8c07c21740b',  # v1.3.2

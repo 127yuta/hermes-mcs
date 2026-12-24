@@ -27,9 +27,9 @@ def test_next_prompt_builders_preserve_existing_cloud_cache_head_bytes():
     # Generation 13 shares the evidence rules across first-pass, batch and correction prompts.
     heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
     assert tuple(sha256(head.encode("utf-8")).hexdigest() for head in heads) == (
-        "f574d2f9f73fb4e7a19286f3df37824b89b0ee5b91d40699f34d9bf24e07873f",
-        "17436f3ddedfe3c7385d9e2f2bb9c90caf49cf6e428bce86aac897ef3d77a443",
-        "23b430ed4978a6f0ea9c4348852a1c88e7b67bba6c90812583fcbb6062c483ac",
+        "4a583d781a691324c462ce8739b0e7b91603710f486ae873293d6e70f7ad3c6e",
+        "c437e131a6a8bec3cc99f34398fb27be3956b51574dc2a06fe0c5b7eeaf55203",
+        "d1c70e956a7f1f8c81208796b3bcfce01822dae13d9fdfef49db4cf7c59ab82d",
     )
 
 
@@ -46,6 +46,7 @@ def test_extraction_and_repair_require_the_same_evidence_as_the_schema():
         assert head.count("残薬や質問だけで服用中としない") == 1
         assert "residual_quantity" in head
         assert head.count("conditionとevidenceに測定の前提と数値条件を含める") == 1
+        assert head.count("summary・pointsは抽出項目の根拠に合わせ、対象者・時期・否定・条件を保つ") == 1
 
 
 def test_single_batch_repair_share_fixed_leading_bytes(monkeypatch):

@@ -93,6 +93,11 @@ def _foreign_request_target(body, quote, *, addressee=None, published_v12=False)
                 and re.fullmatch(clinical_scope.STAFF_PERSON + "に", match[0])
                 and re.match(r"提案して(?:ください|下さい)", rest)):
             continue
+        # An earlier consultation names a professional to contact, not the
+        # patient for the next action. Keep the other-person check on both sides.
+        if (not published_v12 and re.fullmatch(clinical_scope.STAFF_PERSON + "に", match[0])
+                and rest.startswith("相談") and _PRIOR_ACTION.match(rest)):
+            continue
         if published_v12:
             if not re.match(r"(?:ご本人|本人|患者|利用者)の|(?:連絡|報告|伝え)", rest):
                 return True
@@ -149,9 +154,11 @@ _REQUEST_CONDITION = re.compile(
 _ACTION_LINK = r"(?P<verb>連絡|報告|相談|確認|測定|計測|検温|記録|訪問|対応|実施)し(?:て)?"
 _PRIOR_ACTION = re.compile(_ACTION_LINK + r"[ \t　]*(?:[、,，]|\r?\n)\s*")
 _CONTINUED_ACTION = re.compile(rf"(?P<link>{_ACTION_LINK}[、,，]?)[ \t　]*\r?\n[ \t　]*")
+_FINDING = rf"(?:もし)?(?:(?:ご?本人|患者|利用者)(?:に|が|の))?({'|'.join(map(re.escape, clinical_scope.SYMPTOMS))})"
 _NEW_FINDING = re.compile(
-    rf"(?:もし)?(?:(?:ご?本人|患者|利用者)(?:に|が|の))?({'|'.join(map(re.escape, clinical_scope.SYMPTOMS))})"
-    r"(?:の|い|け|し|した|(?:が|も)?(?:あ|ある|出|出た|起き|出現し|続い|続く|みられ|みられる))?")
+    _FINDING + r"(?:の|い|け|し|した|(?:が|も)?(?:あ|ある|出|出た|起き|出現し|続い|続く|みられ|みられる))?")
+_BRANCH = re.compile(
+    _FINDING + r"(?:が)?(?:(?P<negative>なければ|ない場合|なしなら|なしの場合)|したら|なら|の場合|あれば|ある場合|出たら)")
 _COURTESY_INTRO = re.compile(r"念の(?:ため|為)[、,，]\s*$")
 
 
@@ -168,11 +175,18 @@ def join_condition_lines(value):
     return value
 
 
-def _independent_trigger(body, left, action, following):
+def _independent_trigger(body, left, previous, action, following):
     """Only detach a new trigger. A threshold or an unnamed result may depend on the preceding action."""
     communication = action["verb"] in ("連絡", "報告", "相談")
     if communication and re.fullmatch(r"(?:平常|通常|平熱)の?", body[action.end():following.start()]):
         return True
+    # Only opposite branches of the same explicit finding can split here.
+    # A measurement or a follow-up such as 発熱が続いたら still needs the first condition.
+    if communication and (after := _BRANCH.fullmatch(body, action.end(), following.end())):
+        header = _REQUEST_HEADER.match(body, left, previous.start())
+        before = _BRANCH.fullmatch(body, header.end() if header else left, previous.end())
+        if before and before[1] == after[1] and bool(before["negative"]) != bool(after["negative"]):
+            return True
     finding = _NEW_FINDING.fullmatch(body, action.end(), following.start())
     if not finding or body.find(finding[1], left, action.start()) >= 0:
         return False
@@ -198,7 +212,7 @@ def _condition_bounds(body, start, action_end):
     for following in markers:
         if following.end() <= start:
             for action in _PRIOR_ACTION.finditer(body, last.end(), following.start()):
-                if _independent_trigger(body, left, action, following):
+                if _independent_trigger(body, left, last, action, following):
                     left, first = action.end(), following
         last = following
     return left, first.start(), last.end()

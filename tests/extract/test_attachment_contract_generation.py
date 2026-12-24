@@ -120,7 +120,7 @@ REVIEWED = {
     # Request and period validation share the same numeric threshold grammar.
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
-    'clinical_scope': '5ba02f671719a3b26e9c912ad8f271c63986316cc95fdedf1a54d408d477784f',
+    'clinical_scope': '3a47a729d99b5e604f23bbc1c6c5bb713d81b67b0039e5753ac3ae32e1e0f732',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -152,7 +152,7 @@ REVIEWED = {
     # Initial and correction prompts require the measurement trigger and separate stock from use.
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
-    'extract_llm_prompts': '22680e353c813c563df249a85583bdb8672f5c3e2cc7c617a9b141ed27005cd7',
+    'extract_llm_prompts': 'f71aacea6412cfa414d3e6d4a096283a590c2ee5d40f31f410c8dab4faea83fb',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.
     'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
@@ -166,7 +166,7 @@ REVIEWED = {
     # 体温が may precede 38.5℃以上なら, even outside the quote. Truncated numbers stay unverified.
     # A result-dependent request requires the earlier condition and the complete threshold.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': '66d6b790321918014900760ede89a055745aede29f14ae0824ba0020a6db360f',
+    'extract_request_grounding': 'b7abd487aa62ddfa8f940929887075ead89590ccef502674190c7fd49042dd28',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
@@ -181,7 +181,7 @@ REVIEWED = {
     'patient_context': '9b6db02d496ff470cb5132ded74221f55c12be7e5e60c2adca9defa800ab44a2',
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
-    'patient_state_context': '45eae4e50d6e924a949ad75efa68736fd0d15a8b27ee800449f2f9885d365dc7',
+    'patient_state_context': 'c0139c49fb6a99997d68f60165e7d432ff74b63ce74314f6895be36b9a2fef5f',
     'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',

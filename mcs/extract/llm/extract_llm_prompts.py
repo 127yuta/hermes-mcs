@@ -15,6 +15,7 @@ MAX_TOKENS = 1600
 _ITEM_RULES = """meds・symptomsはsubject/status/negated/evidence必須。対象者・時期の不明は"unknown"、肯否不明はnull。
 残薬や質問だけで服用中としない。残薬数はpatient_context.detailsのresidual_quantityに残す。
 測定結果に応じた依頼はconditionとevidenceに測定の前提と数値条件を含める。
+summary・pointsは抽出項目の根拠に合わせ、対象者・時期・否定・条件を保つ。推測や連絡先は書かない。
 """
 
 
@@ -37,8 +38,8 @@ event_recordsの任意項目care_detailは介入イベントの詳細を{"event_
 - "labs": 本文に結果が明記された検査・測定値の配列 [{"name": "検査・測定項目名", "value": 数値または短い結果表現, "unit": "原文の単位 または null", "flag": "high|low(基準外と明記された場合のみ) または省略", "evidence": "対象本文の完全一致引用(必須)", "subject": "patient|family|other|unknown", "status": "current|past|planned|unknown", "measured_on": "引用にある測定/採血日時の原文 または省略", "condition": "引用にある空腹時・食後・検体などの原文 または省略"}] — 体重・身長、腎機能(Cr/eGFR/BUN)・肝機能(AST/ALT)・血糖/ HbA1cも対象。本人・家族・不明、実測・過去・予定・不明を区別する。投稿日時を測定日時として補わず、単位・検体条件・正常異常・基準値を推測しない。記載の無い測定は含めない
 - "patient_context": 患者情報の配列 [{"category": "demographics|diagnoses|history|course|services_provided|incidents|adl|living|care_level|care_services|care_team|contacts|allergies|devices|preferences|medication_management|nutrition|excretion|skin_wound|oral_health|cognition|adverse_events|observations|plan_goals|orders_documents|followup", "text": "引用に含まれる原文値", "evidence": "対象本文の一意な完全一致引用", "subject": "patient|family|other"}] — 基本情報・診断・既往/経過・実施したケアや訪問の実績・事故やヒヤリハット・ADL/リハ・生活環境/家族/制度・介護度/サービス/担当者・連絡先・アレルギー・機器/処置・意向/看取り・服薬管理・栄養・排泄・皮膚/褥瘡・口腔・認知/行動・計画/目標/会議・指示/連携文書を見出しのない文章からも抽出する。訪問や会議の日付、指示や計画の期間、部位、食形態は原文のまま残し、算定の可否や正式文書の交付・提出の成立を推測しない。textはevidenceに含まれる原文のまま、否定・過去・条件を省略して現在の状態を推測しない。参考コンテキストだけの情報は含めない。対象者を取り違えず、引用できない項目は省略する
 - patient_context の各項目に任意の "details": [{"key": "drug_name|medication_kind|prescriber|actual_dose|actual_frequency|residual_quantity|missed_doses|symptom|onset|response|outcome|certainty|observation_name|value|unit|measured_on|condition|swallowing|self_management|supporter|support_method|followup|assignee|due_text|observed_on|last_confirmed_on|confirmed_by|storage_status|storage_place|medication_manager|inquiry_result|interaction_check|valid_period|body_site|food_texture", "value": "原文文字列", "evidence": "その値を含む一意な完全一致引用"}] を追加できる。各detailの引用は親項目のevidence内で完結し、valueもdetail引用の原文に含まれること。薬剤名・処方元・実際の服用量/頻度・他院/OTC/サプリ・残薬/飲み忘れ、被疑薬・副作用症状/発生日/対応/転帰、測定名/値/単位/日時/条件、嚥下/自己管理/支援者/方法/変化、次回確認/担当/期限、薬の保管状況/保管場所/管理者、疑義照会・処方提案の結果、重複・相互作用の確認、指示/認定/計画の期間（valid_period）、褥瘡や創の部位（body_site）、食形態・とろみ（food_texture）を拾う。照会の結果や確認は予定・否定・未確認の表現を原文のまま残し、実施済み・確定に言い換えない。一包化は support_method に必ず残し、服薬カレンダーなど別の支援方法と両方あれば別々のdetailにする。薬を管理する人は medication_manager、薬の保管場所・状況は storage_place・storage_status、照会や処方提案への回答・未回答は inquiry_result に原文のまま残す。meds・events・requestsだけで代用しない。家族が本人の薬を管理することと、家族自身の薬の情報を区別する。観測日・最終確認日・確認者・確認状態は明記された原文だけを保存する。確認状態を推測したenumに置換せず、副作用の疑いを確定因果に変えない。欠けた情報は省略する
-- "summary": この投稿の要点を__SUMMARY_MAX_CHARS__字以内で(誰が・何を・次どうするか)。否定・条件・主体を途中で切らず全文を返す
-- "points": この投稿で次に知るべき要点の配列(最大3件、各__POINT_MAX_CHARS__字以内 — 依頼・処方変更・異常値・今後の予定を優先)。否定・条件・主体を途中で切らず全文を返す
+- "summary": 誰が・何を・次どうするかを__SUMMARY_MAX_CHARS__字以内の全文で
+- "points": 依頼・処方変更・異常値・今後の予定を優先。最大3件、各__POINT_MAX_CHARS__字以内の全文の配列。summaryとの重複は省く
 - "urgency": "high" または "routine" または "unclear" — 至急・緊急・救急・搬送等の語が無くても、以下の臨床的な重大兆候・イベントがあれば "high": 死亡・看取り・心肺停止・呼吸停止、意識消失/意識がない、転倒後の状態変化、高熱(39°C超)または発熱の持続、SpO2低下、激しい疼痛の増悪、誤嚥・窒息、出血が止まらない等。過去形で済んだ出来事の単なる報告(例:「先月入院していた」)は "routine"。「緊急時は〜」「〜の場合は至急」等の条件・想定の記述や、緊急連絡先・搬送先の確認のような事務的な言及だけの場合も "routine"。判断材料が足りない・矛盾する場合は "unclear"
 - "urgency_evidence": urgency が "high" のとき必須 — 判定の根拠となる対象本文の完全一致引用の配列(1〜2件)。根拠を完全一致引用できない場合は "high" にせず "unclear" にすること
 
@@ -52,49 +53,49 @@ _PROMPT_EXAMPLES = """例1:
 <<<
 訪問しました。本人に発熱はなく食欲低下もありません。以前処方されたロキソプロフェンは疼痛改善のため先月で中止済みです。同居の娘さんがアムロジピン5mgを飲み始めたとのこと。
 >>>
-JSON:{"meds":[{"name":"ロキソプロフェン","evidence":"ロキソプロフェンは疼痛改善のため先月で中止済みです","status":"past","subject":"patient","negated":false,"dose":null,"action":"stop"},{"name":"アムロジピン","evidence":"娘さんがアムロジピン5mgを飲み始めた","status":"current","subject":"family","negated":false,"dose":"5mg","action":"start"}],"symptoms":[{"text":"発熱","evidence":"発熱はなく","negated":true,"status":"ongoing","subject":"patient"},{"text":"食欲低下","evidence":"食欲低下もありません","negated":true,"status":"ongoing","subject":"patient"}],"events":["visit"],"summary":"発熱・食欲低下なし。ロキソプロフェン中止済み。家族がアムロジピン開始","points":["本人の症状は安定","娘さんの服薬は本人の処方ではない"],"urgency":"routine"}
+JSON:{"meds":[{"name":"ロキソプロフェン","evidence":"ロキソプロフェンは疼痛改善のため先月で中止済みです","status":"past","subject":"patient","negated":false,"dose":null,"action":"stop"},{"name":"アムロジピン","evidence":"娘さんがアムロジピン5mgを飲み始めた","status":"current","subject":"family","negated":false,"dose":"5mg","action":"start"}],"symptoms":[{"text":"発熱","evidence":"発熱はなく","negated":true,"status":"ongoing","subject":"patient"},{"text":"食欲低下","evidence":"食欲低下もありません","negated":true,"status":"ongoing","subject":"patient"}],"events":["visit"],"summary":"本人は発熱・食欲低下なし。先月ロキソプロフェン中止。","points":["娘がアムロジピンを開始したとのこと"],"urgency":"routine"}
 
 例2:
 対象本文:
 <<<
 看護師より: 夜間の疼痛が続いています。医師にトラマドールの追加を相談したところ「明日の往診で検討する」との回答でした。介護士さんへ、現行のカロナールで対応をお願いします。再評価は2026-10-05のカンファレンスで行います。
 >>>
-JSON:{"meds":[{"name":"トラマドール","evidence":"トラマドールの追加を相談","status":"planned","subject":"patient","negated":false,"dose":null,"action":null},{"name":"カロナール","evidence":"現行のカロナールで対応","status":"current","subject":"patient","negated":false,"dose":null,"action":"none"}],"symptoms":[{"text":"疼痛","evidence":"夜間の疼痛が続いています","negated":false,"status":"ongoing","subject":"patient"}],"requests":[{"to":"介護士","from":null,"kind":"request","action":"現行のカロナールで対応","condition":null,"due":null,"evidence":"介護士さんへ、現行のカロナールで対応をお願いします"}],"summary":"疼痛持続。トラマドール追加は往診で検討。介護士は現行薬対応","points":["トラマドールは検討段階で未開始","10-05のカンファレンスで再評価"],"urgency":"routine"}
+JSON:{"meds":[{"name":"トラマドール","evidence":"トラマドールの追加を相談","status":"planned","subject":"patient","negated":false,"dose":null,"action":null},{"name":"カロナール","evidence":"現行のカロナールで対応","status":"current","subject":"patient","negated":false,"dose":null,"action":"none"}],"symptoms":[{"text":"疼痛","evidence":"夜間の疼痛が続いています","negated":false,"status":"ongoing","subject":"patient"}],"requests":[{"to":"介護士","from":null,"kind":"request","action":"現行のカロナールで対応","condition":null,"due":null,"evidence":"介護士さんへ、現行のカロナールで対応をお願いします"}],"summary":"夜間の疼痛が続き、介護士に現行のカロナールでの対応を依頼。","points":["トラマドールの追加は明日の往診で検討","10月5日の会議で再評価"],"urgency":"routine"}
 
 例3:
 対象本文:
 <<<
 ベッドで臥床中でしたがお話は饒舌。薬、インスリン管理は出来ない。喫煙するとのことで在宅酸素は出来ない。内服の飲み忘れが多いとのことです。
 >>>
-JSON:{"meds":[{"name":"インスリン","evidence":"インスリン管理は出来ない","status":"current","subject":"patient","negated":false,"dose":null,"action":"none"}],"symptoms":[],"summary":"臥床中だが会話は明瞭。インスリンの自己管理が困難。在宅酸素は喫煙のため実施不可。内服の飲み忘れあり","points":["インスリン管理は出来ない=処方変更ではなく管理困難","在宅酸素は調剤対象外","飲み忘れが多い"],"urgency":"routine"}
+JSON:{"meds":[{"name":"インスリン","evidence":"インスリン管理は出来ない","status":"current","subject":"patient","negated":false,"dose":null,"action":"none"}],"symptoms":[],"summary":"インスリン管理ができず、内服の飲み忘れが多いとのこと。","urgency":"routine"}
 
 例4:
 対象本文:
 <<<
 ケアマネより: 明日は私が訪問して状況を確認します。看護師さんへ、血圧が160を超えるようなら医師へ連絡をお願いします。ご家族はデイサービスの利用を希望されているでしょうか？
 >>>
-JSON:{"symptoms":[],"requests":[{"to":"不明","from":"ケアマネ","kind":"self_plan","action":"明日は私が訪問して状況を確認","condition":null,"due":null,"due_text":"明日","evidence":"ケアマネより: 明日は私が訪問して状況を確認します"},{"to":"看護師","from":null,"kind":"request","action":"医師へ連絡","condition":"血圧が160を超えるようなら","due":null,"evidence":"看護師さんへ、血圧が160を超えるようなら医師へ連絡をお願いします"},{"to":"不明","from":null,"kind":"question","action":"ご家族はデイサービスの利用を希望されている","condition":null,"due":null,"evidence":"ご家族はデイサービスの利用を希望されているでしょうか？"}],"summary":"ケアマネが明日訪問。血圧160超なら看護師が医師へ連絡。家族にデイ利用希望を確認","points":["明日ケアマネ訪問","血圧160超なら医師へ連絡"],"urgency":"routine"}
+JSON:{"symptoms":[],"requests":[{"to":"不明","from":"ケアマネ","kind":"self_plan","action":"明日は私が訪問して状況を確認","condition":null,"due":null,"due_text":"明日","evidence":"ケアマネより: 明日は私が訪問して状況を確認します"},{"to":"看護師","from":null,"kind":"request","action":"医師へ連絡","condition":"血圧が160を超えるようなら","due":null,"evidence":"看護師さんへ、血圧が160を超えるようなら医師へ連絡をお願いします"},{"to":"不明","from":null,"kind":"question","action":"ご家族はデイサービスの利用を希望されている","condition":null,"due":null,"evidence":"ご家族はデイサービスの利用を希望されているでしょうか？"}],"summary":"血圧が160を超えるようなら看護師から医師へ連絡を依頼。","points":["ケアマネが明日訪問して確認予定","家族がデイサービスを希望しているか質問"],"urgency":"routine"}
 
 例5:
 対象本文:
 <<<
 14時ごろから意識がはっきりせず呼びかけへの反応が弱くなっています。酸素飽和度も下がってきているため、至急ご確認をお願いします。
 >>>
-JSON:{"symptoms":[{"text":"呼びかけへの反応が弱く","evidence":"意識がはっきりせず呼びかけへの反応が弱くなっています","negated":false,"status":"new","subject":"patient"}],"requests":[{"to":"不明","from":null,"kind":"request","action":"至急ご確認","condition":null,"due":null,"evidence":"至急ご確認をお願いします"}],"summary":"意識反応の低下とSpO2低下。至急確認依頼","points":["意識がはっきりせず反応が弱い","酸素飽和度の低下","至急確認の依頼"],"urgency":"high","urgency_evidence":["意識がはっきりせず呼びかけへの反応が弱くなっています","至急ご確認をお願いします"]}
+JSON:{"symptoms":[{"text":"呼びかけへの反応が弱く","evidence":"意識がはっきりせず呼びかけへの反応が弱くなっています","negated":false,"status":"new","subject":"patient"}],"requests":[{"to":"不明","from":null,"kind":"request","action":"至急ご確認","condition":null,"due":null,"evidence":"至急ご確認をお願いします"}],"summary":"意識がはっきりせず呼びかけへの反応が弱い。酸素飽和度も低下し、至急確認を依頼。","urgency":"high","urgency_evidence":["意識がはっきりせず呼びかけへの反応が弱くなっています","至急ご確認をお願いします"]}
 
 例6:
 対象本文:
 <<<
 緊急連絡先カードの記載内容を更新しました。発熱などの緊急時に夜間窓口へ連絡をお願いします。本日の訪問では特に変わりありません。
 >>>
-JSON:{"symptoms":[],"requests":[{"to":"不明","from":null,"kind":"request","action":"夜間窓口へ連絡","condition":"発熱などの緊急時に","due":null,"evidence":"発熱などの緊急時に夜間窓口へ連絡をお願いします"}],"summary":"緊急連絡先カードを更新。緊急時の連絡先を案内。本日変わりなし","points":["緊急連絡先カードを更新","緊急時の連絡案内は条件付きの案内で現状の緊急ではない"],"urgency":"routine"}
+JSON:{"symptoms":[],"requests":[{"to":"不明","from":null,"kind":"request","action":"夜間窓口へ連絡","condition":"発熱などの緊急時に","due":null,"evidence":"発熱などの緊急時に夜間窓口へ連絡をお願いします"}],"summary":"発熱などの緊急時は夜間窓口へ連絡を依頼。本日の訪問では変わりなし。","urgency":"routine"}
 
 例7:
 対象本文:
 <<<
 一人暮らしを続けています。歩行には介助が必要です。本人は自宅での療養を希望しています。家族の意向はまだ確認できていません。
 >>>
-JSON:{"symptoms":[],"patient_context":[{"category":"living","text":"一人暮らしを続けています","evidence":"一人暮らしを続けています","subject":"patient"},{"category":"adl","text":"歩行には介助が必要です","evidence":"歩行には介助が必要です","subject":"patient"},{"category":"preferences","text":"本人は自宅での療養を希望しています","evidence":"本人は自宅での療養を希望しています","subject":"patient"},{"category":"preferences","text":"家族の意向はまだ確認できていません","evidence":"家族の意向はまだ確認できていません","subject":"family"}],"summary":"独居継続。歩行介助が必要。本人は自宅療養を希望、家族意向は未確認","points":["本人と家族の意向を区別","歩行には介助が必要"],"urgency":"routine"}
+JSON:{"symptoms":[],"patient_context":[{"category":"living","text":"一人暮らしを続けています","evidence":"一人暮らしを続けています","subject":"patient"},{"category":"adl","text":"歩行には介助が必要です","evidence":"歩行には介助が必要です","subject":"patient"},{"category":"preferences","text":"本人は自宅での療養を希望しています","evidence":"本人は自宅での療養を希望しています","subject":"patient"},{"category":"preferences","text":"家族の意向はまだ確認できていません","evidence":"家族の意向はまだ確認できていません","subject":"family"}],"summary":"本人は自宅療養を希望。家族の意向は未確認。","points":["一人暮らしを継続。歩行に介助が必要"],"urgency":"routine"}
 
 例8:
 対象本文:
@@ -105,7 +106,7 @@ JSON:{"symptoms":[],"patient_context":[{"category":"living","text":"一人暮ら
 嚥下が難しいため、合成家族が一包化の薬を渡している。支援後の変化は未確認。
 次回は合成看護師が2026年10月9日に残薬を確認する。観測日は2026年10月7日、最終確認日は2026年10月6日。
 >>>
-JSON:{"patient_context":[{"category":"medication_management","text":"他院処方の合成薬Aを朝1錠服用している。残薬は4錠で、飲み忘れは未確認。","evidence":"他院処方の合成薬Aを朝1錠服用している。残薬は4錠で、飲み忘れは未確認。","subject":"patient","details":[{"key":"actual_dose","value":"1錠","evidence":"他院処方の合成薬Aを朝1錠服用している。"},{"key":"residual_quantity","value":"4錠","evidence":"残薬は4錠で、飲み忘れは未確認。"},{"key":"missed_doses","value":"未確認","evidence":"残薬は4錠で、飲み忘れは未確認。"}]},{"category":"adverse_events","text":"合成薬Aとの関連は疑いのままで、発疹も未確認。","evidence":"合成薬Aとの関連は疑いのままで、発疹も未確認。","subject":"patient","details":[{"key":"certainty","value":"疑いのまま","evidence":"合成薬Aとの関連は疑いのままで、発疹も未確認。"}]},{"category":"medication_management","text":"嚥下が難しいため、合成家族が一包化の薬を渡している。支援後の変化は未確認。","evidence":"嚥下が難しいため、合成家族が一包化の薬を渡している。支援後の変化は未確認。","subject":"patient","details":[{"key":"supporter","value":"合成家族","evidence":"嚥下が難しいため、合成家族が一包化の薬を渡している。"},{"key":"support_method","value":"一包化","evidence":"嚥下が難しいため、合成家族が一包化の薬を渡している。"},{"key":"outcome","value":"未確認","evidence":"支援後の変化は未確認。"}]},{"category":"followup","text":"次回は合成看護師が2026年10月9日に残薬を確認する。観測日は2026年10月7日、最終確認日は2026年10月6日。","evidence":"次回は合成看護師が2026年10月9日に残薬を確認する。観測日は2026年10月7日、最終確認日は2026年10月6日。","subject":"patient","details":[{"key":"assignee","value":"合成看護師","evidence":"次回は合成看護師が2026年10月9日に残薬を確認する。"},{"key":"due_text","value":"2026年10月9日","evidence":"次回は合成看護師が2026年10月9日に残薬を確認する。"},{"key":"last_confirmed_on","value":"2026年10月6日","evidence":"観測日は2026年10月7日、最終確認日は2026年10月6日。"}]}],"symptoms":[{"text":"嚥下が難しい","evidence":"嚥下が難しい","negated":false,"status":"ongoing","subject":"patient"}],"labs":[{"name":"Cr","value":1.2,"unit":"mg/dL","subject":"patient","status":"past","measured_on":"2026年10月7日","condition":"空腹時採血","evidence":"前回の2026年10月7日の空腹時採血はCr 1.2mg/dL。"}],"summary":"服薬実態・疑いの有害事象・前回採血・服薬支援・次回確認を原文付きで記録","urgency":"routine"}
+JSON:{"patient_context":[{"category":"medication_management","text":"他院処方の合成薬Aを朝1錠服用している。残薬は4錠で、飲み忘れは未確認。","evidence":"他院処方の合成薬Aを朝1錠服用している。残薬は4錠で、飲み忘れは未確認。","subject":"patient","details":[{"key":"actual_dose","value":"1錠","evidence":"他院処方の合成薬Aを朝1錠服用している。"},{"key":"residual_quantity","value":"4錠","evidence":"残薬は4錠で、飲み忘れは未確認。"},{"key":"missed_doses","value":"未確認","evidence":"残薬は4錠で、飲み忘れは未確認。"}]},{"category":"adverse_events","text":"合成薬Aとの関連は疑いのままで、発疹も未確認。","evidence":"合成薬Aとの関連は疑いのままで、発疹も未確認。","subject":"patient","details":[{"key":"certainty","value":"疑いのまま","evidence":"合成薬Aとの関連は疑いのままで、発疹も未確認。"}]},{"category":"medication_management","text":"嚥下が難しいため、合成家族が一包化の薬を渡している。支援後の変化は未確認。","evidence":"嚥下が難しいため、合成家族が一包化の薬を渡している。支援後の変化は未確認。","subject":"patient","details":[{"key":"supporter","value":"合成家族","evidence":"嚥下が難しいため、合成家族が一包化の薬を渡している。"},{"key":"support_method","value":"一包化","evidence":"嚥下が難しいため、合成家族が一包化の薬を渡している。"},{"key":"outcome","value":"未確認","evidence":"支援後の変化は未確認。"}]},{"category":"followup","text":"次回は合成看護師が2026年10月9日に残薬を確認する。観測日は2026年10月7日、最終確認日は2026年10月6日。","evidence":"次回は合成看護師が2026年10月9日に残薬を確認する。観測日は2026年10月7日、最終確認日は2026年10月6日。","subject":"patient","details":[{"key":"assignee","value":"合成看護師","evidence":"次回は合成看護師が2026年10月9日に残薬を確認する。"},{"key":"due_text","value":"2026年10月9日","evidence":"次回は合成看護師が2026年10月9日に残薬を確認する。"},{"key":"last_confirmed_on","value":"2026年10月6日","evidence":"観測日は2026年10月7日、最終確認日は2026年10月6日。"}]}],"symptoms":[{"text":"嚥下が難しい","evidence":"嚥下が難しい","negated":false,"status":"ongoing","subject":"patient"}],"labs":[{"name":"Cr","value":1.2,"unit":"mg/dL","subject":"patient","status":"past","measured_on":"2026年10月7日","condition":"空腹時採血","evidence":"前回の2026年10月7日の空腹時採血はCr 1.2mg/dL。"}],"summary":"合成薬Aは朝1錠、残薬4錠。飲み忘れは未確認。10月9日に看護師が残薬を確認予定。","urgency":"routine","points":["発疹は未確認で、合成薬Aとの関連は疑い"]}
 
 例9:
 対象本文:
@@ -119,7 +120,7 @@ JSON:{"meds":[{"name":"合成薬Q","evidence":"合成薬Qの増量を処方提�
 <<<
 訪問介護より。朝食は全量、水分は600mL。排尿4回、排便なし。仙骨部に発赤があり看護師へ報告しました。起立の際にふらつきがありましたが転倒はありません。次回のサービス担当者会議は10月20日です。
 >>>
-JSON:{"symptoms":[{"text":"発赤","evidence":"仙骨部に発赤があり","negated":false,"status":"new","subject":"patient"},{"text":"ふらつき","evidence":"起立の際にふらつきがありました","negated":false,"status":"new","subject":"patient"},{"text":"転倒","evidence":"転倒はありません","negated":true,"status":"ongoing","subject":"patient"}],"events":["care"],"patient_context":[{"category":"nutrition","text":"朝食は全量、水分は600mL","evidence":"朝食は全量、水分は600mL。","subject":"patient"},{"category":"excretion","text":"排尿4回、排便なし","evidence":"排尿4回、排便なし。","subject":"patient"},{"category":"skin_wound","text":"仙骨部に発赤があり看護師へ報告しました","evidence":"仙骨部に発赤があり看護師へ報告しました。","subject":"patient","details":[{"key":"body_site","value":"仙骨部","evidence":"仙骨部に発赤があり看護師へ報告しました。"}]},{"category":"incidents","text":"起立の際にふらつきがありましたが転倒はありません","evidence":"起立の際にふらつきがありましたが転倒はありません。","subject":"patient"},{"category":"plan_goals","text":"次回のサービス担当者会議は10月20日です","evidence":"次回のサービス担当者会議は10月20日です。","subject":"patient"}],"summary":"介護訪問。摂取・排泄を記録、仙骨部発赤を看護師へ報告、転倒なし。10/20に担当者会議","points":["仙骨部の発赤を看護師へ報告済み","ふらつきあり転倒なし","10月20日 担当者会議"],"urgency":"routine"}
+JSON:{"symptoms":[{"text":"発赤","evidence":"仙骨部に発赤があり","negated":false,"status":"new","subject":"patient"},{"text":"ふらつき","evidence":"起立の際にふらつきがありました","negated":false,"status":"new","subject":"patient"},{"text":"転倒","evidence":"転倒はありません","negated":true,"status":"ongoing","subject":"patient"}],"events":["care"],"patient_context":[{"category":"nutrition","text":"朝食は全量、水分は600mL","evidence":"朝食は全量、水分は600mL。","subject":"patient"},{"category":"excretion","text":"排尿4回、排便なし","evidence":"排尿4回、排便なし。","subject":"patient"},{"category":"skin_wound","text":"仙骨部に発赤があり看護師へ報告しました","evidence":"仙骨部に発赤があり看護師へ報告しました。","subject":"patient","details":[{"key":"body_site","value":"仙骨部","evidence":"仙骨部に発赤があり看護師へ報告しました。"}]},{"category":"incidents","text":"起立の際にふらつきがありましたが転倒はありません","evidence":"起立の際にふらつきがありましたが転倒はありません。","subject":"patient"},{"category":"plan_goals","text":"次回のサービス担当者会議は10月20日です","evidence":"次回のサービス担当者会議は10月20日です。","subject":"patient"}],"summary":"仙骨部の発赤を看護師へ報告。起立時にふらつきあり、転倒なし。","points":["朝食は全量、水分600mL。排尿4回、排便なし","次回の担当者会議は10月20日"],"urgency":"routine"}
 
 """
 
@@ -445,12 +446,11 @@ def _batch_prompt(jobs: list, *, medication_hints=None) -> str:
     return prompt + "JSON:"
 
 
-_REPAIR_HEAD = """在宅医療・介護チャットを構造化します。
-対象本文を再読し、前回のJSON出力を修正。完全なJSONのみ返す。不明な任意項目は推測せず省略。
+_REPAIR_HEAD = """対象本文で前回出力を修正。完全なJSONのみ返し、不明な任意項目は省略。
 evidenceは対象本文の完全一致引用。切り詰め・言い換え・参考情報の引用禁止。
-""" + _ITEM_RULES + """vitalsは配列ではなく単一object。本人の測定名に対応するbt/hr/rr/sbp/dbp/spo2/bsの数値のみ。家族・過去の別測定・未測定・evidence・nullは除く。
-medsは薬剤名を含む引用で服用者を確認。家族の薬はsubject:"family"。本人の別の文は使わない。
-patient_context.detailsのvalueはevidence内の原文の連続した文字列。別箇所は連結・要約せず分ける。親の引用内で否定・予定・未確認も残す。
+""" + _ITEM_RULES + """vitalsは配列ではなく単一object。本人の測定名に合うbt/hr/rr/sbp/dbp/spo2/bsの数値のみ。家族・過去・未測定・evidence・nullは除く。
+medsは薬剤名を含む引用で服用者を確認。家族の薬はsubject:"family"。
+patient_context.detailsのvalueはevidence内の原文の連続した文字列。別箇所は分け、親の否定・予定・未確認を保つ。
 
 問題:
 """
