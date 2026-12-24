@@ -18,7 +18,7 @@ function visitReportExcludedInput(entry, value, id, record) {
   const list = el("ul", null, "visit-report-excluded");
   const status = el("p", "載る処方の候補を読み込んでいます…", "hc-quiet", {role: "status"});
   const node = el("div", null, "visit-report-excluded-field", {role: "group", "aria-labelledby": `${id}-label`},
-    el("p", "印を付けた処方は書面に載りません。", "hc-quiet"), list, status);
+    el("p", "印を付けた処方は書面に載りません。", "hc-quiet"), list, status, holder);
   const boxes = new Map(), names = new Map();
   const stored = () => holder.value.split("\n").map(line => line.trim()).filter(Boolean);
   const write = () => {holder.value = [...boxes].filter(([, box]) => box.checked).map(([key]) => key).join("\n");};
