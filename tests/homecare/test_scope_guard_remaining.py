@@ -94,9 +94,20 @@ def rows(world):
     import pharmacy_care_plans as care_plans
     with transaction(db):
         plan_out = care_plans.create_tx(db, {"patient_id": outside}, actor=actor)
+    import pharmacy_change_causes as change_causes
+    with transaction(db):
+        # The versions as stored now: the rows above may have raised them.
+        rx_version, visit_version = (db.execute(f"SELECT version FROM {table} WHERE {key}=?", (ident,)).fetchone()[0]
+                                     for table, key, ident in (("pharmacy_prescriptions", "prescription_id",
+                                                                rx["prescription_id"]),
+                                                               ("visits", "visit_id", visit["visit_id"])))
+        cause = change_causes.create_tx(db, {"prescription_id": rx["prescription_id"],
+                                             "expected_prescription_version": rx_version,
+                                             "visit_id": visit["visit_id"], "expected_target_version": visit_version},
+                                        actor=actor, registry=REGISTRY)
     return {"rx": rx, "rx_in": rx_in, "visit": visit, "episode": episode, "item": item, "coverage": coverage,
             "case": case, "contact": contact, "incident": incident, "adjustment": adjustment, "record": record,
-            "plan": plan_out}
+            "plan": plan_out, "cause": cause}
 
 
 def test_every_write_op_carries_a_scope_decision():
@@ -107,10 +118,13 @@ def test_every_write_op_carries_a_scope_decision():
     direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
-              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save"}
+              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",
+              "prescription.scan"}
     reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
-                 "usage-preset.reorder", "usage-preset.preview", "usage-preset.import"}
+                 "usage-preset.reorder", "usage-preset.preview", "usage-preset.import",
+                 # #1429: 取消は自分の撮影の番号だけを捨て、患者の行に触れない
+                 "prescription.scan-discard"}
     classified = direct | reference | pharmacy_api._OFFICE_WIDE_WRITES | set(pharmacy_api._WRITE_ROW_REFS)
     assert set(pharmacy_api.WRITES) == classified
     # 表の重複は分類の曖昧さなので許さない（office-wide と参照は indirect 参照を持たない）
@@ -143,6 +157,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         ("drug-link.create", {"actor": actor, "patient": outside, "a": "name:合成薬", "b": "name:合成薬B"}),
         ("building.confirm", {"actor": actor, "patient_a": inside, "patient_b": outside, "same_building": True}),
         ("building.confirm", {"actor": actor, "patient_a": outside, "patient_b": inside, "same_building": True}),
+        # #1429: 写真の経路の後半も、範囲の外の患者には片を足さない
+        ("prescription.scan", {"actor": actor, "patient_id": outside, "symbols": [], "unreadable": 0}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
@@ -196,6 +212,14 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
                              "expected_digest": "x"}),
         ("chart-copy.mark", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                              "expected_digest": "x"}),
+        ("change-cause.create", {"actor": actor, "prescription_id": rows["rx"]["prescription_id"],
+                                 "expected_prescription_version": 1, "visit_id": rows["visit"]["visit_id"],
+                                 "expected_target_version": 1}),
+        # 範囲内の処方でも、結ぶ先の訪問が範囲外なら拒否
+        ("change-cause.create", {"actor": actor, "prescription_id": rows["rx_in"]["prescription_id"],
+                                 "expected_prescription_version": 1, "visit_id": rows["visit"]["visit_id"],
+                                 "expected_target_version": 1}),
+        ("change-cause.remove", {"actor": actor, "id": rows["cause"]["cause_id"], "expected_version": 1}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
@@ -318,8 +342,12 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("document-provisions", "id", "documents", "document_id"),
         ("pharmacy/residual.history", "item_key", "pharmacy_residual_items", "item_key"),
         ("pharmacy/residuals", "visit", "visits", "visit_id"),
+        ("pharmacy/conversation-marks", "visit", "visits", "visit_id"),
         ("pharmacy/visit-choices", "visit", "visits", "visit_id"),
         ("audio-status", "visit", "visits", "visit_id"),
+        ("transcript", "visit", "visits", "visit_id"),
+        ("transcript-segments", "visit", "visits", "visit_id"),
+        ("audio-clip", "visit", "visits", "visit_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),

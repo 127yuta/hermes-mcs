@@ -1,0 +1,200 @@
+{
+  "complete": {
+    "scan_id": "SyntheticScan000000000000000001",
+    "missing": [],
+    "ignored": 0,
+    "unreadable": 0,
+    "blocked": null,
+    "patient": "match",
+    "mismatch": [],
+    "drafts": [
+      {
+        "read_id": "SyntheticRead000000000000000001",
+        "record": {
+          "issued_on": "2024-12-01",
+          "prescription_kind": "",
+          "institution": "合成医療法人 合成病院",
+          "department": "内科",
+          "prescriber": "合成 医師",
+          "lines": [
+            {
+              "drug_name": "合成薬A錠５ｍｇ",
+              "code_system": "mhlw_medicine",
+              "drug_code": "690000001",
+              "selection_digest": "6522a199660edfef812c017f60f9da92ca799faf7a8635eac455982eabad6dfa",
+              "rp_no": 1,
+              "usage": "",
+              "direction": {
+                "form": "1",
+                "form_name": "",
+                "code": "",
+                "edition": "20251101",
+                "supplements": []
+              },
+              "dosage": {
+                "amount": "2",
+                "unit": "錠",
+                "potency": "",
+                "standard_unit": "",
+                "conversion": "",
+                "portions": [],
+                "single": ""
+              },
+              "days": 14,
+              "times": null,
+              "comment": "朝１錠、夕１錠、一包化"
+            },
+            {
+              "drug_name": "",
+              "code_system": "",
+              "drug_code": "",
+              "rp_no": 2,
+              "usage": "",
+              "direction": {
+                "form": "1",
+                "form_name": "",
+                "code": "",
+                "edition": "20251101",
+                "supplements": []
+              },
+              "dosage": {
+                "amount": "1.5",
+                "unit": "g",
+                "potency": "",
+                "standard_unit": "",
+                "conversion": "",
+                "portions": [],
+                "single": ""
+              },
+              "days": 7,
+              "times": null,
+              "comment": ""
+            },
+            {
+              "drug_name": "",
+              "code_system": "",
+              "drug_code": "",
+              "rp_no": 2,
+              "usage": "",
+              "direction": {
+                "form": "1",
+                "form_name": "",
+                "code": "",
+                "edition": "20251101",
+                "supplements": []
+              },
+              "dosage": {
+                "amount": "3",
+                "unit": "錠",
+                "potency": "",
+                "standard_unit": "",
+                "conversion": "",
+                "portions": [],
+                "single": ""
+              },
+              "days": 7,
+              "times": null,
+              "comment": ""
+            }
+          ],
+          "product_units": {
+            "1": "錠"
+          }
+        },
+        "dispensed_on": "2024-12-01",
+        "checks": [
+          {
+            "kind": "issued_on",
+            "dispensed_on": "2024-12-01"
+          },
+          {
+            "kind": "usage",
+            "rp": 1,
+            "read": "【分２ 朝夕食後服用】",
+            "source": null
+          },
+          {
+            "kind": "potency",
+            "line": 1
+          },
+          {
+            "kind": "usage",
+            "rp": 2,
+            "read": "【分３ 毎食後服用】",
+            "source": null
+          },
+          {
+            "kind": "drug",
+            "line": 2,
+            "read": "合成薬B散",
+            "code_type": "receipt",
+            "code": "690000002"
+          },
+          {
+            "kind": "potency",
+            "line": 2
+          },
+          {
+            "kind": "drug",
+            "line": 3,
+            "read": "合成薬C錠",
+            "code_type": "none",
+            "code": ""
+          },
+          {
+            "kind": "potency",
+            "line": 3
+          }
+        ],
+        "blocked": null,
+        "duplicate": null
+      }
+    ]
+  },
+  "waiting": {
+    "scan_id": "SyntheticScan000000000000000002",
+    "missing": [
+      1
+    ],
+    "ignored": 1,
+    "unreadable": 0,
+    "blocked": null,
+    "patient": null,
+    "mismatch": [],
+    "drafts": []
+  },
+  "patient_mismatch": {
+    "scan_id": "SyntheticScan000000000000000003",
+    "missing": [],
+    "ignored": 0,
+    "unreadable": 0,
+    "blocked": "patient_mismatch",
+    "patient": "mismatch",
+    "mismatch": [
+      "birth_date"
+    ],
+    "drafts": []
+  },
+  "already_registered": {
+    "scan_id": "SyntheticScan000000000000000004",
+    "missing": [],
+    "ignored": 0,
+    "unreadable": 0,
+    "blocked": null,
+    "patient": "match",
+    "mismatch": [],
+    "drafts": [
+      {
+        "read_id": null,
+        "record": null,
+        "dispensed_on": null,
+        "checks": [],
+        "blocked": "already_registered",
+        "duplicate": {
+          "prescription_id": 1,
+          "issued_on": "2024-12-01"
+        }
+      }
+    ]
+  }
+}

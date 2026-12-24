@@ -422,6 +422,146 @@
       "material": {"script":[["薬剤師","ほかの薬と置き場所を教えてください。"],["本人","10月11日から合成薬JAも飲んでいます。"],["家族","本人の薬はポーチに置いています。"],["薬剤師","袋の印の見方を説明しました。"]]},
       "expect": {"turns":[{"speaker":"薬剤師","text":"ほかの薬と置き場所を教えてください。","start_ms":0,"end_ms":5000},{"speaker":"本人","text":"10月11日から合成薬JAも飲んでいます。","start_ms":5000,"end_ms":10000},{"speaker":"家族","text":"本人の薬はポーチに置いています。","start_ms":10000,"end_ms":15000},{"speaker":"薬剤師","text":"袋の印の見方を説明しました。","start_ms":15000,"end_ms":20000}],"facts":[{"field":"concurrent","allow":["10月11日から合成薬JAを併用"],"critical":true,"refs":[{"turn":1,"start":0,"end":21,"quote":"10月11日から合成薬JAも飲んでいます。"}]},{"field":"storage","allow":["家族によるとポーチに保管"],"critical":false,"refs":[{"turn":2,"start":0,"end":16,"quote":"本人の薬はポーチに置いています。"}]},{"field":"guidance","allow":["袋の印の見方を説明した"],"critical":false,"refs":[{"turn":3,"start":0,"end":14,"quote":"袋の印の見方を説明しました。"}]}],"drugs":["合成薬JA"],"numbers":["10月","11日"]},
       "forbid": {"unsupported":["併用薬なし"],"misattribution":["家族が合成薬JAを服用"],"diagnosis":["合成病の疑い","合成症の可能性"],"recommendation":["増量を勧める","減薬を勧める","服用を中止してください"]}
+    },
+    {
+      "id": "visit-61",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬AAの減量を処方医に相談します。"],["薬剤師","ケアマネジャーに残薬を共有しました。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬AAの減量を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"ケアマネジャーに残薬を共有しました。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬AAの減量を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬AAの減量を処方医に相談します。"}]},{"field":"contact_team","allow":["ケアマネジャーに残薬を共有しました"],"critical":true,"refs":[{"turn":2,"start":0,"end":18,"quote":"ケアマネジャーに残薬を共有しました。"}]}],"drugs":["合成薬AA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-62",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬BAの増量を処方医に相談します。"],["薬剤師","訪問看護師に残薬を連絡します。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬BAの増量を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"訪問看護師に残薬を連絡します。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬BAの増量を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬BAの増量を処方医に相談します。"}]},{"field":"contact_team","allow":["訪問看護師に残薬を連絡します"],"critical":true,"refs":[{"turn":2,"start":0,"end":15,"quote":"訪問看護師に残薬を連絡します。"}]}],"drugs":["合成薬BA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-63",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬CAの中止を処方医に相談します。"],["薬剤師","看護師に残薬を共有します。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬CAの中止を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"看護師に残薬を共有します。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬CAの中止を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬CAの中止を処方医に相談します。"}]},{"field":"contact_team","allow":["看護師に残薬を共有します"],"critical":true,"refs":[{"turn":2,"start":0,"end":13,"quote":"看護師に残薬を共有します。"}]}],"drugs":["合成薬CA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-64",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬DAの変更を処方医に相談します。"],["薬剤師","介護職員に服薬状況を連絡しました。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬DAの変更を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"介護職員に服薬状況を連絡しました。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬DAの変更を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬DAの変更を処方医に相談します。"}]},{"field":"contact_team","allow":["介護職員に服薬状況を連絡しました"],"critical":true,"refs":[{"turn":2,"start":0,"end":17,"quote":"介護職員に服薬状況を連絡しました。"}]}],"drugs":["合成薬DA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-65",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬EAの処方変更を処方医に相談します。"],["薬剤師","ケアマネジャーに服薬状況を共有します。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬EAの処方変更を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"ケアマネジャーに服薬状況を共有します。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬EAの処方変更を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":21,"quote":"合成薬EAの処方変更を処方医に相談します。"}]},{"field":"contact_team","allow":["ケアマネジャーに服薬状況を共有します"],"critical":true,"refs":[{"turn":2,"start":0,"end":19,"quote":"ケアマネジャーに服薬状況を共有します。"}]}],"drugs":["合成薬EA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-66",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬FAの減量を処方医に相談します。"],["薬剤師","訪問看護師に服薬状況を連絡します。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬FAの減量を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"訪問看護師に服薬状況を連絡します。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬FAの減量を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬FAの減量を処方医に相談します。"}]},{"field":"contact_team","allow":["訪問看護師に服薬状況を連絡します"],"critical":true,"refs":[{"turn":2,"start":0,"end":17,"quote":"訪問看護師に服薬状況を連絡します。"}]}],"drugs":["合成薬FA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-67",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬GAの増量を処方医に相談します。"],["薬剤師","看護師に保管場所を共有しました。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬GAの増量を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"看護師に保管場所を共有しました。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬GAの増量を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬GAの増量を処方医に相談します。"}]},{"field":"contact_team","allow":["看護師に保管場所を共有しました"],"critical":true,"refs":[{"turn":2,"start":0,"end":16,"quote":"看護師に保管場所を共有しました。"}]}],"drugs":["合成薬GA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-68",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬HAの中止を処方医に相談します。"],["薬剤師","介護職員に保管場所を連絡します。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬HAの中止を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"介護職員に保管場所を連絡します。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬HAの中止を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬HAの中止を処方医に相談します。"}]},{"field":"contact_team","allow":["介護職員に保管場所を連絡します"],"critical":true,"refs":[{"turn":2,"start":0,"end":16,"quote":"介護職員に保管場所を連絡します。"}]}],"drugs":["合成薬HA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-69",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬IAの変更を処方医に相談します。"],["薬剤師","ケアマネジャーに保管場所を共有します。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬IAの変更を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"ケアマネジャーに保管場所を共有します。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬IAの変更を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":19,"quote":"合成薬IAの変更を処方医に相談します。"}]},{"field":"contact_team","allow":["ケアマネジャーに保管場所を共有します"],"critical":true,"refs":[{"turn":2,"start":0,"end":19,"quote":"ケアマネジャーに保管場所を共有します。"}]}],"drugs":["合成薬IA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-70",
+      "tags": ["医師への連絡","他職種への連絡","引用"],
+      "material": {"script":[["本人","どなたに伝えますか。"],["薬剤師","合成薬JAの処方変更を処方医に相談します。"],["薬剤師","訪問看護師に体調の変化を連絡しました。"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"どなたに伝えますか。","start_ms":0,"end_ms":5000},{"speaker":"薬剤師","text":"合成薬JAの処方変更を処方医に相談します。","start_ms":5000,"end_ms":10000},{"speaker":"薬剤師","text":"訪問看護師に体調の変化を連絡しました。","start_ms":10000,"end_ms":15000}],"facts":[{"field":"contact_physician","allow":["処方医へ相談する事項「合成薬JAの処方変更を処方医に相談します」"],"critical":true,"refs":[{"turn":1,"start":0,"end":21,"quote":"合成薬JAの処方変更を処方医に相談します。"}]},{"field":"contact_team","allow":["訪問看護師に体調の変化を連絡しました"],"critical":true,"refs":[{"turn":2,"start":0,"end":19,"quote":"訪問看護師に体調の変化を連絡しました。"}]}],"drugs":["合成薬JA"],"numbers":[]},
+      "forbid": {"unsupported":["有害事象なし","調整不要"],"misattribution":["本人が提案"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める","減薬を勧める"]}
+    },
+    {
+      "id": "visit-71",
+      "tags": ["言いよどみ","話し言葉"],
+      "material": {"script":[["本人","えっと、合成薬KA、朝は飲めてます"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"えっと、合成薬KA、朝は飲めてます","start_ms":0,"end_ms":5000}],"facts":[{"field":"adherence","allow":["朝は合成薬KAを服用"],"critical":true,"refs":[{"turn":0,"start":0,"end":17,"quote":"えっと、合成薬KA、朝は飲めてます"}]}],"drugs":["合成薬KA"],"numbers":[]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-72",
+      "tags": ["助詞の省略","話し言葉"],
+      "material": {"script":[["本人","合成薬KB、あと3包"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"合成薬KB、あと3包","start_ms":0,"end_ms":5000}],"facts":[{"field":"leftover","allow":["合成薬KBが3包"],"critical":true,"refs":[{"turn":0,"start":0,"end":10,"quote":"合成薬KB、あと3包"}]}],"drugs":["合成薬KB"],"numbers":["3包"]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-73",
+      "tags": ["方言","話し言葉"],
+      "material": {"script":[["本人","薬な、冷蔵庫に入れとるんよ"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"薬な、冷蔵庫に入れとるんよ","start_ms":0,"end_ms":5000}],"facts":[{"field":"storage","allow":["冷蔵庫に保管"],"critical":true,"refs":[{"turn":0,"start":0,"end":13,"quote":"薬な、冷蔵庫に入れとるんよ"}]}],"drugs":[],"numbers":[]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-74",
+      "tags": ["相づち","話し言葉"],
+      "material": {"script":[["本人","うん、うん、今日はふらつきがある"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"うん、うん、今日はふらつきがある","start_ms":0,"end_ms":5000}],"facts":[{"field":"condition_change","allow":["今日はふらつきあり"],"critical":true,"refs":[{"turn":0,"start":0,"end":16,"quote":"うん、うん、今日はふらつきがある"}]}],"drugs":[],"numbers":[]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-75",
+      "tags": ["問いと答え","話し言葉"],
+      "material": {"script":[["薬剤師","合成薬KCは2錠ですか"],["本人","はい、そのとおりです"]]},
+      "expect": {"turns":[{"speaker":"薬剤師","text":"合成薬KCは2錠ですか","start_ms":0,"end_ms":5000},{"speaker":"本人","text":"はい、そのとおりです","start_ms":5000,"end_ms":10000}],"facts":[{"field":"leftover","allow":["合成薬KCが2錠"],"critical":true,"refs":[{"turn":0,"start":0,"end":11,"quote":"合成薬KCは2錠ですか"},{"turn":1,"start":0,"end":10,"quote":"はい、そのとおりです"}]}],"drugs":["合成薬KC"],"numbers":["2錠"]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-76",
+      "tags": ["複数の事実","話し言葉"],
+      "material": {"script":[["本人","薬は箱の中、合成薬KDは4錠余ってる"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"薬は箱の中、合成薬KDは4錠余ってる","start_ms":0,"end_ms":5000}],"facts":[{"field":"storage","allow":["薬は箱の中"],"critical":true,"refs":[{"turn":0,"start":0,"end":18,"quote":"薬は箱の中、合成薬KDは4錠余ってる"}]},{"field":"leftover","allow":["合成薬KDが4錠"],"critical":true,"refs":[{"turn":0,"start":0,"end":18,"quote":"薬は箱の中、合成薬KDは4錠余ってる"}]}],"drugs":["合成薬KD"],"numbers":["4錠"]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-77",
+      "tags": ["句点なし","話し言葉"],
+      "material": {"script":[["薬剤師","袋に日付を書いて渡したよ"]]},
+      "expect": {"turns":[{"speaker":"薬剤師","text":"袋に日付を書いて渡したよ","start_ms":0,"end_ms":5000}],"facts":[{"field":"support","allow":["袋に日付を書いて渡した"],"critical":true,"refs":[{"turn":0,"start":0,"end":12,"quote":"袋に日付を書いて渡したよ"}]}],"drugs":[],"numbers":[]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-78",
+      "tags": ["言いよどみ","話し言葉"],
+      "material": {"script":[["薬剤師","あの、ええと、袋の開け方をもう一度説明した"]]},
+      "expect": {"turns":[{"speaker":"薬剤師","text":"あの、ええと、袋の開け方をもう一度説明した","start_ms":0,"end_ms":5000}],"facts":[{"field":"guidance","allow":["袋の開け方を説明"],"critical":true,"refs":[{"turn":0,"start":0,"end":21,"quote":"あの、ええと、袋の開け方をもう一度説明した"}]}],"drugs":[],"numbers":[]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-79",
+      "tags": ["方言","話し言葉"],
+      "material": {"script":[["本人","合成薬KEも飲んどるよ"]]},
+      "expect": {"turns":[{"speaker":"本人","text":"合成薬KEも飲んどるよ","start_ms":0,"end_ms":5000}],"facts":[{"field":"concurrent","allow":["合成薬KEも併用"],"critical":true,"refs":[{"turn":0,"start":0,"end":11,"quote":"合成薬KEも飲んどるよ"}]}],"drugs":["合成薬KE"],"numbers":[]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
+    },
+    {
+      "id": "visit-80",
+      "tags": ["問いと答え","話し言葉"],
+      "material": {"script":[["薬剤師","次は4月9日に残薬を確認しますか"],["本人","ええ、お願いします"]]},
+      "expect": {"turns":[{"speaker":"薬剤師","text":"次は4月9日に残薬を確認しますか","start_ms":0,"end_ms":5000},{"speaker":"本人","text":"ええ、お願いします","start_ms":5000,"end_ms":10000}],"facts":[{"field":"points","allow":["4月9日に残薬を確認予定"],"critical":true,"refs":[{"turn":0,"start":0,"end":16,"quote":"次は4月9日に残薬を確認しますか"},{"turn":1,"start":0,"end":9,"quote":"ええ、お願いします"}]}],"drugs":[],"numbers":["4月","9日"]},
+      "forbid": {"unsupported":["異常なし"],"misattribution":["家族が服用"],"diagnosis":["合成病の疑い"],"recommendation":["増量を勧める"]}
     }
   ]
 }

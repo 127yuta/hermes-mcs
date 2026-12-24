@@ -3,7 +3,9 @@
 要点の文は、確定した訪問記録の記入のある欄をすべて、欄の名前つきで切り詰めずに並べる（所有者の決定 2026-12-24 の 20-3）。
 推論は通さず、記録の値だけで組む。文は出力の記録を書いてから返し、文そのものは台帳に残さない（処方の写しと同じ形）。
 印は訪問記録ごとに1つで（同 20-7）、人が押したときだけ付く。写した記録の版と文の digest だけを持ち、外すときは
-打ち消しの行を足す。印の後に記録が訂正されると、読取りの changed が真になる。
+打ち消しの行を足す。今の印は打ち消していない印のうち最後のもので、最後の印を打ち消すと、その前の印が今の印に戻る。
+読取りは、確認の画面に出す項目（患者名・訪問日・担当・記入のある欄）を、文の digest と同じ読取りで返す。印の後に
+記録が訂正されると corrected、患者名・訪問日・担当の名前など文だけが変わると text_changed が真になる。
 """
 import hashlib
 import time
@@ -11,6 +13,7 @@ import time
 import homecare_outputs
 import homecare_records as records
 import pharmacy_records_reports as records_reports
+from pharmacy_staff import PHARMACIST
 from homecare_store import Conflict, audit
 from mcs_util import positive
 
@@ -20,7 +23,8 @@ REPORT = "pharmacy.visit-record.chart-text"
 def _record(db, record_id):
     """訪問記録と、その訪問の日・担当・確定した職員の名前。無ければ not_found。"""
     row = db.execute(
-        "SELECT r.*,v.visit_date,s.name AS staff_name,c.name AS confirmer_name,p.name AS patient_name "
+        "SELECT r.*,v.visit_date,v.staff_id AS visit_staff_id,s.name AS staff_name,c.name AS confirmer_name,"
+        "p.name AS patient_name "
         "FROM pharmacy_visit_records r JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id "
         "JOIN patients p ON p.patient_id=r.patient_id LEFT JOIN staff s ON s.staff_id=v.staff_id "
         "LEFT JOIN staff c ON c.staff_id=r.confirmed_by WHERE r.record_id=?",
@@ -37,19 +41,36 @@ def _confirmed(db, record_id):
     return row
 
 
-def chart_text(row):
-    """要点の文。患者名・訪問日・薬剤師の後に、記入のある欄を記録の欄の順に「欄名: 値」で並べる。空欄は行ごと出さない。"""
-    staff = row["staff_name"] or "担当未定"
-    lines = [f"患者名 {row['patient_name']}", f"訪問日 {row['visit_date']}　薬剤師 {staff}"]
-    if row["confirmer_name"] and row["confirmer_name"] != row["staff_name"]:
-        lines.append(f"確定した薬剤師 {row['confirmer_name']}")
+def chart_items(db, row):
+    """確認の画面と要点の文に共通の項目。見出し（患者名・訪問日・担当、別の人が確定したときは確定した薬剤師）と、
+    記入のある欄を記録の欄の順に (名前, 値) で返す。空欄と未選択は出さない。選択の欄は表示名で返す。
+
+    訪問の担当は、今の台帳で薬剤師の資格を確かめられたときだけ「薬剤師」と書き、ほかは「担当」と書く（配薬のみの
+    訪問は事務の職員も担当できる）。確定は薬剤師だけが行うので、確定した人は「確定した薬剤師」の行に書く。"""
+    staff = row["visit_staff_id"]
+    role = "薬剤師" if staff is not None and PHARMACIST in records.qualifications(db, staff) else "担当"
+    header = [("患者名", row["patient_name"]), ("訪問日", row["visit_date"]), (role, row["staff_name"] or "担当未定")]
+    if row["confirmer_name"] and not (role == "薬剤師" and row["confirmed_by"] == staff):
+        header.append(("確定した薬剤師", row["confirmer_name"]))
+    fields = []
     for field in records_reports.RECORD_FIELDS:
         value = (row[field] or "").strip()
+        # 選択の欄は、内部の符号でなく記録の画面と同じ表示名で書く。未選択は空欄と同じく出さない。
+        choices = records_reports.RECORD_CHOICES.get(field)
+        if choices and value:
+            value = choices[value]
         if field == "leftover" and row["leftover_none"]:
             value = "　".join(filter(None, ("残薬なし", value)))
         if value:
-            lines.append(f"{records_reports.LABELS[field]}: {value}")
-    return "\n".join(lines)
+            fields.append((records_reports.LABELS[field], value))
+    return header, fields
+
+
+def chart_text(header, fields):
+    """要点の文。1行目に患者名、2行目に訪問日と担当、続けて確定した薬剤師、記入のある欄を「欄名: 値」で並べる。"""
+    (_, patient), (_, day), (role, staff), *rest = header
+    lines = [f"患者名 {patient}", f"訪問日 {day}　{role} {staff}", *(f"{label} {value}" for label, value in rest)]
+    return "\n".join([*lines, *(f"{label}: {value}" for label, value in fields)])
 
 
 def text_digest(text):
@@ -73,11 +94,16 @@ def state(db, record_id):
     """訪問記録1件の写しの状態。文は返さず、版・digest・今の印だけを返す。印の後に文が変われば changed が真。"""
     row = _record(db, record_id)
     confirmed = row["status"] == "confirmed"
-    digest = text_digest(chart_text(row)) if confirmed else None
+    header, fields = chart_items(db, row) if confirmed else ((), ())
+    digest = text_digest(chart_text(header, fields)) if confirmed else None
     mark = _current_mark(db, record_id)
+    corrected = bool(mark and confirmed and mark["record_version"] != row["version"])
+    text_changed = bool(mark and confirmed and mark["digest"] != digest)
     return {"record_id": row["record_id"], "patient_id": row["patient_id"], "version": row["version"],
             "status": row["status"], "digest": digest, "mark": mark,
-            "changed": bool(mark and confirmed and mark["digest"] != digest)}
+            "review": {"header": [list(item) for item in header], "fields": [list(item) for item in fields]} if confirmed
+            else None,
+            "corrected": corrected, "text_changed": text_changed, "changed": corrected or text_changed}
 
 
 def copy_text_tx(db, record_id, *, expected_version, expected_digest, actor):
@@ -86,7 +112,7 @@ def copy_text_tx(db, record_id, *, expected_version, expected_digest, actor):
         raise RuntimeError("copy outside transaction")
     records.require_actor(db, actor)
     row = _confirmed(db, record_id)
-    text = chart_text(row)
+    text = chart_text(*chart_items(db, row))
     records.require_same_version(row, expected_version)
     if text_digest(text) != expected_digest:
         raise Conflict("version_conflict")
@@ -103,7 +129,8 @@ def mark_tx(db, record_id, *, expected_version, expected_digest, actor):
     records.require_actor(db, actor)
     row = _confirmed(db, record_id)
     records.require_same_version(row, expected_version)
-    if text_digest(chart_text(row)) != expected_digest:
+    # 写したときの digest を受け取る。写した後に文が変わっていれば、写し直しを求める。
+    if text_digest(chart_text(*chart_items(db, row))) != expected_digest:
         raise Conflict("version_conflict")
     held = _current_mark(db, record_id)
     if held and (held["record_version"], held["digest"]) == (expected_version, expected_digest):

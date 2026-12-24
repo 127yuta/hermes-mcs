@@ -229,7 +229,17 @@ async function refreshAfterWrite(reload, saved = true) {
   try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を読み直せませんでした。更新して確認してください。"} : error);}
 }
 
+// A write started from one patient's screen goes on only while the screen still shows that patient, in the scope and as
+// the operator it began with. A change of the assignment keeps unsaved input (preserveEditors), but stops these writes.
+function patientWriteGuard(patientId) {
+  const inScope = careScopeGuard();
+  return () => inScope() && hc.patient === patientId && scopeAllowsPatient(patientId);
+}
+const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、操作を止めました。変更はありません。";
+
 // One write per decision. A lost response or stale version leaves only the read-back action available.
+// ``submit(decision, {guard})``: a guard (patientWriteGuard) is checked before the review, after it and before the
+// answer is drawn; a write that has committed by then is only left undrawn.
 function recordActions(label, reload, refreshScope = null) {
   const readCurrent = !refreshScope ? reload : async () => {
     if (!await refreshScope()) return reload();
@@ -242,8 +252,10 @@ function recordActions(label, reload, refreshScope = null) {
     message.focus();
   };
   let busy = false;
-  const submit = async decision => {
+  const submit = async (decision, {guard = null} = {}) => {
     if (busy || controls.disabled || !box.isConnected) return;
+    const allowed = () => !guard || guard();
+    if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     busy = true;
@@ -260,6 +272,7 @@ function recordActions(label, reload, refreshScope = null) {
         }
         controls.inert = false;
         if (!box.isConnected || actor !== hc.actor) return;
+        if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
         message.textContent = request.notice || "";
         if (request.notice) {
           if (request.stale) {controls.disabled = true; readBack();}
@@ -268,7 +281,9 @@ function recordActions(label, reload, refreshScope = null) {
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
       const choice = await reviewAction({...review, owner: box});
+      if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
+      if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
       box.closest("form")?.setAttribute("aria-busy", "true");
@@ -281,6 +296,14 @@ function recordActions(label, reload, refreshScope = null) {
           await refreshAfterWrite(refreshScope, false);
         }
         if (!box.isConnected || actor !== hc.actor) return;
+        if (request.onReviewChanged && ["version_conflict", "check_required"].includes(error.code)) {
+          const notice = await request.onReviewChanged();
+          if (!box.isConnected || actor !== hc.actor) return;
+          controls.disabled = false;
+          message.textContent = notice;
+          message.focus();
+          return;
+        }
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
@@ -294,9 +317,12 @@ function recordActions(label, reload, refreshScope = null) {
       }
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();
-      if (!box.isConnected || actor !== hc.actor) {
+      if (!box.isConnected || actor !== hc.actor || !allowed()) {
         // The assignment can commit after navigation. Invalidate the reading scope even then.
         if (refreshScope) await refreshAfterWrite(refreshScope);
+        if (box.isConnected && actor === hc.actor) {
+          message.textContent = "記録しました。表示する患者や範囲が変わったため、画面には反映していません。";
+        }
         return;
       }
       if (onResult) {

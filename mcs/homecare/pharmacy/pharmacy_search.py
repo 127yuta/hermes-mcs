@@ -110,6 +110,7 @@ def _records(search):
 
 def _reports(search):
     table = visit_report.report_rows(search.db, search=True)
+    off_paper = {f.item for f in visit_report.SCHEMA.fields if f.paper == "none"}
     for row in search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
                                    "x.snapshot_json,x.created_at",
                                    join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
@@ -132,6 +133,8 @@ def _reports(search):
         else:
             fields = []
             for key in visit_report.SCHEMA.provided_items(row["recipient_kind"]) or ():
+                if key in off_paper:  # 紙面に出さない操作の項目（載せない処方の番号）は検索にも出さない
+                    continue
                 value = saved.get(key)
                 fields.extend(value if isinstance(value, list) else [value])
             identity = {"document_id": row["document_id"]}

@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "一括印刷の前に個別の確認が必要な報告書を分ける",
+  "summary": "日ごとの「まとめて印刷」で、選んだ報告書を1件ずつ点検します。指摘や回答が必要な項目がある報告書と、点検を読めなかった報告書は個別に開いて確認できます。残りは件数と対象を確認してから印刷できます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": ["点検後に版や点検結果が変わると、その回の出力を全件取り消します。該当する報告書を外しても、残りを自動では印刷しません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_report_outputs.js", "mcs/homecare/core/homecare_document_delivery.py", "docs/guides/LOCAL_CHAT.md"]
+}

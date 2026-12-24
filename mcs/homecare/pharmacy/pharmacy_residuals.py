@@ -8,6 +8,7 @@ from homecare_records import (InvalidFields, get, page, record_id, require_actor
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit
 import pharmacy_directions
+import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, local_minute, patient_reference
 from pharmacy_staff import require_pharmacist
@@ -37,7 +38,7 @@ def check(db, patient, visit):
                         (visit, patient)).fetchone()
     none = bool(legacy and legacy[0])
     present = db.execute("SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND patient_id=? AND removed=0 "
-                         "AND quantity>0 LIMIT 1", (visit, patient)).fetchone()
+                         "AND (quantity IS NULL OR quantity>0) LIMIT 1", (visit, patient)).fetchone()
     state = row["state"] if row else "none" if none else "unchecked"
     return {"visit_id": visit, "patient_id": patient, "version": row["version"] if row else 0,
             "state": "present" if present else state, "declared": state,
@@ -87,7 +88,7 @@ def _clean(db, values, before, patient, visit):
             "SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND removed=0 AND code_system=? AND "
             "CASE WHEN drug_code='' THEN drug_name ELSE drug_code END=? AND item_key<>?",
             (visit, data["code_system"], data["drug_code"] or data["drug_name"], before["item_key"] if before else 0)).fetchone():
-        raise Conflict("version_conflict")
+        raise Conflict("residual_duplicate")
     return data
 
 
@@ -164,6 +165,19 @@ def write_tx(db, op, body, *, actor):
     return after
 
 
+# A late entry for an older visit must not supersede a later count. Without a visit use the JST entry date.
+_RECOUNT = """
+SELECT max(coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')))
+FROM pharmacy_residual_items n LEFT JOIN visits v ON v.visit_id=n.visit_id
+WHERE n.patient_id=i.patient_id AND n.removed=0
+  AND CASE WHEN n.drug_code='' OR i.drug_code='' THEN n.drug_name=i.drug_name
+           ELSE n.code_system=i.code_system AND n.drug_code=i.drug_code END
+  AND (coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')),n.item_key)
+      > (coalesce((SELECT visit_date FROM visits WHERE visit_id=i.visit_id),
+                  date(i.created_at,'unixepoch','+9 hours')),i.item_key)
+"""
+
+
 def listing(db, patient, visit, params):
     where, args = "patient_id=? AND removed=0", (patient,)
     if visit is not None:
@@ -173,8 +187,9 @@ def listing(db, patient, visit, params):
 
     def fetch(limit, offset):
         return [dict(r) for r in db.execute(
-            "SELECT *, (SELECT visit_date FROM visits v WHERE v.visit_id=pharmacy_residual_items.visit_id) AS visit_date "
-            f"FROM pharmacy_residual_items WHERE {where} ORDER BY item_key DESC LIMIT ? OFFSET ?",
+            f"SELECT i.*, ({_RECOUNT}) AS recounted_on, "
+            "(SELECT visit_date FROM visits v WHERE v.visit_id=i.visit_id) AS visit_date "
+            f"FROM pharmacy_residual_items i WHERE {where} ORDER BY item_key DESC LIMIT ? OFFSET ?",
             (*args, limit, offset))]
 
     result = page(fetch, params, size=50)
@@ -212,27 +227,38 @@ def _attach_uses(db, rows):
             "FROM pharmacy_residual_uses u JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE u.item_key IN ({','.join('?' for _ in rows)}) ORDER BY u.use_id DESC", tuple(by_key)):
         by_key[use["item_key"]].append(dict(use))
+    dispensing.attach_content_changes(db, [u for uses in by_key.values() for u in uses],
+                                      "prescription_id", "prescription_version")
     for row in rows:
         uses = by_key[row["item_key"]]
         remaining = _remaining(row, uses)
         row.update(uses=uses, remaining=None if remaining is None else float(remaining))
 
 
-def _plan(row, rx, body, uses):
+def _plan(db, row, rx, body, uses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
-        raise Conflict("bad_transition")
+        raise Conflict("residual_duplicate")
 
     def matches(line):
         if row["drug_code"]:
             return (row["code_system"], row["drug_code"]) == (line["code_system"], line["drug_code"])
         return row["drug_name"] == line["drug_name"]
 
-    lines = [line for line in rx["lines"] if matches(line)]
-    if len(lines) != 1:
+    if db.execute(f"SELECT ({_RECOUNT}) FROM pharmacy_residual_items i WHERE i.item_key=?", (row["item_key"],)).fetchone()[0]:
+        raise Conflict("residual_recounted")
+    lines = {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
+    if not lines:
         raise InvalidFields(["prescription"])
-    line = lines[0]
+    number = body.get("line_no", next(iter(lines)) if len(lines) == 1 else None)
+    if type(number) is not int or number not in lines:
+        raise InvalidFields(["line_no"])
+    line = lines[number]
+    system, drug = line["code_system"] or "", line["drug_code"] or line["drug_name"]
+    if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND drug_system=? AND drug_key=? "
+                  "AND cancelled_at IS NULL", (rx["prescription_id"], system, drug)).fetchone():
+        raise Conflict("residual_duplicate")
     unit = line.get("quantity_unit") or line.get("total_unit")
     if unit and row["unit"] != unit:
         raise InvalidFields(["unit"])
@@ -251,6 +277,8 @@ def _plan(row, rx, body, uses):
     ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily else None
     days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
     return {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
+            "line_no": number, "rp_no": line.get("rp_no"), "drug_system": system, "drug_key": drug,
+            "prescription_digest": dispensing.content_digest(rx),
             "used_quantity": amount, "suggested_days": days, "started_on": line["started_on"],
             "suggested_end": prescriptions.period_end(line["started_on"], days)}
 
@@ -260,7 +288,7 @@ def use_tx(db, op, body, *, actor, registry):
         raise RuntimeError("residual use outside transaction")
     require_pharmacist(db, actor, registry)
     cancel = op == "residual.cancel-use"
-    keys = ("reason",) if cancel else ("used_quantity", "days", "prescription_version")
+    keys = ("reason",) if cancel else ("used_quantity", "days", "prescription_version", "line_no")
     if unknown_fields(body, ("actor", "item_key", "expected_version", "prescription", *keys)):
         raise InvalidFields(["values"])
     row = item(db, body.get("item_key"))
@@ -285,7 +313,7 @@ def use_tx(db, op, body, *, actor, registry):
         rx = active_prescription(db, patient, ident)
         require_same_version(rx, body.get("prescription_version"))
         uses = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL", (key,)).fetchall()
-        plan = _plan(row, rx, body, uses)
+        plan = _plan(db, row, rx, body, uses)
         if op == "residual.preview":
             return {"plan": plan}
         before = None

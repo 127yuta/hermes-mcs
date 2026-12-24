@@ -12,6 +12,19 @@ SETTINGS = {
         "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": False,
     },
+    "pharmacy.report_shorten.enabled": {
+        "label": "ケアマネジャーへの報告の文を短くする", "type": "bool", "default": False, "clinical": True,
+        "description": "承認済みの評価と合格基準がそろうと、確定した訪問記録の文を選べます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
+    "pharmacy.visit_memo.cloud": {
+        "label": "訪問メモの振り分けにクラウドを使う", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
+    "pharmacy.report_shorten.cloud": {
+        "label": "報告の短縮にクラウドを使う", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
     "pharmacy.visit_memo.enabled": {
         "label": "訪問メモの振り分け", "type": "bool", "default": False, "clinical": True,
         "description": "承認済みの評価と合格基準がそろうと、保存した訪問メモから文を選べます。",
@@ -77,12 +90,12 @@ SETTINGS = {
     "pharmacy.read.enabled": {
         "label": "お薬手帳のコードから処方の入力を始める", "type": "bool", "default": False, "clinical": True,
         "description": "有効にすると、撮ったコードの内容を処方の入力の初期値に出します。登録は人が確かめてから行います",
-        "admin_only": True, "implemented": False,
+        "admin_only": True, "implemented": True,
     },
     "pharmacy.read.institution_code": {
         "label": "事業所の医療機関等コード（10桁）", "type": "str", "default": "", "max_length": 10,
         "description": "都道府県番号2桁・点数表番号1桁・薬局コード7桁。コードの調剤した薬局と合うものだけを処方にできます",
-        "admin_only": True, "implemented": False,
+        "admin_only": True, "implemented": True,
     },
     "pharmacy.delivery.default_confirmation_required": {
         "label": "配達の受領確認を必須にする", "type": "bool", "default": True, "clinical": True,

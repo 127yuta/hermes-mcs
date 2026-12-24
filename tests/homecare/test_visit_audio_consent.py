@@ -1,4 +1,4 @@
-"""録音の同意（#1421 の範囲1）: 行は足すだけ、最新の行が効く、録音とクラウドは別の項目。完全合成の台帳だけを使う。"""
+"""録音の同意（#1421 の範囲1）: 行は足すだけ、最新の行が効く、外の事業者へ送る同意の項目は持たない。完全合成の台帳だけを使う。"""
 import datetime
 
 import pytest
@@ -52,23 +52,20 @@ def test_nothing_is_recorded_until_a_person_records_it(world):
     assert answer["consent"] is None and answer["history"] == []
     # 録音は既定で無効。選ぶ項目は画面に渡すが、どれも選ばれていない。
     assert answer["recording_enabled"] is False
-    assert set(answer["choices"]["cloud_text"]) == {"unset", "agreed", "declined"}
+    assert set(answer["choices"]) == {"recipient", "recording"}
 
 
-def test_recording_and_cloud_text_are_separate_and_cloud_starts_unset(world):
+def test_each_record_is_a_new_version_and_nothing_about_sending_outward_is_kept(world):
     db, actor, inside, _ = world
     first = _record(db, actor, inside)
-    assert (first["version"], first["recording"], first["cloud_text"], first["revoked_on"]) == (1, "agreed", "unset", None)
-    second = _record(db, actor, inside, expected=1, cloud_text="agreed")
-    assert (second["recording"], second["cloud_text"]) == ("agreed", "agreed")
+    assert (first["version"], first["recording"], first["revoked_on"]) == (1, "agreed", None)
+    assert "cloud_text" not in first
+    _record(db, actor, inside, expected=1)
     assert [row["version"] for row in _read(db, inside)["history"]] == [2, 1]
-
-
-def test_a_decline_cannot_carry_a_cloud_consent(world):
-    db, actor, inside, _ = world
+    # 外の事業者へ送る同意は受け付けない（列が無い）
     with pytest.raises(records.InvalidFields) as refused:
-        _record(db, actor, inside, recording="declined", cloud_text="agreed")
-    assert refused.value.fields == ["cloud_text"]
+        _record(db, actor, inside, expected=2, cloud_text="agreed")
+    assert refused.value.fields == ["values"]
 
 
 @pytest.mark.parametrize("values, field", [
@@ -77,7 +74,8 @@ def test_a_decline_cannot_carry_a_cloud_consent(world):
     ({"recipient": "合成"}, "recipient"),
     ({"recording": "revoked"}, "recording"),
     ({"recording": None}, "recording"),
-    ({"cloud_text": "yes"}, "cloud_text"),
+    ({"recipient": ["self"]}, "recipient"),
+    ({"recording": {"agreed": 1}}, "recording"),
 ])
 def test_invalid_values_are_refused_without_a_row(world, values, field):
     db, actor, inside, _ = world
@@ -91,6 +89,16 @@ def test_a_future_explanation_date_is_refused(world):
     db, actor, inside, _ = world
     with pytest.raises(records.InvalidFields):
         _record(db, actor, inside, explained_on=_today(1))
+
+
+def test_a_revocation_dated_before_the_explanation_is_refused(world):
+    db, actor, inside, _ = world
+    _record(db, actor, inside, explained_on=_today())
+    with pytest.raises(records.InvalidFields) as refused:
+        _write(db, "audio-consent.revoke", {"actor": actor, "patient": inside, "expected_version": 1,
+                                            "revoked_on": _today(-1)})
+    assert refused.value.fields == ["revoked_on"]
+    assert _read(db, inside)["consent"]["recording"] == "agreed"
 
 
 def test_a_stale_screen_cannot_overwrite_a_newer_decision(world):
