@@ -192,8 +192,7 @@ async function checkOneStatementIsHeardAndStops() {
     // The next 10 seconds are asked for shortly before these end, not all at once.
     await runTimers();
     assert.deepEqual(reads.filter(read => read.path === "hc/audio-clip").map(read => read.query.offset), [0, 160000]);
-    // The board records the listen once in this display: the later reads say they follow one.
-    assert.deepEqual(reads.filter(read => read.path === "hc/audio-clip").map(read => read.query.again ?? null), [null, 1]);
+    assert.ok(reads.every(read => !("again" in read.query)), "the board alone counts a listen");
     assert.deepEqual(log.slice(3), ["buffer 1 80000 16000", "start 10"]);
     made.sources.at(-1).onended();
     assert.equal(play.textContent, "02:14 から聞く");

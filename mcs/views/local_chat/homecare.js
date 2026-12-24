@@ -398,6 +398,8 @@ function expandRow(cells, makeForm, span, onToggle) {
     if (open && !holder.firstChild) holder.append(makeForm());
     formRow.hidden = !open; row.classList.toggle("open", open); toggle.setAttribute("aria-expanded", String(open));
     if (onToggle) onToggle(open);
+    // A recording or a sound in the row stops when the row closes, not at the next tick of its watch.
+    if (!open && typeof audioRecheck === "function") audioRecheck();
   };
   const pair = document.createDocumentFragment(); pair.append(row, formRow);
   pair.open = () => {if (formRow.hidden) row.onclick({target: row});};

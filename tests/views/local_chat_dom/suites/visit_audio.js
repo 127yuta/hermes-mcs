@@ -30,6 +30,8 @@ function restore(saved) {
   }
   document.baseURI = saved.baseURI; document.visibilityState = saved.visibility;
   run("audioOwner = null");
+  // The parts this check drew leave the page's list, so a later check's release never draws them with its own board.
+  run("audioRecorders.clear(); audioWatches.clear()");
   const hc = run("hc");
   hc.page?.querySelector(".hc-notice")?.remove();
   Object.assign(hc, {notice: saved.notice, page: saved.page});
@@ -279,7 +281,8 @@ async function checkRecorderClosedRowStopsAsAPersonWould() {
     assert.equal(formRow.hidden, true);
     assert.equal(box.isConnected, true, "the row is hidden, not removed");
     assert.equal(run("audioShown")(box), false);
-    made.clocks.at(-1)();
+    // Closing the row stops it there and then; no tick of the clock is needed (a quick close and reopen is not missed).
+    row.onclick({target: row});
     await settle();
     assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
     assert.deepEqual([posts[2].body.last_seq, posts[2].body.reason], [0, "closed"]);
@@ -287,6 +290,55 @@ async function checkRecorderClosedRowStopsAsAPersonWould() {
     assert.match(content(band()), /訪問の画面を閉じたので、録音を止めました。/);
   } finally {
     table.remove();
+    restore(saved);
+  }
+}
+
+async function checkRecorderStartGoesOnWhileShown() {
+  const saved = keep(), log = [], posts = [];
+  let made = null;
+  // The start's watch ticks while the permission prompt is open; the part stays in view, so the start goes on.
+  made = fakeBrowser(log, {onPrompt: () => {for (const tick of made.clocks) tick();}});
+  fakeBoard(posts);
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    assert.ok(made.clocks.length >= 1, "the start watched the screen");
+    assert.deepEqual(posts.map(post => post.op), ["audio.start"]);
+    assert.equal(box.classList.contains("is-recording"), true);
+    assert.equal(made.tracks[0].stopped, undefined);
+    await button(band(), "録音を止める").onclick();
+    await settle();
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderLeftWhilePreparingClosesAtOnce() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  sandbox.AudioContext.prototype.resume = () => new Promise(() => {});
+  fakeBoard(posts);
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    const before = new Set(listeners.visibilitychange || []);
+    button(box, "録音を始める").onclick();
+    await settle();
+    // Granted, now waiting for the sound to resume; the page goes out of sight.
+    assert.equal(made.tracks.length, 1);
+    document.visibilityState = "hidden";
+    for (const handler of (listeners.visibilitychange || []).filter(handler => !before.has(handler))) handler({type: "visibilitychange"});
+    document.visibilityState = "visible";
+    // No wait runs out first: the microphone is closed and the page's one recording released at once.
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(made.contexts[0].closed, true);
+    assert.equal(run("audioOwner"), null);
+    assert.deepEqual(posts, []);
+    await runTimers();
+    assert.deepEqual(posts, [], "the timed-out wait afterwards changes nothing");
+  } finally {
     restore(saved);
   }
 }
@@ -347,14 +399,14 @@ async function checkOneRecordingAtATimeOnThisDevice() {
     await settle();
     assert.equal(button(third, "録音を始める"), null);
     assert.match(content(third), /ほかの訪問を録音しています。/);
-    // The first ends: another visit may start.
+    // The first ends: the parts already on screen are drawn again and offer their start.
     await button(band(), "録音を止める").onclick();
     await settle();
-    const fourth = run("visitRecorder")({...VISIT, visit_id: 44}, PATIENT);
-    await settle();
-    await opened(fourth);
+    assert.ok(button(third, "録音を始める"));
+    assert.doesNotMatch(content(other), /ほかの訪問を録音しています。/);
+    await opened(other);
     assert.equal(made.tracks.length, 2);
-    assert.deepEqual(posts.filter(post => post.op === "audio.start").map(post => post.body.visit), [41, 44]);
+    assert.deepEqual(posts.filter(post => post.op === "audio.start").map(post => post.body.visit), [41, 42]);
   } finally {
     restore(saved);
   }
@@ -429,6 +481,26 @@ async function checkAStopWithoutAConnectionStillEnds() {
     assert.deepEqual(posts.filter(post => post.op === "audio.stop").map(post => post.body.reason), ["interrupted"]);
     assert.equal(over, true, "the stop goes on");
     assert.equal(run("audioOwner"), null);
+    // A stop that never answers either: past the wait the screen ends it (band, ownership), whatever comes later.
+    posts.length = 0;
+    sandbox.audioNow = () => Date.now();
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.stop") {posts.push({op}); return new Promise(() => {});}
+      return answer(op, body);
+    };
+    const silent = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(silent);
+    button(band(), "録音を止める").onclick();
+    await settle();
+    assert.equal(posts.filter(post => post.op === "audio.stop").length, 1);
+    assert.match(content(band()), /録音を止めています/);
+    sandbox.audioNow = () => Date.now() + 60000;
+    await runTimers();
+    assert.equal(run("audioOwner"), null);
+    assert.equal(silent.classList.contains("is-recording"), false);
+    assert.match(content(band()), /届いていない区間があります/);
+    assert.equal(posts.filter(post => post.op === "audio.stop").length, 1, "the stop is not sent again past the wait");
   } finally {
     restore(saved);
   }
@@ -727,6 +799,8 @@ module.exports = [
   collected("V4-2c checkRecorderStartReadsAgainAndWatchesTheScreen", checkRecorderStartReadsAgainAndWatchesTheScreen),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),
+  collected("S11-1 checkRecorderStartGoesOnWhileShown", checkRecorderStartGoesOnWhileShown),
+  collected("S11-6 checkRecorderLeftWhilePreparingClosesAtOnce", checkRecorderLeftWhilePreparingClosesAtOnce),
   collected("S9-2 checkRecorderStartGivenUpOnceHidden", checkRecorderStartGivenUpOnceHidden),
   collected("S9-3 checkOneRecordingAtATimeOnThisDevice", checkOneRecordingAtATimeOnThisDevice),
   collected("S9-7 checkAStopWithoutAConnectionStillEnds", checkAStopWithoutAConnectionStillEnds),
