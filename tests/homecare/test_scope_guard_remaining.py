@@ -189,6 +189,10 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
         ("visit-record.confirm", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1}),
         ("visit-record.correct", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                                   "values": {}, "reason": "合成"}),
+        ("chart-copy.text", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
+        ("chart-copy.mark", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
@@ -309,6 +313,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/visit-candidates", "prescription_id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/chart-copy", "id", "pharmacy_visit_records", "record_id"),
         ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),
         ("pharmacy/care-plan-revisions", "id", "pharmacy_care_plans", "plan_id"),
         ("pharmacy/care-plan-review", "id", "pharmacy_care_plans", "plan_id"),

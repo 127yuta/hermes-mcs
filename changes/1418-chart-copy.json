@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "確定した訪問記録の要点を薬歴へ写す経路と「薬歴へ写した」の印を足す",
+  "summary": "確定した訪問記録の記入のある欄をすべて、欄の名前つきで写せる文にして返せるようになります。文は出力の記録を残してから返し、台帳には残しません。「薬歴へ写した」の印は押したときだけ付き、訂正の後は内容が変わったことが分かります。誤って付けた印は打ち消せます。",
+  "upgrade": "追加の操作は不要です。印を残す表（pharmacy_chart_copies）を足す migration が起動時に適用されます。",
+  "details": [
+    "読取り pharmacy/chart-copy は、訪問記録の版・状態・文の照合値（確定のときだけ）・今の印・印の後に内容が変わったか（changed）を返し、文は返さない。",
+    "書込み chart-copy.text は、確認した版と照合値が今の記録と合うときだけ、出力の記録を書いてから文を返す。下書きの記録は not_confirmed で拒む。出力の記録には患者・記録・版だけを入れ、文を入れない。",
+    "要点の文は、患者名・訪問日・薬剤師の後に、記入のある欄を記録の欄の順に「欄の名前: 値」で並べる。空欄は行ごと出さない。値は切り詰めず、推論も通さない。",
+    "chart-copy.mark は同じ版と照合値の印が今あれば足さずにそれを返す。chart-copy.reverse は打ち消しの行を足し、打ち消しは1回だけで、打ち消しの行は打ち消せない。印の表は追記だけで、文を持たない。",
+    "起動の範囲の外にある訪問記録と印は、ほかの経路と同じ決まりで拒む。"
+  ],
+  "refs": [
+    "#1418",
+    "#1417",
+    "mcs/homecare/pharmacy/pharmacy_chart_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_tables.py",
+    "mcs/homecare/pharmacy/migrations/0031_chart_copies.sql",
+    "mcs/homecare/core/homecare_history.py",
+    "docs/specs/homecare-document-lifecycle.md"
+  ]
+}

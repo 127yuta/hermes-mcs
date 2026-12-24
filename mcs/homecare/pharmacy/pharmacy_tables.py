@@ -24,6 +24,8 @@ TABLES = {
                                         note=_PREDATES_TIMESTAMPS),
     "pharmacy_care_reviews": Table(APPEND_ONLY),
     "pharmacy_visit_tasks": Table(APPEND_ONLY),
+    # 「薬歴へ写した」の印と打ち消し（0031）。文は持たない。
+    "pharmacy_chart_copies": Table(APPEND_ONLY),
     "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.count_exception.*",
                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                        note=_PREDATES_TIMESTAMPS),
@@ -85,5 +87,5 @@ BACKUP_UNCOUNTED = frozenset({
     "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
     "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
     "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
-    "pharmacy_visit_tasks",
+    "pharmacy_visit_tasks", "pharmacy_chart_copies",
 })

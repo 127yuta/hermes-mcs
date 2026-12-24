@@ -44,7 +44,8 @@ BY_RECORD = {
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
     "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
-    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/report-document": ("id", "report"),
+    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/chart-copy": ("id", "record"),
+    "pharmacy/report-document": ("id", "report"),
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
 }
