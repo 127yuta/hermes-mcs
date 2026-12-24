@@ -1,0 +1,54 @@
+name: exp-fastcheck
+on:
+  push:
+    branches: [exp/ci-win-7]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: after
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: before
+          ref: 5a959a469110f9559faf80f1517f60f6b0f7916f
+          persist-credentials: false
+      - name: compare label regression on system Python
+        run: |
+          cat > compare.py <<'PY'
+          import subprocess, sys, time
+          print(sys.version)
+          reference = None
+          for version in ("before", "after", "after", "before"):
+              start = time.monotonic()
+              result = subprocess.run([sys.executable, sys.argv[1]], cwd=version,
+                                      check=True, stdout=subprocess.PIPE)
+              print(f"RESULT {sys.argv[1]} {version} elapsed={time.monotonic()-start:.2f}", flush=True)
+              if reference is None:
+                  reference = result.stdout
+                  print(reference.decode(), flush=True)
+              assert reference == result.stdout
+          PY
+          python3 compare.py scripts/development/check_labels_sync.py
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - name: compare gates on Python 3.14
+        if: ${{ !cancelled() }}
+        run: python3 compare.py ci/gates.py
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        if: ${{ !cancelled() }}
+        with:
+          version: "0.14.0"
+      - name: synthetic regression tests
+        if: ${{ !cancelled() }}
+        working-directory: after
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          sh scripts/run_tests.sh tests/meta/test_ci_scripts.py
