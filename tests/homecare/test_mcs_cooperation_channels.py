@@ -14,6 +14,7 @@ import homecare_links
 import homecare_mcs_import
 import homecare_records
 import homecare_store
+from homecare_testkit import old_row
 import ledger
 import patient_channels
 import pharmacy_cooperation as cooperation
@@ -216,8 +217,7 @@ class CooperationChannelsTest(unittest.TestCase):
         path = root / "old.db"
         with closing(homecare_store.connect(path, modules)) as old:
             actor = homecare_records.create(old, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
-            patient = homecare_records.create(old, "patient", {"name": "合成 検証", "phone": "000"},
-                                              actor=actor, registry=REGISTRY)["patient_id"]
+            patient = old_row(old, "patients", name="合成 検証", phone="000")
             homecare_links.link(old, patient, 22, actor=actor)
             old.execute("INSERT INTO pharmacy_cooperation_events(project_id,message_id,template_no,event_kind,"
                         "match_state,body_text,parsed_json,imported_at) VALUES(22,1,2,'request','unlinked',?,?,1)",

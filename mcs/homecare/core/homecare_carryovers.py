@@ -83,10 +83,11 @@ def mark(db, key, visit_id, body, *, actor):
                             "JOIN visits v ON v.visit_id=c.from_visit_id WHERE c.carryover_id=?", (key,)).fetchone()
         if source is None:
             raise ValueError("not_found")
-        count, closed = db.execute("SELECT COUNT(*),MAX(action!='carried') FROM visit_carryover_marks "
-                                   "WHERE carryover_id=?", (key,)).fetchone()
+        count, closed, carried = db.execute(
+            "SELECT COUNT(*),MAX(action!='carried'),MAX(action='carried' AND visit_id=?) "
+            "FROM visit_carryover_marks WHERE carryover_id=?", (visit_id, key)).fetchone()
         expected = body.get("expected_version", count + 1)
-        if closed or type(expected) is not int or expected != count + 1:
+        if closed or (action == "carried" and carried) or type(expected) is not int or expected != count + 1:
             raise Conflict("version_conflict")
         if visit_id is not None or action != "withdrawn":
             row = _visit(db, visit_id, body.get("expected_visit_version"))

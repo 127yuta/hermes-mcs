@@ -56,7 +56,8 @@ BY_RECORD = {
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
     "pharmacy/visit-choices": ("visit", "visit"), "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
-    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/report-document": ("id", "report"),
+    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/chart-copy": ("id", "record"),
+    "pharmacy/report-document": ("id", "report"),
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
     "document": ("id", "letter"), "document-version": ("id", "letter"), "document-versions": ("id", "letter"),
@@ -203,6 +204,13 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
               for how, params in (("in-scope patient", _named(route, inside)), ("no patient", SHARED), ("bare", {}))
               if _marked(_ask(db, route, params, {11}))}
     assert leaked == set()
+
+
+def test_document_suggestion_run_cannot_be_polled_for_an_outside_patient(world):
+    db, inside, outside = world
+    params = {**_named("inference-run", outside), "run": "synthetic-document", "id": str(inside["letter"])}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "inference-run", params, registry=REGISTRY, allowed={11}, inference_runs=object())
 
 
 def test_the_probe_reaches_every_patient_route(world):

@@ -28,6 +28,7 @@ OPS = frozenset({
     "facility-contact.create", "handover.record", "keyperson.create", "meeting.create", "message.create",
     "notice.ack", "organization.create", "organization-contact.create", "patient.create",
     "round.create", "series.create", "staff-event.create", "task.comment", "task.create", "visit.create",
+    "visit_carryover.add",
 })
 
 
@@ -81,6 +82,8 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
                 raise ValueError("project_not_allowed")
             if op == "visit.create":
                 links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
+            if op == "visit_carryover.add":
+                links.require_patient_scope(db, answer["carryover"]["patient_id"], allowed)
             if op == "series.create":
                 links.require_params_in_scope(db, allowed, body.get("values"))
             if op == "staff-event.create" and allowed is not None and answer.get("warnings"):

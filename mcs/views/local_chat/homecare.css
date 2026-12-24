@@ -873,6 +873,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .pharmacy-note-form .note-group { border: 0; padding: 0; margin: 0; min-inline-size: 0; display: grid; align-items: start; gap: 10px 16px; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); }
 .note-group legend { padding-top: 8px; margin-bottom: 6px; font-weight: 700; }
 .note-group textarea { width: 100%; line-height: 1.6; }
+.pharmacy-note-form .note-group select { width: 100%; min-width: 0; min-height: 44px; }
 .note-leftover { min-width: 0; }
 .note-leftover label.hc-check { display: flex; align-items: center; gap: 6px; min-height: 44px; }
 .visit-context { font-weight: 700; }
@@ -981,13 +982,15 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-content { padding: 10px 0 18px; }
 .rx-content .hc-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rx-panel { margin-top: 10px; }
-.rx-panel .record-actions, .rx-output:not(:empty), .rx-draft { display: grid; min-width: 0; gap: 10px; }
+.rx-panel .record-actions, :is(.rx-output,.chart-copy-output):not(:empty), .rx-draft { display: grid; min-width: 0; gap: 10px; }
 .rx-panel .record-actions > button, .rx-draft > button { justify-self: start; }
 .rx-panel .record-actions h4, .rx-panel .record-actions p, .rx-draft p, .rx-copy .hc-caution { margin: 0; }
 .rx-copy-lines { display: grid; gap: 2px; }
 .rx-copy-lines button { width: 100%; min-width: 0; border-top: 1px solid var(--line); justify-content: start; text-align: start; overflow-wrap: anywhere; padding: 8px; }
 .rx-copy .hc-caution { padding: 8px 10px; background: var(--warn-bg); border-inline-start: 4px solid var(--warn-ink); margin-bottom: 10px; }
-.rx-output .rx-selectable { min-height: 8em; font-size: 16px; }
+:is(.rx-output,.chart-copy-output) .copy-selectable { min-height: 8em; font-size: 16px; }
+.chart-copy { display: grid; min-width: 0; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.chart-copy h4, .chart-copy-state p { margin: 0; }
 .rx-source-tasks > summary { grid-template-columns: minmax(0, 1fr) 16px; font-weight: 600; color: var(--accent-ink); }
 .rx-source-tasks .record-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; padding: 7px 0; }
 .rx-source-tasks .record-actions span { overflow-wrap: anywhere; }
@@ -1326,9 +1329,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
 .file-count { display: inline-block; margin-right: 8px; color: var(--ink-2); }
 .file-list ul { margin: 10px 0 0; padding: 0; list-style: none; }
-.file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
-.file-row > div:first-child { flex: 1 1 18rem; min-width: 0; }
-.file-row h4, .file-row p, .file-form p { margin: 0; }
+:is(.file-row, .document-row) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
+:is(.file-row, .document-row) > div:first-child { flex: 1 1 18rem; min-width: 0; }
+:is(.file-row, .document-row) :is(h4, p), .file-form p { margin: 0; }
 .file-row .record-actions { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; }
 .file-row .button { white-space: normal; }
 .file-form { display: block; }
@@ -2590,25 +2593,63 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .rows.output-table { width: 100%; margin-block: 18px; border-collapse: collapse; font-size: var(--fs-sm); }
 .rows.output-table th, .rows.output-table td { padding: 7px 10px; border: 1px solid var(--line-strong); text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
 .rows.output-table th { background: var(--bg-soft); color: var(--ink); }
-.pharmacy-document { position: relative; isolation: isolate; margin-inline: auto; max-width: 48rem; overflow-wrap: anywhere; }
-.pharmacy-document table { width: 100%; margin-block: 16px; border-collapse: collapse; table-layout: fixed; }
-.pharmacy-document th, .pharmacy-document td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
-.pharmacy-document col:first-child { width: 30%; }
-.pharmacy-document thead th { font-size: var(--fs-sm); color: var(--muted); }
-.pharmacy-document .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
+:is(.pharmacy-document, .care-paper) { position: relative; isolation: isolate; margin-inline: auto; max-width: 48rem; overflow-wrap: anywhere; }
+:is(.pharmacy-document, .care-paper) table { width: 100%; margin-block: 16px; border-collapse: collapse; table-layout: fixed; }
+:is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
+:is(.pharmacy-document, .care-paper) col:first-child { width: 30%; }
+:is(.pharmacy-document, .care-paper) thead th { font-size: var(--fs-sm); color: var(--muted); }
+:is(.pharmacy-document, .care-paper) .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
 .draft-watermark { position: absolute; inset: 36% 0 auto; width: max-content; max-width: 80%; margin-inline: auto; text-align: center; transform: rotate(-15deg); pointer-events: none; font-size: 3.5rem; opacity: .09; }
 @media screen and (max-width: 560px) {
-  .pharmacy-document col:first-child { width: 38%; }
-  .pharmacy-document th, .pharmacy-document td { padding: 9px 6px; }
-  .pharmacy-document tbody th { font-size: var(--fs-sm); }
+  :is(.pharmacy-document, .care-paper) col:first-child { width: 38%; }
+  :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { padding: 9px 6px; }
+  :is(.pharmacy-document, .care-paper) tbody th { font-size: var(--fs-sm); }
 }
 @media print {
-  .pharmacy-document { max-width: none; font-size: 11pt; }
-  .pharmacy-document :is(th, td), .pharmacy-document thead th { color: #111; padding: 6pt; border-color: #666; }
+  :is(.pharmacy-document, .care-paper) { max-width: none; font-size: 11pt; }
+  :is(.pharmacy-document, .care-paper) :is(th, td), :is(.pharmacy-document, .care-paper) thead th { color: #111; padding: 6pt; border-color: #666; }
   /* Let a long field start on the current sheet instead of pushing all its lines to the next. */
-  .pharmacy-document tbody { orphans: 3; widows: 3; }
-  .pharmacy-document thead { display: table-header-group; }
-  .pharmacy-document .draft-watermark { position: fixed; }
+  :is(.pharmacy-document, .care-paper) tbody { orphans: 3; widows: 3; }
+  :is(.pharmacy-document, .care-paper) thead { display: table-header-group; }
+  :is(.pharmacy-document, .care-paper) .draft-watermark { position: fixed; }
+}
+:is(.pharmacy-document, .care-paper) .paper-group th { color: var(--ink); background: var(--bg-soft); font-weight: 650; }
+/* Documents print on A4 portrait. The head rows repeat on each sheet; a page number appears where the browser
+   supports margin boxes, and the patient and document number do not depend on it. */
+@page care-document {
+  size: A4 portrait;
+  margin: 14mm 12mm 16mm;
+  @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; }
+}
+@media print {
+  .print-sheet:has(.care-paper) { page: care-document; }
+  .care-paper .paper-group { break-after: avoid; }
+  .care-paper tbody tr { break-inside: auto; }
+  .care-paper + .care-paper { break-before: page; margin-top: 0; }
+}
+.document-editor { display: grid; gap: 12px; min-width: 0; }
+.document-head { display: grid; gap: 4px; }
+.document-head h3 { margin: 0; }
+.document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.document-materials ul { margin: 8px 0 0; padding-left: 1.2em; }
+.document-materials li { display: grid; gap: 2px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.document-value { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-source { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.document-editor .text-button, .document-row .text-button { justify-self: start; min-height: 44px; }
+.patient-documents { display: grid; gap: 8px; min-width: 0; }
+.document-list { margin: 0; padding: 0; list-style: none; }
+.document-makers { display: grid; gap: 6px; justify-items: start; }
+.document-makers p { margin: 0; }
+.document-detail:not(:empty) { border-top: 1px solid var(--line); padding-top: 12px; }
+.document-delivery { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.document-delivery h4, .document-provisions h5 { margin: 0; }
+.document-provision-list { margin: 0; padding: 0; list-style: none; }
+.document-provision { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; border-top: 1px solid var(--line); padding-block: 8px; overflow-wrap: anywhere; }
+.document-provision > div:first-child { flex: 1 1 16rem; min-width: 0; }
+.document-provision p { margin: 0; }
+.print-sheet .care-paper + .care-paper { margin-top: 24px; }
+@media (max-width: 899px) {
+  .document-layout { grid-template-columns: minmax(0, 1fr); }
 }
 .print-sheet { position: fixed; inset: 0; z-index: 70; overflow: auto; overscroll-behavior: contain; padding: 0 var(--gutter) 24px; background: var(--bg); color: var(--ink); }
 .print-sheet h1 { margin: 20px 0 0; font-size: var(--fs-xl); }
@@ -4019,5 +4060,7 @@ button.is-loading > .icon { display: none; }
 .visit-audio { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .visit-audio h4 { margin: 0 0 4px; }
 .visit-audio-status:empty, .visit-audio .hc-quiet:empty { display: none; }
-.visit-audio.is-recording { position: sticky; top: 0; z-index: 2; border-left: 4px solid var(--danger); }
+.visit-audio.is-recording { position: sticky; top: 0; z-index: 2; border: 2px solid var(--danger); }
 .visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 6px; color: var(--muted); }
+.visit-audio-warning { font-weight: 600; }

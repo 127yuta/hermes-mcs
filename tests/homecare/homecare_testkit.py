@@ -47,6 +47,12 @@ def patient(db, actor, **values):
                           actor=actor, registry=REGISTRY)
 
 
+def old_row(db, table, **values):
+    """A row of a ledger at an older migration: today's writers also name the columns added later."""
+    return db.execute(f"INSERT INTO {table}({','.join(values)},created_at,updated_at) VALUES"
+                      f"({','.join('?' * len(values))},1,1)", tuple(values.values())).lastrowid
+
+
 def load_fixture(path=FIXTURE_PATH):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data.get("synthetic") is not True:

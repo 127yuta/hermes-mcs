@@ -60,7 +60,7 @@ def write_consent_revoke(db, body, op, ctx):
 # ---- 訪問の録音 ----
 
 def read_status(db, params, ctx):
-    return audio.status(db, _visit_id(db, params, ctx))
+    return audio.status(db, _visit_id(db, params, ctx), actor_context=ctx.actor_context)
 
 
 def write_start(db, body, op, ctx):

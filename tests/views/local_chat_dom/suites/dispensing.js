@@ -76,4 +76,21 @@ async function checkDispensingBoard() {
     root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
   }
 }
-module.exports = [whenPharmacy(direct(checkDispensingBoard))];
+async function checkRegistrationLink() {
+  const original = sandbox.rxEntry;
+  let saved;
+  const row = {patient_id: 17, prescription_id: 23, copied_from: 9};
+  const label = "登録した処方を調剤ボードで開く";
+  try {
+    sandbox.rxEntry = (_, reload) => {saved = reload; return document.createElement("div");};
+    const history = sandbox.rxHistory(17, () => true, null, async () => ({items: [row]}));
+    await settle();
+    await saved(row);
+    assert.equal(button(history, label), null);
+    await saved(row, {remaining: []});
+    assert.equal(button(history, label), null);
+    await saved({...row, prescription_id: 24}, {registered: true});
+    assert.ok(button(history, label));
+  } finally {sandbox.rxEntry = original;}
+}
+module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink))];

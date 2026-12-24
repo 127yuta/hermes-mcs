@@ -59,8 +59,9 @@ def write(db, actor, op, body, *, context="session", allowed=None):
                               actor_context=session(actor) if context == "session" else context)
 
 
-def status(db, visit, allowed=None):
-    return homecare_api.read(db, "audio-status", {"visit": str(visit)}, registry=REGISTRY, allowed=allowed)
+def status(db, visit, allowed=None, *, actor=None):
+    return homecare_api.read(db, "audio-status", {"visit": str(visit)}, registry=REGISTRY, allowed=allowed,
+                             actor_context=session(actor) if actor is not None else None)
 
 
 def pcm(samples, fill=0):
@@ -107,7 +108,7 @@ def test_a_patient_without_an_agreed_consent_is_never_recorded(world, decision):
 
 def test_pieces_are_stored_in_order_in_a_private_file_outside_the_patient_files(ready):
     db, actor, _other, _patient, visit = ready
-    assert status(db, visit)["can_start"] is True
+    assert status(db, visit, actor=actor)["can_start"] is True
     segment = start(db, actor, visit)
     assert "storage_key" not in segment and segment["state"] == "recording"
     assert piece(db, actor, visit, segment["audio_id"], 0, pcm(16000, 1))["next_seq"] == 1
@@ -165,6 +166,21 @@ def test_recording_needs_a_signed_in_session_of_the_same_staff_member(ready):
     segment = start(db, actor, visit)
     with pytest.raises(Conflict, match="audio_not_allowed"):
         piece(db, other, visit, segment["audio_id"], 0, pcm(10))
+
+
+def test_the_status_says_whether_this_caller_may_record_before_the_microphone_is_asked_for(ready):
+    db, actor, _other, _patient, visit = ready
+    shown = status(db, visit, actor=actor)
+    assert (shown["blocked"], shown["caller_blocked"], shown["can_start"], shown["consent_agreed"]) == (
+        None, None, True, True)
+    # A launch without a sign-in may read the state but is never offered a start.
+    shown = status(db, visit)
+    assert (shown["blocked"], shown["caller_blocked"], shown["can_start"]) == (None, "auth_required", False)
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    shown = status(db, visit, actor=actor)
+    assert (shown["caller_blocked"], shown["can_start"]) == ("actor_required", False)
+    with pytest.raises(ValueError, match="actor_required"):
+        start(db, actor, visit)
 
 
 def test_only_one_device_records_a_visit_at_a_time(ready):

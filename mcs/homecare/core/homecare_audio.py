@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import os
+import re
 import secrets
 import stat
 import time
@@ -26,6 +27,7 @@ from mcs_util import positive
 ENABLED_KEY = "core.audio.recording_enabled"
 SAMPLE_RATE = 16000
 SAMPLE_BYTES = 2
+_KEY = re.compile("[a-f0-9]{32}")
 # One piece is at most one second: its Base64 (about 43 kB) stays inside the 64 KiB JSON body of every write.
 PIECE_MAX_SAMPLES = SAMPLE_RATE
 VISIT_MAX_SAMPLES = 60 * 60 * SAMPLE_RATE
@@ -118,8 +120,9 @@ def _live(row, now):
     return row["state"] == "recording" and now - row["updated_at"] <= IDLE_SECONDS and row["delete_after"] > now
 
 
-def status(db, visit_id, *, now=None):
-    """What the visit screen needs: may a recording start, the live segment, and every segment's state."""
+def status(db, visit_id, *, actor_context=None, now=None):
+    """What the visit screen needs: may this visit be recorded (``blocked``), may the caller record it
+    (``caller_blocked``), the live segment, and every segment's state. A start is offered only when both allow it."""
     now = time.time() if now is None else now
     visit = _visit(db, visit_id)
     rows = db.execute(f"SELECT {_PUBLIC} FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)).fetchall()
@@ -136,8 +139,11 @@ def status(db, visit_id, *, now=None):
     reason = blocker(db, visit, starting=True)
     if reason is None and _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
         reason = "too_long"
+    caller = caller_blocker(db, actor_context)
     return {"visit_id": visit_id, "patient_id": visit["patient_id"], "recording_enabled": recording_enabled(db),
-            "blocked": reason, "can_start": reason is None and live is None, "live": live, "segments": segments,
+            "consent_agreed": consent.recording_consent(db, visit["patient_id"]) is not None,
+            "blocked": reason, "caller_blocked": caller, "can_start": reason is None and caller is None and live is None,
+            "live": live, "segments": segments,
             "piece_max_samples": PIECE_MAX_SAMPLES, "sample_rate": SAMPLE_RATE, "idle_seconds": IDLE_SECONDS}
 
 
@@ -152,10 +158,64 @@ def close_idle(db, visit_id, now):
         enqueue(db, row["audio_id"])
 
 
-def _require_session(actor_context, actor):
-    """Recording runs only for a signed-in staff member: a launch without a sign-in never opens a microphone."""
+def playable(db, row, *, now=None):
+    """May this segment's sound still be read? Only while it is kept (not deleted, not past its keeping period),
+    finished, the visit is not refused, and the patient's consent is still the one it was recorded under. The screen
+    is told only yes or no; why the sound is gone (withdrawal, refusal, expiry) is not said."""
+    now = time.time() if now is None else now
+    if row["state"] not in ("sealed", "interrupted") or row["deleted_at"] is not None or row["purged_at"] is not None:
+        return False
+    if row["delete_after"] <= now or row["samples"] <= 0 or refused(db, row["visit_id"]):
+        return False
+    holder = consent.recording_consent(db, row["patient_id"])
+    return holder is not None and holder["consent_id"] == row["consent_id"]
+
+
+def read_samples(db, row, start, count):
+    """``count`` samples of the segment's file from ``start``, read without following a link and only from the private
+    file whose size matches the ledger. A missing or changed file reads as not found, never as other content."""
+    if not (0 <= start and 0 < count and start + count <= row["samples"]) or not _KEY.fullmatch(row["storage_key"]):
+        raise ValueError("not_found")
+    directory = open_root(db)
+    try:
+        try:
+            fd = os.open(row["storage_key"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            raise ValueError("not_found") from None
+    finally:
+        os.close(directory)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or info.st_size != row["samples"] * SAMPLE_BYTES):
+            raise ValueError("not_found")
+        data = os.pread(fd, count * SAMPLE_BYTES, start * SAMPLE_BYTES)
+    finally:
+        os.close(fd)
+    if len(data) != count * SAMPLE_BYTES:
+        raise ValueError("not_found")
+    return data
+
+
+def caller_blocker(db, actor_context):
+    """Why the caller may not record, or None. Recording runs only for a signed-in, active staff member: a launch
+    without a sign-in never opens a microphone. The screen asks this before it asks for the microphone."""
     context = actor_context or {}
-    if context.get("auth_method") != "session" or context.get("staff_id") != actor:
+    if context.get("auth_method") != "session":
+        return "auth_required"
+    try:
+        require_actor(db, context.get("staff_id"))
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _require_session(db, actor_context, actor):
+    """The writer is the signed-in staff member itself (the body's actor cannot stand in for the session)."""
+    reason = caller_blocker(db, actor_context)
+    if reason is not None:
+        raise ValueError(reason)
+    if actor_context.get("staff_id") != actor:
         raise ValueError("auth_required")
 
 
@@ -172,7 +232,7 @@ def start_tx(db, visit_id, *, actor, actor_context, now=None):
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    _require_session(actor_context, actor)
+    _require_session(db, actor_context, actor)
     visit = _visit(db, visit_id)
     reason = blocker(db, visit, starting=True)
     if reason == "disabled":
@@ -243,7 +303,7 @@ def piece_tx(db, visit_id, audio_id, seq, pcm, *, actor, actor_context, now=None
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    _require_session(actor_context, actor)
+    _require_session(db, actor_context, actor)
     if type(seq) is not int or seq < 0:
         raise InvalidFields(["seq"])
     data = _decode(pcm)

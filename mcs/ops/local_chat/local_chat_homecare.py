@@ -1121,6 +1121,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     registry = server.homecare_registry
     db = homecare_store.connect(server.homecare, registry.modules)
     items = functools.partial(followup_item_ids, server.snapshot, server.allowed)
+    # Derived on the server for reads and writes alike; a page can never claim a sign-in.
+    resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
+    actor_context = {"staff_id": session_member, "resident": resident, "auth_method": "session" if resident else "none"}
     try:
         if method == "GET":
             params = _read_params(route, query)
@@ -1150,8 +1153,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      mcs_activity=lambda project_ids=None: mcs_activity(
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
-                                     due_snoozes=due_snoozes)
-        resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
+                                     due_snoozes=due_snoozes, actor_context=actor_context)
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
             professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
@@ -1159,8 +1161,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             route_settings=server.route_settings, followup_items=items,
             inference_runs=getattr(server, "inference_runs", None),
             map_downloads=getattr(server, "map_downloads", None),
-            actor_context={"staff_id": session_member, "resident": resident,
-                           "auth_method": "session" if resident else "none"},
+            actor_context=actor_context,
             room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
         if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.

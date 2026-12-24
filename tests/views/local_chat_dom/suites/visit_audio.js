@@ -119,6 +119,33 @@ async function checkRecorderPermissionDenied() {
   }
 }
 
+async function checkRecorderStartRefused() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  const answer = sandbox.hcPost;
+  sandbox.hcPost = async (op, body) => {
+    if (op === "audio.start") {
+      posts.push({op});
+      throw Object.assign(new Error(run("HC_ERRORS.audio_not_allowed")), {code: "audio_not_allowed"});
+    }
+    return answer(op, body);
+  };
+  try {
+    // The consent ended while the permission prompt was open: the microphone closes and nothing is recorded.
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    assert.deepEqual(posts.map(post => post.op), ["audio.start"]);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(made.contexts[0].closed, true);
+    assert.equal(box.classList.contains("is-recording"), false);
+    assert.match(content(box), /この訪問はいま録音できません/);
+  } finally {
+    restore(saved);
+  }
+}
+
 async function checkRecorderSendsAndStops() {
   const saved = keep(), log = [], posts = [];
   const made = fakeBrowser(log);
@@ -139,8 +166,11 @@ async function checkRecorderSendsAndStops() {
     made.nodes[0].port.onmessage({data: second()});
     await settle();
     made.nodes[0].port.onmessage({data: run("new Int16Array(8000)")});
+    // The redraw after stopping still sees the segment as recording (the stop is not visible yet): it is ours.
+    sandbox.api = async () => status({can_start: false, live: {audio_id: 5, state: "recording"}});
     await button(box, "録音を止める").onclick();
     await settle();
+    assert.doesNotMatch(content(box), /別の端末/);
     assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.piece", "audio.stop"]);
     assert.deepEqual(posts.slice(1, 3).map(post => [post.body.seq, Buffer.from(post.body.pcm, "base64").length]),
       [[0, 32000], [1, 16000]], "the last half second is sent before stopping");
@@ -208,6 +238,32 @@ async function checkRecorderEndsWithAHole() {
   }
 }
 
+async function checkRecorderKeepsItsEndWhenTheBoardIsGone() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  const answer = sandbox.hcPost;
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    // The connection drops: the piece, the stop and the next read of the state all fail.
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.piece" || op === "audio.stop") {posts.push({op}); throw new TypeError("Failed to fetch");}
+      return answer(op, body);
+    };
+    sandbox.api = async () => {throw new TypeError("Failed to fetch");};
+    made.nodes[0].port.onmessage({data: second()});
+    await settle();
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(box.hidden, false, "the end of the recording stays in view");
+    assert.match(content(box), /届いていない区間があります/);
+  } finally {
+    restore(saved);
+  }
+}
+
 async function checkRecorderRefusal() {
   const saved = keep(), log = [], posts = [];
   fakeBrowser(log);
@@ -227,6 +283,40 @@ async function checkRecorderRefusal() {
     assert.deepEqual(posts.map(post => [post.op, post.body.visit]), [["audio.refuse", 41]]);
     assert.deepEqual(log, [], "refusing never opens the microphone");
     assert.match(content(box), /この訪問では録音しないと記録しました。/);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkRecorderCallerAndConsentLine() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log);
+  fakeBoard(posts);
+  const reviews = [];
+  sandbox.reviewAction = async options => {reviews.push(options); return false;};
+  try {
+    // The visit may be recorded but this sign-in may not: one line says why, and no start is offered.
+    sandbox.api = async () => status({caller_blocked: "auth_required", can_start: false, consent_agreed: true});
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    assert.equal(box.hidden, false);
+    assert.equal(button(box, "録音を始める"), null);
+    assert.match(content(box), /この端末のサインインでは録音できません。/);
+    assert.deepEqual(log, [], "the microphone is never asked for");
+    // The withdrawal sits on the consent line, never among the recording buttons, and says what disappears first.
+    const line = box.querySelector(".visit-audio-consent"), controls = box.querySelector(".schedule-buttons");
+    assert.equal(line.hidden, false);
+    assert.ok(button(line, "同意を取り消す"));
+    assert.equal(button(controls, "同意を取り消す"), null);
+    assert.ok(button(controls, "今回は録音しない"));
+    sandbox.api = async path => path === "hc/audio-consent"
+      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}}
+      : status({consent_agreed: true});
+    await button(line, "同意を取り消す").onclick();
+    await settle();
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].estimate.textContent, "この患者さんの保存中の録音をすべて消します。文字にしたものは残ります。");
+    assert.deepEqual(posts, [], "going back takes nothing away");
   } finally {
     restore(saved);
   }
@@ -285,8 +375,11 @@ async function checkConsentFormPreselectsNothing() {
 module.exports = [
   collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),
   collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
+  collected("V4-2b checkRecorderStartRefused", checkRecorderStartRefused),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-4 checkRecorderEndsWithAHole", checkRecorderEndsWithAHole),
+  collected("V4-4b checkRecorderKeepsItsEndWhenTheBoardIsGone", checkRecorderKeepsItsEndWhenTheBoardIsGone),
   collected("V4-5 checkRecorderRefusal", checkRecorderRefusal),
+  collected("V4-5b checkRecorderCallerAndConsentLine", checkRecorderCallerAndConsentLine),
   collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
 ];

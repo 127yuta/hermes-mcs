@@ -28,13 +28,23 @@ function audioChoices(legend, name, options, {required = true, checked = ""} = {
   });
   return {node: group, value: () => radios.find(radio => radio.checked)?.value || ""};
 }
+// A read that fails in any way (offline, refused, or before it is sent) is drawn as not read.
+async function audioRead(path, params) {
+  try {
+    return await api(path, params);
+  } catch {
+    return null;
+  }
+}
 // The same question wherever the consent is taken back: on the patient's screen or beside a recording.
 function audioRevokeRequest(patient, data) {
   const date = reviewDate("取り消した日", siteToday(), {max: siteToday()});
   return {op: "audio-consent.revoke",
     body: revokedOn => ({patient: patient.patient_id, expected_version: data.consent.version, revoked_on: revokedOn}),
+    // What disappears is said before anything else in the dialog.
     review: {title: "録音の同意を取り消しますか", fields: [patientRef(patient), ["説明した日", longDay(data.consent.explained_on)]],
-      description: "この患者の録音の音声をすぐに消し、これからの訪問では録音できなくなります。文字にした会話は残ります。",
+      estimate: el("p", "この患者さんの保存中の録音をすべて消します。文字にしたものは残ります。", "visit-audio-warning"),
+      description: "これからの訪問では録音できなくなります。",
       controls: [date.node], accept: "同意を取り消す", collect: () => date.input.value}};
 }
 function audioConsentCard(patient, current) {
@@ -43,7 +53,7 @@ function audioConsentCard(patient, current) {
   let generation = 0;
   const reload = async () => {
     const turn = ++generation;
-    const data = await api("hc/audio-consent", {patient: patient.patient_id}).catch(() => null);
+    const data = await audioRead("hc/audio-consent", {patient: patient.patient_id});
     if (!current() || turn !== generation || !body.isConnected) return false;
     draw(data);
     return Boolean(data?.choices);
@@ -123,25 +133,39 @@ function audioRecorderSupported() {
   return Boolean(globalThis.isSecureContext && navigator.mediaDevices?.getUserMedia && globalThis.AudioContext && globalThis.AudioWorkletNode);
 }
 
+// Why this staff member cannot record a visit that may be recorded: said in one line, with no start offered.
+const AUDIO_CALLER = {
+  auth_required: "この端末のサインインでは録音できません。職員認証でサインインした端末から録音してください。",
+  actor_required: "この職員では録音できません。職員の登録を確かめてください。",
+};
+
 // The recording controls of one visit; mounted where the visit is open. Nothing shows when the visit may not be
 // recorded (no consent, recording refused for this visit, recording switched off, not today's planned visit).
+// The consent and its withdrawal sit on their own line, apart from the start and "not this time" buttons.
 function visitRecorder(visit, patient) {
-  const box = el("div", null, "visit-audio", {hidden: true});
+  const box = el("div", null, "visit-audio", {hidden: true, tabIndex: -1});
+  const consentLine = el("p", null, "visit-audio-consent", {hidden: true});
   const status = el("p", "", "visit-audio-status", {role: "status"});
   const controls = el("div", null, "schedule-buttons");
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
-  box.append(el("h4", "会話の録音"), status, controls, message);
+  box.append(el("h4", "会話の録音"), consentLine, status, controls, message);
   let live = null; // {stream, context, node, audioId, seq, pending, sending, samples, timer}
   let starting = false; // a second tap while the microphone is being opened does nothing
+  let drawn = false; // once shown, a failed read keeps what is on screen (the end of a recording above all)
+  let closedId = null; // the segment this screen just stopped; the board may still list it as recording briefly
 
   function button(text, tone, onclick) {
     return el("button", text, tone === "primary" ? "button button-primary" : tone === "text" ? "text-button" : "button",
       {type: "button", onclick});
   }
   async function draw(focus = false) {
-    const data = await api("hc/audio-status", {visit: visit.visit_id}).catch(() => null);
+    const data = await audioRead("hc/audio-status", {visit: visit.visit_id});
     if (focus && !box.isConnected) return;
-    if (!data) {box.hidden = true; return;}
+    if (!data) {
+      if (!drawn) box.hidden = true;
+      return;
+    }
+    drawn = true;
     const blocked = ["disabled", "no_consent", "refused", "visit_closed", "not_today"].includes(data.blocked);
     const kept = data.segments.filter(segment => segment.state !== "deleted");
     box.hidden = blocked && !kept.length && !live;
@@ -149,13 +173,22 @@ function visitRecorder(visit, patient) {
     const seconds = kept.reduce((sum, segment) => sum + segment.seconds, 0);
     const gaps = kept.some(segment => segment.has_gap);
     status.textContent = kept.length ? `この訪問の録音 ${audioClock(seconds)}${gaps ? "（届いていない区間があります）" : ""}` : "";
+    consentLine.hidden = !data.consent_agreed;
+    if (data.consent_agreed) consentLine.replaceChildren(el("span", "録音の同意あり"), button("同意を取り消す", "text", revoke));
+    else consentLine.replaceChildren();
+    const elsewhere = data.live && data.live.audio_id !== closedId;
     controls.replaceChildren();
-    if (data.can_start) {
-      if (!audioRecorderSupported()) {message.textContent = AUDIO_ENDED.unsupported; return;}
-      controls.append(button(kept.length ? "ここから録音を始める" : "録音を始める", "primary", () => start(data)),
-        button("今回は録音しない", "text", refuse), button("同意を取り消す", "text", revoke));
+    if (live) return;
+    if (data.blocked === null && !elsewhere) controls.append(button("今回は録音しない", "text", refuse));
+    if (data.can_start && !audioRecorderSupported()) message.textContent = AUDIO_ENDED.unsupported;
+    else if (data.can_start) {
+      controls.prepend(button(kept.length ? "ここから録音を始める" : "録音を始める", "primary", () => start(data)));
     } else if (data.blocked === "too_long") {
       message.textContent = HC_ERRORS.audio_too_long;
+    } else if (data.blocked === null && elsewhere) {
+      message.textContent = "別の端末でこの訪問を録音しています。";
+    } else if (data.blocked === null && data.caller_blocked) {
+      message.textContent = AUDIO_CALLER[data.caller_blocked] || AUDIO_CALLER.auth_required;
     }
     if (focus) message.focus({preventScroll: true});
   }
@@ -175,7 +208,7 @@ function visitRecorder(visit, patient) {
   }
   async function revoke() {
     if (live) end("gap");
-    const data = await api("hc/audio-consent", {patient: visit.patient_id}).catch(() => null);
+    const data = await audioRead("hc/audio-consent", {patient: visit.patient_id});
     if (!box.isConnected) return;
     if (data?.consent?.recording !== "agreed") return draw(true);
     const request = audioRevokeRequest(patient, data);
@@ -203,7 +236,7 @@ function visitRecorder(visit, patient) {
     message.textContent = "マイクの許可を待っています…";
     // Made inside the tap itself: a phone's browser starts sound only from a person's action.
     const context = new AudioContext();
-    let stream, segment;
+    let stream, segment, node;
     try {
       stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}});
     } catch {
@@ -215,6 +248,8 @@ function visitRecorder(visit, patient) {
     try {
       await context.resume();
       await context.audioWorklet.addModule(new URL("visit_audio.js", document.baseURI));
+      node = new AudioWorkletNode(context, "visit-audio-pcm", {processorOptions: {target: AUDIO_RATE}});
+      context.createMediaStreamSource(stream).connect(node);
       // The permission prompt can take a while: the server decides again before a single piece is kept.
       segment = (await hcPost("audio.start", {visit: visit.visit_id}, {quiet: true})).segment;
     } catch (error) {
@@ -223,9 +258,6 @@ function visitRecorder(visit, patient) {
       message.textContent = error.code ? error.message : AUDIO_ENDED.unsupported;
       return draw();
     }
-    const source = context.createMediaStreamSource(stream);
-    const node = new AudioWorkletNode(context, "visit-audio-pcm", {processorOptions: {target: AUDIO_RATE}});
-    source.connect(node);
     live = {stream, context, node, audioId: segment.audio_id, seq: 0, pending: [], sending: false, samples: 0,
       buffer: new Int16Array(data.piece_max_samples), filled: 0};
     for (const track of stream.getAudioTracks()) {
@@ -233,6 +265,8 @@ function visitRecorder(visit, patient) {
       track.onmute = () => end("gap");
     }
     node.port.onmessage = event => collect(event.data);
+    // While it records, the visit list holds its redraw as it does for an unsaved form (record_forms.js).
+    trackEditor(box, true, "会話の録音");
     document.addEventListener("visibilitychange", away);
     globalThis.addEventListener?.("pagehide", away);
     live.timer = setInterval(() => {
@@ -296,6 +330,7 @@ function visitRecorder(visit, patient) {
     } catch {
       text = AUDIO_ENDED.gap;
     }
+    closedId = current.audioId;
     if (live === current) live = null;
     box.classList.remove("is-recording");
     message.textContent = current.note || text;
@@ -306,6 +341,7 @@ function visitRecorder(visit, patient) {
     const current = live;
     current.closing = true; current.ending = reason; current.note = note;
     clearInterval(current.timer);
+    trackEditor(box, false);
     document.removeEventListener("visibilitychange", away);
     globalThis.removeEventListener?.("pagehide", away);
     current.node.port.onmessage = null;

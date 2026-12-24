@@ -113,6 +113,7 @@ def change_tx(db, op, body, *, actor):
     now = time.time()
     rx_id = before["prescription_id"]
     cancelled = cancelled_by = None
+    source = before["reception_source"]
     instruction = before["residual_instruction"]
     extra = {}
     if op == "receipt.link":
@@ -123,6 +124,7 @@ def change_tx(db, op, body, *, actor):
         if rx["received_at"] is None and not db.execute(
                 "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=? AND cancelled_at IS NULL", (rx_id,)).fetchone():
             _set_reception(db, rx, before["received_at"], actor, now)
+            source = 1
     else:
         bad = []
         extra["reason"] = text_field(body, bad, "reason", 200, required=True)
@@ -138,15 +140,21 @@ def change_tx(db, op, body, *, actor):
             rx_id = None
         else:
             raise Conflict("bad_transition")
+    replace_source = source and op in ("receipt.unlink", "receipt.cancel")
     db.execute("UPDATE pharmacy_rx_receipts SET prescription_id=?,cancelled_at=?,cancelled_by=?,"
-               "residual_instruction=?,version=version+1,updated_at=? WHERE receipt_id=?",
-               (rx_id, cancelled, cancelled_by, instruction, now, ident))
-    if op in ("receipt.unlink", "receipt.cancel") and before["prescription_id"]:
+               "residual_instruction=?,reception_source=?,version=version+1,updated_at=? WHERE receipt_id=?",
+               (rx_id, cancelled, cancelled_by, instruction, 0 if replace_source else source, now, ident))
+    if replace_source:
         old = prescriptions.prescription(db, before["prescription_id"], for_review=True)
         if old["received_at"] == before["received_at"]:
-            earliest = db.execute("SELECT MIN(received_at) FROM pharmacy_rx_receipts WHERE prescription_id=? "
-                                  "AND cancelled_at IS NULL", (old["prescription_id"],)).fetchone()[0]
-            _set_reception(db, old, earliest, actor, now)
+            earliest = db.execute("SELECT receipt_id,received_at FROM pharmacy_rx_receipts WHERE prescription_id=? "
+                                  "AND cancelled_at IS NULL ORDER BY received_at,receipt_id LIMIT 1",
+                                  (old["prescription_id"],)).fetchone()
+            if earliest:
+                # Transfer provenance even when two receipts have the same timestamp.
+                db.execute("UPDATE pharmacy_rx_receipts SET reception_source=1 WHERE receipt_id=?", (earliest[0],))
+                extra["next_source_id"] = earliest[0]
+            _set_reception(db, old, earliest[1] if earliest else None, actor, now)
     after = _get(db, ident)
     audit(db, actor, "pharmacy." + op, ident, before, {**after, **extra})
     return after

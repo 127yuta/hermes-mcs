@@ -138,10 +138,12 @@ def _empty_list(*_args, **_kwargs):
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
-         professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
+         professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None,
+         actor_context=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
-    ``followup_items(ids)`` the follow-up item ids inside it."""
+    ``followup_items(ids)`` the follow-up item ids inside it. ``actor_context`` is the caller's sign-in as the server
+    derived it (the same as a write's), for the reads that answer what this caller may do."""
     def visible_rooms():
         rooms = mcs_patients()
         return rooms if allowed is None else [row for row in rooms if row["project_id"] in allowed]
@@ -162,7 +164,8 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
                                             map_downloads=map_downloads, inference_runs=inference_runs,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
-                                            professional_posts=professional_posts, sheet_reader=sheet_reader)
+                                            professional_posts=professional_posts, sheet_reader=sheet_reader,
+                                            actor_context=actor_context)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -1607,7 +1610,7 @@ _WRITE_ROW_REFS = {
     "visit.update": (("id", "visits", "visit_id", False),),
     "patient.update": (("id", "patients", "patient_id", False),),
     "team.end": (("assignment", "care_team", "assignment_id", False),),
-    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.discard": _DOCUMENT,
+    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.suggest": _DOCUMENT, "document.discard": _DOCUMENT,
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
     "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
@@ -1642,6 +1645,8 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
     "audio-consent.record", "audio-consent.revoke",
+    # 文書の並びを指す。範囲は経路が1件ずつ確かめる（document_routes.write_output_bundle）。
+    "document.output-bundle",
 })
 
 
@@ -2815,6 +2820,8 @@ WRITES = {
     "file.withdraw": homecare_registry.write(_write_file_withdraw, level="nonclinical_write"),
     "document.save": homecare_registry.write(document_routes.write_save, level="clinical_draft"),
     # Runs the module's drafter between two short transactions of its own.
+    "document.suggest": homecare_registry.write(document_routes.write_suggest, transactional=False,
+                                                level="clinical_draft"),
     "document.generate": homecare_registry.write(document_routes.write_generate, transactional=False,
                                                  level="clinical_draft"),
     "document.discard": homecare_registry.write(document_routes.write_discard, level="clinical_draft"),
@@ -2823,6 +2830,7 @@ WRITES = {
     "document.correct": homecare_registry.write(document_routes.write_correct, level="clinical_confirm"),
     "document.correct-cancel": homecare_registry.write(document_routes.write_correct_cancel, level="clinical_confirm"),
     "document.output": homecare_registry.write(document_routes.write_output, level="nonclinical_write"),
+    "document.output-bundle": homecare_registry.write(document_routes.write_output_bundle, level="nonclinical_write"),
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),
