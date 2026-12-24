@@ -1034,3 +1034,9 @@ def test_semantic_probe_presend_deadline_defers_without_plain_cache(
     assert semantic_transport._FMT_MODE is None
     row = broker.db.execute("SELECT state,outcome FROM permits").fetchone()
     assert row["state"] == "terminal" and row["outcome"] == "not_sent"
+
+
+def test_homecare_is_a_scheduled_background_route():
+    import local_llm
+    assert adm.DEFAULT_ROUTES["mcs.homecare"] == "BACKLOG"
+    assert local_llm._scheduled_route("mcs.homecare")

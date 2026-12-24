@@ -742,6 +742,12 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     if (kind === "patient") syncRequirements?.();
     // A successful status change clears the stored times. A failed refresh can
     // leave this editor mounted: never bring those old times back on the next edit.
+    if (kind === "visit") {
+      for (const key of ["request_on", "request_note", "outcome"]) {
+        const input = form.querySelector(`[name="${key}"]`);
+        if (input && Object.hasOwn(current, key)) input.value = current[key] ?? "";
+      }
+    }
     if (kind === "visit" && current.status !== "done") {
       for (const [key, , type] of VISIT_ACTUAL_SPEC) {
         const input = form.querySelector(`[name="${key}"]`);

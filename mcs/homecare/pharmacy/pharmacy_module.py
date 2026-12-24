@@ -7,6 +7,7 @@ from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
 import pharmacy_episodes
+import pharmacy_inquiries
 import pharmacy_prescriptions
 import pharmacy_records_reports
 import pharmacy_settings
@@ -29,6 +30,19 @@ MODULE = Module(
                  "pharmacy.online": "情報通信機器での指導", "pharmacy.leftover_check": "残薬の確認の訪問",
                  "pharmacy.delivery": "配薬のみ", **TASKS,
                  "pharmacy.task.bereavement": "集金のみ（ご逝去後）"},
+    urgent_kinds=("pharmacy.emergency_visit", "pharmacy.emergency_joint"),
+    visit_purposes={
+        "pharmacy.purpose.routine": "定期の確認（服薬・残薬・保管・体調）",
+        "pharmacy.purpose.rx_change": "処方変更後の確認",
+        "pharmacy.purpose.leftover": "残薬の確認と調整",
+        "pharmacy.purpose.set": "薬のセット・配置",
+        "pharmacy.purpose.adherence": "服薬支援の見直し",
+        "pharmacy.purpose.condition": "体調の変化・副作用の確認",
+        "pharmacy.purpose.discharge": "退院後・在宅への移行の確認",
+        "pharmacy.purpose.narcotics": "麻薬の確認",
+        "pharmacy.purpose.injection": "注射薬・輸液・医療材料の確認",
+        "pharmacy.purpose.request": "ほかの職種からの依頼への対応",
+    },
     manual_destinations=("pharmacy.task.bereavement",),
     # 緊急の訪問は月・週の回数に入らない: 点数表で回数の決まりは定期の訪問にだけ掛かる（#790 の完了条件）。
     visit_counting={"pharmacy.monthly": ("pharmacy.home_visit", "pharmacy.physician_joint",
@@ -50,6 +64,7 @@ MODULE = Module(
     report_words=("薬剤師", "薬", "配薬", "服薬"),
     tables=pharmacy_tables.TABLES,
     transitions={"pharmacy.prescription": pharmacy_prescriptions.TRANSITIONS,
+                 "pharmacy.inquiry": pharmacy_inquiries.TRANSITIONS,
                  "pharmacy.visit_record": pharmacy_records_reports.TRANSITIONS,
                  "pharmacy.report": pharmacy_records_reports.TRANSITIONS,
                  "pharmacy.care_plan": pharmacy_care_plans.TRANSITIONS,
@@ -57,10 +72,11 @@ MODULE = Module(
                  "pharmacy.work_item": pharmacy_episodes.WORK_ITEM_TRANSITIONS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
-    errors=frozenset({"prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
+    errors=frozenset({"order_exists", "same_person_audit", "audit_incomplete",
+                      "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
-                      "supply_adjustment_exists", "already_cancelled", "visit_not_done"}),
+                      "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked"}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",

@@ -805,11 +805,12 @@ function csvSafeCell(value) {
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
 const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき", document: "書面",
   patient: "患者向け", facility: "施設向け", organization: "関係機関向け",
-  full: "処方の全体", diff: "前回との違い", line: "1行だけ"};
+  full: "処方の全体", diff: "前回との違い", line: "1行だけ", drug_timeline: "年表"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
 const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan-document": "薬学的管理指導計画書",
   "meeting-answer-document": "照会回答書", "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
-  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方", document: "文書"};
+  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方", "pharmacy.drug-timeline": "薬の年表",
+  document: "文書"};
 // A prescription text is recorded as print before the clipboard is used. Its count covers the whole prescription.
 function auditOutput(row) {
   const copy = row.report === "pharmacy.prescription.copy-text";

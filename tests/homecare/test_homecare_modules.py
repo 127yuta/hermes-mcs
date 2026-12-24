@@ -315,7 +315,7 @@ _PROFESSION = re.compile(r"薬剤師|薬局")
 PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
                    "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
-                   "supply_adjustment_exists", "already_cancelled", "visit_not_done")
+                   "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)
@@ -338,7 +338,7 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
 
 def test_core_screen_text_and_names_do_not_name_a_profession():
     script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
-                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
+                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
     strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
     assert [text for text in strings if _PROFESSION.search(text)] == []
     assert not _PROFESSION.search(str(homecare_profile_fields.PAGES))

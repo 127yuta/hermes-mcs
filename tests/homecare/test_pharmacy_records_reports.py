@@ -517,3 +517,41 @@ def test_a_field_added_to_the_record_leaves_old_form_reports_as_they_were(world,
     stored = db.execute("SELECT snapshot_json FROM pharmacy_reports WHERE report_id=?", (fresh["report_id"],)).fetchone()
     assert sorted(json.loads(stored[0])) == sorted((*records_reports.REPORT_FIELDS, "leftover_none"))
     assert "合成の連絡" not in records_reports.render_report_html(db, fresh["report_id"])["html"]
+
+
+def test_memo_request_bound_to_staff_visit_and_success(world):
+    import json
+    import homecare_memos
+    import pharmacy_memo_draft
+
+    db, pharmacist, clerk, patient, visit = world
+    other = homecare_visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": pharmacist,
+        "kind": "pharmacy.home_visit", "visit_date": "2026-12-11", "start_time": "10:00"}, actor=pharmacist)
+    memo = homecare_memos.add(db, visit, "合成メモ", actor=clerk)
+    with homecare_store.transaction(db):
+        homecare_store.audit(db, clerk, "inference.request", memo["memo_id"], None,
+                             {"purpose": pharmacy_memo_draft.CODE})
+        request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    def create(actor, target):
+        return homecare_api.write(db, "pharmacy/visit-record.create",
+            {"actor": actor, "inference_request": request, "values": {"patient_id": patient, "visit_id": target,
+             "patient_specific": "合成確認"}}, registry=REGISTRY, allowed=None)["record"]
+
+    with pytest.raises(homecare_records.InvalidFields):
+        create(clerk, visit)
+    with homecare_store.transaction(db):
+        homecare_store.audit(db, clerk, "inference.result", memo["memo_id"], None,
+                             {"request": request, "state": "done"})
+    for actor, target in ((pharmacist, visit), (clerk, other["visit_id"])):
+        with pytest.raises(homecare_records.InvalidFields):
+            create(actor, target)
+    record = create(clerk, visit)
+    with homecare_store.transaction(db):
+        records_reports.update_tx(db, record["record_id"], record, expected_version=1, actor=clerk,
+                                  inference_request=request)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=2, actor=pharmacist)
+    events = [json.loads(r[0]) for r in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
+    assert [e["inference_request"] for e in events[:2]] == [request, request]
+    assert events[-1]["inference_requests"] == [request]

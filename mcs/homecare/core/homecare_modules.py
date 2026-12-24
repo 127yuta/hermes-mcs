@@ -7,10 +7,15 @@ import re
 
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
+import homecare_inference_contract as inference_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
 from homecare_tables import TABLES as CORE_TABLES
+
+VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "医師の指示",
+                "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
+                "core.cause.phone": "電話", "core.cause.discharge": "退院", "core.cause.other": "その他"}
 
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
@@ -103,11 +108,13 @@ class Module:
     manual_destinations: tuple[str, ...] = ()
     # Keep all existing positional fields stable. The fee rules set the first weekday (date.weekday(), #1342).
     week_first_day: int = 0
+    visit_purposes: dict[str, str] = field(default_factory=dict)
+    urgent_kinds: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
             raise ValueError(f"bad module name: {self.name}")
-        declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
+        declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions)
@@ -126,6 +133,8 @@ class Module:
             raise ValueError(f"{self.name} marks an event kind it does not declare as unavailable")
         if any(not actor.kinds for actor in self.system_actors.values()):
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
+        if not set(self.urgent_kinds) <= set(self.visit_kinds):
+            raise ValueError(f"{self.name} marks an undeclared kind as urgent")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
@@ -152,6 +161,7 @@ CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "c
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
+              visit_purposes={"core.purpose.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
               event_kinds={"core.leave": "休み", "core.meeting": "会議", **CONFERENCES,
                            "core.training": "研修", "core.other": "その他"},
@@ -196,6 +206,9 @@ class Registry:
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
+        self.visit_purposes = {k: v for m in (*modules, CORE) for k, v in m.visit_purposes.items()}
+        self.purpose_labels = {k: v for m in self.bundled for k, v in m.visit_purposes.items()}
+        self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
@@ -233,8 +246,20 @@ class Registry:
                     raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
                 if not _is_drafter(drafter):
                     raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
+        purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
+        self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
+        self.document_reviews = {}
+        for module in self.bundled:
+            reviews = getattr(module.api, "DOCUMENT_REVIEWS", {})
+            if not isinstance(reviews, dict):
+                raise ValueError(f"{module.name} requires a dict of document reviews")
+            for kind, provider in reviews.items():
+                if kind not in {schema.kind for schema in module.documents} or not callable(provider):
+                    raise ValueError(f"{module.name} requires a review function for its own document kind")
+                if module in self.modules:
+                    self.document_reviews[kind] = provider
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
         for module in self.bundled:
             self._refuse_bad_checks(module)
@@ -279,6 +304,8 @@ class Registry:
                 "qualifications": self.qualifications,
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
                           for code, role in self.roles.items()},
+                "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,
+                "urgent_kinds": sorted(self.urgent_kinds), "visit_causes": VISIT_CAUSES,
                 "visit_kinds": self.visit_kinds,
                 "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},

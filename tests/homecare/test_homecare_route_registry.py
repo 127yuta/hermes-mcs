@@ -57,6 +57,7 @@ def test_non_atomic_and_idempotent_and_bootstrap_ops_are_marked_correctly():
     writes = homecare_api.WRITES
     # 行ごとに確定する一括対応付けは単一トランザクションではない
     assert writes["link.bulk"]["transactional"] is False
+    assert not writes["inference.start"]["transactional"] and not writes["inference.cancel"]["transactional"]
     # 同じ重複鍵の候補登録は再利用で済む（冪等）
     assert writes["suggestion.propose"]["idempotent"] is True
     # 最初の職員だけ実行者なしで作れる

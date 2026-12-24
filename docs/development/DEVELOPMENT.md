@@ -20,7 +20,7 @@
 | 導入・常駐・復旧 | 入口は `install.sh` と `scripts/mcs`。`deployment/launchagents/` は常駐設定、`deployment/scripts/` は定期実行wrapper、`deployment/recovery/` はcheckout外へ配置する復旧ツール |
 | 開発用の生成・検査 | `scripts/development/` は文書・画面・リリース記録などの生成器。`ci/` は安全ゲートと事故記録の回帰対応、`.github/workflows/` はCI・リリース連携 |
 | 合成テスト | `tests/` は実装領域に対応し、共通ヘルパーは `tests/support/`、固定の入力は `tests/fixtures/`。実SDKとの契約確認は `integration/` で別に実行 |
-| 評価のコードと入力 | 評価器は `mcs/extract/eval/`・`mcs/semantic/eval/`、固定の評価基準・合成資産は `evaluation/`。定期処理と評価実行を分ける |
+| 評価のコードと入力 | 評価器は `mcs/extract/eval/`・`mcs/semantic/eval/`・`mcs/homecare/eval/`、固定の評価基準・合成資産は `evaluation/`。定期処理と評価実行を分ける |
 | 配布する公開原本 | `resources/drug-master/`。公式原本と出典・版・hashを保持し、本番の私有辞書やテストfixtureと混ぜない |
 | 現在の手順と契約 | `docs/guides/` は操作、`docs/specs/` は契約、`docs/development/` は開発手順。入口は[文書の索引](../README.md) |
 | 計画と履歴 | `docs/ROADMAP.md`・`docs/roadmap/` は基準日付きの計画。版ごとの受入・計画・画像は `docs/releases/v版番号/`、版横断の事故証跡は `docs/dev-records/` |

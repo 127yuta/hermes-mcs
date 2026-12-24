@@ -367,3 +367,7 @@ def test_holiday_prep_lists_drop_out_of_scope_rows(db, linked, monkeypatch):
     monkeypatch.setattr(visits, "site_today", lambda: "2027-01-10")
     overdue = _read(db, "pharmacy/expected-overdue", {}, {11})["overdue"]
     assert [row["patient_id"] for row in overdue["patients"]] == [inside]
+    assert [row["patient_id"] for row in overdue["past_by_source"]] == [inside]
+    monkeypatch.setattr(visits, "site_today", lambda: "2026-12-29")
+    near = _read(db, "pharmacy/expected-overdue", {}, {11})["overdue"]
+    assert [row["patient_id"] for row in near["upcoming"]] == [inside]

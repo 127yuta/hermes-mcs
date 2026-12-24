@@ -1,0 +1,215 @@
+"""台帳の下書き依頼を職員と患者に結び、短時間だけメモリに保持する。"""
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+import time
+
+import homecare_inference as inference
+import homecare_inference_contract as contract
+import homecare_links as links
+import homecare_records as records
+import homecare_store as store
+import local_llm
+from mcs_util import HOME, load_config_checked, payload_hash, positive
+
+DAILY = 200
+CONCURRENT = 2
+TTL = 600
+JST = timezone(timedelta(hours=9))
+
+
+@dataclass
+class Run:
+    actor: int
+    patient: int
+    code: str
+    target: int
+    revision: str
+    request: int
+    started: float
+    state: str = "running"
+    value: object = None
+    expires: float = 0
+
+    def answer(self, token):
+        return {"state": self.state, "request": self.request, "run": token}
+
+
+def _material(db, purpose, patient, target, allowed):
+    ids = {"id": target}
+    try:
+        actual = purpose.subject(db, ids)
+    except ValueError:
+        actual = None
+    if not positive(actual) or actual != patient:
+        raise ValueError("project_not_allowed" if allowed is not None else "not_found")
+    links.require_patient_scope(db, actual, allowed)
+    material, versions = purpose.collect(db, ids)
+    data = contract.project(purpose, material)
+    return data, payload_hash([versions, data])
+
+
+def _limit(db, code):
+    start = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return db.execute("SELECT count(*) FROM audit_events WHERE at>=? AND at<? AND kind='inference.request' "
+                      "AND json_extract(after_json,'$.purpose')=?", (start, start + 86400, code)).fetchone()[0] >= DAILY
+
+
+class Runs:
+    """One server owns all live jobs. Cancellation never frees capacity before the worker exits."""
+
+    def __init__(self, path, registry, *, root=HOME):
+        self.path, self.registry, self.root = Path(path), registry, Path(root)
+        self.lock = threading.Lock()
+        self.jobs = {}
+        self.closed = False
+        self.timer = None
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.jobs.clear()
+            if self.timer:
+                self.timer.cancel()
+
+    def _expire(self):
+        with self.lock:
+            self.timer = None
+            self._schedule()
+
+    def _schedule(self):
+        now = time.monotonic()
+        for key, job in list(self.jobs.items()):
+            if job.expires and job.expires <= now:
+                del self.jobs[key]
+        due = [j.expires for j in self.jobs.values() if j.expires]
+        if due and not self.timer:
+            self.timer = threading.Timer(min(due) - now, self._expire)
+            self.timer.daemon = True
+            self.timer.start()
+
+    def start(self, db, actor, patient, code, target, allowed):
+        cfg = load_config_checked(wait=False)
+        if cfg is None or self.path.resolve() != store.default_path(self.root).resolve():
+            return {"state": "unavailable"}
+        with self.lock:
+            if self.closed:
+                return {"state": "unavailable"}
+            with store.transaction(db):
+                records.require_actor(db, actor)
+                links.require_patient_scope(db, patient, allowed)
+                if contract.readiness(db, self.registry, code, cfg, root=self.root) != "ready":
+                    return {"state": "unavailable"}
+                purpose = self.registry.inferences[code]
+                data, revision = _material(db, purpose, patient, target, allowed)
+                active = [(key, j) for key, j in self.jobs.items() if not j.expires]
+                for key, j in active:
+                    if (j.actor, j.patient, j.code, j.target) == (actor, patient, code, target):
+                        if j.state == "running" and j.revision == revision:
+                            return j.answer(key)
+                        return {"state": "busy"}
+                if len(active) >= CONCURRENT:
+                    return {"state": "busy"}
+                if _limit(db, code):
+                    return {"state": "daily_limit"}
+                store.audit(db, actor, "inference.request", target, None, {
+                    "purpose": code, "fields": sorted(data), "contract": purpose.digest(),
+                    "model": payload_hash(local_llm.resolve(cfg)[1])})
+                request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            token = secrets.token_urlsafe(32)
+            job = Run(actor, patient, code, target, revision, request, time.monotonic())
+            self.jobs[token] = job
+            try:
+                threading.Thread(target=self._work, args=(job, data, cfg), daemon=True).start()
+            except RuntimeError:
+                del self.jobs[token]
+                self._record(db, job, "unavailable")
+                return {"state": "unavailable"}
+            return job.answer(token)
+
+    def _record(self, db, job, state):
+        with store.transaction(db):
+            store.audit(db, job.actor, "inference.result", job.target, None, {
+                "request": job.request, "state": state, "seconds": round(time.monotonic() - job.started, 3)})
+
+    def _work(self, job, data, cfg):
+        state, value = "unavailable", None
+        try:
+            with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
+                state, value = inference.ask(db, self.registry, job.code, data, cfg, root=self.root)
+        except Exception:
+            # Never put exception text or fragments of the material in a log.
+            pass
+        with self.lock:
+            if self.closed or job.state == "gone":
+                state, value = "cancelled", None
+            try:
+                with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
+                    self._record(db, job, state)
+            except (OSError, sqlite3.Error, ValueError):
+                state, value = "unavailable", None
+            if self.closed:
+                return
+            if job.state != "gone":
+                job.state, job.value = state, value
+            job.expires = time.monotonic() + TTL
+            self._schedule()
+
+    def result(self, db, actor, patient, token, allowed, *, cancel=False):
+        records.require_actor(db, actor)
+        links.require_patient_scope(db, patient, allowed)
+        with self.lock:
+            self._schedule()
+            job = self.jobs.get(token)
+            if not job or job.actor != actor or job.patient != patient or job.state == "gone":
+                return {"state": "gone"}
+            if cancel:
+                job.state, job.value = "gone", None
+                return {"state": "gone"}
+            if job.state != "done":
+                return job.answer(token)
+            try:
+                _, revision = _material(db, self.registry.inferences[job.code], patient, job.target, allowed)
+            except ValueError:
+                revision = None
+            if revision != job.revision:
+                job.state, job.value = "stale", None
+                return job.answer(token)
+            return {**job.answer(token), "value": job.value}
+
+
+def purposes(db, params, ctx):
+    if not getattr(ctx, "inference_runs", None) or not ctx.registry.inferences:
+        return {"purposes": []}
+    cfg = load_config_checked(wait=False)
+    return {"purposes": [{"code": code, "label": p.label, "state": contract.readiness(
+        db, ctx.registry, code, cfg, root=ctx.inference_runs.root) if cfg is not None else "unavailable"}
+        for code, p in ctx.registry.inferences.items()]}
+
+
+def read(db, params, ctx):
+    actor = records.record_id(params.get("actor"))
+    patient = records.record_id(params.get("patient"))
+    if not ctx.inference_runs:
+        return {"state": "gone"}
+    return ctx.inference_runs.result(db, actor, patient, params.get("run"), ctx.allowed)
+
+
+def change(db, body, op, ctx):
+    actor = body.get("actor")
+    records.require_actor(db, actor)
+    staff = (ctx.actor_context or {}).get("staff_id")
+    if staff is not None and staff != actor:
+        raise ValueError("actor_required")
+    patient = records.record_id(body.get("patient"))
+    if op == "inference.cancel":
+        if not ctx.inference_runs or not isinstance(body.get("run"), str):
+            return {"state": "gone"}
+        return ctx.inference_runs.result(db, actor, patient, body["run"], ctx.allowed, cancel=True)
+    if not ctx.inference_runs or not isinstance(body.get("purpose"), str):
+        return {"state": "unavailable"}
+    return ctx.inference_runs.start(db, actor, patient, body["purpose"], records.record_id(body.get("id")), ctx.allowed)
