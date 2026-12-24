@@ -247,8 +247,12 @@ def hidden(world):
     db.execute("UPDATE visits SET round_id=77 WHERE visit_id=?", (visit,))
     _insert(db, "visit_batch_items", batch_id=77, item_order=1, visit_id=visit)
     episode = _insert(db, "pharmacy_visit_episodes", patient_id=outside, visit_id=visit)
+    document = _insert(db, "documents", patient_id=outside)
+    provision = _insert(db, "document_provisions", document_id=document)
     made = {("patients", "patient_id"): outside, ("visits", "visit_id"): visit, ("visits", "round_id"): 77,
             ("visit_batch_items JOIN visits USING(visit_id)", "visit_batch_items.batch_id"): 77,
+            ("documents", "document_id"): document,
+            ("document_provisions JOIN documents USING(document_id)", "document_provisions.provision_id"): provision,
             ("pharmacy_visit_episodes", "episode_id"): episode}
     links_to = {"visit_id": visit, "episode_id": episode}
 
@@ -295,6 +299,10 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("visit-batches", "visit", "visits", "visit_id"),
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),
+        ("document", "id", "documents", "document_id"),
+        ("document-version", "id", "documents", "document_id"),
+        ("document-versions", "id", "documents", "document_id"),
+        ("document-provisions", "id", "documents", "document_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),

@@ -1,6 +1,7 @@
 """構造化薬歴と報告: 下書き・確定の権限・必須・訂正版・提供の記録 — 完全合成。"""
 import pytest
 
+import homecare_api
 import homecare_catalog
 import homecare_records
 import homecare_store
@@ -219,6 +220,27 @@ def test_only_one_actual_provision_of_a_confirmed_report(world, monkeypatch):
         provide(result["version"], provided_method="hand")
     saved = records_reports.reports_of_patient(db, pid)[0]
     assert saved["provided_note"] == "合成の記録" and saved["provided_method"] == "fax"
+
+
+def test_a_repeated_provision_reaches_the_screen_as_already_provided(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の記録"},
+                                        actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+        report = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", actor=clerk)
+        report = records_reports.confirm_report_tx(db, REGISTRY, report["report_id"], expected_version=report["version"],
+                                                   actor=pharmacist)
+
+    def provide(version):
+        return homecare_api.write(db, "pharmacy/report.provided", {
+            "actor": clerk, "id": report["report_id"], "expected_version": version,
+            "values": {"provided_method": "fax", "provided_on": "2020-01-01"}}, registry=REGISTRY, allowed=None)["record"]
+
+    provided = provide(report["version"])
+    with pytest.raises(homecare_store.Conflict) as refused:
+        provide(provided["version"])
+    assert homecare_api.error_body(refused.value) == {"error": "already_provided"}
 
 
 def test_field_limits_follow_the_ledger(world):

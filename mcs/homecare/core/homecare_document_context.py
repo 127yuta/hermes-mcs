@@ -2,7 +2,7 @@
 
 文書を生成するときに読む台帳の行（根拠）を、患者・目的・期間・訪問・提供先の検証に通したうえで、
 原本ID・版・観測時点・確認状態を持つ根拠ピンとして固定する語彙と仕組み。生成セッションは actor・
-対象・目的・入力/出力 digest・期限に束縛し、確定の経路（B04）が「生成時と同じ入力か」を確かめられる
+対象・目的・入力/出力 digest・期限に束縛し、確定（homecare_document_lifecycle）が「生成時と同じ入力か」を確かめられる
 ようにする。MCS の部屋の投稿を根拠にする読み手は homecare_document_rooms が持つ。
 
 このモジュールは A02 の文書契約の上に乗るが、DB・API・画面は持たない。セッションの永続化と生成の
@@ -34,7 +34,7 @@ _NAMESPACED = re.compile(r"[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}")
 _SQL_IDENT = re.compile(r"[a-z][a-z0-9_]{0,62}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
-# 生成から確定までの期限。同じ勤務の中で確認される想定で、8時間を超える束縛は作らない。
+# 生成の開始から終了までの期限の上限。8時間を超える束縛は作らない。下書きに写した束縛は期限を見ない（B02）。
 SESSION_TTL = 8 * 3600
 
 # 再検証の結果の語彙。unchanged は観測時と同じ版・同じ状態、corrected は版か状態の変わった
@@ -134,11 +134,11 @@ class EvidencePin:
 @dataclass(frozen=True)
 class GenerationSession:
     """生成セッションの束縛。actor・対象（patient）・目的（kind/version）・入力 digest・期限に束縛し、
-    出力 digest は確定のときに閉じる。pins は生成が実際に読んだ根拠だけを持つ（必要最小限は、
+    出力 digest は生成の終了のときに加えて閉じる。pins は生成が実際に読んだ根拠だけを持つ（必要最小限は、
     読んだものを明示しなければ束縛できない形にすることで強制する）。
 
     link_generation は開始時点の患者の結びつき履歴の先頭（links.history_heads、初期の自動登録を
-    含む最大 link_id）。履歴は追記だけなので、確定のときに先頭が変わっていればリンク変更と分かる。
+    含む最大 link_id）。履歴は追記だけなので、点検のときに先頭が変わっていればリンク変更と分かる。
     visit_version は開始時点の対象の訪問の版で、訪問の文書でなければ None。"""
     session_id: str
     actor_staff_id: int
@@ -263,7 +263,7 @@ def input_digest(session):
 
 
 def digest_output(output):
-    """生成された内容の digest。確定の経路が同じ計算をできるよう、文字列は utf-8 のまま、
+    """生成された内容の digest。確定（homecare_document_lifecycle）が同じ計算をできるよう、文字列は utf-8 のまま、
     辞書・リストは正準な JSON にしてから求める。"""
     if isinstance(output, (dict, list)):
         output = json.dumps(output, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -346,7 +346,7 @@ def _pin_state(seen, pin):
 
 
 def inspect_session(db, session, sources, *, now=None, allowed=None, today=None):
-    """確定の前の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。
+    """束縛の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。生成の終了・下書きの読取り・確定の前に使う。
 
     期限切れ・閉じ済み・リンク変更・対象の訪問の変更（中止や日付の変更）・範囲外・根拠の訂正と消失を区別し、actor の失効と提供先の
     結びつきの変化も拾う。sources は根拠の符号から記述子への写像で、ピンに現れた未知の符号は
@@ -403,7 +403,7 @@ def verify_session(db, session, sources, *, now=None, allowed=None, today=None):
 
 def close_session(db, session, sources, output, *, now=None, allowed=None, today=None):
     """生成セッションを閉じ、出力の digest を束縛に加える。束縛の保たれないセッションは閉じられない。
-    確定の経路（B04）は閉じたセッションの出力 digest と確かめてから確定する。"""
+    確定（homecare_document_lifecycle.confirm_tx）は、閉じたセッションの出力 digest と確かめてから確定する。"""
     now = time.time() if now is None else now
     verify_session(db, session, sources, now=now, allowed=allowed, today=today)
     return replace(session, output_digest=digest_output(output), closed_at=now)

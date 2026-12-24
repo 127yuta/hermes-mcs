@@ -809,7 +809,7 @@ const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
 const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan-document": "薬学的管理指導計画書",
   "meeting-answer-document": "照会回答書", "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
-  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方"};
+  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方", document: "文書"};
 // A prescription text is recorded as print before the clipboard is used. Its count covers the whole prescription.
 function auditOutput(row) {
   const copy = row.report === "pharmacy.prescription.copy-text";
@@ -893,6 +893,7 @@ function renderAuditLog(root, current) {
       headers = ["日時", "操作者", "帳票", "形式", "項目", "件数", "範囲"];
       rows = lastItems.map(r => {
         const item = auditOutput(r);
+        // Unlike the screen, the file keeps the recorded name of a report that has no word above.
         return [fmt(r.at), r.actor, item.title || r.report, item.format, item.fields, r.row_count, r.scope_json];
       });
     } else {

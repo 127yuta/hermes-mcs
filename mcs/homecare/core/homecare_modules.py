@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
@@ -39,8 +40,10 @@ class SystemActor:
 class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
-    ``api`` is the module's own routes under api/hc/<name>/: an object with ``read(db, route, params)``,
-    ``write(db, op, body, *, actor)`` and, when it has a part of the visit sheet, ``sheet(db, patient_id)``.
+    ``api`` is the module's own routes under api/hc/<name>/: an object with
+    ``read(db, route, params, *, registry, mcs_patients, allowed)``,
+    ``write(db, op, body, *, actor, registry, staff_id, allowed)`` and, when it has a part of the visit sheet,
+    ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
 
     ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
@@ -159,6 +162,17 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
 
 
+def _is_drafter(drafter):
+    """A document drafter's shape: a tuple of evidence readers (each has a code and can observe a row), the two
+    steps, and ``candidates`` only as a callable."""
+    sources, suggest = getattr(drafter, "sources", None), getattr(drafter, "candidates", None)
+    return (isinstance(sources, tuple)
+            and all(isinstance(getattr(source, "code", None), str) and callable(getattr(source, "observe", None))
+                    for source in sources)
+            and all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
+            and (suggest is None or callable(suggest)))
+
+
 class Registry:
     """The core plus the modules enabled on this installation, core first.
 
@@ -211,6 +225,52 @@ class Registry:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
+        # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
+        for module in self.bundled:
+            for kind, drafter in self._drafters_of(module).items():
+                if kind not in {schema.kind for schema in module.documents} or kind not in module.drafters:
+                    raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
+                if not _is_drafter(drafter):
+                    raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
+        self.document_drafters = {kind: drafter for module in self.modules
+                                  for kind, drafter in self._drafters_of(module).items()}
+        # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
+        for module in self.bundled:
+            self._refuse_bad_checks(module)
+        self.document_checks = {**document_checks.CORE_CHECKS, **{
+            name: check for module in self.modules for name, check in self._checks_of(module).items()}}
+
+    @staticmethod
+    def _drafters_of(module):
+        return getattr(module.api, "DRAFTERS", None) or {}
+
+    @staticmethod
+    def _checks_of(module):
+        declared = getattr(module.api, "DOCUMENT_CHECKS", None)
+        return {} if declared is None else declared
+
+    def _refuse_bad_checks(self, module):
+        """Refuse a malformed check of the module, and a schema of it that names a check nobody registered."""
+        own = self._checks_of(module)
+        if not isinstance(own, dict):
+            raise ValueError(f"{module.name} requires a dict of document checks")
+        for name, check in own.items():
+            # 項目が挙げられる名前（<module>.<name>）だけを登録できる。形の違う名前は、どの項目からも呼べない。
+            if not document_contract.is_qualified_name(name) or not name.startswith(module.name + "."):
+                raise ValueError(f"{module.name} declares a document check that is not a name in its namespace: {name}")
+            if not callable(check):
+                raise ValueError(f"{name} is not a callable document check")
+        for schema in module.documents:
+            for name in (name for declared in schema.fields for name in declared.checks):
+                if name not in document_checks.CORE_CHECKS and name not in own:
+                    raise ValueError(f"{schema.kind} names an unregistered check: {name}")
+
+    def document_schema(self, kind, version):
+        """The schema for writing a document: known to the contract and declared by an enabled module."""
+        schema = self.document_contract.schema(kind, version)
+        if not any(schema is declared for module in self.modules for declared in module.documents):
+            raise ValueError("module_disabled")
+        return schema
 
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""

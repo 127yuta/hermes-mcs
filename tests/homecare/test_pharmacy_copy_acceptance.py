@@ -137,7 +137,7 @@ def test_an_output_record_that_cannot_be_written_withholds_the_text(db):
     info = _review(db, key, "full")
     db.execute("CREATE TRIGGER block_output_record BEFORE INSERT ON output_events "
                "BEGIN SELECT RAISE(ABORT, 'output_record_failed'); END")
-    # audit failure: the write raises and no text comes back — the copy never leaves the server unrecorded
+    # output-record failure: the write raises and no text comes back — the copy never leaves the server unrecorded
     with pytest.raises(sqlite3.IntegrityError, match="output_record_failed"):
         pharmacy_api.write(db, "prescription.copy-text",
                            {"id": key, "format": "full", "expected_digest": info["digest"]},

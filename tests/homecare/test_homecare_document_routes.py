@@ -1,0 +1,255 @@
+"""文書の経路（api/hc/document…、#1098）。合成の職種の作り手と一時台帳だけを使う。規則の細部は各関数のテストが持つ。
+
+範囲外の文書と存在しない文書の応答がそろうことは test_scope_guard_remaining.py、段階の一覧は test_write_levels.py が持つ。
+"""
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_api
+import homecare_document_pipeline as pipeline
+import homecare_documents as documents
+import homecare_links as links
+import homecare_organizations as organizations
+import homecare_records as records
+import homecare_settings
+import homecare_store
+import homecare_visits as visits
+from homecare_document_context import CORE_VISIT, ContextError, ContextRequest, Recipient
+from homecare_document_contract import ContractError, Field, Schema
+from homecare_modules import Module, Registry
+from homecare_store import Conflict
+
+NORMAL = {"staff_id": None, "resident": False, "auth_method": "none"}
+HANDED = {"method": "fax", "provided_on": "2026-06-12", "note": "合成の備考"}
+NOTE = Schema("nursing.note", 1, "manual", (Field("visit_day", "date", generation="rule"), Field("memo", "multiline")),
+              subjects=("patient", "encounter"))
+LETTER = Schema("nursing.letter", 1, "manual",
+                (Field("visit_day", "date", generation="rule"), Field("memo", "multiline")),
+                audiences={"caremanager": ("visit_day", "memo")})
+PLAN = Schema("nursing.plan", 1, "manual", (Field("memo", "multiline"),))
+
+
+def collect(db, reading):
+    """訪問の文書では訪問の行を根拠に固定する。訪問の無い文書では何も読まない。"""
+    if reading.visit_id is not None:
+        reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day",))
+    return "2026-06-10"
+
+
+DRAFTER = pipeline.Drafter(sources=(CORE_VISIT,), collect=collect, compose=lambda day, items: {"visit_day": day},
+                           candidates=lambda day, items: {"memo": "合成の候補", "visit_day": day})
+DRAFTED = ("nursing.note", "nursing.letter")
+REGISTRY = Registry([Module(
+    "nursing", "合成職種", qualifications={"nursing.nurse": "合成看護職"}, visit_kinds={"nursing.visit": "合成の訪問"},
+    documents=(NOTE, LETTER, PLAN), drafters={kind: "合成の下書き" for kind in DRAFTED},
+    api=SimpleNamespace(DRAFTERS={kind: DRAFTER for kind in DRAFTED}))])
+
+
+@pytest.fixture
+def world(tmp_path):
+    """台帳・職員・患者。患者は部屋11と結んである。"""
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["nursing.nurse"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    pid = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    links.link(db, pid, 11, actor=actor, reason="合成")
+    yield db, actor, pid
+    db.close()
+
+
+# ---- 土台 ----
+
+def write(db, actor, op, *, allowed=None, context=None, **body):
+    return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=allowed,
+                              actor_context=context)
+
+
+def read(db, route, *, allowed=None, **params):
+    """問合せの値は文字列で届く。"""
+    return homecare_api.read(db, route, {key: str(value) for key, value in params.items()}, registry=REGISTRY,
+                             allowed=allowed)
+
+
+def open_draft(db, actor, pid, kind, **values):
+    """職種の経路の代わりに、文書を直接開く。"""
+    with homecare_store.transaction(db):
+        return documents.open_draft_tx(db, REGISTRY, ContextRequest(pid, kind, 1, **values), actor=actor)
+
+
+def open_letter(db, actor, pid):
+    org = organizations.create(db, {"name": "合成 居宅", "kind": "medical"}, actor=actor)["organization_id"]
+    with homecare_store.transaction(db):
+        organizations.link_tx(db, {"patient_id": pid, "organization_id": org, "relation": "caremanager",
+                                   "started_on": "2026-01-01"}, actor=actor)
+    return open_draft(db, actor, pid, "nursing.letter", recipient=Recipient(org, relation="caremanager"))
+
+
+def open_note(db, actor, pid):
+    visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "nursing.visit",
+                                         "visit_date": "2026-06-10", "start_time": "10:00"}, actor=actor)
+    return open_draft(db, actor, pid, "nursing.note", visit_id=visit["visit_id"])
+
+
+def seen(document, *, digest=False):
+    """画面が見た文書を指す引数。"""
+    shown = {"id": document["document_id"], "expected_version": document["version"]}
+    return {**shown, "expected_digest": document["digest"]} if digest else shown
+
+
+def confirmed_plan(db, actor, pid, memo="合成の計画"):
+    plan = open_draft(db, actor, pid, "nursing.plan")
+    plan = write(db, actor, "document.save", **seen(plan), values={"memo": memo})["record"]
+    return write(db, actor, "document.confirm", **seen(plan, digest=True))["record"]
+
+
+def refused(error, call):
+    """call がちょうどその型で拒んだときの、画面へ返る応答。"""
+    with pytest.raises(error) as raised:
+        call()
+    assert type(raised.value) is error
+    return homecare_api.error_body(raised.value)
+
+
+# ---- 一巡 ----
+
+@pytest.mark.parametrize("allowed", [None, {11}])
+def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provision(world, allowed):
+    db, actor, pid = world
+    letter = open_letter(db, actor, pid)
+    document_id = letter["document_id"]
+
+    def post(op, **body):
+        return write(db, actor, op, allowed=allowed, **body)
+
+    def show(route, **params):
+        return read(db, route, allowed=allowed, **params)
+
+    saved = post("document.save", **seen(letter), values={"memo": "合成の連絡"})["record"]
+    made = post("document.generate", id=document_id)
+    draft = made.pop("document")
+    assert made == {"candidates": {"memo": "合成の候補"}, "held": {}, "dropped": {"visit_day": "not_candidate_item"},
+                    "candidate_state": "ok"}
+    assert draft["version"] == saved["version"] + 1
+    assert draft["values"] == {"visit_day": "2026-06-10", "memo": "合成の連絡"}  # 候補は保存しない
+    confirmed = post("document.confirm", **seen(draft, digest=True))["record"]
+    assert confirmed["status"] == "confirmed"
+    printed = post("document.output", **seen(confirmed, digest=True), confirmed_version=1)["record"]
+    assert printed.pop("output_id") and printed["values"] == draft["values"]
+    handed = post("document.provided", **seen(confirmed), confirmed_version=1, values=HANDED)["record"]
+    undone = post("document.provision-reverse", id=handed["provision_id"])["record"]
+    assert undone["reverses"] == handed["provision_id"]
+
+    assert show("document", id=document_id) == {"record": confirmed}
+    assert show("document-version", id=document_id) == {"record": printed}
+    assert show("document-version", id=document_id, confirmed_version=1) == {"record": printed}
+    assert show("document-versions", id=document_id) == {"versions": [{**confirmed["confirmed"], "current": True}]}
+    assert show("document-provisions", id=document_id) == {"provisions": [{**handed, "reversed": True}, undone]}
+    [listed] = show("documents", patient_id=pid)["documents"]
+    assert listed == {key: confirmed[key] for key in listed}
+
+
+def test_a_correction_is_cancelled_or_confirmed_as_the_next_version(world):
+    db, actor, pid = world
+    first = confirmed_plan(db, actor, pid)
+    assert refused(records.InvalidFields, lambda: write(db, actor, "document.correct", **seen(first), reason=" ")) == {
+        "error": "invalid_fields", "fields": ["reason"]}
+    correcting = write(db, actor, "document.correct", **seen(first), reason="合成の理由")["record"]
+    assert (correcting["status"], correcting["correction_reason"]) == ("correcting", "合成の理由")
+    back = write(db, actor, "document.correct-cancel", **seen(correcting))["record"]
+    assert (back["status"], back["confirmed_version"]) == ("confirmed", 1)
+    correcting = write(db, actor, "document.correct", **seen(back), reason="合成の理由")["record"]
+    correcting = write(db, actor, "document.save", **seen(correcting), values={"memo": "合成の追記"})["record"]
+    second = write(db, actor, "document.confirm", **seen(correcting, digest=True))["record"]
+    assert (second["confirmed_version"], second["confirmed"]["reason"]) == (2, "合成の理由")
+    old = read(db, "document-version", id=first["document_id"], confirmed_version=1)["record"]
+    assert (old["current"], old["values"]) == (False, {"memo": "合成の計画"})
+
+
+def test_a_draft_is_discarded(world):
+    db, actor, pid = world
+    plan = open_draft(db, actor, pid, "nursing.plan")
+    assert write(db, actor, "document.discard", **seen(plan))["record"]["status"] == "discarded"
+
+
+# ---- 段階 ----
+
+def test_a_launch_without_a_session_drafts_by_the_setting_and_records_but_never_confirms(world):
+    db, actor, pid = world
+    letter = open_letter(db, actor, pid)
+    document_id = letter["document_id"]
+
+    def post(op, **body):
+        return write(db, actor, op, context=NORMAL, **body)
+
+    save = {**seen(letter), "values": {"memo": "合成の連絡"}}
+    assert refused(ValueError, lambda: post("document.save", **save)) == {"error": "auth_required"}
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, REGISTRY, actor, [
+            {"key": "core.security.normal_mode_write_level", "value": "clinical_draft", "expected_version": 0}],
+            reason="合成の理由", admin=True, resident=True)
+    post("document.save", **save)
+    draft = post("document.generate", id=document_id)["document"]
+    # この種別は確定する人の資格も役割も宣言していない。それでも経路はサインインを求める。
+    assert refused(ValueError, lambda: post("document.confirm", **seen(draft, digest=True))) == {"error": "auth_required"}
+    assert documents.row(db, document_id)["status"] == "draft"
+    confirmed = write(db, actor, "document.confirm", **seen(draft, digest=True))["record"]
+    post("document.output", **seen(confirmed, digest=True), confirmed_version=1)
+    handed = post("document.provided", **seen(confirmed), confirmed_version=1, values=HANDED)["record"]
+    post("document.provision-reverse", id=handed["provision_id"])
+
+
+# ---- 生成 ----
+
+def test_a_generation_that_cannot_start_is_refused_with_its_code(world):
+    db, actor, pid = world
+    note = open_note(db, actor, pid)
+    generate = {"op": "document.generate", "id": note["document_id"]}
+    assert refused(ValueError, lambda: write(db, None, **generate)) == {"error": "actor_required"}
+    pipeline.begin(db, REGISTRY, note["document_id"], actor=actor)  # 別の要求の生成が動いている
+    assert refused(Conflict, lambda: write(db, actor, **generate)) == {"error": "generation_running"}
+    plan = open_draft(db, actor, pid, "nursing.plan")
+    assert refused(ContextError, lambda: write(db, actor, "document.generate", id=plan["document_id"])) == {
+        "error": "drafter_unavailable"}
+
+
+# ---- 拒否の応答 ----
+
+def test_a_refusal_answers_its_code_without_the_detail(world):
+    db, actor, pid = world
+    note = open_note(db, actor, pid)
+
+    def save(values):
+        return lambda: write(db, actor, "document.save", **seen(note), values=values)
+
+    assert refused(ContractError, save({"visit_day": "2026-06-11"})) == {"error": "locked_item"}
+    assert refused(ContractError, save({"memo": 3})) == {"error": "invalid_instance"}
+    assert refused(ContractError, save({"SYNTHETICNAME": "合成"})) == {"error": "bad_request"}  # 一覧に無い符号
+    assert refused(ContractError, lambda: write(db, actor, "document.confirm", **seen(note, digest=True))) == {
+        "error": "document_incomplete"}
+    write(db, actor, "document.save", **seen(note), values={"memo": "合成の所見"})
+    draft = write(db, actor, "document.generate", id=note["document_id"])["document"]
+    links.unlink(db, pid, 11, actor=actor, reason="合成")
+    assert refused(ContextError, lambda: write(db, actor, "document.confirm", **seen(draft, digest=True))) == {
+        "error": "link_changed"}
+
+
+def test_an_error_body_never_carries_the_detail_of_a_document_refusal():
+    assert homecare_api.error_body(ContractError("document_incomplete", "SYNTHETIC")) == {"error": "document_incomplete"}
+    assert homecare_api.error_body(ContextError("unknown_recipient", "SYNTHETIC")) == {"error": "unknown_recipient"}
+    assert homecare_api.error_body(ContractError("invalid_schema", "SYNTHETIC")) == {"error": "bad_request"}
+
+
+def test_a_request_that_names_no_document_or_version_is_refused(world):
+    db, actor, pid = world
+    plan = confirmed_plan(db, actor, pid)
+    for route in ("documents", "document", "document-version", "document-versions", "document-provisions"):
+        assert refused(ValueError, lambda: read(db, route)) == {"error": "bad_request"}, route
+    for op in (op for op in homecare_api.WRITES if op.startswith("document.")):
+        assert refused(ValueError, lambda: write(db, actor, op)) == {"error": "bad_request"}, op
+    for op in ("document.output", "document.provided"):
+        assert refused(ValueError, lambda: write(db, actor, op, **seen(plan, digest=True), values=HANDED)) == {
+            "error": "bad_request"}, op
+    shown = {"route": "document-version", "id": plan["document_id"]}
+    assert refused(ValueError, lambda: read(db, **shown, confirmed_version="")) == {"error": "bad_request"}
+    assert refused(ValueError, lambda: read(db, **shown, confirmed_version=2)) == {"error": "not_found"}

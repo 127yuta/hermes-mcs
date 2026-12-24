@@ -26,7 +26,8 @@
 | `notices` | お知らせの規則の符号 |
 | `schedule_checks` | 予定チェックの規則の符号 |
 | `importers` | 外のシステムのファイルを読む取込の符号。宣言したモジュールは `api.run_importer(code, ledger_db, homecare_db, registry, *, limit)` を持つ（無いと `Registry` が拒む）。段階1（#1019）では、有効なモジュール全体で取込みは1つまで |
-| `suggesters` / `drafters` | 候補と下書きを作る読取りの符号 |
+| `suggesters` / `drafters` | 候補を作る読取りの符号と、下書きを作れる文書種別の符号。`drafters` の作り手は `api.DRAFTERS`（種別 → `homecare_document_pipeline.Drafter`）に置く |
+| `api.DOCUMENT_CHECKS` | 文書の候補の検査（名前 → 関数。`homecare-document-checks.md`）。`Module` の項目ではなく `api` に置き、名前は `<module>.<name>` の形で、自分のモジュールの名前で始める。スキーマの項目が、登録されていない検査を挙げていれば `Registry` が拒む |
 | `outputs` | 印刷用表示・CSVへ出す帳票の符号 |
 | `documents` | 型付き文書種別の宣言（#1101）。`homecare_document_contract.Schema` の並びで、種別は `<module>.` の名前空間を持ち、版ごとの項目・生成方式・確認条件・対象は文書契約（`homecare-document-contract.md`）のとおり。`drafters`・`outputs` の符号宣言とは別に、文書の構造と版を担う |
 | `event_kinds` | 訪問以外の予定の種類 |
@@ -43,7 +44,7 @@
 
 `api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 
-これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。
+これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。`drafters` は文書の作り手の検査にも使う。`Registry` は、同梱の全モジュールの `api.DRAFTERS` について、種別がそのモジュールの `documents` と `drafters` の両方にあり、作り手が `collect` と `compose` を持つことを確かめ、違えば拒む。`drafters` だけを宣言して作り手を持たない符号は拒まない。生成に使うのは有効なモジュールの作り手（`document_drafters`）だけで、流れは `homecare-document-pipeline.md` のとおり。
 
 ## core の訪問
 

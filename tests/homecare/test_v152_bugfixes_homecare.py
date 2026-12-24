@@ -119,5 +119,5 @@ def test_records_ascii_id_bounds_and_month_counts_validation(world):
         records.record_id(2**63)
     with pytest.raises(ValueError, match="invalid_fields"):
         pharmacy_counting.month_counts(db, REGISTRY.module("pharmacy"), inside, "2026-99")
-    assert "payload_too_large" in homecare_api.ERRORS
-    assert {"already_provided", "supply_adjustment_exists", "already_cancelled"} <= REGISTRY.module("pharmacy").errors
+    assert {"payload_too_large", "already_provided"} <= homecare_api.ERRORS
+    assert {"supply_adjustment_exists", "already_cancelled"} <= REGISTRY.module("pharmacy").errors

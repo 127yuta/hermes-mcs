@@ -43,6 +43,7 @@ import homecare_settings
 import homecare_history
 import homecare_participation
 import homecare_visits as visits
+from homecare_document_contract import ContractError
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
 from mcs_util import positive
@@ -53,6 +54,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_devices
+import homecare_document_routes as document_routes
 import homecare_duties
 import homecare_external_visits as external
 import homecare_handovers
@@ -87,6 +89,16 @@ ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "upload_floor_invalid", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
+                    # Documents: state conflicts, what the save and the confirmation refuse, then purpose and evidence.
+                    # An item name the kind does not declare comes only from a broken client and stays ``bad_request``.
+                    "document_not_editable", "generation_running", "not_correcting", "already_provided",
+                    "document_incomplete", "locked_item", "item_not_allowed", "invalid_instance", "document_too_large",
+                    "invalid_binding", "version_altered", "drafter_unavailable", "recipient_required",
+                    "unknown_visit", "visit_other_patient", "visit_outside_period", "unknown_recipient",
+                    "inactive_recipient", "unlinked_recipient", "invalid_period",
+                    "evidence_corrected", "evidence_missing", "evidence_other_patient", "evidence_outside_period",
+                    "unknown_evidence_source", "unknown_actor",
+                    "link_changed", "visit_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
                     "payload_too_large"})
@@ -1359,6 +1371,11 @@ READS = {
     "followup-marks": homecare_registry.read(_read_followup_marks, subject="reference"),
     "participation": homecare_registry.read(_read_participation, subject="office"),
     "files": homecare_registry.read(_read_files, subject="patient"),
+    "documents": homecare_registry.read(document_routes.read_list, subject="patient"),
+    "document": homecare_registry.read(document_routes.read_one, subject="patient"),
+    "document-version": homecare_registry.read(document_routes.read_version, subject="patient"),
+    "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
+    "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1525,18 +1542,22 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                 if op not in _NEW_PATIENT_WRITES:
                     _require_answer_scope(db, answer, allowed)
                 return answer
+    entry = _write_declaration(registry, op)
     module, _, sub_op = op.partition("/")
-    if sub_op:
-        api = registry.module(module).api
-        with homecare_auth.bounded(level):
-            # An op the module did not declare has no level to check, so it never runs (#457).
-            entry = getattr(api, "WRITES", {}).get(sub_op)
-            if entry is None:
-                raise ValueError("bad_request")
-            homecare_auth.require_level(entry["level"])
-            return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
-                             staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
-    raise ValueError("bad_request")
+    with homecare_auth.bounded(level):
+        homecare_auth.require_level(entry["level"])
+        return registry.module(module).api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
+                                                 staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
+
+
+def _write_declaration(registry, op):
+    """The declaration of one write: the core's, or a module's for ``module/op``. An op nobody declared has no level
+    to check, so it never runs (#457)."""
+    module, _, sub_op = op.partition("/")
+    entry = getattr(registry.module(module).api, "WRITES", {}).get(sub_op) if sub_op else WRITES.get(op)
+    if entry is None:
+        raise ValueError("bad_request")
+    return entry
 
 
 def launch_level(db, registry, actor_context):
@@ -1569,6 +1590,7 @@ _ROUND = (("id", "visits", "round_id", False),)
 _ABSENCE = (("id", "patient_absences", "absence_id", False),)
 _RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
 _SERIES = (("id", "visit_series", "series_id", False),)
+_DOCUMENT = (("id", "documents", "document_id", False),)
 _WRITE_ROW_REFS = {
     "meeting.update": _MEETING, "meeting.transfer-discharge": _MEETING,
     "meeting.transfer-first-visit": _MEETING, "meeting.answer-document": _MEETING,
@@ -1590,10 +1612,15 @@ _WRITE_ROW_REFS = {
     "visit.update": (("id", "visits", "visit_id", False),),
     "patient.update": (("id", "patients", "patient_id", False),),
     "team.end": (("assignment", "care_team", "assignment_id", False),),
+    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.discard": _DOCUMENT,
+    "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
+    "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
+    "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
+                                    "document_provisions.provision_id", False),),
 }
 
 # Every other op names its patient directly (``patient``/``patient_id``/``patient_ids`` in the body or its
-# ``values``), answers its own scope (documents, notifications, check decisions, and messages and tasks named
+# ``values``), answers its own scope (schedule documents, notifications, check decisions, and messages and tasks named
 # by id, which resolve through the same room-and-patient scope as their lists and answer ``not_found``) or
 # touches no patient at all (staff, sessions, settings, facilities and organizations). The list is exhaustive so that a new op has to
 # be placed in one of the three groups.
@@ -1737,6 +1764,9 @@ def _write_suggestion_accept(db, body, op, ctx):
         raise ValueError("invalid_fields")
     target_op, target_body = payload.get("op"), dict(payload["body"])
     if not isinstance(target_op, str) or not target_op or target_op.startswith("suggestion."):
+        raise ValueError("invalid_fields")
+    # 採用は1つの取引の中で実行する。取引の外で働く操作（生成・地図・経路・職種の下見など）は採用できない。
+    if not _write_declaration(ctx.registry, target_op).get("transactional", True):
         raise ValueError("invalid_fields")
     overrides = body.get("overrides")
     if isinstance(overrides, dict):
@@ -2772,6 +2802,19 @@ WRITES = {
     "keyperson.deactivate": homecare_registry.write(_write_keyperson_deactivate, level="nonclinical_write"),
     "visit_memo.add": homecare_registry.write(_write_visit_memo_add, level="nonclinical_write"),
     "file.withdraw": homecare_registry.write(_write_file_withdraw, level="nonclinical_write"),
+    "document.save": homecare_registry.write(document_routes.write_save, level="clinical_draft"),
+    # Runs the module's drafter between two short transactions of its own.
+    "document.generate": homecare_registry.write(document_routes.write_generate, transactional=False,
+                                                 level="clinical_draft"),
+    "document.discard": homecare_registry.write(document_routes.write_discard, level="clinical_draft"),
+    # Every kind confirms with a sign-in, also one that declares neither a qualification nor a role.
+    "document.confirm": homecare_registry.write(document_routes.write_confirm, level="clinical_confirm"),
+    "document.correct": homecare_registry.write(document_routes.write_correct, level="clinical_confirm"),
+    "document.correct-cancel": homecare_registry.write(document_routes.write_correct_cancel, level="clinical_confirm"),
+    "document.output": homecare_registry.write(document_routes.write_output, level="nonclinical_write"),
+    "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
+    "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
+                                                          level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),
@@ -2880,11 +2923,12 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
 def error_body(exc):
     """The browser-safe error for an exception a route raised.
 
+    A document refusal answers its code alone: the detail can carry what the request sent.
     ``request_key_unused`` says the create itself refused and stored nothing under its request key."""
     if isinstance(exc, records.InvalidFields):
         body = {"error": "invalid_fields", "fields": exc.fields}
     else:
-        code = str(exc)
+        code = exc.code if isinstance(exc, ContractError) else str(exc)
         known = code in ERRORS or getattr(exc, "module_error", False) is True
         body = {"error": code if known else "bad_request"}
         if known and getattr(exc, "fields", None):

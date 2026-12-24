@@ -17,6 +17,12 @@ _SYMBOL = re.compile(r"[a-z][a-z0-9_]{0,62}")
 # 種別は `<module>.<name>` の名前空間つき。名前空間の検査は Registry（A03）が行うので、ここでは形だけを見る。
 _KIND = re.compile(r"[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}")
 
+
+def is_qualified_name(name):
+    """`<module>.<name>` の形の名前かどうか。種別と、候補の検査の名前がこの形を取る。"""
+    return isinstance(name, str) and _KIND.fullmatch(name) is not None
+
+
 # 項目の型。未知の型は定義時に拒む。
 FIELD_TYPES = ("text", "multiline", "date", "integer", "number", "boolean", "choice", "lines")
 
@@ -42,38 +48,59 @@ class Field:
     """文書の1項目。item はスキーマ内で一意のID、type は FIELD_TYPES のいずれか。
 
     required は確定のときに値が要るかどうか。choice では choices が許容値、
-    text・multiline・lines では max_length が1要素の上限（既定は500文字）。"""
+    text・multiline・lines では max_length が1要素の上限（既定は500文字）。
+    generation はこの項目の生成方式で、空ならスキーマの生成方式を使う（Schema.method）。
+    checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。"""
     item: str
     type: str
     required: bool = True
     choices: tuple = ()
     max_length: int = 500
+    generation: str = ""
+    checks: tuple = ()
 
     def __post_init__(self):
-        if isinstance(self.choices, list):
-            object.__setattr__(self, "choices", tuple(self.choices))
+        for name in ("choices", "checks"):
+            values = getattr(self, name)
+            if isinstance(values, list):
+                object.__setattr__(self, name, tuple(values))
 
 
 @dataclass(frozen=True)
 class Confirmation:
     """確定の条件。qualification は確定する人に必要な資格の符号（名前空間つき）、
     role は必要なケアチームの役割。どちらも無ければ active な職員なら確定できる。
-    実際の資格・役割の照合は確定の経路（B04）が行う。ここでは宣言の形だけを定義する。"""
+    実際の資格・役割の照合は確定（homecare_document_lifecycle.confirm_tx）が行う。ここでは宣言の形だけを定義する。"""
     qualification: str = ""
     role: str = ""
+
+
+def _normal_audiences(declared):
+    """提供先の宣言を (関係, (項目, ...)) の並び（関係の昇順）にそろえる。そろえられない形はそのまま返す。"""
+    pairs = tuple(declared.items()) if isinstance(declared, dict) else declared
+    if not isinstance(pairs, (tuple, list)):
+        return declared
+    for pair in pairs:
+        if (not isinstance(pair, (tuple, list)) or len(pair) != 2 or not isinstance(pair[0], str)
+                or not isinstance(pair[1], (tuple, list))):
+            return declared
+    return tuple(sorted(((relation, tuple(items)) for relation, items in pairs), key=lambda pair: pair[0]))
 
 
 @dataclass(frozen=True)
 class Schema:
     """文書種別の1版。kind は `<module>.<name>`、version は1から増える整数。
     fields は版ごとの項目の並びで、版を上げるときは項目を増やすか型を変えた新しい版を作り、
-    登録済みの版は変えない（読み方を変えない）。"""
+    登録済みの版は変えない（読み方を変えない）。
+    audiences は提供先の関係ごとに、渡してよい項目の組を挙げる（{"physician": ("a", "b")} の形で書ける）。
+    宣言が無い種別は提供先を取らない。"""
     kind: str
     version: int
     generation: str
     fields: tuple
     confirmation: Confirmation = Confirmation()
     subjects: tuple = ("patient",)
+    audiences: tuple = ()
 
     def __post_init__(self):
         # A frozen dataclass alone does not protect the version from later edits to a caller's list.
@@ -81,6 +108,19 @@ class Schema:
             values = getattr(self, name)
             if isinstance(values, list):
                 object.__setattr__(self, name, tuple(values))
+        object.__setattr__(self, "audiences", _normal_audiences(self.audiences))
+
+    def method(self, item):
+        """項目の生成方式。項目に指定が無ければスキーマの生成方式。"""
+        for f in self.fields:
+            if f.item == item:
+                return f.generation or self.generation
+        # 知らない項目名は要求から来た値かもしれないので、例外に含めない。
+        raise ContractError("unknown_item", f"{self.kind} v{self.version}")
+
+    def provided_items(self, relation):
+        """その関係の提供先へ渡してよい項目の組。宣言に無い関係は None。"""
+        return next((items for declared, items in self.audiences if declared == relation), None)
 
 
 @dataclass(frozen=True)
@@ -123,6 +163,42 @@ def _check_field(kind, version, seen, f):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} は choice でないのに choices がある")
     if type(f.max_length) is not int or f.max_length < 1:
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の max_length")
+    if f.generation not in ("", *GENERATION_METHODS):
+        raise ContractError("unknown_generation", f"{kind} v{version}: {f.item} は {f.generation!r}")
+    if (not isinstance(f.checks, tuple) or any(not is_qualified_name(name) for name in f.checks)
+            or len(set(f.checks)) != len(f.checks)):
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の checks")
+
+
+def _check_candidate_checks(schema, f):
+    """検査は候補に掛けるもの。rule の項目は持てず、推論の候補の項目は検査なしでは宣言できない。"""
+    method = schema.method(f.item)
+    if method == "rule" and f.checks:
+        raise ContractError("invalid_field", f"{schema.kind} v{schema.version}: {f.item} は rule なのに checks がある")
+    if method == "llm_candidate" and not f.checks:
+        raise ContractError("candidate_checks_required", f"{schema.kind} v{schema.version}: {f.item}")
+
+
+def _check_audiences(schema, declared):
+    where = f"{schema.kind} v{schema.version}"
+    if not isinstance(schema.audiences, tuple):
+        raise ContractError("invalid_audience", f"{where}: 対の並びでない")
+    seen = set()
+    for pair in schema.audiences:
+        if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[1], tuple):
+            raise ContractError("invalid_audience", f"{where}: 関係と項目の組の対でない")
+        relation, items = pair
+        if not isinstance(relation, str) or not _SYMBOL.fullmatch(relation):
+            raise ContractError("invalid_audience", f"{where}: 関係の符号の形が違う")
+        if relation in seen:
+            raise ContractError("invalid_audience", f"{where}: {relation} が重複している")
+        seen.add(relation)
+        if not items:
+            raise ContractError("invalid_audience", f"{where}: {relation} の項目が無い")
+        if any(not isinstance(item, str) or item not in declared for item in items):
+            raise ContractError("invalid_audience", f"{where}: {relation} に宣言していない項目がある")
+        if len(set(items)) != len(items):
+            raise ContractError("invalid_audience", f"{where}: {relation} の項目が重複している")
 
 
 def _check_schema(schema):
@@ -149,6 +225,8 @@ def _check_schema(schema):
     seen = set()
     for f in schema.fields:
         _check_field(schema.kind, schema.version, seen, f)
+        _check_candidate_checks(schema, f)
+    _check_audiences(schema, seen)
 
 
 class Contract:
@@ -185,9 +263,10 @@ class Contract:
             raise ContractError("unknown_version", f"{kind} v{version!r}")
         return self._schemas[(kind, version)]
 
-    def read_instance(self, kind, version, values):
+    def read_instance(self, kind, version, values, *, partial=False):
         """確定文書の読取り: 記録された版のスキーマで項目を確かめ、型の合わない値・未知の項目を拒む。
-        必須でない項目は欠けてよい。古い版で読む限り、雛形の変更は過去の文書に届かない。"""
+        必須でない項目は欠けてよい。古い版で読む限り、雛形の変更は過去の文書に届かない。
+        partial は書きかけの下書きの読取りで、必須項目の欠落だけを問題にしない。"""
         schema = self.schema(kind, version)
         if not isinstance(values, dict):
             raise ContractError("invalid_instance", f"{kind} v{version}: 値が辞書でない")
@@ -198,7 +277,7 @@ class Contract:
         problems = []
         for f in schema.fields:
             if f.item not in values:
-                if f.required:
+                if f.required and not partial:
                     problems.append(f"{f.item}: 必須")
                 continue
             problem = _check_value(f, values[f.item])

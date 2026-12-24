@@ -8,7 +8,7 @@
 - **提供先（recipient）**: 文書の届け先。関係事業所（`organization_id`）と任意でその担当者（`contact_id`）。`relation` を挙げたときは、患者と事業所の結びつきがその関係でなければ拒む。
 - **根拠の記述子（evidence source）**: 根拠の表の形の宣言。符号（`<module>.<name>`）・表・主キー・患者列・版列・確認状態の列・日付列を持つ。記述子はモジュールのコードが宣言するもので、要求の入力は混ぜない。core は core の表（この事業所の訪問 `core.visit`）だけを持ち、職種モジュールの表はそのモジュールのパイプラインが記述子を渡す。
 - **根拠ピン（evidence pin）**: 根拠1行の固定。原本ID（`row_id`）・版・確認状態・観測時点（`observed_at`）・台帳の版（`ledger_version`、監査履歴の世代）を保持する。
-- **生成セッション（generation session）**: 用途の検証を通した生成の単位。actor・対象（患者）・目的（種別・版）・入力 digest・期限に束縛し、確定のときに出力 digest を加えて閉じる。
+- **生成セッション（generation session）**: 用途の検証を通した生成の単位。actor・対象（患者）・目的（種別・版）・入力 digest・期限に束縛し、生成の終了のときに出力 digest を加えて閉じる。
 - **結びつきの世代（link generation）**: 患者の結びつき履歴の先頭（`homecare_links.history_heads`、初期の自動登録を含む行動履歴の最大 `link_id`）。結びつきの確認が古さの検出に使うものと同じ正本で、履歴は追記だけなので、先頭が変われば結びつきの追加・解除があったと分かる。
 
 ## 検証規則
@@ -72,15 +72,15 @@
 
 ## 生成セッションの束縛
 
-- セッションは `open_session` が用途の検証をすべて通してから開く。期限は生成から確定までの幅で、8時間（`SESSION_TTL`）を超える束縛は作らない（`invalid_context`）。
-- 確定の前の点検（`inspect_session`）は問題の符号の並びを返し、空なら束縛は保たれている。`verify_session` は問題があれば最初の符号で拒否し、`close_session` は検証を通ったセッションだけを出力 digest で閉じる。
+- セッションは `open_session` が用途の検証をすべて通してから開く。期限は生成の開始から終了までの幅で、8時間（`SESSION_TTL`）を超える束縛は作らない（`invalid_context`）。生成の流れ（B02）はこの幅を15分に取り、終了した束縛を下書きに写したあとは期限を見ない（`homecare-document-pipeline.md`）。
+- 束縛の点検（`inspect_session`）は問題の符号の並びを返し、空なら束縛は保たれている。生成の終了と下書きの読取り（B02）が使い、確定（B04、`homecare-document-lifecycle.md`）も確定の前に使う。`verify_session` は問題があれば最初の符号で拒否し、`close_session` は検証を通ったセッションだけを出力 digest で閉じる。
 - 点検で区別するもの: 閉じ済み（`session_closed`）・期限切れ（`session_expired`）・結びつきの変更（`link_changed`）・対象の訪問の変更（`visit_changed`。中止や日付の変更を含む）・範囲外（`project_not_allowed`）・actor の失効（`unknown_actor`）・提供先の結びつきの変化（`unlinked_recipient` 等、開くときと同じ検証の符号）・根拠の訂正（`evidence_corrected`）と消失（`evidence_missing`）・根拠の持ち主の変化（`evidence_other_patient`）。部屋の投稿では、共有の部屋（`evidence_patient_unconfirmed`）・使えない部屋（`evidence_room_unavailable`）・未取得（`evidence_not_acquired`）・古い写し（`source_snapshot_unsupported`）も区別する。
 - ピンに現れた符号の記述子が点検に渡されなければ `unknown_evidence_source` として明示する（黙って通さない）。
-- 出力の digest（`digest_output`）は、確定の経路が同じ計算をできるよう、文字列は utf-8 のまま、辞書・リストは正準な JSON にしてから求める。計算できない値は拒む（`invalid_output`）。
+- 出力の digest（`digest_output`）は、確定（B04）が同じ計算をできるよう、文字列は utf-8 のまま、辞書・リストは正準な JSON にしてから求める。計算できない値は拒む（`invalid_output`）。
 
 ## 非目標
 
-- セッションの永続化・生成の実行・確定の経路（B02・B04）、共通エディタ（C 系列）、修正フィードバック（D 系列）はこの契約の範囲外。
+- セッションの永続化・生成の実行・確定（B02・B04）、共通エディタ（C 系列）、修正フィードバック（D 系列）はこの契約の範囲外。
 - 施設の共有の部屋の投稿を、入居者1人の話として根拠にすること。
 - 他の事業所の訪問（`external_visits`）など患者を直接持たない行の患者への解決は後の課題。初期の記述子は患者列を直接持つ表に限る。
-- この契約の追加だけでは実行時の挙動は変わらない。どの画面・経路からもまだ使われない。
+- この契約だけでは実行時の挙動は変わらない。使うのは生成の流れ（B02）と確定（B04）で、それを呼ぶ経路は `homecare-document-lifecycle.md` の「API の経路」に挙げる。
