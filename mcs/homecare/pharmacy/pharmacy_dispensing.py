@@ -15,6 +15,8 @@ from pharmacy_staff import require_pharmacist
 STEPS = ("input", "packaging", "audit", "stapling", "set")
 CHECKS = ("prescription", "drug", "packaging", "label", "patient")
 _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
+  (SELECT actor_staff_id FROM pharmacy_dispensing_events x
+   WHERE x.order_id=o.order_id AND x.order_version=o.version AND x.action='start') AS assignee,
   (r.voided_at IS NOT NULL OR r.version<>o.prescription_version) AS stale
   FROM pharmacy_dispensing_orders o JOIN patients p USING(patient_id)
   JOIN pharmacy_prescriptions r ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
@@ -170,8 +172,10 @@ def _append(db, order, actor, step, action, next_step, status, *, reason="", che
     db.execute("UPDATE pharmacy_dispensing_orders SET step=?,status=?,version=?,updated_at=? WHERE order_id=?",
                (next_step, status, version, now, key))
     updated = _order(db, key)
+    # The drug and disposition stay on the immutable event, identified here by event_id.
+    logged = {k: v for k, v in updated["events"][-1].items() if k != "removal"}
     audit(db, actor, "pharmacy.dispensing." + action, key, {"step": order["step"], "status": order["status"]},
-          {"event": updated["events"][-1], "step": next_step, "status": status})
+          {"event": logged, "step": next_step, "status": status})
     return updated
 
 

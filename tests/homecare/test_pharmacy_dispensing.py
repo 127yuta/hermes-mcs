@@ -85,6 +85,8 @@ def test_order_sequence_and_reaudit(world, kind):
     reopened = step(db, other, ready, "removal", reason="合成の変更", removal=removal)
     assert (reopened["status"], reopened["step"]) == ("open", "audit")
     assert reopened["events"][-1]["removal"]["quantity"] == 1
+    logged = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.dispensing.removal'").fetchone()
+    assert "合成薬A" not in logged[0]
     assert any(e["reason"] == "合成の再確認" for e in reopened["events"])
     with pytest.raises(sqlite3.IntegrityError, match="append_only"):
         db.execute("DELETE FROM pharmacy_dispensing_events")
@@ -131,3 +133,24 @@ def test_scope_visit_board_and_issue(world):
     cancelled = write(db, actor, "cancel", id=order["order_id"], expected_version=1, reason="合成の取消")
     with pytest.raises(ValueError, match="bad_transition"):
         step(db, actor, cancelled)
+
+
+@pytest.mark.parametrize("method", ["import", "read"])
+def test_import_requires_explicit_completion_and_later_void_stops_work(world, method):
+    db, actor, _, _, rx = world
+    with pytest.raises(ValueError, match="invalid_fields"):
+        create(db, actor, rx, input_done=True)
+    assert not pharmacy_api.read(db, "dispensing.board", {})["items"]
+    with homecare_store.transaction(db):
+        db.execute("UPDATE pharmacy_prescriptions SET entry_method=? WHERE prescription_id=?",
+                   (method, rx["prescription_id"]))
+    order = create(db, actor, rx, input_done=True)
+    assert order["step"] == "packaging" and order["events"][0]["actor_staff_id"] == actor
+    started = step(db, actor, order, "start")
+    assert pharmacy_api.read(db, "dispensing.board", {"step": "packaging"})["items"][0]["assignee"] == actor
+    pharmacy_prescriptions.void(db, rx["prescription_id"], "other", "合成の取消", expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        step(db, actor, started)
+    with pytest.raises(homecare_store.Conflict):
+        write(db, actor, "issue", id=started["order_id"], expected_version=started["version"], sheet="set")
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()

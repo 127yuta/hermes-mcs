@@ -515,6 +515,8 @@ function rxEntry(rx, reload, initial = "read") {
     const readable = !rx.lines.some(line => line.unreadable_direction);
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
+      if (readable && !rx.voided_at) view.append(el("button", "調剤を始める", "button", {type: "button",
+        onclick: () => setScreen("pharmacy.dispensing", {patient: rx.patient_id, prescription: rx.prescription_id})}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);

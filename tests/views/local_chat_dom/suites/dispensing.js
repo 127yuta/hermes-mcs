@@ -1,0 +1,61 @@
+"use strict";
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
+const {direct, whenPharmacy} = require("../registry");
+
+async function checkDispensingBoard() {
+  const run = code => vm.runInContext(code, sandbox);
+  const model = run("hc"), shell = run("shell");
+  const saved = {api: sandbox.api, hcMain: sandbox.hcMain, hcScreen: sandbox.hcScreen,
+    reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const prior = {actor: model.actor, scope: model.scope, staff: model.staff, patients: model.patients, people: model.people};
+  const heading = shell.heading, root = document.createElement("div"), reads = [], posts = [];
+  document.body.append(root);
+  try {
+    Object.assign(model, {actor: 1, scope: "all", staff: [{staff_id: 1, active: true, name: "合成 職員"}],
+      patients: [], people: []});
+    shell.heading = () => {};
+    sandbox.hcScreen = () => () => true;
+    sandbox.hcMain = node => root.replaceChildren(node);
+    const row = {order_id: 8, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
+      priority: "normal", status: "open", step: "input", version: 1, events: [], workers: [1]};
+    sandbox.api = async (route, params) => {
+      reads.push([route, {...params}]);
+      if (route.endsWith(".board")) return {items: [{...row}]};
+      return {record: {...row}, prescription: {patient_id: 17, lines: []}, allow_exception: false};
+    };
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      row.step = "packaging"; row.version++;
+      return {record: {...row}};
+    };
+    run("showDispensingBoard()");
+    await settle();
+    const select = find(root, node => node.tagName === "select");
+    select.value = "input"; select.onchange(); await settle();
+    assert.equal(reads.at(-1)[1].step, "input");
+    const open = () => find(root, node => node.tagName === "button" && node.textContent.includes("合成 花子"));
+    open().click(); await settle();
+    const done = button(root, "完了");
+    assert.equal(done.type, "button");
+    done.focus(); done.click(); await settle();
+    assert.equal(posts[0][0], "pharmacy/dispensing.step");
+    assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, step: "input", action: "done"});
+    assert.match(document.activeElement.textContent, /一包化/);
+    assert.ok(button(root, "一包化なし・対象外"));
+    row.step = "audit"; select.value = "audit"; select.onchange(); await settle();
+    const card = open();
+    card.click(); await settle();
+    assert.equal(findAll(root, node => node.tagName === "legend").length, 5);
+    assert.match(content(root), /薬袋・ラベル/);
+    assert.doesNotMatch(content(root), /再確認の時刻/);
+    assert.equal(button(root, "完了"), null);
+    assert.doesNotMatch(JSON.stringify(reads), /合成/);
+    button(root, "一覧に戻る").click();
+    assert.equal(document.activeElement, card);
+  } finally {
+    root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
+  }
+}
+module.exports = [whenPharmacy(direct(checkDispensingBoard))];

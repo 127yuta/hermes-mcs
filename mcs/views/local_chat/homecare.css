@@ -3845,3 +3845,23 @@ button.is-loading > .icon { display: none; }
 }
 .stamp-operator-row .button { min-height: 44px; }
 .stamp-operator-detail { display: inline-block; max-width: 100%; }
+
+.dispensing-board { container: dispensing / inline-size; overflow-wrap: anywhere; }
+.dispensing-layout, .dispensing-columns, .dispensing-detail:not(:empty),
+.dispensing-detail .record-actions { display: grid; gap: 12px; align-items: start; grid-template-columns: minmax(0, 1fr); }
+.dispensing-board :is(section, fieldset, label, input, select, button, details) { min-inline-size: 0; max-inline-size: 100%; }
+.dispensing-board :is(button, input, select, summary) { min-block-size: 44px; white-space: normal; }
+.dispensing-board button { height: auto; overflow-wrap: anywhere; }
+.dispensing-columns button { text-align: start; width: 100%; }
+.dispensing-detail { container: prescription / inline-size; }
+.dispensing-detail:empty { display: none; }
+.dispensing-detail li { margin-block: 8px; }
+.dispensing-detail .hc-field { grid-template-columns: minmax(0, 1fr); }
+@container dispensing (min-width: 64rem) {
+  .dispensing-layout:has(.dispensing-detail:not(:empty)) { grid-template-columns: minmax(0, 1fr) minmax(20rem, 33%); }
+  .dispensing-columns:has(> :nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@container dispensing (width < 64rem) {
+  .dispensing-layout:has(.dispensing-detail:not(:empty)) > :first-child { display: none; }
+  .dispensing-columns section:not(:has(button)) { display: none; }
+}
