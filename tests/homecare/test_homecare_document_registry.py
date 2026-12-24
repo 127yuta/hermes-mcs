@@ -8,6 +8,7 @@ import pytest
 
 import homecare_document_checks as document_checks
 import homecare_modules
+import pharmacy_module
 from homecare_document_contract import Confirmation, ContractError, Field, Schema
 from homecare_modules import Module, Role
 
@@ -276,3 +277,13 @@ def test_a_schema_may_not_name_another_modules_check():
 ])
 def test_a_malformed_check_declaration_is_refused(declared, match):
     refuse_checks(checking(declared), match)
+
+
+# ---- 同梱の種別の表示名 ----
+
+def test_every_shipped_document_item_has_a_label_for_paper():
+    """紙面と画面は項目の符号を出さない。同梱の職種が宣言する種別は、どの項目にも表示名を持つ。
+    合成の種別を使うテストが多いので Registry では強制せず、出荷する宣言だけをここで確かめる。"""
+    for schema in pharmacy_module.MODULE.documents:
+        for field in schema.fields:
+            assert field.label.strip(), (schema.kind, schema.version, field.item)

@@ -334,6 +334,7 @@ async function checkStaffSecurityScreens() {
       ["meeting-answer-document", "document", "照会回答書", "書面"],
       ...[["patient", "患者向け"], ["facility", "施設向け"], ["organization", "関係機関向け"]]
         .map(([key, name]) => ["schedule-" + key, key, "訪問予定表", name]),
+      ["pharmacy.visit-record.chart-text", "chart", "訪問記録の薬歴への写し", "記入のある欄すべて"],
       ["pharmacy.prescription.copy-text", "line", "処方", "1行だけ"]];
     sandbox.api = async () => ({...output, items: kindsOfOutput.map(([report, fieldset]) =>
       ({...output.items[0], report, format: "print", fieldset}))});
@@ -342,12 +343,13 @@ async function checkStaffSecurityScreens() {
     const entries = root.querySelectorAll(".audit-log-row");
     csv.onclick();
     for (const [index, [report, , title, item]] of kindsOfOutput.entries()) {
-      const format = report === "pharmacy.prescription.copy-text" ? "コピー用テキスト" : "印刷";
+      const format = report.startsWith("pharmacy.") ? "コピー用テキスト" : "印刷";
       assert.ok(content(entries[index]).includes(title + "（" + format + "）"));
       assert.ok(content(entries[index]).includes("項目: " + item));
       assert.ok(files.at(-1)[0].includes('"' + [title, format, item].join('","') + '"'));
     }
     assert.match(content(entries.at(-1)), /処方全体: 4行/);
+    assert.match(content(entries.at(-2)), /写した文: 4行/);
     sandbox.api = beforeTypes;
 
     // Rejecting the period also retires the previous tab's rows, export and paging controls.

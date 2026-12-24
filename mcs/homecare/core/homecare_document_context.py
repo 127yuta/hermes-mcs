@@ -345,7 +345,24 @@ def _pin_state(seen, pin):
     return PIN_UNCHANGED if (seen.version, seen.status) == (pin.version, pin.status) else PIN_CORRECTED
 
 
-def inspect_session(db, session, sources, *, now=None, allowed=None, today=None, observations=None):
+def observe_pins(db, session, sources, *, allowed=None):
+    """根拠を固定した順に1回ずつ読み、変更行と確認用の版を同じ観測から求める。"""
+    known = {source.code: source for source in sources}
+    for pin in session.pins:
+        source = known.get(pin.source)
+        if source is None:
+            yield pin, None, PIN_CORRECTED, "unknown_evidence_source"
+            continue
+        _check_source(source)
+        try:
+            seen = source.observe(db, pin.row_id, allowed=allowed)
+        except ContextError as problem:
+            yield pin, None, PIN_CORRECTED, problem.code
+        else:
+            yield pin, seen, _pin_state(seen, pin), None
+
+
+def inspect_session(db, session, sources, *, now=None, allowed=None, today=None, observations=None, changed=None):
     """束縛の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。生成の終了・下書きの読取り・確定の前に使う。
 
     期限切れ・閉じ済み・リンク変更・対象の訪問の変更（中止や日付の変更）・範囲外・根拠の訂正と消失を区別し、actor の失効と提供先の
@@ -375,24 +392,17 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None,
             _validate_recipient(db, session.patient_id, session.recipient, today or visits.site_today())
         except ContextError as problem:
             problems.append(problem.code)
-    known = {source.code: source for source in sources}
-    for pin in session.pins:
-        source = known.get(pin.source)
-        if source is None:
-            problems.append("unknown_evidence_source")
-            continue
-        _check_source(source)
-        try:
-            seen = source.observe(db, pin.row_id, allowed=allowed)
-        except ContextError as problem:  # 部屋の結びつきや範囲が変わり、もう根拠として読めない
-            problems.append(problem.code)
+    for pin, seen, state, error in observe_pins(db, session, sources, allowed=allowed):
+        if changed is not None and state != PIN_UNCHANGED:
+            changed.append([pin.source, pin.row_id])
+        if error:
+            problems.append(error)
             continue
         if seen is not None and seen.patient_id != session.patient_id:
             problems.append("evidence_other_patient")
             continue
         if observations is not None:
             observations.append((pin.source, pin.row_id, None if seen is None else (seen.version, seen.status)))
-        state = _pin_state(seen, pin)
         if state == PIN_MISSING:
             problems.append("evidence_missing")
         elif state == PIN_CORRECTED:

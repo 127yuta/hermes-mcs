@@ -150,10 +150,16 @@ def readiness(db, registry, code, cfg, *, root, target=None):
     try:
         if purpose is None or homecare_settings.value(db, registry, purpose.setting) is not True:
             return "off"
+        cloud = uses_cloud(db, registry, code)
     except sqlite3.Error:
         return "unavailable"
+    return report_readiness(code, purpose, root=root, resolve=lambda: resolve(db, registry, code, cfg, root),
+                            target=target, cloud=cloud)
+
+
+def report_readiness(code, purpose, *, root, resolve, target=None, cloud=False):
+    """Use the same report, receipt and pinned criteria for local engines."""
     try:
-        cloud = uses_cloud(db, registry, code)
         report = _report(Path(root) / "data/homecare_inference" / (code + (".cloud.json" if cloud else ".json")))
     except FileNotFoundError:
         return "no_report"
@@ -167,7 +173,7 @@ def readiness(db, registry, code, cfg, *, root, target=None):
                 or not re.fullmatch("[a-f0-9]{64}", receipt["reason"])):
             return "report_invalid"
         levels = strict_json(CRITERIA.read_text(encoding="utf-8"))
-        resolved = resolve(db, registry, code, cfg, root)
+        resolved = resolve()
         if target is not None and target != resolved:
             return "model_changed"
         return _check(report, code, purpose, resolved[1], levels.get(code), destination="cloud" if cloud else "local")

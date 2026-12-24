@@ -5,7 +5,9 @@ import pytest
 
 import homecare_catalog
 import homecare_modules
+import homecare_monthly
 import homecare_records as records
+import homecare_route_candidates
 import homecare_store
 import homecare_visits as visits
 
@@ -20,6 +22,15 @@ def world(tmp_path):
                              actor=actor, registry=registry)["patient_id"]
     yield db, registry, actor, dict(patient_id=patient, staff_id=actor, visit_date="2026-12-20", kind="core.other")
     db.close()
+
+
+def test_month_and_route_decode_purposes(world):
+    db, registry, actor, values = world
+    codes = ["core.purpose.other"]
+    visits.create(db, registry, dict(values, staff_id=None, purposes=codes), actor=actor)
+    patient, = homecare_monthly.review(db, registry, "2026-12")["patients"]
+    candidate, = homecare_route_candidates.unassigned(db, None, values["visit_date"], registry)
+    assert patient["visits"][0]["purposes"] == candidate["purposes"] == codes
 
 
 def test_purpose_round_trip_and_legacy_edit(world):
