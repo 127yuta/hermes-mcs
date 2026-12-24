@@ -165,7 +165,9 @@ def _header(rows):
             rx["instructions"].append("使用期限")
         elif n == 62:
             _require(f[0] in ("1", "2"))
-            rx["instructions"].append("残薬確認時の指示")
+            rx["residual_instruction"] = "inquiry" if f[0] == "1" else "reduce_inform"
+            rx["instructions"].append("保険医療機関へ疑義照会した上で調剤" if f[0] == "1" else
+                                      "調剤する薬剤を減量した上で、保険医療機関へ情報提供")
         elif n == 63:
             total, current = (_count(v, 2) for v in f)
             _require(1 <= current <= total and total > 1)

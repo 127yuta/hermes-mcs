@@ -2,6 +2,7 @@
 import time
 
 import homecare_states
+import pharmacy_dispensing as dispensing
 from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
                               require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
@@ -47,8 +48,8 @@ def _draft(db, values, before):
     key = values.get("residual_item_key", before and before["residual_item_key"])
     if key is not None:
         key = patient_reference(db, patient, "pharmacy_residual_items", "item_key", key)
-        if not db.execute("SELECT 1 FROM pharmacy_residual_items WHERE item_key=? AND removed=0 "
-                          "AND (? IS NULL OR visit_id IS NULL OR visit_id=?)", (key, visit, visit)).fetchone():
+        if not db.execute("SELECT 1 FROM pharmacy_residual_items WHERE item_key=? AND (removed=0 OR item_key=?) "
+                          "AND (? IS NULL OR visit_id IS NULL OR visit_id=?)", (key, before and before["residual_item_key"], visit, visit)).fetchone():
             raise InvalidFields(["residual_item_key"])
     fields = {"residual_item_key": key, "patient_id": patient, "visit_id": visit, "prescription_id": rx}
     for key, choices in (("kind", ("proposal", "inquiry")),
@@ -109,7 +110,8 @@ def _transition(db, op, body, before, actor, registry):
                 bad.append("reflected_prescription_id")
             else:
                 target = active_prescription(db, before["patient_id"], rx)
-                result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"])
+                result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"],
+                              prescription_digest=dispensing.content_digest(target))
             result["reflected_scope"] = text_field(body, bad, "reflected_scope", 500, required=status == "partial")
         elif rx is not None or body.get("reflected_scope"):
             bad.append("reflected_prescription_id")
@@ -173,13 +175,16 @@ def listing(db, patient, params, prescription=None):
         args += (prescription, prescription)
 
     def fetch(limit, offset):
-        return [dict(row) for row in db.execute(
+        rows = [dict(row) for row in db.execute(
             "SELECT i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at, "
             "r.voided_at AS reflected_voided_at,r.version AS current_version FROM pharmacy_inquiries i "
             "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
             "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
             "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
             f"WHERE {where} ORDER BY i.inquiry_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
+
+        dispensing.attach_content_changes(db, rows, "reflected_prescription_id", "reflected_version")
+        return rows
 
     return page(fetch, params, size=50)
 

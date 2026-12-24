@@ -161,3 +161,9 @@ def test_material_and_unresolved_quantity_are_not_filled():
 def test_bounds_and_era_transitions(old, new):
     with pytest.raises(jahis.JahisError):
         paper.parse_rx(raw().replace(old.encode("shift_jis"), new.encode("shift_jis")))
+
+
+def test_reduction_and_information_is_not_the_legacy_information_flag():
+    data = raw(HEAD + ["62,2"] + RP)
+    assert paper.parse_rx(data)["prescriptions"][0]["residual_instruction"] == "reduce_inform"
+    assert any("減量した上で" in c.get("read", "") for c in build(data)["drafts"][0]["checks"])

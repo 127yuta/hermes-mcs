@@ -4364,6 +4364,7 @@
      "restrictToActor"
     ],
     "homecare.js": [
+     "HC_ERRORS",
      "hc",
      "hcPost",
      "visitWhen"
@@ -4390,7 +4391,11 @@
      "pharmacyPart"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS"
+    ]
+   }
   },
   {
    "name": "pharmacy_history.js",
