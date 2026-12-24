@@ -389,13 +389,14 @@ def test_the_list_leaves_out_the_pharmacys_memo(world):
 
 def test_sixty_long_drug_names_stay_one_line_each_and_the_report_confirms(world):
     names = [f"合成薬{index:02d}" + "長" * 172 for index in range(60)]
-    world.rx("2026-11-01", *(line(name, days=14) for name in names[:30]))
+    drugs = [line(name, days=14, drug_code=f"6{index + 10:08d}") for index, name in enumerate(names)]
+    world.rx("2026-11-01", *drugs[:30])
     visited_before(world)
-    world.rx("2026-12-01", *(line(name, days=14) for name in names))
+    world.rx("2026-12-01", *drugs)
     _visit, document = reported(world)
     listed, changes = document["values"]["prescription_list"], document["values"]["prescription_changes"]
     assert [sum(name in text for text in listed) for name in names] == [1] * 60  # 薬1つが1行
-    assert len(changes) > 30
+    assert [sum(text.startswith(f"追加 {name}") for text in changes) for name in names] == [0] * 30 + [1] * 30
     assert max(map(len, listed + changes)) < 500  # どの行も薬の数で伸びない
     assert world.confirm(world.get(document))["status"] == "confirmed"
 
