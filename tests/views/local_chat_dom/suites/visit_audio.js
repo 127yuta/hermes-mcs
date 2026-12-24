@@ -259,6 +259,40 @@ async function checkRecorderRefusal() {
   }
 }
 
+async function checkRecorderCallerAndConsentLine() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log);
+  fakeBoard(posts);
+  const reviews = [];
+  sandbox.reviewAction = async options => {reviews.push(options); return false;};
+  try {
+    // The visit may be recorded but this sign-in may not: one line says why, and no start is offered.
+    sandbox.api = async () => status({caller_blocked: "auth_required", can_start: false, consent_agreed: true});
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    assert.equal(box.hidden, false);
+    assert.equal(button(box, "録音を始める"), null);
+    assert.match(content(box), /この端末のサインインでは録音できません。/);
+    assert.deepEqual(log, [], "the microphone is never asked for");
+    // The withdrawal sits on the consent line, never among the recording buttons, and says what disappears first.
+    const line = box.querySelector(".visit-audio-consent"), controls = box.querySelector(".schedule-buttons");
+    assert.equal(line.hidden, false);
+    assert.ok(button(line, "同意を取り消す"));
+    assert.equal(button(controls, "同意を取り消す"), null);
+    assert.ok(button(controls, "今回は録音しない"));
+    sandbox.api = async path => path === "hc/audio-consent"
+      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}}
+      : status({consent_agreed: true});
+    await button(line, "同意を取り消す").onclick();
+    await settle();
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].estimate.textContent, "この患者さんの保存中の録音をすべて消します。文字にしたものは残ります。");
+    assert.deepEqual(posts, [], "going back takes nothing away");
+  } finally {
+    restore(saved);
+  }
+}
+
 async function checkConsentFormPreselectsNothing() {
   const saved = keep(), posts = [];
   const choices = {recipient: {self: "本人", family: "家族", other: "その他"},
@@ -316,5 +350,6 @@ module.exports = [
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-4 checkRecorderEndsWithAHole", checkRecorderEndsWithAHole),
   collected("V4-5 checkRecorderRefusal", checkRecorderRefusal),
+  collected("V4-5b checkRecorderCallerAndConsentLine", checkRecorderCallerAndConsentLine),
   collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
 ];

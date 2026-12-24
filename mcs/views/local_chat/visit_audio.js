@@ -41,8 +41,10 @@ function audioRevokeRequest(patient, data) {
   const date = reviewDate("取り消した日", siteToday(), {max: siteToday()});
   return {op: "audio-consent.revoke",
     body: revokedOn => ({patient: patient.patient_id, expected_version: data.consent.version, revoked_on: revokedOn}),
+    // What disappears is said before anything else in the dialog.
     review: {title: "録音の同意を取り消しますか", fields: [patientRef(patient), ["説明した日", longDay(data.consent.explained_on)]],
-      description: "この患者の録音の音声をすぐに消し、これからの訪問では録音できなくなります。文字にした会話は残ります。",
+      estimate: el("p", "この患者さんの保存中の録音をすべて消します。文字にしたものは残ります。", "visit-audio-warning"),
+      description: "これからの訪問では録音できなくなります。",
       controls: [date.node], accept: "同意を取り消す", collect: () => date.input.value}};
 }
 function audioConsentCard(patient, current) {
@@ -131,14 +133,22 @@ function audioRecorderSupported() {
   return Boolean(globalThis.isSecureContext && navigator.mediaDevices?.getUserMedia && globalThis.AudioContext && globalThis.AudioWorkletNode);
 }
 
+// Why this staff member cannot record a visit that may be recorded: said in one line, with no start offered.
+const AUDIO_CALLER = {
+  auth_required: "この端末のサインインでは録音できません。職員認証でサインインした端末から録音してください。",
+  actor_required: "この職員では録音できません。職員の登録を確かめてください。",
+};
+
 // The recording controls of one visit; mounted where the visit is open. Nothing shows when the visit may not be
 // recorded (no consent, recording refused for this visit, recording switched off, not today's planned visit).
+// The consent and its withdrawal sit on their own line, apart from the start and "not this time" buttons.
 function visitRecorder(visit, patient) {
   const box = el("div", null, "visit-audio", {hidden: true});
+  const consentLine = el("p", null, "visit-audio-consent", {hidden: true});
   const status = el("p", "", "visit-audio-status", {role: "status"});
   const controls = el("div", null, "schedule-buttons");
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
-  box.append(el("h4", "会話の録音"), status, controls, message);
+  box.append(el("h4", "会話の録音"), consentLine, status, controls, message);
   let live = null; // {stream, context, node, audioId, seq, pending, sending, samples, timer}
   let starting = false; // a second tap while the microphone is being opened does nothing
 
@@ -157,13 +167,20 @@ function visitRecorder(visit, patient) {
     const seconds = kept.reduce((sum, segment) => sum + segment.seconds, 0);
     const gaps = kept.some(segment => segment.has_gap);
     status.textContent = kept.length ? `この訪問の録音 ${audioClock(seconds)}${gaps ? "（届いていない区間があります）" : ""}` : "";
+    consentLine.hidden = !data.consent_agreed;
+    consentLine.replaceChildren(el("span", "録音の同意あり"), button("同意を取り消す", "text", revoke));
     controls.replaceChildren();
-    if (data.can_start) {
-      if (!audioRecorderSupported()) {message.textContent = AUDIO_ENDED.unsupported; return;}
-      controls.append(button(kept.length ? "ここから録音を始める" : "録音を始める", "primary", () => start(data)),
-        button("今回は録音しない", "text", refuse), button("同意を取り消す", "text", revoke));
+    if (live) return;
+    if (data.blocked === null && !data.live) controls.append(button("今回は録音しない", "text", refuse));
+    if (data.can_start && !audioRecorderSupported()) message.textContent = AUDIO_ENDED.unsupported;
+    else if (data.can_start) {
+      controls.prepend(button(kept.length ? "ここから録音を始める" : "録音を始める", "primary", () => start(data)));
     } else if (data.blocked === "too_long") {
       message.textContent = HC_ERRORS.audio_too_long;
+    } else if (data.blocked === null && data.live) {
+      message.textContent = "別の端末でこの訪問を録音しています。";
+    } else if (data.blocked === null && data.caller_blocked) {
+      message.textContent = AUDIO_CALLER[data.caller_blocked] || AUDIO_CALLER.auth_required;
     }
     if (focus) message.focus({preventScroll: true});
   }

@@ -118,8 +118,9 @@ def _live(row, now):
     return row["state"] == "recording" and now - row["updated_at"] <= IDLE_SECONDS and row["delete_after"] > now
 
 
-def status(db, visit_id, *, now=None):
-    """What the visit screen needs: may a recording start, the live segment, and every segment's state."""
+def status(db, visit_id, *, actor_context=None, now=None):
+    """What the visit screen needs: may this visit be recorded (``blocked``), may the caller record it
+    (``caller_blocked``), the live segment, and every segment's state. A start is offered only when both allow it."""
     now = time.time() if now is None else now
     visit = _visit(db, visit_id)
     rows = db.execute(f"SELECT {_PUBLIC} FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)).fetchall()
@@ -136,8 +137,11 @@ def status(db, visit_id, *, now=None):
     reason = blocker(db, visit, starting=True)
     if reason is None and _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
         reason = "too_long"
+    caller = caller_blocker(db, actor_context)
     return {"visit_id": visit_id, "patient_id": visit["patient_id"], "recording_enabled": recording_enabled(db),
-            "blocked": reason, "can_start": reason is None and live is None, "live": live, "segments": segments,
+            "consent_agreed": consent.recording_consent(db, visit["patient_id"]) is not None,
+            "blocked": reason, "caller_blocked": caller, "can_start": reason is None and caller is None and live is None,
+            "live": live, "segments": segments,
             "piece_max_samples": PIECE_MAX_SAMPLES, "sample_rate": SAMPLE_RATE, "idle_seconds": IDLE_SECONDS}
 
 
@@ -147,10 +151,25 @@ def _close_idle(db, visit_id, now):
                "WHERE visit_id=? AND state='recording' AND updated_at<?", (now, visit_id, now - IDLE_SECONDS))
 
 
-def _require_session(actor_context, actor):
-    """Recording runs only for a signed-in staff member: a launch without a sign-in never opens a microphone."""
+def caller_blocker(db, actor_context):
+    """Why the caller may not record, or None. Recording runs only for a signed-in, active staff member: a launch
+    without a sign-in never opens a microphone. The screen asks this before it asks for the microphone."""
     context = actor_context or {}
-    if context.get("auth_method") != "session" or context.get("staff_id") != actor:
+    if context.get("auth_method") != "session":
+        return "auth_required"
+    try:
+        require_actor(db, context.get("staff_id"))
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _require_session(db, actor_context, actor):
+    """The writer is the signed-in staff member itself (the body's actor cannot stand in for the session)."""
+    reason = caller_blocker(db, actor_context)
+    if reason is not None:
+        raise ValueError(reason)
+    if actor_context.get("staff_id") != actor:
         raise ValueError("auth_required")
 
 
@@ -167,7 +186,7 @@ def start_tx(db, visit_id, *, actor, actor_context, now=None):
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    _require_session(actor_context, actor)
+    _require_session(db, actor_context, actor)
     visit = _visit(db, visit_id)
     reason = blocker(db, visit, starting=True)
     if reason == "disabled":
@@ -238,7 +257,7 @@ def piece_tx(db, visit_id, audio_id, seq, pcm, *, actor, actor_context, now=None
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    _require_session(actor_context, actor)
+    _require_session(db, actor_context, actor)
     if type(seq) is not int or seq < 0:
         raise InvalidFields(["seq"])
     data = _decode(pcm)

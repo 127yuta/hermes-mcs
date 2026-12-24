@@ -1202,6 +1202,7 @@
   {
    "name": "visit_audio.js",
    "provides": [
+    "AUDIO_CALLER",
     "AUDIO_ENDED",
     "AUDIO_RATE",
     "AUDIO_STATE",

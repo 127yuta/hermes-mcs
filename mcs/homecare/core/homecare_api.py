@@ -135,10 +135,11 @@ def _empty_list(*_args, **_kwargs):
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
-         professional_posts=None, sheet_reader=None, map_downloads=None):
+         professional_posts=None, sheet_reader=None, map_downloads=None, actor_context=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
-    ``followup_items(ids)`` the follow-up item ids inside it."""
+    ``followup_items(ids)`` the follow-up item ids inside it. ``actor_context`` is the caller's sign-in as the server
+    derived it (the same as a write's), for the reads that answer what this caller may do."""
     def visible_rooms():
         rooms = mcs_patients()
         return rooms if allowed is None else [row for row in rooms if row["project_id"] in allowed]
@@ -159,7 +160,8 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
                                             map_downloads=map_downloads,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
-                                            professional_posts=professional_posts, sheet_reader=sheet_reader)
+                                            professional_posts=professional_posts, sheet_reader=sheet_reader,
+                                            actor_context=actor_context)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
