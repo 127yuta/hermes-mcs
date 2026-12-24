@@ -167,8 +167,9 @@
 クラウドの報告は `data/homecare_inference/<用途>.cloud.json` で、提供者・モデル・処理の設定をまとめて照合します。
 
 除外は表示名や呼び手の申告に頼らず、元の表と列、行ごとの出どころから決めます。
+クラウドへ渡さない項目は、電話番号・住所の番地以下・連絡先のメモ・入り方のメモの4つです（氏名は含みません）。
 上記の患者の列に加え、`patient_keypersons.note` と `pharmacy_cooperation_patient_profiles` の
-`shared_address`・`shared_contact`・`emergency_contact` を除外します。処方の写しは原処方までたどり、
+`shared_address`・`shared_contact`・`emergency_contact`・連絡先および訪問時の注意の列を照合して除外します。処方の写しは原処方までたどり、
 NSIPS 由来と由来が確認できない行を除外します。QR 読取りは手入力と同じ扱いです。
 
 - 台帳の入口は `mcs/homecare/core/homecare_inference.py` の `ask` です。ローカルは `local_llm.formatted_chat` から受付の有効時に `admitted_chat` を経て `chat` を呼びます。クラウドは既存の共通経路 `cloud_inference`・`cloud_policy` だけを使います。

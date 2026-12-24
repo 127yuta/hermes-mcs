@@ -3,41 +3,145 @@ import re
 import unicodedata
 
 from mcs_util import positive
+from snapshot_access import table_exists
 
-_SEPARATORS = re.compile(r"[\s\-‐‑‒–—―−ーｰ﹣()（）.・/]+")
-_PRIVATE = re.compile(
-    r"\d{7,}|(?:\+?81|0)\d{8,}|[0-9〇零一二三四五六七八九十百千]+(?:丁目|番地?|号|室|街区|の\d)"
-    r"|\d+[-‐‑‒–—―−ーｰ﹣]\d+|電話|携帯|連絡先|連絡方法|住所|番地|丁目|tel|fax|メール|@"
-    r"|暗証|パスワード|鍵|カギ|かぎ|ロック|解錠|施錠|キーボックス|入り方|入室|玄関|裏口|通用口|呼び鈴|インターホン",
-    re.IGNORECASE)
+_DASH = r"[-‐‑‒–—―−ーｰ﹣]"
+_SEP_CLASS = r"[\s\-‐‑‒–—―−ーｰ﹣()（）.・/、，,:：_]"
+_SEPARATORS = re.compile(_SEP_CLASS + r"+")
+_DATE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])(?![\d\-‐‑‒–—―−ーｰ﹣])")
+_NUM = r"[0-9〇零一二三四五六七八九十百千]+"
+_ADDR_HEAD = r"(?:[都道府県市区町村郡字通]|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス)"
+_ADDR_WORD = r"(?:住所|番地|丁目|市|区|町|村|郡|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス)"
+_PRIVATE_TEXT = re.compile(
+    "(?:"
+    + r"\d{7,}"
+    + r"|(?:\+?81|0)\d{1,4}" + _SEP_CLASS + r"\d{1,4}" + _SEP_CLASS + r"\d{3,4}"
+    + r"|〒\s*\d{3}" + _DASH + r"?\d{4}"
+    + r"|(?:[〇零一二三四五六七八九]" + _SEP_CLASS + r"*){7,}"
+    + r"|" + _NUM + r"(?:丁目|番地|番(?=[0-9〇零一二三四五六七八九十百千])|号|室|街区)"
+    + r"|" + _NUM + r"[のノ之]" + _NUM
+    + r"|(?<![\d])[1-9]\d*" + _DASH + r"[1-9]\d*" + _DASH + r"[1-9]\d*(?![\d])"
+    + r"|" + _ADDR_HEAD + r"\s*" + _NUM + r"(?:" + _DASH + _NUM + r")*"
+    + r"|(?<![\d])[1-9]\d*" + _DASH + r"[1-9]\d*(?![\d]).{0,8}" + _ADDR_WORD
+    + r"|" + _ADDR_WORD + r".{0,8}(?<![\d])[1-9]\d*" + _DASH + r"[1-9]\d*(?![\d])"
+    + r"|電話|携帯|連絡先|連絡方法|住所|番地|丁目|メール|@"
+    + r"|(?<![a-z])(?:tel|fax|pin)(?![a-z])"
+    + r"|暗証|パスワード|鍵|カギ|かぎ|合鍵|解錠|施錠|キーボックス|入り方|入室|玄関|裏口|通用口|勝手口"
+    + r"|呼び鈴|インターホン|チャイム|ピンポン|ポスト|郵便受け|管理人室|番号で開|開け方"
+    + r"|(?:オート|スマート|ダイヤル|キー|ドア)ロック|(?<![ァ-ヴー])ロック(?![ァ-ヴー])"
+    + ")",
+    re.IGNORECASE,
+)
+_PRIVATE_COMPACT = re.compile(r"\d{7,}|(?:\+?81|0)\d{8,}|[〇零一二三四五六七八九]{7,}")
+_GENERIC = frozenset({
+    "なし", "特になし", "とくになし", "無し", "特記事項なし", "不明", "未確認", "未登録",
+    "未記入", "未設定", "該当なし", "不要", "あり", "有り", "同上", "同じ", "本人", "家族",
+})
+_PREF = re.compile(r"^.{2,3}[都道府県]")
+_PREF_CITY = re.compile(r"^(?:.{2,3}[都道府県])?(?:[^市区町村郡]{1,8}[市区町村郡]){1,2}")
+_TOWN = re.compile(r"^([^\d〇零一二三四五六七八九十百千\-‐‑‒–—―−ーｰ﹣]+)")
 
 
 def _compact(text):
     return _SEPARATORS.sub("", unicodedata.normalize("NFKC", text).casefold())
 
 
-def _private_values(db, patient):
-    queries = (
-        "SELECT phone,keyperson_phone,contact_phone,address,contact_note,access_note FROM patients WHERE patient_id=?",
-        "SELECT phone,note FROM patient_keypersons WHERE patient_id=?",
-        "SELECT o.phone,o.fax,o.address,o.note,c.phone,c.note,p.note FROM patient_organizations p "
-        "JOIN organizations o USING(organization_id) LEFT JOIN organization_contacts c USING(organization_id) "
-        "WHERE p.patient_id=?",
-        "SELECT f.address,c.phone,c.note FROM patient_residencies r JOIN facilities f USING(facility_id) "
-        "LEFT JOIN facility_contacts c USING(facility_id) WHERE r.patient_id=?",
-    )
-    for query in queries:
-        for row in db.execute(query, (patient,)):
-            for value in row:
-                if value and (token := _compact(value)):
-                    yield token
+def _address_tokens(value):
+    norm = unicodedata.normalize("NFKC", value).strip()
+    tokens, towns = [], []
+    for candidate in (norm, _PREF.sub("", norm).strip(), _PREF_CITY.sub("", norm).strip()):
+        compact = _compact(candidate)
+        if len(compact) >= 4 and compact not in _GENERIC and compact not in tokens:
+            tokens.append(compact)
+    rest = _PREF_CITY.sub("", norm).strip()
+    if rest and (match := _TOWN.match(rest)):
+        town = _compact(match.group(1))
+        if len(town) >= 3 and town not in _GENERIC:
+            towns.append(town)
+    return tokens, towns
+
+
+def _private_tokens(db, patient):
+    """台帳の電話・郵便番号・住所・連絡先メモ・入り方メモから照合語を集める（氏名は含めない）。"""
+    tokens, towns = set(), set()
+
+    def add_number(value):
+        if not value:
+            return
+        compact = _compact(value)
+        digits = re.sub(r"\D", "", compact)
+        if len(digits) >= 6 or (len(compact) >= 4 and compact not in _GENERIC and not compact.isdigit()):
+            tokens.add(compact)
+
+    def add_note(value):
+        if not value:
+            return
+        compact = _compact(value)
+        if len(compact) >= 4 and compact not in _GENERIC:
+            tokens.add(compact)
+
+    def add_address(value):
+        if not value:
+            return
+        addr_tokens, addr_towns = _address_tokens(value)
+        tokens.update(addr_tokens)
+        towns.update(addr_towns)
+
+    for row in db.execute(
+            "SELECT phone,keyperson_phone,contact_phone,postal_code,address,contact_note,access_note "
+            "FROM patients WHERE patient_id=?", (patient,)):
+        for value in row[:4]:
+            add_number(value)
+        add_address(row[4])
+        for value in row[5:]:
+            add_note(value)
+    for phone, note in db.execute("SELECT phone,note FROM patient_keypersons WHERE patient_id=?", (patient,)):
+        add_number(phone)
+        add_note(note)
+    for row in db.execute(
+            "SELECT o.phone,o.fax,o.address,o.note,c.phone,c.note,p.note FROM patient_organizations p "
+            "JOIN organizations o USING(organization_id) LEFT JOIN organization_contacts c USING(organization_id) "
+            "WHERE p.patient_id=?", (patient,)):
+        add_number(row[0])
+        add_number(row[1])
+        add_address(row[2])
+        add_note(row[3])
+        add_number(row[4])
+        add_note(row[5])
+        add_note(row[6])
+    for row in db.execute(
+            "SELECT f.postal_code,f.address,c.phone,c.note FROM patient_residencies r "
+            "JOIN facilities f USING(facility_id) LEFT JOIN facility_contacts c USING(facility_id) "
+            "WHERE r.patient_id=?", (patient,)):
+        add_number(row[0])
+        add_address(row[1])
+        add_number(row[2])
+        add_note(row[3])
+    if table_exists(db, "pharmacy_cooperation_patient_profiles"):
+        for row in db.execute(
+                "SELECT shared_address,shared_contact,emergency_contact,primary_doctor_after_hours,"
+                "nursing_contact,caremanager_contact,other_professions_contact,visit_caution "
+                "FROM pharmacy_cooperation_patient_profiles WHERE patient_id=?", (patient,)):
+            add_address(row[0])
+            for value in row[1:]:
+                add_note(value)
+    return tokens, towns
 
 
 def _check_text(db, patient, value):
-    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value))
-    compact = _compact(text)
-    if (_PRIVATE.search(text) or _PRIVATE.search(compact)
-            or any(token in compact for token in _private_values(db, patient))):
+    norm = unicodedata.normalize("NFKC", value)
+    no_date = _DATE.sub(" ", norm)
+    no_space = re.sub(r"\s+", "", no_date)
+    compact = _compact(norm)
+    compact_no_date = _compact(no_date)
+    if (_PRIVATE_TEXT.search(no_date) or _PRIVATE_TEXT.search(no_space)
+            or _PRIVATE_COMPACT.search(compact_no_date)):
+        raise ValueError("invalid_fields")
+    tokens, towns = _private_tokens(db, patient)
+    if (any(token in compact for token in tokens)
+            or any(re.search(re.escape(town) + r"[0-9〇零一二三四五六七八九十百千]", compact_no_date)
+                   for town in towns)):
         raise ValueError("invalid_fields")
 
 

@@ -214,14 +214,22 @@ def test_cloud_requires_its_own_approval():
 
 @pytest.mark.parametrize("column", ["body", "guidance", "consultation", "points"])
 @pytest.mark.parametrize("private", [
-    "０９０ ー ００００－００００", "０３（００００）００００", "合成町 三 丁目", "〇丁目", "２ ― ３−４",
-    "鍵は箱に", "暗 証 番 号", "オートロック", "連絡先", "合成通り", "内線１２３", "合成の目印", "合成の経路",
+    "０９０ ー ００００－００００", "０３（００００）００００", "090、1234、5678", "090：1234：5678",
+    "〇九〇一二三四五六七八", "合成町 三 丁目", "〇丁目", "２ ― ３−４", "桜台一ノ二ノ三", "桜台一の二の三",
+    "合成区桜丘町123", "桜丘町1-2", "1-2 合成町", "3番地", "3番5号", "101号室",
+    "鍵は箱に", "合鍵を預かる", "暗 証 番 号", "オートロック", "オ ー ト ロ ッ ク", "ロック解除",
+    "ポストの中の箱から取る", "PIN1234で開く", "P I N 1234", "チャイムを2回押す", "ピンポンを押す",
+    "番号で開く", "連絡先", "合成通り", "内線１２３", "合成の目印", "合成の経路",
+    "連携の連絡手順", "連携の緊急手順", "連携の入室注意",
 ])
 def test_refuse_the_entire_cloud_request_for_private_text(world, column, private):
     db, source, *_ = world
     patient = source["patient"]
-    db.execute("UPDATE patients SET address='合成通り',contact_note='合成の目印',access_note='合成の経路',"
+    db.execute("UPDATE patients SET address='合成都合成区桜丘町1-2-3',contact_note='合成の目印',access_note='合成の経路',"
                "contact_phone='内線123' WHERE patient_id=?", (patient,))
+    db.execute("INSERT INTO pharmacy_cooperation_patient_profiles(patient_id,shared_address,shared_contact,"
+               "emergency_contact,visit_caution,created_at,updated_at) VALUES(?,?,?,?,?,0,0)",
+               (patient, "合成通り", "連携の連絡手順", "連携の緊急手順", "連携の入室注意"))
     # Shadow only the two collectors' source tables. No writes to confirmed records.
     db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
     db.execute("CREATE TEMP TABLE pharmacy_visit_records(record_id,patient_id,status,guidance,consultation,points)")
@@ -231,3 +239,51 @@ def test_refuse_the_entire_cloud_request_for_private_text(world, column, private
                "VALUES(1,?,'confirmed',?)", (patient, value))
     with pytest.raises(ValueError, match="invalid_fields"):
         (sources.memo if column == "body" else sources.report)(db, patient, 1)
+
+
+@pytest.mark.parametrize("text", [
+    "2026-12-24に次回訪問予定。",
+    "2026/12/24に処方変更あり。",
+    "2026.12.24の採血結果を確認。",
+    "合成薬A錠 1-2錠を頓服。",
+    "朝1-0-1で内服継続。",
+    "0-0-1で就寝前のみ内服。",
+    "血圧120-80、脈拍72。",
+    "血圧は130-82mmHgで安定。",
+    "一番つらいのは夜の痛み。",
+    "1番多いのは夕方の飲み忘れ。",
+    "ブロックを踏んで転倒しそうになった。",
+    "カルシウムブロッカーを継続中。",
+    "残薬なし。変化なし。問題なし。",
+    "特になし。服用良好。",
+    "1日3回、毎食後1錠を14日分。",
+    "3-4日ほど飲み忘れがあった。",
+    "体温36.5-37.2度で推移。",
+    "SpO2 96-98%で安定。",
+    "telmisartan 40mg 朝1錠。",
+    "amlodipine 5mg 朝食後。",
+    "1回1-2包を水で服用。",
+    "週2-3回の支援あり。",
+    "市民病院の受診予定を確認した。",
+    "居室のカレンダーで管理している。",
+    "合成 花子さんの内服は良好。",
+])
+def test_ordinary_clinical_notes_and_generic_registered_values_pass_cloud_check(world, text):
+    db, source, *_ = world
+    patient = source["patient"]
+    db.execute("UPDATE patients SET phone='0',address='なし',contact_note='特になし',access_note='不明' "
+               "WHERE patient_id=?", (patient,))
+    db.execute("INSERT INTO patient_keypersons(patient_id,name,phone,contact_order,note,created_at,updated_at) "
+               "VALUES(?,?,?,?,?,0,0)", (patient, "合成 家族", "－", 1, "未確認"))
+    db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
+    db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, text))
+    assert sources.memo(db, patient, 1) == {"memo": text}
+
+
+def test_cloud_check_works_without_cooperation_profiles_table(world):
+    db, source, *_ = world
+    patient = source["patient"]
+    db.execute("DROP TABLE pharmacy_cooperation_patient_profiles")
+    db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
+    db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, "残薬なし。服用良好。"))
+    assert sources.memo(db, patient, 1) == {"memo": "残薬なし。服用良好。"}
