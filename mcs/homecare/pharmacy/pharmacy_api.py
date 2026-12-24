@@ -961,6 +961,10 @@ def _write_building_confirm(db, body, op, ctx):
 
 def _save_visit_record(db, body, actor, write, *args, **kwargs):
     with transaction(db):
+        if "inference_request" in body:
+            if write is records_reports.correct_tx:
+                raise InvalidFields(["inference_request"])
+            kwargs["inference_request"] = body["inference_request"]
         record = write(db, *args, body.get("values"), actor=actor,
                        expected_visit_version=body.get("expected_visit_version"), **kwargs)
         if "choices" in body:

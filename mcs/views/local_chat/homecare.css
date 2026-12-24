@@ -3874,3 +3874,8 @@ button.is-loading > .icon { display: none; }
 .visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
 .visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }
 .visit-run-head details { grid-column: 1 / -1; max-height: 24dvh; overflow: auto; }
+
+.note-memo-draft, .note-memo-options, .note-memo-item { display: grid; gap: 8px; min-width: 0; }
+.note-memo-item { border-top: 1px solid var(--line); padding-block: 12px; }
+.note-memo-draft :is(button, summary) { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; }
+.note-memo-draft p:empty { display: none; }

@@ -821,7 +821,9 @@ def _read_sheet_brief(db, params, ctx):
 
 
 def _read_meta(db, params, ctx):
+    ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
     return {**ctx.registry.describe(),
+            **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
