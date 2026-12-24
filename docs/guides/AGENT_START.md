@@ -5,7 +5,7 @@
 | このMacの状態 | 従う手順書 |
 |---|---|
 | `~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md) |
-| 上の状態で、前回の導入コマンド（`install.sh`）が途中で止まっている（`~/.mcs` フォルダーや前回取得した checkout が残っている） | 新しく clone しない。前回と同じ checkout で、同じ導入コマンドを同じ引数で再実行する。一時フォルダから `scripts/install_local.py` で導入していた場合は、同じコマンドをもう一度実行し、`続きを行うコマンド:` が表示されたら、その1行を括弧ごと実行する。`--dry-run` などの確認だけの指定を付けて実行した場合は `導入先で確認だけを行うコマンド:` と表示され、その行を実行しても導入は進まない。止まり方ごとの次の操作は [SETUP_AGENT.md の「0. エージェントへの実行契約」](SETUP_AGENT.md#0-エージェントへの実行契約最初に読むこと)にある。`~/.mcs` の中のファイルは削除・編集しない |
+| 上の状態で、前回の導入コマンド（`install.sh`）が途中で止まっている（`~/.mcs` フォルダーや前回取得した checkout が残っている） | 新しく clone しない。前回と同じ checkout で、同じ導入コマンドを同じ引数で再実行する。一時フォルダから `scripts/install_local.py` で導入していた場合は、同じコマンドをもう一度実行し、`続きを行うコマンド:` が表示されたら、表示された1行をそのまま実行する。`--dry-run` などの確認だけの指定を付けて実行した場合は `導入先で確認だけを行うコマンド:` と表示され、その行を実行しても導入は進まない。止まり方ごとの次の操作は [SETUP_AGENT.md の「0. エージェントへの実行契約」](SETUP_AGENT.md#0-エージェントへの実行契約最初に読むこと)にある。`~/.mcs` の中のファイルは削除・編集しない |
 | 設定ファイルはあるが初期設定が未完了 | 既存の checkout と導入状況を確認し、ソフトの準備が完了していれば [SETUP_AGENT.md](SETUP_AGENT.md) の初期設定から再開する。設定ファイルの存在だけで導入完了とは判断しない |
 | 既存環境の更新・復旧 | [UPGRADE_AGENT.md](UPGRADE_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/UPGRADE_AGENT.md)）。checkout は `repo_path` の場所（`--no-recovery` で導入して無い場合は [§1](UPGRADE_AGENT.md#1-対象と-python-の特定) の手順で特定）を使い、新しく clone しない |
 | 更新が途中で止まった・`mcs/ops/mcs_update.py status` の `applying` が `null` でない | [UPGRADE_AGENT.md §7 失敗時・巻戻し](UPGRADE_AGENT.md#7-失敗時巻戻し) |

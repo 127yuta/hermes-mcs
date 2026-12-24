@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 
 import pytest
@@ -153,7 +154,8 @@ def test_resume_command_keeps_read_only_mode_and_relative_hermes_location(home, 
     _git(source, "commit", "-qam", "a newer version")
     monkeypatch.chdir(home)
     monkeypatch.setenv("MCS_ROOT", ".mcs")
-    args = (["--dry-run"] if flag == "--dry-run" else []) + ["--mode", "hermes", "relative 'work' folder"]
+    location = "relative 'work' folder (合成) $HOME" + "\\\\end\\"
+    args = (["--dry-run"] if flag == "--dry-run" else []) + ["--mode", "hermes", location]
     if flag and flag != "--dry-run":
         args.append(flag)
     assert install_local.main(["--dest", str(dest), *args], source=str(source)) == 2
@@ -161,6 +163,12 @@ def test_resume_command_keeps_read_only_mode_and_relative_hermes_location(home, 
     err = capsys.readouterr().err
     assert ("確認だけ" in err) == bool(flag)
     command, = [row for row in err.splitlines() if row.startswith("  ") and "install.sh" in row]
+    # The user's outer shell need only run a command, not parse a POSIX subshell.
+    shell, option, script, name, checkout, *forwarded = shlex.split(command)
+    assert (shell, option, name) == ("sh", "-c", "sh")
+    assert checkout == str(dest.resolve()) and forwarded == args
+    assert checkout not in script and location not in script
+    assert shlex.quote(location) not in command  # a trailing backslash must not escape the closing quote in fish
     subprocess.run(["sh", "-c", command], cwd=home, check=True)
     cwd, data_root, *received = _ran(home)
     assert Path(cwd).resolve() == dest.resolve()
