@@ -8,22 +8,17 @@ on:
     workflows: [release-publish]
     types: [completed]
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/careboard-demo.yml
-      - scripts/development/careboard_demo/**
 
 permissions:
   contents: read
 
 concurrency:
-  group: careboard-demo-${{ github.event.pull_request.number || 'pages' }}
+  group: careboard-demo-pages
   cancel-in-progress: false
 
 jobs:
   build:
     if: >-
-      github.event_name == 'pull_request' ||
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
       (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
@@ -33,99 +28,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || github.event.repository.default_branch }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      - uses: ./.github/actions/careboard-prepare
+        id: prepare
         with:
-          # Keep the ZIP and gzip implementation fixed for comparable per-asset digests.
-          python-version: "3.14.11"
-      - name: Check the compression runtime
-        run: |
-          python3 -IB - <<'PY'
-          import platform, zlib
-          print("CPython", platform.python_version(), "zlib", zlib.ZLIB_RUNTIME_VERSION)
-          if zlib.ZLIB_RUNTIME_VERSION != "1.3.1":
-              raise SystemExit("Review archive and map reproducibility before changing the zlib version")
-          PY
-      - name: Resolve latest stable release, including on a rerun
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          result=$(python3 ci/published_release.py)
-          [[ $result =~ ^tag=(v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "Expected a stable release"; exit 1; }
-          tag=${BASH_REMATCH[1]}
-          git fetch --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Install pinned browser test dependencies
-        working-directory: scripts/development/careboard_demo
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Build with fictional records and exercise the board in Chrome
-        if: github.event_name != 'pull_request'
-        env:
-          TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          set -euo pipefail
-          demo=scripts/development/careboard_demo
-          python3 -IB "$demo/build.py" --tag "$TAG" --output "$RUNNER_TEMP/site"
-          # Oversize alone holds Cloudflare delivery, not the existing Pages publication.
-          python3 -IB "$demo/inspect_artifact.py" "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/site-inventory.json"
-          node "$demo/smoke.mjs" "$RUNNER_TEMP/site"
-          cat "$RUNNER_TEMP/site/version.json"
-      - name: Measure the stable release and PR merge candidate separately
-        id: measure
-        if: github.event_name == 'pull_request'
-        env:
-          TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          set -euo pipefail
-          demo=scripts/development/careboard_demo
-          reports="$RUNNER_TEMP/careboard-reports"
-          mkdir "$reports"
-          failed=0
-          node --test "$demo"/measure_*.test.mjs || failed=1
-          # Never stage either candidate in the directory uploaded to Pages.
-          for variant in stable head; do
-            tag="$TAG"
-            if [[ "$variant" == head ]]; then tag=HEAD; fi
-            site="$RUNNER_TEMP/site-$variant"
-            prefix="$reports/$variant"
-            if ! python3 -IB "$demo/build.py" --tag "$tag" --output "$site" --timings "$prefix-build.json"; then
-              failed=1
-              continue
-            fi
-            python3 -IB "$demo/inspect_artifact.py" "$site" --output "$prefix-artifact.json" || failed=1
-            # The isolated smoke intercepts requests. Only the separate HTTP run measures transfers.
-            smoke_exit=0
-            http_exit=0
-            start=$SECONDS
-            node "$demo/smoke.mjs" "$site" || smoke_exit=$?
-            smoke_time=$((SECONDS - start))
-            start=$SECONDS
-            node "$demo/smoke.mjs" "$site" --measure "$prefix-browser.json" --trials 1 || http_exit=$?
-            http_time=$((SECONDS - start))
-            printf '{"schema":1,"smoke_seconds":%d,"smoke_exit":%d,"http_seconds":%d,"http_exit":%d}\n' \
-              "$smoke_time" "$smoke_exit" "$http_time" "$http_exit" > "$prefix-chrome.json"
-            echo "$variant Chrome: isolated smoke ${smoke_time}s (exit $smoke_exit), HTTP ${http_time}s (exit $http_exit)"
-            if ((smoke_exit || http_exit)); then failed=1; fi
-          done
-          exit "$failed"
-      - name: Keep PR measurements only
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.measure.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+          level: pages
+      - uses: ./.github/actions/careboard-run
         with:
-          name: careboard-baseline-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/careboard-reports/*.json
-          retention-days: 7
-          if-no-files-found: error
+          level: pages
+          tag: ${{ steps.prepare.outputs.tag }}
+      # Only the stable, independently rebuilt site reaches Pages. Cloudflare has a separate size limit.
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
-        if: github.event_name != 'pull_request'
         with:
-          path: ${{ runner.temp }}/site
+          path: ${{ runner.temp }}/site-stable
 
   deploy:
-    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 12

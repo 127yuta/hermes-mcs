@@ -334,7 +334,19 @@ def test_merge_is_bound_to_the_fresh_head_and_uses_merge_commit():
     merge_calls = [call for call in api.calls if call[0] == "PUT"]
     assert result["action"] == "merged"
     assert merge_calls[0][2] == {"sha": HEAD, "merge_method": "merge"}
-    assert _dispatches(api) == [("main-sync.yml", {"ref": DEFAULT_BRANCH}), ("main-check.yml", {"ref": DEFAULT_BRANCH})]
+    assert _dispatches(api) == [("main-sync.yml", {"ref": DEFAULT_BRANCH}), ("main-check.yml", {"ref": DEFAULT_BRANCH}),
+                                ("careboard-check.yml", {"ref": DEFAULT_BRANCH, "inputs": {"merged_main": "true"}})]
+
+
+def test_optional_careboard_dispatch_failure_does_not_change_the_main_reports(capsys):
+    api = StubAPI()
+    add_merge_evidence(api, make_pr())
+    api.refused_dispatches = {"careboard-check.yml"}
+    result = merge_pr(api, REPO, DEFAULT_BRANCH, 1)
+    assert (result["action"], result["dispatched"]) == ("merged", ["main-sync", "main-check"])
+    assert "reason" not in result
+    assert "independent care-board check" in capsys.readouterr().err
+    assert not any(path.endswith("/comments") for method, path, _ in api.calls if method == "POST")
 
 
 @pytest.mark.parametrize("refused, started", [
@@ -345,7 +357,7 @@ def test_a_refused_dispatch_is_reported_and_does_not_keep_the_other_from_startin
     api.refused_dispatches = {f"{name}.yml" for name in refused}
     result = merge_pr(api, REPO, DEFAULT_BRANCH, 1)
     assert (result["action"], result["dispatched"]) == ("merged", started)
-    assert [name for name, _ in _dispatches(api)] == ["main-sync.yml", "main-check.yml"]
+    assert [name for name, _ in _dispatches(api)] == ["main-sync.yml", "main-check.yml", "careboard-check.yml"]
     comments = [comment["body"] for comment in api.list_data[_repo_path(REPO, "issues/1/comments")]]
     assert len(comments) == len(refused)
     for name, comment in zip(refused, comments):

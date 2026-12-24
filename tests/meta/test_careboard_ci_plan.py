@@ -28,7 +28,7 @@ def request(action="synchronize", *, full=False, fork=False):
 def successful(sha, trigger="push", run_id=13):
     return dict(id=run_id, event=trigger, head_repository=dict(full_name=REPO), head_branch="main",
                 head_sha=sha, conclusion="success", path=".github/workflows/careboard-check.yml",
-                display_title=f"careboard-pr-42-{HEAD}")
+                display_title=f"careboard-main-{sha}" if trigger == "push" else f"careboard-pr-42-{HEAD}")
 
 
 def history(*proofs, event="pull_request"):
@@ -111,16 +111,21 @@ class CheckPlanTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checks.plan({}, env(trigger), api=self.empty, diff=self.diff)
 
-    def test_main_check_dispatch_requires_matching_origin_and_never_uses_success_on_another_sha(self):
-        upstream = successful(MERGE, "workflow_dispatch")
-        runs = Mock(return_value=dict(workflow_runs=[successful(BASE)]))
-        args = dict(api=runs, diff=self.diff)
-        result = checks.plan(dict(workflow_run=upstream), env("workflow_run"), **args)
-        self.assertEqual((result["candidate"], result["base"]), (MERGE, BASE))
-        for change in (dict(event="push"), dict(head_branch="feature"), dict(head_sha=OLD),
-                       dict(head_repository=dict(full_name="fork/board"))):
+    def test_bot_merge_dispatch_and_push_share_only_successful_main_checkpoints(self):
+        earlier = successful(BASE)
+        manual = successful(OLD, "workflow_dispatch", run_id=21)
+        merged = dict(successful(HEAD, "workflow_dispatch", run_id=17), display_title=f"careboard-main-{HEAD}")
+        runs = Mock(return_value=dict(workflow_runs=[manual, merged, earlier]))
+        event = dict(inputs=dict(merged_main="true"))
+        context = env("workflow_dispatch", MERGE, "refs/heads/main")
+        for trigger, payload in (("workflow_dispatch", event), ("push", {})):
+            result = checks.plan(payload, dict(context, GITHUB_EVENT_NAME=trigger), api=runs, diff=self.diff)
+            self.assertEqual((result["candidate"], result["base"], result["level"]), (MERGE, HEAD, "smoke"))
+        for change in (dict(GITHUB_REF="refs/heads/feature"), dict(GITHUB_SHA=OLD)):
             with self.assertRaises(ValueError):
-                checks.plan(dict(workflow_run=dict(upstream, **change)), env("workflow_run"), **args)
+                checks.plan(event, dict(context, **change), api=runs, diff=self.diff)
+        with self.assertRaises(ValueError):
+            checks.plan(dict(inputs=dict(merged_main="true", pr_number="42")), context, api=runs, diff=self.diff)
 
     def test_scheduled_and_manual_runs_are_full_without_history(self):
         self.diff.return_value = []
