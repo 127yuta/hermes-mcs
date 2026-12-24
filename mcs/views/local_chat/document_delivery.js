@@ -26,19 +26,31 @@ const outputBody = version => ({id: version.document_id, confirmed_version: vers
 
 // 「印刷内容を確認」: reads the latest confirmed version, shows all of it, records the output and opens the paper of
 // exactly the version recorded. A version that changed in between is not printed.
-function documentPrint(record, {load, read = params => api("hc/document-version", params)}) {
-  const action = recordActions("文書の出力", load);
-  const print = el("button", "印刷内容を確認", "button", {type: "button"});
-  const prepare = documentReview.single(record, action, print);
-  print.onclick = () => action.submit(async () => {
+function documentPrint(record, {closed, read = params => api("hc/document-version", params)} = {}) {
+  const readVersion = async () => {
     const {record: version} = await read({id: record.document_id});
-    if (!documentVersionOf(record, version) || version.current !== true) return {notice: DOCUMENT_CHANGED, stale: true};
+    return documentVersionOf(record, version) && version.current === true ? version : null;
+  };
+  const action = recordActions("文書の出力", async () => {
+    if (!await refresh()) return;
+    action.controls.disabled = false;
+    action.message.replaceChildren();
+    print.focus();
+  });
+  const print = el("button", "印刷内容を確認", "button", {type: "button"});
+  const {prepare, refresh} = documentReview.single(record, action, print, readVersion);
+  print.onclick = () => action.submit(async () => {
+    const version = await readVersion();
+    if (!version) return {notice: DOCUMENT_CHANGED, stale: true};
     return prepare(version, {op: "document.output", body: outputBody(version),
       review: {title: "この内容を印刷しますか", fields: documentFacts(version), controls: [documentPaper(version)],
         description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"},
       progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
       verify: ({record: printed}) => documentPrinted(version, printed),
-      onResult: ({record: printed}) => {showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));}});
+      onResult: ({record: printed}) => {
+        const sheet = showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));
+        if (closed) sheet?.addEventListener?.("close", () => closed());
+      }});
   }, {guard: patientWriteGuard(record.patient_id)});
   action.controls.append(print, el("p", DOCUMENT_PRINT_NOTE, "hc-quiet"));
   return action.box;
@@ -78,12 +90,17 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
 // Method names and the note limit come with the list, so the screen keeps no table of its own. The form records
 // against the latest confirmed version (api/hc/document-version): its heading, not the draft being corrected, names
 // the recipient that was handed the paper. The form is made once and keeps its input while the list reads again.
-function documentProvisions(record, {read = api} = {}) {
+function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
   const list = el("div", null, "document-provision-items", {tabIndex: -1});
   const holder = el("div");
   const box = el("section", null, "document-provisions", {"aria-label": "提供の記録"}, el("h5", "提供の記録"), list, holder);
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  let form = null;
+  let form = kept;
+  // Rebind even a pending submission to the new list, before either read can finish.
+  if (form) {
+    form.refresh = refresh;
+    holder.append(form);
+  }
   const readVersion = async () => {
     const {record: version} = await read("hc/document-version", {id: record.document_id});
     if (!documentVersionOf(record, version) || version.current !== true) throw new Error("確定版を照合できませんでした。");
@@ -94,7 +111,7 @@ function documentProvisions(record, {read = api} = {}) {
     if (!form) list.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     let data, version;
     try {
-      [data, version] = await Promise.all([read("hc/document-provisions", {id: record.document_id}), readVersion()]);
+      [data, version] = await Promise.all([read("hc/document-provisions", {id: record.document_id}), readVersion().catch(() => null)]);
       if (!current()) return;
       if (!Array.isArray(data?.provisions) || !data.methods || typeof data.methods !== "object" ||
           data.provisions.some(row => row.document_id !== record.document_id)) {
@@ -104,15 +121,21 @@ function documentProvisions(record, {read = api} = {}) {
       if (current()) list.replaceChildren(readProblem("提供の記録を読み込めませんでした。", error, () => refresh()));
       return;
     }
-    const rows = data.provisions.map(row => documentProvisionRow(row, data, box, () => refresh({focus: true}), record.patient_id));
+    const rows = data.provisions.map(row => documentProvisionRow(row, data, box, () => {
+      onChanged?.();
+      return refresh({focus: true});
+    }, record.patient_id));
     list.replaceChildren(rows.length ? el("ul", null, "document-provision-list", rows) : el("p", "提供の記録はまだありません。", "hc-quiet"));
-    if (!version.header?.recipient) {
+    if (!version) {
+      list.append(readProblem("提供する確定版を照合できませんでした。", null, () => refresh()));
+    } else if (!version.header?.recipient) {
       form = null;
       holder.replaceChildren(el("p", "宛先の無い文書は、提供の記録を残せません。", "hc-quiet"));
     } else if (!form) {
-      form = documentProvisionForm(record, version, data, {readVersion, refresh});
+      form = documentProvisionForm(record, version, data, {readVersion, onChanged});
+      form.refresh = refresh;
       holder.replaceChildren(form);
-    } else form.retarget(version, {tell: true});
+    } else form.retarget(version);
     if (focus) list.focus();
   }
   refresh();
@@ -151,11 +174,12 @@ function documentProvisionRow(row, data, owner, refresh, patientId) {
 }
 const DOCUMENT_VERSION_MOVED = "文書の確定版が変わりました。表示した版と宛先を確かめてから、もう一度「記録内容を確認」を押してください。" +
   "入力はそのまま残しています。";
-function documentProvisionForm(record, version, data, {readVersion, refresh}) {
+function documentProvisionForm(record, version, data, {readVersion, onChanged}) {
   const root = el("details", null, "document-provision-sheet", el("summary", "提供したことを記録"));
   const form = el("form", null, "document-provision-form", {noValidate: true});
   const issues = formProblems(form);
   let target = version;
+  const notice = el("p", "", "hc-caution", {role: "status", tabIndex: -1, hidden: true});
   const about = el("p", "", "hc-quiet");
   const describe = () => {
     const recipient = target.header?.recipient;
@@ -164,28 +188,29 @@ function documentProvisionForm(record, version, data, {readVersion, refresh}) {
   };
   // Another confirmed version becomes the target and is told; the input stays as typed. A draft saved while the
   // document is being corrected moves only the document's version, which is taken over silently.
-  const retarget = (next, {tell = false} = {}) => {
+  const retarget = next => {
     const moved = next.confirmed_version !== target.confirmed_version || next.digest !== target.digest;
     target = next;
     describe();
-    if (moved && tell) action.message.textContent = DOCUMENT_VERSION_MOVED;
+    if (moved) {notice.hidden = false; notice.textContent = DOCUMENT_VERSION_MOVED;}
     return moved;
   };
   // After a save, and from 「画面を読み直す」 after a refusal: the confirmed version is read again and the controls come back.
   // The focus moves to the list, where the record just made now stands; when another version became the target, it
   // stays on the notice that says so, next to the form to check again.
   const action = recordActions("提供の記録", async () => {
-    const moved = retarget(await readVersion(), {tell: true});
+    onChanged?.();
+    const moved = retarget(await readVersion());
     action.controls.disabled = false;
-    await refresh({focus: !moved});
-    if (moved) action.message.focus();
+    await root.refresh({focus: !moved});
+    if (moved) notice.focus();
   });
   const method = el("select", null, "", {name: "method"});
   for (const [code, text] of [["", "方法を選ぶ"], ...Object.entries(data.methods)]) method.append(el("option", text, "", {value: code}));
   const date = el("input", null, "", {type: "date", name: "provided_on", max: siteToday(), value: siteToday()});
   const note = el("textarea", null, "", {name: "note", rows: 2, maxLength: data.note_limit});
   describe();
-  action.controls.append(about,
+  action.controls.append(about, notice,
     el("div", null, "output-filters", reviewField("方法（必須）", method), reviewField("渡した日（必須）", date)),
     reviewField(`メモ（任意・${data.note_limit}字まで）`, note, "病状や薬の名前は書かないでください。"),
     el("button", "記録内容を確認", "button button-primary", {type: "submit"}));
@@ -193,6 +218,8 @@ function documentProvisionForm(record, version, data, {readVersion, refresh}) {
   const reset = guardForm(form, "提供の記録");
   // A recorded provision empties the form, so the same handing over is not recorded twice by accident.
   const cleared = () => {
+    notice.hidden = true;
+    notice.textContent = "";
     method.value = "";
     note.value = "";
     date.value = siteToday();
@@ -209,11 +236,12 @@ function documentProvisionForm(record, version, data, {readVersion, refresh}) {
     if (issues.show(problems)) return;
     const values = {method: method.value, provided_on: date.value, note: note.value.trim()};
     return action.submit(async () => {
-      if (retarget(await readVersion())) return {notice: DOCUMENT_VERSION_MOVED};
+      if (retarget(await readVersion())) return {notice: "提供の記録はまだ保存していません。"};
       const sent = target;
       return {op: "document.provided",
         body: {id: record.document_id, confirmed_version: sent.confirmed_version, expected_version: sent.version, values},
-        review: {title: "提供したことを記録しますか", fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
+        review: {title: !notice.hidden ? `新しい確定 第${sent.confirmed_version}版の提供として記録しますか` : "提供したことを記録しますか",
+          fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
           ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
         description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
         failure: documentProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
@@ -284,8 +312,8 @@ function documentEarlierVersion(record, item, read) {
 
 // What a confirmed document offers below the editor: printing its latest confirmed version, the provisions, and the
 // earlier versions to read once there is more than one.
-function documentDelivery(record, {load}) {
+function documentDelivery(record, {kept, onChanged} = {}) {
   return el("section", null, "document-delivery", {"aria-label": "出力と提供"}, el("h4", "出力と提供"),
-    documentPrint(record, {load}), documentProvisions(record),
+    documentPrint(record, {closed: onChanged}), documentProvisions(record, {kept, onChanged}),
     ...(record.confirmed_version > 1 ? [documentEarlierVersions(record)] : []));
 }

@@ -114,14 +114,14 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   // A provision being typed or sent lives in its own form. It is taken out before the editor shows 「読み込んでいます」
   // and put back after the read, failed or not; the part reads the confirmed version again when it sends, so it never
   // records against what the redraw replaced.
-  const typingDelivery = () => {
-    const typing = box.querySelector(".document-delivery");
+  const typingProvision = () => {
+    const typing = box.querySelector(".document-provision-sheet");
     return typing && (hasEditors(typing) || typing.querySelector("form[aria-busy]")) ? typing : null;
   };
   async function load({focus = null, suggestion = null} = {}) {
     actor = hc.actor;
     const current = reads.begin(() => box.isConnected && hc.actor === actor && hc.patient === patientId).current;
-    const kept = typingDelivery();
+    const kept = typingProvision();
     box.replaceChildren(el("p", "文書を読み込んでいます…", "hc-quiet", {role: "status"}), ...(kept ? [kept] : []));
     let record;
     try {
@@ -140,11 +140,8 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     return load(options);
   };
   function draw(record, focus, {kept, suggestion}) {
-    const parts = documentEditorParts(record, {load: changed, suggestion, readFresh: () => read({id: documentId}), belongs, here});
-    if (kept) {
-      const at = parts.nodes.findIndex(node => node.className === "document-delivery");
-      if (at >= 0) parts.nodes[at] = kept; else parts.nodes.push(kept);
-    }
+    const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion,
+      readFresh: () => read({id: documentId}), belongs, here});
     box.replaceChildren(...parts.nodes);
     if (focus === "heading") parts.heading.focus();
     else if (focus === "save") parts.save?.focus();
@@ -158,7 +155,7 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   return box;
 }
 
-function documentEditorParts(record, {load, suggestion, readFresh, belongs, here = () => true}) {
+function documentEditorParts(record, {load, onChanged, kept, suggestion, readFresh, belongs, here = () => true}) {
   const editable = EDITABLE_DOCUMENT.includes(record.status);
   const heading = el("h3", documentTitle(record), "", {tabIndex: -1});
   const patient = record.header?.patient?.name || "";
@@ -248,8 +245,8 @@ function documentEditorParts(record, {load, suggestion, readFresh, belongs, here
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
   if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
-    nodes.push(documentDelivery(record, {load: () => load()}));
-  }
+    nodes.push(documentDelivery(record, {kept, onChanged}));
+  } else if (kept) nodes.push(kept);
   return {nodes, heading, save};
 }
 

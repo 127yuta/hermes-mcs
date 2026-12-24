@@ -1010,6 +1010,114 @@ async function checkEditorKeepsProvisionInputAcrossReads() {
   });
 }
 
+// Confirming a correction keeps only the provision input. Every surrounding part now describes the new edition.
+async function checkProvisionFollowsConfirmation() {
+  await withDelivery(async h => {
+    let doc = synthetic({status: "correcting", confirmed_version: 1, version: 4});
+    let changed = 0, provided = false;
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version({...doc, header: {recipient: {organization: "合成 居宅"}}})});
+    h.routes["hc/document-review"] = params => ({issues: [], notices: ["合成の点検" + params.confirmed_version], digest: "a".repeat(64)});
+    h.routes["hc/document-versions"] = () => ({versions: [{confirmed_version: 1, current: false, confirmed_at: 1781049600}]});
+    h.routes["hc/document-provisions"] = () => ({methods: {fax: "FAX"}, note_limit: 200, provisions: doc.confirmed_version === 1 ? [] :
+      [{provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11",
+        note: provided ? "合成の記録済み" : "合成の旧版の記録", reversed: false, superseded: true}]});
+    h.write = async op => {
+      if (op === "document.confirm") doc = {...doc, version: 5, status: "confirmed", confirmed_version: 2};
+      if (op === "document.provided") provided = true;
+      return {record: doc};
+    };
+    const box = run("documentEditor")(12, {patientId: 3, onChanged: () => changed++});
+    document.body.append(box);
+    await settle();
+    const form = box.querySelector(".document-provision-form");
+    named(form, "method").value = "fax";
+    named(form, "note").value = "合成の書きかけ";
+    form.listeners.input({target: named(form, "note")});
+    await button(box, "確定する").onclick();
+    await settle();
+    assert.equal(box.querySelector(".document-provision-form"), form);
+    assert.equal(named(form, "note").value, "合成の書きかけ");
+    assert.match(content(form), /文書の確定版が変わりました/);
+    assert.match(content(box.querySelector(".document-delivery")), /合成の点検2[\s\S]*合成の旧版の記録[\s\S]*第1版（/);
+    h.review = () => false;
+    await form.onsubmit({preventDefault() {}});
+    assert.match(h.reviews.at(-1).title, /第2版/);
+    assert.equal(h.posts.length, 1, "the changed target must be accepted");
+    h.review = () => true;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.at(-1)[1].confirmed_version, 2);
+    assert.match(content(box), /合成の記録済み/);
+    assert.equal(changed, 2);
+    await button(box, "この記録を打ち消す").onclick();
+    assert.equal(changed, 3);
+    const preview = document.createElement("section");
+    sandbox.showPrintPreview = () => preview;
+    h.write = async () => ({record: {...h.routes["hc/document-version"]().record, output_id: 9}});
+    await button(box, "印刷内容を確認").onclick();
+    assert.equal(changed, 3);
+    preview.dispatchEvent({type: "close"});
+    assert.equal(changed, 4);
+    box.remove();
+  });
+}
+
+async function checkPendingProvisionRefreshesNewList() {
+  await withDelivery(async h => {
+    let doc = synthetic({status: "correcting", confirmed_version: 1, version: 4});
+    const header = {recipient: {organization: "合成 居宅"}};
+    let finish, recorded = false;
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version({...doc, header})});
+    h.routes["hc/document-provisions"] = () => ({methods: {fax: "FAX"}, note_limit: 200, provisions: recorded ?
+      [{provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11"}] : []});
+    h.write = async op => {
+      if (op === "document.provided") {
+        await new Promise(resolve => {finish = resolve;});
+        recorded = true;
+      } else doc = {...doc, version: 5};
+      return {record: doc};
+    };
+    const box = await open(h);
+    const form = box.querySelector(".document-provision-form");
+    named(form, "method").value = "fax";
+    const pending = form.onsubmit({preventDefault() {}});
+    await settle();
+    type(box, "observed", "合成の訂正");
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.equal(box.querySelector(".document-provision-form"), form);
+    finish();
+    await pending;
+    assert.match(content(box.querySelector(".document-provision-items")), /FAX ・ 確定 第1版/);
+    assert.equal(named(form, "method").value, "");
+    box.remove();
+  });
+}
+
+async function checkCorrectionSurvivesPrintReadBack() {
+  await withDelivery(async h => {
+    const doc = synthetic({status: "correcting", confirmed_version: 1, version: 4, values: {observed: "下書き10mg"}});
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version({values: {observed: "確定の10mg"}})});
+    h.routes["hc/document-review"] = () => ({issues: [{kind: "amount", item: "observed", found: "10mg", start: 3, end: 7,
+      against: "5mg"}], notices: [], digest: "a".repeat(64)});
+    h.write = async () => {throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});};
+    const box = await open(h);
+    const output = box.querySelector(".document-delivery");
+    assert.match(content(output), /確定の/);
+    assert.doesNotMatch(content(output), /下書き10mg|下書き\s+10mg/);
+    type(box, "observed", "合成の未保存の訂正");
+    await button(box, "印刷内容を確認").onclick();
+    await button(output, "画面を読み直す").onclick();
+    assert.equal(named(box, "observed").value, "合成の未保存の訂正");
+    assert.equal(run("hasEditors")(box), true);
+    assert.equal(h.posts.length, 1);
+    type(box, "observed", doc.values.observed);
+    box.remove();
+  });
+}
+
 // The patient shown changes while input is kept (a change of the assignment keeps it): saving, confirming, making the
 // draft again, withdrawing and correcting send nothing, and the input stays.
 async function checkEditorStopsWritesForAnotherPatient() {
@@ -1178,8 +1286,7 @@ async function checkDocumentListOpensTheEditor() {
 }
 
 // What the editor changes reaches the list beside it: after confirming and after starting a correction the list reads
-// again and the row shows the new stage. A provision does not change the row (the list names no provision), so it
-// does not read the list again.
+// again and the row shows the new stage. The visit report list also follows output and provision changes.
 async function checkDocumentListFollowsTheEditor() {
   await withList(async h => {
     const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
@@ -1921,6 +2028,9 @@ module.exports = [
   each(checkDocumentBundlePrint),
   each(checkDocumentProvisions),
   each(checkEditorKeepsProvisionInputAcrossReads),
+  each(checkProvisionFollowsConfirmation),
+  each(checkPendingProvisionRefreshesNewList),
+  each(checkCorrectionSurvivesPrintReadBack),
   each(checkEditorStopsWritesForAnotherPatient),
   each(checkEarlierVersionsAreReadOnly),
 ];
