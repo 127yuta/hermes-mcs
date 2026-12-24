@@ -120,6 +120,13 @@ def test_a_local_restart_redoes_an_unproven_cached_chunk(cloud):
         led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
                        (json.dumps(meta), chunks[0]['artifact_id']))
 
+    def real_gate(mid):
+        # The production gate itself: the unproven local-model row refuses the
+        # fallback, and it keeps refusing after the restart (the rows accumulate).
+        import semantic_job_processor
+        return semantic_job_processor.local_fallback_allowed(led.db, 1, mid, bundle['source_fingerprint'])
+    assert real_gate(2) is False
+
     _member_reservation(led, cfg, job, 'synthetic member prompt', age=STALE_AGE)
     with pytest.raises(runtime.LLMNotSent, match='cloud_fallback_unavailable'):
         _chat(led, cfg, job, 'synthetic member prompt', lambda p, timeout=None: '{"facts": []}', True)
@@ -134,7 +141,7 @@ def test_a_local_restart_redoes_an_unproven_cached_chunk(cloud):
     with transport.inference_targets('synthetic-gen'), legacy_cloud_routes():
         with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
                                          local_fallback=answer,
-                                         fallback_current=lambda mid: False) as chat:
+                                         fallback_current=real_gate) as chat:
             transport.set_inference_target(2)
             result = semantic_extraction.extract_facts_v2(
                 chat, member, ledger=led, project_id=1,

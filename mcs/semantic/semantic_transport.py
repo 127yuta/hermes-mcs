@@ -494,9 +494,10 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # reservation must never take the job-level local switch — its unit
         # still needs recovery or a hold. An alien reservation on the same
         # thread stays a send guard only and never forbids this target's local.
-        reserved = cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog",
-                                                           project_id=job["project_id"], target_id=mid,
-                                                           identity=current_unit_identity(mid))
+        reserved = cloud_request_guard.owns_member_request(
+            ledger.db, route="semantic_backlog", project_id=job["project_id"], target_id=mid,
+            identity=current_unit_identity(mid),
+            ignore_quality_repair=_inference_purpose.get() == 'backlog')
         decision = cloud_request_guard.owned_unit_decision(
             cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
             off_reason=cloud_loss if reserved else None, progress=True, history=True)
@@ -515,7 +516,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # Input-wide abandonment is for the base backlog chunks. A quality
         # repair is an optional refinement of a completed input, so its refusal
         # must not retire the otherwise usable paid base receipts.
+        target = _inference_target.get()
         return (_inference_purpose.get() == 'backlog'
+                and target is not None and target[1] == 'facts'
                 and fallback_current is not None and not fallback_current(mid))
 
     def member_unbound(mid):
@@ -537,7 +540,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     def member_dispatch():
         mid = target_id()
-        if local_fallback is not None and restart_ready(mid):
+        if local_fallback is not None and prefix_refused(mid) and restart_ready(mid):
             restart_selected.add(switch_key(mid))
             _job_model.set(None)
             return
@@ -658,9 +661,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 possibly_sent_targets.add(provider.message_id)
             # An account stop or terminal cloud loss ends a request only for a member a
             # local lane can take over; judged as it stands once the request ended.
+            restart_input = prefix_refused(provider.message_id)
             ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
-                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before, for_restart=True),
-                restart_input=prefix_refused(provider.message_id))
+                provider, local_admits=lambda: local_open(
+                    provider.message_id, sent=held_before, for_restart=restart_input),
+                restart_input=restart_input)
             if ended:
                 # The member's own paid history ended this request for good (missing past
                 # the stale threshold, or a failure never sent again): its rows now carry
@@ -721,9 +726,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
+                restart_input = prefix_refused(provider.message_id)
                 if (owned and local_fallback is not None and cloud_inference.supersede_refused(
-                        provider, local_admits=lambda: local_open(provider.message_id, for_restart=True),
-                        restart_input=prefix_refused(provider.message_id))):
+                        provider, local_admits=lambda: local_open(
+                            provider.message_id, for_restart=restart_input),
+                        restart_input=restart_input)):
                     # An account stop or terminal cloud loss ends the member's own requests
                     # with superseded_local receipts and local work answers.
                     # A member local work cannot take over (a kept cloud chunk, another live

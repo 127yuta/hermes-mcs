@@ -15,7 +15,7 @@ import cloud_circuit
 import semantic_runtime as runtime
 import semantic_transport as transport
 from anthropic_client import AnthropicError
-from semantic_cloud_testkit import cloud as cloud, direct, rows
+from semantic_cloud_testkit import cloud as cloud, direct, rows, summary_receipt
 from test_cloud_response_recovery import legacy_cloud_routes
 from test_semantic_cloud import _member_targets
 
@@ -405,6 +405,247 @@ def test_an_already_partly_superseded_input_finishes_the_restart(cloud):
     restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
     assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
     assert len(calls) == 2
+
+
+def _rewrite_reservation(led, index, change):
+    reservations = led.db.execute(
+        "SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_reserve' ORDER BY artifact_id").fetchall()
+    meta = json.loads(reservations[index]['meta'])
+    change(meta)
+    bound_results = [row for row in rows(led, 'cloud_usage_result')
+                     if json.loads(row['meta']).get('reservation_id') == meta['reservation_id']]
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                       (json.dumps(meta), reservations[index]['artifact_id']))
+        for row in bound_results:
+            result = json.loads(row['meta'])
+            for key in ('unit_key', 'logical_unit_fp', 'input_binding'):
+                if key in meta:
+                    result[key] = meta[key]
+                else:
+                    result.pop(key, None)
+            led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                           (json.dumps(result), row['artifact_id']))
+
+
+def _previous_attempt(meta):
+    """Rewrite one receipt as the re-execution before this attempt wrote it: a real
+    retry changes the generation-bound unit key, the owner generation and every
+    derived digest together, so only the generation-blind input identity survives."""
+    import mcs_util
+    owner = dict(meta['owner'])
+    owner['semantic_generation'] = 'previous-execution'
+    meta['owner'] = owner
+    meta['unit_key'] = meta['unit_key'].rsplit(':', 1)[0] + ':previous-execution'
+    meta['logical_unit_fp'] = mcs_util.payload_hash({
+        'target': meta['logical_target_id'], 'source': owner['semantic_source'],
+        'generation': owner['semantic_generation'], 'phase': owner['semantic_phase']})
+    # The scope-bound digest cannot survive a different owner generation unchanged.
+    meta['input_binding'] = mcs_util.payload_hash(owner)
+
+
+@pytest.mark.parametrize('mutation', ['unit_key', 'input_binding', 'execution_generation'])
+def test_the_input_restart_reaches_siblings_outside_the_current_attempt(cloud, mutation):
+    """The member's ownership verdict is generation-blind. Ending only the current
+    job attempt's rows would leave an older or pre-input-binding sibling owning the
+    member forever, so the restart sweep uses the same verified raw-input identity."""
+    import mcs_util
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(first) == 2 and all(item[0] == 'returned' for item in first)
+
+    if mutation == 'unit_key':
+        def change(meta):
+            meta['unit_key'] += ':previous-attempt'
+    elif mutation == 'input_binding':
+        def change(meta):
+            meta.pop('input_binding', None)
+    else:
+        def change(meta):
+            _previous_attempt(meta)
+    _rewrite_reservation(led, 0, change)
+    _lose_chunk_result(led, 1, aged=True)
+
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 2
+    assert {row['supersede_reason'] for row in dispositions} == {
+        'result_missing_stale', 'cloud_input_restart'}
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 2
+
+
+def test_the_restart_sweeps_a_same_prompt_row_of_another_attempt(cloud):
+    """A re-execution reserves the same chunk prompt under a new unit key, so the
+    paid answer of the earlier attempt is not the candidate's own unit. It is the
+    same verified input, though: the sweep must end it instead of tripping over
+    its paid success and leaving the member parked."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(first) == 2 and all(item[0] == 'returned' for item in first)
+    # Chunk two's first paid answer predates this execution, so the send path
+    # (whose matching is generation-aware) buys it again for the retried attempt.
+    _rewrite_reservation(led, 1, _previous_attempt)
+    assert _chunks(led, cfg, job, None, [CHUNK_TWO]) == [('returned', '{"facts": []}')]
+    assert len(rows(led, 'cloud_usage_reserve')) == 3 and len(calls) == 3
+    _lose_chunk_result(led, 2, aged=True)   # the retried send's result never landed
+
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 3, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 3
+    assert {row['supersede_reason'] for row in dispositions} == {
+        'result_missing_stale', 'cloud_input_restart'}
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 3
+
+
+def test_an_account_stop_restarts_the_input_whose_next_chunk_was_never_reserved(cloud):
+    """The stop itself is the proof that the input cannot finish in the cloud: chunk
+    two was never reserved, so no row of its own can trigger the write. The paid
+    sibling's terminal replacement must trigger the sweep instead of writing nothing."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    assert _chunks(led, cfg, job, None, [CHUNK_ONE]) == [('returned', '{"facts": []}')]
+    cloud_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
+    assert _stop(led) == 'payment_required' and len(rows(led, 'cloud_usage_reserve')) == 1
+
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 1, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert [row['supersede_reason'] for row in dispositions] == ['cloud_input_restart']
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 1
+
+
+def test_a_terminal_cloud_loss_restarts_the_input_whose_next_chunk_was_never_reserved(cloud):
+    """The same trigger gap with the cloud period expired instead of an account stop:
+    the fresh chunk's send is refused before reservation, so the sibling sweep must
+    not depend on a row of the chunk that could never be sent."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    assert _chunks(led, cfg, job, None, [CHUNK_ONE]) == [('returned', '{"facts": []}')]
+    cfg['cloud_llm']['until'] = '2000-01-01T00:00:00+00:00'
+
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 1, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert [row['supersede_reason'] for row in dispositions] == ['cloud_input_restart']
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 1
+
+
+def test_an_old_restart_receipt_does_not_preselect_local_without_a_cloud_prefix(cloud, monkeypatch):
+    """A durable restart receipt may release the local path only when the prefix
+    gate still says this input needs restart. Without a refused prefix the ordinary
+    cloud guard must judge the member first instead of the producer depending on
+    which lane happens to select it."""
+    import cloud_inference
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(first) == 2 and all(item[0] == 'returned' for item in first)
+    reservations = led.db.execute(
+        "SELECT meta FROM artifacts WHERE kind='cloud_usage_reserve' ORDER BY artifact_id").fetchall()
+    with led.db:
+        led.db.execute('BEGIN IMMEDIATE')
+        for row in reservations:
+            cloud_usage_record.record_disposition_tx(
+                led, json.loads(row['meta']), 'superseded_local', reason='cloud_input_restart')
+
+    unit_calls = []
+    original = cloud_inference.CloudInferenceUnit.__call__
+
+    def counted(self, *args, **kwargs):
+        unit_calls.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(cloud_inference.CloudInferenceUnit, '__call__', counted)
+    fallback, local = _recording_fallback()
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=lambda mid: True)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(unit_calls) == 1 and len(calls) == 2
+
+
+def test_a_facts_restart_leaves_the_summary_phase_input_outside_the_sweep(cloud):
+    """Facts and summary are separate phase inputs. A facts restart must not retire
+    a settled summary receipt; completed upstream artifacts keep their own provenance."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(first) == 2 and all(item[0] == 'returned' for item in first)
+    base = json.loads(rows(led, 'cloud_usage_reserve')[0]['meta'])
+    owner = dict(base['owner'], semantic_phase='summary')
+    summary_id = summary_receipt(led, owner, 'synthetic summary prompt')
+    _lose_chunk_result(led, 1, aged=True)
+
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [], held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 2
+    assert summary_id not in {row['reservation_id'] for row in dispositions}
+    assert {row['supersede_reason'] for row in dispositions} == {
+        'result_missing_stale', 'cloud_input_restart'}
+
+
+def test_a_base_input_restart_does_not_retire_a_quality_repair_request(cloud):
+    """The sweep covers the base facts input only. A repair request shares that
+    target and binding but belongs to optional refinement work, so its receipt is
+    not ended with the base input's siblings."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(first) == 2 and all(item[0] == 'returned' for item in first)
+    repair_prompt = 'synthetic quality repair prompt'
+    assert _repair_chunks(led, cfg, job, None, [repair_prompt])[0][0] == 'returned'
+    assert len(rows(led, 'cloud_usage_reserve')) == 3
+    _lose_chunk_result(led, 1, aged=True)
+
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [], held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 2
+    assert {row['supersede_reason'] for row in dispositions} == {
+        'result_missing_stale', 'cloud_input_restart'}
+    repair_reservation = json.loads(rows(led, 'cloud_usage_reserve')[2]['meta'])
+    assert repair_reservation['reservation_id'] not in {
+        row['reservation_id'] for row in dispositions}
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO], restarted
+
+
+def test_an_account_stop_does_not_move_a_quality_repair_over_a_cloud_prefix(cloud, monkeypatch):
+    """Restart authority exists only when the base input restart was actually requested.
+    A quality repair during an account stop must not bypass the persisted cloud-prefix
+    gate merely because the replacement transaction is asked to judge admission."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    assert _chunks(led, cfg, job, None, [CHUNK_ONE])[0][0] == 'returned'
+
+    def credit_request(self, method, body, timeout, **kw):
+        calls.append(body)
+        return CREDIT_400
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', credit_request)
+    first_repair = _repair_chunks(led, cfg, job, None, [CHUNK_TWO])
+    assert first_repair == [('returned', None)] and _stop(led) == 'payment_required', first_repair
+    fallback, local = _recording_fallback()
+    held = _repair_chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [], held
+    assert len(calls) == 2 and not rows(led, 'cloud_usage_disposition')
 
 
 def test_a_young_missing_sibling_blocks_the_input_restart(cloud):
