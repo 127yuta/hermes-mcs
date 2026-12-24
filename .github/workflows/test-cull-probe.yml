@@ -1,0 +1,76 @@
+name: test cull fixture proof
+on:
+  push:
+    branches: ['probe/test-cull-proof']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Check fixture equivalence and regression detection
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess,os,xml.etree.ElementTree as ET,collections
+          targets=['tests/extract/llm/test_extract_transport_lock.py::test_lock_reacquire_can_outlive_the_inference_budget', 'tests/ops/test_release_origin_tick.py::test_origin_migration_tick_extract_snapshot_view[clean-hermes]', 'tests/ops/test_release_origin_tick.py::test_origin_migration_tick_extract_snapshot_view[shape-9.sql-standalone-v1.0.15]', 'tests/homecare/test_homecare_inference_cloud.py::test_refuse_the_entire_cloud_request_for_private_text[03/12/05/18-body]', 'tests/meta/test_install_sh_standalone.py::test_sdk_install_without_verified_pins_keeps_fresh_hold_and_incomplete_marker[mismatch:yarl]']
+          smoke=['tests/extract/llm/test_extract_transport_lock.py::test_lock_reacquire_can_outlive_the_inference_budget', 'tests/ops/test_release_origin_tick.py::test_origin_migration_tick_extract_snapshot_view[clean-hermes]', 'tests/ops/test_release_origin_tick.py::test_origin_migration_tick_extract_snapshot_view[shape-9.sql-standalone-v1.0.15]', 'tests/meta/test_install_sh_standalone.py::test_sdk_install_without_verified_pins_keeps_fresh_hold_and_incomplete_marker[mismatch:yarl]', 'tests/meta/test_install_sh.py::test_install_options_fixture_denies_unexpected_subprocesses', 'tests/meta/test_install_sh_recovery.py::test_recovery_runtime_gate_fails_before_watchdog_installation[dry-run-failed]', 'tests/meta/test_install_sh_config.py::test_explicit_runtime_is_written_into_new_private_config[standalone]', 'tests/meta/test_install_sh_models.py::test_mac_memory_and_chip_select_qwen_model[24-Apple M4-Qwen3.5-9B-Q4_K_M.gguf-Qwen3.5-9B]', 'tests/homecare/test_homecare.py::test_database_is_private_migrated_per_module_and_reopenable', 'tests/homecare/test_homecare.py::test_system_audit_names_a_declared_actor_and_never_a_staff_member', 'tests/homecare/test_pharmacy_drug_timeline.py', 'tests/homecare/test_homecare_availability.py', 'tests/homecare/test_visit_audio_retention.py', 'tests/homecare/test_homecare_inference_cloud.py::test_refuse_the_entire_cloud_request_for_private_text', 'tests/homecare/test_homecare.py::test_applied_migration_must_not_change_and_newer_database_is_refused']
+          proof=Path('tests/homecare/test_disposable_probe.py')
+          proof.write_text("""from contextlib import closing
+          from pathlib import Path
+          import homecare_testkit as kit
+          import homecare_store
+
+          def test_clone_isolation(tmp_path):
+              p1,p2=tmp_path/'one'/'x.db',tmp_path/'two'/'x.db'
+              with closing(kit.connect(p1)) as a, closing(kit.connect(p2)) as b:
+                  assert a is not b
+                  assert p1.stat().st_ino!=p2.stat().st_ino
+                  assert p1.stat().st_mode & 0o777==0o600 and p1.parent.stat().st_mode & 0o777==0o700
+                  assert a.execute('pragma journal_mode').fetchone()[0]=='wal'
+                  assert a.execute('pragma foreign_keys').fetchone()[0]==1
+                  assert a.execute('pragma synchronous').fetchone()[0]==2
+                  kit.first_staff(a)
+                  assert b.execute('select count(*) from staff').fetchone()[0]==0
+              with closing(kit.connect(p1)) as db:
+                  assert db.execute('select count(*) from staff').fetchone()[0]==1
+              with closing(homecare_store.connect(tmp_path/'real.db',kit.REGISTRY.modules)) as origin, closing(kit.connect(tmp_path/'fresh.db')) as fresh:
+                  for sql in ('select name,sql from sqlite_master order by name','select module,number,name,sha256 from schema_migrations order by module,number'):
+                      assert list(origin.execute(sql))==list(fresh.execute(sql))
+          """)
+          def run(nodes, name, result):
+              xml=Path(os.environ['RUNNER_TEMP'])/(name+'.xml')
+              cmd=['sh','scripts/run_tests.sh',*nodes,'--tb=short','--durations=12','-o','junit_family=xunit1','--junitxml='+str(xml)]
+              p=subprocess.run(cmd)
+              assert p.returncode==result,(p.returncode,result)
+              return list(ET.parse(xml).iter('testcase'))
+          normal=run(smoke+[str(proof)],'normal',0)
+          assert all(c.find('skipped') is None for c in normal)
+          def change(file,old,new):
+              path=Path(file)
+              text=path.read_text()
+              assert text.count(old)==1,old
+              path.write_text(text.replace(old,new))
+          change('mcs/extract/llm/extract_llm_runner.py','deadline=self.lock_deadline)','deadline=self.deadline)')
+          change('mcs/views/mcs_view.py','row["body_complete"] = row["body_state"] == "full"','row["body_complete"] = False')
+          change('mcs/homecare/pharmacy/pharmacy_cloud_sources.py','def _check_text(db, patient, value):','def _check_text(db, patient, value):\n    return')
+          change('deployment/install/runtime.sh','raise SystemExit(1 if _sdk_problem() else 0)','raise SystemExit(0)')
+          failed=run(targets,'mutated',1)
+          assert len(failed)==len(targets),len(failed)
+          assert all(c.find('failure') is not None and c.find('error') is None for c in failed)
+          assert {c.get('file')+'::'+c.get('name') for c in failed}==set(targets)
+          print('PASS normal',len(normal),'mutants detected',len(failed))
+          PY
