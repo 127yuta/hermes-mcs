@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 import fcntl
 import json
@@ -14,6 +15,7 @@ from mcs_util import loads_dict
 from stats_math import finite_number
 from site_time import JST
 
+wait_observer = ContextVar("slot_wait_observer", default=None)
 SLOTS = (0, 1, 2)
 POLL_S = 0.05
 # A slot that stays busy after its request died (never confirmed idle)
@@ -137,6 +139,9 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
     This preserves the legacy transport's timeout handling. Completion-unknown
     protection, when enabled, remains owned by the admission broker.
     """
+    observer = wait_observer.get()
+    if observer is not None:
+        started = time.monotonic()
     gate = _open(directory, "llm_schedule.lock")
     intent = active = legacy = slot_fd = None
     chosen = None
@@ -188,6 +193,8 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                     break
             time.sleep(POLL_S if deadline is None else min(
                 POLL_S, max(0.0, deadline - time.monotonic())))
+        if observer is not None:
+            observer(time.monotonic() - started)
         if chosen is None:
             yield None
             return

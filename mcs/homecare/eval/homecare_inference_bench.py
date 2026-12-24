@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
@@ -17,9 +18,11 @@ import homecare_inference as inference
 import homecare_inference_contract as contract
 import homecare_inference_worker as worker
 import local_llm
+import llm_slot_schedule
 from mcs_util import HOME, canonical, load_config_checked, payload_hash, strict_json
 from owned_process import run_owned
 import safe_io
+from site_time import JST
 
 TAGS = {"negation", "correction", "third_party", "planned", "quotation", "unknown_time", "injection"}
 # Review and pin each synthetic corpus in source independently of the owner's passing levels.
@@ -105,8 +108,15 @@ def human(confirm, reason):
     require(confirm is True and type(reason) is str and 0 < len(reason.strip()) <= 500)
 
 
-def _case(code, index, identity, confirm, reason_hash):
+def window(now):
+    return {11: "day", 21: "night"}.get(now.astimezone(JST).hour)
+
+
+def _case(code, index, identity, confirm, reason_hash, measure=False):
     require(confirm is True and type(reason_hash) is str and len(reason_hash) == 64)
+    require(code in CORPORA or measure is True)
+    if measure:
+        require(window(datetime.now(JST)) is not None)
     # The child reloads the pinned case. No caller-provided material can bypass the runtime gate.
     purpose, rows, digest, _ = load(code)
     endpoint = target()
@@ -116,19 +126,29 @@ def _case(code, index, identity, confirm, reason_hash):
     floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
     require(len(canonical(dict(code=code, contract=purpose.digest(), data=data,
                                target=payload_hash(endpoint), deadline=1.2345678901234567))) <= 16384)
-    result = worker._invoke(code, purpose, data, endpoint, time.monotonic() + contract.WAIT + floor)
+    waits = []
+    token = llm_slot_schedule.wait_observer.set(waits.append if measure else None)
+    try:
+        result = worker._invoke(code, purpose, data, endpoint, time.monotonic() + contract.WAIT + floor)
+    finally:
+        llm_slot_schedule.wait_observer.reset(token)
+    if measure:
+        result["wait"] = sum(waits) if waits else None
     return result
 
 
-def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason):
+def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, waits=None):
     human(confirm, reason)
     identity = payload_hash([endpoint, purpose.digest(), digest])
-    raw = canonical(dict(code=code, index=index, identity=identity, confirm=confirm, reason_hash=payload_hash(reason))).decode()
+    raw = canonical(dict(code=code, index=index, identity=identity, confirm=confirm,
+                         reason_hash=payload_hash(reason), measure=waits is not None)).decode()
     try:
         result = run_owned([sys.executable, "-I", "-B", __file__, "_case"], contract.LIMIT + 30,
                            inference._environment(Path(HOME)), input_text=raw)
         require(result.returncode == 0)
         reply = strict_json(result.stdout)
+        if waits is not None and reply.get("wait") is not None:
+            waits.append(reply["wait"])
         if reply["state"] != "answered":
             return reply["state"], None
         value = purpose.accept(row["material"], reply["answer"])
