@@ -79,3 +79,45 @@ class ExtractionOrderEfficiency(unittest.TestCase):
               patch.object(selection, "_selection_sql", wraps=selection._selection_sql) as build):
             self.assertEqual([r["message_id"] for r in self.select()], [4, 3, 2, 1])
             self.assertEqual(build.call_count, 2)
+
+    def test_local_priority_walk_uses_patient_index_and_matches_full_order(self):
+        # Populate active and archived patients, undated posts, ties, and NULL project_id.
+        now = time.time()
+        self.ledger.db.execute("DELETE FROM messages")
+        self.ledger.db.execute("DELETE FROM patients")
+        self.ledger.db.execute("INSERT INTO patients(project_id, name, is_archived) VALUES (1, 'A', 0), (2, 'B', 0), (3, 'C', 1)")
+        rows_data = [
+            (10, 1, now - 100),   # active, newest patient (max=now-100)
+            (11, 1, now - 200),
+            (12, 1, None),        # undated post on active patient
+            (20, 2, now - 500),   # active, second patient
+            (21, 2, now - 40 * 86400),  # older than 30 days
+            (30, 3, now - 50),    # archived patient with recent post
+            (40, None, now - 10),  # NULL project_id with recent post
+        ]
+        for mid, pid, ts in rows_data:
+            self.ledger.db.execute(
+                "INSERT INTO messages(message_id, project_id, body_text, posted_at_ts, content_hash, body_state) "
+                "VALUES (?, ?, '合成本文', ?, ?, 'full')",
+                (mid, pid, ts, f"h{mid}"))
+        self.ledger.db.commit()
+
+        # Leading patient has enough recent work for limit=1: should not fall back to full sorted scan.
+        with patch.object(selection, "_selection_sql", wraps=selection._selection_sql) as build:
+            top1 = selection._select_pending(self.ledger, 1, None, None, False, prioritize_patients=True)[0]
+            self.assertEqual([r["message_id"] for r in top1], [10])
+            # Only the per-patient recent query (prioritize_patients=False) ran.
+            self.assertEqual(build.call_count, 1)
+            self.assertFalse(build.call_args.kwargs.get("prioritize_patients", False))
+
+        # Full list (limit=10) covers recent active, older/undated active, NULL project_id, then archived.
+        all_rows = selection._select_pending(self.ledger, 10, None, None, False, prioritize_patients=True)[0]
+        all_ids = [r["message_id"] for r in all_rows]
+        self.assertEqual(len(all_ids), len(rows_data))
+        self.assertEqual(len(set(all_ids)), len(rows_data))
+        self.assertEqual(all_ids[:3], [10, 11, 20])
+        self.assertEqual(all_ids[-1], 30)
+        # exclude_ids skips already-selected leading row cleanly.
+        excluded = selection._select_pending(
+            self.ledger, 2, None, None, False, prioritize_patients=True, exclude_ids={10})[0]
+        self.assertEqual([r["message_id"] for r in excluded], [11, 20])
