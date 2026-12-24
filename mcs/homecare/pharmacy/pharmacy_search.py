@@ -97,10 +97,13 @@ def _prescriptions(search):
 
 
 def _records(search):
-    columns = ", ".join(f"x.{key}" for key in reports.RECORD_FIELDS)
+    # A read-only ledger may predate the two contact columns.
+    available = {row["name"] for row in search.rows("PRAGMA table_info(pharmacy_visit_records)")}
+    fields = [key for key in reports.TEXT_LIMITS if key in available]
+    columns = ", ".join(f"x.{key}" for key in fields)
     for row in search.patient_rows("pharmacy_visit_records", "x.record_id,x.visit_id,x.status,v.visit_date," + columns,
                                    join="JOIN visits v ON v.visit_id=x.visit_id AND v.patient_id=x.patient_id"):
-        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in reports.RECORD_FIELDS),
+        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in fields),
                             at=row["visit_date"], visit_id=row["visit_id"], record_id=row["record_id"],
                             status=row["status"])
 
@@ -129,8 +132,6 @@ def _reports(search):
         else:
             fields = []
             for key in visit_report.SCHEMA.provided_items(row["recipient_kind"]) or ():
-                if saved.get("prescription_omitted") and key in ("prescription_changes", "prescription_list"):
-                    continue
                 value = saved.get(key)
                 fields.extend(value if isinstance(value, list) else [value])
             identity = {"document_id": row["document_id"]}

@@ -131,6 +131,11 @@ def readiness(db, registry, code, cfg, *, root, target=None):
             return "off"
     except sqlite3.Error:
         return "unavailable"
+    return report_readiness(code, purpose, root=root, resolve=lambda: local_llm.resolve(cfg), target=target)
+
+
+def report_readiness(code, purpose, *, root, resolve, target=None):
+    """Use the same report, receipt and pinned criteria for local engines."""
     try:
         report = _report(Path(root) / "data/homecare_inference" / (code + ".json"))
     except FileNotFoundError:
@@ -145,7 +150,7 @@ def readiness(db, registry, code, cfg, *, root, target=None):
                 or not re.fullmatch("[a-f0-9]{64}", receipt["reason"])):
             return "report_invalid"
         levels = strict_json(CRITERIA.read_text(encoding="utf-8"))
-        resolved = local_llm.resolve(cfg)
+        resolved = resolve()
         if target is not None and target != resolved:
             return "model_changed"
         return _check(report, code, purpose, resolved[1], levels.get(code))

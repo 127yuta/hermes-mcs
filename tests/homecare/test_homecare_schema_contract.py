@@ -336,6 +336,8 @@ def _audit_ops_in_homecare():
             name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
             if name == "audit" and len(node.args) >= 3:
                 resolve(node.args[2])
+            if name == "system_audit" and len(node.args) >= 4:
+                resolve(node.args[3])
     return ops, prefixes
 
 

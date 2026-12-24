@@ -53,14 +53,16 @@ def test_invalid_dates_and_disabled_kinds():
 
 
 @pytest.mark.parametrize("value", ["処方変更 1回1/2錠", "開始 １／２ 包", "処方 1/2カプセル", "変更 1/2mg",
-                                   "1回半錠を服用", "1日一錠を服用", "粘着テープを使う"])
+                                   "1回半錠を服用", "1日一錠を服用", "粘着テープを使う",
+                                   "医療用粘着テープを使う", "サージカルテープを使う"])
 def test_dose_words_are_neither_dates_nor_drug_names(value):
     result = run(value)
     assert not result.issues and result.unread_dates == 0
 
 
 @pytest.mark.parametrize("value", ["残薬は7日分", "残り7日分", "血糖120mg/dL", "血糖１２０ｍｇ／ｄＬ",
-                                   "1回量10mg", "1日量20mg"])
+                                   "残薬は約7日分", "残りおよそ7日分", "残薬があと7日分",
+                                   "1回量10mg", "1日量20mg", "20mg/日", "血糖120mg/L", "10mg/kg"])
 def test_amounts_with_different_roles(value):
     drug = check.Drug("合成薬A錠", ("5mg",), ("10mg",), days=("14日",), daily_dose=("20mg",))
     assert not run("合成薬A錠、" + value, check.Material((drug,))).issues
@@ -73,8 +75,15 @@ def test_compare_dose_in_its_own_unit():
     assert [issue.against for issue in result.issues] == ["10mg", "20mg"]
 
 
-def test_time_of_day_does_not_admit_old_strength():
-    issue, = run("合成薬A錠3mgを朝から服用").issues
+def test_daily_dose_after_slash_is_not_a_lab_value():
+    drug = check.Drug("合成薬A錠", ("5mg",), daily_dose=("20mg",))
+    issue, = run("合成薬A錠40mg/日", check.Material((drug,))).issues
+    assert (issue.found, issue.against) == ("40mg/日", "20mg")
+
+
+@pytest.mark.parametrize("start", ["朝", "12月20日", "20日"])
+def test_time_of_day_does_not_admit_old_strength(start):
+    issue, = run(f"合成薬A錠3mgを{start}から服用").issues
     assert (issue.found, issue.against) == ("3mg", "5mg")
     assert not run("合成薬A錠３ ｍｇから５ｍｇ").issues
 
