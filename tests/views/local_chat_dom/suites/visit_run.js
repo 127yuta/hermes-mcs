@@ -6,13 +6,16 @@ const {collected, whenPharmacy} = require("../registry");
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly};
-  const savedActions = {visitWork: sandbox.visitWork, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const savedActions = {visitWork: sandbox.visitWork, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost, api: sandbox.api};
   const box = document.createElement("div");
   document.body.append(box);
   try {
     Object.assign(hc, {readOnly: false, actor: 1, staff: [{staff_id: 1, active: true, qualifications: []}],
       meta: {modules: [], visit_kinds: {care: "訪問"}, done_requires: {care: ["qualified"]}}});
-    const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23"};
+    hc.meta.visit_purposes = {sample: "合成の目的"};
+    const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23",
+      purposes: ["sample"], purpose_note: "合成の一言"};
+    sandbox.api = async () => ({items: [{patient_id: 7, state: "open", body: "合成の申し送り", from_visit_date: "2026-12-22"}]});
     let updated, sent;
     sandbox.visitWork = () => ({
       control: (row, reload, afterSave) => {updated = afterSave; return null;},
@@ -21,7 +24,11 @@ async function checkVisitRun() {
     const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子"});
     box.append(start);
     await start.onclick();
+    await settle();
     assert.match(content(box), /合成 花子/);
+    assert.match(content(box), /合成の目的、合成の一言/);
+    assert.match(content(box), /合成の申し送り/);
+    assert.equal(box.querySelector(".visit-carryovers").querySelector("input"), null);
     button(box, "現地へ").onclick();
     assert.match(document.activeElement.textContent, /現地/);
     button(box, "後工程へ").onclick();
@@ -48,8 +55,8 @@ async function checkVisitRun() {
 
 function checkVisitChoices() {
   const render = vm.runInContext("pharmacyChoiceField", sandbox);
-  const data = {single: ["condition_change"], fields: {
-    storage: [{code: "proper", label: "適切"}],
+  const data = {single: ["condition_change"], conflicts: {storage: [["proper", "scattered"]]}, fields: {
+    storage: [{code: "proper", label: "適切"}, {code: "scattered", label: "散在している"}],
     condition_change: [{code: "changed", label: "変化あり"}, {code: "unchanged", label: "変化なし（本人の申告）"}]},
     choices: {}, previous: {visit_date: "2026-12-01", choices: {storage: ["proper"], condition_change: ["changed"]}}};
   const choices = {}, input = document.createElement("textarea");
@@ -60,6 +67,11 @@ function checkVisitChoices() {
   assert.equal(input.value, "適切");
   assert.equal(choices.storage[0], "proper");
   assert.match(content(area), /2026-12-01/);
+  button(area, "散在している").click();
+  assert.equal(input.value, "散在している");
+  assert.equal(button(area, "適切").getAttribute("aria-pressed"), "false");
+  button(area, "適切").click();
+  assert.equal(input.value, "適切");
   button(area, "適切").click();
   assert.equal(input.value, "");
   assert.equal(choices.storage, undefined);

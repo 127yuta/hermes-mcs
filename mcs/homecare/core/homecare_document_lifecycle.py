@@ -120,6 +120,9 @@ def start_correction_tx(db, registry, document_id, reason, *, expected_version, 
     records.require_same_version(row, expected_version)
     if not states.allows(states.DOCUMENT, row["status"], "correcting"):
         raise Conflict("not_confirmed")
+    # 確定と同じ用途の検査。担当の交代などで今の提供先でなくなった文書は、訂正を始めても確定できないので始めない。
+    context.validate_request(db, registry.document_contract, documents.request_of(row), actor=actor, allowed=allowed,
+                             today=today)
     bad = []
     reason = records.text_field({"reason": reason}, bad, "reason", 200, required=True)
     if bad:

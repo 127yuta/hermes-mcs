@@ -251,10 +251,15 @@ function pharmacyReports(patientId, current, readRecords, readPart = api) {
   const title = "医師・ケアマネジャーへの報告";
   const read = () => readPart("hc/pharmacy/reports", {patient_id: patientId, summary: "1"});
   const part = pharmacyPart(title, current, read, (data, reload) => {
-    const add = adder("＋ 報告を作る", () => newReport(patientId, data, readRecords, reload));
     const list = el("div", null, "pharmacy-notes");
     if (!data.reports.length) list.append(el("p", "この患者の報告はまだありません。", "hc-quiet"));
     for (const report of data.reports) list.append(reportEntry(report, data, reload));
+    // After the switch to the new form, new reports start from the visit record; saved ones stay usable here.
+    if (documentOpener("pharmacy.visit_report")) {
+      return el("div", null, "pharmacy-notes-wrap", el("p", "新しい報告書は、確定した訪問記録の「この訪問の文書」から作ります。" +
+        "ここにある報告は、これまでどおり内容の確認・確定・提供の記録ができます。", "hc-quiet"), list);
+    }
+    const add = adder("＋ 報告を作る", () => newReport(patientId, data, readRecords, reload));
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area,
       el("p", "確定した訪問記録から宛先別に作ります。報告を渡した後で、提供した方法と日付を記録してください。", "hc-quiet"), list);
   });

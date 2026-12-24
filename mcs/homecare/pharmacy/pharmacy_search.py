@@ -3,9 +3,11 @@ from functools import partial
 from itertools import groupby
 import json
 
+import homecare_documents as documents
 import pharmacy_coverages
 import pharmacy_episodes as episodes
 import pharmacy_records_reports as reports
+import pharmacy_visit_report as visit_report
 
 
 def providers(search):
@@ -107,20 +109,34 @@ def _records(search):
 
 
 def _reports(search):
-    for row in search.patient_rows("pharmacy_reports", "x.report_id,x.recipient,x.status,x.provided_note,"
+    table = visit_report.report_rows(search.db, search=True)
+    for row in search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
                                    "x.snapshot_json,x.created_at",
                                    join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
-                                        "AND r.patient_id=x.patient_id"):
+                                        "AND r.patient_id=x.patient_id",
+                                   order="x.created_at DESC,x.report_id DESC,x.document_id DESC"):
         try:
-            saved = json.loads(row["snapshot_json"])
+            if row["document_id"] is not None and row["status"] == "confirmed":
+                document = documents.row(search.db, row["document_id"])
+                saved = json.loads(documents.latest_row(search.db, document)["values_json"])
+            else:
+                saved = json.loads(row["snapshot_json"])
             if not isinstance(saved, dict):
                 raise ValueError
         except (TypeError, ValueError, RecursionError):
             search.results.problem("reports", "incomplete")
             continue
+        if row["document_id"] is None:
+            fields = [saved.get(k) for k in reports.REPORT_FIELDS]
+            identity = {"report_id": row["report_id"]}
+        else:
+            fields = []
+            for key in visit_report.SCHEMA.provided_items(row["recipient_kind"]) or ():
+                value = saved.get(key)
+                fields.extend(value if isinstance(value, list) else [value])
+            identity = {"document_id": row["document_id"]}
         search.patient_item("reports", row, "訪問結果の報告", row["recipient"], row["provided_note"],
-                            *(saved.get(k) for k in reports.REPORT_FIELDS), at=row["created_at"],
-                            status=row["status"], report_id=row["report_id"])
+                            *fields, at=row["created_at"], status=row["status"], **identity)
 
 
 def _plans(search):

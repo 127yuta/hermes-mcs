@@ -4,6 +4,9 @@ function pharmacyChoiceField(key, title, input, data, choices) {
   const options = data.fields[key];
   const selected = new Set((data.choices[key] || []).filter(code =>
     options.some(item => item.code === code && input.value.split("\n").includes(item.label))));
+  const conflicts = data.conflicts?.[key] || [];
+  // Keep previously saved prose intact, but don't select contradictory labels from an older editor.
+  for (const code of conflicts.filter(pair => pair.every(code => selected.has(code))).flat()) selected.delete(code);
   const buttons = new Map();
   const message = el("div", null, "hc-quiet", {role: "status"});
   const group = el("div", null, "check-presets visit-choices", {role: "group", "aria-label": title});
@@ -43,6 +46,7 @@ function pharmacyChoiceField(key, title, input, data, choices) {
       const next = new Set(selected);
       if (!next.delete(code)) {
         if (data.single.includes(key)) next.clear();
+        for (const pair of conflicts) if (pair.includes(code)) for (const other of pair) next.delete(other);
         next.add(code);
       }
       apply(next);

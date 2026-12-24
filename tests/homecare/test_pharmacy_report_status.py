@@ -1,0 +1,101 @@
+"""合成台帳で、日と月の報告の読取り・版・提供・閲覧範囲を確かめる。"""
+import pytest
+
+import homecare_api
+import homecare_document_delivery as delivery
+import homecare_document_lifecycle as lifecycle
+import homecare_links
+import homecare_outputs
+import homecare_store
+import homecare_visits
+import pharmacy_records_reports as reports
+import pharmacy_visit_report
+from test_pharmacy_visit_report import REGISTRY, TODAY, VISIT_DAY, drafted, world as world
+
+
+def read(w, start=VISIT_DAY, end=VISIT_DAY, allowed=None):
+    return homecare_api.read(w.db, "pharmacy/report-status", {"from": start, "to": end},
+                             registry=REGISTRY, allowed=allowed)
+
+
+def test_month_counts_visits_and_only_visible_confirmed_records(world):
+    visit = world.visit()
+    world.record(visit)
+    world.record(world.visit("2026-12-11"), confirm=False)
+    homecare_links.link(world.db, world.pid, 11, actor=world.pharmacist)
+    month = read(world, "2026-12-01", "2026-12-31", {11})
+    assert len(month["items"]) == month["missing_visit_count"] == 1
+    assert month["items"][0]["message"] == "報告書が見つかりません"
+    world.open(visit)
+    world.open(visit, "caremanager")
+    day = read(world)
+    assert day["missing_visit_count"] == 1
+    assert {row["organization_id"] for row in day["items"]} == {world.physician, world.manager}
+    assert [row["state"] for row in day["items"]] == ["draft", "draft"]
+    hidden = read(world, allowed={12})
+    assert hidden["items"] == [] and hidden["missing_visit_count"] == 0
+
+
+@pytest.mark.parametrize("start,end", [("2026-12-01", "2027-01-01"), ("2026-02-01", "2026-03-01"),
+                                      ("2026-12-01", "2026-11-30"), ("2026-02-29", TODAY), (None, TODAY)])
+def test_invalid_or_overlong_period(world, start, end):
+    with pytest.raises(ValueError, match="bad_request"):
+        read(world, start, end)
+
+
+def test_output_and_provision_are_separate_and_follow_the_version(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    doc = world.confirm(drafted(world)[2])
+    did = doc["document_id"]
+
+    def item():
+        return read(world)["items"][0]
+
+    def output(number):
+        scope = {"document_id": did, "confirmed_version": number, "patient_id": world.pid,
+                 "kind": pharmacy_visit_report.KIND, "digest": doc["digest"]}
+        with homecare_store.transaction(world.db):
+            homecare_outputs.record_output(world.db, world.clerk, "document", scope, "print", "document", 1)
+
+    assert item()["state"] == "unrecorded"
+    assert item()["digest"] == doc["digest"]
+    with homecare_store.transaction(world.db):
+        held = delivery.provide_tx(world.db, REGISTRY, did, 1, {"method": "hand", "provided_on": TODAY},
+                                   expected_version=doc["version"], actor=world.clerk)
+    assert item()["state"] == "provided" and item()["output_version"] is None
+    with homecare_store.transaction(world.db):
+        delivery.reverse_provision_tx(world.db, REGISTRY, held["provision_id"], actor=world.clerk)
+    assert item()["state"] == "unrecorded"
+    output(1)
+    assert item()["state"] == "output"
+    with homecare_store.transaction(world.db):
+        correction = lifecycle.start_correction_tx(world.db, REGISTRY, did, "合成の訂正", actor=world.pharmacist,
+                                                    expected_version=doc["version"], today=TODAY)
+    assert item()["state"] == "draft"
+    doc = world.confirm(correction)
+    assert item()["state"] == "previous_output"
+    assert item()["message"] == "訂正後の版の出力の記録が見つかりません"
+    output(2)
+    assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 0
+
+
+def test_legacy_provision_does_not_cover_a_document_with_the_same_recipient_name(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    visit = world.visit()
+    record = world.record(visit)
+    with homecare_store.transaction(world.db):
+        old = reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician",
+                                      recipient="合成 医院", actor=world.clerk)
+    assert read(world)["items"][0]["state"] == "draft"
+    with homecare_store.transaction(world.db):
+        old = reports.confirm_report_tx(world.db, REGISTRY, old["report_id"], expected_version=old["version"],
+                                        actor=world.pharmacist)
+    assert read(world)["items"][0]["state"] == "legacy_unrecorded"
+    with homecare_store.transaction(world.db):
+        reports.record_provided_tx(world.db, old["report_id"], {"provided_method": "hand", "provided_on": TODAY},
+                                   expected_version=old["version"], actor=world.clerk)
+    assert read(world)["missing_visit_count"] == 0
+    world.open(visit)
+    result = read(world)
+    assert {row["state"] for row in result["items"]} == {"legacy_provided", "draft"}
+    assert result["missing_visit_count"] == 1

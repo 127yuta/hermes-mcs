@@ -35,9 +35,19 @@ async function checkReportChecklist() {
     sandbox.reviewAction = async () => null;
     await button(box, "この行を承認").onclick();
     assert.equal(writes.length, 0);
-    sandbox.reviewAction = async () => true;
+    sandbox.reviewAction = async ({controls}) => {
+      const until = controls[0].querySelector("input");
+      assert.equal(until.min, row.effective_from);
+      until.value = "2026-06-30";
+      return true;
+    };
     await button(box, "この行を承認").onclick();
     assert.equal(writes[0][1].effective_from, "2026-06-01");
+    assert.equal(writes[0][1].effective_until, "2026-06-30");
+    sandbox.reviewAction = async ({controls}) => {
+      assert.equal(controls.length, 0);
+      return true;
+    };
     Object.assign(row, {state: "approved", decision_id: 1, decision: {effective_until: ""}});
     await button(box, "点検表を読み直す").onclick();
     await button(box, "この行を停止").onclick();

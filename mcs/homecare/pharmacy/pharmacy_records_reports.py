@@ -7,6 +7,7 @@
 import json
 import time
 
+import homecare_audio_retention as audio_retention
 import homecare_records as records
 import homecare_settings
 import homecare_states
@@ -182,6 +183,8 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
         "AND json_type(after_json,'$.inference_request')='integer'", (record_id,))]
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
           {"status": "confirmed", **({"inference_requests": references} if references else {})})
+    # 訪問の録音は、記録を確定したときから保存期間を数える（#1421）。
+    audio_retention.mark_confirmed_tx(db, row["visit_id"], now)
     return dict(_record(db, record_id))
 
 
@@ -244,6 +247,16 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
     return row
 
 
+def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=None, expected_visit_version=None):
+    """The confirmed record a report is made from, checked against the record and visit versions the operator saw.
+
+    Shared by the old report form and the document form (pharmacy_visit_report_set)."""
+    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
+    if row["status"] != "confirmed":
+        raise Conflict("not_confirmed")
+    return row
+
+
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
                     expected_record_version=None, expected_visit_version=None, expected_report_count=None):
     """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
@@ -256,9 +269,8 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     if bad:
         raise records.InvalidFields(bad)
     records.require_actor(db, actor)
-    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
-    if row["status"] != "confirmed":
-        raise Conflict("not_confirmed")
+    row = confirmed_record(db, record_id, patient_id=patient_id, expected_record_version=expected_record_version,
+                           expected_visit_version=expected_visit_version)
     # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
     if expected_report_count is not None:
         count = db.execute("SELECT COUNT(*) FROM pharmacy_reports WHERE record_id=? AND recipient_kind=?",

@@ -10,14 +10,17 @@ CREATE TABLE pharmacy_rx_receipts (
   issued_on TEXT CHECK(issued_on IS NULL OR date(issued_on) IS issued_on),
   file_id INTEGER REFERENCES patient_files(file_id),
   prescription_id INTEGER REFERENCES pharmacy_prescriptions(prescription_id),
+  reception_source INTEGER NOT NULL DEFAULT 0 CHECK(reception_source IN (0,1)),
   note TEXT NOT NULL DEFAULT '' CHECK(length(note)<=200),
   residual_instruction TEXT NOT NULL DEFAULT '',
   cancelled_at REAL, cancelled_by INTEGER REFERENCES staff(staff_id),
   version INTEGER NOT NULL DEFAULT 1, created_by INTEGER NOT NULL REFERENCES staff(staff_id),
   created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  CHECK (reception_source=0 OR (prescription_id IS NOT NULL AND cancelled_at IS NULL)),
   CHECK ((cancelled_at IS NULL) = (cancelled_by IS NULL)),
   CHECK ((channel IN ('visit_physician','visit_family')) = (visit_id IS NOT NULL))
 );
+CREATE UNIQUE INDEX pharmacy_rx_receipts_source ON pharmacy_rx_receipts(prescription_id) WHERE reception_source=1;
 CREATE INDEX pharmacy_rx_receipts_patient ON pharmacy_rx_receipts(patient_id,received_at,receipt_id);
 CREATE INDEX pharmacy_rx_receipts_pending ON pharmacy_rx_receipts(received_at,receipt_id)
   WHERE prescription_id IS NULL AND cancelled_at IS NULL;
