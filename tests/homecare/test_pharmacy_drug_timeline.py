@@ -423,3 +423,60 @@ def test_an_added_line_is_described_with_what_it_records_not_a_neutral_amount(wo
     texts = [text for item in items for text in item["changes"] or []]
     assert any("総量 30g" in text for text in texts), texts
     assert not any("総量 1g" in text for text in texts), texts
+
+
+def _pack(*positions):
+    return {"group_no": 1, "kind": "one_pack", "label": "", "timings": [], "note": "", "positions": list(positions)}
+
+
+def test_a_pack_partner_change_is_read_on_the_drug_that_stayed(world):
+    """A packed with B, then A packed with C: A's own line is the same, its preparation is not."""
+    db, actor, pid = world
+    code_c = "690000013"
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"),
+        _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01", rp_no=2), prep_groups=[_pack(1, 2)], mixes=[])
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"),
+        _drug("合成薬C錠5mg", code_c, started_on="2026-09-15", rp_no=2), prep_groups=[_pack(1, 2)], mixes=[])
+    _first, second = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    assert second["comparison"] == "ok"
+    assert any("一包化" in text and "合成薬B錠5mg" in text for text in second["changes"]), second["changes"]
+    assert any("一包化" in text and "合成薬C錠5mg" in text for text in second["changes"]), second["changes"]
+
+
+def test_a_mix_order_change_with_the_same_ratio_is_a_change(world):
+    db, actor, pid = world
+
+    def ointment(name, code, day):
+        return line(name, 1, form="3", unit="g", mix_no=1, usage="塗布", drug_code=code, started_on=day)
+
+    _rx(db, actor, pid, "2026-09-01", ointment("合成軟膏A", CODE_A, "2026-09-01"),
+        ointment("合成軟膏B", CODE_B, "2026-09-01"),
+        prep_groups=[], mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:1", "note": ""}])
+    _rx(db, actor, pid, "2026-09-15", ointment("合成軟膏B", CODE_B, "2026-09-15"),
+        ointment("合成軟膏A", CODE_A, "2026-09-15"),
+        prep_groups=[], mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:1", "note": ""}])
+    items = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成軟膏A")["items"]
+    assert any("混合" in text for text in items[-1]["changes"]), items[-1]["changes"]
+
+
+def test_group_texts_keep_the_prescriptions_own_line_numbers(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01"),
+        _drug(started_on="2026-09-01", rp_no=2), prep_groups=[_pack(2)], mixes=[])
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-15"),
+        _drug(started_on="2026-09-15", rp_no=2), prep_groups=[], mixes=[])
+    _first, second = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    assert any("2行目 合成薬A錠5mg" in text for text in second["changes"]), second["changes"]
+    assert not any("1行目 合成薬A錠5mg" in text for text in second["changes"])
+
+
+def test_each_pair_of_prescriptions_is_compared_once(world, monkeypatch):
+    db, actor, pid = world
+    for day in ("2026-09-01", "2026-09-15"):
+        _rx(db, actor, pid, day, *[_drug(started_on=day, usage=f"合成用法{n}", rp_no=n + 1) for n in range(3)],
+            _drug("合成薬B錠5mg", CODE_B, started_on=day, rp_no=4))
+    calls = []
+    real = timeline.pharmacy_copy.compare_details
+    monkeypatch.setattr(timeline.pharmacy_copy, "compare_details", lambda *a, **k: calls.append(1) or real(*a, **k))
+    _read(db, pid, "2026-09-01", "2026-12-31")
+    assert len(calls) == 1
