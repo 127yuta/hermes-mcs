@@ -1,0 +1,36 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {sandbox, content, button, settle} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+
+async function receiptStates() {
+  const row = {patient_id: 1, receipt_id: 1, channel: "fax", received_at: "2026-12-10T09:00", version: 1};
+  const draw = props => sandbox.receiptEntry({...row, ...props}, () => {});
+  const pending = draw({});
+  assert.match(content(pending), /FAX・未入力/);
+  assert.ok(button(pending, "既存の処方に結ぶ"));
+  button(pending, "受取を取り消す").onclick();
+  await settle();
+  assert.match(content(pending), /理由（必須）/);
+  assert.match(content(draw({prescription_id: 1, voided_at: 1})), /処方は取消済み/);
+  assert.equal(button(draw({cancelled_at: 1}), "既存の処方に結ぶ"), null);
+}
+module.exports = [whenPharmacy(collected("436 receipt states", receiptStates))];
+
+async function inquiryStates() {
+  const row = {patient_id: 1, inquiry_id: 1, kind: "inquiry", status: "sent", channel: "phone",
+    content: "合成の照会", category: "other", sent_at: "2026-12-10T09:00", version: 2};
+  const draw = props => sandbox.inquiryEntry({...row, ...props}, () => {});
+  const sent = draw({});
+  assert.match(content(sent), /照会済/);
+  assert.ok(button(sent, "回答を記録"));
+  assert.equal(button(sent, "結果を確定"), null);
+  const answered = draw({answered_at: "2026-12-10T09:30", answer: "合成の回答"});
+  assert.ok(button(answered, "回答を訂正"));
+  assert.ok(button(answered, "結果を確定"));
+  const final = draw({status: "partial", reflected_prescription_id: 2, reflected_scope: "合成薬A"});
+  assert.match(content(final), /一部反映/);
+  assert.ok(button(final, "反映した処方を開く"));
+  assert.equal(button(final, "記録を取り消す"), null);
+}
+module.exports.push(whenPharmacy(collected("436 inquiry states", inquiryStates)));

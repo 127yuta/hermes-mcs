@@ -11,6 +11,9 @@ import pytest
 import homecare_absences as absences
 import homecare_api
 import homecare_catalog
+import homecare_document_delivery as delivery
+import homecare_document_lifecycle as lifecycle
+import homecare_documents as documents
 import homecare_external_visits as external
 import homecare_facilities as facilities
 import homecare_links as links
@@ -27,9 +30,15 @@ import pharmacy_count_exceptions as count_exceptions
 import pharmacy_coverages as coverages
 import pharmacy_episodes as episodes
 import pharmacy_records_reports as records_reports
+from homecare_document_context import ContextRequest, Recipient
+from homecare_document_contract import Field, Schema
+from homecare_modules import Module, Registry
 from rx_testkit import historical
 
-REGISTRY = homecare_catalog.registry(["pharmacy"])
+# The document reads belong to the core, so the letter they answer with is a synthetic module's.
+LETTER = Schema("nursing.letter", 1, "manual", (Field("memo", "multiline"),), audiences={"physician": ("memo",)})
+REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
+                     Module("nursing", "合成職種", documents=(LETTER,))])
 TODAY = time.strftime("%Y-%m-%d", time.localtime())
 MARK, MARK_ID = "範囲外目印", 987654321
 SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
@@ -47,9 +56,30 @@ BY_RECORD = {
     "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/report-document": ("id", "report"),
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
+    "document": ("id", "letter"), "document-version": ("id", "letter"), "document-versions": ("id", "letter"),
+    "document-provisions": ("id", "letter"),
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
+
+
+def _seed_letter(db, actor, patient_id, organization, text):
+    """A letter confirmed, corrected and handed over, so that every document read has ``text`` to answer with."""
+    with homecare_store.transaction(db):
+        letter = documents.open_draft_tx(db, REGISTRY, ContextRequest(
+            patient_id, "nursing.letter", 1, recipient=Recipient(organization, relation="physician")), actor=actor)
+        key = letter["document_id"]
+        letter = documents.save_draft_tx(db, REGISTRY, key, {"memo": text}, expected_version=letter["version"],
+                                         actor=actor)
+        letter = lifecycle.confirm_tx(db, REGISTRY, key, expected_version=letter["version"],
+                                      expected_digest=letter["digest"], actor=actor)
+        letter = lifecycle.start_correction_tx(db, REGISTRY, key, text, expected_version=letter["version"], actor=actor)
+        letter = lifecycle.confirm_tx(db, REGISTRY, key, expected_version=letter["version"],
+                                      expected_digest=letter["digest"], actor=actor)
+        delivery.provide_tx(db, REGISTRY, key, letter["confirmed_version"],
+                            {"method": "fax", "provided_on": TODAY, "note": text}, expected_version=letter["version"],
+                            actor=actor)
+    return key
 
 
 def _seed(db, actor, patient_id, facility_id, text):
@@ -91,8 +121,9 @@ def _seed(db, actor, patient_id, facility_id, text):
                                                  actor=actor)["report_id"]
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
+    letter = _seed_letter(db, actor, patient_id, organization, text)
     return {"patient": patient_id, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
-            "record": record, "report": report, "plan": plan, "case": case}
+            "record": record, "report": report, "plan": plan, "case": case, "letter": letter}
 
 
 @pytest.fixture
