@@ -1202,18 +1202,30 @@
   {
    "name": "visit_audio.js",
    "provides": [
+    "AUDIO_BLOCKED",
     "AUDIO_CALLER",
+    "AUDIO_DELETED",
     "AUDIO_ENDED",
+    "AUDIO_HOLD_PIECES",
+    "AUDIO_PENDING",
     "AUDIO_RATE",
     "AUDIO_STATE",
+    "AUDIO_WAIT_MS",
+    "audioBand",
+    "audioBandState",
     "audioBase64",
     "audioChoices",
     "audioClock",
     "audioConsentCard",
     "audioConsentSummary",
+    "audioLost",
+    "audioPendingNote",
+    "audioPost",
     "audioRead",
     "audioRecorderSupported",
     "audioRevokeRequest",
+    "audioStatus",
+    "audioWithin",
     "visitRecorder"
    ],
    "needs": {
@@ -1234,7 +1246,6 @@
      "trackEditor"
     ],
     "homecare.js": [
-     "HC_ERRORS",
      "hcPost",
      "longDay",
      "patientRef",
