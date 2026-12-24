@@ -1,6 +1,8 @@
 name: ci
 run-name: exp-ci-win ${{ github.sha }}
 on:
+  push:
+    branches: [exp/ci-win-1]
   workflow_dispatch:
     inputs:
       pr_number:
