@@ -82,6 +82,66 @@ class InferenceContinuity(unittest.TestCase):
             live, = self.rows(contract.KIND)
             self.assertEqual(json.loads(live["content"])["summary"], target)
             self.assertEqual(store._prior_extract(self.db, self.source)["artifact_id"], live["artifact_id"])
+            self.assertFalse(self.rows(baseline.UPGRADE_EXTRACTION))
+
+    def _prior_generation_with_comparison(self):
+        self.seed_extract(extract_version=contract.EXTRACT_VERSION - 2)
+        first, = self.rows(contract.KIND)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            baseline.retain_extraction_tx(self.db, 1, first)
+            self.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (first["artifact_id"],))
+        self.seed_extract(pid=None, content='{"summary":"合成の直前結果"}', extract_version=contract.EXTRACT_VERSION - 1)
+        previous, = self.rows(contract.KIND)
+        return first, previous
+
+    def test_upgrade_preserves_both_the_first_comparison_and_the_last_live_generation(self):
+        first, previous = self._prior_generation_with_comparison()
+        for summary in ("updated", "again"):
+            self.assertTrue(self.replace(summary))
+            self.check_copy(first, baseline.EXTRACTION)
+            self.check_copy(previous, baseline.UPGRADE_EXTRACTION)
+            live, = self.rows(contract.KIND)
+            self.assertEqual(json.loads(live["content"])["summary"], summary)
+            self.assertEqual(baseline.current_extraction(self.db, 1, 1)["artifact_id"], live["artifact_id"])
+        self.assertNotIn(baseline.UPGRADE_EXTRACTION, patient_context_reset.ERASED_KINDS)
+
+    def test_upgrade_without_an_earlier_comparison_needs_only_one_copy(self):
+        self.seed_extract(extract_version=contract.EXTRACT_VERSION - 1)
+        previous, = self.rows(contract.KIND)
+        self.assertTrue(self.replace("updated"))
+        self.check_copy(previous, baseline.EXTRACTION)
+        self.assertFalse(self.rows(baseline.UPGRADE_EXTRACTION))
+
+    def test_edit_before_upgrade_keeps_the_live_generation_prior_to_invalidation(self):
+        first, previous = self._prior_generation_with_comparison()
+        self._edit_original()
+        self.check_copy(first, baseline.EXTRACTION)
+        self.check_copy(previous, baseline.UPGRADE_EXTRACTION)
+        self.assertIsNone(baseline.current_extraction(self.db, 1, 1))
+
+    def test_losing_the_upgrade_copy_rolls_back_the_replacement(self):
+        first, previous = self._prior_generation_with_comparison()
+        self.db.execute(f"""CREATE TRIGGER lose_upgrade AFTER DELETE ON artifacts
+            WHEN OLD.kind='{contract.KIND}' BEGIN
+            DELETE FROM artifacts WHERE kind='{baseline.UPGRADE_EXTRACTION}'; END""")
+        with self.assertRaisesRegex(RuntimeError, "extract_insert_unverified"):
+            self.replace("updated")
+        self.assertEqual(self.rows(contract.KIND), [previous])
+        self.check_copy(first, baseline.EXTRACTION)
+        self.assertFalse(self.rows(baseline.UPGRADE_EXTRACTION))
+
+    def test_a_mismatched_existing_upgrade_copy_cannot_authorize_deletion(self):
+        _, previous = self._prior_generation_with_comparison()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for _ in range(2):
+                baseline.retain_extraction_tx(self.db, 1, previous)
+            self.check_copy(previous, baseline.UPGRADE_EXTRACTION)
+            self.db.execute("UPDATE artifacts SET content='{}' WHERE kind=?", (baseline.UPGRADE_EXTRACTION,))
+        with self.assertRaisesRegex(RuntimeError, "inference_baseline_unverified"):
+            self.replace("updated")
+        self.assertEqual(self.rows(contract.KIND), [previous])
 
     def test_published_snapshot_compares_only_a_committed_replacement(self):
         self.ledger.ensure_patient(1)
