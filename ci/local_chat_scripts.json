@@ -6682,10 +6682,10 @@
      "el",
      "fail",
      "fmt",
+     "panelReads",
      "postTime",
      "readProblem",
      "relativeDayHeading",
-     "sectionRuntime",
      "shortDate",
      "tabs"
     ],

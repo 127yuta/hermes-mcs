@@ -2478,6 +2478,14 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 }
 /* まとめ配信: the slots by day in a rail, the picked slot beside it. On phones the rail is a strip above. */
 .summary-mode-box { container: summaries / inline-size; }
+.summary-mode-bar { container: summary-modes / inline-size; }
+@container summary-modes (max-width: 32rem) {
+  .summary-mode-bar .tab { flex: 1 0 auto; padding-inline: 3px; }
+}
+@container summary-modes (max-width: 19rem) {
+  .summary-mode-bar .tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary-mode-bar .tab { white-space: normal; overflow-wrap: anywhere; }
+}
 /* Grouped care-board search: the top bar and the summary tab use the same controls and results. */
 .care-search-dialog {
   --review-space: calc(100dvh - 28px);
@@ -2655,7 +2663,7 @@ button.search-hit:is(:hover, :focus-visible) { background: var(--bg-hover); }
   }
 }
 
-.summary-tool-bar, .summary-days, .summary-tool .summary-row {
+.summary-tool-bar, .summary-tool .summary-row {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
@@ -2663,8 +2671,23 @@ button.search-hit:is(:hover, :focus-visible) { background: var(--bg-hover); }
 }
 .summary-tool-bar { align-items: center; margin-block: 10px; }
 .summary-tool-bar .search-input { flex: 1 1 12rem; min-width: 0; }
-.summary-days { gap: 4px; }
-.summary-days button[aria-pressed="true"] { background: var(--accent-ink); color: var(--bg); }
+.summary-digest { container: digest / inline-size; padding-block-start: 8px; }
+.summary-period { display: inline-block; margin-inline-start: .7em; color: var(--ink-2); font-size: .88em; font-weight: 500; }
+.summary-days {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-block: 10px;
+}
+.summary-days .button { min-height: max(44px, var(--control)); padding-inline: 4px; overflow-wrap: anywhere; }
+.summary-days .button[aria-pressed="true"] { background: var(--accent-ink); color: var(--bg); }
+.summary-days .button[aria-busy="true"] { color: var(--ink-2); cursor: progress; }
+@container digest (min-width: max(450px, 30rem)) {
+  .summary-days { grid-template-columns: repeat(7, minmax(44px, 3.5rem)) minmax(72px, 5rem); }
+}
+@container digest (max-width: max(222px, 14rem)) {
+  .summary-days { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .summary-tool .summary-text { flex: 1 0 100%; }
 .summary-tool .hc-quiet, .summary-tool .summary-person { overflow-wrap: anywhere; min-width: 0; }
 .summary-digest-text { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

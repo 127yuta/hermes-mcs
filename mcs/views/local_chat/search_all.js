@@ -680,6 +680,7 @@ function careSearchSection(current, close = null) {
     broad = null;
     requested = "";
   }
+  current.signal?.addEventListener?.("abort", cancel, {once: true});
   function start() {
     cancel();
     inScope = careScopeGuard();
