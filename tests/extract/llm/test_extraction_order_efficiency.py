@@ -85,7 +85,7 @@ class ExtractionOrderEfficiency(unittest.TestCase):
         now = time.time()
         self.ledger.db.execute("DELETE FROM messages")
         self.ledger.db.execute("DELETE FROM patients")
-        self.ledger.db.execute("INSERT INTO patients(project_id, name, is_archived) VALUES (1, 'A', 0), (2, 'B', 0), (3, 'C', 1)")
+        self.ledger.db.execute("INSERT INTO patients(project_id, patient_name, is_archived) VALUES (1, 'A', 0), (2, 'B', 0), (3, 'C', 1)")
         rows_data = [
             (10, 1, now - 100),   # active, newest patient (max=now-100)
             (11, 1, now - 200),
