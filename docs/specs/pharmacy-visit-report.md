@@ -103,7 +103,7 @@
 
 見出しは digest に入るので、下書きの後に注記・名前・担当を変えると、確定は `version_conflict` で止まる。確定した後は確定のときの見出しのまま変わらない。
 
-紙面では、`pharmacist` を事業所の下に「訪問した薬剤師」、`care_manager` を患者の下に「担当ケアマネジャー」、`footer_note` を本文の後に、値があるときだけ出す。確定した日は「報告日」と書く。並べ方は画面の種別の登録（`pharmacy_documents.js` の `paper`）が決め、共通の紙面（`document_paper.js`）はこれらの名前を知らない。
+紙面では `pharmacist` を事業所の下に「訪問した薬剤師」、`care_manager` を患者の下に「担当ケアマネジャー」、`footer_note` を本文の後に、値があるときだけ出す。確定した日は「報告日」と書く。並べ方は画面の種別の登録（`pharmacy_documents.js` の `paper`）が決め、共通の紙面（`document_paper.js`）はこれらの名前を読まない。
 
 ## 根拠と変化の見方
 
