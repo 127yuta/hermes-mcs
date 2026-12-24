@@ -17,7 +17,7 @@ import homecare_records as records
 import homecare_settings
 from homecare_document_context import ContextError, ContextRequest, EvidencePin, GenerationSession, Recipient
 from homecare_document_contract import ContractError
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
 from mcs_util import positive
 
 MAX_DRAFT_CHARS = 100_000
@@ -420,21 +420,52 @@ def _as_confirmed(row, found):
             "binding_json": found["binding_json"]}
 
 
-def confirmed_row(db, row, number):
-    """文書の確定版の行。無ければ None。digest を計算し直し、合わない行は読ませない（version_altered）。"""
-    found = db.execute("SELECT * FROM document_versions WHERE document_id=? AND confirmed_version=?",
-                       (row["document_id"], number)).fetchone() if positive(number) else None
-    if found is None:
-        return None
+def _verified_values(version, *, document=None):
+    """確定時の用途、見出し、値、束縛を照合する。文書の用途を結合して読んだ場合はその行だけで足りる。"""
     try:
-        intact = found["digest"] == content_digest(
-            _as_confirmed(row, found), json.loads(found["values_json"]), json.loads(found["header_json"]),
-            found["binding_json"], confirmed_version=found["confirmed_version"], reason=found["reason"])
+        purpose = version if document is None else _as_confirmed(document, version)
+        values = json.loads(version["values_json"])
+        intact = version["digest"] == content_digest(
+            purpose, values, json.loads(version["header_json"]), version["binding_json"],
+            confirmed_version=version["confirmed_version"], reason=version["reason"])
     except ValueError:
         intact = False
     if not intact:
         raise ContextError("version_altered")
+    return values
+
+
+def confirmed_row(db, row, number):
+    """文書の確定版の行。無ければ None。digest を計算し直し、合わない行は読ませない（version_altered）。"""
+    found = db.execute("SELECT * FROM document_versions WHERE document_id=? AND confirmed_version=?",
+                       (row["document_id"], number)).fetchone() if positive(number) else None
+    if found is not None:
+        _verified_values(found, document=row)
     return found
+
+
+def confirmed_values_reader(rows, document_ids):
+    """患者の範囲を絞った文書の確定版をまとめて読み、呼出元の順序と時間制限に従って1通ずつ照合する。"""
+    ids = [key for key in document_ids if positive(key)]
+    versions = {}
+    if ids:
+        marks, args = in_values(ids)
+        # 用途は文書、様式の版と束縛は確定版から取る（単独の読取りの _as_confirmed と同じ）。
+        batch = rows(
+            "SELECT d.patient_id,d.kind,d.visit_id,d.period_start,d.period_end,d.recipient_organization_id,"
+            "d.recipient_contact_id,d.recipient_relation,v.document_id,v.confirmed_version,v.schema_version,"
+            "v.values_json,v.header_json,v.binding_json,v.digest,v.reason "
+            "FROM documents d JOIN document_versions v USING(document_id,confirmed_version) "
+            f"WHERE d.status='confirmed' AND d.document_id IN ({marks})", args)
+        versions = {(row["document_id"], row["patient_id"]): row for row in batch}
+
+    def read(document_id, patient_id):
+        version = versions.get((document_id, patient_id))
+        if version is None or not positive(version["confirmed_version"]):
+            raise ContextError("version_altered")
+        return _verified_values(version)
+
+    return read
 
 
 def latest_row(db, row):
