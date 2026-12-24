@@ -88,10 +88,8 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   // A sequence of date selections may share an unfinished count, never a settled result.
   // Opening a new screen, changing scope or reloading after a write starts a new range.
   const comparing = focus === "week-day" && range?.from === from;
-  if (range?.from !== from || range.actor !== hc.actor || range.user !== hc.user ||
-      range.scope !== hc.scope || range.resolved !== hc.scopeResolved || range.revision !== hc.navRequest) {
-    range = {from, actor: hc.actor, user: hc.user, scope: hc.scope, resolved: hc.scopeResolved,
-      revision: hc.navRequest, pending: null, hasCancelled: false};
+  if (range?.from !== from || !range.canShare()) {
+    range = {from, canShare: boardReadScope(), pending: null, hasCancelled: false};
   }
   const toggle = el("button", "7日分", "button day-week", {type: "button", "aria-controls": "day-week", "aria-expanded": String(weekOpen)});
   toggle.onclick = () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
@@ -128,13 +126,13 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const selected = strip.querySelector(".week-selected");
     const reader = trackEarlierPage(scroller(), retry || (comparing ? selected : week), body);
     // A badge already sent for one day is never used as a whole week.
-    const shared = !retry && !range.pending && pendingBadges?.current() && from === pendingBadges.from &&
+    const shared = !retry && !range.pending && pendingBadges?.canShare() && from === pendingBadges.from &&
       pendingBadges.visitView !== "badge" && pendingBadges.visits;
     if (shared) pendingBadges.visitView = "staff";
-    const pending = range.pending ||= shared || readVisitCounts(from, "staff");
-    const result = await pending.catch(() => null);
-    if (range.pending === pending) range.pending = null;
+    const pending = range.pending ||= shared || sharedBoardRead(signal => readVisitCounts(from, "staff", signal));
+    const result = await pending(signal).catch(() => null);
     if (!current()) return;
+    if (range.pending === pending) range.pending = null;
     const ok = validVisitWeek(result?.days, dates);
     const reading = reader();
     const restore = !reading && week.contains(document.activeElement);

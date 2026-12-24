@@ -1820,9 +1820,9 @@ async function checkDayScheduleAndOutput() {
   try {
     sandbox.AbortController = AbortController;
     let countReads = 0, finish;
-    const earlier = [], waiting = new Promise(resolve => {finish = resolve;});
+    const earlier = [], weeks = [], waiting = new Promise(resolve => {finish = resolve;});
     sandbox.api = async (kind, values, options) => {
-      if (kind === "hc/days") {countReads++; await waiting;}
+      if (kind === "hc/days") {countReads++; weeks.push(options.signal); await waiting;}
       if (["hc/schedule", "hc/rounds", "hc/meetings-on"].includes(kind)) earlier.push(options.signal);
       return scheduleApi(kind);
     };
@@ -1835,6 +1835,10 @@ async function checkDayScheduleAndOutput() {
     assert.ok(earlier.slice(0, 3).every(signal => signal.aborted));
     assert.ok(earlier.slice(3).every(signal => !signal.aborted));
     assert.equal(countReads, 1, "one in-flight week read serves both days");
+    let departed = false;
+    comparing.then(() => {departed = true;});
+    await new Promise(setImmediate);
+    assert.ok(departed && !weeks[0].aborted, "the previous day leaves while the displayed day still needs the counts");
     const third = targets()[2], fourth = targets()[3];
     assert.equal(document.activeElement, third);
     third.onkeydown({key: "ArrowRight", preventDefault() {}});
@@ -1847,6 +1851,22 @@ async function checkDayScheduleAndOutput() {
     await fourth.onclick();
     assert.equal(countReads, 2, "a settled count is never reused as today's data");
     assert.equal(run("hc.day"), "2026-06-19");
+    const stalled = [];
+    sandbox.api = async (kind, values, options) => {
+      if (kind !== "hc/days") return scheduleApi(kind, values);
+      stalled.push(options.signal);
+      return new Promise(() => {}); // Even if the transport does not settle, release the old view.
+    };
+    const previous = run('showDay("2026-06-16")');
+    const outside = page().querySelector(".day-prev").onclick();
+    await new Promise(setImmediate);
+    assert.deepEqual(stalled.map(signal => signal.aborted), [true, false]);
+    run("hcTurn()");
+    let released = false;
+    Promise.all([previous, outside]).then(() => {released = true;});
+    await new Promise(setImmediate);
+    assert.ok(released, "leaving the week does not wait for a stalled network");
+    assert.ok(stalled[1].aborted);
     sandbox.api = async kind => kind === "hc/days" ? {days: [{date: "2026-06-10", planned: 99}]} : scheduleApi(kind);
     await run('showDay("2026-06-16")');
     assert.match(content(page().querySelector(".day-week-content")), /読み込めませんでした/);

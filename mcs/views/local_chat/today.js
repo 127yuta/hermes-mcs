@@ -773,9 +773,9 @@ function noticeGroups(card, rows) {
   return nodes;
 }
 
-async function loadNotices(card, {showAcked = false, message = "", from = null} = {}) {
-  const request = Symbol();
-  card.request = request;
+async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
+  const reads = card.noticeReads ||= panelReads(screenSignal);
+  const {current, signal} = reads.begin();
   card.setAttribute("aria-busy", "true");
   let keepFocus = false, resume = null;
   const replace = (...nodes) => {
@@ -790,8 +790,8 @@ async function loadNotices(card, {showAcked = false, message = "", from = null} 
     card.replaceChildren(...nodes);
   };
   try {
-    const data = await api("hc/notices", {acked: "1"});
-    if (card.request !== request) return;
+    const data = await read("hc/notices", {acked: "1"}, {signal});
+    if (!current()) return;
     if (!Array.isArray(data.items) || !Array.isArray(data.acked_items)) throw new Error("invalid_notices");
     const items = scopedRows(data.items, "patient"), acked = scopedRows(data.acked_items, "patient");
     const total = items.length;
@@ -829,24 +829,24 @@ async function loadNotices(card, {showAcked = false, message = "", from = null} 
     if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;
     return total;
   } catch {
-    if (card.request !== request) return;
+    if (!current()) return;
     // An unread count is unknown, not zero: the band goes away and the card says what failed.
     card.highCount?.(0);
     replace(el("h3", "台帳のお知らせ"), readProblem(
       message ? `${message} 一覧を更新できませんでした。` : "お知らせを読み込めませんでした。",
       null, () => loadNotices(card, {showAcked, message})));
   } finally {
-    if (card.request === request) {
+    if (current()) {
       card.removeAttribute("aria-busy");
       if (keepFocus && card.isConnected) focusNoticeTitle(card, Boolean(message));
     }
   }
 }
 
-function noticesCard(highCount = null) {
+function noticesCard(highCount = null, signal = null, read = api) {
   const card = el("section", null, "card hc-notices", el("h3", "台帳のお知らせ"), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
   card.highCount = highCount;
-  card.loaded = loadNotices(card);
+  card.loaded = loadNotices(card, {read, screenSignal: signal});
   return card;
 }
 
@@ -902,7 +902,7 @@ function visitsLeft(visits, now) {
   return {text: `${text}・次は ${next.start_time} ${name}${next.patient_name ? "さん" : ""}`,
     next: dayVisitRef(next)};
 }
-function todayVisitLine() {
+function todayVisitLine(signal, readHeader) {
   const line = el("section", null, "today-collab-banner today-visit-line", {"aria-label": "今日の訪問", role: "status"});
   const label = el("span"), button = el("button", null, "today-metric", {type: "button"}, label, icon("chevron"));
   let date, visits, current, next;
@@ -934,8 +934,8 @@ function todayVisitLine() {
     date = siteToday();
     current = careScopeGuard();
     try {
-      const data = await api("hc/schedule", {date});
-      if (!line.isConnected) return;
+      const data = await readHeader("hc/schedule", {date}, {signal});
+      if (signal?.aborted || !line.isConnected) return;
       if (!current()) return problem("表示範囲が変わりました。");
       if (!Array.isArray(data?.visits)) throw new Error("invalid_schedule");
       // Keep only the fields the minute tick needs, never the address, notes or clinical details.
@@ -943,13 +943,33 @@ function todayVisitLine() {
         ({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}));
       return line.updateVisit();
     } catch {
-      if (line.isConnected) problem("今日の訪問予定を読み込めませんでした。");
+      if (!signal?.aborted && line.isConnected) problem("今日の訪問予定を読み込めませんでした。");
     }
   }
   return {line, read};
 }
 
-async function showToday({focusRound = false, focusFilter = false, focusNotices = false, focusQueue = false, focusUncounted = false} = {}) {
+// Only a kind change reuses the in-flight reads above the queue. Never cache
+// the records, a completed count, or a read across a write or scope change.
+function todayHeaderReads() {
+  const pending = new Map(), current = boardReadScope();
+  const read = (kind, params, {signal}) => {
+    if (!current()) return api(kind, params, {signal});
+    const key = JSON.stringify([kind, params]);
+    if (!pending.has(key)) {
+      pending.set(key, sharedBoardRead(async signal => {
+        try {return await api(kind, params, {signal});}
+        finally {pending.delete(key);}
+      }));
+    }
+    return pending.get(key)(signal);
+  };
+  return {read, current};
+}
+
+async function showToday({focusRound = false, focusFilter = false, focusNotices = false,
+                          focusQueue = false, focusUncounted = false} = {}, header = todayHeaderReads()) {
+  const current = hcTurn(), {signal} = current;
   shell.heading("今日の対応");
   todayNames.clear(); todayLabels.clear();
   const place = todayPlace();
@@ -968,8 +988,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const controls = el("div", null, "today-controls");
   host.append(queue);
   queue.append(toolbar, controls);
-  if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
-  const visits = hc.enabled ? todayVisitLine() : null;
+  if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
+  const visits = hc.enabled ? todayVisitLine(signal, header.read) : null;
   if (visits) host.prepend(visits.line);
   host.prepend(staleBand());
   hcMain(host);
@@ -988,9 +1008,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   for (const [kind, label] of Object.entries(labels)) filter.append(new Option(label, kind));
   filter.value = hc.todayKind || "";
   const chooseKind = (kind, focus) => {
+    if (!current() || !host.isConnected) return;
     cancelAdoption();
     hc.todayKind = kind;
-    return showToday(focus);
+    return showToday(focus, header.current() ? header : undefined);
   };
   filter.onchange = () => chooseKind(filter.value, {focusFilter: true});
   filter.id = "followup-filter";
@@ -999,8 +1020,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const carry = el("section", null, "hc-card-list");
   queue.append(carry);
   // Each post is named by patient and post time; the room's ID only tells two same-named patients apart.
-  const readCarry = () => api("ops/closing.carryover").then(data => {
-    if (!carry.isConnected) return;
+  const readCarry = () => header.read("ops/closing.carryover", {}, {signal}).then(data => {
+    if (!current() || !carry.isConnected) return;
     carry.replaceChildren();
     const items = scopedRows(data.items || [], "project");
     if (!items.length) return;
@@ -1018,7 +1039,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
     carry.append(card);
   }).catch(error => {
-    if (!carry.isConnected) return;
+    if (!current() || !carry.isConnected) return;
     if (error?.initialSnapshotPending) {
       carry.replaceChildren();
       return;
@@ -1079,7 +1100,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       partialNote.hidden = !partial;
       priority.textContent = count ? `要対応のお知らせ ${count}件` : "お知らせを確認";
       if (focused) (band.hidden ? jump : priority).focus({preventScroll: true});
-    });
+    }, signal, header.read);
     controls.append(jump, band);
     host.append(notices);
   }
@@ -1104,8 +1125,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (cursor) params.cursor = cursor;
     const nav = hc.navRequest;
     const initial = !cursor && pendingBadges?.todayPage && pendingBadges.todayKind === (hc.todayKind || "") &&
-      pendingBadges.current() && pendingBadges.today;
-    const data = await (initial || api("followups", scopeParams(params)));
+      pendingBadges.canShare() && pendingBadges.today;
+    const data = await (initial ? initial(signal) : api("followups", scopeParams(params), {signal}));
+    if (!current()) return;
     // The nav bar's 今日 count comes from this answer too when the list did not join a badge read,
     // unless the scope changed or a write re-read the count meanwhile.
     if (!initial && nav === hc.navRequest && !closingSession) showFollowupCount(data);
@@ -1121,11 +1143,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
     // Marks that could not be read are said so: an unmarked button must not look like "nobody handled this".
     const [marks, rounds] = await Promise.all([
-      hc.enabled && itemIds.length ? api("hc/followup-marks", {items: itemIds.join(",")}).catch(() => null) : {items: []},
+      hc.enabled && itemIds.length ? api("hc/followup-marks", {items: itemIds.join(",")}, {signal}).catch(() => null) : {items: []},
       opsAvailable() && messageIds.length ? api("ops/round.marks", {
-        message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}).catch(() => null) : {items: []},
+        message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}, {signal}).catch(() => null) : {items: []},
     ]);
-    if (!host.isConnected) return;
+    if (!current() || !host.isConnected) return;
     if (!Array.isArray(marks?.items)) warnings.push(["staff", "確認操作の記録を取得できませんでした。"]);
     if (!Array.isArray(rounds?.items)) warnings.push(["round", "巡回の記録を取得できませんでした。"]);
     const marksByItem = {};
@@ -1293,7 +1315,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
 
   async function load() {
     const page = await readItems();
-    if (!host.isConnected) return;
+    if (!page || !host.isConnected) return;
     const {data} = page;
     appendPage(page);
     if (cursor && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
@@ -1317,7 +1339,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const more = el("button", "さらに表示", "load-more"), feedback = el("div");
     more.setAttribute("aria-label", "確認項目をさらに表示");
     paging.append(feedback, more);
-    listContinuation({more, feedback, valid: () => host.isConnected}, readItems, next => {
+    listContinuation({more, feedback, valid: current}, readItems, next => {
       const first = appendPage(next);
       place.pages++;
       if (!cursor) more.remove();
@@ -1371,6 +1393,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   let loaded = false;
   try {await load(); loaded = true;}
   catch (error) {
+    if (!current()) return;
     if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "snapshot_unavailable")) {
       list.replaceChildren(el("p", INITIAL_SNAPSHOT_NOTE, "empty", {role: "status"}));
     } else {
@@ -1378,10 +1401,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     }
   }
   finally {loading.remove();}
+  if (!current()) return;
   // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
   if (focusNotices && jump) {
     await notices.loaded;
-    if (notices.isConnected && focusUntouched()) jump.onclick();
+    if (current() && notices.isConnected && focusUntouched()) jump.onclick();
     return;
   }
   // Opened from a count of rooms with posts not yet collected. A failed read already says so in the list.

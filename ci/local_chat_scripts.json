@@ -102,6 +102,7 @@
     "jstYear",
     "kv",
     "noteServerBuild",
+    "panelReads",
     "panelSequence",
     "plainRow",
     "pollUntil",
@@ -840,6 +841,7 @@
     "submitExternalDoneAction",
     "submitRoundAction",
     "submitRoundBatch",
+    "todayHeaderReads",
     "todayItemKey",
     "todayLabels",
     "todayName",
@@ -866,6 +868,7 @@
      "el",
      "fail",
      "icon",
+     "panelReads",
      "postTime",
      "readProblem",
      "reviewAction",
@@ -916,6 +919,7 @@
      "closingSession"
     ],
     "homecare.js": [
+     "boardReadScope",
      "careScopeGuard",
      "continuePatientRows",
      "dayLabel",
@@ -923,6 +927,7 @@
      "hc",
      "hcMain",
      "hcPost",
+     "hcTurn",
      "ledgerIdentity",
      "navBadgesStale",
      "openLinkedMessage",
@@ -932,6 +937,7 @@
      "sameNameLabels",
      "scopedRows",
      "setScreen",
+     "sharedBoardRead",
      "showFollowupCount",
      "siteDateTime",
      "siteToday"
@@ -2027,10 +2033,10 @@
     "ui_kit.js": [
      "el",
      "fmt",
+     "panelReads",
      "readProblem",
      "reviewDate",
-     "reviewField",
-     "sectionRuntime"
+     "reviewField"
     ],
     "app.js": [
      "api",
@@ -2827,6 +2833,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
+     "panelReads",
      "sectionRuntime"
     ],
     "app.js": [
@@ -2993,6 +3000,7 @@
      "PATIENT_STATUS",
      "VISIT_STATUS",
      "WEEKDAYS",
+     "boardReadScope",
      "canFocusCareTarget",
      "careScopeGuard",
      "conflictingEvent",
@@ -3023,6 +3031,7 @@
      "scopeLabel",
      "scopedRows",
      "setScreen",
+     "sharedBoardRead",
      "shiftDay",
      "showNotice",
      "siteToday",
@@ -3159,10 +3168,12 @@
     "appendBoardCoverage",
     "applyScope",
     "assignmentRead",
+    "badgeReads",
     "boardDay",
     "boardHeader",
     "boardMark",
     "boardMessages",
+    "boardReadScope",
     "boardRoomIds",
     "boardRow",
     "boardSource",
@@ -3326,6 +3337,7 @@
     "sectionAdder",
     "setMode",
     "setScreen",
+    "sharedBoardRead",
     "sheetBrief",
     "sheetDetailsKey",
     "sheetDetailsState",
@@ -5423,6 +5435,7 @@
      "el",
      "icon",
      "kv",
+     "panelReads",
      "postTime",
      "readProblem",
      "reviewAction",

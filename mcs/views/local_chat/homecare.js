@@ -2394,8 +2394,40 @@ function installAccountMenu() {
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
 let pendingBadges = null;
-function readVisitCounts(from, view) {
-  return api("hc/days", scopeParams({from, view}));
+const badgeReads = sectionRuntime(hc, "navRequest");
+function boardReadScope() {
+  const scope = careScopeGuard(), nav = hc.navRequest, generation = state.generation, date = siteToday();
+  return () => scope() && nav === hc.navRequest && generation === state.generation && date === siteToday();
+}
+// A badge and its first page, or two consecutive views, can share a request.
+// A departing reader releases its screen without cancelling a live reader.
+function sharedBoardRead(read) {
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  let waiting = 0, finished = false;
+  const answer = (async () => {
+    try {return await read(controller?.signal);}
+    finally {finished = true;}
+  })();
+  return async signal => {
+    waiting++;
+    let leave;
+    try {
+      if (!signal?.addEventListener) return await answer;
+      const left = new Promise(resolve => {
+        leave = () => resolve(null);
+        if (signal.aborted) leave();
+        else signal.addEventListener("abort", leave, {once: true});
+      });
+      return await Promise.race([answer, left]);
+    } finally {
+      if (leave) signal.removeEventListener?.("abort", leave);
+      waiting--;
+      if (!waiting && !finished) controller?.abort();
+    }
+  };
+}
+function readVisitCounts(from, view, signal) {
+  return api("hc/days", scopeParams({from, view}), {signal});
 }
 function navBadgesStale() {
   // A write can finish before the initial counts. Supersede those reads too.
@@ -2415,21 +2447,22 @@ function refreshNavBadges(options = false) {
   const force = options === true || Boolean(options?.force);
   const followups = options?.followups !== false;
   if (!force && pendingBadges?.current()) return pendingBadges.done;
-  const request = ++hc.navRequest, {user, scope, scopeResolved, actor} = hc;
-  const current = () => request === hc.navRequest && !closingSession && user === hc.user &&
-    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
+  const {user, scope, scopeResolved, actor} = hc;
+  const {current, signal} = badgeReads.begin(() => !closingSession && user === hc.user &&
+    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor));
   // The landing screen may join the matching request only while it is in flight.
   const from = hc.enabled ? siteToday() : null;
   const scopeTurn = scopeRequest;
   const todayPage = !force && hc.mode === "today";
   const todayKind = hc.todayKind || "";
-  const pending = {current, from, todayPage, todayKind};
+  const inScope = careScopeGuard();
+  const pending = {current, from, todayPage, todayKind, canShare: boardReadScope()};
   pendingBadges = pending;
   async function update(key, read, total) {
     let data, count = null;
     try {
-      pending[key] = read();
-      data = await pending[key];
+      pending[key] = sharedBoardRead(read);
+      data = await pending[key](signal);
       if (data) count = total(data);
     } catch {}  // No honest number on a failed read.
     pending[key] = null;
@@ -2439,14 +2472,16 @@ function refreshNavBadges(options = false) {
     renderNavBadges(key);
   }
   const tasks = [];
-  if (followups) tasks.push(update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), followupTotal));
-  tasks.push(update("visits", async () => {
+  if (followups) tasks.push(update("today", signal => api("followups",
+    scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"}), {signal}), followupTotal));
+  tasks.push(update("visits", async signal => {
     if (!from) return null;
     // Let a week opened in the same turn claim this request before sending a single-day badge read.
     await Promise.resolve();
-    if (!current()) return null;
+    // A badge refresh can arrive in this turn too. The week still needs its own answer.
+    if (!current() && !(pending.visitView === "staff" && inScope())) return null;
     pending.visitView ||= "badge";
-    return readVisitCounts(from, pending.visitView);
+    return readVisitCounts(from, pending.visitView, signal);
   }, data => {
     const today = data.days?.[0];
     return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
@@ -2474,7 +2509,7 @@ function scopeNote(text = "", quiet = false) {
   note.hidden = !text;
 }
 function invalidateNavBadges() {
-  ++hc.navRequest;
+  badgeReads.cancel();
   pendingBadges = null;
   hc.navLoaded = false;
   hc.navCounts = {today: null, visits: null};

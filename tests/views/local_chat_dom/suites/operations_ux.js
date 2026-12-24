@@ -791,6 +791,54 @@ async function checkMemoEditor() {
   assert.equal(added.size, 0);
   delete sandbox.window;
 }
+async function checkPendingBoardReads(run) {
+  const original = sandbox.api, controller = sandbox.AbortController, actor = run("hc.actor");
+  const requests = [], filter = () => document.getElementById("followup-filter");
+  const of = kind => requests.filter(row => row.kind === kind);
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = async (kind, params, {signal} = {}) => {
+      if (!["hc/days", "hc/notices", "hc/schedule", "hc/handover", "followups"].includes(kind)) return {items: []};
+      return new Promise(resolve => {
+        requests.push({kind, signal});
+        signal.addEventListener("abort", () => resolve(null), {once: true});
+      });
+    };
+    run('invalidateNavBadges(); hc.mode = "today"; hc.todayKind = ""');
+    const first = run("refreshNavBadges()"), page = run("showToday()");
+    filter().value = "urgent";
+    const urgent = filter().onchange();
+    await tick();
+    assert.equal(of("followups").length, 2);
+    assert.equal(of("hc/schedule").length, 1);
+    assert.equal(of("hc/notices").length, 1);
+    assert.ok(!of("followups")[0].signal.aborted, "the badge is still waiting for the unfiltered count");
+    run("invalidateNavBadges()");
+    await tick();
+    assert.ok(of("followups")[0].signal.aborted && !of("followups")[1].signal.aborted);
+    assert.ok(of("hc/days")[0].signal.aborted);
+    filter().value = "task";
+    const afterWrite = filter().onchange();
+    await tick();
+    assert.equal(of("hc/schedule").length, 2, "a new revision cannot reuse an earlier request");
+    assert.ok(of("hc/notices")[0].signal.aborted);
+    run("hc.actor = 2");
+    filter().value = "signal";
+    const changed = filter().onchange();
+    await tick();
+    assert.equal(of("hc/schedule").length, 3, "a change of operator must start new header reads");
+    assert.ok(of("hc/notices")[1].signal.aborted);
+    run("hcTurn()");
+    await Promise.all([first, page, urgent, afterWrite, changed]);
+    await tick();
+    assert.ok(requests.every(row => row.signal?.aborted), "the last subscriber cancels each remaining read");
+  } finally {
+    sandbox.AbortController = controller;
+    sandbox.api = original;
+    run("hc").actor = actor;
+    run('hc.todayKind = ""; invalidateNavBadges()');
+  }
+}
 async function checkNavBadgesAndPatientView() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.navLoaded = false; hc.navCounts = {today: null, visits: null}');
@@ -885,6 +933,15 @@ async function checkNavBadgesAndPatientView() {
   assert.deepEqual(sent, ["badge", "staff"]);
   assert.equal(run("hc.navCounts.visits"), 3);
   assert.match(content(document.getElementById("panel-view").querySelector(".week-summary")), /予定 0件/);
+  sent.length = 0;
+  const earlierBadge = run("refreshNavBadges({force: true, followups: false})");
+  const loadingWeek = run("showDay(siteToday())");
+  const nextBadge = run("refreshNavBadges({force: true, followups: false})");
+  await tick();
+  assert.deepEqual(sent, ["staff", "badge"], "a same-turn badge refresh must not drop the claimed week");
+  completeBadge({days: [{date: run("siteToday()"), planned: 2, done: 1}]});
+  await Promise.all([earlierBadge, loadingWeek, nextBadge]);
+  assert.match(content(document.getElementById("panel-view").querySelector(".week-summary")), /予定 0件/);
   const requests = [];
   sandbox.api = async (kind, params) => {
     if (kind !== "followups") return {items: [], days: []};
@@ -901,6 +958,7 @@ async function checkNavBadgesAndPatientView() {
   run('invalidateNavBadges(); hc.todayKind = "urgent"');
   await Promise.all([run("refreshNavBadges()"), run("showToday()")]);
   assert.deepEqual(requests.slice(2), [["page", "urgent"]], "the selected kind shares only its own first page");
+  await checkPendingBoardReads(run);
   run('hc.todayKind = ""');
   sandbox.api = navApi;
   // The unified list's selected patient survives a reload, and its ledger rows serve the heading and the picker.

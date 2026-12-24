@@ -217,8 +217,7 @@ async function showScheduleChecks(checkReturn) {
   const filters = {tab: "findings", rule: "", query: "", limit: 30, ...(checkReturn?.current() ? checkReturn.filters : {})};
   const heading = el("h2", null, "check-range");
   const content = el("section", null, "check-content", {"aria-label": "期間の確認結果"});
-  const reads = sectionRuntime({turn: 0}, "turn");
-  current.signal?.addEventListener?.("abort", reads.cancel, {once: true});
+  const reads = panelReads(current.signal);
   let maxDays = 93, range = hc.checkPeriod || monthDates(siteToday(), 1);
   const start = reviewDate("開始日", range.start), end = reviewDate("終了日", range.end);
   const apply = el("button", "指定期間を表示", "button button-primary", {type: "submit"});

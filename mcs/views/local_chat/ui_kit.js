@@ -442,6 +442,12 @@ function sectionRuntime(owner, key) {
   }
   return {begin, cancel, follow};
 }
+// A panel can refresh independently but must stop its reads with the screen.
+function panelReads(screenSignal) {
+  const reads = sectionRuntime({turn: 0}, "turn");
+  screenSignal?.addEventListener?.("abort", reads.cancel, {once: true});
+  return reads;
+}
 // Extend a fresh first page through the previously loaded range. New rows may
 // sort into any page. Each reader validates its own scope and aborts stale work.
 async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
