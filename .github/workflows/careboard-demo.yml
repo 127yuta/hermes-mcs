@@ -60,6 +60,8 @@ jobs:
           set -euo pipefail
           demo=scripts/development/careboard_demo
           python3 -IB "$demo/build.py" --tag "$TAG" --output "$RUNNER_TEMP/site"
+          # Oversize alone holds Cloudflare delivery, not the existing Pages publication.
+          python3 -IB "$demo/inspect_artifact.py" "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/site-inventory.json"
           node "$demo/smoke.mjs" "$RUNNER_TEMP/site"
           cat "$RUNNER_TEMP/site/version.json"
       - name: Measure the stable release and PR merge candidate separately

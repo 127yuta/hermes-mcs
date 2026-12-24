@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "地図と配布ファイルの容量を配信前に確認",
+  "summary": "配布ファイルが1件でも25 MiBを超えた場合は、Cloudflareへの配信を保留できるようにしました。北九州市の道路データは従来どおり1ファイルで、圧縮前後のサイズと内容を確認できます。",
+  "upgrade": "追加の操作は不要です。現在の配信先は変わりません。",
+  "details": [
+    "同じ道路データを同じ環境で圧縮したときに、生成日時や元のファイル名で内容が変わらないようにしました。",
+    "生成時の一時的な通信障害に限り、版情報は最大2回、選択済みの道路データは最大1回まで再取得します。"
+  ],
+  "refs": ["scripts/development/careboard_demo/inspect_artifact.py", "scripts/development/careboard_demo/build.py"]
+}

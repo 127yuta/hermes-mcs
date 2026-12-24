@@ -11,10 +11,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from time import perf_counter
 import urllib.request
 import zipfile
@@ -198,15 +200,29 @@ def map_assets(root, output, timing=None):
         if stage == "verifying" or stage == "downloading" and done == size:
             print("Kitakyushu map:", stage, size, flush=True)
 
+    def read_source(fetch, *args, delays):
+        # The production reader closes partial downloads before it raises MapError.
+        for attempt in range(len(delays) + 1):
+            try:
+                return fetch(*args)
+            except source.MapError as error:
+                cause = error.__cause__
+                if (error.args != ("network",) or attempt == len(delays)
+                        or isinstance(cause, ssl.SSLError) or isinstance(getattr(cause, "reason", None), ssl.SSLError)
+                        or getattr(cause, "code", None) not in (None, 408, 500, 502, 503, 504)):
+                    raise
+                print("Kitakyushu map: temporary network failure, retrying in", delays[attempt], "s", flush=True)
+                time.sleep(delays[attempt])
+
     with measure(timing, "source_editions"):
-        regions, edition = source.editions(center, radius, progress)
+        regions, edition = read_source(source.editions, center, radius, progress, delays=(5, 15))
         if "kyushu" not in regions:
             raise ValueError("the office must be in the Kyushu extract")
 
     def load():
         # All demo sites are in Kitakyushu. The other shore of the strait is outside the demo.
         with measure(timing, "source_download"):
-            downloaded = source.download("kyushu", edition, root, progress)
+            downloaded = read_source(source.download, "kyushu", edition, root, progress, delays=(5,))
         with downloaded as stream:
             if timing:
                 position = stream.tell()
@@ -218,13 +234,22 @@ def map_assets(root, output, timing=None):
     lines, arcs = builder.build(path, center, radius, load, progress)
     if not arcs:
         raise ValueError("the published map must contain routable roads")
-    with path.open("rb") as raw:
+    return {"edition": edition, "center": center, "radius": radius, "lines": lines, "arcs": arcs,
+            **compress_map(path, output / "kitakyushu.sqlite.gz")}
+
+
+def compress_map(path, target):
+    """Write one stable gzip and identify both the download and the restored database."""
+    with path.open("rb") as raw, target.open("xb") as packed:
         digest = hashlib.file_digest(raw, "sha256").hexdigest()
         raw.seek(0)
-        with gzip.open(output / "kitakyushu.sqlite.gz", "wb", compresslevel=6) as compressed:
+        # A UI-only rebuild must not change the road asset's identity.
+        with gzip.GzipFile(filename="", mode="wb", fileobj=packed, compresslevel=6, mtime=0) as compressed:
             shutil.copyfileobj(raw, compressed)
-    return {"edition": edition, "center": center, "radius": radius, "digest": digest,
-            "bytes": path.stat().st_size, "lines": lines, "arcs": arcs}
+    with target.open("rb") as packed:
+        compressed_digest = hashlib.file_digest(packed, "sha256").hexdigest()
+    return {"format": "gzip", "compressed_bytes": target.stat().st_size, "compressed_sha256": compressed_digest,
+            "bytes": path.stat().st_size, "digest": digest}
 
 
 def pack(root, output, cache, timing=None):
