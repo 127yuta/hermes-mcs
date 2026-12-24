@@ -422,6 +422,7 @@ def llm_extract(body: str, *, context: str | None = None,
     if meta_out is not None:
         meta_out["completeness"] = {}
         meta_out.pop("completeness_chunks", None)
+        meta_out.pop("_local_rejected_pair", None)
 
     def children(key, piece, start, remaining):
         parts = plan_chunks(piece, splits[key])
@@ -705,6 +706,12 @@ def llm_extract(body: str, *, context: str | None = None,
             candidate = replacement
             piece_providers.append(repair_provider)
             bump("repair_wins")
+        elif (meta_out is not None and candidate is None and replacement is None
+                and local and not quality_status and piece_providers == ["local"] and repair_provider == "local"
+                and _response_has_required_fields(document) and _response_has_required_fields(repair_document)):
+            # Both local answers arrived and failed validation. Neither is a candidate we can
+            # checkpoint. Distinguish this from a missing reply or an interrupted follow-up.
+            meta_out["_local_rejected_pair"] = True
         if repair_document is None or repair_document is _DEFERRED:
             state = "dispatch_unknown"
         elif replacement is None or extract_quality.completeness_issues(candidate, piece_hints, piece):
