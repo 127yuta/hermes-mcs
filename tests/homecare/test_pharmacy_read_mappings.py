@@ -61,8 +61,10 @@ def test_a_chosen_usage_applies_to_the_same_text_next_time(db, people):
     # 文字が少しでも違えば当てない（表記の揺れから推定しない）
     assert mappings.applicable(db, ["【分２ 朝夕食後服用】 ", "【分2 朝夕食後服用】"]) == {}
     assert remember(db, TEXT, TWICE, people["clerk"]) == ("unchanged", mapping_id)
-    assert remember(db, TEXT, THRICE, people["clerk"]) == ("changed", mapping_id)
-    assert mappings.applicable(db, [TEXT])[TEXT]["code"] == THRICE
+    # すでに有効な対応があるときは自動で上書きせずそのまま残す
+    assert remember(db, TEXT, THRICE, people["clerk"]) == ("kept", mapping_id)
+    assert mappings.applicable(db, [TEXT])[TEXT]["code"] == TWICE
+    assert len(audits(db)) == 1
 
 
 def test_removing_stops_it_and_choosing_again_brings_it_back(db, people):
@@ -72,7 +74,7 @@ def test_removing_stops_it_and_choosing_again_brings_it_back(db, people):
     assert mappings.applicable(db, [TEXT]) == {}
     with pytest.raises(Conflict):
         mappings.remove(db, mapping_id, expected_version=2, actor=people["clerk"])
-    assert remember(db, TEXT, TWICE, people["clerk"]) == ("changed", mapping_id)
+    assert remember(db, TEXT, TWICE, people["clerk"]) == ("added", mapping_id)
     assert mappings.applicable(db, [TEXT])[TEXT]["code"] == TWICE
     assert db.execute("SELECT COUNT(*) FROM pharmacy_read_usage_mappings").fetchone()[0] == 1
 
@@ -97,7 +99,7 @@ def test_another_master_edition_is_not_applied_until_chosen_again(db, people, mo
     assert mappings.applicable(db, [TEXT]) == {}
     [row] = mappings.listing(db)["items"]
     assert row["current"] is False and row["mapping_id"] == mapping_id
-    assert remember(db, TEXT, TWICE, people["clerk"]) == ("changed", mapping_id)
+    assert remember(db, TEXT, TWICE, people["clerk"]) == ("added", mapping_id)
     assert mappings.applicable(db, [TEXT])[TEXT]["code"] == TWICE
 
 
@@ -163,17 +165,19 @@ def test_a_change_made_after_the_scan_is_kept_as_it_is(db, people):
     assert remember(db, TEXT, THRICE, people["clerk"], version=1) == ("kept", mapping_id)
     assert mappings.applicable(db, [TEXT]) == {} and len(audits(db)) == 2
     # 外した後の版を見て選び直すと戻る
-    assert remember(db, TEXT, THRICE, people["clerk"], version=2) == ("changed", mapping_id)
+    assert remember(db, TEXT, THRICE, people["clerk"], version=2) == ("added", mapping_id)
     assert mappings.applicable(db, [TEXT])[TEXT] == {"mapping_id": mapping_id, "code": THRICE,
                                                     "name": master.get(THRICE)["name"], "version": 3}
     assert mappings.versions(db, [TEXT, "【分３ 毎食後服用】"]) == {TEXT: 3}
 
 
-def test_the_review_lists_only_what_the_registration_adds_or_changes(db, people):
+def test_the_review_lists_only_what_the_registration_adds(db, people):
     def shown(code, version):
         return mappings.upcoming(db, [(TEXT, code, version)])
     assert mappings.upcoming(db, []) == []
     assert shown(TWICE, None) == [{"read": TEXT, "usage": master.get(TWICE)["name"]}]
-    remember(db, TEXT, TWICE, people["clerk"])
+    _, mapping_id = remember(db, TEXT, TWICE, people["clerk"])
     assert shown(TWICE, 1) == []  # 同じ用法を選んだだけ
-    assert shown(THRICE, 1) == [{"read": TEXT, "usage": master.get(THRICE)["name"]}]
+    assert shown(THRICE, 1) == []  # 有効な対応は自動で上書きしない
+    mappings.remove(db, mapping_id, expected_version=1, actor=people["clerk"])
+    assert shown(THRICE, 2) == [{"read": TEXT, "usage": master.get(THRICE)["name"]}]

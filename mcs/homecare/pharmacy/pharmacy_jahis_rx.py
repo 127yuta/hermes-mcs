@@ -207,7 +207,8 @@ def _rp(first, rows, number, divided, note_divided=False):
     # 剤形を決められない 9 は、読んだ数のまま渡して注意に出させる。
     unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
     effective = quantity
-    usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
+    usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit,
+             **({"form_name": first[2]} if first[2] else {})}
     block = {"usage": usage, "drugs": [], "instructions": [], "prep": []}
     notes, split, covered = set(), False, 0
     dose_counts, portion_counts = set(), set()

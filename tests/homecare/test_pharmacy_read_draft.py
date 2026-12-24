@@ -257,7 +257,9 @@ def test_decoction_forms_are_left_for_a_person_with_the_read_quantity(form, unit
 @pytest.mark.parametrize("form", ["2", "4", "5", "9", "10"])
 def test_a_fixed_quantity_other_than_one_is_flagged(form):
     item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", f"301,1,合成用法,14,調剤,{form},1,,1"]))
+    assert item["record"]["lines"][0]["dosage"]["amount"] == ""
     assert {"kind": "quantity", "rp": 1, "read": "14調剤"} in item["checks"]
+    assert {"kind": "amount", "line": 1, "read": "2錠 × 14調剤 ＝ 総量を入力してください"} in item["checks"]
 
 
 def test_a_quantity_in_another_unit_is_flagged():

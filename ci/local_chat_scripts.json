@@ -4641,6 +4641,7 @@
     "RX_READ_DRUG",
     "RX_READ_HEADER",
     "RX_READ_TEXT",
+    "rxReadDrug",
     "rxReadMappings",
     "rxReadNotes",
     "rxReadQueue",

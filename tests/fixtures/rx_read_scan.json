@@ -2,6 +2,7 @@
   "complete": {
     "scan_id": "SyntheticScan000000000000000001",
     "missing": [],
+    "needs_head": false,
     "ignored": 0,
     "unreadable": 0,
     "blocked": null,
@@ -141,6 +142,7 @@
     "missing": [
       1
     ],
+    "needs_head": false,
     "ignored": 1,
     "unreadable": 0,
     "blocked": null,
@@ -151,6 +153,7 @@
   "patient_mismatch": {
     "scan_id": "SyntheticScan000000000000000003",
     "missing": [],
+    "needs_head": false,
     "ignored": 0,
     "unreadable": 0,
     "blocked": "patient_mismatch",
@@ -163,6 +166,7 @@
   "already_registered": {
     "scan_id": "SyntheticScan000000000000000004",
     "missing": [],
+    "needs_head": false,
     "ignored": 0,
     "unreadable": 0,
     "blocked": null,

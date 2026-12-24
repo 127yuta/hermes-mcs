@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from drug_catalog import preserve_number_gaps
+import pharmacy_dosage as dosage
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
@@ -227,7 +228,8 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
         usage = block["usage"] or {}
         form = FORMS.get(usage.get("form") or "", "")
         if not form:
-            checks.append({"kind": "form", "rp": number, "read": usage.get("form")})
+            checks.append({"kind": "form", "rp": number, "read": usage.get("form") or "",
+                           **({"name": usage["form_name"]} if usage.get("form_name") else {})})
         entry, source = _usage(block, form, mappings)
         per_day = int(usage["frequency"]) if usage.get("frequency") else None
         if per_day and entry and (entry["per_day"] not in (None, per_day) or entry["variable"]
@@ -239,6 +241,9 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
         if quantity_read is not None:
             # 単位や値が表 3-23 に合わない数は意味が分からないので入れない。
             checks.append({"kind": "quantity", "rp": number, "read": quantity_read})
+        # 手帳の外用・内滴・注射・材料・その他は 1 調剤固定。それ以外は総量を決められないので分量を空欄にする。
+        fixed_mismatch = (usage.get("form") in TECHO_FORMS and usage.get("form") not in _QUANTITY
+                          and usage.get("form") not in _UNDECIDED and quantity_read is not None)
         for index, drug in enumerate(block["drugs"]):
             fields, unit, problem, master_name, basis = _drug(drug, form, known, excluded, candidates or {})
             position = len(lines) + 1
@@ -255,7 +260,14 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
             if unit:
                 units[str(position)] = unit
             if not drug["amount"]:
+                amount = ""
                 checks.append({"kind": "amount", "line": position})
+            elif fixed_mismatch:
+                amount = ""
+                checks.append({"kind": "amount", "line": position,
+                               "read": f"{dosage.with_unit(drug['amount'], drug['unit'])} × {quantity_read} ＝ 総量を入力してください"})
+            else:
+                amount = drug["amount"]
             comment = _comment([*drug["supplements"], *(usage.get("supplements", []) if index == 0 else [])])
             if len(comment) > COMMENT_LIMIT:
                 checks.append({"kind": "comment", "line": position})
@@ -263,7 +275,7 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
                           **({"per_day": per_day} if per_day else {}),
                           "direction": {"form": form, "form_name": "", "code": entry["code"] if entry else "",
                                         "edition": master.EDITION, "supplements": []},
-                          "dosage": {"amount": drug["amount"] or "", "unit": drug["unit"], "potency": _potency(drug),
+                          "dosage": {"amount": amount, "unit": drug["unit"], "potency": _potency(drug),
                                      "standard_unit": "", "conversion": "", "portions": [], "single": ""},
                           "days": quantity if quantity_field == "days" else None,
                           "times": quantity if quantity_field == "times" else None,

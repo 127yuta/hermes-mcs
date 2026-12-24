@@ -125,7 +125,12 @@ function openScan(patientId, onDraft, current, onClose) {
         return;
       }
       if (missing || !drafts.length) {
-        status.textContent = [...notices, missing ? "あと" + missing + "個です。" : "コードを撮り直すか、手入力してください。"].join("　");
+        const guide = [
+          missing && "あと" + missing + "個です。",
+          data.needs_head && "先頭のコードを撮ってください。別の紙を撮る場合は「やめる」で閉じてください。",
+          !missing && !data.needs_head && "コードを撮り直すか、手入力してください。",
+        ].filter(Boolean);
+        status.textContent = [...notices, ...guide].join("　");
         camera.textContent = "続けて撮る";
         return;
       }

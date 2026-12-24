@@ -135,8 +135,16 @@ def test_two_prescriptions_of_one_code_both_register_when_the_same_text_got_diff
         assert register(desk, values, read)["record"]["entry_method"] == "read"
     # 2 つ目は 1 つ目より前の版を見ていたので、先に覚えた方を残す
     assert mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]["code"] == TWICE
-    # 次に撮って別の用法を選ぶと、選び直した方に変わる
+    # すでに有効な対応があるときは、別の用法を選んでも自動で上書きしない
     values, read = reviewed(desk, scanned(desk), code=THRICE)
+    assert preview(desk, values, read)["remember"] == []
+    register(desk, values, read)
+    saved_map = mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]
+    assert saved_map["code"] == TWICE
+    # 一覧から外してから選び直すと、新しい対応を覚え直す
+    mappings.remove(desk["db"], saved_map["mapping_id"], expected_version=saved_map["version"], actor=desk["clerk"])
+    values, read = reviewed(desk, scanned(desk, encode(example(date="R061202"))), code=THRICE)
+    assert preview(desk, values, read)["remember"] == [{"read": READ_USAGE, "usage": usage_name(THRICE)}]
     register(desk, values, read)
     assert mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]["code"] == THRICE
 
@@ -224,10 +232,11 @@ def test_a_split_prescription_code_waits_for_every_piece(desk):
     cut = len(RX) // 2
     head, tail = (RX[:cut], (0, 2, parity)), (RX[cut:], (1, 2, parity))
     begun = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0, "symbols": [tail]})
-    assert begun["missing"] == [] and begun["drafts"] == [] and begun["ignored"] == 0
+    assert begun["missing"] == [] and begun["needs_head"] is True and begun["drafts"] == [] and begun["ignored"] == 0
     # 片だけでは完全な処方にしない。先頭を撮るとそろう
     done = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0, "scan_id": begun["scan_id"],
                                              "symbols": [head]})
+    assert done["needs_head"] is False
     draft, = done["drafts"]
     assert draft["record"]["issued_on"] == "2026-12-17"
     assert {"kind": "same_paper", "count": 2} in draft["checks"]

@@ -70,6 +70,12 @@ async function checkScan() {
     assert.match(content(refused), /生年月日が一致しません/);
     assert.doesNotMatch(content(refused), /氏名/);
     refused.leave();
+    const tailOnly = open();
+    answer = {scan_id: "SyntheticScan000000000000000005", missing: [], needs_head: true, ignored: 0, unreadable: 0,
+      blocked: null, patient: null, mismatch: [], drafts: []};
+    await send(tailOnly);
+    assert.match(content(tailOnly), /先頭のコードを撮ってください/);
+    tailOnly.leave();
     const card = document.createElement("section"), list = document.createElement("div"), done = open();
     card.className = "card";
     list.className = "rx-history";

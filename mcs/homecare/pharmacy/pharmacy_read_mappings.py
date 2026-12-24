@@ -2,8 +2,9 @@
 
 鍵はコードに入っていた用法の文字そのもので、患者の前回の値ではない。手入力の候補（用法の定型）とは別に持ち、
 そちらには混ぜない。用法マスタの版が変わった対応は、人が選び直すまで当てない。外しても行は消さず、選び直すと
-戻る。読み取りからの登録で選んだ用法は自動で覚える。撮った後にほかの人が変えた対応はそのまま残し、登録は
-止めない。監査には番号・正式なコード・版だけを残し、読んだ文字は載せない。
+戻る。読み取りからの登録で選んだ用法は自動で覚える。すでに有効な対応や、撮った後にほかの人が変えた対応は
+そのまま残し（変えるときは一覧で外してから選び直す）、登録は止めない。監査には番号・正式なコード・版だけを残し、
+読んだ文字は載せない。
 """
 from __future__ import annotations
 
@@ -78,26 +79,26 @@ def listing(db) -> dict:
 
 
 def _outcome(row, code, expected_version):
-    """覚えるとこの行がどうなるか。``kept`` は、撮った後にほかの登録か人が変えたのでそのまま残すこと。"""
+    """覚えるとこの行がどうなるか。すでに有効な対応や、撮った後に変わった対応はそのまま残す（``kept``）。"""
     if (None if row is None else row["version"]) != expected_version:
         return "kept"
-    if row is None:
+    if row is None or row["removed_at"] is not None or not _current(row):
         return "added"
-    return "unchanged" if row["removed_at"] is None and row["usage_code"] == code and _current(row) else "changed"
+    return "unchanged" if row["usage_code"] == code else "kept"
 
 
 def upcoming(db, chosen) -> list:
-    """登録すると増えるか変わる対応（確認の画面に出す）。``chosen`` は（文字, コード, 撮った時の行の版）の並び。"""
+    """登録すると新しく覚える対応（確認の画面に出す）。``chosen`` は（文字, コード, 撮った時の行の版）の並び。"""
     rows = {row["source_text"]: row for row in _rows(db, [text for text, _, _ in chosen])}
     return [{"read": text, "usage": master.get(code)["name"]} for text, code, version in chosen
-            if _outcome(rows.get(text), code, version) in ("added", "changed")]
+            if _outcome(rows.get(text), code, version) == "added"]
 
 
 def remember_tx(db, text, code, *, actor, expected_version):
     """登録の取引の中で、人が選んだ正式な用法を覚える。原文指定（ダミーのコード）は覚えない。
 
     ``expected_version`` は撮った時の行の版（行が無かったなら None）。戻り値は（``added``・``unchanged``・
-    ``changed``・``kept``, 対応の番号）。"""
+    ``kept``, 対応の番号）。すでに有効な対応があるときは自動で上書きせず ``kept`` にする。"""
     if not db.in_transaction:
         raise RuntimeError("remember_tx runs inside the registration transaction")
     require_master_editor(db, actor)
@@ -113,7 +114,7 @@ def remember_tx(db, text, code, *, actor, expected_version):
     outcome = _outcome(before, code, expected_version)
     if outcome in ("kept", "unchanged"):
         return outcome, before["mapping_id"] if before else None
-    if outcome == "added":
+    if before is None:
         mapping_id = db.execute(
             "INSERT INTO pharmacy_read_usage_mappings(source_text,usage_code,usage_name,edition,chosen_at,chosen_by,"
             "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",

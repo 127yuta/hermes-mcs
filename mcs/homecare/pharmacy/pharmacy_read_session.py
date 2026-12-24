@@ -433,6 +433,15 @@ def _snapshot(db):
     return nullcontext() if db.in_transaction else read_snapshot(db)
 
 
+def _needs_head(pieces):
+    """先頭（index 0）をまだ撮っていない構造的連接の片を持っているか。"""
+    groups = {}
+    for part in pieces:
+        if part.total > 1:
+            groups.setdefault((part.total, part.parity), set()).add(part.index)
+    return any(0 not in indexes for indexes in groups.values())
+
+
 def _combined(built):
     """複数のデータを 1 回で撮ったとき: 1 つでも患者が合わなければ全部を止める。"""
     order = {"mismatch": 0, "unknown": 1, "match": 2}
@@ -466,9 +475,10 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
     try:
         ignored, unreadable = _parts(held, symbols, unreadable)
         parsed, missing, unreadable = _documents(held, unreadable)
-        result = {"scan_id": scan_id, "missing": missing, "ignored": ignored, "unreadable": unreadable,
-                  "blocked": None, "patient": None, "mismatch": [], "drafts": []}
+        result = {"scan_id": scan_id, "missing": missing, "needs_head": False, "ignored": ignored,
+                  "unreadable": unreadable, "blocked": None, "patient": None, "mismatch": [], "drafts": []}
         if missing or not parsed:
+            result["needs_head"] = _needs_head(held.pieces)
             store.finish(scan_id, held)
             return result
         known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
