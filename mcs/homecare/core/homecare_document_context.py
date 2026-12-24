@@ -134,11 +134,11 @@ class EvidencePin:
 @dataclass(frozen=True)
 class GenerationSession:
     """生成セッションの束縛。actor・対象（patient）・目的（kind/version）・入力 digest・期限に束縛し、
-    出力 digest は確定のときに閉じる。pins は生成が実際に読んだ根拠だけを持つ（必要最小限は、
+    出力 digest は生成の終了のときに加えて閉じる。pins は生成が実際に読んだ根拠だけを持つ（必要最小限は、
     読んだものを明示しなければ束縛できない形にすることで強制する）。
 
     link_generation は開始時点の患者の結びつき履歴の先頭（links.history_heads、初期の自動登録を
-    含む最大 link_id）。履歴は追記だけなので、確定のときに先頭が変わっていればリンク変更と分かる。"""
+    含む最大 link_id）。履歴は追記だけなので、点検のときに先頭が変わっていればリンク変更と分かる。"""
     session_id: str
     actor_staff_id: int
     patient_id: int
@@ -339,7 +339,7 @@ def _pin_state(seen, pin):
 
 
 def inspect_session(db, session, sources, *, now=None, allowed=None, today=None):
-    """確定の前の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。
+    """束縛の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。生成の終了・下書きの読取り・確定の前に使う。
 
     期限切れ・閉じ済み・リンク変更・範囲外・根拠の訂正と消失を区別し、actor の失効と提供先の
     結びつきの変化も拾う。sources は根拠の符号から記述子への写像で、ピンに現れた未知の符号は
