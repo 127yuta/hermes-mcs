@@ -184,7 +184,7 @@ def test_an_old_form_report_for_the_same_recipient_must_be_seen_first(world):
     assert blocked["results"] == [] and count(world) == 0
     assert blocked["old_reports"] == [{"report_id": old["report_id"], "recipient_kind": "physician", "status": "draft"}]
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
-    assert [len(entry["old_reports"]) for entry in shown["recipients"]] == [1, 0]
+    assert [len(entry["old_reports"]) for entry in shown["recipients"]] == [0, 1]  # 並びはケアマネジャー、医師
     assert states(prepare(world, record, seen_old_reports=[old["report_id"]])) == {
         "physician": "created", "caremanager": "created"}
 

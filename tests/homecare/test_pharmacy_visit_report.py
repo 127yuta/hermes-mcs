@@ -370,6 +370,15 @@ def test_two_regular_prescriptions_of_one_source_on_one_day_are_listed_but_not_c
     assert any(text.startswith("合成薬B錠10mg") for text in values["prescription_list"])
 
 
+def test_a_same_day_prescription_without_a_kind_does_not_count_as_a_second_regular(world):
+    world.rx("2026-10-01")
+    world.rx("2026-11-01", line("合成薬A錠5mg", days=14), line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    world.rx("2026-11-01", line("合成薬C錠1mg", days=7, drug_code="690000003"), kind="")
+    changes = reported(world)[1]["values"]["prescription_changes"]
+    assert not any("同じ処方元・同じ処方日" in text for text in changes)
+    assert any(text.startswith("追加") and "合成薬B錠10mg" in text for text in changes)
+
+
 def test_an_unreadable_direction_is_named_and_left_out(world):
     visited_before(world)
     broken = world.rx("2026-12-01")

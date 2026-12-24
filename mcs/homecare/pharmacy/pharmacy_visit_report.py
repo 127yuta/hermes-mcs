@@ -218,16 +218,16 @@ def visit_prescriptions(db, patient_id, visit_date):
 
 
 def _same_day_regulars(db, rx):
-    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期でない処方を除いた件数。
+    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期の処方の件数。
 
-    臨時を除き、区分が未入力の処方も数える（定期かもしれないので、比べる相手を1つに決められない）。2件以上なら
-    互いを比べてしまうので、違いを載せない。"""
+    区分が未入力の処方は定期と決め込まないので数えない（比べる相手に選ばれたときは呼出元が区分を見て断る）。
+    2件以上なら互いを比べてしまうので、違いを載せない。"""
     key = sources.key_of(db, rx)
-    if key is None or rx["prescription_kind"] == "temporary":
+    if key is None or rx["prescription_kind"] != "regular":
         return 0
     return db.execute(
         "SELECT COUNT(*) FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-        "WHERE p.patient_id=? AND p.voided_at IS NULL AND p.prescription_kind<>'temporary' AND p.issued_on=? "
+        "WHERE p.patient_id=? AND p.voided_at IS NULL AND p.prescription_kind='regular' AND p.issued_on=? "
         "AND COALESCE(s.merged_into,p.source_id)=?", (rx["patient_id"], rx["issued_on"], key)).fetchone()[0]
 
 
