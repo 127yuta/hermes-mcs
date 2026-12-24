@@ -1426,6 +1426,13 @@ def build_health(db, result: dict, status: str,
     # health or fire a monitoring alert by itself.
     from collection_diagnostics import classify
     recorded_errors = [e for e in errors if e != "code_changed"]
+    # A jobs-only or deferred run checked no unread, so its report keeps naming what the last check
+    # could not collect, as collection() keeps that check's verdict. A failure reports only itself.
+    collected = unread_collected(result, status)
+    kept_errors = recorded_errors if collected else prev_health().get("unread_errors")
+    unread_errors = list(kept_errors) if isinstance(kept_errors, list) else []
+    diagnosed_errors = (recorded_errors if collected or _unread_failed(result, status)
+                        else [*unread_errors, *recorded_errors])
     real_errors = [e for e in recorded_errors if classify(e) not in ("deferred", "reevaluate")]
     shadow_health = _shadow_section(result)
     run = _run_section(db, result, status, now, remaining)
@@ -1517,12 +1524,13 @@ def build_health(db, result: dict, status: str,
         "command_intake": command_intake,
         "at": now,
         "unread_at": unread_at(result, status, now),
+        "unread_errors": unread_errors,
         **coll,
         "semantic_intake_unstored": unstored_state,
         "semantic_intake_diagnostic_unpersisted": diagnostic_unpersisted,
         "semantic_intake_source": source,
         "collection_diagnostics": collection_diagnostics_health(
-            db, recorded_errors, now, seconds=remaining()),
+            db, diagnosed_errors, now, seconds=remaining()),
         "disk_free_mb": round(free_mb) if free_mb is not None else None,
         "disk_low": disk_low,
         "notify": {"state": notify["state"],
