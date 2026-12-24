@@ -2835,8 +2835,9 @@ WRITES = {
     "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
                                                     level="nonclinical_write"),
     # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
+    # 足せない片は区間を「欠けあり」で閉じてから断るので、片は外側の取引で包まない（包むと閉じたことも巻き戻る）。
     "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft"),
-    "audio.piece": homecare_registry.write(audio_routes.write_piece, level="clinical_draft"),
+    "audio.piece": homecare_registry.write(audio_routes.write_piece, transactional=False, level="clinical_draft"),
     "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
     "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),

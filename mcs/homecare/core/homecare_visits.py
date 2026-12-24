@@ -325,6 +325,11 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
     db.execute(f"UPDATE visits SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                "WHERE visit_id=? AND version=?", (*row.values(), time.time(), visit_id, expected_version))
+    if before["status"] == "planned" and row["status"] != "planned":
+        # Done or cancelled: a recording still running ends here, in the same transaction, with a gap. Its sound is
+        # kept for its period; undoing a cancellation starts a new segment, never this one.
+        import homecare_audio  # the visit owns no recording; imported here to keep the two apart
+        homecare_audio.close_for_visit_tx(db, visit_id)
     after = visit(db, visit_id)
     audit(db, actor, "visit.update", visit_id, before, after)
     return after

@@ -11,7 +11,7 @@ import time
 import homecare_links as links
 import homecare_visits as visits
 from homecare_records import InvalidFields, calendar_date, require_actor
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit
 
 RECIPIENTS = {"self": "本人", "family": "家族", "other": "その他の代理の方"}
 DECISIONS = {"agreed": "同意する", "declined": "同意しない"}
@@ -109,30 +109,40 @@ def revoke_tx(db, patient_id, *, revoked_on, expected_version, actor, allowed=No
 
 def carry_withdrawals(db, newer):
     """Going back to an older copy of the ledger (an update's rollback) never gives back a consent that ``newer``
-    had taken back or declined since, nor a visit's refusal. Each is carried as a new row of the older copy, with
-    the date and the staff member of the original. ``db`` may be of a form without the recording tables."""
-    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    newer_tables = {row[0] for row in newer.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not {"audio_consents", "visit_audio_refusals"} <= tables & newer_tables:
-        return
+    had taken back or declined since, nor lets a refused visit be recorded. Inside the caller's transaction, after
+    the staff were carried (homecare_sessions.carry_access_ends), so every actor exists.
+
+    A patient whose consent ``newer`` ended after the version ``db`` holds (even if agreed again since: that new
+    consent is not in ``db``) gets the ending row as a new version. Rows are read by position: ``newer`` may be a
+    plain read-only connection. The patients and visits carried, with the staff member who acted, for the caller to
+    delete their sound."""
+    if not db.in_transaction:
+        raise RuntimeError("consent write outside transaction")
     ended = newer.execute(
-        f"SELECT {_COLUMNS} FROM audio_consents c WHERE recording<>'agreed' AND version=(SELECT max(version) "
-        "FROM audio_consents WHERE patient_id=c.patient_id)").fetchall()
-    refusals = newer.execute("SELECT visit_id,patient_id,actor,created_at FROM visit_audio_refusals").fetchall()
-    with transaction(db):
-        for row in ended:
-            current = latest(db, row["patient_id"])
-            if current is None or current["recording"] != "agreed" or db.execute(
-                    "SELECT 1 FROM staff WHERE staff_id=?", (row["actor"],)).fetchone() is None:
-                continue
-            db.execute(
-                "INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,revoked_on,actor,"
-                "created_at) VALUES(?,?,?,?,?,?,?,?)",
-                (row["patient_id"], current["version"] + 1, row["explained_on"], row["recipient"], row["recording"],
-                 row["revoked_on"], row["actor"], row["created_at"]))
-        db.executemany(
-            "INSERT OR IGNORE INTO visit_audio_refusals(visit_id,patient_id,actor,created_at) SELECT ?,?,?,? "
-            "WHERE EXISTS (SELECT 1 FROM visits WHERE visit_id=? AND patient_id=?) "
-            "AND EXISTS (SELECT 1 FROM staff WHERE staff_id=?)",
-            [(r["visit_id"], r["patient_id"], r["actor"], r["created_at"], r["visit_id"], r["patient_id"], r["actor"])
-             for r in refusals])
+        "SELECT patient_id,version,explained_on,recipient,recording,revoked_on,actor,created_at FROM audio_consents "
+        "WHERE recording<>'agreed' ORDER BY patient_id,version").fetchall()
+    patients = []
+    for patient_id, version, explained_on, recipient, recording, revoked_on, actor, created_at in ended:
+        current = latest(db, patient_id)
+        if current is None or current["recording"] != "agreed" or version <= current["version"]:
+            continue
+        if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
+            raise RuntimeError("homecare_consent_actor_missing")  # never leave the consent standing
+        db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,revoked_on,actor,"
+                   "created_at) VALUES(?,?,?,?,?,?,?,?)",
+                   (patient_id, current["version"] + 1, explained_on, recipient, recording, revoked_on, actor,
+                    created_at))
+        patients.append((patient_id, actor))
+    visits_carried = []
+    for visit_id, patient_id, actor, created_at in newer.execute(
+            "SELECT visit_id,patient_id,actor,created_at FROM visit_audio_refusals ORDER BY visit_id"):
+        if db.execute("SELECT 1 FROM visit_audio_refusals WHERE visit_id=?", (visit_id,)).fetchone() or \
+                db.execute("SELECT 1 FROM visits WHERE visit_id=? AND patient_id=?",
+                           (visit_id, patient_id)).fetchone() is None:
+            continue  # already refused, or a visit made after the copy (nothing of it is in the copy)
+        if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
+            raise RuntimeError("homecare_consent_actor_missing")
+        db.execute("INSERT INTO visit_audio_refusals(visit_id,patient_id,actor,created_at) VALUES(?,?,?,?)",
+                   (visit_id, patient_id, actor, created_at))
+        visits_carried.append((visit_id, actor))
+    return patients, visits_carried

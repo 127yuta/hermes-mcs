@@ -63,7 +63,7 @@ KIND_LABELS = {
     "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
     "audio_consent.record": "録音の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
-    "audio.delete": "録音の削除",
+    "audio.delete": "録音の削除の受付", "audio.purged": "録音の音声の削除",
     "transcription.state": "訪問会話の文字起こし",
 }
 BATCH_KIND_LABELS = {
