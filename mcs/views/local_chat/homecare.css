@@ -4082,9 +4082,11 @@ button.is-loading > .icon { display: none; }
      heading 14px, the legend in four columns (14 items, four lines) 48px, the list heading 14px: about 195px. That
      leaves about 523px for the drug rows and the list (pharmacy_drug_timeline.js DT_PRINT_SPACE, which adds them up
      and says when it takes a second sheet). A drug row is the larger of its lanes (14px each) and its name's lines
-     (12px each, 9 full-width characters a line in a 9em column at 7pt), plus 3px of padding and border; 20 one-lane
+     (12px each, 9 full-width characters a line in a 9em column at 7pt; a joined row also names each drug's run under
+     it), plus 3px of padding and border; 20 one-lane
      rows with short names are 340px. A list line is 12px, in two columns. */
   .dt-print .dt-grid tbody th, .dt-print .dt-grid thead th:first-child { width: 9em; padding: 1px 2px; font-size: 7pt; line-height: 12px; white-space: normal; overflow-wrap: anywhere; }
+  .dt-print .dt-print-drug { display: block; font-weight: 400; }
   .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
   .dt-print h2 { margin: 2mm 0 1mm; font-size: 9pt; }
   .dt-print .dt-print-head { display: flex; flex-wrap: wrap; gap: 0 4mm; font-size: 8pt; }

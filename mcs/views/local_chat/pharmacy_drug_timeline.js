@@ -132,6 +132,20 @@ function dtBar(view, row, item) {
   return dtMark(view, fill, item.start, item.mark === "period" ? item.end : null, item.lane || 0,
     dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
 }
+// On paper a bar too short for its text is cut, so a row joining several drugs also names each run of one drug
+// in the name column with the days its bars are drawn on, which tells which bar is which.
+function dtRuns(view, row) {
+  const drawn = item => dtLater(view, item) ? [item.issued_on, item.issued_on] : [item.start, item.mark === "period" ? item.end : item.start];
+  const items = [...row.items].sort((a, b) => drawn(a)[0] < drawn(b)[0] ? -1 : drawn(a)[0] > drawn(b)[0] ? 1 : 0);
+  if (items.every(item => !item.drug_name || item.drug_name === row.name)) return [];
+  const runs = [];
+  for (const item of items) {
+    const [first, last] = drawn(item), name = item.drug_name || row.name, run = runs[runs.length - 1];
+    if (run?.name === name) run.last = last > run.last ? last : run.last;
+    else runs.push({name, first, last});
+  }
+  return runs.map(run => `${run.name} ${dtSpanText(run.first < view.from ? view.from : run.first, run.last > view.to ? view.to : run.last)}`);
+}
 const dtGapLabel = gap => `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
 function dtGap(view, row, gap) {
   const label = dtGapLabel(gap);
@@ -301,6 +315,7 @@ function dtGrid(view) {
     const tr = el("tr", null, "dt-row"), name = el("th", row.name, "dt-name");
     name.scope = "row";
     name.memberKeys = row.members || [row.key];
+    if (view.printing) name.append(...dtRuns(view, row).map(text => el("span", text, "dt-print-drug")));
     const track = el("div", null, "dt-track");
     track.style.setProperty("--lanes", String(row.lanes || 1));
     dtBands(view, track);
@@ -450,7 +465,7 @@ function dtLegend() {
 // The sheet is drawn only from what the print write returned, after its output record was stored.
 // Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷): a drug row is as tall as its
 // lanes (14px each) or its name's lines (12px each; the name column holds 9 full-width characters a line, and a
-// name is never shortened), plus 3px; the list under the legend takes 12px a line in two columns. One A4 landscape
+// name is never shortened, nor are the drugs a joined row names under it), plus 3px; the list under the legend takes 12px a line in two columns. One A4 landscape
 // sheet leaves about 523px for both, so more says that it takes a second sheet.
 const DT_PRINT_SPACE = 523, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9;
 // A full-width character takes one place, a half-width one (ASCII and half-width kana) half of one.
@@ -459,8 +474,8 @@ const dtNameLines = name => Math.max(1, Math.ceil([...name || ""].reduce((sum, c
   return sum + (code < 0x2000 || (code >= 0xff61 && code <= 0xff9f) ? 0.5 : 1);
 }, 0) / DT_PRINT_NAME_CHARS));
 function dtPrintHeight(view) {
-  const rows = view.data.rows.reduce((sum, row) =>
-    sum + Math.max((row.lanes || 1) * DT_PRINT_LANE, dtNameLines(row.name) * DT_PRINT_LINE) + 3, 0);
+  const rows = view.data.rows.reduce((sum, row) => sum + Math.max((row.lanes || 1) * DT_PRINT_LANE,
+    [row.name, ...dtRuns(view, row)].reduce((lines, text) => lines + dtNameLines(text), 0) * DT_PRINT_LINE) + 3, 0);
   const listed = dtEventEntries(view).length + (view.data.causes || []).length;
   return rows + Math.ceil(listed / 2) * DT_PRINT_LINE;
 }
