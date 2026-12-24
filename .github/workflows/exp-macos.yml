@@ -1,0 +1,69 @@
+name: exp-macos
+on:
+  push:
+    branches: [exp/ci-win-2]
+permissions:
+  contents: read
+concurrency:
+  group: exp-macos
+  cancel-in-progress: true
+jobs:
+  ram:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2]
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: macos-pr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+      - run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+      - name: ram disk
+        run: |
+          sw_vers; sysctl -n hw.ncpu hw.memsize; df -h /
+          mnt="$RUNNER_TEMP/mcs-test-disk"
+          mkdir -p "$mnt"
+          a=$(date +%s)
+          dev=$(hdiutil attach -nomount ram://$((8 * 1024 * 1024 * 2)) | awk '{print $1}')
+          echo "dev=$dev"
+          diskutil quiet eraseDisk APFS mcstest GPT "$dev" || diskutil eraseDisk APFS mcstest GPT "$dev"
+          vol=$(diskutil list | awk '/mcstest/{print $NF}' | tail -1)
+          diskutil unmount "$vol"
+          sudo mount_apfs -o nobrowse,owners "/dev/$vol" "$mnt" || diskutil mount -mountPoint "$mnt" "$vol"
+          sudo diskutil enableOwnership "$mnt" || true
+          sudo mdutil -i off "$mnt" || true
+          sudo chown "$(id -u):$(id -g)" "$mnt"; chmod 700 "$mnt"
+          echo "作成 $(( $(date +%s) - a ))秒"
+          mount | grep mcs-test-disk; ls -lade "$mnt"; df -m "$mnt"
+          python3 -c "import os,sys;p=sys.argv[1]+'/t';open(p,'w').close();print('mtime_ns',os.stat(p).st_mtime_ns);os.unlink(p)" "$mnt"
+          echo "MCS_TEST_TMPDIR=$mnt" >> "$GITHUB_ENV"
+      - name: precompile
+        run: |
+          time .venv/bin/python -m compileall -q -j 0 mcs adapters hermes_plugin lineworks_adapter mcs_standalone ci scripts deployment
+          time .venv/bin/python -m compileall -q -j 0 -x '/test_[^/]*\.py$' tests integration
+      - name: ledger bench
+        run: |
+          .venv/bin/python exp/ledger_bench.py "disk=${TMPDIR:-/tmp}" "ram=$MCS_TEST_TMPDIR"
+      - name: pytest
+        run: |
+          bash exp/sampler.sh "$MCS_TEST_TMPDIR" > "$RUNNER_TEMP/samples.txt" 2>&1 & s=$!
+          rc=0; python3 ci/run_pytest_groups.py macos --slice "${{ matrix.slice }}/2" --per-slice 4 || rc=$?
+          kill $s; cat "$RUNNER_TEMP/samples.txt"
+          exit $rc
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: ram-${{ matrix.slice }}
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 3
