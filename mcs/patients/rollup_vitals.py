@@ -9,12 +9,6 @@ from clinical_values import STORED_VITAL_PATTERNS, vital_match_values
 from mcs_queries import JST
 
 
-_DATED_MEASUREMENT = re.compile(
-    r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
-    r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
-)
-
-
 _VITAL_UNCERTAIN_PREFIX = re.compile(r"(?:未測定|未確認|推定|推測)(?:の|された)?\s*$")
 
 
@@ -42,10 +36,11 @@ def _posted_measurement_day(m, value):
 
 def _dated_vitals(m, values, patient_name):
     """Return only source-bound, unretracted values and their date, if known."""
-    from measurement_sources import uncertain_vital_tail, unretracted_vitals
+    from measurement_sources import DATED_MEASUREMENT, uncertain_vital_tail, unretracted_vitals
 
     body = m["body_text"]
-    values = unretracted_vitals(body, values)
+    source_spans = {}
+    values = unretracted_vitals(body, values, source_spans=source_spans)
     if not isinstance(body, str) or not values:
         return {}, None
     spans = []
@@ -56,6 +51,7 @@ def _dated_vitals(m, values, patient_name):
             return {}, None
         matches = [match for match in re.finditer(pattern, body, re.I)
                    if vital_match_values(pattern_key, match).get(key) == value
+                   and (key not in source_spans or match.span(2 if key == "dbp" else 1) == source_spans[key])
                    and clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
                                                            measurement=True) == "patient"]
         if len(matches) != 1:
@@ -75,7 +71,7 @@ def _dated_vitals(m, values, patient_name):
     clause = body[start:end]
     if any(not start <= s < e <= end for s, e in spans):
         return {}, None
-    marker = list(_DATED_MEASUREMENT.finditer(clause))
+    marker = list(DATED_MEASUREMENT.finditer(clause))
     day = written_day(clause)
     if (len(marker) != 1 or day is None or day[0] != "ymd"
             or clause[marker[0].end():min(s for s, _ in spans) - start].strip()

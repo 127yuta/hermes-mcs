@@ -262,6 +262,51 @@ def test_denied_weight_cannot_discredit_the_temperature_with_the_same_number():
     assert spans == {"bt": (2, 4)}
 
 
+@pytest.mark.parametrize(("before", "after"), [
+    ("", "食事は全量摂取。家族の体温36.5℃は未確認です。"),
+    ("", "家族の2026-09-18測定で体温36.5℃は未確認です。"),
+    ("", "別の患者の体温36.5℃は不明です。"),
+    ("", "妻の体温36.5℃です。"),
+    ("", "家族の体温36.5℃は未確認です。本人の脈拍の値は誤りです。"),
+    ("", "食事は全量摂取。家族の体温36.5℃は誤りです。"),
+    ("母の体温36.5℃は未確認です。", ""),
+])
+def test_repeated_measurement_uses_only_the_patients_evidence(before, after):
+    reading = ("本人は" if before else "本人の") + "2026-09-19測定で体温36.5℃。"
+    body = before + reading + after
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    spans = {}
+    vitals = {"bt": 36.5}
+    assert measurement_sources.unretracted_vitals(body, vitals, source_spans=spans) == vitals
+    start = len(before) + reading.index("36.5")
+    assert spans == {"bt": (start, start + 4)}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": vitals}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported"
+    assert record["subject"] == "patient" and record["measured_on"] == "2026-09-19"
+    assert record["evidence"] == reading
+    assert record["evidence_span"] == (len(before), len(before) + len(reading))
+
+
+@pytest.mark.parametrize("body", [
+    "本人の体温36.5℃は未確認です。家族の体温36.5℃。",
+    "本人の体温36.5℃。食事は全量摂取。本人の体温36.5℃は未確認です。",
+    "本人の体温36.5℃。家族の体温36.5℃。体温36.5℃は未確認です。",
+    "本人の体温36.5℃。家族の体温36.5℃は未確認です。先ほどの本人の値は誤りです。",
+    "本人の体温36.5℃。家族の体温36.5℃。本人の体温は訂正します。",
+    "体温36.5℃。家族の体温36.5℃は未確認です。",
+    "家族の2026-09-19測定で体温36.5℃。家族の体温36.5℃は未確認です。",
+])
+def test_a_repeat_cannot_confirm_an_unassigned_uncertain_or_retracted_reading(body):
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 36.5}, source_spans=spans) == {}
+    assert not spans
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.5}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+
+
 def test_neither_half_of_a_declined_pressure_pair_is_a_measured_value():
     body = "血圧128/80mmHg。血圧120/75mmHgに訂正する必要はありません。"
     original = {"sbp": 128, "dbp": 80}
@@ -576,6 +621,8 @@ def test_adjacent_correction_bounds_repeated_target_checks(monkeypatch):
     assert checked == []
     uncertain = first + "Cr " * 65 + "は誤りです。"
     assert measurement_sources._adjacent_measurement_retraction(uncertain, (0, len(first)), target="Cr")
+    assert measurement_sources._may_correct_patient("数値" * 65 + "は誤りです。",
+                                                    measurement_sources._MEASUREMENT_REFERENCE)
     oversized = first + "測" * 20001
     assert measurement_sources._adjacent_measurement_retraction(oversized, (0, len(first)), target="Cr")
     assert measurement_sources._adjacent_measurement_retraction(
