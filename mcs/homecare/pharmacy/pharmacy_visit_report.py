@@ -85,12 +85,15 @@ VISIT_RECORD = EvidenceSource("pharmacy.visit_record", "pharmacy_visit_records",
 COVERAGE = EvidenceSource("pharmacy.coverage", "pharmacy_patient_coverages", "coverage_id", "patient_id")
 
 # 訪問記録の欄のうち、報告書へそのまま写すもの（書面の並び）。上限は記録の列の上限。
-RECORD_ITEMS = ("consultation", "leftover", "adherence", "storage", "support", "condition_change", "concurrent",
-                "guidance", "patient_specific", "interactions", "points")
+RECORD_ITEMS = ("consultation", "leftover", "leftover_adjustment", "adherence", "storage", "support",
+                "condition_change", "adverse_event", "concurrent", "guidance", "contact_physician", "contact_team",
+                "patient_specific", "interactions", "points")
 _LIMITS = records_reports.TEXT_LIMITS
 
 
 def _record_field(item):
+    if item in records_reports.RECORD_CHOICES:
+        return Field(item, "choice", choices=tuple(records_reports.RECORD_CHOICES[item].values()))
     limit = _LIMITS[item] + (len(NO_LEFTOVER) + 1 if item == "leftover" else 0)
     return Field(item, "multiline", required=item == "patient_specific", max_length=limit)
 
@@ -112,6 +115,7 @@ LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別"
           "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_omitted": "処方を載せない",
           "leftover": "残薬の状況", "adherence": "服用の状況", "storage": "保管の状況", "support": "服薬支援の措置",
           "condition_change": "体調の変化", "concurrent": "併用薬・併診", "guidance": "指導の内容",
+          **{k: records_reports.LABELS[k] for k in (*records_reports.CONTACT_FIELDS, *records_reports.RECORD_CHOICES)},
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
 
 
@@ -242,13 +246,14 @@ def _insurance(coverage):
 
 
 def compose(materials, items):
-    """rule の値。未記入の欄は値を返さず、書面では空として扱う（「なし」とは書かない）。"""
+    """選択欄は未記入を含めて表示名に置き換え、自由記述の空欄は空のままにする。"""
     record = materials["record"]
     coverage = materials["coverage"]
     values = {"title": TITLES[None if coverage is None else coverage["kind"]], "visit_date": materials["visit_date"],
               "insurance": _insurance(coverage)}
     for item in RECORD_ITEMS:
-        values[item] = record[item] or ""
+        options = records_reports.RECORD_CHOICES.get(item)
+        values[item] = options[record[item]] if options else record[item] or ""
     if record["leftover_none"]:
         values["leftover"] = "　".join(filter(None, (NO_LEFTOVER, values["leftover"])))
     values.update(materials["prescriptions"])

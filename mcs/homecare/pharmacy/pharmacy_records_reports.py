@@ -17,11 +17,16 @@ from homecare_store import Conflict, audit
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
-# Each field's limit, matching the CHECKs of migration 0012; the order is the record's field order.
+# Text fields are also the candidates for memo placement and free-text search.
+CONTACT_FIELDS = ("contact_physician", "contact_team")
+RECORD_CHOICES = {
+    "adverse_event": {"": "未記入", "yes": "あり", "no": "なし", "unknown": "確かめられなかった"},
+    "leftover_adjustment": {"": "未記入", "needed": "要る", "not_needed": "要らない"},
+}
 TEXT_LIMITS = {"adherence": 1000, "storage": 500, "leftover": 500, "concurrent": 500, "condition_change": 1000,
                "interactions": 500, "support": 500, "guidance": 1000, "consultation": 500, "points": 1000,
-               "patient_specific": 1000}
-RECORD_FIELDS = tuple(TEXT_LIMITS)
+               "patient_specific": 1000, **dict.fromkeys(CONTACT_FIELDS, 1000)}
+RECORD_FIELDS = (*TEXT_LIMITS, *RECORD_CHOICES)
 # The fields an old-form report (pharmacy_reports) copies, shows and compares. Written out rather than taken from the
 # record's fields: a column added to the record must not change the text, digest or source_changed of saved reports.
 REPORT_FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change", "interactions", "support",
@@ -34,13 +39,23 @@ METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "�
 TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset()}
 
 
-def _clean_texts(values):
+def _clean_record(values, previous=None):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
+    # Editors predating the new fields send a complete old-form record. Only explicit blanks clear these fields.
+    if previous is not None:
+        values = {key: previous[key] for key in (*CONTACT_FIELDS, *RECORD_CHOICES)} | values
     bad = []
     row = {}
+    for field, options in RECORD_CHOICES.items():
+        value = values.get(field, "")
+        if not isinstance(value, str) or value not in options:
+            bad.append(field)
+        row[field] = value
     for field, limit in TEXT_LIMITS.items():
-        value = values.get(field) or ""
+        value = values.get(field, "")
+        if field not in CONTACT_FIELDS:
+            value = value or ""
         if not isinstance(value, str) or len(value) > limit:
             bad.append(field)
         row[field] = value if isinstance(value, str) else ""
@@ -82,8 +97,8 @@ def _record_for_write(db, record_id, expected_version, expected_visit_version):
     return row
 
 
-def _write_texts(db, record_id, cleaned, values):
-    """Replace the record's text fields and its leftover-none mark, bumping the version."""
+def _write_record(db, record_id, cleaned, values):
+    """Replace the record's fields and its leftover-none mark, bumping the version."""
     assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
     db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
                "WHERE record_id=?",
@@ -111,7 +126,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
     records.require_actor(db, actor)
-    row = _clean_texts(values)
+    row = _clean_record(values)
     visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
     # The record belongs to a pharmacy visit of that very patient.
     if not positive(visit_id) or not positive(patient_id) or db.execute(
@@ -140,9 +155,9 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     row = _record_for_write(db, record_id, expected_version, expected_visit_version)
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
-    cleaned = _clean_texts(values)
+    cleaned = _clean_record(values, row)
     reference = _memo_reference(db, actor, row["visit_id"], inference_request)
-    _write_texts(db, record_id, cleaned, values)
+    _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
     return dict(_record(db, record_id))
 
@@ -181,7 +196,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
         raise Conflict("not_confirmed")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
-    cleaned = _clean_texts(values)
+    cleaned = _clean_record(values, row)
     if not cleaned["patient_specific"].strip():
         raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
     snapshot = _snapshot(row)
@@ -189,7 +204,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                "VALUES(?,?,?,?,?,?)",
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
-    _write_texts(db, record_id, cleaned, values)
+    _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason})
     return dict(_record(db, record_id))
 
@@ -326,7 +341,9 @@ def reports_of_patient(db, patient_id, *, summary=False):
 LABELS = {"adherence": "服用の状況", "storage": "保管の状況", "leftover": "残薬の状況", "concurrent": "併用薬・併診",
           "condition_change": "体調の変化", "interactions": "重複・相互作用の確認", "support": "服薬支援の措置",
           "guidance": "指導の内容", "consultation": "相談の事項", "points": "今後の留意点",
-          "patient_specific": "患者個別の確認結果"}
+          "patient_specific": "患者個別の確認結果", "contact_physician": "医師への連絡・提案",
+          "contact_team": "ケアマネジャー・他職種への連絡", "adverse_event": "薬物有害事象の有無",
+          "leftover_adjustment": "残薬の調整の要否"}
 
 
 def render_report_html(db, report_id, *, patient_id=None, expected_version=None):

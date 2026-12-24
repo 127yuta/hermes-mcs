@@ -95,10 +95,10 @@ def _prescriptions(search):
 
 
 def _records(search):
-    columns = ", ".join(f"x.{key}" for key in reports.RECORD_FIELDS)
+    columns = ", ".join(f"x.{key}" for key in reports.TEXT_LIMITS)
     for row in search.patient_rows("pharmacy_visit_records", "x.record_id,x.visit_id,x.status,v.visit_date," + columns,
                                    join="JOIN visits v ON v.visit_id=x.visit_id AND v.patient_id=x.patient_id"):
-        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in reports.RECORD_FIELDS),
+        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in reports.TEXT_LIMITS),
                             at=row["visit_date"], visit_id=row["visit_id"], record_id=row["record_id"],
                             status=row["status"])
 
