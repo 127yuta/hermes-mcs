@@ -51,6 +51,7 @@ import pharmacy_requirements as requirements
 import pharmacy_visit_marks
 import pharmacy_visit_candidates
 import pharmacy_visit_report as visit_report
+import pharmacy_report_review
 import pharmacy_visit_tasks as visit_tasks
 
 
@@ -1472,6 +1473,7 @@ def _write_drug_link_remove(db, body, op, ctx):
 
 # 文書の作り手（文書基盤 B02）。種別と表示名は pharmacy_module の documents・drafters に宣言する。
 DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
+DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 
 WRITES = {
