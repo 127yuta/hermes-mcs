@@ -232,9 +232,9 @@ _AXIS13_CONTINUATION_LEAD = re.compile(
 # A denial may name its subject after the predicate (服用していないのは合成薬Bです).
 # Check this even when the other medicine was omitted from the model's answer.
 _AXIS13_DENIAL_FOCUS = re.compile(
-    rf"の(?:は|が|も)[ \t　]*(?P<focus>{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON}|"
-    r"[一-龥々ァ-ヶーA-Za-z0-9０-９]{0,20}(?:薬|剤|錠|カプセル)[一-龥々ァ-ヶーA-Za-z0-9０-９]{0,12}|"
-    r"[ァ-ヶーA-Za-z0-9０-９]{3,24})(?=です|でした|だ|[。！？!?;；\n]|$)")
+    rf"の(?:は|が|も)[ \t　]*(?P<focus>{MEDICATION_REFERENCE.pattern}|{_SELF_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON}|"
+    r"[一-龥々ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20}(?:薬|剤|錠|カプセル)[一-龥々ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,12}|"
+    r"[ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{3,24})(?=です|でした|だ|[。！？!?;；\n]|$)")
 
 
 def target_clause(body, target_end):
@@ -276,7 +276,7 @@ def denial_bound(body, target_start, target_end):
             or _AXIS13_BOUND_DENIAL.match(body, target_end) is not None)
 
 
-def use_denied(text, *, subject="patient", affirmed=False):
+def use_denied(text, *, name, subject, affirmed):
     """Whether the words after a medicine deny its use (…は飲めていません／…は使用せず)."""
     # Attribute evidence may span several sentences. Only an immediate continuation
     # without another subject can supply a denial after the first clause.
@@ -289,14 +289,18 @@ def use_denied(text, *, subject="patient", affirmed=False):
     lead = _AXIS13_CONTINUATION_LEAD.match(text, stop.end())
     if not lead or (lead["patient"] and subject != "patient"):
         return False
-    # A direct affirmative requires an explicit current correction or a reference.
-    if affirmed and not (lead["now"] or lead["drug"] or lead["patient"]):
-        return False
     denial = _AXIS13_USE_DENIED.match(text, lead.end())
     if not denial:
         return False
     focus = _AXIS13_DENIAL_FOCUS.match(text, denial.end())
-    return focus is None or MEDICATION_REFERENCE.fullmatch(focus["focus"]) is not None
+    if focus:
+        target = focus["focus"]
+        if re.fullmatch(_SELF_PERSON, target):
+            return subject == "patient"
+        return bool(MEDICATION_REFERENCE.fullmatch(target)
+                    or locate_quote_span(target, name, dashes=True) == (0, len(target)))
+    # A direct affirmative requires an explicit current correction or a reference.
+    return not affirmed or bool(lead["now"] or lead["drug"] or lead["patient"])
 
 
 def risk_target(body, target_end, *, before=""):

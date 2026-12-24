@@ -199,23 +199,20 @@ class EvidenceChecks:
         # segment so the sibling's wording never attaches from behind.
         seg = max(left, max(self.body.rfind(mark, left, start)
                             for mark in "、,，") + 1)
-        if seg > left and any(name != flat_text(item["name"])
-                              for name in self._clause_medications(self.body[left:seg], med_names)):
+        target = flat_text(item["name"])
+        if seg > left and any(name != target for name in self._clause_medications(self.body[left:seg], med_names)):
             left = seg
         right, pos, limit = min(assertion[3], quote_span[1]), assertion[3], quote_span[1]
         while pos < limit:
             stop = re.search(r"[。！？!?;；\n]", self.body[pos:limit])
             clause_end = pos + stop.start() if stop else limit
             clause = self.body[pos:clause_end]
-            names = self._clause_medications(clause, med_names)
-            first = next(names, None)
-            if first is not None:
-                # 同薬は… can deny the preceding drug's use without granting it
-                # another dose or schedule. Any actual name still closes both spans.
-                if (clinical_scope.MEDICATION_REFERENCE.fullmatch(first)
-                        and all(clinical_scope.MEDICATION_REFERENCE.fullmatch(name) for name in names)):
-                    return self.body[left:right], clause_end
-                break
+            names = set(self._clause_medications(clause, med_names))
+            if names:
+                # Repeating the name or referring to 同薬 can correct the earlier
+                # use, but can never grant it another dose or schedule.
+                same = all(name == target or clinical_scope.MEDICATION_REFERENCE.fullmatch(name) for name in names)
+                return self.body[left:right], clause_end if same else right
             right = clause_end + (1 if stop else 0)
             pos = right
         return self.body[left:right], right

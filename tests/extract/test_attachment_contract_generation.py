@@ -117,7 +117,7 @@ REVIEWED = {
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
     # A numeric condition may start at the first digit after a named measurement.
-    'clinical_scope': '9bb41ab79f28af100d1f617467ddab525f0c8ecfb569f9f1fbe5d17ff4bf65e5',
+    'clinical_scope': 'a95c0249d1830a900dc97301489f1560948e8704bba96d0e1e37ee2bcdbd2ea7',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -128,11 +128,11 @@ REVIEWED = {
     # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
     # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
-    # A denial after 同薬は、 may qualify use but cannot extend the evidence for a dose or schedule.
-    'extract_evidence_checks': 'cab5595eec95d669c756200228f943020689e7abc0312fa513e1075a74a2d0b6',
+    # A denial after 同薬は、 or before the repeated drug name may qualify use, never a dose or schedule.
+    'extract_evidence_checks': '4bac06316cf4c4e2164d64ba2a394aa084c1effd86c04ddde8429521de3fc6e9',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
-    'extract_field_validator': 'a40075c7287a0f2ba15cb31a1e398912b8212fbf9b0f13611ab2d684363c48e8',
+    'extract_field_validator': 'e952c68c128635b342e5e22f2746e7f27212e2cced3edf97ad5f06fc259b5f48',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.

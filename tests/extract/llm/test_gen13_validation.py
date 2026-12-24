@@ -472,6 +472,11 @@ def test_a_denial_must_belong_to_the_same_medication(following, denied):
     ("現在は、服用できていません。", True),
     ("本人は、服用できていません。", True),
     ("同薬は、服用できていません。", True),
+    ("服用していないのは合成薬Aです。", True),
+    ("現在は、服用していないのは合成薬Ａです。", True),
+    ("服用していないのは同薬です。", True),
+    ("服用していないのは本人です。", True),
+    ("服用していないのは合成薬ABです。", False),
     ("服用していないのは合成薬Bです。", False),
     ("現在は、服用していないのは合成薬Bです。", False),
     ("現在は、合成薬Bを服用していません。", False),
@@ -498,8 +503,9 @@ def test_a_denial_can_follow_a_reference_without_widening_the_timing_evidence():
     assert item["unverified"] and "negated" not in item and "timing" not in item
 
 
-def test_a_denial_by_the_patient_does_not_change_a_relatives_medication():
-    body = "妻は合成薬Aを朝食後に内服しています。本人は、服用できていません。"
+@pytest.mark.parametrize("following", ["本人は、服用できていません。", "服用していないのは本人です。"])
+def test_a_denial_by_the_patient_does_not_change_a_relatives_medication(following):
+    body = "妻は合成薬Aを朝食後に内服しています。" + following
     raw = dict(IN_USE, name="合成薬A", evidence=body, subject="family")
     item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
     assert item["subject"] == "family" and not item.get("unverified") and not item["negated"]

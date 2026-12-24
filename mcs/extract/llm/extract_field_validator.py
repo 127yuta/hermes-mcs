@@ -300,7 +300,7 @@ class Validator(EvidenceChecks):
                         else:
                             self.uncertain(item, "negated")
                     elif (not self.published_v12 and item.get("negated") is False
-                          and clinical_scope.use_denied(self.body[assertion[2]:denial_end],
+                          and clinical_scope.use_denied(self.body[assertion[2]:denial_end], name=item["name"],
                                                        subject=item.get("subject"), affirmed=reader is False)):
                         # Only a denial about the same medicine can contradict this use.
                         self.uncertain(item, "negated")
