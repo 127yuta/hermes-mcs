@@ -147,7 +147,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 60), ("pharmacy", 32)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 60), ("pharmacy", 34)) for number in range(1, last + 1)
     ]
     again.close()
 
