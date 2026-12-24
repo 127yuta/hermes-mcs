@@ -27,7 +27,7 @@ function pharmacyReportOutputs(month) {
       el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
       el("div", (row.report_id ? "旧様式　" : "") + recipient),
       el("div", state, row.message ? "hc-caution" : "hc-quiet"), el("small", copy, "hc-quiet"));
-    if (row.document_id) item.append(reportDocumentLink(row));
+    if (row.document_id || row.report_id) item.append(reportDocumentLink(row));
     return item;
   }
 
@@ -64,7 +64,7 @@ function pharmacyReportOutputs(month) {
     };
     for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, load));
     if (other.length) body.append(el("h4", "まとめて印刷できない報告"),
-      el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は患者の報告書から開いてください。", "hc-quiet"),
+      el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は報告ごとに確認してください。", "hc-quiet"),
       outputList(other, line, ""));
   }
 
@@ -104,25 +104,12 @@ function pharmacyReportOutputs(month) {
   return root;
 }
 
-function reportDocumentLink(row, label = "文書 " + row.document_id + " を開く") {
-  const open = el("button", label, "text-button", {type: "button"});
-  open.onclick = () => setScreen("patients", {patient: row.patient_id, tab: "sheet", onShown: () => {
-    const list = hc.page?.querySelector(".patient-documents")?.querySelector(".document-list");
-    if (!list) return;
-    const valid = careScopeGuard();
-    function reveal() {
-      if (!list.isConnected || !valid() || hc.patient !== row.patient_id) return;
-      const target = list.querySelector('[data-document="' + row.document_id + '"]');
-      if (target) {target.focus(); target.click();}
-      else {list.tabIndex = -1; list.focus();}
-    }
-    if (list.children.length) reveal();
-    else {
-      const observer = new MutationObserver(() => {observer.disconnect(); reveal();});
-      observer.observe(list, {childList: true});
-    }
-  }});
-  return open;
+function reportDocumentLink(row, label) {
+  const {patient_id, document_id, report_id} = row;
+  const title = document_id ? "文書 " + document_id : "従来の報告 " + report_id;
+  const item = {source: "reports", patient_id, document_id, report_id};
+  return el("button", label || title + " を開く", "text-button", {type: "button", onclick: () =>
+    openRegisterSearchHit(item, "reports", {caption: title, openDocument: Boolean(document_id)})});
 }
 
 function reportPrintGroup(rows, canPrint, reload) {

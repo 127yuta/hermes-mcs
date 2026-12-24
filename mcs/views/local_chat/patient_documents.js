@@ -62,25 +62,39 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
   const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
   let shown = null;
   const valid = () => box.isConnected && hc.patient === patientId;
+  const toggle = id => list.querySelector(`button[data-document="${id}"]`);
   function open(documentId, button) {
     leaveEditors(detail, () => {
-      const closing = shown === documentId;
+      const previous = shown, closing = previous === documentId;
       shown = closing ? null : documentId;
-      for (const other of list.querySelectorAll("button[aria-expanded]")) {
-        other.setAttribute("aria-expanded", String(Number(other.dataset.document) === shown));
-      }
+      if (previous) toggle(previous)?.syncExpanded();
+      if (shown) toggle(shown)?.syncExpanded();
       // A save or an operation in the editor reads the list again, so its stage and the bundle follow.
       detail.dataset.editingDocument = closing ? "" : String(documentId);
-      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: moved})]));
-      if (closing) button?.focus();
-    }).catch(fail);
+      if (closing) {
+        detail.replaceChildren();
+        button?.focus();
+        return;
+      }
+      const back = el("button", `文書 ${documentId} の行に戻る`, "text-button", {type: "button", onclick: () =>
+        focusRegisterSection(box, toggle(documentId) || list)});
+      detail.replaceChildren(back, documentEditor(documentId, {patientId, onChanged: moved}));
+      if (button) focusRegisterSection(box, detail);
+    }, {current: valid}).catch(fail);
   }
   function row(item, organizations) {
-    const button = el("button", "開く", "text-button", {type: "button", "aria-expanded": String(item.document_id === shown),
-      "aria-label": `${documentTitle(item)}（文書 ${item.document_id}）を開く`, "data-document": String(item.document_id)});
+    const button = el("button", null, "text-button", {type: "button", "data-document": String(item.document_id)});
+    button.syncExpanded = () => {
+      const expanded = item.document_id === shown;
+      button.textContent = expanded ? "閉じる" : "開く";
+      button.setAttribute("aria-expanded", String(expanded));
+      button.setAttribute("aria-label", `${documentTitle(item)}（文書 ${item.document_id}）を${button.textContent}`);
+    };
+    button.syncExpanded();
     button.onclick = () => open(item.document_id, button);
     const tone = EDITABLE_DOCUMENT.includes(item.status) ? "hc-caution" : "hc-quiet";
     const summary = el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone));
+    summary.openDocument = () => {if (shown !== item.document_id) open(item.document_id, button);};
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }

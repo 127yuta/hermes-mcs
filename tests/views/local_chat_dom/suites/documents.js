@@ -1632,6 +1632,26 @@ async function checkReportSearchDestination() {
       assert.deepEqual(h.reads, ["hc/documents", "hc/organizations"]);
       assert.equal(button(target, "開く").getAttribute("aria-expanded"), "false");
       hc.page.remove();
+      // The report checklist explicitly asks to open the document. Search only highlights its row.
+      search.takeSearch();
+      const link = run("reportDocumentLink")(item);
+      await link.onclick();
+      assert.deepEqual([opened.patient, opened.tab, opened.section], [3, "sheet", "documents"]);
+      await show();
+      await settle();
+      assert.equal(hc.page.querySelector(".document-detail").dataset.editingDocument, "13");
+      assert.equal(document.activeElement, hc.page.querySelector(".document-detail"));
+      assert.equal(h.reads.filter(path => path === "hc/document").length, 1);
+      hc.page.remove();
+      h.pending = new Promise(resolve => {release = resolve;});
+      const delayed = show();
+      search.focus();
+      release();
+      await delayed;
+      assert.equal(document.activeElement, search);
+      assert.equal(h.reads.filter(path => path === "hc/document").length, 1);
+      hc.page.remove();
+      await choose(item)();
       h.pending = new Promise(resolve => {release = resolve;});
       const moved = show();
       search.focus();
@@ -1683,11 +1703,19 @@ async function checkDocumentListOpensTheEditor() {
     opener.onclick();
     await settle();
     assert.equal(opener.getAttribute("aria-expanded"), "true");
+    assert.equal(opener.textContent, "閉じる");
+    assert.equal(opener.getAttribute("aria-label"), "合成の記録書（文書 12）を閉じる");
+    assert.equal(document.activeElement, box.querySelector(".document-detail"));
     const editor = find(box, node => node.className?.startsWith("document-editor"));
     assert.ok(editor);
     assert.equal(named(editor, "observed").value, "<b>合成の所見</b>");
+    button(box, "文書 12 の行に戻る").click();
+    assert.equal(document.activeElement, opener);
+    assert.ok(editor.isConnected);
     opener.onclick();
     await settle();
+    assert.equal(opener.textContent, "開く");
+    assert.equal(opener.getAttribute("aria-expanded"), "false");
     assert.equal(find(box, node => node.className?.startsWith("document-editor")), null);
     assert.equal(document.activeElement, opener);
     box.remove();
@@ -1829,7 +1857,7 @@ async function checkDocumentMakersFollowTheOpener() {
     await settle();
     assert.ok(h.reads.length > reads, "the list reads again");
     assert.equal(button(box, "合成で作る"), null, "the form closes once the document exists");
-    assert.equal(button(rows(box)[0], "開く").getAttribute("aria-expanded"), "true");
+    assert.equal(button(rows(box)[0], "閉じる").getAttribute("aria-expanded"), "true");
     box.remove();
     // Not enabled: the opener alone offers nothing.
     run(`hc.meta = Object.assign({}, hc.meta, {documents: {}})`);

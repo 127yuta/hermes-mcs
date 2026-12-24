@@ -5,7 +5,7 @@ const {collected, whenPharmacy} = require("../registry");
 
 async function reportOutputs() {
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const saved = {api: sandbox.api, hcPost: sandbox.hcPost,
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen,
     showPrintPreview: sandbox.showPrintPreview};
   const host = document.createElement("div");
   document.body.append(host);
@@ -188,6 +188,16 @@ async function reportOutputs() {
     const first = panel.querySelector(".report-group").querySelector("input");
     first.checked = false; first.onchange();
     assert.equal(many.disabled, false);
+    rows = [row(1), {...row(1), document_id: null, report_id: 1, recipient: ""}];
+    let destination;
+    sandbox.setScreen = (screen, options) => {destination = [screen, options.patient, options.tab, options.section];};
+    for (const mode of ["月の確認", "1日ぶんの印刷"]) {
+      await button(panel, mode).onclick();
+      button(panel, "文書 1 を開く").click();
+      assert.deepEqual(destination, ["patients", 1, "sheet", "documents"]);
+      button(panel, "従来の報告 1 を開く").click();
+      assert.deepEqual(destination, ["patients", 1, "edit", "reports"]);
+    }
     rows = [];
     await daily.onclick();
     assert.match(content(panel), /確定した訪問記録はありません/);

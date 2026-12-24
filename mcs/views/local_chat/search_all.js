@@ -297,7 +297,9 @@ async function focusRegisterHit(section, record, current) {
     return;
   }
   hit.classList.add("register-search-hit");
-  // Open read views only. A table toggle opens an editor, so leave that up to the reader.
+  // Search only highlights a document. Only an explicit request to open it enters the detail view.
+  if (record.openDocument && hit.openDocument) return hit.openDocument();
+  // A table toggle opens an editor, so leave that up to the reader.
   const outer = hit.parentNode.closest("details");
   if (outer) outer.open = true;
   if (hit.matches("details")) {
@@ -310,7 +312,7 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, target);
 }
-function openRegisterSearchHit(item, section, {caption, documentsForVisit} = {}) {
+function openRegisterSearchHit(item, section, {caption, documentsForVisit, openDocument} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
@@ -321,7 +323,7 @@ function openRegisterSearchHit(item, section, {caption, documentsForVisit} = {})
     const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
-    const record = {key, field, label, id: item[field], caption, documentsForVisit};
+    const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');

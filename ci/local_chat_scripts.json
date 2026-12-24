@@ -4231,6 +4231,7 @@
     ],
     "homecare.js": [
      "adder",
+     "focusRegisterSection",
      "hc",
      "longDay",
      "registerCard",
@@ -5756,7 +5757,6 @@
      "hcPost",
      "monthDates",
      "scopeAllowsPatient",
-     "setScreen",
      "showPrintPreview",
      "siteToday"
     ],
@@ -5773,6 +5773,9 @@
      "DOCUMENT_PRINT_NOTE",
      "documentPrinted",
      "outputBody"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
    "needs_at_load": {}
