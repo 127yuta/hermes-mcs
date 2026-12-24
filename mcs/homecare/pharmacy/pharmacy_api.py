@@ -38,6 +38,7 @@ import pharmacy_previsit as previsit
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_candidates
+import pharmacy_visit_report as visit_report
 import pharmacy_visit_tasks as visit_tasks
 
 
@@ -1257,6 +1258,10 @@ def _write_cooperation_incident_update(db, body, op, ctx):
     return {"record": cooperation.save_incident(db, body.get("values"), actor=ctx.actor,
                                                 expected_version=body.get("expected_version"),
                                                 incident_id=_id(body.get("id")))}
+
+
+# 文書の作り手（文書基盤 B02）。種別と表示名は pharmacy_module の documents・drafters に宣言する。
+DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
 
 
 WRITES = {
