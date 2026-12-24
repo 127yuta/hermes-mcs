@@ -126,9 +126,9 @@ async function checkDrugTimelineWordsCarryEveryMark() {
     const bars = all.filter(node => kind(node, "dt-bar"));
     assert.equal(bars.length, 4);
     const changed = bars.find(node => kind(node, "dt-changed"));
-    assert.equal(label(changed), `合成薬A錠、服用期間 ${day("2026-09-01")}〜${day("2026-09-14")}、1日量 2錠、処方元 合成医院、変更`);
+    assert.equal(label(changed), `合成薬A錠、服用期間 ${day("2026-09-01")}〜${day("2026-09-19")}、1日量 2錠、処方元 合成医院、変更`);
     assert.equal(changed.dataset.from, "2026-09-01");
-    assert.equal(changed.dataset.to, "2026-09-14");
+    assert.equal(changed.dataset.to, "2026-09-19");
     assert.ok(Number(changed.style["--span"]) > 0 && Number(changed.style["--from"]) > 0);
     const estimated = bars.find(node => kind(node, "dt-estimated"));
     assert.match(label(estimated), /交付日から数えた目安/);
@@ -136,7 +136,7 @@ async function checkDrugTimelineWordsCarryEveryMark() {
     assert.match(bars.find(node => kind(node, "dt-temporary")).fill.textContent, /臨時/);
     const point = bars.find(node => kind(node, "dt-point"));
     assert.match(point.fill.textContent, /頓/);
-    assert.equal(label(point), `合成頓服、処方日 ${day("2026-09-01")}、1回量 1錠、処方元 合成医院、期間を数えない薬、この処方元で新しく出た薬`);
+    assert.equal(label(point), `合成頓服、処方日 ${day("2026-09-01")}、1回量 1錠 ／ 総量 5錠、処方元 合成医院、期間を数えない薬、この処方元で新しく出た薬`);
     const gap = all.find(node => kind(node, "dt-gap"));
     assert.equal(label(gap), `合成薬A錠、処方の記録が無い期間 ${day("2026-08-15")}〜${day("2026-08-31")}（17日間）・交付日から数えた目安を含む`);
     const text = content(h.box) + all.map(label).join("\n");

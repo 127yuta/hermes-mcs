@@ -347,6 +347,52 @@ def _assert_sample_shape(result):
     assert all(sample_rx <= set(rx) for rx in result["prescriptions"])
 
 
+# What the screen shows of a line and of a prescription; ids, versions and stored-only fields are left out.
+SHOWN_LINE = ("position", "drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
+              "line_kind", "times", "total_quantity", "total_unit", "daily_quantity", "quantity_unit", "rp_no", "route",
+              "administration", "dosage")
+SHOWN_RX = ("issued_on", "institution", "department", "prescription_kind")
+
+
+def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
+    """The sample's ledger built for real: the screen is checked against the values the server answers, not only
+    its keys (an as-needed total, a start that is entered or stands in, a confirmed period)."""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-06-01", _drug("合成薬C錠", "690000013", days=3, started_on="2026-06-01"), kind="temporary")
+    _rx(db, actor, pid, "2026-08-01", _drug("合成薬A錠", CODE_A))
+    second = _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠", CODE_A, amount="2", days=19, started_on="2026-09-01"),
+                 _drug("合成頓服", CODE_B, form="2", days=None, times=5, started_on="2026-09-01", rp_no=2))
+    third = _rx(db, actor, pid, "2026-09-20", _drug("合成薬A錠", CODE_A, amount="3", days=3, started_on="2026-09-20"),
+                kind="temporary")
+    for saved in (second, third):
+        prescriptions.confirm_periods(db, saved["prescription_id"], expected_version=saved["version"], actor=actor,
+                                      registry=REGISTRY)
+    for day in ("2026-10-01", "2026-10-02"):
+        voided = _rx(db, actor, pid, day, _drug("合成薬D錠", "690000014", started_on=day))
+        prescriptions.void(db, voided["prescription_id"], "entry_error", "", expected_version=voided["version"],
+                           actor=actor)
+    absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2026-08-20", "ended_on": "2026-08-25"},
+                    actor=actor)
+    result, sample = _read(db, pid, "2026-07-01", "2026-12-31"), SAMPLE["reply"]
+    for key in ("from", "to", "earlier_on", "voided_count", "has_history"):
+        assert result[key] == sample[key], key
+    ids = {rx["prescription_id"]: shown["prescription_id"]
+           for rx, shown in zip(result["prescriptions"], sample["prescriptions"], strict=True)}
+    ids[None] = None
+    for rx, shown in zip(result["prescriptions"], sample["prescriptions"]):
+        assert {k: rx[k] for k in SHOWN_RX} == {k: shown[k] for k in SHOWN_RX}
+        for line, want in zip(rx["lines"], shown["lines"], strict=True):
+            assert {k: line[k] for k in SHOWN_LINE} == {k: want[k] for k in SHOWN_LINE}, line["drug_name"]
+            assert line["direction"]["form"] == want["direction"]["form"]
+    for row, want in zip(result["rows"], sample["rows"], strict=True):
+        assert {k: v for k, v in row.items() if k != "items"} == {k: v for k, v in want.items() if k != "items"}
+        for item, shown in zip(row["items"], want["items"], strict=True):
+            assert {**item, "prescription_id": ids[item["prescription_id"]],
+                    "compared_with": ids[item["compared_with"]]} == shown, (item["issued_on"], item["drug_name"])
+    assert [{k: a[k] for k in ("kind", "started_on", "ended_on")} for a in result["absences"]] == [
+        {k: a[k] for k in ("kind", "started_on", "ended_on")} for a in sample["absences"]]
+
+
 def test_the_reply_has_the_shape_of_the_sample_the_screen_is_checked_with(world):
     """Lines carry their stored position, so bars, groups and the compare table find their line; a reply with
     every layer (a gap, an absence, a visit, an inquiry, both kinds of dispensing change, causes and a join) has
