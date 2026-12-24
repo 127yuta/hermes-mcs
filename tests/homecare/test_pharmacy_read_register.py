@@ -149,6 +149,66 @@ def test_a_voided_read_can_be_registered_again_but_not_restored_beside_it(desk):
     assert scanned(desk)["blocked"] == "already_registered"
 
 
+# 院外処方箋（JAHIS11）の完全合成のコード。保険の欄は架空の値で、読んだ結果には残らない。
+RX = ("\r\n".join([
+    "JAHIS11", "1,1,9100003,13,合成診療所", "4,1,,合成科", "5,,,合成 医師", "11,,合成 花子,", "12,2", "13,3300101",
+    "22,99989898", "23,TESTPOLICY,TESTID,1,01", "51,5081217", "81,1,1,合成の指示",
+    "101,1,1,,14", "111,1,1,,１日２回朝夕食後　服用,2", "181,1,1,4,合成の指示,,",
+    "201,1,1,1,2,690000001,合成薬A錠５ｍｇ,2,1,錠", "281,1,1,1,1,合成の指示,"]) + "\r\n\x1a").encode("cp932")
+
+
+def test_a_prescription_code_registers_through_the_same_review(desk):
+    answer = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                               "symbols": [(encode(example()), None), (RX, None)]})
+    assert answer["patient"] == "match" and answer["ignored"] == answer["unreadable"] == 0
+    notebook, draft = answer["drafts"]
+    assert notebook["dispensed_on"] == "2024-12-01" and draft["dispensed_on"] is None
+    record = draft["record"]
+    assert record["issued_on"] == "2026-12-17" and "TESTPOLICY" not in repr(answer)
+    assert [(group["kind"], group["positions"]) for group in record["prep_groups"]] == [("one_pack", [1]),
+                                                                                        ("crush", [1])]
+    # 処方全体・RP・明細の指示は別々に確かめる（同じ番号でも範囲が違えば別の項目）
+    scopes = {(check.get("rp"), check.get("line")) for check in draft["checks"] if check["kind"] == "instruction"}
+    assert scopes == {(None, None), (1, None), (None, 1)}
+    first = line("合成薬A錠５ｍｇ", 1, amount="2", unit="錠", usage=OFFICIAL, code=TWICE, days=14,
+                 selection_digest=record["lines"][0]["selection_digest"])
+    values = {"patient_id": desk["patient"], "issued_on": record["issued_on"], "institution": record["institution"],
+              "department": record["department"], "prescriber": record["prescriber"], "lines": [first],
+              "prep_groups": record["prep_groups"]}
+    read = {"id": draft["read_id"], "checks": draft["checks"], "row_ids": [1], "excluded": [], "remember": []}
+    for skipped in ({"kind": "instruction", "rp": 1}, {"kind": "instruction"}):
+        partial = [check for check in draft["checks"]
+                   if {key: check.get(key) for key in ("kind", "rp", "line") if key in check} != skipped]
+        with pytest.raises(ValueError) as caught:
+            preview(desk, values, {**read, "checks": partial})
+        assert homecare_api.error_body(caught.value)["error"] == "read_unconfirmed"
+    saved = register(desk, values, read)["record"]
+    assert saved["entry_method"] == "read" and saved["dispensed_on"] is None
+    assert [(group["kind"], group["positions"]) for group in saved["prep_groups"]] == [("one_pack", [1]),
+                                                                                       ("crush", [1])]
+    again = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                              "symbols": [(RX, None)]})["drafts"][0]
+    assert again["blocked"] == "already_registered"
+
+
+def test_a_split_prescription_code_waits_for_every_piece(desk):
+    parity = 0
+    for byte in RX:
+        parity ^= byte
+    cut = len(RX) // 2
+    head, tail = (RX[:cut], (0, 2, parity)), (RX[cut:], (1, 2, parity))
+    begun = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0, "symbols": [tail]})
+    assert begun["missing"] == [] and begun["drafts"] == [] and begun["ignored"] == 0
+    # 片だけでは完全な処方にしない。先頭を撮るとそろう
+    done = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0, "scan_id": begun["scan_id"],
+                                             "symbols": [head]})
+    draft, = done["drafts"]
+    assert draft["record"]["issued_on"] == "2026-12-17"
+    other = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                              "symbols": [head, (RX[cut:] + b"x", (1, 2, parity))]})
+    assert other["drafts"] == [] and other["unreadable"] == 1
+
+
 def scanned_fresh(desk):
     """別の調剤日の、まだ登録していない同じ形のデータ。"""
     return scanned(desk, encode(example(date="R061202")))

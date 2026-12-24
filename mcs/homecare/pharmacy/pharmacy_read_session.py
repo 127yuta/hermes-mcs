@@ -1,4 +1,5 @@
-"""撮ったお薬手帳のコードを、処方の入力の初期値に出して登録で確かめ直すまで、プロセスの中だけに持つ（#1429）。
+"""撮ったお薬手帳と院外処方箋のコードを、処方の入力の初期値に出して登録で確かめ直すまで、プロセスの中だけに持つ
+（#1429・#1424）。手帳か処方箋かは中身の形式で見分け、どちらも同じ初期値と確かめる所の形にする。
 
 写真と読んだ文字は DB・ファイル・ログ・監査・再送の台帳に置かない。分割したデータの片は全部そろうまでの短い時間だけ
 ここに持ち、そろって初期値を作った時点で捨てる。その後に残すのは、登録の時に確かめ直すための最小の条件（だれが・
@@ -24,6 +25,8 @@ from homecare_document_contract import ContractError
 from homecare_records import InvalidFields, get, require_actor
 import homecare_settings
 from homecare_store import Conflict, read_snapshot
+import pharmacy_jahis as jahis
+import pharmacy_jahis_rx as paper
 import pharmacy_read_draft as read_draft
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
@@ -58,10 +61,10 @@ class Read:
     allowed: frozenset | None
     scan_id: str
     read_key: str
-    dispensed_on: str
+    dispensed_on: str | None  # 処方箋のコードには調剤した日が無い
     edition: str
     institution_code: str
-    checks: frozenset        # 人が確かめる項目の（kind, line または rp）
+    checks: frozenset        # 人が確かめる項目の（kind, 範囲, 番号）（_check_key）
     line_rps: tuple          # 下書きの明細ごとの RP 番号（1 から）
     usages: tuple            # RP ごとの読んだ用法の文字（対応表に覚える時の鍵）
     sources: tuple           # RP ごとに初期値の用法をどこから当てたか（name・mapping・None）
@@ -73,12 +76,20 @@ _ORDER = itertools.count()
 
 
 class _Scan:
-    __slots__ = ("staff_id", "patient_id", "allowed", "parts", "reads", "busy", "expires", "order")
+    __slots__ = ("staff_id", "patient_id", "allowed", "parts", "rx_parts", "reads", "busy", "expires", "order")
 
     def __init__(self, staff_id, patient_id, allowed, now):
         self.staff_id, self.patient_id, self.allowed = staff_id, patient_id, allowed
-        self.parts, self.reads, self.busy, self.expires = [], [], False, now + SCAN_SECONDS
+        # 手帳の片と処方箋の片（保険の欄を含む元のバイト列）は、そろって初期値を作った時点で両方とも捨てる。
+        self.parts, self.rx_parts, self.reads, self.busy, self.expires = [], [], [], False, now + SCAN_SECONDS
         self.order = next(_ORDER)
+
+    def clear(self):
+        self.parts.clear()
+        self.rx_parts.clear()
+
+    def holding(self):
+        return bool(self.parts or self.rx_parts)
 
 
 class Store:
@@ -99,7 +110,7 @@ class Store:
     def _drop_scan(self, scan_id):
         scan = self._scans.pop(scan_id, None)
         if scan is not None:
-            scan.parts.clear()
+            scan.clear()
             for read_id in scan.reads:
                 self._reads.pop(read_id, None)
 
@@ -139,7 +150,7 @@ class Store:
             if self._scans.get(scan_id) is not scan:
                 return []  # 処理の間に取り消された
             if reads:
-                scan.parts.clear()
+                scan.clear()
             ids = []
             for read in reads:
                 if len(self._reads) >= MAX_READS:
@@ -194,7 +205,7 @@ class Store:
             scan = self._scans.get(read.scan_id) if read else None
             if scan is not None and read_id in scan.reads:
                 scan.reads.remove(read_id)
-                if not scan.reads and not scan.parts:
+                if not scan.reads and not scan.holding():
                     self._scans.pop(read.scan_id, None)
 
     def now(self):
@@ -230,15 +241,19 @@ def read_key(document_digest, index):
 
 def _symbols(value):
     """読み取り器の結果（バイト列, 構造的連接）の並び。JSON の要求からは作れない形だけを受ける。"""
-    if not isinstance(value, list) or len(value) > techo.MAX_PARTS:
+    if not isinstance(value, list) or len(value) > MAX_PARTS:
         raise InvalidFields(["symbols"])
     if not all(isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], bytes) for item in value):
         raise InvalidFields(["symbols"])
-    return [item[0] for item in value]
+    return value
 
 
 def _check_key(check):
-    return check["kind"], check.get("line", check.get("rp"))
+    """確かめる所 1 つの鍵:（種類, 範囲, 番号）。処方箋の指示は処方全体・RP・明細のどれにも付くので、範囲で分ける。"""
+    for scope in ("line", "rp"):
+        if scope in check:
+            return check["kind"], scope, check[scope]
+    return check["kind"], "", 0
 
 
 def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
@@ -258,20 +273,24 @@ def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
 
 
 def _parts(scan, symbols, unreadable):
-    """この 1 枚のコードを片にする。手帳でないコードは中身を見ずに数え、読めない片は数えて捨てる。"""
+    """この 1 枚のコードを片にする。手帳か処方箋かは中身の形式で見分け、どちらでもないコードは中身を見ずに数える。
+
+    読めない手帳の片は数えて捨てる。処方箋の片は組がそろってから ``parse_rx`` で確かめる。"""
     ignored = 0
-    for raw in symbols:
-        if not techo.is_techo(raw):
+    for raw, append in symbols:
+        rx_part = paper.piece(raw, append)
+        if rx_part is None and not techo.is_techo(raw):
             ignored += 1
             continue
+        if len(scan.parts) + len(scan.rx_parts) >= MAX_PARTS:
+            raise ContractError("scan_limit")
+        if rx_part is not None:
+            scan.rx_parts.append(rx_part)
+            continue
         try:
-            part = techo.read_part(raw)
+            scan.parts.append(techo.read_part(raw))
         except techo.TechoError:
             unreadable += 1
-            continue
-        if len(scan.parts) >= MAX_PARTS:
-            raise ContractError("scan_limit")
-        scan.parts.append(part)
     return ignored, unreadable
 
 
@@ -282,7 +301,8 @@ def _documents(scan, unreadable):
         rejected = set(assembled["rejected_ids"])
         scan.parts[:] = [part for part in scan.parts if not (part.split and part.split[0] in rejected)]
         unreadable += len(rejected)
-    missing = list(assembled["missing"].values())
+    collected = paper.collect(scan.rx_parts)
+    missing = [*assembled["missing"].values(), *collected["missing"].values()]
     if missing:
         return [], missing, unreadable
     parsed = []
@@ -291,6 +311,16 @@ def _documents(scan, unreadable):
             parsed.append(techo.parse(document))
         except techo.TechoError:
             unreadable += 1
+    for members in collected["documents"]:
+        try:
+            item = paper.parse_rx(members)
+        except jahis.JahisError:
+            # 食い違った組（同じ番号で中身が違う・パリティが合わない）は捨てて撮り直せるようにする。
+            scan.rx_parts[:] = [part for part in scan.rx_parts if part not in members]
+            unreadable += 1
+            continue
+        if all(other["digest"] != item["digest"] for other in parsed):
+            parsed.append(item)
     return parsed, [], unreadable
 
 
@@ -318,7 +348,7 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
         raise ValueError("actor_required")
     symbols = _symbols(body.get("symbols"))
     unreadable = body.get("unreadable", 0)
-    if type(unreadable) is not int or not 0 <= unreadable <= techo.MAX_PARTS:
+    if type(unreadable) is not int or not 0 <= unreadable <= MAX_PARTS:
         raise InvalidFields(["unreadable"])
     requested = body.get("scan_id")
     if requested is not None and token(requested) is None:
@@ -346,7 +376,8 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             code = homecare_settings.value(db, registry, SETTING_CODE)
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
-            built = [read_draft.build(item, patient, code, known, mappings, excluded) for item in parsed]
+            built = [paper.build(item, patient, known, mappings, excluded) if item.get("format") == "rx"
+                     else read_draft.build(item, patient, code, known, mappings, excluded) for item in parsed]
             registered, voided = _registered(db, [read_key(item["digest"], index) for item in parsed
                                                   for index in range(len(item["prescriptions"]))])
             duplicates = {}
@@ -378,7 +409,7 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                                    "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key],
                                    "voided_before": key in voided})
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
-        held.parts.clear()
+        held.clear()
         ids = store.finish(scan_id, held, reads)
         if len(ids) != len(reads):
             raise ContractError("scan_expired")  # 処理の間に取り消された
@@ -419,10 +450,10 @@ def _confirmed(checks):
     for check in checks:
         if not isinstance(check, dict) or not isinstance(check.get("kind"), str) or len(check["kind"]) > 40:
             raise InvalidFields(["read"])
-        where = check.get("line", check.get("rp"))
-        if where is not None and type(where) is not int:
+        if ("line" in check and "rp" in check) or any(
+                type(check[scope]) is not int for scope in ("line", "rp") if scope in check):
             raise InvalidFields(["read"])
-        keys.add((check["kind"], where))
+        keys.add(_check_key(check))
     return keys
 
 
@@ -489,7 +520,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
                 and "selection_digest" not in line):
             raise InvalidFields([f"lines.{index}.selection_digest"])
     remember = _remembered(held, lines, row_ids, read.get("remember", []))
-    terms = {"checks": sorted([kind, where] for kind, where in held.checks), "row_ids": row_ids,
+    terms = {"checks": sorted(list(key) for key in held.checks), "row_ids": row_ids,
              "excluded": sorted(excluded), "remember": [[text, code] for text, code, _ in remember],
              "dispensed_on": held.dispensed_on}
     return {"id": read["id"], "terms": terms, "dispensed_on": held.dispensed_on, "read_key": held.read_key,
