@@ -106,8 +106,9 @@ def test_a_sentence_found_in_two_places_is_held():
 
 @pytest.mark.parametrize("again", ["体温は３６．５℃です。", "\n体温は 36.5℃ です。", "体温は36.5℃です｡"])
 def test_a_sentence_repeated_in_another_width_or_spacing_is_also_found_twice(again):
-    """何か所にあるかは、照合と同じ形（全角半角と空白の違いを無視した形）で数える。"""
+    """何か所にあるかは、照合と同じ形（全角半角と空白の違いを無視した形）で数える。別々の原文にあっても同じ。"""
     assert excerpt(READING, READING + again) == AMBIGUOUS
+    assert excerpt(READING, READING, again) == AMBIGUOUS
 
 
 def test_a_refused_sentence_outweighs_a_held_one():
@@ -315,9 +316,14 @@ def test_figures_are_compared_as_numbers(value, source):
     ("合成薬を5mg服用。", "合成薬を.5mg服用。", Finding("figure_not_in_source")), ("0.5", "合成薬を.5mg服用。", None),
     ("136.5", "①36.5℃", Finding("figure_not_in_source")), ("36.5", "①36.5℃", None),
     ("104", "合成の値は10⁴", Finding("figure_not_in_source")), ("10", "合成の値は10⁴", None),
+    # \u0665 はアラビア・インド数字の5。
+    ("合成薬を\u0665mg服用。", "合成薬を2mg服用。", Finding("figure_not_in_source")),
+    ("合成薬を\u0665mg服用。", "合成薬を5mg服用。", None),
 ])
 def test_figures_are_read_as_they_are_written(value, source, found):
-    """小数点で始まる数は小数として読む。丸数字や上付きの数字を、隣の数字とつないで読まない。"""
+    """小数点で始まる数は小数として読む。丸数字や上付きの数字を、隣の数字とつないで読まない。
+
+    ほかの文字の十進数字は数として読む。読めない数字を、数字の無い値として通さない。"""
     assert figures(value, source) == found
 
 

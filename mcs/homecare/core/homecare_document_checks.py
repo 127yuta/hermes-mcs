@@ -42,7 +42,8 @@ _HIDDEN = "\0"
 # 原文がこれで終わるときは、文が終わっていないとみなす。
 _COMMAS = ("、", ",", "，")
 _NARROW = str.maketrans("０１２３４５６７８９．，", "0123456789.,")
-_NUMBER = re.compile(r"(?<![0-9])\.[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?")
+# \d はどの文字の十進数字にも合う（アラビア・インド数字など）。丸数字や上付きの数字には合わない。
+_NUMBER = re.compile(r"(?<!\d)\.\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
 # 主体も時期も持たない1文字。手前の文面だけが決める読みを確かめるために、文の代わりに置く。
 _PROBE = "x"
 _CLOSED, _LINE, _FIELD, _CUT = "closed", "line", "field", "cut"
@@ -75,7 +76,9 @@ def _asks(marks):
 
 
 def _figures(text):
-    """text に書かれた数の並び。全角の数字は半角と同じに読み、丸数字や上付きの数字は数として読まない。"""
+    """text に書かれた数の並び。全角の数字は半角と同じに読み、丸数字や上付きの数字は数として読まない。
+
+    ほかの文字の十進数字も数字として読む。読めない数字を、数字の無い値として通さないためである。"""
     return _NUMBER.findall(text.translate(_NARROW))
 
 
@@ -230,7 +233,8 @@ def excerpt(value, texts):
     parts = _strings(value)
     if parts is None:
         return Finding("unsupported_value", held=True)
-    bodies = list(dict.fromkeys(body for body in map(_canonical, texts) if body.strip()))
+    # 1つと数えるのは、同じ文字列の原文だけ。書き方だけが違う原文は別の原文として数え、同じ文がどちらにもあれば2か所になる。
+    bodies = [_canonical(text) for text in dict.fromkeys(texts) if text.strip()]
     if not bodies:
         return Finding("no_source")
     parts = [_canonical(part) for part in parts]
