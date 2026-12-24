@@ -22,6 +22,7 @@ import homecare_modules
 import homecare_records
 import homecare_store
 import homecare_team
+from homecare_testkit import old_row
 import homecare_visits
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
@@ -625,8 +626,7 @@ class PatientChannelsTest(unittest.TestCase):
                     shutil.copy(source, folder / source.name)
                 with closing(homecare_store.connect(care_path, [dataclasses.replace(homecare_modules.CORE, migrations=folder)])) as db:
                     staff = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=registry)["staff_id"]
-                    patient = homecare_records.create(db, "patient", {"name": "合成 あお", "phone": "000"},
-                                                      actor=staff, registry=registry)["patient_id"]
+                    patient = old_row(db, "patients", name="合成 あお", phone="000")
                     db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,reason,actor_staff_id,at) "
                                "VALUES(?,11,'link','',?,1)", (patient, staff))
                     db.commit()

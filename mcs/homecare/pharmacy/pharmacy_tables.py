@@ -31,6 +31,8 @@ TABLES = {
                                         note=_PREDATES_TIMESTAMPS),
     "pharmacy_care_reviews": Table(APPEND_ONLY),
     "pharmacy_visit_tasks": Table(APPEND_ONLY),
+    # 「薬歴へ写した」の印と打ち消し（0045）。文は持たない。
+    "pharmacy_chart_copies": Table(APPEND_ONLY),
     "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.count_exception.*",
                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                        note=_PREDATES_TIMESTAMPS),
@@ -61,6 +63,7 @@ TABLES = {
     "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
     "pharmacy_drug_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.drug-link.*"),
+    "pharmacy_change_causes": Table(MUTABLE_ROOT, audit="audited as pharmacy.change-cause.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
@@ -101,6 +104,8 @@ BACKUP_TABLES = {
     "pharmacy_prep_reasons": 41,
     "pharmacy_read_usage_mappings": 42,
     "pharmacy_rx_entry_stats": 43,
+    "pharmacy_chart_copies": 45,
+    "pharmacy_change_causes": 46,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

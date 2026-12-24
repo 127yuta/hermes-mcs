@@ -12,13 +12,13 @@ _CSS = "text/css; charset=utf-8"
 # Only these files can be read. The HTML, not a directory listing, determines their order.
 _SCRIPTS = (
     "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js", "patient_profile.js",
-    "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js",
+    "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js",
     "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
-    "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",
-    "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
-    "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
+    "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "pharmacy_lines.js",
+    "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_review.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
+    "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js",
     "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js",
 )
@@ -34,6 +34,9 @@ FILES = {"": ("index.html", _HTML),
          **{name: (name, _JS) for name in _SCRIPTS},
          **{name: (name, _CSS) for name in _STYLES}}
 BUNDLES = {"workspace.js": _JS, "workspace.css": _CSS}
+# The care board records a visit's conversation (visit_audio.js), so its page alone may ask for the microphone.
+# Every other answer keeps the server's default of no microphone (mcs_local_chat._send).
+PAGE_PERMISSIONS = ("Permissions-Policy", "microphone=(self)")
 
 
 def _combine(page, names, tag, bundle, separator):
@@ -84,7 +87,7 @@ def content(route, resident, encodings, *, bundled=False):
     if (resident or bundled) and (not route or route in BUNDLES):
         data, compressed, tags = resident_page()[route]
         mime = BUNDLES.get(route, _HTML)
-        headers = (("Vary", "Accept-Encoding"),)
+        headers = (("Vary", "Accept-Encoding"),) + ((PAGE_PERMISSIONS,) if not route else ())
         # Use the explicit, unweighted browser token. Fall back to identity for unknown preferences.
         gzipped = any(part.strip().lower() == "gzip" for value in encodings for part in value.split(","))
         body = compressed if gzipped else data
@@ -98,4 +101,4 @@ def content(route, resident, encodings, *, bundled=False):
             headers += (("ETag", tags[gzipped]), ("Cache-Control", "private, no-cache"))
         return body, mime, headers
     name, mime = FILES[route]
-    return (ASSETS / name).read_bytes(), mime, ()
+    return (ASSETS / name).read_bytes(), mime, (PAGE_PERMISSIONS,) if not route else ()

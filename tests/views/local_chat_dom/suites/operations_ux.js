@@ -1465,7 +1465,9 @@ async function checkRoundFailures() {
   await Promise.all([first, second]); await tick();
   assert.equal(remaining(overlay), 2, "one withdrawal restores one item");
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
-  overlay.remove();
+  // Its own exit would load 今日 over this stub: give the page behind back the way that exit does.
+  const leave = node => {run("setModal")(node, false); node.remove();};
+  leave(overlay);
   // Round screen "MCSの外で対応済み" must pass frame.status as status and frame as 4th argument.
   const externalItem = {...mark(3, 3), external_target: {target_kind: "message", message_id: 13}};
   sandbox.queue = [externalItem];
@@ -1487,7 +1489,8 @@ async function checkRoundFailures() {
     assert.equal(capturedExternal.item.item_id, "i3");
     assert.ok(capturedExternal.frameObj && capturedExternal.statusNode === capturedExternal.frameObj.status,
       "frame.status and frame must be passed in order");
-    extOverlay.remove();
+    leave(extOverlay);
+    assert.equal(document.getElementById("workspace").inert, false, "the page behind is operable again");
   } finally {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }

@@ -90,7 +90,7 @@ def test_preparation_history_compares_only_the_same_regular_source(ledger):
     course(2, True, source="合成乙")
     course(3, True, reason="合成変更")
     cancelled = course(4)
-    rx.void(db, cancelled["prescription_id"], "mistake", "合成", expected_version=cancelled["version"], actor=actor)
+    rx.void(db, cancelled["prescription_id"], "entry_error", "合成", expected_version=cancelled["version"], actor=actor)
     course(5, True)
     course(6)
     statements = []
@@ -100,8 +100,33 @@ def test_preparation_history_compares_only_the_same_regular_source(ledger):
     assert [item["date"] for item in items] == ["2020-01-06", "2020-01-04", "2020-01-03", "2020-01-02"]
     assert [item["reason"] for item in items] == ["理由の記録なし", "合成の理由", "合成変更", "理由の記録なし"]
     assert "粉砕" in items[2]["text"] and "BOX" in items[1]["text"]
-    assert prep.changes(db, pid, 1) == items[:1]
+    assert prep.changes(db, pid, 1) == {"items": items[:1], "unreadable": 0, "more": True}
+    assert prep.changes(db, pid, 2, start="2020-01-03", end="2020-01-04") == {
+        "items": items[1:3], "unreadable": 0, "more": False}
     assert sum("FROM pharmacy_prescription_lines " in sql for sql in statements) == 1
     for limit in (True, 0, 101):
         with pytest.raises(ValueError):
             prep.changes(db, pid, limit)
+
+
+@pytest.mark.parametrize("column,broken", [
+    ("direction", '{"form":"1","form_name":"","supplements":null}'),
+    ("dosage", '{"amount":"1"}'),
+    ("dosage", '{"amount":"1","unit":"錠","single":"","portions":1,"potency":"1","conversion":"","standard_unit":""}'),
+])
+def test_only_pairs_touching_an_unreadable_prescription_are_skipped(ledger, column, broken):
+    db, actor, pid = ledger
+    keys = []
+    for day in range(1, 6):
+        groups = [{"group_no": 1, "kind": "crush", "positions": [1]}] if day % 2 == 0 else []
+        saved = rx.create(db, {"patient_id": pid, "issued_on": f"2020-01-0{day}", "institution": "合成甲",
+                               "lines": [line(days=7)], "prep_groups": groups, "mixes": []}, actor=actor)
+        keys.append(saved["prescription_id"])
+    db.execute(f"UPDATE pharmacy_prescription_lines SET {column}=? WHERE prescription_id=?", (broken, keys[2]))
+    result = pharmacy_api.read(db, "prep-changes", {"patient_id": pid})
+    assert result["unreadable"] == 1 and not result["more"]
+    assert [entry["prescription_id"] for entry in result["items"]] == [keys[4], keys[1]]
+    # The unreadable predecessor is just outside this window. Never compare against the one before it.
+    assert prep.changes(db, pid, start="2020-01-04", end="2020-01-04") == {
+        "items": [], "more": False, "unreadable": 1}
+    assert prep.changes(db, pid, start="2020-01-05")["unreadable"] == 0

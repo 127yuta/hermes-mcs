@@ -138,6 +138,9 @@ _ROUTE_PURPOSES = (("reextract", ("backlog", "quality_repair")),
 
 def route_purposes(route):
     """The ordered purposes that a route's contract must cover together."""
+    # Reuse the existing profile without another provider lookup for the profile display.
+    if route == "homecare":
+        return ("backlog",)
     for name, purposes in _ROUTE_PURPOSES:
         if name == route:
             return purposes

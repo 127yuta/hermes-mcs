@@ -48,7 +48,9 @@ def read_versions(db, params, ctx):
 
 
 def read_provisions(db, params, ctx):
-    return {"provisions": delivery.provisions(db, _document_id(db, params, ctx), allowed=ctx.allowed)}
+    """提供の記録と、入力に使う方法の表示名・備考の上限。画面は方法の表を持たず、ここから受け取る。"""
+    return {"provisions": delivery.provisions(db, _document_id(db, params, ctx), allowed=ctx.allowed),
+            "methods": dict(delivery.METHODS), "note_limit": delivery.NOTE_LIMIT}
 
 
 # ---- 下書き ----
@@ -108,6 +110,17 @@ def write_output(db, body, op, ctx):
             actor=body.get("actor"), allowed=ctx.allowed)}
 
 
+def write_output_bundle(db, body, op, ctx):
+    """文書の並びを1つの transaction で出力する。制限起動では、範囲外の文書と存在しない文書を、どれか1件でも
+    同じ符号で拒み、何も記録しない。"""
+    entries = delivery.bundle_entries(body.get("documents"))
+    for entry in entries:
+        links.require_row_patient_scope(db, "documents", "document_id", entry["id"], ctx.allowed)
+    with transaction(db):
+        return {"records": delivery.output_bundle_tx(db, ctx.registry, entries, actor=body.get("actor"),
+                                                     allowed=ctx.allowed)}
+
+
 def write_provided(db, body, op, ctx):
     with transaction(db):
         return {"record": delivery.provide_tx(
@@ -120,3 +133,18 @@ def write_provision_reverse(db, body, op, ctx):
     with transaction(db):
         return {"record": delivery.reverse_provision_tx(
             db, ctx.registry, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed)}
+
+
+def write_suggest(db, body, op, ctx):
+    actor = body.get("actor")
+    records.require_actor(db, actor)
+    staff = (ctx.actor_context or {}).get("staff_id")
+    if staff is not None and staff != actor:
+        raise ValueError("actor_required")
+    document_id = _document_id(db, body, ctx)
+    row = documents.row(db, document_id)
+    drafter = ctx.registry.document_drafters.get(row["kind"])
+    code = getattr(drafter, "candidate_purpose", None)
+    if not ctx.inference_runs or not code or not getattr(drafter, "candidates", None):
+        return {"state": "unavailable"}
+    return ctx.inference_runs.suggest(db, actor, row["patient_id"], code, document_id, ctx.allowed)

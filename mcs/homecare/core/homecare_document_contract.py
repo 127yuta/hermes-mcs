@@ -30,6 +30,12 @@ FIELD_TYPES = ("text", "multiline", "date", "integer", "number", "boolean", "cho
 # （#664 のとおり確定は人の操作で、候補は永続化しない）。未知の生成方式は定義時に拒む。
 GENERATION_METHODS = ("rule", "manual", "llm_candidate")
 
+# 紙面での出し方。row は表示名と値の1行、lead は本文の先頭の全幅の段、none は紙面・検索に出さない操作の項目。
+PAPER_LAYOUTS = ("row", "lead", "none")
+
+# 項目の表示名と見出しの上限（文字）。
+MAX_LABEL = 100
+
 # 文書対象の種類の語彙。将来の施設・事業所の文書を妨げないよう種類は開けておくが、
 # 初期実装では単一患者の文書だけを許可する（下の validate_subject）。
 SUBJECT_KINDS = ("patient", "encounter", "period", "facility", "office")
@@ -50,7 +56,11 @@ class Field:
     required は確定のときに値が要るかどうか。choice では choices が許容値、
     text・multiline・lines では max_length が1要素の上限（既定は500文字）。
     generation はこの項目の生成方式で、空ならスキーマの生成方式を使う（Schema.method）。
-    checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。"""
+    checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。
+    qualification は人の項目（generation が manual）を保存するのに要る資格の符号で、空なら誰でも保存できる。
+    paper は紙面での出し方で PAPER_LAYOUTS のいずれか。row は表示名と値の1行、lead は本文の先頭に見出しの行と
+    全幅の本文で出し（空なら出さない）、none は操作のための項目で紙面・検索に出さない（manual の項目だけ）。
+    label は画面と紙面に出す表示名、group はその項目が入る見出しで、どちらも様式の版で固定される。"""
     item: str
     type: str
     required: bool = True
@@ -58,6 +68,10 @@ class Field:
     max_length: int = 500
     generation: str = ""
     checks: tuple = ()
+    qualification: str = ""
+    paper: str = "row"
+    label: str = ""
+    group: str = ""
 
     def __post_init__(self):
         for name in ("choices", "checks"):
@@ -118,6 +132,13 @@ class Schema:
         # 知らない項目名は要求から来た値かもしれないので、例外に含めない。
         raise ContractError("unknown_item", f"{self.kind} v{self.version}")
 
+    def form(self, items):
+        """画面が入力欄と紙面を描くための項目の定義（スキーマの順）。items に挙げた項目だけを返す。"""
+        return [{"item": f.item, "label": f.label, "group": f.group, "type": f.type, "required": f.required,
+                 "choices": list(f.choices), "max_length": f.max_length, "method": self.method(f.item),
+                 "paper": f.paper, "qualification": f.qualification}
+                for f in self.fields if f.item in items]
+
     def provided_items(self, relation):
         """その関係の提供先へ渡してよい項目の組。宣言に無い関係は None。"""
         return next((items for declared, items in self.audiences if declared == relation), None)
@@ -163,8 +184,17 @@ def _check_field(kind, version, seen, f):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} は choice でないのに choices がある")
     if type(f.max_length) is not int or f.max_length < 1:
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の max_length")
+    # 表示名と見出しは紙面の1行に出すので、改行を持たない短い文字列に限る。
+    for text in (f.label, f.group):
+        if not isinstance(text, str) or len(text) > MAX_LABEL or text.splitlines() not in ([], [text]):
+            raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の表示名か見出し")
     if f.generation not in ("", *GENERATION_METHODS):
         raise ContractError("unknown_generation", f"{kind} v{version}: {f.item} は {f.generation!r}")
+    if not isinstance(f.qualification, str) or f.qualification and (
+            not is_qualified_name(f.qualification) or f.generation != "manual"):
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の qualification")
+    if f.paper not in PAPER_LAYOUTS or f.paper == "none" and f.generation != "manual":
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の paper")
     if (not isinstance(f.checks, tuple) or any(not is_qualified_name(name) for name in f.checks)
             or len(set(f.checks)) != len(f.checks)):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の checks")

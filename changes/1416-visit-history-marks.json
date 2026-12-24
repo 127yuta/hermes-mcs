@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問歴の印に新様式の報告書も反映します",
+  "summary": "新様式の報告書を確定して提供を記録した訪問が、訪問歴で報告や提供の記録がないように表示される問題を直しました。",
+  "upgrade": "設定変更や再登録は不要です。",
+  "details": ["報告の状態の一覧と同じ方法で、新旧の報告書と現在の確定版の有効な提供記録を読み取ります。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_visit_marks.py", "tests/homecare/test_pharmacy_workday.py"]
+}

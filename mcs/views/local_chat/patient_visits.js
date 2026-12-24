@@ -470,6 +470,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           }));
           editor.append(list, feedback);
         }
+        editor.prepend(visitVoice(visit, patient));
         const tasks = visitWork()?.control({...visit, patient_name: patient.name}, reload);
         if (tasks) {
           editor.prepend(tasks);
