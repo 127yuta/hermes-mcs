@@ -299,6 +299,82 @@ def _rescan(ledger):
     (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
 
 
+def _unsupported_answer():
+    # "current" is a medication status, not a symptom status. The only item is invalid.
+    return {'symptoms': [{'text': '頭痛', 'negated': False, 'subject': 'patient',
+                           'status': 'current', 'evidence': '完全合成の経過記録です。'}]}
+
+
+def test_an_unlocated_quote_alone_keeps_the_candidate_for_replay(page_store):
+    ledger, cfg, key, calls, _, answers = page_store
+    answers['local'] = {'symptoms': [{'text': '頭痛', 'negated': False, 'subject': 'patient',
+                                      'status': 'ongoing', 'evidence': '頭痛の訴えあり。'}]}
+    for _ in range(3):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 2 and ledger.artifacts(worker.attachment_inference_checkpoints.KIND)
+    assert worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+@pytest.mark.parametrize('resume', ['operator', 'correction'])
+def test_two_rejected_local_answers_do_not_restart_the_page(page_store, resume):
+    ledger, cfg, key, calls, cloud, answers = page_store
+    cp = worker.attachment_inference_checkpoints
+    answers['local'] = _unsupported_answer()
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    for _ in range(3):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 2 and not cloud
+    assert not ledger.artifacts(worker.KIND) and not ledger.artifacts(cp.KIND)
+    record, = ledger.artifacts(cp.REPAIR_KIND)
+    saved = json.loads(record['content'])
+    assert saved == {'basis': saved['basis'], 'rejected_pair': True} and cp.valid_hash(saved['basis'])
+    source = original_source_keys.source(ledger.db, 1, key)
+    source['_feedback_revision'] = 0
+    assert not cp.repair_paused(ledger.db, {**source, '_source_binding': 'changed'}, cfg)
+    options = {}
+    if resume == 'correction':
+        meta = {'source_key': key, 'source_binding': source['_source_binding']}
+        ledger.artifact_add(worker.attachment_feedback.KIND, json.dumps(
+            {**meta, 'field': 'symptoms', 'reason': '合成の訂正'}), project_id=1, message_id=1, meta=meta)
+    else:
+        options['retry_failed_before'] = time.time() + 1
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg, **options)['done'] == 1
+    assert len(calls) == 3 and worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+    assert ('OCR correction report' in calls[-1]) == (resume == 'correction')
+
+
+@pytest.mark.parametrize('failure', ['unanswered', 'deadline', 'missing_fields', 'unknown_provider'])
+def test_incomplete_or_unproven_repair_never_pauses_an_invalid_first_answer(page_store, monkeypatch, failure):
+    ledger, cfg, key, calls, _, answers = page_store
+    answers['local'] = _unsupported_answer()
+    real = extract_llm_engine._llm_call
+    repairs = []
+
+    def call(*args, **kwargs):
+        if kwargs.get('kind') != 'repair':
+            return real(*args, **kwargs)
+        repairs.append(True)
+        if failure == 'unanswered':
+            return None
+        if failure == 'deadline':
+            extract_llm_engine._CALL_NOTES.defer_reason = 'deadline'
+            return worker.extract_llm._DEFERRED
+        if failure == 'missing_fields':
+            extract_llm_engine._CALL_NOTES.provider_response = 'local'
+            return {}
+        return _unsupported_answer()
+
+    with monkeypatch.context() as scope:
+        scope.setattr(extract_llm_engine, '_llm_call', call)
+        assert _visit_local(ledger, cfg)['deferred'] == 1
+    assert repairs == [True] and not ledger.artifacts(worker.attachment_inference_checkpoints.REPAIR_KIND)
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg)['done'] == 1
+    assert len(calls) == 2 and worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+
+
 @pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。', '別の合成記録。')], indirect=True)
 def test_replayed_visit_leaves_its_slot_to_the_next_page(page_store):
     ledger, cfg, key, local_calls, cloud_calls, _ = page_store

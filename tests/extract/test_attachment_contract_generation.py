@@ -93,7 +93,8 @@ REVIEWED = {
     # A visit that only replays finished chunks leaves its slot to the next page.
     # A local answer waits for the run lock until the job's own deadline instead of being dropped.
     # What a page must satisfy to be stored, and what is stored, stay the same.
-    'attachment_inference': 'f872162dae60199ff3224d1cd1adc164ef00708c2915e22aaed6c0d9058d7029',
+    # A fully rejected local pair can pause the page, without saving either answer.
+    'attachment_inference': 'f577bd49d53295135dddc77608f5003ed594255f34ee8eee84057f3c09ab5c39',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
@@ -119,7 +120,8 @@ REVIEWED = {
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
-    'extract_llm_engine': 'a0728497c09973b6ea9ed1cf460c22afee7a16fb7326c450d55d7250c482f314',
+    # A private failure marker distinguishes two rejected local answers from a missed call.
+    'extract_llm_engine': 'e816aca2515265607558c3d034de4c1bb3aa60d2c76febaa852143413f3278f2',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',

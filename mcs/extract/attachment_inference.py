@@ -223,16 +223,14 @@ def _local_deferral(ledger, source, cfg, generation, result, meta, deadline, wri
     reason = getattr(extract_llm._CALL_NOTES, 'defer_reason', None)
     if result is extract_llm._DEFERRED:
         return attachment_inference_deferral.llm_reason(reason) or attachment_inference_deferral.UNCLASSIFIED
-    if not isinstance(result, dict):
-        return attachment_inference_deferral.UNCLASSIFIED
-    if meta.get('_quality_hold'):
+    if isinstance(result, dict) and meta.get('_quality_hold'):
         return 'quality_hold'
     if reason is None and attachment_inference_checkpoints.record_unresolved(
             ledger, source, cfg, result, meta,
             write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline,
                                     write_deadline=write_deadline)):
         return 'quality_unresolved'
-    return 'save_deferred'
+    return 'save_deferred' if isinstance(result, dict) else attachment_inference_deferral.UNCLASSIFIED
 
 
 def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_failed_before=None,

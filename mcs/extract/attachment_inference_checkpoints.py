@@ -97,19 +97,22 @@ def _saved_after(db, source, cfg, artifact_id):
 
 
 def repair_paused(db, source, cfg, *, retry_failed_before=None):
-    """Pause when the last three recorded visits left the same finished, unresolved result for this exact page.
+    """Pause after two rejected answers, or three visits with the same finished, unresolved result.
 
     A replay saves no checkpoint, so a newer one is an unfinished retry: the page stays open until it ends."""
     rows = _repair_rows(db, source)
-    if len(rows) != REPAIR_LIMIT or not all(finite_number(row[0]) and row[0] >= 0 for row in rows):
-        return False
-    if _retry_requested(rows, retry_failed_before):
+    if not rows or _retry_requested(rows, retry_failed_before):
         return False
     record = loads_dict(rows[0][1])
-    return (record is not None and valid_hash(record.get('outcome'))
-            and record.get('basis') == _repair_basis(source, cfg)
-            and all(row[1] == rows[0][1] for row in rows[1:])
-            and not _saved_after(db, source, cfg, rows[0][2]))
+    if (not record or record.get('basis') != _repair_basis(source, cfg)
+            or not finite_number(rows[0][0]) or rows[0][0] < 0):
+        return False
+    rejected = record.get('rejected_pair') is True and set(record) == {'basis', 'rejected_pair'}
+    repeated = (len(rows) == REPAIR_LIMIT and valid_hash(record.get('outcome'))
+                and all(finite_number(row[0]) and row[0] >= 0 and row[1] == rows[0][1] for row in rows[1:]))
+    if not (rejected or repeated):
+        return False
+    return not _saved_after(db, source, cfg, rows[0][2])
 
 
 def replayed(meta):
@@ -120,19 +123,26 @@ def replayed(meta):
 
 
 def record_unresolved(ledger, source, cfg, document, meta, *, write):
-    """Record a visit that ended with every unresolved chunk finished, whether or not it sent a repair.
+    """Record a completed local rejection or a visit with every unresolved chunk finished.
 
-    Only fingerprints are kept. Interrupted, unknown and paid calls never count."""
-    proof = meta.get('_provider_evidence')
-    if (not isinstance(proof, dict) or proof.get('complete') is not True or proof.get('providers') != ['local']
-            or meta.get('_quality_hold')
-            or not extract_llm._response_has_required_fields(document)):
+    No answer text is kept. Interrupted, unknown and paid calls never count."""
+    if meta.get('_quality_hold'):
         return False
-    if not extract_quality.completeness_repair_exhausted(
-            {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta}):
-        return False
-    record = {'basis': _repair_basis(source, cfg),
-              'outcome': payload_hash([document, meta['completeness']])}
+    if document is None:
+        if (meta.get('_local_rejected_pair') is not True or meta.get('failure_reason') != 'validation'
+                or meta.get('_failed_reservations') != []):
+            return False
+        record = {'basis': _repair_basis(source, cfg), 'rejected_pair': True}
+    else:
+        proof = meta.get('_provider_evidence')
+        if (not isinstance(proof, dict) or proof.get('complete') is not True or proof.get('providers') != ['local']
+                or not extract_llm._response_has_required_fields(document)):
+            return False
+        if not extract_quality.completeness_repair_exhausted(
+                {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta}):
+            return False
+        record = {'basis': _repair_basis(source, cfg),
+                  'outcome': payload_hash([document, meta['completeness']])}
 
     def save():
         with ledger.db:
