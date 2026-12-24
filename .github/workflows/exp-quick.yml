@@ -1,0 +1,54 @@
+name: exp-quick
+on:
+  push:
+    branches: [exp/ci-win-4]
+permissions:
+  contents: read
+concurrency:
+  group: exp-quick
+  cancel-in-progress: true
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+      - run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          sh scripts/run_tests.sh tests/meta/test_ci_pytest_groups.py tests/meta/test_ci_scope_gates.py tests/meta/test_stab_ci_workflows.py tests/meta/test_ci_local_runner.py tests/meta/test_run_tests_tmpdir.py -p no:cacheprovider -r fE
+  slice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 4]
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: full
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+      - run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+      - name: pytest
+        run: python3 ci/run_pytest_groups.py linux --slice "${{ matrix.slice }}/9" --per-slice 4
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: own-${{ matrix.slice }}
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 3
