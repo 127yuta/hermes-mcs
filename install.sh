@@ -1292,8 +1292,9 @@ py_ok() {
 
 # Qwen4 support landed in llama.cpp 1.1.1; 1.1.0 and 1.1.0-dev builds can
 # load neither its tokenizer nor the embedded MTP contract reliably.
+# llama-server prints its version on stderr, not stdout.
 llama_qwen4_ready() {
-    _lqr_versions="$("$1" --version 2>/dev/null | sed -n 's/^version: \([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' | sed -n '1p')"
+    _lqr_versions="$("$1" --version 2>&1 | sed -n 's/^version: \([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' | sed -n '1p')"
     [ -n "$_lqr_versions" ] || return 1
     # shellcheck disable=SC2086  # intentional word splitting of "major minor patch" into positional parameters.
     set -- $_lqr_versions
