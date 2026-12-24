@@ -68,7 +68,7 @@ def request_lead(body, assertion):
     return header
 
 
-def _foreign_request_target(body, quote, *, addressee=None):
+def _foreign_request_target(body, quote, *, addressee=None, published_v12=False):
     """Hold an explicit other-person target, including its earlier list owner."""
     span = locate_quote_span(body, quote) if isinstance(body, str) and isinstance(quote, str) else None
     if span is None:
@@ -88,11 +88,15 @@ def _foreign_request_target(body, quote, *, addressee=None):
         rest = sentence[match.end():]
         # A proposal to a colleague is a communication, provided the post separately
         # addresses the professional being asked to make the proposal.
-        if (address and addressee and re.fullmatch(re.escape(addressee) + r"(?:さん|様)?", address["role"])
+        if (not published_v12 and address and addressee
+                and re.fullmatch(re.escape(addressee) + r"(?:さん|様)?", address["role"])
                 and re.fullmatch(clinical_scope.STAFF_PERSON + "に", match[0])
                 and re.match(r"提案して(?:ください|下さい)", rest)):
             continue
-        if not re.match(r"(?:ご本人|本人|患者|利用者)の", rest) and not _CONTACT.match(rest):
+        if published_v12:
+            if not re.match(r"(?:ご本人|本人|患者|利用者)の|(?:連絡|報告|伝え)", rest):
+                return True
+        elif not re.match(r"(?:ご本人|本人|患者|利用者)の", rest) and not _CONTACT.match(rest):
             return True
     return False
 
@@ -164,7 +168,7 @@ def request_condition_covered(body, assertion, inner):
     return not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
 
 
-def _request_expression_covers(body, assertion, action, kind):
+def _request_expression_covers(body, assertion, action, kind, *, published_v12=False):
     """Require an action-bound positive request, question or self-plan in its source sentence."""
     if not isinstance(body, str) or not isinstance(action, str):
         return False
@@ -183,6 +187,8 @@ def _request_expression_covers(body, assertion, action, kind):
     wanted = clinical_values.request_action_key(action)
     if not wanted:
         return False
+    if published_v12:
+        markers["self_plan"] = r"(?:する予定です|する予定|します|いたします)"
     # The optional kind describes the request; only an explicit kind permits self-plan wording.
     pattern = markers[kind] if kind in markers else "(?:" + markers["request"] + "|" + markers["question"] + ")"
     for marker in re.finditer(pattern + r"(?![一-龥々ぁ-んァ-ヶーA-Za-z0-9])", sentence):
@@ -201,6 +207,8 @@ def _request_expression_covers(body, assertion, action, kind):
         preceding = clinical_values.request_action_key(between).rstrip("をの")
         if preceding.endswith(wanted) and preceding.count(wanted) == 1:
             return True
+        if published_v12:
+            continue
         if kind == "request" and marker[0] in ("ください", "下さい") and preceding == wanted + "て":
             return True  # 知らせてください may quote the action with or without the linking て.
         if kind == "question" and marker[0] == "できますか" and preceding == wanted + "は":

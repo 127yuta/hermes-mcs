@@ -225,7 +225,7 @@ def _mark_live_resume(db, r, meta, leaf, *, has_inline_origin, has_origin_ref,
             leaf["_resume_promote_conflict"] = reasons[0]
 
 
-def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, candidate):
+def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, candidate, *, published_v12=False):
     """Rebuild a pending leaf's first request and validate its retained answer."""
     try:
         if (not isinstance(origin, dict) or set(origin) != {"version", "answer_text", "reservation_artifact_id",
@@ -246,7 +246,7 @@ def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, 
             return None
         references = _frame_refs(r)
         prefix, trimmed_context = _extract_prompt_context(context, references, qc["notes"] if qc else None,
-                                                          example_ids=_frame_example_ids(r))
+                                                          example_ids=_frame_example_ids(r), published_v12=published_v12)
         hints = _rule_hints(r) if piece == r["body_text"] else _rule_hints(
             {"body_text": piece, "posted_at": r["posted_at"]})
         reference = _piece_reference(r["body_text"], start, len(piece))
@@ -261,10 +261,10 @@ def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, 
         if evidence["witness"] != origin["witness"]:
             return None
         initial = json_object(origin["answer_text"])
-        if not _response_has_required_fields(initial):
+        if not _response_has_required_fields(initial, published_v12=published_v12):
             return None
         checked = extract_validation.validate_piece(initial, piece, r["body_text"], {},
-            bool(context) or bool(reference), references, source_offset=start)
+            bool(context) or bool(reference), references, source_offset=start, published_v12=published_v12)
         if checked is None:
             return None
         if not trimmed_context:
@@ -324,7 +324,8 @@ def _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, artifact_id,
             return None
         if not _leaf_proof_matches(meta, r, row["content"], version=version):
             return None
-        origin = _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, content)
+        origin = _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, content,
+                                            published_v12=retained is not None and version == 12)
         if origin is not None and basis_out is not None:
             basis_out.append(("protected_prior_ref" in meta, meta.get("protected_prior_ref")))
         return origin
@@ -359,6 +360,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         origin_id = prior.pop("__quality_origin_ref_v1", None)
         prior_kind = prior.pop("__quality_prior_kind_v1", None)
         extract_version, binding = retained or (EXTRACT_VERSION, _chunk_context(r, context, checkpoint=True))
+        published_v12 = retained is not None and extract_version == 12
         if (prior_kind not in ("raw", "cached") or "__quality_origin_v1" in prior
                 or meta.get("quality_status") != "started" or meta.get("chunk") != key
                 or meta.get("hash") != r["content_hash"] or meta.get("chunk_size") != chunk_size
@@ -393,14 +395,14 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         reference = _piece_reference(r["body_text"], start, len(piece))
         hints = _rule_hints(r) if piece == r["body_text"] else _rule_hints(
             {"body_text": piece, "posted_at": r["posted_at"]})
-        _, trimmed_context = _extract_prompt_context(context, references, None)
+        _, trimmed_context = _extract_prompt_context(context, references, None, published_v12=published_v12)
         drops = {}
         before = extract_validation.validate_piece(original, piece, r["body_text"], drops,
-            bool(context) or bool(reference), references, source_offset=start)
+            bool(context) or bool(reference), references, source_offset=start, published_v12=published_v12)
         if before is None:
             return False
         if prior_kind == "cached":
-            for counter in DROP_COUNTERS:
+            for counter in LOSS_COUNTERS if published_v12 else DROP_COUNTERS:
                 if type(prior.get(counter)) is int and prior[counter] >= 0:
                     before[counter] = max(before.get(counter, 0), prior[counter])
         if not trimmed_context:
@@ -423,7 +425,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
             piece_prior = extract_quality.protected_assertions(whole, piece)
             if not piece_prior:
                 return False
-        protected_loss = (extract_quality.protected_lost(piece_prior, before, r["body_text"])
+        protected_loss = (extract_quality.protected_lost(piece_prior, before, r["body_text"], published_v12=published_v12)
                           if piece_prior else {})
         completeness = extract_quality.completeness_issues(before, hints, piece)
         if version == 1:
@@ -457,10 +459,10 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         if finish_reason == "length":
             return candidate is None
         repaired = json_object(response["answer_text"])
-        if not _response_has_required_fields(repaired):
+        if not _response_has_required_fields(repaired, published_v12=published_v12):
             return False
         after = extract_validation.validate_piece(repaired, piece, r["body_text"], ctx=bool(context) or bool(reference),
-                                                  references=references, source_offset=start)
+                                                  references=references, source_offset=start, published_v12=published_v12)
         if after is None:
             return False
         if not trimmed_context:
@@ -468,7 +470,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         return (extract_quality.quality_improves(after, before, r["body_text"],
                     hints if piece == r["body_text"] else None)
                 and (not piece_prior
-                     or not extract_quality.protected_lost(piece_prior, after, r["body_text"]))
+                     or not extract_quality.protected_lost(piece_prior, after, r["body_text"], published_v12=published_v12))
                 and mcs_util.canonical(after) == mcs_util.canonical(candidate))
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, sqlite3.Error):
         return False
@@ -502,6 +504,7 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
     if retained is not None and proof_rows is None:
         raise ValueError("checkpoint_invalid")
     version, binding = retained or (EXTRACT_VERSION, None)
+    published_v12 = retained is not None and version == 12
     if binding is None and posted is not None and type(posted) is not str:
         binding = _chunk_context(r, context, checkpoint=True)
     records = {}
@@ -577,10 +580,11 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
         prior_kind = content.pop("__quality_prior_kind_v1", None) if isinstance(content, dict) else None
         repair = content.pop("__quality_repair_v1", None) if isinstance(content, dict) else None
         origin_ref_basis = (False, None)
-        validated = extract_validation.validate(content, r["body_text"], references=_frame_refs(r)) if isinstance(content, dict) else None
+        validated = (extract_validation.validate(content, r["body_text"], references=_frame_refs(r),
+                                                 published_v12=published_v12) if isinstance(content, dict) else None)
         if validated is not None:
             repeated_loss = any(validated.get(counter) for counter in DROP_COUNTERS)
-            for counter in DROP_COUNTERS:
+            for counter in LOSS_COUNTERS if published_v12 else DROP_COUNTERS:
                 if type(content.get(counter)) is int and content[counter] >= 0:
                     validated[counter] = max(validated.get(counter, 0), content[counter])
             strict_meta = _provider_strict_dict(raw_meta)
@@ -611,7 +615,7 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
                         validated.quality_started_id = artifact_id
                     if origin is not None and meta.get("quality_status") in ("pending", "started"):
                         validated.quality_origin = _checkpoint_quality_origin(
-                            db, r, context, key, chunk_size, splits, origin, content)
+                            db, r, context, key, chunk_size, splits, origin, content, published_v12=published_v12)
                         validated.quality_origin_id = artifact_id if validated.quality_origin is not None else None
                     elif origin_ref is not None and meta.get("quality_status") in ("pending", "started"):
                         origin_basis = []
@@ -1086,7 +1090,7 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
             result["_chunks_total"] = len(leaves)
         result["_model"] = _actual_model(r)
         return mcs_util.canonical(result) == mcs_util.canonical(document)
-    except (ValueError, TypeError, KeyError, OverflowError, RecursionError, sqlite3.Error):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, sqlite3.Error):
         return False
 
 

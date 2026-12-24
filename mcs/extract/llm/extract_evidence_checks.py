@@ -31,8 +31,11 @@ def _label_span(body, start, end, label):
 class EvidenceChecks:
     """Evidence verifier + drop accounting shared by every item validator."""
 
-    def __init__(self, body, drops, ctx=False, references=None):
+    def __init__(self, body, drops, ctx=False, references=None, *, published_v12=False):
         self.body = body
+        # Only replay of the embedded proof of a published generation-12 scan.
+        # Scope to this validator, never the worker or an extraction being dispatched.
+        self.published_v12 = published_v12
         self.drops = drops
         self.ctx = ctx
         self.references = references if isinstance(references, dict) else {}
@@ -111,7 +114,8 @@ class EvidenceChecks:
             segments = [(left + m.start(), left + m.end(), m[0])
                         for left, _, text in segments for m in re.finditer(r"[^、,]+", text) if m[0].strip()]
         # A medicine no strict whole-name reading places anywhere in the quote is read as a note writes it.
-        note = medication and not any(_med_name_spans(quote, term) for term in surfaces if isinstance(term, str))
+        note = medication and not self.published_v12 and not any(
+            _med_name_spans(quote, term) for term in surfaces if isinstance(term, str))
 
         def supports(term, text):
             wanted, source = normalize(term), normalize(text)
@@ -122,9 +126,13 @@ class EvidenceChecks:
             # A suffix inside a different object name is not the same request.
             for match in re.finditer(re.escape(wanted), source):
                 prefix = source[:match.start()]
-                if not prefix or re.search(r"へ$|に$|を$|から$|より$|[:：]$|なら$|たら$|(?:場合|とき)は?$|れば$", prefix):
+                if not prefix or re.search(r"へ$|に$|を$|から$|より$|[:：]$|なら$|たら$|場合は$|ときは$|れば$", prefix):
                     return True
                 if sender and re.search(re.escape(normalize(sender)) + r"(?:は|が)$", prefix):
+                    return True
+                if self.published_v12:
+                    continue
+                if prefix.endswith(("場合", "とき")):
                     return True
                 if item.get("kind") == "request" and addressed_visit(prefix):
                     return True
@@ -233,9 +241,14 @@ class EvidenceChecks:
 
     def identity_attributes(self, item, assertion, *, symptom=False):
         text, start, end, assertion_end = assertion
-        own = _label_span(self.body, start, end, item.get("text")) if symptom else None
-        subject, period = clinical_scope.source_axes(self.body, start, end, axis_version=13, medication=not symptom,
-                                                     label=own, provider_fields=True)
+        own = _label_span(self.body, start, end, item.get("text")) if symptom and not self.published_v12 else None
+        if self.published_v12:
+            # Generation 12's extraction validator used the default scope rules;
+            # its downstream patient views independently selected their own axes.
+            subject, period = clinical_scope.source_axes(self.body, start, end)
+        else:
+            subject, period = clinical_scope.source_axes(self.body, start, end, axis_version=13, medication=not symptom,
+                                                         label=own, provider_fields=True)
         item_subject = item.get("subject")
         if item_subject in _KNOWN_SUBJECTS and subject in _KNOWN_SUBJECTS and item_subject != subject:
             self.uncertain(item, "subject")
@@ -257,14 +270,15 @@ class EvidenceChecks:
         tail = self.body[end:assertion_end]
         # The same source-bound polarity helper is also used by context views.
         polarity = clinical_scope.source_polarity(self.body, start, assertion_end,
-                                                  target_end=end, medication=not symptom, listed=True)
+                                                  target_end=end, medication=not symptom, listed=not self.published_v12)
         resolved = clinical_scope.source_resolution(self.body, start, assertion_end, target_end=end) if symptom else None
         if item.get("negated") is None:
             item["unverified"] = True
         elif polarity is not None and item["negated"] != polarity:
             self.uncertain(item, "negated", conflict=True)
-        elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail) or re.match(
-                r"(?:は|が|も|を)?(?:(?:内服|服用|使用|投与)中)?(?:では|じゃ)(?:な[いく]|ありませ|ございませ)", tail):
+        elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail) or (
+                not self.published_v12 and re.match(
+                    r"(?:は|が|も|を)?(?:(?:内服|服用|使用|投与)中)?(?:では|じゃ)(?:な[いく]|ありませ|ございませ)", tail)):
             self.uncertain(item, "negated")
         if own is not None and polarity is None and type(item.get("negated")) is bool:
             # The reader settled nothing. A denial claimed where the finding's own wording holds
@@ -308,7 +322,7 @@ class EvidenceChecks:
         and the validator's own reading of owner and time is not sure enough
         to correct the model. ``detail`` counts it as a removed descriptive
         attribute instead of an evidence drop (``_DETAIL_KEYS``)."""
-        if detail:
+        if detail and not self.published_v12:
             self.details_dropped += 1
         else:
             self.ev_dropped += 1

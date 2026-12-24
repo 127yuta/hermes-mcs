@@ -205,14 +205,15 @@ class Validator(EvidenceChecks):
                                    "人物名と薬剤名を区別して再抽出してください。")
                     continue
                 scope = clinical_values.patient_item_scope(item, self.body, surface=item["name"], default="unknown",
-                                                           provider_fields=True)
+                                                           provider_fields=not self.published_v12)
                 wrong_person = sj in _KNOWN_SUBJECTS and scope in _KNOWN_SUBJECTS and scope != sj
                 missing_name = flat_text(item["name"]) not in flat_text(quote)
                 if missing_name and sj in _KNOWN_SUBJECTS:
                     span = locate_quote_span(self.body, quote, dashes=True)
                     # A reference at the quote's start must not mask a later explicit drug owner.
                     scopes = [clinical_scope.patient_source_scope(self.body, span[0] + word.start(),
-                                                           span[0] + word.end(), default="unknown", provider_fields=True)
+                                                           span[0] + word.end(), default="unknown",
+                                                           provider_fields=not self.published_v12)
                               for word in re.finditer(r"薬(?!剤師|局)|剤(?!師)|処方", quote)]
                     if scopes:
                         wrong_person = any(s in _KNOWN_SUBJECTS and s != sj for s in scopes)
@@ -279,11 +280,12 @@ class Validator(EvidenceChecks):
                         r"予定|計画|検討|提案|(?:処方医|主治医|医師)(?:に|へ)相談(?:しました|した)(?=$|[が。．\s])", assertion[0])
                     reader = clinical_scope.source_polarity(self.body, assertion[1], assertion[3],
                                                             target_end=assertion[2], medication=True)
-                    denied = clinical_scope.use_denied(self.body[assertion[2]:max(region_right, assertion[2])])
+                    denied = not self.published_v12 and clinical_scope.use_denied(
+                        self.body[assertion[2]:max(region_right, assertion[2])])
                     if (not supported_plan and self.body[assertion[3]:].lstrip().startswith(("、", ","))
                             and reader is None
                             and not _compound_medication_done(self.body, item, assertion[1], assertion[2])
-                            and not scheduled_use(self.body, assertion, item)):
+                            and (self.published_v12 or not scheduled_use(self.body, assertion, item))):
                         source_action = _compound_medication_action(self.body, item, assertion[1], assertion[2])
                         if source_action is not None and item.get("action") in ("start", "stop") \
                                 and item["action"] != source_action:
@@ -296,7 +298,7 @@ class Validator(EvidenceChecks):
                     elif reader is None and denied and item.get("negated") is False:
                         # The reader left the polarity open, and the drug's own later wording denies the use claimed.
                         self.uncertain(item, "negated")
-                    if item.get("negated") is False:
+                    if not self.published_v12 and item.get("negated") is False:
                         # The drug's own completed stop, in the closed forms the views read too
                         # (中止しません, 中止を検討 hold no completed stop).
                         stopped = "use" in clinical_scope.source_medication_doubts(
@@ -504,18 +506,28 @@ class Validator(EvidenceChecks):
             else:
                 quote = assertion[0]
                 recipient = item.get("to")
-                if _foreign_request_target(self.body, item.get("evidence"), addressee=recipient):
+                if _foreign_request_target(self.body, item.get("evidence"), addressee=recipient,
+                                           published_v12=self.published_v12):
                     item["unverified"] = True
-                expressed = _request_expression_covers(self.body, assertion, item.get("action"), kind)
+                expressed = _request_expression_covers(self.body, assertion, item.get("action"), kind,
+                                                       published_v12=self.published_v12)
                 if not expressed:
                     item["unverified"] = True
                 if (kind == "request" or kind not in _REQ_KINDS) and _adjacent_request_cancellation(self.body, assertion):
                     item["unverified"] = True
-                lead = request_lead(self.body, assertion)
-                if recipient not in (None, "", "不明") and not request_recipient_supported(recipient, lead, quote, kind):
-                    self.uncertain(item, "to", nullable=True)
+                lead = "" if self.published_v12 else request_lead(self.body, assertion)
+                if recipient not in (None, "", "不明"):
+                    addressed = (re.search(re.escape(recipient) + r"(?:さん|様)?(?:へ|に|宛|まで|[、,])", quote)
+                                 if self.published_v12 else request_recipient_supported(recipient, lead, quote, kind))
+                    if not addressed:
+                        self.uncertain(item, "to", nullable=True)
                 sender = _clean_text(r.get("from"), 30)
-                if sender and sender != "不明":
+                if sender and self.published_v12:
+                    if re.search(re.escape(sender) + r"(?:さん|様)?(?:から|より|が|は)", quote):
+                        item["from"] = sender
+                    else:
+                        item["unverified"] = True
+                elif sender and sender != "不明":
                     # A sender line names a person: by a word for one, or with さん/様 (明日から: names a day).
                     person = r"(?:さん|様)?" if re.fullmatch(
                         rf"{clinical_scope.FAMILY_PERSON}|{clinical_scope.STAFF_PERSON}|.+(?:さん|様)", sender) else r"(?:さん|様)"
@@ -528,7 +540,8 @@ class Validator(EvidenceChecks):
                         item["unverified"] = True
                 cond = _clean_text(r.get("condition"), 60)
                 inner = locate_quote_span(quote, cond, dashes=True) if cond else None
-                phase = self.request_period(assertion, question=kind == "question" and expressed)
+                phase = (clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1] if self.published_v12
+                         else self.request_period(assertion, question=kind == "question" and expressed))
                 if inner is not None:
                     item["condition"] = quote[inner[0]:inner[1]]
                 elif cond:
@@ -536,7 +549,7 @@ class Validator(EvidenceChecks):
                     item["unverified"] = True
                 elif phase == "conditional":
                     item["unverified"] = True
-                if phase == "unknown" or not request_condition_covered(self.body, assertion, inner):
+                if phase == "unknown" or (not self.published_v12 and not request_condition_covered(self.body, assertion, inner)):
                     item["unverified"] = True
                 due_text = _clean_text(r.get("due_text"), 60)
                 if due_text and locate_quote_span(quote, due_text, dashes=True) is not None:

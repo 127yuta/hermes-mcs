@@ -183,15 +183,23 @@ def select_examples(hints) -> tuple | None:
                  if i in _FEWSHOT_ANCHOR or topics & wanted)
 
 
-def _prompt_head(example_ids=None) -> str:
+def _prompt_head(example_ids=None, *, published_v12=False) -> str:
     """The extraction head: every example by default, else the fixed spec and the chosen blocks."""
+    if published_v12:
+        from extract_llm_historical import published_scan_input_v12
+        head, _ = published_scan_input_v12()
+        if example_ids is None:
+            return head
+        spec, *blocks = re.split(r"(?m)^(?=例\d+:\n)", head)
+    else:
+        spec, blocks = _PROMPT_SPEC, _EXAMPLE_BLOCKS
     if example_ids is None:
         return _PROMPT_HEAD
     ids = tuple(example_ids)
-    if (not ids or any(type(i) is not int or not 1 <= i <= len(_EXAMPLE_BLOCKS) for i in ids)
+    if (not ids or any(type(i) is not int or not 1 <= i <= len(blocks) for i in ids)
             or list(ids) != sorted(set(ids))):
         raise ValueError("prompt_example_ids")
-    return _PROMPT_SPEC + "".join(_EXAMPLE_BLOCKS[i - 1] for i in ids)
+    return spec + "".join(blocks[i - 1] for i in ids)
 
 
 # Completely synthetic examples for the generation selected in X9.
@@ -547,13 +555,18 @@ def _hint_coverage(value, hints, body, *, state=None):
     return {"state": state, "remaining_hint_candidates": remaining}
 
 
-def _response_has_required_fields(document):
+def _response_has_required_fields(document, *, published_v12=False):
+    if published_v12:
+        from extract_llm_historical import published_scan_input_v12
+        _, schema = published_scan_input_v12()
+    else:
+        schema = extract_schema.SCHEMA
     return isinstance(document, dict) and all(
-        key in document for key in extract_schema.SCHEMA["schema"]["required"])
+        key in document for key in schema["schema"]["required"])
 
 
-def _extract_prompt_context(context, references, feedback, *, example_ids=None):
-    prompt = _prompt_head(example_ids)
+def _extract_prompt_context(context, references, feedback, *, example_ids=None, published_v12=False):
+    prompt = _prompt_head(example_ids, published_v12=published_v12)
     if context and context.startswith(_KARTE_HEAD):
         end = context.find(_KARTE_TAIL, len(_KARTE_HEAD))
         if end >= 0:

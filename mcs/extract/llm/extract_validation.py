@@ -55,7 +55,7 @@ def apply_vital_policy(out: dict, body: str | None,
 
 
 def validate(d: dict, body: str | None = None,
-              drops: dict | None = None, ctx: bool = False, *, references=None) -> dict | None:
+              drops: dict | None = None, ctx: bool = False, *, references=None, published_v12=False) -> dict | None:
     """Schema check — malformed LLM output must not become a success
     artifact (it poisons downstream rollups, Oracle B20). Returns the
     cleaned dict or None when nothing salvageable remains.
@@ -93,7 +93,7 @@ def validate(d: dict, body: str | None = None,
     guard: a med dose/freq or symptom onset/duration absent from the
     body is dropped at the key — it was lifted from the context."""
     out: dict = {}
-    v = Validator(body, drops, ctx, references)
+    v = Validator(body, drops, ctx, references, published_v12=published_v12)
     try:
         v.meds(d, out)
         v.symptoms(d, out)
@@ -248,9 +248,10 @@ def merge(outs: list[dict]) -> dict:
             out["urgency"] = "routine"
     return out
 
-def validate_piece(document, piece, body, drops=None, ctx=False, references=None, *, source_offset=None):
+def validate_piece(document, piece, body, drops=None, ctx=False, references=None, *, source_offset=None,
+                   published_v12=False):
     """Evidence must first belong to the core, and remain unique in the whole source."""
-    scoped = validate(document, piece, drops, ctx, references=references)
+    scoped = validate(document, piece, drops, ctx, references=references, published_v12=published_v12)
     if scoped is None or piece == body:
         return scoped
     if scoped.get('event_records'):
@@ -258,7 +259,7 @@ def validate_piece(document, piece, body, drops=None, ctx=False, references=None
             document, scoped['event_records'], piece, body, source_offset)
     repeated = drops is not None and bool(piece) and body.count(piece) > 1
     global_drops = {} if repeated else drops
-    validated = validate(scoped, body, global_drops, ctx, references=references)
+    validated = validate(scoped, body, global_drops, ctx, references=references, published_v12=published_v12)
     if repeated:
         for reason, values in global_drops.items():
             # No substring of an exactly repeated core can become globally unique.
