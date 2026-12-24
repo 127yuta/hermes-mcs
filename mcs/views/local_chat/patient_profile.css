@@ -25,6 +25,28 @@
   .page-head:has(> #patient-edit:not([hidden])) #refresh { min-width: 44px; }
   .page-head:has(> #patient-edit:not([hidden])) #refresh .icon { display: block; }
 }
+/* The chart uses grid while editing is available and flex in read-only mode.
+   Keep the same identity row in both when the controls would squeeze the ID. */
+@container patient-bar (width < 19rem) {
+  body[data-mode="patients"] .page-head:has(#patient-id:not(:empty)) > .page-title {
+    grid-area: 1 / 1 / 2 / -1; order: -1; flex: 1 0 100%;
+  }
+  body[data-mode="patients"] .page-head:has(#patient-id:not(:empty)) > :is(#patients-toggle, #refresh, #patient-edit, #board-expand) {
+    grid-row: 2;
+  }
+  body[data-mode="patients"] .page-head:has(#patient-id:not(:empty)) > .page-meta { grid-row: 3; }
+}
+@container patient-bar (width < 23rem) {
+  body[data-mode="patients"] .page-title:not(.short-heading) h1 { text-wrap: balance; }
+  /* With the longer refresh label, give the title the rest of the first row. */
+  .page-head:has(#snapshot-update:not([hidden])) > .page-title { grid-column-end: -1; }
+  .page-head:has(#snapshot-update:not([hidden])) > :is(#refresh, #patient-edit, #board-expand) { grid-row: 2; }
+}
+@container patient-bar (width < 11.5rem) {
+  .page-head:has(#patient-edit:not([hidden])) #refresh:has(#snapshot-update:not([hidden])) .icon { display: none; }
+  .page-head:has(#snapshot-update:not([hidden])) #patient-edit:not([hidden]) + #board-expand .icon { display: block; }
+  .page-head:has(#snapshot-update:not([hidden])) #patient-edit:not([hidden]) + #board-expand span { display: none; }
+}
 .profile-heading { color: var(--ink-2); font-weight: 650; font-size: var(--fs); margin: 0; }
 .hc-page:has(> .patient-create) { max-width: none; }
 .profile-fields, .profile-fields .tabbed-panel {
