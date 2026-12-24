@@ -151,6 +151,30 @@ class BuildTiming(unittest.TestCase):
         for name in ("version.json", "index.html", "workspace.js", "worker.js"):
             self.assertEqual((plain / name).read_bytes(), (self.output / name).read_bytes())
 
+    def test_unreadable_optional_input_cache_and_failed_save_still_yield_verified_extract(self):
+        cache = self.root / "slow"
+        cache.mkdir()
+        cached = cache / (self.pin["sha256"] + ".osm.pbf")
+        cached.write_bytes(b"stale")
+        original = Path.open
+
+        def open_file(path, *args, **kwargs):
+            if path == cached:
+                raise PermissionError("fixture unreadable")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", open_file), patch.object(Path, "replace", side_effect=PermissionError()) as save:
+            with build.map_input.open_extract(self.root, cache, self.pin, None, None) as source:
+                self.assertEqual(source.read(), b"roads")
+            save.assert_called_once_with(cached)
+        self.assertEqual(list(cache.iterdir()), [cached])
+        self.assertEqual(cached.read_bytes(), b"stale")
+
+    def test_one_off_build_does_not_store_a_second_copy_of_the_extract(self):
+        with patch.object(build.map_input, "open_extract", wraps=build.map_input.open_extract) as opened:
+            build.main(self.args)
+        self.assertIsNone(opened.call_args.args[1])
+
     def test_temporary_map_outage_retries_only_the_failed_read(self):
         self.source.editions = Mock(side_effect=[RuntimeError("network"), (["kyushu"], "2026-12-01")])
         self.source.download = Mock(side_effect=[RuntimeError("network"), BytesIO(b"roads")])

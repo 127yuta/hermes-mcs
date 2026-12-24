@@ -264,6 +264,8 @@ def compress_map(path, target):
 
 def pack(root, output, cache, timing=None, *, small=False, maps=None):
     """Prepare synthetic data with the native publisher. Never give it an installed root."""
+    dependencies = cache or root / "cache"
+    dependencies.mkdir(parents=True, exist_ok=True)
     private = root / "empty"
     private.mkdir(mode=0o700)
     os.environ.update(HOME=str(private), MCS_ROOT=str(private))
@@ -275,7 +277,7 @@ def pack(root, output, cache, timing=None, *, small=False, maps=None):
 
     def fetch(pin):
         with measure(timing, "dependencies"):
-            return dependency(pin, cache, timing)
+            return dependency(pin, dependencies, timing)
 
     with measure(timing, "map_convert"):
         region = map_assets(root, output, timing, small=small, maps=maps, inputs=cache)
@@ -316,13 +318,11 @@ def render(page, output, version):
 def build(args, output, timing=None):
     with tempfile.TemporaryDirectory(prefix="careboard-") as private:
         root = Path(private).resolve()
-        cache = args.cache or root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
         sha = release(root, args.tag, timing)
         stage = root / "site"
         stage.mkdir()
         with measure(timing, "pack"):
-            page, region, types, members = pack(root, stage, cache, timing, small=args.smoke_map, maps=args.map_cache)
+            page, region, types, members = pack(root, stage, args.cache, timing, small=args.smoke_map, maps=args.map_cache)
             render(page, stage, args.tag)
             manifest = {"tag": args.tag, "commit": sha, "map": region,
                         "bundle": bundle_contract.describe(stage, types, members)}

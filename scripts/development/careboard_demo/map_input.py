@@ -1,5 +1,5 @@
 """Read a reviewed public road edition. Checking later editions never changes the selected input."""
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout, suppress
 import csv
 from datetime import date
 import hashlib
@@ -72,18 +72,15 @@ def open_extract(root, cache, pin, progress, timing):
 
     # Share only this verified input between the candidate and compatibility build in one job.
     path = cache / (pin["sha256"] + ".osm.pbf") if cache is not None else None
-    if path is not None and not path.is_symlink() and path.is_file():
-        stream = path.open("rb")
-        try:
-            valid = _valid(stream, pin)
-        except BaseException:
-            stream.close()
-            raise
-        if valid:
-            if timing:
-                timing.map_input = "hit"
-            return stream
-        stream.close()
+    if path is not None:
+        with suppress(OSError), ExitStack() as files:
+            if not path.is_symlink() and path.is_file():
+                stream = files.enter_context(path.open("rb"))
+                if _valid(stream, pin):
+                    if timing:
+                        timing.map_input = "hit"
+                    files.pop_all()
+                    return stream
     if timing:
         timing.map_input = "download"
     try:
@@ -103,12 +100,13 @@ def open_extract(root, cache, pin, progress, timing):
                 timing.map_error = "input_invalid"
             raise ValueError("pinned map input size or digest mismatch")
         if path is not None:
-            with tempfile.TemporaryDirectory(dir=cache) as folder:
+            # A cache is optional. A failed save must not truncate the verified input for conversion.
+            with suppress(OSError), tempfile.TemporaryDirectory(dir=cache) as folder:
                 saved = Path(folder) / "input"
                 with saved.open("xb") as output:
                     shutil.copyfileobj(stream, output, length=1024**2)
                 saved.replace(path)
-                stream.seek(0)
+            stream.seek(0)
         return stream
     except BaseException:
         stream.close()
