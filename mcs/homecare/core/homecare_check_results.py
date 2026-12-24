@@ -68,9 +68,13 @@ def report(db, start, end, visits, findings, patient_ids):
             pending.append(item)
         # Include the exact decision the viewer saw, so an older screen cannot undo a newer review.
         item["review_version"] = _digest([item, [_visit(row) for row in rows]])
+    # A day link can follow an unchanged visible visit, even if the number of a deleted visit was reused.
+    # Keep this navigation metadata out of the decision signature.
+    targets = {i: {**_visit(visible[i]), "created_at": visible[i]["created_at"], "version": visible[i]["version"]}
+               for i in sorted(referenced)}
     return {"start": start, "end": end, "findings": pending, "dismissed": checked,
             "dismissed_count": len(checked), "undecidable": {"no_start_time": len(untimed), "visits": untimed},
-            "visits": {i: _visit(visible[i]) for i in sorted(referenced)}}
+            "visits": targets}
 
 
 def require_current(report, body, *, restore):

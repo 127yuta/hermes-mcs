@@ -899,9 +899,8 @@ function visitsLeft(visits, now) {
   }
   if (!next) return {text};
   const name = sameNameLabels(left, visit => visit.patient_name || "")(next);
-  const {visit_id, patient_id, start_time, version, created_at} = next;
-  return {text: `${text}・次は ${start_time} ${name}${next.patient_name ? "さん" : ""}`,
-    next: {visit_id, patient_id, start_time, version, created_at}};
+  return {text: `${text}・次は ${next.start_time} ${name}${next.patient_name ? "さん" : ""}`,
+    next: dayVisitRef(next)};
 }
 function todayVisitLine() {
   const line = el("section", null, "today-collab-banner today-visit-line", {"aria-label": "今日の訪問", role: "status"});

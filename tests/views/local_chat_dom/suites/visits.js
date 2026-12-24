@@ -1363,6 +1363,68 @@ async function checkDayAvailability() {
   }
 }
 
+async function checkVisitFromChecks(visit, scheduleApi) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), day = visit.visit_date;
+  const before = {api: sandbox.api, setScreen: sandbox.setScreen, AbortController: sandbox.AbortController};
+  const original = {checkPeriod: hc.checkPeriod, actor: hc.actor, officeSection: hc.officeSection};
+  try {
+    sandbox.AbortController = AbortController;
+    const pending = [];
+    let target, row = visit;
+    sandbox.setScreen = (screen, options) => {target = {screen, ...options};};
+    sandbox.api = async (key, params, options) => {
+      if (key === "hc/schedule-checks") return new Promise(resolve => pending.push({resolve, signal: options.signal, params}));
+      if (key === "hc/schedule") return {visits: [row], events: []};
+      if (key === "hc/rounds" || key === "hc/meetings-on") return {items: []};
+      return scheduleApi(key);
+    };
+    const finding = {rule: "staff_event_overlap", detail: {events: [1], times: [["10:45", "11:45"]]}, visits: [visit.visit_id]};
+    const info = {start: day, end: day, visits: {[visit.visit_id]: visit}, findings: [finding],
+      dismissed: [], undecidable: {visits: []}, max_days: 93, overlap_minutes: 60};
+    hc.checkPeriod = {start: day, end: day};
+    const first = run("showScheduleChecks")();
+    pending[0].resolve({check: info});
+    await first;
+    const field = hc.page.querySelector(".check-filter").querySelector("input");
+    field.value = visit.patient_name; field.oninput();
+    button(hc.page, "この日の訪問を見る").onclick();
+    assert.equal(target.screen, "visits");
+    assert.equal(target.checkReturn.filters.query, field.value);
+    assert.equal(Object.hasOwn(target.checkTarget.next, "patient_name"), false);
+    const viewing = target;
+    document.body.focus();
+    await run("hcScreens").definition("visits").show(viewing);
+    assert.equal(document.activeElement.dataset.visitId, String(visit.visit_id));
+    assert.equal(hc.dayStaff.key, 1, "show the checked visit without replacing the usual staff filter");
+    button(hc.page, "予定チェックに戻る").onclick();
+    assert.deepEqual([target.screen, target.section], ["office", "checks"]);
+    const returning = run("showOffice")(target);
+    pending[1].resolve({check: info});
+    await returning;
+    assert.equal(hc.page.querySelector(".check-filter").querySelector("input").value, field.value);
+    const thisMonth = button(hc.page, "今月").onclick();
+    button(hc.page, "今月").onclick();
+    assert.equal(pending.length, 3, "one read for repeated taps while the same period is still loading");
+    assert.equal(button(hc.page, "今月").getAttribute("aria-disabled"), "true");
+    const nextMonth = button(hc.page, "来月").onclick();
+    assert.ok(pending[2].signal.aborted && !pending[3].signal.aborted);
+    assert.equal(button(hc.page, "今月").getAttribute("aria-disabled"), "false");
+    row = {...visit, created_at: visit.created_at + 1};
+    document.body.focus();
+    await run("hcScreens").definition("visits").show(viewing);
+    assert.ok(pending[3].signal.aborted);
+    pending[2].resolve({check: info}); pending[3].resolve({check: info});
+    await Promise.all([thisMonth, nextMonth]);
+    assert.match(content(document.activeElement), /予定チェック.*現在の一覧で確認できません/);
+    target = null; hc.actor = 2;
+    button(hc.page, "予定チェックに戻る").onclick();
+    assert.equal(target, null, "another operator cannot restore a previous search");
+  } finally {
+    Object.assign(hc, original);
+    Object.assign(sandbox, before);
+  }
+}
+
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -1445,6 +1507,7 @@ async function checkDayScheduleAndOutput() {
     assert.equal(page().querySelector(".day-planned-target").dataset.visitId, "1");
     // The saved card may be on another day, under another staff tab. A deleted event's ID can be reused.
     const tomorrow = run("shiftDay")(today, 1), savedVisit = {...planned, visit_date: tomorrow};
+    await checkVisitFromChecks(savedVisit, scheduleApi);
     const savedEvent = {...selected, event_date: tomorrow};
     const noticeButton = label => page().querySelector(".hc-notice").querySelectorAll("button").find(b => b.textContent === label);
     const jump = async (saved, row, move = false) => {

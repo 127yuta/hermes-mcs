@@ -28,21 +28,26 @@ function validVisitWeek(rows, dates) {
 
 // Replacing the day or refreshing a saved visit must protect unrelated event and round drafts.
 function changeScheduleDay(date, options) {
-  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options),
+  const checkReturn = hc.page?.checkReturn;
+  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, {...options, checkReturn}),
     {current: options?.savedTarget?.current});
 }
-// Keep a small receipt, not the patient card or the editor. Jump only on request.
-function savedScheduleAction({visit_id, patient_id, start_time, event_id, visit_date, event_date, created_at, version}) {
+// Keep only the fields used to recheck identity, never the patient card or its editor.
+function dayVisitRef({visit_id, patient_id, start_time, created_at, version}) {
+  return {visit_id, patient_id, start_time, created_at, version};
+}
+function savedScheduleAction(record) {
+  const {visit_id, event_id, visit_date, event_date, created_at, version} = record;
   const date = visit_date || event_date;
   if (!date || !Number.isSafeInteger(visit_id || event_id) || !Number.isFinite(created_at) || !Number.isSafeInteger(version)) return null;
   const current = careScopeGuard();
-  const savedTarget = {current, date, visit: visit_id ? {visit_id, patient_id, start_time, created_at, version} : null,
+  const savedTarget = {current, date, visit: visit_id ? dayVisitRef(record) : null,
     event: event_id ? {id: event_id, created: created_at, version} : null};
   return {label: visit_id ? "変更した訪問を見る" : "保存した予定を見る", current,
     run: () => changeScheduleDay(date, {savedTarget})};
 }
 async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
-  todayTarget = null, availability = null, savedTarget = null} = {}) {
+  visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
@@ -79,6 +84,12 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   const strip = weekStrip(date, dates, navigate, {loading: true, hasCancelled: range.hasCancelled});
   week.append(strip);
   hcMain(nav, week, body);
+  if (checkReturn?.current()) {
+    // Only this visit screen carries the filters. Never put the query in the URL or persistent settings.
+    hc.page.checkReturn = checkReturn;
+    nav.append(el("button", "予定チェックに戻る", "text-button", {type: "button", onclick: () =>
+      current() && checkReturn.current() && setScreen("office", {section: "checks", checkReturn})}));
+  }
   const target = focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
   if (focus === "week-day" || (target && target.disabled)) {
@@ -149,8 +160,8 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
       data.events.filter(event => event.event_date === date && event.event_id === eventTarget.id &&
         event.created_at === eventTarget.created && (eventTarget.version == null || event.version === eventTarget.version)) : [];
     const found = hits.length === 1 ? hits[0] : null;
-    const fromToday = todayTarget?.current() && canFocusCareTarget() && todayTarget.date === date ? todayTarget : null;
-    const visitTarget = saved?.visit ? {next: saved.visit, saved: true} : fromToday;
+    const fromList = shortcut?.current() && canFocusCareTarget() && shortcut.date === date ? shortcut : null;
+    const visitTarget = saved?.visit ? {next: saved.visit, source: "saved"} : fromList;
     board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, visitTarget, signal, week: strip});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
@@ -1338,11 +1349,13 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   let who = dayStaffStart(staff, booked);
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
-    const visit = visitTarget.next && (visitTarget.saved || date === siteToday()) && matchDayVisit(data.items, date, visitTarget.next);
-    if (who !== "all") who = visit ? (visit.staff_id ?? "none") : "all";
+    const {source, next, allStaff} = visitTarget;
+    const visit = next && (source === "saved" || source === "checks" || date === siteToday()) && matchDayVisit(data.items, date, next);
+    if (who !== "all") who = visit && !allStaff ? (visit.staff_id ?? "none") : "all";
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
-      focusScheduleEntry(entriesBox, row, visitTarget.saved ? "変更した訪問" : "「今日の対応」で選んだ訪問予定");
+      const label = source === "saved" ? "変更した訪問" : source === "checks" ? "「予定チェック」で選んだ訪問" : "「今日の対応」で選んだ訪問予定";
+      focusScheduleEntry(entriesBox, row, label);
     };
   }
   if (searchedEvent && who !== "all") who = searchedEvent.staff_id;

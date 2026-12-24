@@ -64,7 +64,7 @@ function checkVisits(rows, details = false) {
   return list;
 }
 
-function checkFinding(item, data, reload, saved) {
+function checkFinding(item, data, reload, saved, filters) {
   const visits = item.visits.map(id => data.visits[id]);
   const title = checkLabel(item), description = checkExplanation(item, data);
   const box = el("article", null, "check-item");
@@ -112,9 +112,16 @@ function checkFinding(item, data, reload, saved) {
   if (patient) task.controls.append(el("button", "患者情報を開く", "text-button", {type: "button", onclick: () => openPatient(patient.patient_id)}));
   const days = [...new Set(visits.map(row => row.visit_date))];
   if (days.every(Boolean) && (days.length === 1 || (item.rule === "staff_time_overlap" && days.length === 2))) {
+    const current = careScopeGuard();
+    const checkReturn = {current, filters: {...filters}};
     for (const day of days) {
       const label = days.length === 1 ? "この日の訪問を見る" : dayLabel(day) + "の訪問を見る";
-      task.controls.append(el("button", label, "text-button", {type: "button", onclick: () => setScreen("visits", {date: day})}));
+      const rows = visits.filter(row => row.visit_date === day);
+      const planned = rows.find(row => row.status === "planned");
+      const next = planned && Number.isFinite(planned.created_at) && Number.isSafeInteger(planned.version) ? dayVisitRef(planned) : null;
+      const checkTarget = {source: "checks", date: day, current, next, allStaff: rows.some(row => row.staff_id !== rows[0].staff_id)};
+      task.controls.append(el("button", label, "text-button", {type: "button",
+        onclick: () => current() && setScreen("visits", {date: day, checkTarget, checkReturn})}));
     }
   }
   if (task.controls.childElementCount) box.append(task.box);
@@ -142,7 +149,7 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
       const node = checkFinding(item, data, reload, (row, box) => {
         const index = [...list.children].indexOf(box);
         return reload(row.decision ? "確認待ちに戻しました。" : "確認済みにしました。", index);
-      });
+      }, filters);
       list.append(node);
       first ||= node;
     }
@@ -204,13 +211,15 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   }
 }
 
-async function showScheduleChecks() {
+async function showScheduleChecks(checkReturn) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("予定チェック", "重なりや担当の未定を、訪問前に確認する");
-  const filters = {tab: "findings", rule: "", query: "", limit: 30};
+  const filters = {tab: "findings", rule: "", query: "", limit: 30, ...(checkReturn?.current() ? checkReturn.filters : {})};
   const heading = el("h2", null, "check-range");
   const content = el("section", null, "check-content", {"aria-label": "期間の確認結果"});
-  let turn = 0, maxDays = 93, range = hc.checkPeriod || monthDates(siteToday(), 1);
+  const reads = sectionRuntime({turn: 0}, "turn");
+  current.signal?.addEventListener?.("abort", reads.cancel, {once: true});
+  let maxDays = 93, range = hc.checkPeriod || monthDates(siteToday(), 1);
   const start = reviewDate("開始日", range.start), end = reviewDate("終了日", range.end);
   const apply = el("button", "指定期間を表示", "button button-primary", {type: "submit"});
   const note = el("p", null, "state-note", {role: "alert"});
@@ -234,8 +243,9 @@ async function showScheduleChecks() {
   }
   trigger.onclick = () => editing(form.hidden);
   function choose(period) {
-    range = period;
     editing(false);
+    if (period.start === range.start && period.end === range.end && content.getAttribute("aria-busy") === "true") return;
+    range = period;
     filters.rule = ""; filters.limit = 30;
     return load();
   }
@@ -252,23 +262,31 @@ async function showScheduleChecks() {
   form.oninput = () => {note.textContent = "";};
   const load = async (receipt = "", next = 0) => {
     if (!current()) return;
-    const request = ++turn;
+    const request = reads.begin(current);
+    content.setAttribute("aria-busy", "true");
     heading.textContent = `${dayLabel(range.start)} 〜 ${dayLabel(range.end)}`;
     presets.forEach((button, i) => {
       const dates = monthDates(siteToday(), i);
-      button.setAttribute("aria-pressed", String(range.start === dates.start && range.end === dates.end));
+      const selected = range.start === dates.start && range.end === dates.end;
+      button.setAttribute("aria-pressed", String(selected));
+      button.setAttribute("aria-disabled", String(selected));
     });
     content.replaceChildren(el("p", "訪問予定を確認しています…", "hc-quiet", {role: "status"}));
     try {
-      const {check} = await api("hc/schedule-checks", scopeParams({...range}));
-      if (!current() || turn !== request) return;
+      const {check} = await api("hc/schedule-checks", scopeParams({...range}), {signal: request.signal});
+      if (!request.current()) return;
       if (check?.start !== range.start || check.end !== range.end || !Array.isArray(check.findings)) throw new Error();
       hc.checkPeriod = {...range}; maxDays = check.max_days;
       checkResults(content, check, filters, load, receipt, next);
     } catch (error) {
-      if (!current() || turn !== request) return;
+      if (!request.current()) return;
       const retry = () => load(receipt, next);
       content.replaceChildren(readProblem(`${receipt}予定チェックの結果を読み込めませんでした。`, error, retry));
+    } finally {
+      if (request.current()) {
+        content.removeAttribute("aria-busy");
+        presets.forEach(button => button.removeAttribute("aria-disabled"));
+      }
     }
   };
   hcMain(officePage("checks", panel, form, content));

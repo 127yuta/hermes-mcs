@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "予定チェックから該当の訪問を開き、元の条件で再確認",
+  "summary": "「この日の訪問を見る」を押すと、別の職員のタブを使っていても該当の訪問が表示されます。「予定チェックに戻る」で期間と絞り込みを引き継ぎ、最新の予定を確認できます。",
+  "upgrade": "追加操作は不要です。普段の職員タブの選択は変わりません。操作者や患者の表示範囲を変えると、前の検索条件は引き継ぎません。",
+  "details": [
+    "複数の担当者の予定を一緒に見るときは全員を表示します。訪問の変更や削除で同じ予定と確認できないときは、その旨を表示します。",
+    "同じ期間を読み込んでいる間にもう一度押しても、重ねて取得しません。期間を変えたときや画面を離れたときに、不要になった読み込みを中断します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule_checks.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/homecare/core/homecare_check_results.py",
+    "tests/views/local_chat_dom/suites/visits.js"
+  ]
+}

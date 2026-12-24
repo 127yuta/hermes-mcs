@@ -909,6 +909,9 @@
      "closingEntry",
      "observedCount"
     ],
+    "schedule.js": [
+     "dayVisitRef"
+    ],
     "resident_session.js": [
      "closingSession"
     ],
@@ -2026,7 +2029,8 @@
      "fmt",
      "readProblem",
      "reviewDate",
-     "reviewField"
+     "reviewField",
+     "sectionRuntime"
     ],
     "app.js": [
      "api",
@@ -2042,10 +2046,12 @@
      "dutyTime"
     ],
     "schedule.js": [
-     "absentLabel"
+     "absentLabel",
+     "dayVisitRef"
     ],
     "homecare.js": [
      "VISIT_STATUS",
+     "careScopeGuard",
      "dayLabel",
      "dayOf",
      "hc",
@@ -2866,6 +2872,7 @@
     "dayStaffStart",
     "dayTools",
     "dayVisitButton",
+    "dayVisitRef",
     "eventCard",
     "focusDayVisit",
     "focusScheduleEntry",
@@ -3014,6 +3021,7 @@
      "scopeAllowsPatient",
      "scopeLabel",
      "scopedRows",
+     "setScreen",
      "shiftDay",
      "showNotice",
      "siteToday",

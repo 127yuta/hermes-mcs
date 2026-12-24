@@ -27,7 +27,7 @@ OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 
 def _load(db, start, end):
     rows = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,v.planned_minutes,"
+        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.created_at,v.round_id,v.planned_minutes,"
         "p.name AS patient_name,s.name AS staff_name,r.facility_id FROM visits v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT + " "
         "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "

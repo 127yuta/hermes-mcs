@@ -584,6 +584,7 @@ function officeReadProblem(key) {
 
 function showOffice(options = {}) {
   hc.officeSection = officeSection(options.section);
+  if (hc.officeSection === "checks" && options.checkReturn) return showScheduleChecks(options.checkReturn);
   if (hc.officeSection === "staff" && (options.organization || options.staff)) {
     return showStaff(options.organization ? "organizations" : "staff", options.organization || options.staff);
   }
@@ -2142,7 +2143,8 @@ hcScreens.register("patients", {label: "患者", order: 40, show: options => sho
   listKind: () => hc.enabled ? "unified" : "mcs"});
 hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50,
-  show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget, todayTarget: options.todayTarget}),
+  show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget,
+    visitTarget: options.checkTarget || options.todayTarget, checkReturn: options.checkReturn}),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 

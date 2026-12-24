@@ -368,6 +368,9 @@ def test_check_respects_scope_and_includes_meetings_within_the_visit(db, world):
     overlap, = [f for f in result["findings"] if f["rule"] == "staff_time_overlap"]
     assert overlap["hidden"] == 1 and "target_key" not in overlap and "review_version" not in overlap
     assert set(result["visits"]) == {own["visit_id"]}
+    target = result["visits"][own["visit_id"]]
+    assert (target["created_at"], target["version"]) == (own["created_at"], own["version"])
+    assert "address" not in target and "note" not in target
     assert all(row["patient_id"] == pid for row in result["visits"].values())
     full = _checks(db, params)["check"]
     conflict, = [f for f in full["findings"] if f["rule"] == "staff_meeting_overlap"]
