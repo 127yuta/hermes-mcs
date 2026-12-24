@@ -162,3 +162,73 @@ def test_newer_visit_wins_over_late_entry_and_removal_restores_previous(world):
     pharmacy_api.write(db, "residual.remove", {"item_key": newer["item_key"], "expected_version": 1,
                                               "reason": "合成の訂正"}, actor=clerk)
     assert use(db, actor, older, record, days=1)["record"]["remaining"] == 12
+
+
+def test_cancelled_visit_does_not_recount_or_allow_use_or_new_links(world):
+    db, actor, clerk, row, record = world
+    pid = row["patient_id"]
+    pharmacy_api.write(db, "residual.remove", {"item_key": row["item_key"], "expected_version": 1,
+                                              "reason": "合成の訂正"}, actor=clerk)
+    values = {k: row[k] for k in ("patient_id", "drug_name", "code_system", "drug_code", "quantity", "reuse", "unit")}
+
+    def visit(date):
+        return homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "visit_date": date,
+                                      "kind": "pharmacy.home_visit"}, actor=actor)
+
+    first_visit, second_visit = visit("2026-12-01"), visit("2026-12-08")
+    older = pharmacy_api.write(db, "residual.save", {"values": {**values, "visit_id": first_visit["visit_id"]}},
+                               actor=clerk)["record"]
+    newer = pharmacy_api.write(db, "residual.save", {"values": {**values, "visit_id": second_visit["visit_id"]}},
+                               actor=clerk)["record"]
+    existing_inquiry = pharmacy_api.write(db, "inquiry.save", {"values": {
+        "patient_id": pid, "visit_id": second_visit["visit_id"], "kind": "proposal",
+        "category": "residual", "content": "合成の提案"}}, actor=clerk)["record"]
+    existing_check_visit = visit("2026-12-09")
+    pharmacy_api.write(db, "residual.check", {"expected_version": 0, "values": {
+        "patient_id": pid, "visit_id": existing_check_visit["visit_id"], "state": "none"}}, actor=clerk)
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, older, record, days=1)
+
+    homecare_visits.update(db, kit.REGISTRY, second_visit["visit_id"], {"status": "cancelled"},
+                           expected_version=second_visit["version"], actor=actor)
+    homecare_visits.update(db, kit.REGISTRY, existing_check_visit["visit_id"], {"status": "cancelled"},
+                           expected_version=existing_check_visit["version"], actor=actor)
+    listed = {item["item_key"]: item for item in pharmacy_api.read(db, "residuals", {"patient": pid})["items"]}
+    assert listed[newer["item_key"]]["visit_cancelled"] is True
+    assert listed[older["item_key"]]["visit_cancelled"] is False and listed[older["item_key"]]["recounted_on"] is None
+    with pytest.raises(ValueError, match="bad_transition"):
+        use(db, actor, newer, record, "preview", days=1)
+    with pytest.raises(ValueError, match="bad_transition"):
+        use(db, actor, newer, record, days=1)
+    assert use(db, actor, older, record, days=1)["record"]["remaining"] == 12
+
+    # 取り消した訪問への新規の結び付けは受取・残薬・残薬の有無・照会のすべてで拒否する。
+    cancelled_id = second_visit["visit_id"]
+    with pytest.raises(ValueError, match="visit_cancelled"):
+        pharmacy_api.write(db, "receipt.record", {"values": {
+            "patient_id": pid, "channel": "visit_family", "received_at": "2026-12-08T10:00",
+            "visit_id": cancelled_id}}, actor=clerk)
+    with pytest.raises(ValueError, match="visit_cancelled"):
+        pharmacy_api.write(db, "residual.save", {"values": {
+            "patient_id": pid, "visit_id": cancelled_id, "drug_name": "合成薬B", "quantity": 2, "unit": "錠"}},
+            actor=clerk)
+    with pytest.raises(ValueError, match="visit_cancelled"):
+        pharmacy_api.write(db, "residual.check", {"expected_version": 0, "values": {
+            "patient_id": pid, "visit_id": cancelled_id, "state": "none"}}, actor=clerk)
+    with pytest.raises(ValueError, match="visit_cancelled"):
+        pharmacy_api.write(db, "inquiry.save", {"values": {
+            "patient_id": pid, "visit_id": cancelled_id, "kind": "proposal",
+            "category": "residual", "content": "合成の新規提案"}}, actor=clerk)
+
+    # 既にある記録の同じ訪問のままの訂正・取消しは通る。
+    edited = pharmacy_api.write(db, "residual.save", {"item_key": newer["item_key"], "expected_version": newer["version"],
+                                "values": {"quantity": 10}}, actor=clerk)["record"]
+    assert edited["quantity"] == 10
+    rechecked = pharmacy_api.write(db, "residual.check", {"expected_version": 1, "values": {
+        "patient_id": pid, "visit_id": existing_check_visit["visit_id"], "state": "unchecked"}}, actor=clerk)["record"]
+    assert rechecked["state"] == "unchecked"
+    edited_inquiry = pharmacy_api.write(db, "inquiry.save", {"id": existing_inquiry["inquiry_id"],
+                                        "expected_version": existing_inquiry["version"],
+                                        "values": {"patient_id": pid, "visit_id": cancelled_id, "kind": "proposal",
+                                                   "category": "residual", "content": "合成の訂正提案"}}, actor=clerk)["record"]
+    assert edited_inquiry["content"] == "合成の訂正提案"

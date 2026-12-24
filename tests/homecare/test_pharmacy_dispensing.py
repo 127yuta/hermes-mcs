@@ -404,3 +404,24 @@ def test_removal_links_only_live_records_of_order_patient(world):
         link, = row["removals"]
         assert (row[key], link["order_id"], link["order_version"]) == (target, saved["order_id"], saved["version"])
         assert not pharmacy_api.read(db, route, {"patient": foreign, "id": target})["items"]
+
+
+def test_started_matches_across_board_visits_and_detail(world):
+    db, actor, _, _, rx = world
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": rx["patient_id"], "staff_id": actor,
+                                   "kind": "pharmacy.home_visit", "visit_date": "2026-11-20"}, actor=actor)
+    episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+    order = create(db, actor, rx, episode_id=episode["episode_id"])
+
+    def seen():
+        board_row, = pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"]
+        visit_row, = pharmacy_api.read(db, "dispensing.by-visits",
+                                       {"visit_ids": str(visit["visit_id"])})["visits"][str(visit["visit_id"])]
+        detail_row = pharmacy_api.read(db, "dispensing.order", {"id": order["order_id"]})["record"]
+        return [(row["started"], row["assignee"]) for row in (board_row, visit_row, detail_row)]
+
+    assert seen() == [(False, None)] * 3
+    started = step(db, actor, order, "start")
+    assert seen() == [(True, actor)] * 3
+    step(db, actor, started, "done")
+    assert seen() == [(False, None)] * 3

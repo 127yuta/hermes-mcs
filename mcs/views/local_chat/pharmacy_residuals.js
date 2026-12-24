@@ -72,7 +72,9 @@ function residualEntry(row, reload) {
   const active = uses.some(use => !use.cancelled_at);
   if (row.remaining != null) node.append(el("p", "残り " + row.remaining + row.unit));
   for (const use of uses) node.append(residualUseEntry(row, use, reload));
-  if (row.recounted_on) {
+  if (row.visit_cancelled) {
+    node.append(el("p", "取り消した訪問の記録です。", "hc-caution"));
+  } else if (row.recounted_on) {
     const [year, month, day] = row.recounted_on.split("-");
     node.append(el("p", year + "年" + Number(month) + "月" + Number(day) + "日に数え直しています。", "hc-caution"));
   } else if (row.reuse && !row.taken_at && row.remaining > 0) {

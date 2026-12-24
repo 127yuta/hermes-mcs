@@ -69,7 +69,32 @@ def test_divided_dispensing_has_no_group_and_unmarked_rx_has_none():
     data = raw(HEAD + ["63,2,1", "81,1,3,合成の指示", RP[0], "102,1,3,8"] + RP[1:])
     item, = build(data)["drafts"]
     assert "prep_groups" not in item["record"]
+    assert item["record"]["lines"][0]["days"] == 3
     assert any("分割" in c["read"] for c in item["checks"] if c["kind"] == "instruction")
+
+
+def test_divided_dispensing_uses_current_split_or_blanks_when_102_is_absent():
+    # 102 がある外用薬: 今回分（2）を総量の掛け数に使う（総数は 6）。
+    topical = raw(HEAD + ["63,3,1", "101,1,3,,6", "102,1,2,6", "111,1,1,,合成用法,",
+                          "201,1,1,1,1,,合成軟膏,10,1,g"])
+    item, = build(topical)["drafts"]
+    assert item["record"]["lines"][0]["dosage"]["amount"] == "20"
+    assert {"kind": "amount", "line": 1, "read": "10g × 2 ＝ 20g"} in item["checks"]
+    assert any("分割調剤 今回2／総数6" in c["read"] for c in item["checks"] if c["kind"] == "instruction")
+
+    # 63・102 が無く 81（種別3）だけの分割: 日数・回数・総量は空欄にし、読んだ総数を注意に出す。
+    note_only = raw(HEAD + [
+        "81,1,03,分割日数14日",
+        "101,1,1,,42", RP[1], RP[2],
+        "101,2,2,,30", "111,2,1,,合成用法,", "201,2,1,1,1,,合成頓服,1,1,錠",
+        "101,3,3,,3", "111,3,1,,合成用法,", "201,3,1,1,1,,合成軟膏,10,1,g",
+    ])
+    draft_item, = build(note_only)["drafts"]
+    oral, prn, ext = draft_item["record"]["lines"]
+    assert oral["days"] is None and prn["times"] is None and ext["dosage"]["amount"] == ""
+    assert {"kind": "quantity", "rp": 1, "read": "42日分（分割の指示があります。今回分を入力してください）"} in draft_item["checks"]
+    assert {"kind": "quantity", "rp": 2, "read": "30回分（分割の指示があります。今回分を入力してください）"} in draft_item["checks"]
+    assert {"kind": "amount", "line": 3, "read": "10g × 3（分割の指示があります）＝ 総量を入力してください"} in draft_item["checks"]
 
 
 def test_pieces_are_told_apart_by_content_and_grouped_only_from_their_head():
@@ -176,7 +201,7 @@ def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
                        "201,2,1,1,2,690000002,合成薬B,0.5,2,g"])
     item, = build(data)["drafts"]
     first, second = item["record"]["lines"]
-    assert first["days"] == 8 and second["times"] == 4
+    assert first["days"] == 3 and second["times"] == 2
     assert second["usage"] == second["drug_name"] == second["drug_code"] == ""
     assert second["dosage"]["potency"] == "2" and not first["comment"]  # 201 の力価フラグ（表3-39）
     # 一包化・粉砕の印は調剤グループの初期値にもなる。備考（処方全体）は内服の RP だけに当て、屯服の 2 行目には当てない。
@@ -227,6 +252,19 @@ def test_same_code_different_strength_is_not_selected():
     assert (check["line"], check["read"], check["master"]) == (1, "合成薬A錠10mg", "合成薬A錠5mg")
 
 
+def test_omitted_name_receipt_code_fills_strength_named_product_or_shows_code():
+    data = raw(HEAD + RP[:2] + ["201,1,1,1,2,690000001,,2,1,錠",
+                               "201,1,2,1,2,690000009,,1,1,錠"])
+    known = {"690000001": {**KNOWN["690000001"], "name": "合成薬A錠5mg"}}
+    item, = paper.build(paper.parse_rx(data), PATIENT, known, {})["drafts"]
+    found, missing = item["record"]["lines"]
+    assert found["drug_name"] == "合成薬A錠5mg" and found["drug_code"] == "690000001" and found["selection_digest"]
+    assert not missing["drug_name"] and not missing["drug_code"] and "selection_digest" not in missing
+    assert not any(c["kind"] == "drug_conflict" for c in item["checks"])
+    assert {"kind": "drug_name", "line": 1, "read": "", "master": "合成薬A錠5mg"} in item["checks"]
+    assert {"kind": "drug", "line": 2, "read": "", "code_type": "receipt", "code": "690000009"} in item["checks"]
+
+
 def test_material_is_not_selected_but_its_total_is_filled():
     data = raw(HEAD + ["101,1,6,,5", "111,1,1,,合成用法,", "201,1,1,2,2,690000001,合成材料,1,1,本"])
     assert not draft.receipt_codes(paper.parse_rx(data))
@@ -268,3 +306,39 @@ def test_reduction_and_information_is_not_the_legacy_information_flag():
     data = raw(HEAD + ["62,2"] + RP)
     assert paper.parse_rx(data)["prescriptions"][0]["residual_instruction"] == "reduce_inform"
     assert any("減量した上で" in c.get("read", "") for c in build(data)["drafts"][0]["checks"])
+
+
+def test_supplement_kinds_are_normalized_and_named_without_repeating_same_text():
+    rows = HEAD + [
+        "81,1,01,合成の指示",
+        RP[0], RP[1],
+        "181,1,1,01,減量,,",
+        "181,1,2,03,隔日,,",
+        "181,1,3,08,1日おき,I1100000,",
+        "181,1,4,09,左耳,,42L",
+        "181,1,5,99,予備の指示,,",
+        RP[2],
+        "281,1,1,1,01,一包化,",
+        "281,1,1,2,03,変更不可,",
+        "281,1,1,3,3,後発品変更不可,",
+        "281,1,1,4,06,変更不可,",
+        "281,1,1,5,07,1日おき,I1100000",
+        "281,1,1,6,08,先発希望,",
+        "281,1,1,7,,自由記載,",
+    ]
+    item, = build(raw(rows))["drafts"]
+    assert item["record"]["prep_groups"] == [{"group_no": 1, "kind": "one_pack", "label": "", "timings": [],
+                                              "note": "", "positions": [1]}]
+    by_scope = {(c.get("rp"), c.get("line")): c["read"] for c in item["checks"] if c["kind"] == "instruction"}
+    assert by_scope[None, None] == "一包化"
+    assert by_scope[1, None] == "漸減：減量、隔日、補足用法：1日おき、部位：左耳、補足：予備の指示"
+    assert by_scope[None, 1] == ("一包化、後発品変更不可：変更不可、後発品変更不可、"
+                                 "剤形変更不可及び含量規格変更不可：変更不可、補足用法：1日おき、"
+                                 "先発医薬品患者希望：先発希望、補足：自由記載")
+    for bad in (
+        HEAD + RP[:2] + ["181,1,1,08,コード欠落,,", RP[2]],
+        HEAD + RP[:2] + ["181,1,1,09,部位欠落,,", RP[2]],
+        HEAD + RP + ["281,1,1,1,07,コード欠落,"],
+    ):
+        with pytest.raises(jahis.JahisError):
+            paper.parse_rx(raw(bad))

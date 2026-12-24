@@ -7,7 +7,7 @@ import pharmacy_dispensing as dispensing
 from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
                               require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
-from pharmacy_receipts import active_prescription, local_minute, patient_reference
+from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 from pharmacy_staff import require_pharmacist
 
 TRANSITIONS = {
@@ -43,6 +43,8 @@ def _draft(db, values, before):
         raise InvalidFields(["patient_id"])
     get(db, "patient", patient)
     visit = patient_reference(db, patient, "visits", "visit_id", values.get("visit_id"))
+    if visit is not None and (before is None or visit != before["visit_id"]):
+        active_visit(db, patient, visit)
     rx = values.get("prescription_id")
     if rx is not None:
         rx = active_prescription(db, patient, rx)["prescription_id"]

@@ -19,7 +19,8 @@ async function checkDispensingBoard() {
     sandbox.hcMain = node => root.replaceChildren(node);
     const today = run("siteToday()");
     const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
-      current_digest: "synthetic", priority: "urgent", due_on: today, status: "open", step: "input", version: 1, events: [], workers: [1]};
+      current_digest: "synthetic", priority: "urgent", due_on: today, status: "open", step: "input", version: 1,
+      assignee: null, started: false, events: [], workers: [1]};
     sandbox.api = async (route, params) => {
       reads.push([route, {...params}]);
       if (route.endsWith(".board")) return {items: [{...row}]};
@@ -41,6 +42,7 @@ async function checkDispensingBoard() {
     const first = open();
     assert.match(content(first), /至急/);
     assert.match(content(first), /配達 .*今日/s);
+    assert.doesNotMatch(content(first), /作業中/);
     assert.equal(first.getAttribute("aria-current"), null);
     first.click(); await settle();
     assert.equal(first.getAttribute("aria-current"), "true");
@@ -71,9 +73,11 @@ async function checkDispensingBoard() {
     assert.notEqual(open(), first);
     assert.equal(document.activeElement, open());
     assert.equal(open().getAttribute("aria-current"), null);
-    Object.assign(row, {step: "audit", priority: "normal", due_on: run("shiftDay")(today, -1)});
+    Object.assign(row, {step: "audit", priority: "normal", due_on: run("shiftDay")(today, -1), assignee: 1, started: true});
     select.value = "audit"; select.onchange(); await settle();
     const card = open();
+    assert.match(content(card), /作業中/);
+    assert.match(content(card), /合成 職員/);
     assert.match(content(card), /予定日を過ぎています/);
     assert.doesNotMatch(content(card), /至急|今日/);
     card.click(); await settle();
@@ -84,7 +88,7 @@ async function checkDispensingBoard() {
     assert.doesNotMatch(JSON.stringify(reads), /合成/);
     button(root, "一覧に戻る").click();
     assert.equal(document.activeElement, card);
-    Object.assign(row, {step: "set", status: "ready", changed: true, stale: true});
+    Object.assign(row, {step: "set", status: "ready", changed: true, stale: true, assignee: null, started: false});
     card.click(); await settle();
     assert.match(content(root), /処方の内容が変わりました/);
     assert.ok(button(root, "新しい内容で続ける") && button(root, "取り外しを記録") && button(root, "差し戻す"));
@@ -95,7 +99,7 @@ async function checkDispensingBoard() {
     assert.ok(button(root, "取り外しを記録"));
     assert.equal(button(root, "差し戻す"), null);
     assert.equal(button(root, "新しい内容で続ける"), null);
-    Object.assign(row, {step: "packaging", status: "open", changed: false, voided: false, stale: false});
+    Object.assign(row, {step: "packaging", status: "open", changed: false, voided: false, stale: false, assignee: null, started: false});
     run("showDispensingBoard({patient: 17, prescription: 23})");
     await settle();
     assert.ok(button(root, "一包化なし・対象外"));

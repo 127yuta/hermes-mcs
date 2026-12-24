@@ -74,6 +74,9 @@ function residualUseDetails() {
   const older = sandbox.residualEntry({...row, remaining: 4, recounted_on: "2026-12-08"}, () => {});
   assert.match(content(older), /12月8日に数え直しています/);
   assert.equal(button(older, "使った残薬を記録"), null);
+  const cancelled = sandbox.residualEntry({...row, remaining: 4, visit_cancelled: true}, () => {});
+  assert.match(content(cancelled), /取り消した訪問の記録/);
+  assert.equal(button(cancelled, "使った残薬を記録"), null);
 }
 module.exports.push(whenPharmacy(collected("436 residual uses", residualUseDetails)));
 

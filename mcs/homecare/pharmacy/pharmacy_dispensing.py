@@ -49,6 +49,7 @@ def _state(row, rx):
     order["changed"] = order["content_digest"] not in (None, digest)
     order["stale"] = bool(order["voided"] or order["changed"])
     order["ready"] = order["status"] == "ready" and not order["stale"]
+    order["started"] = order["assignee"] is not None
     return order
 
 
@@ -132,7 +133,6 @@ def _order(db, key):
     order["events"] = events
     order["workers"] = sorted({e["actor_staff_id"] for e in events if e["step"] in STEPS[:2]
                                and e["action"] in ("start", "done", "not_applicable")})
-    order["started"] = bool(events and events[-1]["action"] == "start")
     return order
 
 

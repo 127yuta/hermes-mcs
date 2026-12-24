@@ -24,6 +24,11 @@ _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,5})?")
 _PREP_NOTES = {"1": "one_pack", "2": "crush"}
 _PREP_USAGE = {"2": "one_pack", "4": "crush"}
 _PREP_DRUG = {"1": "one_pack", "2": "crush"}
+_USAGE_NOTES = {"1": "漸減", "2": "一包化", "3": "隔日", "4": "粉砕", "5": "用法の続き",
+                "6": "部位", "7": "1回使用量", "8": "補足用法", "9": "部位"}
+_DRUG_NOTES = {"1": "一包化", "2": "粉砕", "3": "後発品変更不可", "4": "剤形変更不可",
+               "5": "含量規格変更不可", "6": "剤形変更不可及び含量規格変更不可",
+               "7": "補足用法", "8": "先発医薬品患者希望"}
 
 
 def _require(valid, rule="values"):
@@ -75,6 +80,7 @@ def _records(lines, where):
 
 def _header(rows):
     seen, notes = set(), set()
+    note_divided = False
     patient = {}
     rx = {"department": "", "rps": [], "instructions": [], "prep": []}
     for n, f in rows:
@@ -139,14 +145,17 @@ def _header(rows):
         elif n == 81:
             # 備考には公費・住所・電話が入る場合がある。自由文を一切転記しない。
             seq = _count(f[0])
-            _require(seq not in notes and f[2] and (not f[1] or _count(f[1], 2)))
+            kind = str(_count(f[1], 2)) if f[1] else ""
+            _require(seq not in notes and f[2])
             notes.add(seq)
-            rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(f[1], "備考"))
-            _mark(rx["prep"], _PREP_NOTES.get(f[1]))
+            rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(kind, "備考"))
+            _mark(rx["prep"], _PREP_NOTES.get(kind))
+            if kind == "3":
+                note_divided = True
     else:
         raise JahisError("malformed", rule="rp_missing")
     _require({1, 5, 11, 12, 13, 22, 23, 51} <= seen, "required_records")
-    return patient, rx, 63 in seen, f
+    return patient, rx, 63 in seen, note_divided, f
 
 
 def _drug(f, form):
@@ -174,12 +183,14 @@ def _drug(f, form):
 def _supplement(f, labels, seen, instructions):
     seq, kind, text, code, *site = f
     number = _count(seq)
-    _require(number not in seen and text and (not kind or _count(kind, 2)))
+    kind = str(_count(kind, 2)) if kind else ""
+    _require(number not in seen and text)
     seen.add(number)
     _require(bool(code) == (kind == ("8" if site else "7")))
     if site:
         _require(bool(site[0]) == (kind == "9"))
-    instructions.append(labels.get(kind, "補足") + "：" + text)
+    label = labels.get(kind, "補足")
+    instructions.append(text if text == label else f"{label}：{text}")
     return kind
 
 
@@ -188,13 +199,14 @@ def _mark(marks, kind):
         marks.append(kind)
 
 
-def _rp(first, rows, number, divided):
+def _rp(first, rows, number, divided, note_divided=False):
     _require(_count(first[0]) == number and first[1] in _FORMS)
     form, quantity = first[1], _count(first[3])
     _require(form == "9" or not first[2])
     # 手帳の形（1調剤）で渡し、元の調剤数量は下書きで各薬の総量に反映する。
     # 剤形を決められない 9 は、読んだ数のまま渡して注意に出させる。
     unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
+    effective = quantity
     usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
     block = {"usage": usage, "drugs": [], "instructions": [], "prep": []}
     notes, split, covered = set(), False, 0
@@ -206,9 +218,11 @@ def _rp(first, rows, number, divided):
             break
         _require(f[0] == first[0])
         if n == 102:
-            _require(divided and _count(f[2]) == quantity and _count(f[1]) <= quantity)
+            per_split = _count(f[1])
+            _require(divided and _count(f[2]) == quantity and per_split <= quantity)
             split = True
-            block["instructions"].append(f"分割調剤 今回{f[1]}／総数{quantity}")
+            effective = per_split
+            block["instructions"].append(f"分割調剤 今回{per_split}／総数{quantity}")
         elif n == 111:
             _require(f[1] in ("1", "2") and bool(f[2]) == (f[1] == "2") and f[3])
             _require(not f[2] or re.fullmatch(r"[A-Za-z0-9.-]{16}", f[2]))
@@ -217,7 +231,7 @@ def _rp(first, rows, number, divided):
             usage["frequency"] = f[4]
         elif n == 181:
             _require("name" in usage)
-            kind = _supplement(f[1:], {"2": "一包化", "4": "粉砕"}, notes, block["instructions"])
+            kind = _supplement(f[1:], _USAGE_NOTES, notes, block["instructions"])
             _mark(block["prep"], _PREP_USAGE.get(kind))
         elif n == 201:
             _require("name" in usage and _count(f[1], 2) == len(block["drugs"]) + 1)
@@ -251,7 +265,7 @@ def _rp(first, rows, number, divided):
                         _require(Fraction(f[2]) * count == Fraction(drug["amount"]))
                 drug["instructions"].append("1回服用量 " + f[2])
             elif n == 281:
-                kind = _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
+                kind = _supplement(f[2:], _DRUG_NOTES, drug_notes, drug["instructions"])
                 _mark(drug["prep"], _PREP_DRUG.get(kind))
     _require(block["drugs"] and divided == split)
     # 表3-43。111で省略されても241に明記された回数は同じ剤の用法に照合する。
@@ -261,8 +275,13 @@ def _rp(first, rows, number, divided):
         _require(len(dose_counts | portion_counts) == 1)
         if not usage["frequency"]:
             usage["frequency"] = str(next(iter(dose_counts)))
-    if unit == "調剤" and quantity != 1:
-        block["unresolved_quantity"] = str(quantity)
+    if not split and note_divided:
+        # 様式第二号の分割（81種別3のみ）は今回分の欄が無い。総数を初期値にせず下書き側で空欄・注意にする。
+        block["divided_total"] = str(quantity)
+    else:
+        usage["quantity"] = 1 if unit == "調剤" else effective
+        if unit == "調剤" and effective != 1:
+            block["unresolved_quantity"] = str(effective)
     return block, next_rp, covered
 
 
@@ -277,10 +296,10 @@ def parse_rx(parts):
     where = {"record": None}
     try:
         rows = _records(lines[1:], where)
-        patient, rx, divided, first = _header(rows)
+        patient, rx, divided, note_divided, first = _header(rows)
         covered = 0
         while first:
-            block, first, count = _rp(first, rows, len(rx["rps"]) + 1, divided)
+            block, first, count = _rp(first, rows, len(rx["rps"]) + 1, divided, note_divided)
             rx["rps"].append(block)
             covered += count
         where["record"] = None
@@ -301,8 +320,14 @@ def _total(block, drug, line, checks, position):
     """表3-35。内服・頓服と違い、台帳には調剤数量を掛けた総量を入れる。"""
     if block["usage"]["unit"] != "調剤":
         return
-    count = int(block.get("unresolved_quantity", 1))
     amount, unit = drug["amount"], drug["unit"]
+    if "divided_total" in block:
+        line["dosage"]["amount"] = ""
+        if amount:
+            read = f"{dosage.with_unit(amount, unit)} × {block['divided_total']}（分割の指示があります）＝ 総量を入力してください"
+            checks.append({"kind": "amount", "line": position, "read": read})
+        return
+    count = int(block.get("unresolved_quantity", 1))
     total = ""
     if _DECIMAL.fullmatch(amount):
         value = Decimal(amount) * count
@@ -360,9 +385,22 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
     position = 0
     for number, block in enumerate(rx["rps"], 1):
         _instructions(checks, block, rp=number)
+        divided_total = block.get("divided_total")
+        unit = block["usage"]["unit"]
+        if divided_total and unit != "調剤":
+            note = f"{divided_total}{unit}（分割の指示があります。今回分を入力してください）"
+            existing = next((c for c in checks if c["kind"] == "quantity" and c.get("rp") == number), None)
+            if existing is not None:
+                existing["read"] = note
+            else:
+                checks.append({"kind": "quantity", "rp": number, "read": note})
         for drug in block["drugs"]:
             position += 1
-            _total(block, drug, record["lines"][position - 1], checks, position)
+            line = record["lines"][position - 1]
+            if divided_total and unit != "調剤":
+                line["days"] = None
+                line["times"] = None
+            _total(block, drug, line, checks, position)
             _instructions(checks, drug, line=position)
     result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks, "blocked": None})
     return result
