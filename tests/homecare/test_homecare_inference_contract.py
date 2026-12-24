@@ -1,0 +1,94 @@
+"""合成の用途で項目の境界と評価報告の失効を確かめる。"""
+from dataclasses import replace
+import json
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_inference_contract as contract
+from homecare_modules import Module, Registry
+from mcs_util import payload_hash
+
+CODE = "sample.sort"
+PURPOSE = contract.Purpose("合成", "sample.enabled", {"number": int}, int, dict, "番号を返す",
+                           {"type": "object"}, 50, 100, 1, lambda data, answer: answer,
+                           cloud_fields=("number",))
+
+
+def module(purpose=PURPOSE, code=CODE, default=False):
+    return Module("sample", "合成", api=SimpleNamespace(INFERENCES={code: purpose}),
+                  settings={"sample.enabled": {"type": "bool", "default": default, "label": "合成"}})
+
+
+def test_registry():
+    assert Registry([], bundled=[module()]).inferences == {}
+    for bad in (module(code="other.sort"), module(code="sample../sort"), module(default=True),
+                module(replace(PURPOSE, setting="sample.absent")), module(replace(PURPOSE, max_tokens=1400)),
+                module(replace(PURPOSE, max_chars=16384)), module(replace(PURPOSE, accept=None))):
+        with pytest.raises(ValueError):
+            Registry([], bundled=[bad])
+
+
+def test_only_declared_scalars_and_verified_origins():
+    private = dict(name="合成 花子", address="合成町", phone="合成", keyperson_phone="合成",
+                   contact_phone="合成", contact_note="合成", access_note="合成", keyperson_note="合成")
+    row = dict(private, number=1, body="合成の全文", nested={"number": 1})
+    assert contract.project(PURPOSE, row) == {"number": 1}
+    for bad in (None, {}, {"number": True}, {"number": "1"}, {"number": row}, {"number": [row]}):
+        with pytest.raises(ValueError):
+            contract.project(PURPOSE, bad)
+    p = replace(PURPOSE, fields={"number": int, **dict.fromkeys(private, str)})
+    assert contract.project(p, row)["phone"] == "合成"
+    for origin in ("manual", "qr"):
+        assert contract.project(p, row, destination="cloud", origin=origin) == {"number": 1}
+    for origin in ("nsips", "import", "copy", None):
+        with pytest.raises(ValueError):
+            contract.project(p, row, destination="cloud", origin=origin)
+    for key in private.keys() - {"name"}:
+        with pytest.raises(ValueError):
+            Registry([module(replace(p, cloud_fields=(key,)))])
+
+
+def test_readiness(tmp_path, monkeypatch):
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE homecare_settings(key, value_json)")
+    registry = Registry([module()])
+    monkeypatch.setattr(contract.local_llm, "resolve", lambda cfg: ("", "合成"))
+    criteria = tmp_path / "criteria.json"
+    monkeypatch.setattr(contract, "CRITERIA", criteria)
+    path = tmp_path / "data/homecare_inference" / (CODE + ".json")
+    path.parent.mkdir(parents=True)
+
+    def state():
+        return contract.readiness(db, registry, CODE, {}, root=tmp_path)
+
+    assert state() == "off"
+    db.execute("INSERT INTO homecare_settings VALUES (?, 'true')", (PURPOSE.setting,))
+    assert state() == "no_report"
+    level = dict(corpus=payload_hash(1), cases=10, maximum=dict.fromkeys(contract.METRICS, 0))
+    record = dict(purpose=CODE, destination="local", approval="owner_manual", cases=10, seconds=1,
+                  metrics=level["maximum"], model=payload_hash("合成"), contract=PURPOSE.digest(),
+                  corpus=level["corpus"], criteria=payload_hash(level))
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+    criteria.write_text("{}")
+    assert state() == "below_level"
+    criteria.write_text(json.dumps({CODE: level}))
+    assert state() == "ready"
+    path.chmod(0o644)
+    assert state() == "report_invalid"
+    path.chmod(0o600)
+    for change, expected in [
+        (dict(approval="mock"), "report_invalid"), (dict(body="合成"), "report_invalid"),
+        (dict(metrics=dict(record["metrics"], note="合成")), "report_invalid"),
+        (dict(model=payload_hash("別")), "model_changed"),
+        (dict(contract=replace(PURPOSE, version=2).digest()), "contract_changed"),
+        (dict(corpus=payload_hash(2)), "corpus_changed"),
+        (dict(criteria=payload_hash(3)), "below_level"),
+        (dict(metrics=dict(record["metrics"], error=0.1)), "below_level"),
+    ]:
+        path.write_text(json.dumps({**record, **change}))
+        assert state() == expected
+    db.close()
