@@ -67,7 +67,7 @@ def test_a_done_clinical_visit_needs_a_session_to_create_change_or_cancel(world)
 def test_clinical_drafts_follow_the_setting_and_confirmation_never_does(world):
     db, actor, pid = world
     visit_id = write(db, actor, "visit.create", visit(actor, pid, "done"), session(actor))["record"]["visit_id"]
-    record = {"values": {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認"}}
+    record = {"choices": {"support": ["family"]}, "values": {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認"}}
     with pytest.raises(ValueError, match="^auth_required$"):
         write(db, actor, "pharmacy/visit-record.create", record, NORMAL)
     level(db, actor, "clinical_draft")
@@ -107,6 +107,7 @@ CLINICAL_DRAFT = {"pharmacy/visit-record.create", "pharmacy/visit-record.update"
                   "inference.start", "inference.cancel", "document.save", "document.generate", "document.discard"}
 CLINICAL_CONFIRM = {"pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
                     "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
+                    "pharmacy/inquiry.send", "pharmacy/inquiry.resolve",
                     "pharmacy/supply.adjust", "pharmacy/supply.clear",
                     "document.confirm", "document.correct", "document.correct-cancel"}
 
@@ -118,6 +119,7 @@ def declared_writes():
 
 def test_every_write_declares_the_level_in_the_permission_table():
     table = declared_writes()
+    assert table["visit_carryover.add"] == table["visit_carryover.mark"] == table["visit.update"]
     assert {op for op, value in table.items() if value == "clinical_draft"} == CLINICAL_DRAFT
     assert {op for op, value in table.items() if value == "clinical_confirm"} == CLINICAL_CONFIRM
     assert {value for op, value in table.items()

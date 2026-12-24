@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "合成した訪問会話で文字起こしと要約を評価する準備",
+  "summary": "通常の動作は変わりません。訪問会話の合成台本と採点器、実機試験用に合成音声を作る道具を追加しました。録音や要約は有効になりません。",
+  "upgrade": "追加操作は不要です。既定値と承認条件に変更はありません。",
+  "details": ["実機試験では固定した合成台本だけを読み上げ、測定終了時に一時ファイルを削除します。"],
+  "refs": ["mcs/homecare/eval/homecare_audio_bench.py", "mcs/homecare/eval/homecare_conversation_score.py"]
+}

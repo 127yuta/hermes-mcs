@@ -816,6 +816,51 @@ async function checkVisitActualTimesForm() {
     restore(); Object.assign(sandbox, previous);
   }
 }
+async function checkVisitPurposeHistory() {
+  const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
+  const previous = sandbox.api, home = run("hc");
+  const visit = {visit_id: 17, patient_id: 4, visit_date: "2026-12-17", kind: "pharmacy.home_visit", status: "done",
+    staff_id: 2, version: 1, note: "合成の旧メモ", carryovers: [{body: "合成の次回", state: "open", carried: 1}]};
+  try {
+    Object.assign(home.meta, {modules: [{name: "pharmacy"}], visit_purposes: {a: "合成甲", b: "合成乙", c: "合成丙", d: "合成丁"},
+      urgent_kinds: [visit.kind]});
+    sandbox.api = async () => ({items: [{from_visit_id: 1, from_visit_date: "2026-12-16", state: "open", body: "合成候補", carried: 0}]});
+    const form = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, visit, async () => {});
+    await settle();
+    const boxes = form.querySelectorAll('[name="visit_purpose"]');
+    const toggle = i => {
+      boxes[i].checked = !boxes[i].checked;
+      boxes[i].dispatchEvent(new StubEvent("change", {bubbles: true}));
+    };
+    toggle(2); toggle(0); toggle(1);
+    assert.equal(boxes[3].disabled, true);
+    assert.equal(actualField(form, "purposes").value, '["c","a","b"]');
+    toggle(2);
+    assert.equal(boxes[3].disabled, false);
+    assert.match(content(form), /主な目的 合成甲/);
+    button(form, "目的の一言に追加").onclick();
+    assert.equal(actualField(form, "purpose_note").value, "合成候補");
+    assert.ok(button(form, "確かめた"));
+    const box = run('el("div")');
+    let missing;
+    await run("patientVisits")(box, {patient_id: 4}, async () => {}, () => true, true, "",
+      async (_box, _date, selected) => {missing = selected;}, async route => {
+        if (route.endsWith("visit-marks")) throw new Error("synthetic");
+        return {items: [visit, {...visit, visit_id: 18, purposes: ["b"], outcome: "合成の結果"}], next_visit: null};
+      });
+    assert.match(content(box), /目的は未記入/);
+    assert.match(content(box), /要請の内容は未記入/);
+    assert.match(content(box), /合成乙.*合成の結果.*合成の次回/s);
+    assert.match(content(box), /印を確認できませんでした/);
+    const filter = button(box, "印が欠けている訪問だけ");
+    assert.equal(filter.getAttribute("aria-pressed"), "false");
+    await filter.onclick();
+    assert.equal(missing, true);
+    assert.match(content(run("visitHistoryMarks")({record: "confirmed", report: "draft", provided: "none"})),
+      /記録 確定.*報告 下書き.*提供 記録が見つからない/s);
+  } finally {sandbox.api = previous; restore();}
+}
+
 async function checkVisitActualTimesDisplay() {
   const run = code => vm.runInContext(code, sandbox);
   const restore = visitTimesSetup(run);
@@ -2721,6 +2766,7 @@ module.exports = [
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
+  whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),
   collected("checkFirstOperatorKeepsInput", checkFirstOperatorKeepsInput),
