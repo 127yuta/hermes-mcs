@@ -1,4 +1,5 @@
 """処方ごとの調剤指図。現在の工程は一覧用に保持し、実施者と確認内容は追記した履歴から読む。"""
+import hashlib
 import json
 import time
 
@@ -17,29 +18,55 @@ CHECKS = ("prescription", "drug", "packaging", "label", "patient")
 _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
   (SELECT actor_staff_id FROM pharmacy_dispensing_events x
    WHERE x.order_id=o.order_id AND x.order_version=o.version AND x.action='start') AS assignee,
-  (r.voided_at IS NOT NULL OR r.version<>o.prescription_version) AS stale
+  r.voided_at IS NOT NULL AS voided
   FROM pharmacy_dispensing_orders o JOIN patients p USING(patient_id)
   JOIN pharmacy_prescriptions r ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
   LEFT JOIN pharmacy_visit_episodes e ON e.episode_id=o.episode_id"""
 
 
+def _digest(rx):
+    # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
+    content = [rx[key] for key in ("issued_on", "institution", "department", "prescriber", "lines", "prep_groups", "mixes")]
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _state(row, rx):
+    order = dict(row)
+    digest = _digest(rx)
+    order["current_digest"] = digest
+    order["changed"] = order["content_digest"] not in (None, digest)
+    order["stale"] = bool(order["voided"] or order["changed"])
+    order["ready"] = order["status"] == "ready" and not order["stale"]
+    return order
+
+
+def _summaries(db, rows):
+    rows = list(rows)
+    prescriptions = pharmacy_prescriptions.for_ids(db, list({r["prescription_id"] for r in rows}))
+    return [_state(row, prescriptions[row["prescription_id"]]) for row in rows]
+
+
 def board(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "o.patient_id")
-    for key, column in (("status", "o.status"), ("step", "o.step"), ("patient", "o.patient_id"), ("due_on", "o.due_on")):
+    for key, column in (("status", "o.status"), ("step", "o.step"), ("patient", "o.patient_id"),
+                        ("prescription", "o.prescription_id"), ("due_on", "o.due_on")):
         value = params.get(key)
         if value:
-            if key == "patient":
+            if key in ("patient", "prescription"):
                 value = record_id(value)
             elif not isinstance(value, str) or (key == "due_on" and not calendar_date(value)):
                 raise ValueError("bad_request")
             clause += f" AND {column}=?"
             values = (*values, value)
 
+    if params.get("active") == "1":
+        clause += " AND o.status!='cancelled'"
+
     def fetch(limit, offset):
-        return [dict(row) for row in db.execute(
+        return _summaries(db, db.execute(
             _SELECT + " WHERE 1" + clause +
             " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id LIMIT ? OFFSET ?",
-            (*values, limit, offset))]
+            (*values, limit, offset)))
     return page(fetch, params, size=50)
 
 
@@ -52,10 +79,12 @@ def by_visits(db, params, ctx):
     visits = [record_id(value) for value in ids]
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "o.patient_id")
     result = {str(key): [] for key in visits}
-    for row in db.execute(_SELECT + " WHERE e.visit_id IN (SELECT value FROM json_each(?))"
-                          " AND o.status!='cancelled' AND r.voided_at IS NULL AND r.version=o.prescription_version" +
-                          clause + " ORDER BY o.order_id", (json.dumps(visits), *values)):
-        result[str(row["visit_id"])].append(dict(row))
+    rows = db.execute(_SELECT + " WHERE e.visit_id IN (SELECT value FROM json_each(?))"
+                      " AND o.status!='cancelled'" + clause + " ORDER BY o.order_id", (json.dumps(visits), *values))
+    for row in _summaries(db, rows):
+        if row["stale"]:
+            row["status"] = "voided" if row["voided"] else "changed"
+        result[str(row["visit_id"])].append(row)
     return {"visits": result}
 
 
@@ -63,7 +92,8 @@ def _order(db, key):
     row = db.execute(_SELECT + " WHERE o.order_id=?", (key,)).fetchone()
     if not row:
         raise ValueError("not_found")
-    order = dict(row)
+    rx = pharmacy_prescriptions.prescription(db, row["prescription_id"], for_review=True)
+    order = _state(row, rx)
     events = []
     for event in db.execute("SELECT * FROM pharmacy_dispensing_events WHERE order_id=? ORDER BY order_version", (key,)):
         item = dict(event)
@@ -81,7 +111,7 @@ def detail(db, params, ctx):
     key = record_id(params.get("id"))
     homecare_links.require_row_patient_scope(db, "pharmacy_dispensing_orders", "order_id", key, ctx.allowed)
     order = _order(db, key)
-    return {"record": order, "prescription": pharmacy_prescriptions.prescription(db, order["prescription_id"]),
+    return {"record": order, "prescription": pharmacy_prescriptions.prescription(db, order["prescription_id"], for_review=True),
             "allow_exception": homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.allow_same_person_exception"),
             "reason_required": homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.exception_reason_required")}
 
@@ -120,10 +150,10 @@ def _removal(body):
             "disposition": item["disposition"], "related": _text(item, "related", 200, False)}
 
 
-def _unique_open(db, rx, kind):
-    if db.execute("SELECT 1 FROM pharmacy_dispensing_orders WHERE prescription_id=? AND kind=? AND status='open'",
+def _unique_active(db, rx, kind):
+    if db.execute("SELECT 1 FROM pharmacy_dispensing_orders WHERE prescription_id=? AND kind=? AND status<>'cancelled'",
                   (rx, kind)).fetchone():
-        raise Conflict("version_conflict")
+        raise Conflict("order_exists")
 
 
 def _create(db, body, actor):
@@ -147,17 +177,18 @@ def _create(db, body, actor):
         raise InvalidFields(["kind", "priority"])
     if due is not None and not calendar_date(due):
         raise InvalidFields(["due_on"])
-    _unique_open(db, rx["prescription_id"], kind)
+    input_done = body.get("input_done", False)
+    if type(input_done) is not bool or (input_done and rx["entry_method"] not in ("import", "read")):
+        raise InvalidFields(["input_done"])
+    _unique_active(db, rx["prescription_id"], kind)
     now = time.time()
-    key = db.execute("INSERT INTO pharmacy_dispensing_orders(patient_id,prescription_id,prescription_version,"
-                     "episode_id,kind,priority,due_on,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                     (patient, rx["prescription_id"], rx["version"], episode, kind, priority, due, actor, now, now)).lastrowid
+    key = db.execute("INSERT INTO pharmacy_dispensing_orders(patient_id,prescription_id,"
+                     "episode_id,kind,priority,due_on,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                     (patient, rx["prescription_id"], episode, kind, priority, due, actor, now, now)).lastrowid
     order = _order(db, key)
     audit(db, actor, "pharmacy.dispensing.create", key, None, {"prescription_id": rx["prescription_id"],
           "patient_id": patient, "kind": kind, "episode_id": episode, "priority": priority, "due_on": due})
-    if body.get("input_done") is True:
-        if rx["entry_method"] not in ("import", "read"):
-            raise InvalidFields(["input_done"])
+    if input_done:
         return _append(db, order, actor, "input", "done", "packaging", "open")
     return order
 
@@ -169,8 +200,11 @@ def _append(db, order, actor, step, action, next_step, status, *, reason="", che
                "same_person,recheck_at,removal_json,actor_staff_id,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                (key, version, step, action, json.dumps(checks or {}, ensure_ascii=False), reason, int(same), recheck,
                 json.dumps(removal, ensure_ascii=False) if removal else None, actor, now))
-    db.execute("UPDATE pharmacy_dispensing_orders SET step=?,status=?,version=?,updated_at=? WHERE order_id=?",
-               (next_step, status, version, now, key))
+    digest = order["content_digest"]
+    if action == "restart" or (digest is None and action != "cancel"):
+        digest = order["current_digest"]
+    db.execute("UPDATE pharmacy_dispensing_orders SET step=?,status=?,version=?,updated_at=?,content_digest=? "
+               "WHERE order_id=?", (next_step, status, version, now, digest, key))
     updated = _order(db, key)
     # The drug and disposition stay on the immutable event, identified here by event_id.
     logged = {k: v for k, v in updated["events"][-1].items() if k != "removal"}
@@ -184,11 +218,15 @@ def _advance(db, order, body, ctx):
     current = order["step"]
     if step not in STEPS:
         raise InvalidFields(["step"])
-    if step == "audit" or action == "removal":
+    if step == "audit" or action in ("remand", "removal") or (action == "restart" and current in ("stapling", "set")):
         require_pharmacist(db, actor, ctx.registry)
+    if action == "restart":
+        if not order["changed"] or step != current:
+            raise ValueError("bad_transition")
+        if body.get("expected_digest") != order["current_digest"]:
+            raise Conflict("version_conflict")
+        return _append(db, order, actor, "input", action, "input", "open")
     if action in ("remand", "removal"):
-        if order["status"] == "ready":
-            _unique_open(db, order["prescription_id"], order["kind"])
         reason = _text(body, "reason")
         if action == "removal":
             if current != "set" or step != current:
@@ -199,6 +237,8 @@ def _advance(db, order, body, ctx):
         # A return even to stapling or assembly requires a fresh audit.
         target = STEPS[min(STEPS.index(step), STEPS.index("audit"))]
         return _append(db, order, actor, step, action, target, "open", reason=reason)
+    if step == "set" and current in ("input", "packaging", "audit"):
+        raise Conflict("audit_incomplete")
     if order["status"] != "open" or step != current:
         raise ValueError("bad_transition")
     if action == "start" and not order["started"]:
@@ -212,7 +252,7 @@ def _advance(db, order, body, ctx):
         reason, when = "", None
         if same:
             if not homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.allow_same_person_exception"):
-                raise ValueError("bad_transition")
+                raise Conflict("same_person_audit")
             when = body.get("recheck_at")
             if body.get("same_person") is not True or not (
                     isinstance(when, str) and len(when) == 16 and when[10] == "T"
@@ -239,7 +279,12 @@ def write(db, body, op, ctx):
         if op == "dispensing.cancel":
             return {"record": _append(db, order, ctx.actor, order["step"], "cancel", order["step"], "cancelled",
                                       reason=_text(body, "reason"))}
-        if order["stale"]:
+        action = body.get("action") if op == "dispensing.step" else None
+        if order["voided"] and action != "removal":
+            raise Conflict("prescription_voided")
+        if order["changed"] and action not in ("restart", "remand", "removal"):
+            raise Conflict("version_conflict")
+        if "expected_digest" in body and body["expected_digest"] != order["current_digest"]:
             raise Conflict("version_conflict")
         if op == "dispensing.issue":
             sheet = body.get("sheet")

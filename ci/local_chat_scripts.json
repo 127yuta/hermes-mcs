@@ -5016,11 +5016,11 @@
     "app.js": ["api", "shell"],
     "record_forms.js": ["staffLabel"],
     "meetings.js": ["scheduledPatientPicker"],
-    "homecare.js": ["hc", "hcMain", "hcScreen", "hcScreens", "pickList", "recordActions", "scopeAllowsPatient", "showPrintPreview"],
+    "homecare.js": ["HC_ERRORS", "hc", "hcMain", "hcScreen", "hcScreens", "pickList", "recordActions", "scopeAllowsPatient", "showPrintPreview"],
     "pharmacy_history.js": ["rxIdentity", "rxLineLabel", "rxReadView"]
    },
    "needs_at_load": {
-    "homecare.js": ["hcScreens"]
+    "homecare.js": ["HC_ERRORS", "hcScreens"]
    }
   },
   {

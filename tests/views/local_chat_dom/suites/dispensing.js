@@ -18,7 +18,7 @@ async function checkDispensingBoard() {
     sandbox.hcScreen = () => () => true;
     sandbox.hcMain = node => root.replaceChildren(node);
     const row = {order_id: 8, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
-      priority: "normal", status: "open", step: "input", version: 1, events: [], workers: [1]};
+      current_digest: "synthetic", priority: "normal", status: "open", step: "input", version: 1, events: [], workers: [1]};
     sandbox.api = async (route, params) => {
       reads.push([route, {...params}]);
       if (route.endsWith(".board")) return {items: [{...row}]};
@@ -41,7 +41,7 @@ async function checkDispensingBoard() {
     assert.equal(done.type, "button");
     done.focus(); done.click(); await settle();
     assert.equal(posts[0][0], "pharmacy/dispensing.step");
-    assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, step: "input", action: "done"});
+    assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, expected_digest: "synthetic", step: "input", action: "done"});
     assert.match(document.activeElement.textContent, /一包化/);
     assert.ok(button(root, "一包化なし・対象外"));
     row.step = "audit"; select.value = "audit"; select.onchange(); await settle();
@@ -54,6 +54,17 @@ async function checkDispensingBoard() {
     assert.doesNotMatch(JSON.stringify(reads), /合成/);
     button(root, "一覧に戻る").click();
     assert.equal(document.activeElement, card);
+    Object.assign(row, {step: "set", status: "ready", changed: true, stale: true});
+    card.click(); await settle();
+    assert.match(content(root), /処方の内容が変わりました/);
+    assert.ok(button(root, "新しい内容で続ける") && button(root, "取り外しを記録") && button(root, "差し戻す"));
+    assert.equal(button(root, "作業確認表"), null);
+    row.voided = true;
+    card.click(); await settle();
+    assert.match(content(root), /処方が取り消されました/);
+    assert.ok(button(root, "取り外しを記録"));
+    assert.equal(button(root, "差し戻す"), null);
+    assert.equal(button(root, "新しい内容で続ける"), null);
   } finally {
     root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
   }

@@ -41,7 +41,7 @@ def step(db, actor, order, action="done", **body):
 
 
 def checks(staff):
-    return {key: {"staff_id": staff, "result": "done"}
+    return {key: {"staff_id": staff, "result": "done", "reason": ""}
             for key in ("prescription", "drug", "packaging", "label", "patient")}
 
 
@@ -50,7 +50,7 @@ def test_order_sequence_and_reaudit(world, kind):
     db, actor, other, clerk, rx = world
     first = create(db, actor, rx, kind=kind)
     assert first["kind"] == kind
-    with pytest.raises(ValueError, match="bad_transition"):
+    with pytest.raises(ValueError, match="audit_incomplete"):
         step(db, actor, first, step="set")
     started = step(db, actor, first, "start")
     packaging = step(db, actor, started)
@@ -75,10 +75,15 @@ def test_order_sequence_and_reaudit(world, kind):
     returned = step(db, other, assembly, "remand", step="packaging", reason="合成の再確認")
     assert returned["step"] == "packaging"
     again = step(db, clerk, returned)
-    with pytest.raises(ValueError, match="bad_transition"):
+    with pytest.raises(ValueError, match="audit_incomplete"):
         step(db, clerk, again, step="set")
     ready = step(db, clerk, step(db, clerk, step(db, other, again, checks=checks(clerk))))
     assert ready["status"] == "ready"
+    with pytest.raises(homecare_store.Conflict, match="order_exists"):
+        create(db, actor, rx, kind=kind)
+    for target in ("input", "audit", "stapling", "set"):
+        with pytest.raises(ValueError, match="pharmacist_required"):
+            step(db, clerk, ready, "remand", step=target, reason="合成の理由")
     removal = {"drug": "合成薬A", "quantity": 1, "unit": "錠", "disposition": "store"}
     with pytest.raises(ValueError, match="pharmacist_required"):
         step(db, clerk, ready, "removal", reason="合成の変更", removal=removal)
@@ -100,7 +105,7 @@ def test_exception_requires_explicit_recheck(world):
     db, actor, _, clerk, rx = world
     order = step(db, actor, step(db, clerk, create(db, clerk, rx)))
     body = dict(checks=checks(clerk), same_person=True, reason="合成の理由", recheck_at="2026-11-20T13:30")
-    with pytest.raises(ValueError, match="bad_transition"):
+    with pytest.raises(ValueError, match="same_person_audit"):
         step(db, actor, order, **body)
     with homecare_store.transaction(db):
         homecare_settings.update_tx(db, kit.REGISTRY, actor, [
@@ -154,3 +159,67 @@ def test_import_requires_explicit_completion_and_later_void_stops_work(world, me
     with pytest.raises(homecare_store.Conflict):
         write(db, actor, "issue", id=started["order_id"], expected_version=started["version"], sheet="set")
     assert not db.execute("SELECT 1 FROM output_events").fetchone()
+
+
+def test_content_follows_until_first_event_and_restart_never_carries_audit(world):
+    db, actor, other, clerk, rx = world
+    rid = rx["prescription_id"]
+    order = create(db, actor, rx)
+
+    def read():
+        return pharmacy_api.read(db, "dispensing.order", {"id": order["order_id"]})["record"]
+
+    def correct(version, days):
+        pharmacy_prescriptions.update(db, rid, {"lines": [line(days=days, started_on="2026-11-21")],
+                                                "prep_groups": [], "mixes": []}, expected_version=version, actor=actor)
+
+    correct(1, 8)
+    assert not read()["stale"] and read()["content_digest"] is None
+    with pytest.raises(homecare_store.Conflict):
+        step(db, actor, order, expected_digest=order["current_digest"])
+    order = step(db, actor, read())
+    pharmacy_prescriptions.confirm_periods(db, rid, expected_version=2, actor=actor, registry=kit.REGISTRY)
+    assert not read()["stale"]
+    pharmacy_prescriptions.void(db, rid, "other", "合成の取消", expected_version=3, actor=actor)
+    assert read()["voided"]
+    pharmacy_prescriptions.restore(db, rid, "合成の復元", expected_version=4, actor=actor)
+    assert not read()["changed"] and not read()["stale"]
+    order = step(db, other, step(db, actor, read()), checks=checks(clerk))
+    order = step(db, clerk, step(db, clerk, order))
+    correct(5, 9)
+    changed = read()
+    assert changed["changed"] and not changed["ready"]
+    with pytest.raises(homecare_store.Conflict):
+        step(db, clerk, changed)
+    with pytest.raises(homecare_store.Conflict):
+        step(db, other, changed, "restart", expected_digest=order["current_digest"])
+    removal = {"drug": "合成薬A", "quantity": 1, "unit": "錠", "disposition": "return"}
+    removed = step(db, other, changed, "removal", reason="合成の訂正", removal=removal)
+    returned = step(db, other, removed, "remand", step="packaging", reason="合成の差し戻し")
+    assert returned["changed"]
+    restarted = step(db, other, returned, "restart", expected_digest=changed["current_digest"])
+    assert restarted["step"] == "input" and not restarted["stale"]
+    assert restarted["events"][:-1] == returned["events"]
+    with pytest.raises(homecare_store.Conflict, match="audit_incomplete"):
+        step(db, actor, restarted, step="set")
+
+
+def test_void_keeps_visit_marker_and_allows_only_removal_and_cancel(world):
+    db, actor, other, clerk, rx = world
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": rx["patient_id"], "staff_id": actor,
+                                   "kind": "pharmacy.home_visit", "visit_date": "2026-11-20"}, actor=actor)
+    episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+    order = create(db, actor, rx, episode_id=episode["episode_id"])
+    order = step(db, other, step(db, actor, step(db, actor, order)), checks=checks(clerk))
+    ready = step(db, clerk, step(db, clerk, order))
+    pharmacy_prescriptions.void(db, rx["prescription_id"], "other", "合成の取消", expected_version=1, actor=actor)
+    key = str(visit["visit_id"])
+    marker, = pharmacy_api.read(db, "dispensing.by-visits", {"visit_ids": key})["visits"][key]
+    assert not marker["ready"] and marker["status"] == "voided"
+    for action in ("start", "done", "remand", "restart"):
+        with pytest.raises(homecare_store.Conflict, match="prescription_voided"):
+            step(db, other, ready, action, reason="合成の理由")
+    removed = step(db, other, ready, "removal", reason="合成の取消",
+                   removal={"drug": "合成薬A", "quantity": 1, "unit": "錠", "disposition": "store"})
+    cancelled = write(db, clerk, "cancel", id=order["order_id"], expected_version=removed["version"], reason="合成の取消")
+    assert cancelled["status"] == "cancelled"

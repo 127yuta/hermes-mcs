@@ -203,6 +203,17 @@ def _with_lines(db, rows, *, for_review=False):
              "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
 
 
+def for_ids(db, ids):
+    """Read selected prescriptions in batches, preserving the same line, group and mix decoding as history."""
+    result = {}
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        rows = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id IN "
+                          "(SELECT value FROM json_each(?))", (json.dumps(batch),))
+        result.update((rx["prescription_id"], rx) for rx in _with_lines(db, rows, for_review=True))
+    return result
+
+
 def prescription(db, prescription_id, *, for_review=False):
     """Only history and correction may read an explicitly flagged, unusable direction."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()

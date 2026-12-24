@@ -2,7 +2,7 @@ CREATE TABLE pharmacy_dispensing_orders (
   order_id INTEGER PRIMARY KEY,
   patient_id INTEGER NOT NULL REFERENCES patients(patient_id),
   prescription_id INTEGER NOT NULL REFERENCES pharmacy_prescriptions(prescription_id),
-  prescription_version INTEGER NOT NULL,
+  content_digest TEXT CHECK(content_digest IS NULL OR length(content_digest)=64),
   episode_id INTEGER REFERENCES pharmacy_visit_episodes(episode_id),
   kind TEXT NOT NULL CHECK(kind IN ('regular','temporary','partial')),
   priority TEXT NOT NULL CHECK(priority IN ('normal','high','urgent')),
@@ -13,7 +13,7 @@ CREATE TABLE pharmacy_dispensing_orders (
   created_by INTEGER NOT NULL REFERENCES staff(staff_id),
   created_at REAL NOT NULL, updated_at REAL NOT NULL
 );
-CREATE UNIQUE INDEX pharmacy_dispensing_orders_open ON pharmacy_dispensing_orders(prescription_id,kind) WHERE status='open';
+CREATE UNIQUE INDEX pharmacy_dispensing_orders_open ON pharmacy_dispensing_orders(prescription_id,kind) WHERE status<>'cancelled';
 CREATE INDEX pharmacy_dispensing_orders_board ON pharmacy_dispensing_orders(status,step,due_on);
 CREATE TRIGGER pharmacy_dispensing_orders_patient_match_insert BEFORE INSERT ON pharmacy_dispensing_orders
 WHEN (SELECT patient_id FROM pharmacy_prescriptions WHERE prescription_id=NEW.prescription_id) IS NOT NEW.patient_id
@@ -29,7 +29,7 @@ CREATE TABLE pharmacy_dispensing_events (
   order_id INTEGER NOT NULL REFERENCES pharmacy_dispensing_orders(order_id),
   order_version INTEGER NOT NULL,
   step TEXT NOT NULL CHECK(step IN ('input','packaging','audit','stapling','set')),
-  action TEXT NOT NULL CHECK(action IN ('start','done','not_applicable','remand','removal','cancel')),
+  action TEXT NOT NULL CHECK(action IN ('start','done','not_applicable','remand','removal','restart','cancel')),
   checks_json TEXT NOT NULL DEFAULT '{}',
   reason TEXT NOT NULL DEFAULT '' CHECK(length(reason)<=500),
   same_person INTEGER NOT NULL DEFAULT 0 CHECK(same_person IN (0,1)),
