@@ -38,7 +38,7 @@ receipt条件が揃わない場合は、復元せずに構造化JSONの `expired
 
 | 保存物 | 内容と用途 | 限界 |
 |---|---|---|
-| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。ケアボードの台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存し、台帳が指す患者ファイルの実体を `backups/homecare_files/` へ写す（写したあと内容を確かめ、どの写しの台帳にも載らない実体は消す）。現行 `BACKUP_KEEP=3`。最新の世代以外はlzma圧縮（`ledger-YYYYMMDD.db.xz`、伸長バイト列のSHA-256をサイドカーで照合）で保存し、占有を縮小する。`mcs_local_backup.py restore` は圧縮済みの名前をそのまま指定でき、伸長は自動。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local)。復元は足りない実体があっても止まらず件数を報告する | 同じ端末の平文 DB。端末喪失の対策ではない |
+| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。ケアボードの台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存し、台帳で取り下げていない患者ファイルの実体を `backups/homecare_files/` へ写す（写したあと内容を確かめ、残っているどの写しでも使われていない実体は消す）。現行 `BACKUP_KEEP=3`。最新の世代以外はlzma圧縮（`ledger-YYYYMMDD.db.xz`、伸長バイト列のSHA-256をサイドカーで照合）で保存し、占有を縮小する。`mcs_local_backup.py restore` は圧縮済みの名前をそのまま指定でき、伸長は自動。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local)。復元は足りない実体があっても止まらず件数を報告する | 同じ端末の平文 DB。端末喪失の対策ではない |
 | 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。新規作成は v3。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と同じ grouped payload に入れ、現行保存形式の添付本体も入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
 | SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 の stdout receipt では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
@@ -62,8 +62,8 @@ inner manifestは暗号化payload内にあり、2 MiB 上限を超える場合�
 canonical 絶対パスで指し、記録された bytes・SHA-256と実ファイルが一致し、コピー前後で変わらない場合だけ含める
 （`attachment_payloads_included:true`, `attachment_payload_scope:"downloaded_current_payloads"`）。
 上限は `max_snapshot_bytes` と10,000件。形・hash・サイズが合わない行を黙って抜かず、backupを失敗させる。
-homecare の記録DBは含まれるが、`data/homecare_files/` は #649/#704 側の実装がまだないため、
-v3 でも本体は含めない。manifest と復元証拠には `homecare_files_included:false` と
+homecare の記録DBは含まれるが、患者ファイルの実体（`data/homecare_files/`）はこの形式の対象外で、
+v3 でも含めない。同じ端末の `data/backups/homecare_files/` には日次で写す（[ローカル日次 backup](#local)）。manifest と復元証拠には `homecare_files_included:false` と
 `homecare_files_status:"unsupported_format_absent"` を記録する。
 認証情報、`config.json`、`.env`、Keychain、ブラウザ profile、配送 journal、
 サービス設定も bundle の収集対象外。それぞれ別の回復手段を決める。暗号化媒体・鍵・
@@ -85,7 +85,18 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` も同じ場所にあります。更新が完了すると、新しい3世代と、直前の更新を元に戻すために必要なコピーを残します。`mcs recover` で更新が完了した場合も同じです。更新を元に戻すときに台帳も戻した場合は、戻す直前の台帳を `homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` として残します。このコピーは自動では削除しません。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
 まだ作っていないときは、台帳のバックアップは作りません。
 
-更新前には、台帳が参照する添付ファイルも保管します。利用中の添付を保管できない場合は更新を中止します。取り下げた添付の実体がすでになく、ほかに有効な参照がなければ更新を続けます。日次の整理では、日次コピー・更新前コピー・`homecare-rollback-*.db` のどれかが参照する添付を残します。
+更新前には、台帳で利用中の添付ファイルも保管します。保管できない場合は更新を中止します。取り下げた添付は保管の対象外です。
+
+日次バックアップで時間切れなどにより写せなかった添付は、残っているコピーのどれかで利用中なら、次の日次バックアップで写します。稼働中の保存先に実体が残っている場合に限ります。
+
+日次の整理では、日次コピー・更新前コピー・`homecare-rollback-*.db` のどれかで利用中の添付を残します。取り下げた添付は、取り下げる前に作ったコピーがすべてなくなった後の整理で `data/backups/homecare_files/` から消えます。
+
+- 日次コピーだけなら、取り下げた後の検証済みのコピーが3世代そろうまで残ります。毎日作れていれば3日ほどです。
+- 更新前コピーは更新が成功したときに入れ替わるため、残る日数は決まっていません。
+- `homecare-rollback-*.db` は自動では消えません。取り下げる前のものがあれば、添付も残ります。
+- 読み取れないコピーが1つでもあれば、その回は何も消しません。
+
+稼働中の `data/homecare_files/` にある取り下げた添付は、「出力ファイルの保持日数」の設定（既定30日）を過ぎると消えます。
 
 日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。ケアボードの台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
 残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（ケアボードの台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
@@ -148,7 +159,7 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 ```
 
 `homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db`・`homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
-確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップか稼働中の `data/homecare_files/` から取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
+確認のあと、`NEW_DIR/homecare.db` を置きます。台帳で利用中の添付ファイルは、バックアップか稼働中の `data/homecare_files/` から取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。取り下げた添付は復元せず、不足にも数えません。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 
 1. `--homecare-db` 付きのチャット表示を人が止める。
