@@ -294,6 +294,20 @@ class RestartHandoff(unittest.TestCase):
         self.assertFalse(list(self.data.glob("standalone-restart.request*")))
         self.assertEqual(self.load(), state)
 
+    def test_same_restart_preserves_completed_phase_across_retries_only(self):
+        pending = self.interrupt_apply()
+        restart = self.tool.StandaloneRestart
+        report = self.tool.mcs_recovery_core._report
+        previous = {"result": "restart_request_failed", "completed": "resumed", "restart_key": restart.key(pending)}
+        for success in (False, True):
+            restart.report(pending, success, report, previous)
+            previous = json.loads(self.report.read_bytes())
+            self.assertEqual(previous["completed"], "resumed")
+            self.assertEqual(previous["result"], "restart_handoff_completed" if success else "restart_request_failed")
+        unrelated = dict(previous, result="restart_request_failed", restart_key="0" * 32)
+        restart.report(pending, False, report, unrelated)
+        self.assertNotIn("completed", json.loads(self.report.read_bytes()))
+
     def test_unrelated_report_is_not_replaced_on_success(self):
         self.interrupt_apply()
         self.tool.mcs_recovery_core._report("restart_request_failed", "another failure", restart_key="a" * 32)

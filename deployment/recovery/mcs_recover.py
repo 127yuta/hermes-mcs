@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'fcbc932f65fe0977a875b0c0d0df552a2c3032260fbb72804f5e13de813021e0', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -1034,12 +1034,20 @@ class StandaloneRestart:
             return False
 
     @staticmethod
-    def report(state, success, report, last):
-        key = hashlib.sha256(json.dumps(state["standalone_restart"], sort_keys=True).encode()).hexdigest()[:32]
+    def key(state):
+        return hashlib.sha256(json.dumps(state["standalone_restart"], sort_keys=True).encode()).hexdigest()[:32]
+
+    @classmethod
+    def report(cls, state, success, report, last):
+        key = cls.key(state)
+        same = last.get("result") == "restart_request_failed" and last.get("restart_key") == key
+        fields = {"restart_key": key}
+        if same and last.get("completed") in ("resumed_done", "resumed"):
+            fields["completed"] = last["completed"]
         if not success:
-            report("restart_request_failed", "standalone restart handoff unverified", restart_key=key)
-        elif last.get("result") == "restart_request_failed" and last.get("restart_key") == key:
-            report("restart_handoff_completed", "standalone restart handoff completed", restart_key=key)
+            report("restart_request_failed", "standalone restart handoff unverified", **fields)
+        elif same:
+            report("restart_handoff_completed", "standalone restart handoff completed", **fields)
 
     @staticmethod
     def _publish(data, generation):
@@ -1082,13 +1090,12 @@ def _pending_restart(state, sha, rollback_tag=None):
 
 
 def _finish_restart(state, result, plugin_changed):
+    pending = "standalone_restart" in state
+    extra = {"restart_key": StandaloneRestart.key(state)} if pending else {}
     code = mcs_recovery_services._restart_services(
-        result, mcs_recovery_core._runtime_mode() == "standalone" or bool(plugin_changed))
-    if "standalone_restart" in state:
-        if code:
-            StandaloneRestart.report(state, False, mcs_recovery_core._report, {})
-        else:
-            mcs_recovery_core._save_state({k: v for k, v in state.items() if k != "standalone_restart"})
+        result, mcs_recovery_core._runtime_mode() == "standalone" or bool(plugin_changed), **extra)
+    if not code and pending:
+        mcs_recovery_core._save_state({k: v for k, v in state.items() if k != "standalone_restart"})
     return code
 
 
