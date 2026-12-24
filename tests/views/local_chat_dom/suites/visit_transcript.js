@@ -67,7 +67,7 @@ function fakeBoard(reads, {recordings = [recording()], segments = SEGMENTS, refu
     assert.equal(query.patient, 7);
     if (path === "hc/transcript") {
       if (refused) throw Object.assign(new Error("サインインが必要です。"), {code: refused});
-      return {visit_id: 41, patient_id: 7, recordings, listen_blocked: null};
+      return {visit_id: 41, patient_id: 7, recordings};
     }
     if (path === "hc/pharmacy/conversation-marks") return {marks: {}};
     if (path === "hc/transcript-segments") {

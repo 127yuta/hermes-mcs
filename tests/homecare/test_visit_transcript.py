@@ -97,7 +97,7 @@ def test_the_text_and_the_sound_of_one_statement(world):
     visit = new_visit(db, actor, patient)
     audio_id = recorded(db, actor, visit, statements=((8000, 24000, "合成の会話"),))
     listed = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)
-    assert listed["listen_blocked"] is None
+    assert set(listed) == {"visit_id", "patient_id", "recordings"}
     [item] = listed["recordings"]
     assert (item["audio_id"], item["version"], item["state"], item["segment_count"], item["playable"],
             item["has_gap"]) == (audio_id, 1, "ready", 1, True, False)

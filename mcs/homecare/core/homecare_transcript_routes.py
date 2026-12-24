@@ -58,7 +58,7 @@ def read_transcript(db, params, ctx):
     if audio.caller_blocker(db, ctx.actor_context) is not None and db.execute(
             "SELECT 1 FROM visit_audio WHERE visit_id=? LIMIT 1", (visit_id,)).fetchone() is None:
         # Nothing was recorded for this visit: an empty list, so a launch without a sign-in shows nothing at all.
-        return {"visit_id": visit_id, "patient_id": patient_id, "recordings": [], "listen_blocked": None}
+        return {"visit_id": visit_id, "patient_id": patient_id, "recordings": []}
     _signed_in(db, ctx)
     now = time.time()
     texts = {row["audio_id"]: row for row in transcription.status(db, visit_id)}
@@ -77,8 +77,7 @@ def read_transcript(db, params, ctx):
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
             "retryable": state in ("failed", "unprocessed") and transcription.retryable(db, row["audio_id"])})
-    # listen_blocked stays in the answer so its shape does not change; a caller who reaches here is signed in.
-    return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings, "listen_blocked": None}
+    return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 
 
 def read_segments(db, params, ctx):
