@@ -1555,6 +1555,11 @@ async function checkDayScheduleAndOutput() {
         assert.equal(params.view, "staff");
         requests++; await waited; return {days: rows};
       }
+      if (kind === "hc/schedule" && params.date !== rows[0].date) {
+        const visits = params.date === rows[1].date ? [4, 5, 6].map(id =>
+          ({...visit(id, `${id + 9}:00`, null), staff_id: 2, staff_name: "合成 二"})) : [];
+        return {visits, events: []};
+      }
       if (kind === "hc/schedule") return {visits: [visit(1, "11:00", null),
         {...visit(2, "09:00", null), staff_id: 2, staff_name: "合成 二", status: "done"},
         {...visit(3, null, null), staff_id: null, staff_name: null}], events: []};
@@ -1577,13 +1582,44 @@ async function checkDayScheduleAndOutput() {
     assert.match(content(summary), /全員の7日間.*予定 5件.*実施 1件.*中止 1件/s);
     assert.equal(requests, 1);
     assert.equal(page().querySelectorAll(".week-day")[1], dates[1]);
-    for (const broken of [null, {}, {1: {planned: -1}}, {1: {planned: 2, done: 1, cancelled: 0.5}}]) {
+    // An unassigned visit can be on a different day in the displayed week.
+    await run('showDay("2026-06-17", {from: "2026-06-16"})');
+    const unassigned = () => page().querySelector(".day-staff").querySelectorAll("button").find(b => b.textContent === "未定");
+    assert.ok(unassigned(), "the week has unassigned visits even though this day has none");
+    await unassigned().onclick();
+    assert.match(content(page().querySelector(".week-summary")), /担当未定の7日間.*予定 1件/s);
+    assert.doesNotMatch(content(page().querySelector(".day-entries")), /合成 患者4/);
+    await page().querySelectorAll(".week-day")[2].onclick();
+    await settle();
+    assert.equal(run("hc.day"), "2026-06-18");
+    assert.equal(unassigned().getAttribute("aria-selected"), "true");
+    assert.match(content(page().querySelector(".week-summary")), /担当未定の7日間.*予定 1件/s);
+    rows[0].planned--;
+    delete rows[0].by_staff.none;
+    await run('showDay("2026-06-17", {from: "2026-06-16"})');
+    assert.equal(unassigned().getAttribute("aria-selected"), "true", "the last pending assignment can disappear");
+    assert.match(content(page().querySelector(".week-summary")), /担当未定の7日間.*予定 0件/s);
+    assert.doesNotMatch(content(page().querySelector(".day-entries")), /合成 患者4/);
+    await page().querySelector(".day-staff-clear").onclick();
+    assert.match(content(page().querySelector(".day-entries")), /合成 患者4/);
+    await run('showDay("2026-06-17", {from: "2026-06-16"})');
+    assert.equal(unassigned(), undefined, "a week with no unassigned work needs no extra tab");
+    for (const broken of [null, {}, {1: {planned: -1}}, {...rows[0].by_staff, none: {}}, {1: {planned: 1, done: 1, cancelled: 0.5}}]) {
       rows[0].by_staff = broken;
       await run('showDay("2026-06-16")');
       const panel = page().querySelector(".day-week-content");
       assert.match(content(panel), /7日分の件数を読み込めませんでした/);
       assert.match(panel.querySelector(".week-day").getAttribute("aria-label"), /予定未取得/);
       assert.equal(panel.querySelectorAll(".week-day").length, 7);
+    }
+    // Older installations have no staff breakdown. Only show their complete, non-negative totals.
+    for (const row of rows) delete row.by_staff;
+    await run('showDay("2026-06-16")');
+    assert.match(content(page().querySelector(".week-summary")), /全員の7日間.*予定 4件/s);
+    for (const invalid of [-1, "0", null]) {
+      rows[0].planned = invalid;
+      await run('showDay("2026-06-16")');
+      assert.match(content(page().querySelector(".day-week-content")), /7日分の件数を読み込めませんでした/);
     }
   } finally {
     sandbox.api = scheduleApi;

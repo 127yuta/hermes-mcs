@@ -7,14 +7,17 @@
 function validVisitWeek(rows, dates) {
   if (!Array.isArray(rows) || rows.length !== dates.length ||
       !dates.every((day, i) => day.date === rows[i]?.date)) return false;
-  if (rows.every(day => day.by_staff === undefined)) return true;
+  if (rows.every(day => day.by_staff === undefined)) return rows.every(day =>
+    [day.planned, day.done, day.cancelled].every(n => Number.isSafeInteger(n) && n >= 0));
   return rows.every(day => {
     if (!day.by_staff || typeof day.by_staff !== "object" || Array.isArray(day.by_staff)) return false;
     const totals = {planned: 0, done: 0, cancelled: 0};
     for (const [id, counts] of Object.entries(day.by_staff)) {
       if (id !== "none" && !/^[1-9]\d*$/.test(id) ||
           !counts || typeof counts !== "object" || Array.isArray(counts)) return false;
-      for (const [status, n] of Object.entries(counts)) {
+      const entries = Object.entries(counts);
+      if (!entries.length) return false;
+      for (const [status, n] of entries) {
         if (!Object.hasOwn(totals, status) || !Number.isSafeInteger(n) || n <= 0) return false;
         totals[status] += n;
       }
@@ -71,6 +74,9 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     if (comparing) strip.querySelector(".week-selected").focus({preventScroll: true});
     else {week.tabIndex = -1; week.focus();}
   }
+  let board = null, dayMeetings = null, unassignedThisWeek = false;
+  // The day and its weekly counts can arrive in either order. Only add a tab, never redraw a draft.
+  const placeUnassigned = () => {if (unassignedThisWeek) board?.offerUnassigned?.();};
   const readWeek = async () => {
     if (!current()) return;
     // The visits below the strip may already be readable, even on the first request.
@@ -92,6 +98,8 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     if (ok) {
       range.hasCancelled = result.days.some(day => day.cancelled);
       strip.showCounts(result.days);
+      unassignedThisWeek = result.days.some(day => day.by_staff?.none);
+      placeUnassigned();
       problem?.remove();
     } else if (!problem) {
       strip.showCounts(dates);
@@ -109,7 +117,6 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     if (retry) focusReadingStart(retry, meetings);
     else if (first) focusReadingStart(first);
   };
-  let board = null, dayMeetings = null;
   // The day and its meetings are separate reads. Whichever lands second joins them.
   const placeMeetings = () => {
     if (!board) return;
@@ -131,6 +138,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const fromToday = todayTarget?.current() && canFocusCareTarget() && todayTarget.date === date ? todayTarget : null;
     board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, fromToday, signal, week: strip});
     board.querySelector(".day-visits").append(meetings);
+    placeUnassigned();
     placeMeetings();
     body.replaceChildren(board);
     board.showSelectedStaff?.();
@@ -1221,6 +1229,8 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
   // Keep the roster in the same order on every date. Archived staff only appear on their own records.
   const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
   for (const [key, name] of booked) staff.set(key, name);
+  // An explicitly chosen filter must not revert to everyone when the last visit gets an assignee.
+  if (hc.dayStaff?.actor === hc.actor && hc.dayStaff?.key === "none") staff.set("none", assignedName(null));
   let who = dayStaffStart(staff, booked);
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (fromToday) {
@@ -1304,20 +1314,26 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
     tools.drawGrid(timeGrid(date, ...gridRows, meetings &&
       rows.map(row => who === "all" ? row : {...row, staff_ids: row.staff_ids?.filter(id => id === who)})));
   };
+  const addStaff = ids => {
+    const before = staff.size;
+    for (const id of ids) if (!staff.has(id ?? "none")) staff.set(id ?? "none", assignedName(id));
+    if (before === staff.size) return false;
+    drawPeople();
+    return true;
+  };
+  board.offerUnassigned = () => {if (addStaff([null])) markStaff();};
   // The visits may already be in use when the meetings arrive. Their cards, open forms and focus stay mounted.
   board.showMeetings = rows => {
     meetings = rows;
     // Someone may have nothing but a meeting that day. They can be chosen too, and an earlier choice of them applies.
-    const joining = new Set(rows.flatMap(meetingStaffSlots).filter(id => !staff.has(id ?? "none")));
-    if (joining.size) {
-      for (const id of joining) staff.set(id ?? "none", assignedName(id));
-      drawPeople();
+    const joining = addStaff(rows.flatMap(meetingStaffSlots));
+    if (joining) {
       const chosen = hc.dayStaff && !searchedEvent && !fromToday ? dayStaffStart(staff, booked) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
       const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
     }
-    if (joining.size) markStaff();
+    if (joining) markStaff();
     if (rows.length && !placed.length) {drawEntries(); return;}
     for (const entry of meetingEntries()) {
       const at = placed.findIndex(other => orderOf(other) > orderOf(entry));
