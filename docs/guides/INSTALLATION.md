@@ -272,7 +272,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 
 | # | 内容 | 再実行・失敗時 |
 |---|---|---|
-| 1 | brew パッケージ: `git` `python@3.14` `uv` `llama.cpp` `google-chrome`(cask)。導入済みは skip | `brew` が無い・`brew install` 失敗で停止 |
+| 1 | brew パッケージ: `git` `python@3.14` `uv` `llama.cpp` `google-chrome`(cask)。固定URLを使う構成では `tailscale-app`(cask) も導入し、このとき Mac の管理者パスワードを求める。導入済みは skip | `brew` が無い・`brew install` 失敗で停止。Tailscale の導入に失敗した場合は、本人がターミナルで `brew install --cask tailscale-app` を実行してから再実行する |
 | 2 | hermes-agent を pin 済み commit で `~/.hermes/hermes-agent` に clone・venv 構築。固定依存を使う場合はその導入・照合を行う。それ以外では、Hermesのcheckout内で `uv pip install --python "$VENV_PY" -e ".[messaging]"` を実行する。`~/.local/bin/hermes` shim を作成。既存 checkout は保持し、pin 不一致は警告のみ。MCS のものでない shim ファイルは上書きしない | `uv` が必要。中断した clone/checkout・Python の無い venv・失敗した依存導入は再実行時にやり直す。clone・venv・依存導入の失敗で停止 |
 | 3 | `~/.hermes/plugins/mcs-discord-commands` をこのリポジトリの `hermes_plugin/` に symlink + `hermes plugins enable`（discord/slack 両対応の1プラグイン。導入済みなら skip） | 同名の非 symlink がある・enable 失敗で停止 |
 | 4 | llama-server を `ai.mcs.llamaserver` LaunchAgent で常駐化（`127.0.0.1:8080`・`-np 3`）。対応済みQwen GGUFが `~/.hermes/models/` にあればそれを維持し、なければMacのメモリとチップに応じたQwen GGUFを固定版でDLする。hermes 管理の `ai.hermes.llamacpp` の plist があれば導入せず、未ロードで `:8080` も無応答なら bootstrap コマンドを警告で案内。plist 内容が変わった場合、サーバが応答中なら再読込せず適用コマンドを警告で案内（処理中の要求を切らない）、無応答なら再読込 | モデルは固定した Hugging Face の revision から DL し、`.part` から続きを再開（`curl -C -`）。DL 後は `install.sh` に記録した sha256 と照合（`MCS_MODEL_SHA256` による上書きは `MCS_ALLOW_MODEL_SHA_OVERRIDE=1` を併せて指定したときだけ有効で、警告を出す）し、不一致なら `.part` を消して停止。分割GGUFは全ファイルを照合する。`llama-server` 不在・DL 失敗・bootstrap 失敗で停止 |
@@ -586,7 +586,15 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 
 ```bash
 ./install.sh --mode standalone --preflight
+```
+
+```bash
 ./install.sh --mode standalone
+```
+
+導入と初期設定が終わったら、次のコマンドで確認します。
+
+```bash
 PY="$HOME/.mcs/venv/bin/python3"
 # 基本設定を後回しにした場合だけ ~/.local/bin/mcs setup を実行
 # 固定URL・管理者登録だけを再開するときは ~/.local/bin/mcs setup accounts
@@ -594,9 +602,13 @@ PY="$HOME/.mcs/venv/bin/python3"
 "$PY" -m mcs_standalone status
 ```
 
+導入のコマンドは確認のコマンドと `&&` や `;` でつなげず、単独で実行してください。`install.sh` は初回導入のとき、設定を作る前に実行中のMCSの処理を調べます。つなげて実行したり、AIエージェントが複数の行を1回の実行にまとめたりすると、つなげたコマンドが実行中の処理として検出され、導入が `既存の MCS の処理または登録を検出しました` で止まります。
+
 新規のMacには独立したPython環境、接続SDK、ローカルLLM、常駐処理、復旧用の監視処理を用意します。
 
 固定URLの選択では「1」（推奨）を選ぶと、Tailscaleがない場合に限りHomebrewでインストールします。「2」で後回しにできます。対話なしで新規導入する場合の標準は「1」です。固定URLを使わないときは、事前確認と導入の両方に `--without-tailscale` を付けます。`--no-brew` で固定URLを使う場合は、先にTailscaleを用意してください。
+
+HomebrewがTailscaleをインストールするときは、Macの管理者パスワードを求められます。AIエージェントなどターミナル以外から導入する場合は入力できないため、導入の前に本人がターミナルで `brew install --cask tailscale-app` を実行してください。
 
 [初回登録](EASY_SETUP.md#アカウント初期設定の分岐)では、テナント管理者本人が証明書に記録される名前と権限を確認し、個人端末で職員認証を済ませます。`--yes` で基本設定を保存しても、固定URLの有効化や本人確認は行いません。外部通知を追加するときだけ、宛先や許可範囲、接続情報を設定します。
 設定後の`check`はHermes未導入をエラー扱いせず、実際の必須条件を検証します。
@@ -772,11 +784,19 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | 既存の導入先は別のフォルダです | 別の checkout から導入済み | 旧 checkout の `install.sh` を使うか、切り替えるなら `./install.sh --force-repo`（§A-7） |
 | `常駐サービスは独自の HERMES_HOME（<パス>）に対応していません` | `~/.hermes` 以外を引数に指定 | 既定の `~/.hermes` を使うか `--no-services` を付ける |
 | `<パス> は存在しますが Git で取得したフォルダではありません`／`<パス> の現在の版（HEAD）を読み取れません` | hermes-agent ディレクトリが壊れている | `対処:` 行の `mv ... .bak` で退避して再実行（stage 2 が clone し直す） |
-| `Hermes は <現在の版> です。検証済み固定版 <指定版> と異なります（現状を保持します）` | 既存 checkout が検証済み commit と違う（保持される） | そのままでも続行可。揃えるなら `対処:` 行の `git ... checkout --detach <pin>` |
-| `Git の作業用フォルダ（<パス>）から実行しています` | worktree から実行している | main checkout から実行する |
+| `Hermes は <現在の版> です。検証済み固定版 <指定版> と異なります（現状を保持します）` | 既存 checkout が検証済み commit と違う（保持される） | そのままでも続行可。版を変える場合はリリースの更新手順（更新ツール）を使う。手作業で checkout すると依存関係が更新されない |
+| `Git の作業用フォルダ（<パス>）から実行しています` | worktree から実行している | main checkout から実行する。AIエージェントが一時的な作業フォルダに取得した場合は、`python3 scripts/install_local.py` で恒久的な置き場所へ導入する（[手順](LOCAL_AGENT_INSTALL.md)） |
 | Google Chrome が未導入です | Chrome 未導入（brew があれば stage 1 が入れる） | `brew install --cask google-chrome` |
-| `未対応のオプションです: <指定値>` | 存在しないオプション | `./install.sh -h` で確認 |
+| `Tailscale は未導入です。段階1で導入します` の下に `対処:` 行が出る | 固定URLを使う構成で Tailscale が未導入のまま、ターミナル以外（AIエージェントなど）から実行している。導入時に求められる Mac の管理者パスワードを入力できない | 導入の前に、本人がターミナルで `brew install --cask tailscale-app` を実行する。固定URLを使わないなら `--without-tailscale` を付ける |
+| `Tailscaleをインストールできませんでした` | stage 1 で Tailscale の導入に失敗した（管理者パスワードを入力できない実行方法、または Homebrew の失敗） | 上に出た Homebrew のエラーを確認する。本人がターミナルで `brew install --cask tailscale-app` を実行してから、同じコマンドを再実行する。固定URLを後回しにするなら `--without-tailscale` を付ける |
+| `この Mac に他のログインユーザー（N 件）があります`（注意） | 複数のユーザーがログインできる Mac では、専用 Chrome の自動起動が安全保護（`manual_required:multi_user_host`）で止まる | ソフトの準備までは進むが、MCS へのログインと収集を始められない。専用の Mac として使えるかを施設の管理担当者に相談する。ユーザーの削除や安全確認の解除で回避しない |
+| `未対応のオプションです` | 存在しないオプション | `./install.sh --help` で確認 |
+| `既存の MCS の処理または登録を検出しました` | 初回導入で、以前の導入の常駐設定、Hermes の定期ジョブ、実行中の MCS の処理のどれかが見つかった。導入のコマンドと同じ行に MCS のコマンド（`mcs_standalone`・`mcs/ops/` を含むものなど）をつなげた場合も、そのコマンドが検出される | 設定は作成されていない。表示された場所（`~/Library/LaunchAgents` の `ai.mcs.*`・`local.mcs-*`・`org.mcs.recovery`、`launchctl list`、`hermes cron list --all`、`ps`）を確認して競合を解消し、同じ引数で再実行する。導入のコマンドは単独で実行する |
+| `既存の処理や登録との競合の有無を確認できません` | 実行中の処理や常駐サービスの一覧を取得できない。MCS単独の導入で Hermes のフォルダー（既定は `~/.hermes`）が残り、その定期ジョブを確認できない場合（`hermes` コマンドが見つからない・応答しない・`profiles` フォルダーにプロファイルがある）にも起きる | 設定は作成されていない。表示された説明に従って原因を解消し、同じ引数で再実行する。Hermes を使っていなければ、そのフォルダーを別の場所へ移す |
 | 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します | 表示された段階で停止した | 直前の `エラー:` 行の指示に従って直し、同じフラグで `./install.sh` を再実行（完了分は skip） |
+| 初回導入を中断しました。設定はまだ保存していません。表示された原因を解消し、同じコマンドを再実行すると初回導入を再開します | 初回導入が、設定を保存する前に停止した | 直前の `エラー:` 行の指示に従って直し、同じフラグで `./install.sh` を再実行する。`~/.mcs` の中の記録は消さない |
+| `導入は保留中です。設定と記録を保持し、担当者に確認してください`／`初回導入が中断された記録があります。設定と記録を保持し、担当者に確認してください` | 初回導入が設定の作成中に打ち切られた形跡などがあり、既存のデータを守るために止まっている | 同じコマンドを繰り返しても同じ所で止まる。`~/.mcs` の設定や記録を削除・編集せず、表示されたエラーの全文を添えて担当者に確認する |
+| `/v1/models のモデル一覧を確認できません` | stage 4 でローカルAIの起動を、待ち時間内に確認できなかった | 表示されたログ（`~/.mcs/data/mcs.log`）で原因を確認する。モデルの読み込みが間に合わないだけなら、表示のとおり `MCS_INSTALL_LLM_WAIT_SECONDS` で待つ秒数を指定して再実行する |
 | `モデル取得に失敗しました` | モデル DL が途中で失敗 | そのまま `./install.sh` を再実行（`.part` から再開） |
 | `モデルの整合性が確認できません（SHA256: <検証値>）` | DL 結果が `install.sh` 記録の sha256（`MCS_ALLOW_MODEL_SHA_OVERRIDE=1` 指定時は `MCS_MODEL_SHA256`）と不一致 | 通信経路を確認し、上書きしている場合は値を確認して再実行（`.part` は削除済みで最初から DL） |
 | Hermes 導入に失敗しました | Hermesのcheckout内での `uv pip install` の失敗（通信・コンパイラ等） | 上に出たエラーを直して同じフラグで `install.sh` を再実行する（依存導入をやり直す）。Hermes経路では `pip` への自動切替えは行わない |
