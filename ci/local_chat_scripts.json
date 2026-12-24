@@ -6515,6 +6515,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careScopeGuard",
      "dayLabel",
      "hc",
      "hcMain",

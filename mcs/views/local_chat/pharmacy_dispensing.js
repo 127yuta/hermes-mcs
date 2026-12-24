@@ -31,6 +31,7 @@ function showDispensingBoard(options = {}) {
   const releaseVisit = byVisit && button("訪問の絞り込みを解除", () => setScreen("pharmacy.dispensing"));
   const linked = row => row.patient_id === options.patient && row.visit_id === options.visit && row.status !== "cancelled";
   const entries = new Map();
+  const defaultFocus = byVisit ? releaseVisit : filter;
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
   let pendingLeave = null;
   const leave = async (proceed, closing = false) => {
@@ -79,7 +80,7 @@ function showDispensingBoard(options = {}) {
     state(row), row.assignee && "担当 " + staffLabel(row.assignee),
     "指図 " + row.order_id].filter(Boolean).join(" ・ ");
   function close() {
-    const back = origin?.isConnected ? origin : entries.get(shown) || (byVisit ? releaseVisit : filter);
+    const back = origin?.isConnected ? origin : entries.get(shown) || defaultFocus;
     ++selection;
     shown = null;
     mark();
@@ -114,6 +115,8 @@ function showDispensingBoard(options = {}) {
       params.focus_patient = focus.patient;
       params.focus_prescription = focus.prescription;
     }
+    const active = document.activeElement;
+    const back = [...entries].find(([, node]) => node === active)?.[0];
     list.replaceChildren();
     entries.clear();
     if (byVisit && (![options.patient, options.visit].every(id => Number.isSafeInteger(id) && id > 0) ||
@@ -145,6 +148,9 @@ function showDispensingBoard(options = {}) {
       status.textContent = here + (rows.length ? rows.length + "件" : "該当する指図はありません。");
       list.append(columns, page);
       mark();
+      if (back && !document.hidden && (document.activeElement === active || document.activeElement === document.body)) {
+        (entries.get(back) || defaultFocus).focus({preventScroll: true});
+      }
       if (byVisit && selection === 0 && options.order != null) {
         if (rows.length === 1 && rows[0].order_id === options.order) {
           return show(options.order, options.patient, rows[0].prescription_id);
@@ -314,16 +320,25 @@ function showDispensingBoard(options = {}) {
         return reopen();
       }
     };
-    const action = recordActions("工程を記録", reopen), controls = action.controls;
+    const sameScope = careScopeGuard();
+    // A submitted schedule can commit after this detail has been closed or replaced.
+    const action = recordActions("工程を記録", reopen, async () => {
+      if (!current() || !sameScope()) return true;
+      if (action.box.isConnected) return false;
+      await load();
+      return true;
+    }), controls = action.controls;
     const common = {id, expected_version: row.version, expected_digest: row.current_digest};
     const identity = [["患者", subject(row)], ["処方", row.issued_on + " 交付 ・ 処方 " + row.prescription_id],
       ["指図", id + " ・ " + kinds[row.kind] + " ・ " + state(row)]];
+    function scheduleSaved() {
+      if (!hasEditors(controls)) return true;
+      action.message.textContent = "関連訪問と配達予定の変更を先に保存するか、元に戻してください。";
+      action.message.focus();
+      return false;
+    }
     function save(label, body, fields = [], review = {}) {
-      if (hasEditors(controls)) {
-        action.message.textContent = "関連訪問と配達予定の変更を先に保存するか、元に戻してください。";
-        action.message.focus();
-        return;
-      }
+      if (!scheduleSaved()) return;
       const cancel = body.action === "cancel";
       return action.submit({op: cancel ? "pharmacy/dispensing.cancel" : "pharmacy/dispensing.step",
         body: choice => ({...common, step: row.step, ...body, ...(review.reason ? {reason: choice} : review.collect ? choice : {})}),
@@ -410,8 +425,9 @@ function showDispensingBoard(options = {}) {
         }));
       }
       if (!row.stale) for (const [sheet, title] of [["work", "作業確認表"], ["set", "セット確認表"]]) {
-        const print = button(title, () => action.submit({op: "pharmacy/dispensing.issue", body: {...common, sheet},
-          review: {title, fields: identity, description: "印刷を取り消しても出力記録は残ります。", accept: "記録して印刷画面へ"},
+        const print = button(title, () => scheduleSaved() && action.submit({op: "pharmacy/dispensing.issue", body: {...common, sheet},
+          review: {title, fields: [...identity, ["関連訪問", row.visit_id ? "訪問ID " + row.visit_id : "なし"],
+            ["配達予定日", row.due_on || "未定"]], description: "印刷を取り消しても出力記録は残ります。", accept: "記録して印刷画面へ"},
           onResult: ({record, prescription}) => {
             const lines = prescription.lines.map((line, i) => el("li", "□ " + rxLineLabel(line, i, prescription)));
             const history = record.events.map(event => el("li", eventText(event)));

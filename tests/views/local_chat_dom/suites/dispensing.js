@@ -11,7 +11,7 @@ async function openSchedule(root) {
 }
 
 async function checkVisitOrders(run, model, root, row) {
-  const saved = {api: sandbox.api, setScreen: sandbox.setScreen};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const prior = {enabled: model.enabled, scope: model.scope, scopeResolved: model.scopeResolved, readOnly: model.readOnly};
   const visit = "hc/pharmacy/dispensing.by-visits", detail = "hc/pharmacy/dispensing.order", calls = [];
   const done = {...row, visit_id: 41, step: "set", status: "ready", ready: true, changed: false, voided: false};
@@ -30,6 +30,7 @@ async function checkVisitOrders(run, model, root, row) {
     sandbox.api = async (route, params) => {
       calls.push([route, {...params}]);
       if (route === visit) return {visits: {"41": rows}};
+      if (route === "hc/pharmacy/episodes") return {items: [{episode_id: 52, visit_id: 42}]};
       if (route === detail) return {record: read, prescription: {patient_id: 17, prescription_id: read.prescription_id, lines: []}};
       throw new Error("unrelated read");
     };
@@ -77,6 +78,42 @@ async function checkVisitOrders(run, model, root, row) {
     await open();
     assert.deepEqual(calls, []);
     assert.match(content(root), /表示範囲/);
+
+    // Moving the order to another visit still affects the list after the detail closes.
+    model.scopeResolved = {patients: [17]};
+    model.readOnly = false;
+    rows = [done];
+    read = done;
+    await open();
+    let confirmation;
+    sandbox.reviewAction = request => {confirmation = request; return false;};
+    await button(panel(), "セット確認表").onclick();
+    assert.deepEqual(Array.from(confirmation.fields.slice(-2), pair => [...pair]),
+      [["関連訪問", "訪問ID 41"], ["配達予定日", row.due_on || "未定"]]);
+    const section = await openSchedule(root);
+    const related = section.querySelector("select");
+    related.value = "52";
+    related.selectedOptions = [related.children[1]];
+    related.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+    section.querySelector("input").validity = {valid: true};
+    let finish;
+    sandbox.reviewAction = () => true;
+    sandbox.hcPost = () => new Promise(resolve => {finish = resolve;});
+    const saving = button(section, "予定を保存").onclick();
+    await settle();
+    const oldAction = panel().querySelector(".record-operations");
+    await button(panel(), "一覧に戻る").onclick();
+    assert.equal(panel().children.length, 0);
+    // The DOM shim does not disconnect descendants removed by replaceChildren().
+    oldAction.isConnected = false;
+    assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
+    rows = [];
+    finish({record: {...done, visit_id: 42}});
+    await saving;
+    await settle();
+    assert.equal(root.querySelectorAll(".dispensing-entry").length, 0);
+    assert.equal(panel().children.length, 0);
+    assert.equal(document.activeElement, button(root, "訪問の絞り込みを解除"));
   } finally {Object.assign(sandbox, saved); Object.assign(model, prior);}
 }
 
@@ -144,6 +181,8 @@ async function checkScheduleDraft(root, filter, row) {
     assert.deepEqual(opened, [8]);
     assert.equal(first.getAttribute("aria-current"), "true");
     await button(root, "完了").onclick();
+    for (const title of ["作業確認表", "セット確認表"]) await button(root, title).onclick();
+    assert.deepEqual(dialogs, Array(6).fill("未保存の入力があります"), "do not offer printing stale schedules");
     assert.equal(writes, 0);
     const pending = button(root, "予定を保存").onclick();
     await settle();
@@ -202,7 +241,8 @@ async function checkScheduleDraft(root, filter, row) {
       assert.equal(typeof answer, "function");
       finish({record: row});
       await settle();
-      assert.ok(edit.isConnected, "keep the selection until the leave prompt is answered");
+      assert.equal(root.querySelector(".dispensing-detail").querySelector("input"), field,
+        "keep the selection until the leave prompt is answered");
       answer(move !== "filter-cancel");
       await Promise.all([saving, switching]);
       await settle();
