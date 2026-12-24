@@ -291,11 +291,12 @@ def report_rows(db, *, search=False):
         FROM pharmacy_reports"""
     if not table_exists(db, "documents"):
         return f"({old})"
-    new_text = ",COALESCE(d.draft_json,c.values_json),''" if search else ""
+    # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
+    new_text = ",d.draft_json,''" if search else ""
     return f"""({old}
         UNION ALL
         SELECT r.record_id,d.patient_id,NULL,d.document_id,d.recipient_relation,
-               CASE WHEN d.status='confirmed' THEN
+               CASE WHEN d.status='confirmed' AND json_valid(c.header_json) THEN
                  trim(json_extract(c.header_json,'$.recipient.organization') || ' ' ||
                       COALESCE(json_extract(c.header_json,'$.recipient.contact'),''))
                ELSE trim(o.name || ' ' || COALESCE(t.name,'')) END,

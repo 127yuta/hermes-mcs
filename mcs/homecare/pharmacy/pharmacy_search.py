@@ -3,6 +3,7 @@ from functools import partial
 from itertools import groupby
 import json
 
+import homecare_documents as documents
 import pharmacy_coverages
 import pharmacy_episodes as episodes
 import pharmacy_records_reports as reports
@@ -112,7 +113,11 @@ def _reports(search):
                                         "AND r.patient_id=x.patient_id",
                                    order="x.created_at DESC,x.report_id DESC,x.document_id DESC"):
         try:
-            saved = json.loads(row["snapshot_json"])
+            if row["document_id"] is not None and row["status"] == "confirmed":
+                document = documents.row(search.db, row["document_id"])
+                saved = json.loads(documents.latest_row(search.db, document)["values_json"])
+            else:
+                saved = json.loads(row["snapshot_json"])
             if not isinstance(saved, dict):
                 raise ValueError
         except (TypeError, ValueError, RecursionError):

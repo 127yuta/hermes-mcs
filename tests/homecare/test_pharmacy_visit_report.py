@@ -477,3 +477,6 @@ def test_report_search_scopes_the_document_and_searches_only_displayed_values(wo
     fields = match.call_args.kwargs
     assert fields["document_id"] == doc["document_id"] and "report_id" not in fields
     assert RECORD["patient_specific"] in fields["text"] and "合成 医院" in fields["text"]
+    world.db.execute("DROP TRIGGER document_versions_append_only_update")
+    world.db.execute("UPDATE document_versions SET values_json='{}'")
+    results(None).assert_not_called()
