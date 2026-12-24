@@ -93,7 +93,11 @@ try {
   const map = panel.locator(".map-drawing:visible");
   await map.getByText(/OpenStreetMap contributors/).first().waitFor();
   await map.getByText(/地図を読み込んでいます/).waitFor({state: "hidden"});
-  assert((await map.innerText()).includes(version.map.edition));
+  // The published v1.5.1 board shows the ISO date. The next release includes the weekday in Japanese.
+  const edition = version.tag === "v1.5.1" ? version.map.edition : new Intl.DateTimeFormat("ja-JP", {
+    year: "numeric", month: "long", day: "numeric", weekday: "short", timeZone: "UTC",
+  }).format(new Date(version.map.edition));
+  assert.equal(await map.locator(".map-credit").getByText(/^Geofabrik/).innerText(), `Geofabrik · ${edition} 配布`);
   assert.doesNotMatch(await map.innerText(), /取得できません|背景道路なし|背景の線はありません/);
   await panel.locator("summary").first().click();
 
