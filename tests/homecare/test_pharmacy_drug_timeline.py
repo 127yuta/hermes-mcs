@@ -381,9 +381,9 @@ def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
     ids[None] = None
     for rx, shown in zip(result["prescriptions"], sample["prescriptions"]):
         assert {k: rx[k] for k in SHOWN_RX} == {k: shown[k] for k in SHOWN_RX}
-        for line, want in zip(rx["lines"], shown["lines"], strict=True):
-            assert {k: line[k] for k in SHOWN_LINE} == {k: want[k] for k in SHOWN_LINE}, line["drug_name"]
-            assert line["direction"]["form"] == want["direction"]["form"]
+        for got, want in zip(rx["lines"], shown["lines"], strict=True):
+            assert {k: got[k] for k in SHOWN_LINE} == {k: want[k] for k in SHOWN_LINE}, got["drug_name"]
+            assert got["direction"]["form"] == want["direction"]["form"]
     for row, want in zip(result["rows"], sample["rows"], strict=True):
         assert {k: v for k, v in row.items() if k != "items"} == {k: v for k, v in want.items() if k != "items"}
         for item, shown in zip(row["items"], want["items"], strict=True):
