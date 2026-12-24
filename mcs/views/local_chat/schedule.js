@@ -1594,7 +1594,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     }, {also: route.panel, current});
   };
   const controls = boardTools("時間表・予定追加", tools.box);
-  const openings = dayAvailability(date, () => who, tools.draft, signal);
+  const openings = dayAvailability(date, () => who, tools.draft, signal, (day, options) => changeScheduleDay(day, options));
   board.showAvailability = openings.show;
   const {people, owner, shortcuts, sync: markStaff, reveal} = dayStaffControls(staff, () => who, selectStaff, entriesBox);
   board.showSelectedStaff = reveal;

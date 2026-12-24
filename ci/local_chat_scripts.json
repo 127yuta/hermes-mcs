@@ -3095,9 +3095,6 @@
      "staffLabel",
      "staffOptionLabel"
     ],
-    "schedule.js": [
-     "changeScheduleDay"
-    ],
     "homecare.js": [
      "careScopeGuard",
      "dayLabel",
