@@ -506,20 +506,21 @@ class Validator(EvidenceChecks):
                     item["unverified"] = True
                 if (kind == "request" or kind not in _REQ_KINDS) and _adjacent_request_cancellation(self.body, assertion):
                     item["unverified"] = True
-                # Who is asked and who asks may stand in the quote or as the address line right before it (薬剤師さんへ: …).
+                # Who is asked and who asks may stand in the quote or as the address line right before it
+                # (薬剤師さんへ: …, 薬剤師さんへ。…).
                 lead = self.body[self.body.rfind("\n", 0, assertion[1]) + 1:
                                  locate_quote_span(self.body, item["evidence"], dashes=True)[0]]
                 recipient = item.get("to")
                 if recipient not in (None, "", "不明") and not re.search(
                         re.escape(recipient) + r"(?:さん|様)?(?:へ|に|宛|まで|[、,])", quote) and not re.fullmatch(
-                        r"\s*(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:より|から)[:：、,]?\s*)?"
-                        + re.escape(recipient) + r"(?:さん|様)?(?:へ|宛)[:：、,]?\s*", lead):
+                        r"\s*(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:より|から)[:：、,。]?\s*)?"
+                        + re.escape(recipient) + r"(?:さん|様)?(?:へ|宛)[:：、,。]?\s*", lead):
                     self.uncertain(item, "to", nullable=True)
                 sender = _clean_text(r.get("from"), 30)
                 if sender and sender != "不明":
                     if (re.search(re.escape(sender) + r"(?:さん|様)?(?:から|より|が|は)", quote)
-                            or re.fullmatch(r"\s*" + re.escape(sender) + r"(?:さん|様)?(?:より|から)[:：、,]?\s*"
-                                            r"(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:へ|宛)?[:：、,]\s*)?", lead)):
+                            or re.fullmatch(r"\s*" + re.escape(sender) + r"(?:さん|様)?(?:より|から)[:：、,。]?\s*"
+                                            r"(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:(?:へ|宛)[:：、,。]|[:：、,])\s*)?", lead)):
                         item["from"] = sender
                     else:
                         item["unverified"] = True

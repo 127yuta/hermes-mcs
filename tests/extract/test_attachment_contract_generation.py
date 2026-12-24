@@ -123,8 +123,8 @@ REVIEWED = {
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
     'extract_evidence_checks': '4f80cc82b3ba3682d2fef54a9c6bfc832e20421526c099d434df5ab53dc7ce88',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
-    # reads its address line.
-    'extract_field_validator': 'f121d0c01bd9391ef53b27415f756698604140e2f19a29d1a50bc41f04e15d3c',
+    # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
+    'extract_field_validator': '65c514150490dc88e47b857688f4c14193cb4d1d61d78dbab8e6b9b28707571e',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
