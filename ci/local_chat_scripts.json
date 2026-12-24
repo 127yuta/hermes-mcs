@@ -4004,6 +4004,38 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_prep.js",
+   "provides": [
+    "rxApplyPrep",
+    "rxPrepEditor"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxPrepHooks",
+     "rxRowAction",
+     "rxSelect"
+    ],
+    "pharmacy_history.js": [
+     "rxDoseTable"
+    ]
+   },
+   "needs_at_load": {
+    "pharmacy_rp_table.js": [
+     "rxPrepHooks",
+     "rxRowAction"
+    ]
+   }
+  },
+  {
    "name": "pharmacy_editor.js",
    "provides": [
     "RX_EP_ERRORS",
@@ -4015,6 +4047,7 @@
     "rxConfirmation",
     "rxConflictScope",
     "rxDoSourceKey",
+    "rxDrawMarks",
     "rxEqual",
     "rxForm",
     "rxMatchesReview",
@@ -4292,6 +4325,8 @@
     "rxCopyButtons",
     "rxDose",
     "rxDoseParts",
+    "rxDoseSlots",
+    "rxDoseTable",
     "rxDraftFrom",
     "rxEntry",
     "rxEntryInfo",
@@ -4377,6 +4412,10 @@
     ],
     "pharmacy_usage_presets.js": [
      "rxUsagePresetsEntry"
+    ],
+    "pharmacy_directions.js": [
+     "RX_EP_DUMMY",
+     "RX_EP_EDITION"
     ],
     "pharmacy_rp_table.js": [
      "rxPeriodText"

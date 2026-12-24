@@ -98,7 +98,7 @@ def _effective_many(db, patient_ids):
         return {}
     marks = ",".join("?" * len(ids))
     prescriptions = [dict(row) for row in db.execute(
-        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by "
+        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
         f"FROM pharmacy_prescriptions WHERE patient_id IN ({marks}) AND {_FORECAST} "
         "ORDER BY patient_id, issued_on, prescription_id", ids)]
     lines = {row["prescription_id"]: [] for row in prescriptions}
@@ -189,11 +189,8 @@ def _by_source(prescriptions):
 
     The key is the merge-resolved source record; rows whose source was never linked group under their entered
     spelling, marked so the reader can tell a confirmed link from a bare text."""
-    groups = {}
-    for row in prescriptions:
-        groups.setdefault(_source_group_key(row), []).append(row)
     out = []
-    for key, rows in sorted(groups.items()):
+    for key, rows in _source_groups(prescriptions):
         expected, basis = _next_detail(rows)
         if expected is None:
             continue
@@ -232,6 +229,13 @@ def _variance(prescriptions):
     median = statistics.median(gaps)
     return {"pairs": len(gaps), "median_gap": median,
             "label": "早く来ることが多い" if median < -1 else "遅く来ることが多い" if median > 1 else "だいたい見込みどおり"}
+
+
+def _source_groups(prescriptions):
+    groups = {}
+    for row in prescriptions:
+        groups.setdefault(_source_group_key(row), []).append(row)
+    return sorted(groups.items())
 
 
 def _source_group_key(row):
@@ -293,7 +297,7 @@ def _apply_adjustments(result, adjustments):
     return result
 
 
-def _with_width(prescriptions, adjustments=()):
+def _with_width(prescriptions, adjustments=(), *, split=True):
     """Keep live corrections even when the newest supply has no computable end."""
     expected, basis = _next_detail(prescriptions)
     live = _live_adjustments(adjustments, prescriptions) if adjustments else []
@@ -301,7 +305,7 @@ def _with_width(prescriptions, adjustments=()):
         return None
     stats = _variance(prescriptions) if expected is not None else None
     result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"] if basis else None,
-              "by_source": _by_source(prescriptions)}
+              "by_source": _by_source(prescriptions) if split else []}
     if stats:
         try:
             day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
@@ -319,8 +323,38 @@ def expected_with_width(db, patient_id):
 
 def expected_with_width_many(db, patient_ids):
     """The same reading for many patients in a constant number of queries, however many are asked for (#624)."""
+    return _read_many(db, patient_ids, _with_width)
+
+
+def _read_many(db, patient_ids, calculate):
     import pharmacy_supply  # deferred: adjustment writes use expected_after
     histories = _effective_many(db, patient_ids)
     adjustments = pharmacy_supply.uncancelled(db, histories)
-    return {patient_id: _with_width(rows, adjustments.get(patient_id, ()))
+    return {patient_id: calculate(rows, adjustments.get(patient_id, ()))
             for patient_id, rows in histories.items()}
+
+
+def _reception(prescriptions, adjustments):
+    """Keep the patient-wide reading intact. Calculate each source with only its own trend and corrections."""
+    readings = []
+    by_id = {row["prescription_id"]: row for row in prescriptions}
+    by_source = {}
+    for adjustment in adjustments:
+        if row := by_id.get(adjustment["basis_prescription_id"]):
+            by_source.setdefault(_source_group_key(row), []).append(adjustment)
+    for key, rows in _source_groups(prescriptions):
+        reading = _with_width(rows, by_source.get(key, ()), split=False)
+        if not reading or not reading["expected"]:
+            continue
+        correction = reading.get("human_adjustment")
+        owner = by_id[correction["basis_prescription_id"] if correction else reading["basis"]["prescription_id"]]
+        reading["source"] = {field: owner[field] for field in
+                             ("prescription_id", "version", "issued_on", "institution", "department")}
+        reading["source"]["effective_source_id"] = owner["_source_key"]
+        readings.append(reading)
+    return _with_width(prescriptions, adjustments, split=False), readings
+
+
+def reception_many(db, patient_ids):
+    """Read both office lists from the same batch, including patients whose latest source has no date."""
+    return _read_many(db, patient_ids, _reception)
