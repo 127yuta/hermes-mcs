@@ -31,7 +31,8 @@ DEFAULT_MONTHS = 6
 # pharmacy_prep.changes reads the newest events only; past this many the oldest in a long window may be cut.
 PREP_CHANGES = 100
 # Days and totals are read from the bar's length and the line itself; only how the drug is taken is marked.
-_NEUTRAL = ("days", "times", "total_quantity", "total_unit")
+# The comparison skips these fields; the lines it describes keep every value they record.
+IGNORED = ("days", "times", "total")
 
 
 def _shift(day, days):
@@ -146,15 +147,6 @@ def lanes(items):
     return items
 
 
-def _neutral(line):
-    copy = {**line, **dict.fromkeys(_NEUTRAL)}
-    dosage = line.get("dosage")
-    if isinstance(dosage, dict) and (line.get("direction") or {}).get("form") not in ("1", "2"):
-        # For every form but oral and as-needed the 201 amount is the total supplied, not a dose.
-        copy["dosage"] = {**dosage, "amount": "1"}
-    return copy
-
-
 def _part(course, wanted):
     """The lines of one drug with the preparation groups and mixes they belong to, numbered within the part.
 
@@ -174,9 +166,9 @@ def changes(previous, current):
     (old, old_groups, old_mixes), (new, new_groups, new_mixes) = previous, current
     if any(line.get("unreadable_direction") for line in old + new):
         return None
-    return pharmacy_copy.compare_lines([_neutral(line) for line in old], [_neutral(line) for line in new],
-                                       previous_mixes=old_mixes, current_mixes=new_mixes,
-                                       previous_groups=old_groups, current_groups=new_groups)
+    return pharmacy_copy.compare_details(old, new, previous_mixes=old_mixes, current_mixes=new_mixes,
+                                         previous_groups=old_groups, current_groups=new_groups,
+                                         ignored=IGNORED)["differences"]
 
 
 def _switches(items):

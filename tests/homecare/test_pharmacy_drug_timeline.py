@@ -404,3 +404,22 @@ def test_the_query_count_with_twenty_drugs_does_not_grow(world):
         day = f"2026-{7 + week // 2:02d}-{1 + 14 * (week % 2):02d}"
         _rx(db, actor, pid, day, *course(day))
     assert _queries(db, pid) == small
+
+
+# --- second review (#1425): the comparison reads the prescriptions as stored -------------------------------------
+
+def test_an_added_line_is_described_with_what_it_records_not_a_neutral_amount(world):
+    """Days and totals are skipped by the comparison, never rewritten: an added 30 g line says 30 g."""
+    db, actor, pid = world
+
+    def ointment(day, amount, usage, rp_no):
+        return line("合成軟膏A", rp_no, form="3", unit="g", amount=amount, usage=usage, drug_code=CODE_A,
+                    started_on=day)
+
+    _rx(db, actor, pid, "2026-09-01", ointment("2026-09-01", "10", "合成用法朝", 1))
+    _rx(db, actor, pid, "2026-09-15", ointment("2026-09-15", "10", "合成用法朝", 1),
+        ointment("2026-09-15", "30", "合成用法夕", 2))
+    items = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成軟膏A")["items"]
+    texts = [text for item in items for text in item["changes"] or []]
+    assert any("総量 30g" in text for text in texts), texts
+    assert not any("総量 1g" in text for text in texts), texts
