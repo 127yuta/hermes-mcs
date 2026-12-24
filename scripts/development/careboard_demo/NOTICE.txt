@@ -1,0 +1,13 @@
+ケアボード 体験版
+このサイトで、架空のデータを使った画面操作を試せます。
+実際の業務や診療には使用できません。ソフトウェアの再配布や再利用を許諾するものではありません。
+
+Pyodide 314.0.8 (MPL-2.0), unmodified runtime and source
+https://github.com/pyodide/pyodide/tree/314.0.8
+https://www.mozilla.org/MPL/2.0/
+CPython 3.14.2
+https://docs.python.org/3.14/license.html
+tzdata 2025.3 (Apache-2.0), licenses included in office.zip
+https://pypi.org/project/tzdata/2025.3/
+処方の用法と薬品除外一覧の出典・加工内容は配布データに記載しています。
+医薬品の検索候補は体験専用の架空の薬品です。
