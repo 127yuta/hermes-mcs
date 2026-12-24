@@ -3773,6 +3773,60 @@
      "documentStage",
      "documentTitle",
      "documentValueText"
+    ],
+    "document_delivery.js": [
+     "documentDelivery"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "document_delivery.js",
+   "provides": [
+    "DOCUMENT_CHANGED",
+    "DOCUMENT_PRINT_NOTE",
+    "documentBundlePrint",
+    "documentDelivery",
+    "documentFacts",
+    "documentPrint",
+    "documentPrinted",
+    "documentProvisionForm",
+    "documentProvisionRow",
+    "documentProvisions",
+    "documentVersionOf",
+    "outputBody"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "readProblem",
+     "reviewField",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "formProblems",
+     "guardForm",
+     "hasEditors"
+    ],
+    "homecare.js": [
+     "hc",
+     "longDay",
+     "recordActions",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "document_paper.js": [
+     "documentIsVersion",
+     "documentPaper",
+     "documentRecipientText",
+     "documentTitle"
+    ],
+    "document_editor.js": [
+     "documentProblem"
     ]
    },
    "needs_at_load": {}
@@ -3816,6 +3870,9 @@
      "EDITABLE_DOCUMENT",
      "documentEditor",
      "documentKinds"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
     ]
    },
    "needs_at_load": {}

@@ -47,6 +47,7 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
   const box = el("div", null, "patient-documents");
   const status = el("p", null, "hc-quiet", {role: "status"});
   const list = el("ul", null, "document-list"), detail = el("div", null, "document-detail");
+  const bundle = el("div", null, "document-bundle");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
   let shown = null;
@@ -90,6 +91,10 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
       return;
     }
     status.textContent = rows.length ? `${rows.length}件` : "";
+    // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
+    const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
+    bundle.replaceChildren(...(printable.length >= 2 && printable.length <= 30 ?
+      [documentBundlePrint(printable, {load: () => refresh()})] : []));
     list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
       shown = null;
@@ -98,7 +103,7 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
   }
   const made = documentId => refresh().then(() => {if (shown !== documentId) open(documentId);});
   const makers = documentMakers(patientId, visitId, made);
-  box.append(...(makers ? [makers] : []), status, list, detail);
+  box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   refresh();
   return {node: box, refresh};
 }

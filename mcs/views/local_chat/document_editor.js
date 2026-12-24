@@ -211,6 +211,10 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
     documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here});
   }
   nodes.push(action.box);
+  // A document confirmed at least once can be printed and handed over, also while its next version is being written.
+  if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
+    nodes.push(documentDelivery(record, {load: () => load()}));
+  }
   return {nodes, heading, save};
 }
 

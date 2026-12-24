@@ -542,6 +542,160 @@ async function checkEditorCorrectsAndWithdraws() {
   });
 }
 
+// ---------- Output and provision ----------
+// A harness around the output parts: reads answer by route, writes are recorded and answered by `h.write`, the
+// review answers with `h.review`, and the print sheet is captured instead of opened.
+async function withDelivery(test) {
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+    showPrintPreview: sandbox.showPrintPreview, showNotice: sandbox.showNotice};
+  const before = run("({patient: hc.patient, actor: hc.actor})");
+  const version = (overrides = {}) => synthetic({status: "confirmed", confirmed_version: 1, version: 3, current: true,
+    digest: "合成の確定の照合値", confirmed_by: 1, confirmed_at: 1781049600, reason: "", ...overrides});
+  const h = {posts: [], reviews: [], printed: [], version, review: () => true,
+    routes: {"hc/document-version": params => ({record: version({document_id: params.id})}),
+      "hc/document-provisions": () => ({provisions: [], methods: {hand: "手渡し", fax: "FAX"}, note_limit: 200})}};
+  sandbox.api = async (path, params) => {
+    if (!h.routes[path]) throw new Error(`unexpected read ${path}`);
+    return structuredClone(h.routes[path](params));
+  };
+  sandbox.hcPost = async (op, body, options = {}) => {
+    h.posts.push([op, JSON.parse(JSON.stringify(body))]);
+    const answer = await h.write(op, body);
+    if (options.verify && !options.verify(answer)) throw Object.assign(new Error("確認できません"), {code: "outcome_unknown", fields: []});
+    return answer;
+  };
+  sandbox.reviewAction = async review => {h.reviews.push(review); return h.review(review);};
+  sandbox.showPrintPreview = (title, trigger, ...papers) => {h.printed.push([title, papers]); return {};};
+  sandbox.showNotice = () => {};
+  run("hc.patient = 3; hc.actor = 1");
+  try {
+    await withMeta(() => test(h));
+  } finally {
+    Object.assign(sandbox, saved);
+    sandbox.savedState = before;
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; changedEditors.clear(); syncUnloadGuard()");
+  }
+}
+
+// 「印刷内容を確認」 shows the latest confirmed version whole, records its output and opens the paper of exactly the
+// version recorded, as a confirmed version even while the document is being corrected. A changed version prints nothing.
+async function checkDocumentPrintRecordsThenOpens() {
+  await withDelivery(async h => {
+    const shown = synthetic({status: "correcting", confirmed_version: 1, version: 4});
+    h.routes["hc/document-version"] = () => ({record: h.version({status: "correcting", version: 4})});
+    h.write = async (op, body) => ({record: {...h.version({status: "correcting", version: 4}), output_id: 7}});
+    const box = run("documentPrint")(shown, {load: () => {}});
+    document.body.append(box);
+    await button(box, "印刷内容を確認").onclick();
+    await settle();
+    assert.deepEqual(Array.from(h.reviews[0].fields, ([label, value]) => `${label}|${value}`),
+      ["患者|合成 花子", "文書|合成の記録書", "版|確定 第1版"]);
+    assert.equal(h.reviews[0].controls[0].className, "care-paper");
+    assert.match(h.reviews[0].description, /印刷を取り消しても記録は残ります[\s\S]*PDF に保存/);
+    assert.deepEqual(h.posts, [["document.output", {id: 12, confirmed_version: 1, expected_version: 4,
+      expected_digest: "合成の確定の照合値"}]]);
+    const [[title, [paper]]] = h.printed;
+    assert.equal(title, "合成の記録書");
+    assert.equal(paper.querySelector("thead").querySelector("th").textContent, "合成 花子　文書 12・確定 第1版");
+    assert.equal(find(paper, node => node.className === "draft-watermark"), null);
+
+    // The answer names another version: nothing opens, and the screen asks to read again.
+    h.write = async () => ({record: {...h.version({digest: "合成の別の照合値"}), output_id: 8}});
+    await button(box, "印刷内容を確認").onclick();
+    await settle();
+    assert.equal(h.printed.length, 1);
+    // A version that is no longer the latest is not offered for printing.
+    h.routes["hc/document-version"] = () => ({record: h.version({current: false})});
+    const posts = h.posts.length;
+    const fresh = run("documentPrint")(shown, {load: () => {}});
+    document.body.append(fresh);
+    await button(fresh, "印刷内容を確認").onclick();
+    await settle();
+    assert.equal(h.posts.length, posts);
+    assert.match(content(fresh), /表示の後に文書が変わりました/);
+    box.remove(); fresh.remove();
+  });
+}
+
+// Confirmed documents print together: one request carries every version seen, and each gets its own paper.
+async function checkDocumentBundlePrint() {
+  await withDelivery(async h => {
+    const rows = [summary({status: "confirmed", confirmed_version: 1, version: 3}),
+      summary({document_id: 13, status: "confirmed", confirmed_version: 2, version: 5})];
+    h.routes["hc/document-version"] = params => ({record: h.version({document_id: params.id,
+      confirmed_version: params.id === 13 ? 2 : 1, version: params.id === 13 ? 5 : 3})});
+    h.write = async (op, body) => ({records: body.documents.map(entry => ({...h.version({document_id: entry.id,
+      confirmed_version: entry.confirmed_version, version: entry.expected_version}), output_id: entry.id + 100}))});
+    const box = run("documentBundlePrint")(rows, {load: () => {}});
+    document.body.append(box);
+    await button(box, "確定した2件をまとめて印刷").onclick();
+    await settle();
+    assert.deepEqual(h.posts, [["document.output-bundle", {documents: [
+      {id: 12, confirmed_version: 1, expected_version: 3, expected_digest: "合成の確定の照合値"},
+      {id: 13, confirmed_version: 2, expected_version: 5, expected_digest: "合成の確定の照合値"}]}]]);
+    const [[, papers]] = h.printed;
+    assert.deepEqual(Array.from(papers, paper => paper.querySelector("thead").querySelector("th").textContent),
+      ["合成 花子　文書 12・確定 第1版", "合成 花子　文書 13・確定 第2版"]);
+    box.remove();
+  });
+}
+
+// Provisions list each record by day, method name and version; a wrong one is reversed. Recording asks for the method
+// and a day up to today, and sends the confirmed version shown.
+async function checkDocumentProvisions() {
+  await withDelivery(async h => {
+    const recipient = {organization: "合成 居宅", contact: "合成 担当", contact_role: "ケアマネジャー"};
+    const record = synthetic({status: "confirmed", confirmed_version: 1, version: 3,
+      header: {patient: {name: "合成 花子"}, recipient}});
+    h.routes["hc/document-provisions"] = () => ({methods: {hand: "手渡し", fax: "FAX"}, note_limit: 200, provisions: [
+      {provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "",
+        reverses: null, reversed: true, superseded: false},
+      {provision_id: 2, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "記録 1 の打ち消し",
+        reverses: 1, reversed: false, superseded: false},
+      {provision_id: 3, document_id: 12, confirmed_version: 1, method: "hand", provided_on: "2026-06-12", note: "合成のメモ",
+        reverses: null, reversed: false, superseded: false}]});
+    const box = run("documentProvisions")(record);
+    document.body.append(box);
+    await settle();
+    const items = findAll(box, node => node.className === "document-provision");
+    assert.equal(items.length, 3);
+    assert.match(content(items[0]), /FAX ・ 確定 第1版[\s\S]*打ち消し済み/);
+    assert.match(content(items[1]), /打ち消しの記録/);
+    assert.equal(button(items[0], "この記録を打ち消す"), null);
+    h.write = async () => ({record: {}});
+    await button(items[2], "この記録を打ち消す").onclick();
+    await settle();
+    assert.deepEqual(h.posts.at(-1), ["document.provision-reverse", {id: 3}]);
+
+    const form = find(box, node => node.tagName === "form");
+    const method = find(form, node => node.name === "method");
+    assert.deepEqual(Array.from(method.children, option => option.textContent), ["方法を選ぶ", "手渡し", "FAX"]);
+    const posts = h.posts.length;
+    form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, posts, "a method is required");
+    assert.equal(method["aria-invalid"], "true");
+    method.value = "fax";
+    find(form, node => node.name === "note").value = "  合成の備考  ";
+    form.onsubmit({preventDefault() {}});
+    await settle();
+    const [op, body] = h.posts.at(-1);
+    assert.equal(op, "document.provided");
+    assert.deepEqual({...body, values: {...body.values, provided_on: "today"}}, {id: 12, confirmed_version: 1,
+      expected_version: 3, values: {method: "fax", provided_on: "today", note: "合成の備考"}});
+    assert.ok(h.reviews.at(-1).fields.some(([label, value]) => label === "宛先" && value === "合成 居宅（合成 担当・ケアマネジャー）"));
+    box.remove();
+
+    // Without a recipient there is nothing to hand over.
+    const bare = run("documentProvisions")(synthetic({status: "confirmed", confirmed_version: 1, version: 3}));
+    document.body.append(bare);
+    await settle();
+    assert.equal(find(bare, node => node.tagName === "form"), null);
+    assert.match(content(bare), /宛先の無い文書は、提供の記録を残せません/);
+    bare.remove();
+  });
+}
+
 // ---------- A patient's documents ----------
 function summary(overrides = {}) {
   return {document_id: 12, patient_id: 3, kind: KIND, schema_version: 1, visit_id: 40, period: null, recipient: null,
@@ -716,4 +870,7 @@ module.exports = [
   direct(checkDocumentListDropsLateAnswers),
   direct(checkDocumentMakersFollowTheOpener),
   whenPharmacy(direct(checkOldReportEntryStepsAside)),
+  direct(checkDocumentPrintRecordsThenOpens),
+  direct(checkDocumentBundlePrint),
+  direct(checkDocumentProvisions),
 ];
