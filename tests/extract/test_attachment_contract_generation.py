@@ -150,7 +150,7 @@ REVIEWED = {
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: check the address, preceding condition and action separately.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': 'f304961029b881c2285f1e2c99b0ce49949a164cf058bff6e1a47d197b2705f9',
+    'extract_request_grounding': '0d017632658a8c6ceb3496439824007d1b2f11d29a9c4f9edd26f9896033488e',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',

@@ -115,6 +115,10 @@ def request_recipient_supported(recipient, lead, quote, kind):
     """Bind a recipient to the request itself, falling back to its immediately preceding address."""
     name = re.escape(recipient) + r"(?:さん|様)?"
     sentence = lead[_request_start(lead, len(lead)):] + quote
+    # Look at the whole prefix, including text outside a short evidence quote.
+    # The person contacted during a visit is not the addressee of the instruction.
+    if kind == "request" and (visit := re.match(rf"\s*({clinical_scope.STAFF_PERSON}は{_VISIT})", sentence)):
+        return addressed_visit(visit[1], recipient)
     address = _STAFF_ADDRESS.match(sentence)
     if address:
         if not re.fullmatch(name, address["role"]):
@@ -128,8 +132,6 @@ def request_recipient_supported(recipient, lead, quote, kind):
         return True
     if re.search(r"(?:さん|様|先生|師|医|員|長|者|方)(?:へ|宛)", quote):
         return False
-    if kind == "request" and (visit := re.match(rf".{{1,30}}?は{_VISIT}", quote)):
-        return addressed_visit(visit[0], recipient)
     prefix = r"\s*(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:より|から)[:：、,。]?\s*)?"
     ending = r"(?:へ|宛)[:：、,。]?\s*"
     if kind == "question":
@@ -141,6 +143,7 @@ _REQUEST_CONDITION = re.compile(
     rf"(?:{clinical_scope.CONDITION_TIME}|の際)"
     r"(?:以外|を除き|に限らず|に限り|に限って|でなければ|ではなく|でも)?(?=は|には|に|[、,，\s]|$)"
     rf"|{clinical_scope.CONDITION_LINK}")
+_PRIOR_ACTION = re.compile(r"(?:連絡|報告|相談|確認|測定|記録|訪問|対応|実施)し(?:て)?[、,，]\s*")
 
 
 def request_condition_covered(body, assertion, inner):
@@ -158,9 +161,17 @@ def request_condition_covered(body, assertion, inner):
         return True
     if inner is None:
         return False
+    # A separate instruction ends the preceding condition only if another
+    # qualifier follows it. A comma, an omitted negative or a number never does.
+    last = first
+    for following in markers:
+        if following.end() <= start:
+            for action in _PRIOR_ACTION.finditer(body, last.end(), following.start()):
+                left, first = action.end(), following
+        last = following
     offset = right - len(quote)
     begin, end = offset + inner[0], offset + inner[1]
-    if begin >= first.start() or end < first.end() or any(end < m.end() for m in markers):
+    if not left <= begin < first.start() or end < last.end():
         return False
     # A comma can join a threshold to the following condition (38度以上、かつ…).
     # Only an independent header can be left out before the first condition.

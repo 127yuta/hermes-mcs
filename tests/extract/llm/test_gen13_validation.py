@@ -366,6 +366,38 @@ def test_a_partial_condition_cannot_skip_a_comparison_before_a_comma(link, addre
             assert extract_validation.validate(copy.deepcopy(result), body) == result
 
 
+@pytest.mark.parametrize(("prefix", "own", "action", "independent"), [
+    ("発熱の場合は医師へ連絡し、", "平常の場合", "血圧を測定", True),
+    ("発熱したら検温を実施して、", "息苦しい場合", "医師に連絡", True),
+    ("発熱がなく、", "血圧が160を超えたら", "訪問", False),
+    ("発熱したら、", "息苦しい場合", "訪問", False),
+    ("体温が38度以上、かつ", "咳が出たら", "訪問", False),
+])
+def test_a_second_condition_needs_a_separate_action_to_stand_alone(prefix, own, action, independent):
+    tail = ("は" if own.endswith("場合") else "") + action + "してください。"
+    body = prefix + own + tail
+    for quote in (body, own + tail):
+        claim = dict(kind="request", action=action, evidence=quote, condition=own)
+        item, = extract_validation.validate({"requests": [claim]}, body)["requests"]
+        assert (not item.get("unverified")) is independent
+    if not independent:
+        claim.update(evidence=body, condition=prefix + own)
+        item, = extract_validation.validate({"requests": [claim]}, body)["requests"]
+        assert not item.get("unverified")
+
+
+@pytest.mark.parametrize("recipient", ["看護師", "医師"])
+def test_a_visit_request_addresses_the_professional_making_the_visit(recipient):
+    body = "看護師は明日の訪問で医師に連絡してください。"
+    for quote in (body, "医師に連絡してください", "連絡してください"):
+        claim = dict(kind="request", action="連絡", evidence=quote, to=recipient)
+        result = extract_validation.validate({"requests": [claim]}, body)
+        item, = result["requests"]
+        assert (not item.get("unverified")) is (recipient == "看護師")
+        assert item["to"] == (recipient if recipient == "看護師" else None)
+        assert not any(result.get(key) for key in LOSS_COUNTERS)
+
+
 @pytest.mark.parametrize(("header", "claims", "verified"), [
     ("薬剤師さんへ", {"to": "薬剤師"}, True),
     ("看護師より", {"from": "看護師"}, True),
