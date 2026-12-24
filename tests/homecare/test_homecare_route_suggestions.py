@@ -11,6 +11,7 @@ import homecare_meetings as meetings
 import homecare_notices as notices
 import homecare_preferences as preferences
 import homecare_records as records
+import homecare_roads as roads
 import homecare_route_candidates as candidates
 import homecare_schedule as schedule
 import homecare_stats as stats
@@ -24,7 +25,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as reports
 import pharmacy_supply as supply
 from rx_testkit import line
-from test_homecare_visit_map import DAY, EAST, NORTH, VisitMapCase
+from test_homecare_visit_map import BRANCH, DAY, EAST, NORTH, VisitMapCase, synthetic_region
 
 
 class SuggestionTest(VisitMapCase):
@@ -215,6 +216,33 @@ class SuggestionTest(VisitMapCase):
         plan = self.preview(buffer=5)
         self.assertEqual((plan["placed"], plan["blocked"]), (1, False))
         self.assertTrue(plan["break_info"]["after_return"])
+
+    def test_compare_lunch_only_after_restoring_each_routes_missed_bookings(self):
+        # With lunch on return, EAST and both BRANCH visits appear to fit. Restoring the
+        # missed NORTH bookings blocks that drive. Lunch at noon keeps both NORTH visits.
+        minutes = [(0, 1, 10), (0, 2, 10), (0, 3, 30), (1, 0, 40), (2, 0, 5), (3, 0, 5),
+                   (1, 2, 45), (1, 3, 40), (2, 3, 35)]
+        edges = [[a, b, t * 60, t * 450] for a, b, t in minutes]
+        self.settings.region = roads.Region(dict(synthetic_region(), edges=edges), "synthetic")
+        schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "09:30", "end_time": "12:00", "title": "合成会議"},
+                        actor=self.actor)
+        bookings = [(EAST, "13:00"), (NORTH, "13:25"), (NORTH, "13:50"), (BRANCH, "14:10"), (BRANCH, "14:25")]
+        for i, (point, start) in enumerate(bookings):
+            pid = records.create(self.db, "patient", {"name": f"合成 {i}", "address": f"合成地点{i}", "phone": "000"},
+                                 actor=self.actor, registry=self.registry)["patient_id"]
+            links.link(self.db, pid, 13 + i, actor=self.actor)
+            self.save(pid, point)
+            vid = self.visit(pid, start, minutes=10)
+            visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        with patch.object(homecare_local_route, "_matrix", wraps=homecare_local_route._matrix) as matrix:
+            trial, suggestion = self.plan(), self.preview(buffer=0)
+        self.assertEqual(matrix.call_count, 2, "each request builds the directed matrix only once")
+        for plan in (trial, suggestion):
+            self.assertEqual([s["arrival"] for s in plan["stops"]], ["13:25", "13:50"])
+            self.assertEqual(plan["break_info"]["start"], "12:00")
+            self.assertEqual(len(plan["excluded"]), 3)
+        self.assertTrue(suggestion["blocked"])
 
     def test_visit_without_a_time_never_pushes_lunch_past_the_afternoon(self):
         self.save(self.a, EAST)

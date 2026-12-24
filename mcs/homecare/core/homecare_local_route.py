@@ -351,6 +351,21 @@ def _conflict(data, job, taken):
 
 def calculate(data, settings, options, deadline):
     """Order the stops (or keep the given order), and account for every visit left out."""
+    matrix = _matrix(data, settings, options["mode"], options["jobs"], deadline)
+    plan = _fit_route(data, options, matrix, deadline, late=False)
+    if (options["automatic_break"] and data["lunch_fallback"] == "shift_return"
+            and (plan is None or plan.missed_booking)):
+        # Compare complete plans. Restoring a dropped booking's slot can invalidate later drives.
+        other = _fit_route(data, options, matrix, deadline, late=True)
+        if other and (plan is None or other.booked > plan.booked and other.confirmed >= plan.confirmed):
+            plan = other
+    if plan is None:
+        raise ValueError("route_failed")
+    return _report(data, options, matrix, plan.trip, plan.busy, plan.excluded)
+
+
+def _fit_route(data, options, matrix, deadline, *, late):
+    """Refit a single lunch policy to completion, keeping its exclusions and reserved slots private."""
     base, manual = data["office"], options["minutes"]
     excluded, reserved, jobs = list(data["excluded"]), [], []
 
@@ -359,25 +374,17 @@ def calculate(data, settings, options, deadline):
         if job["start_time"]:
             reserved.append(job)
 
-    def drive(order, busy, late):
+    def drive(order, busy, *, allow_late=late):
         def run(rest, lunch):
             return _itinerary(data, options, deadline, matrix, order, busy, rest, lunch)
 
         if not options["automatic_break"] or not order:
             return run(options["rest"], options["lunch"])
-        return _with_lunch(data, options, matrix, order, busy, run, late)
-
-    def arrange(busy, late):
-        """Order the remaining stops, or keep the given order. ``late`` also tries lunch after the last return."""
-        order = jobs
-        if not options["fixed"]:
-            order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy, late), options["start"]))
-        trip = drive(order, busy, late)
-        return order, trip, sum(stop.job["visits"] for stop in trip.stops if stop.job["start_time"]) if trip else -1
+        return _with_lunch(data, options, matrix, order, busy, run, allow_late)
 
     def alone(job):
         """Blame the other appointments only for a visit that would fit on an otherwise free day."""
-        trip = drive([job], data["busy"], True)
+        trip = drive([job], data["busy"], allow_late=True)
         if trip is None:
             return "return_limit", False
         if trip.missed:
@@ -386,7 +393,6 @@ def calculate(data, settings, options, deadline):
 
     for job in options["held"]:
         drop(job, "held")
-    matrix = _matrix(data, settings, options["mode"], options["jobs"], deadline)
     for job in options["jobs"]:
         if options["mode"] == "manual":
             reason = "travel_required" if manual is None else None
@@ -400,20 +406,18 @@ def calculate(data, settings, options, deadline):
     # A timed appointment can drop out after checking the road or the arrival window.
     # Reserve its original slot and refit the remaining route, reusing the same road matrix.
     # Each repeat removes at least one stop. Manual plans are all-or-nothing.
+    bookings = sum(job["visits"] for job in jobs if job["start_time"])
     while True:
         busy = data["busy"] + [span for job in reserved for span in [_slot(job), *job["worked"]]]
         missed = {}
-        order, trip, kept = arrange(busy, False)
-        if options["automatic_break"] and kept < sum(job["visits"] for job in jobs if job["start_time"]):
-            # Lunch waits for the last return only when that saves a booked visit.
-            waiting = arrange(busy, True)
-            if waiting[2] > kept:
-                order, trip, kept = waiting
+        order = jobs
         if not options["fixed"]:
+            order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy), options["start"]))
             chosen = {job["id"] for job in order}
             missed = {job["id"]: alone(job) for job in jobs if job["id"] not in chosen}
+        trip = drive(order, busy)
         if trip is None:
-            raise ValueError("route_failed")
+            return None
         if trip.missed:
             count = len(trip.stops)
             missed = {job["id"]: ("previous_stop", True) for job in order[count:]}
@@ -422,7 +426,7 @@ def calculate(data, settings, options, deadline):
                 # The return duration supplied by the user belongs to the final selected
                 # stop, never to a different prefix. No partial timetable is authoritative.
                 missed.update((job["id"], ("missing_return", True)) for job in order[:count])
-                trip = drive([], busy, False)
+                trip = drive([], busy)
         lost = [job for job in jobs if job["id"] in missed]
         final = not trip.stops or not any(job["start_time"] for job in lost)
         taken = [(s.job, s.arrived, s.leave) for s in trip.stops]
@@ -440,7 +444,12 @@ def calculate(data, settings, options, deadline):
                     # An untimed visit that dropped out has no time to show, so it is not named.
                     start = shown.get(clash["id"], clash["start_time"])
                     row["conflict"] = {"type": "visit", "name": clash["name"], "start_time": start} if start else None
-            return _report(data, options, matrix, trip, busy, excluded)
+            booked = sum(s.job["visits"] for s in trip.stops if s.job["start_time"])
+            # A shared stop is locked even if only one of the residents was promised a time.
+            confirmed = sum(bool(data["sources"][vid]["time_confirmed"])
+                            for stop in trip.stops for vid in stop.job["visit_ids"])
+            return SimpleNamespace(trip=trip, busy=busy, excluded=excluded, booked=booked,
+                                   confirmed=confirmed, missed_booking=booked < bookings)
         jobs = [job for job in jobs if job["id"] not in missed or not job["start_time"]]
 
 
