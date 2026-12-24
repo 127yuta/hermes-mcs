@@ -13,9 +13,9 @@ import extract_llm
 import inference_dependency_loss
 import initial_import_state
 from measurement_timeline import ambiguous_patient_context
-from clinical_scope import source_assertion_span, source_axes
+from clinical_scope import source_assertion_span, source_axes, vital_evidence_span
 from clinical_measurements import (
-    _MAX_BODY_BYTES, _SENTENCE, _UNCERTAIN, _bounded_text,
+    _MAX_BODY_BYTES, _UNCERTAIN, _bounded_text,
     _correction_candidate, _readings, _vital_matches, _vital_unit,
     measurement_retracted, measurement_sentence, vital_asserted,
     uncertain_vital_tail as uncertain_vital_tail, unretracted_vitals as unretracted_vitals,
@@ -123,9 +123,7 @@ def _vitals(message, doc, ref, verified, *, patient_name=None):
         matches, uncertain = _readings(folded, key, _vital_matches(folded, key, value), patient_name=patient_name)
         match = matches[0] if len(matches) == 1 else None
         if match:
-            left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)
-            right = _SENTENCE.search(body, match.end())
-            span = (left, right.end() if right else len(body))
+            span = vital_evidence_span(folded, *match.span())
             quote = body[slice(*span)]
             subject, period = source_axes(folded, *match.span(), patient_name=patient_name, dated_vital=True)
             date_value = clinical_dates.measurement_day(quote)

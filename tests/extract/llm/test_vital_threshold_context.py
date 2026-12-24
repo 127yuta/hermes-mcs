@@ -31,11 +31,15 @@ def test_readings_within_thresholds_do_not_lookup_the_name_or_scan_the_body(monk
     assert out == {"vitals": values, "urgency": "routine"}
 
 
-@pytest.mark.parametrize("batch_k,mode", [(0, "high"), (2, "high"), (2, "flag"), (2, "off")])
-def test_named_measurement_checks_only_its_own_registration_after_inference(tmp_path, monkeypatch, batch_k, mode):
+@pytest.mark.parametrize("batch_k,mode,suffix", [
+    (0, "high", ""), (2, "high", ""), (2, "flag", ""), (2, "off", ""),
+    (0, "high", "妻のＳｐＯ２ ８８％は未確認です。"),
+    (2, "high", "妻のＳｐＯ２ ８８％は未確認です。"),
+])
+def test_named_measurement_checks_only_its_own_registration_after_inference(tmp_path, monkeypatch, batch_k, mode, suffix):
     import clinical_urgency
 
-    body = "合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。"
+    body = "合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。" + suffix
     policy = extract_validation.vital_threshold_policy({"vital_urgency": {"mode": mode}})
     prompts = []
 
@@ -68,6 +72,7 @@ def test_named_measurement_checks_only_its_own_registration_after_inference(tmp_
             if mid == 1 and mode != "off":
                 flag, = value["vital_flags"]
                 assert flag["key"] == "spo2" and flag["evidence"] in body and "８８％" in flag["evidence"]
+                assert "妻" not in flag["evidence"]
             else:
                 assert "vital_flags" not in value
     finally:
