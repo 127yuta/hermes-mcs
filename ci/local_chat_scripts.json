@@ -4822,6 +4822,7 @@
    "name": "pharmacy_defaults.js",
    "provides": [
     "rxDefaultBar",
+    "rxDefaultCopy",
     "rxDefaultForm",
     "rxDefaultPlan",
     "rxDefaultText",
@@ -4837,12 +4838,19 @@
      "api"
     ],
     "record_forms.js": [
-     "guardForm"
+     "canWriteNonclinical",
+     "guardForm",
+     "hasEditors",
+     "preserveEditors"
     ],
     "homecare.js": [
      "adder",
+     "hc",
+     "patientWriteGuard",
      "recordActions",
+     "refreshAfterWrite",
      "registerSection",
+     "scopeAllowsPatient",
      "siteToday"
     ],
     "pharmacy_lines.js": [

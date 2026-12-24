@@ -1213,8 +1213,10 @@ function showPatientTimeline(patientId, room, current, first) {
 async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false, answer = null) {
   const params = {patient: patientId};
   // A dated visit opens its own day. Only the unfiltered history can reuse the bundled page.
-  if (tab === "edit") params.register = "1";
-  else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
+  if (tab === "edit") {
+    params.register = "1";
+    if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
+  } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
