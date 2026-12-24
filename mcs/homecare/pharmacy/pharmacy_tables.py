@@ -56,6 +56,8 @@ TABLES = {
     "pharmacy_visit_episodes": Table(MUTABLE_ROOT, audit="audited as pharmacy.episode.*"),
     "pharmacy_episode_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
+    # Removing keeps the row (removed_at); choosing the same text again clears it (#1429).
+    "pharmacy_read_usage_mappings": Table(MUTABLE_ROOT, audit="audited as pharmacy.read-mapping.*"),
 }
 
 # The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
@@ -84,6 +86,6 @@ BACKUP_UNCOUNTED = frozenset({
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
     "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
     "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
-    "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
-    "pharmacy_visit_tasks",
+    "pharmacy_read_usage_mappings", "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions",
+    "pharmacy_visit_records", "pharmacy_visit_tasks",
 })

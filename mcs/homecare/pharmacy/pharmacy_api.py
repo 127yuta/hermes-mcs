@@ -11,6 +11,7 @@ import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
 import pharmacy_rx_products as rx_products
 import pharmacy_prescriptions as prescriptions
+import pharmacy_read_mappings as read_mappings
 import pharmacy_sources as sources
 import pharmacy_staff
 import pharmacy_supply
@@ -391,6 +392,13 @@ def _read_adopted_drugs(db, params, ctx):
     return adopted.listing(db, drug_search.config())
 
 
+def _read_read_mappings(db, params, ctx):
+    # The texts come from patients' codes: only the whole office sees the office's list.
+    if ctx.allowed is not None:
+        raise ValueError("project_not_allowed")
+    return read_mappings.listing(db)
+
+
 def _read_usage_presets(db, params, ctx):
     return usage_presets.listing(db, patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))
 
@@ -658,6 +666,7 @@ READS = {
     "drug-search": homecare_registry.read(_read_drug_search, subject="reference"),
     "adopted-drugs": homecare_registry.read(_read_adopted_drugs, subject="reference"),
     "usage-presets": homecare_registry.read(_read_usage_presets, subject="reference"),
+    "read-mappings": homecare_registry.read(_read_read_mappings, subject="office"),
     "usage-candidates": homecare_registry.read(_read_usage_candidates, subject="patient"),
     "cooperation/enrollment": homecare_registry.read(_read_cooperation_enrollment, subject="patient"),
     "cooperation/enrollments": homecare_registry.read(_read_cooperation_enrollments, subject="office"),
@@ -751,7 +760,7 @@ _WRITE_ROW_REFS = {
 # Writes that rewrite rows across the whole office whatever patient they started from: a source merge
 # or backfill rewrites the prescriptions of every patient, in scope or not. They cannot be partial,
 # so a restricted launch refuses them entirely — the same answer as the office-wide copy-out documents.
-_OFFICE_WIDE_WRITES = frozenset({"source.merge", "source.unmerge", "source.backfill"})
+_OFFICE_WIDE_WRITES = frozenset({"source.merge", "source.unmerge", "source.backfill", "read-mapping.remove"})
 
 
 def _require_write_scope(db, op, body, allowed):
@@ -1170,6 +1179,11 @@ def _write_adopted_drug_import(db, body, op, ctx):
                                            actor=ctx.actor)}
 
 
+def _write_read_mapping_remove(db, body, op, ctx):
+    return {"record": read_mappings.remove(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                           actor=ctx.actor)}
+
+
 def _usage_preset_values(body):
     return {key: value for key, value in body.items() if key not in ("actor", "id", "expected_version")}
 
@@ -1311,6 +1325,7 @@ WRITES = {
     "usage-preset.create": homecare_registry.write(_write_usage_preset_create, level="nonclinical_write"),
     "usage-preset.update": homecare_registry.write(_write_usage_preset_update, level="nonclinical_write"),
     "usage-preset.remove": homecare_registry.write(_write_usage_preset_remove, level="nonclinical_write"),
+    "read-mapping.remove": homecare_registry.write(_write_read_mapping_remove, level="nonclinical_write"),
     "usage-preset.restore": homecare_registry.write(_write_usage_preset_restore, level="nonclinical_write"),
     "usage-preset.reorder": homecare_registry.write(_write_usage_preset_reorder, level="nonclinical_write"),
     "usage-preset.preview": homecare_registry.write(_usage_preset_preview, actor="none", transactional=False,

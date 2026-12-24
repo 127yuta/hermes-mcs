@@ -62,6 +62,7 @@ _KIND_NOUNS = {
     "visit_round": "巡回", "pharmacy": "薬局の記録",
     # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
     "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
+    "pharmacy.read-mapping": "読み取りの用法の対応",
 }
 _KIND_VERBS = {
     "create": "登録", "update": "変更", "end": "終了", "start": "開始", "confirm": "確定", "revise": "改訂",
