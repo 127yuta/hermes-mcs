@@ -3912,6 +3912,7 @@
     "documentLine",
     "documentLines",
     "documentOfficeLines",
+    "documentOwnTitle",
     "documentPaper",
     "documentPaperTitle",
     "documentPatientLines",
@@ -3981,11 +3982,13 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "WRITE_GUARD_MOVED",
      "confirmPatientDifferences",
      "focusOperator",
      "hc",
      "hcPost",
      "patientDifferences",
+     "patientWriteGuard",
      "qualificationLabel",
      "recordActions",
      "scopeAllowsPatient",
@@ -4035,10 +4038,13 @@
    "name": "document_delivery.js",
    "provides": [
     "DOCUMENT_CHANGED",
+    "DOCUMENT_EARLIER_NOTE",
     "DOCUMENT_PRINT_NOTE",
     "DOCUMENT_VERSION_MOVED",
     "documentBundlePrint",
     "documentDelivery",
+    "documentEarlierVersion",
+    "documentEarlierVersions",
     "documentFacts",
     "documentPrint",
     "documentPrinted",
@@ -4052,6 +4058,7 @@
     "ui_kit.js": [
      "chip",
      "el",
+     "fmt",
      "readProblem",
      "reviewField",
      "sectionRuntime"

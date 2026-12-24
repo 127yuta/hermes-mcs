@@ -294,6 +294,21 @@ def test_a_provision_of_an_earlier_version_is_shown_as_superseded(world):
     assert not provide(db, actor, second, 2)["superseded"]
 
 
+def test_each_provision_names_the_recipient_of_the_version_it_handed_over(world):
+    db, actor, _visit, _note, letter = world
+    provide(db, actor, letter)
+    first = documents.version(db, REGISTRY, letter["document_id"], 1)["header"]["recipient"]
+    assert first and first["organization"]
+    # 事業所の名前を後から直すと、次の確定版の見出しだけが新しい名前になる。前の版への記録は前の名前のまま。
+    db.execute("UPDATE organizations SET name=? WHERE organization_id=?",
+               ("合成 改名後の居宅", letter["recipient"]["organization_id"]))
+    second = confirm_again(db, actor, letter, "合成の追記")
+    provide(db, actor, second, 2, method="hand")
+    rows = delivery.provisions(db, letter["document_id"])
+    assert [row["recipient"]["organization"] for row in rows] == [first["organization"], "合成 改名後の居宅"]
+    assert rows[0]["recipient"] == first
+
+
 def test_a_provision_whose_audit_fails_is_undone(world):
     db, actor, _visit, _note, letter = world
     record = provide(db, actor, letter)
