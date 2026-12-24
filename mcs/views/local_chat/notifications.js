@@ -929,7 +929,7 @@ function startNotificationCenter() {
     notifState.snoozedTotal = 0;
     notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
-    closeNotifDrawer();
+    dismissNotifDrawer();
     updateBellBadge();
     return;
   }
@@ -948,7 +948,7 @@ function startNotificationCenter() {
     notifState.snoozedTotal = 0;
     notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
-    if (hadPreviousActor && notifState.open) closeNotifDrawer(false);
+    if (hadPreviousActor && notifState.open) dismissNotifDrawer();
   }
   updateBellBadge();
   pollNotifications({force: true});
@@ -1280,7 +1280,8 @@ async function toggleItemBookmark(itemType, itemId) {
 async function openNotificationTarget(item) {
   const actor = hc.actor;
   if (item.recipient_staff_id !== actor) return;
-  closeNotifDrawer();
+  const closing = closeNotifDrawer();
+  if (closing && (await closing === false || hc.actor !== actor)) return;
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openNotificationTarget(item));
   let opened = false;
   try {
@@ -1653,6 +1654,14 @@ async function notificationFeedback(item, button, status, {onApplied = null} = {
   }
 }
 
+function leaveNotificationPrefs(panel, proceed) {
+  const form = panel?.querySelector(".notif-prefs-form");
+  if (!form || !hasEditors(form)) return proceed();
+  const actor = hc.actor;
+  return leaveEditors(form, proceed, {closing: true,
+    current: () => actor === hc.actor && panel.querySelector(".notif-prefs-form") === form});
+}
+
 function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
   const box = el("section", null, "notif-prefs-box", el("h3", "通知設定"));
   const form = el("form", null, "notif-prefs-form");
@@ -1702,7 +1711,10 @@ function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
         el("label", null, "", el("span", "開始", "sr-only"), quietStart),
         el("span", "〜"),
         el("label", null, "", el("span", "終了", "sr-only"), quietEnd),
-        el("button", "クリア", "text-button", {type: "button", onclick: () => {quietStart.value = ""; quietEnd.value = "";}}),
+        el("button", "クリア", "text-button", {type: "button", onclick: () => {
+          quietStart.value = quietEnd.value = "";
+          draft?.compare();
+        }}),
       ),
     );
     const permNote = el("p", "", "hc-quiet");
@@ -1718,34 +1730,52 @@ function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
     }
     const save = el("button", null, "button button-primary", el("span", "設定を保存"), {type: "submit"});
     form.append(quietWrap, permNote, el("div", null, "notif-pref-actions", save));
-    const clearDraft = typeof guardForm === "function" ? guardForm(form, "通知設定") : null;
+    let saved = false;
+    const reflectDraft = dirty => {
+      // Returning to the previous value is still an edit while the new one is in flight.
+      if (!dirty && form.getAttribute("aria-busy") === "true") trackEditor(form, true, "通知設定");
+      if (saved) status.textContent = dirty ?
+        "未保存の変更があります。もう一度「設定を保存」を押してください。" : "通知設定を保存しました。";
+    };
+    const draft = typeof guardForm === "function" ? guardForm(form, "通知設定", reflectDraft) : null;
 
     form.onsubmit = async event => {
       event.preventDefault();
-      if (save.disabled || hc.actor !== formActor) return;
+      if (save.disabled || !current()) return;
       setButtonBusy(save, true, "保存中…");
+      saved = false;
       status.textContent = "保存しています…";
       try {
         if (checks.browser_notify.checked && globalThis.Notification && Notification.permission === "default") {
           const granted = await Notification.requestPermission();
-          if (hc.actor !== formActor) return;
+          if (!current()) return;
           if (granted !== "granted") {
             checks.browser_notify.checked = false;
-            permNote.textContent = "ブラウザの通知が許可されなかったため、OS通知はオフのまま保存しました。";
+            draft?.compare();
+            permNote.textContent = "ブラウザの通知が許可されなかったため、OS通知のチェックを外しました。";
           }
         }
-        if (hc.actor !== formActor) return;
         const values = {quiet_start: quietStart.value, quiet_end: quietEnd.value};
         for (const [key] of toggles) values[key] = checks[key].checked;
-        await hcPost("notification-prefs.update", {values}, {quiet: true});
-        clearDraft?.();
-        status.textContent = "通知設定を保存しました。";
+        const acknowledge = draft?.captureSubmitted();
+        form.setAttribute("aria-busy", "true");
+        try {await hcPost("notification-prefs.update", {values}, {quiet: true});}
+        finally {form.removeAttribute("aria-busy");}
+        if (hc.actor !== formActor) return;
+        if (current()) {
+          saved = true;
+          if (acknowledge) acknowledge();
+          else reflectDraft(false);
+        }
         notifState.pollEtag = "";
         broadcastNotifSync();
         await pollNotifications({force: true});
-        onSaved?.();
+        if (current() && !form.dataset.unsaved) onSaved?.();
       } catch (err) {
-        status.textContent = err.message || "保存できませんでした。静音時間は開始と終了の両方を指定してください。";
+        if (current()) {
+          draft?.compare();
+          status.textContent = err.message || "保存できませんでした。静音時間は開始と終了の両方を指定してください。";
+        }
       } finally {
         setButtonBusy(save, false);
       }
@@ -1955,7 +1985,10 @@ function renderNotifDrawer() {
     el("div", null, "notif-drawer-head-actions",
       el("button", null, "text-button", icon("sliders"), el("span", notifState.showSettings ? "一覧へ" : "設定"), {
         type: "button",
-        onclick: () => {notifState.showSettings = !notifState.showSettings; renderNotifDrawer();},
+        onclick: () => leaveNotificationPrefs(drawer, () => {
+          notifState.showSettings = !notifState.showSettings;
+          renderNotifDrawer();
+        }),
       }),
       closeBtn,
     ),
@@ -2092,6 +2125,10 @@ function openNotifDrawer(opener = null) {
 }
 
 function closeNotifDrawer(restoreFocus = false) {
+  return leaveNotificationPrefs($("notif-drawer"), () => dismissNotifDrawer(restoreFocus));
+}
+// A session or operator change must always remove the previous operator's settings.
+function dismissNotifDrawer(restoreFocus = false) {
   const drawer = $("notif-drawer");
   if (!drawer) return;
   notifState.open = false;
@@ -2108,6 +2145,7 @@ function closeNotifDrawer(restoreFocus = false) {
 // Capture-phase Escape closes only the open notification drawer without tearing down background panels.
 document.addEventListener?.("keydown", event => {
   if (event.key === "Escape" && notifState.open && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
+    if (event.target?.closest?.("dialog")) return;
     // Allow an active @mention suggestion popup inside the drawer (if any) to close first.
     if ([...(event.target?.parentNode?.querySelectorAll?.(".mention-suggest") || [])].some(n => !n.hidden)) return;
     event.preventDefault();
@@ -2122,7 +2160,7 @@ document.addEventListener?.("keydown", event => {
   }
 }, true);
 document.addEventListener?.("pointerdown", event => {
-  if (!notifState.open) return;
+  if (!notifState.open || event.target?.closest?.("dialog")) return;
   const drawer = $("notif-drawer"), bell = $("notif-bell");
   if (drawer?.contains(event.target) || bell?.contains(event.target)) return;
   closeNotifDrawer(false);

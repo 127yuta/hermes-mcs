@@ -1242,6 +1242,113 @@ async function checkNoticeActions(run) {
   }
 }
 
+async function checkNotificationPrefsDraft(run, findBtn) {
+  const state = run("collabState"), before = state.notifShowPrefs;
+  const handlers = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+    broadcastNotifSync: sandbox.broadcastNotifSync, pollNotifications: sandbox.pollNotifications, AbortController: sandbox.AbortController};
+  const drawer = document.getElementById("notif-drawer"), host = document.createElement("div");
+  const prefs = node => node.querySelector(".notif-prefs-form");
+  const submit = form => form.onsubmit({preventDefault() {}});
+  const change = (field, value) => {
+    field.checked = value;
+    field.dispatchEvent(new StubEvent("change", {bubbles: true}));
+  };
+  const decisions = [], writes = [];
+  let discard = false, saved = 0, finish;
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = async route => route === "hc/notification-prefs" ?
+      {mcs_urgent: true, tasks: true, quiet_start: "21:00", quiet_end: "07:00"} : {items: [], unread_total: 0};
+    sandbox.pollNotifications = async () => {};
+    sandbox.broadcastNotifSync = () => {};
+    sandbox.reviewAction = async review => {decisions.push(review.title); return discard;};
+    sandbox.hcPost = async (op, {values}) => {
+      assert.equal(op, "notification-prefs.update");
+      writes.push(values);
+      if (writes.length === 1) return new Promise(resolve => {finish = resolve;});
+      if (writes.length > 2) throw new Error("合成の設定保存失敗");
+    };
+    document.body.append(host);
+    host.append(sandbox.buildNotificationPrefsForm({onSaved: () => {saved++;}}));
+    await tick();
+    const form = prefs(host), urgent = form.querySelector('[name="mcs_urgent"]');
+    const tasks = form.querySelector('[name="tasks"]');
+    change(tasks, false);
+    const saving = submit(form);
+    assert.equal(writes[0].mcs_urgent, true);
+    change(tasks, true);
+    await sandbox.leaveNotificationPrefs(host, () => assert.fail("must keep the edit made during the request"));
+    assert.deepEqual(decisions, ["保存結果を確認しています"]);
+    change(tasks, false);
+    change(urgent, false);
+    await submit(form);
+    assert.equal(writes.length, 1);
+    finish();
+    await saving;
+    assert.equal(urgent.checked, false);
+    assert.ok(sandbox.hasEditors(form));
+    assert.match(content(host), /未保存/);
+    assert.equal(saved, 0);
+    let finishPoll;
+    sandbox.pollNotifications = () => new Promise(resolve => {finishPoll = resolve;});
+    const retry = submit(form);
+    await tick();
+    assert.equal(writes[1].mcs_urgent, false);
+    assert.equal(writes[1].tasks, false);
+    assert.equal(sandbox.hasEditors(form), false);
+    change(urgent, true);
+    assert.match(content(host), /未保存/);
+    change(urgent, false);
+    assert.doesNotMatch(content(host), /未保存/);
+    assert.equal(sandbox.hasEditors(form), false);
+    finishPoll();
+    await retry;
+    assert.equal(saved, 1);
+    sandbox.pollNotifications = async () => {};
+
+    run("openNotifDrawer()");
+    findBtn(drawer, "設定").onclick();
+    await tick();
+    const drawerForm = prefs(drawer);
+    findBtn(drawerForm, "クリア").onclick();
+    assert.ok(sandbox.hasEditors(drawerForm));
+    await submit(drawerForm);
+    assert.match(content(drawer), /合成の設定保存失敗/);
+    for (const label of ["一覧へ", "閉じる"]) {
+      await findBtn(drawer, label).onclick();
+      assert.equal(prefs(drawer), drawerForm);
+      assert.equal(drawerForm.querySelector('[name="quiet_start"]').value, "");
+      assert.equal(run("notifState.open"), true);
+    }
+    assert.deepEqual(decisions.slice(1), ["未保存の入力があります", "未保存の入力があります"]);
+    discard = true;
+    await findBtn(drawer, "一覧へ").onclick();
+    assert.equal(prefs(drawer), null);
+    run("closeNotifDrawer()");
+    discard = false;
+    state.notifShowPrefs = true;
+    run('showCollab({section: "notifications"})');
+    await tick();
+    const page = run("hc.page"), inline = prefs(page);
+    const toggle = page.querySelectorAll("button").find(node => node.title === "通知設定");
+    change(inline.querySelector('[name="tasks"]'), false);
+    await submit(inline);
+    await toggle.onclick();
+    assert.equal(prefs(page), inline);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.match(content(page), /合成の設定保存失敗/);
+    discard = true;
+    await toggle.onclick();
+    assert.equal(prefs(page), null);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  } finally {
+    run("dismissNotifDrawer()");
+    host.remove();
+    state.notifShowPrefs = before;
+    Object.assign(sandbox, handlers);
+  }
+}
+
 async function checkCollabTabReads(run) {
   const api = sandbox.api, controller = sandbox.AbortController, reads = [];
   const state = run("collabState"), actor = run("hc.actor"), slot = actor + "/task/942";
@@ -3208,6 +3315,7 @@ async function checkTenantCollabAndNotifications() {
     assert.doesNotMatch(content(stack), /合成の個別通知/);
     assert.equal(panelView.querySelector(".collab-composer").querySelector("textarea").value, "");
     assert.deepEqual(lookups.at(-1), ["hc/messages", 2, "", undefined]);
+    await checkNotificationPrefsDraft(run, findBtn);
     await checkCollabTabReads(run);
     await run('setScreen("collab", {section: "tasks"})');
     await tick();

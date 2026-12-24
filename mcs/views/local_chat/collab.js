@@ -386,12 +386,12 @@ function mountNotificationsTab(container, screenSignal) {
   const prefsLabel = el("span", collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定", "sr-only");
   const prefsToggle = el("button", null, "button", icon("sliders"), prefsLabel, {
     type: "button",
-    onclick: () => {
+    onclick: () => leaveNotificationPrefs(prefsSlot, () => {
       collabState.notifShowPrefs = !collabState.notifShowPrefs;
       prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
       prefsLabel.textContent = collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定";
       showPrefs();
-    },
+    }),
   });
 
   prefsToggle.classList.add("inbox-prefs");

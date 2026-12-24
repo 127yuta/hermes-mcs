@@ -6783,6 +6783,7 @@
     "computeNotifPollDelayMs",
     "computeSnoozeTarget",
     "deferNotificationRefresh",
+    "dismissNotifDrawer",
     "emptyDrawerMessage",
     "emptyNotificationMessage",
     "eveningSnoozeUtcSec",
@@ -6793,6 +6794,7 @@
     "isDataSaverActive",
     "isRemoteOffline",
     "labelNotificationGroup",
+    "leaveNotificationPrefs",
     "loadNotifDrawer",
     "markNotificationRead",
     "markNotificationUnread",
@@ -6880,7 +6882,8 @@
      "directoryKey",
      "guardForm",
      "hasEditors",
-     "leaveEditors"
+     "leaveEditors",
+     "trackEditor"
     ],
     "system_news.js": [
      "openSystemNews"
@@ -7064,6 +7067,7 @@
      "collabStaffNames",
      "deferNotificationRefresh",
      "emptyNotificationMessage",
+     "leaveNotificationPrefs",
      "mentionQuickBar",
      "notifState",
      "notifTime",
