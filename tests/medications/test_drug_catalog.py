@@ -305,3 +305,81 @@ def test_highlight_marks_whole_amounts_in_the_displayed_spelling(query, text, ma
 
 def test_a_search_without_a_number_has_no_amount_highlight():
     assert drug_catalog.amount_highlight("合成錠") is None
+
+
+def test_lookup_caches_hit_and_invalidate_on_dictionary_change(tmp_path):
+    first = _products_document([
+        ("900000602", "重複合成錠5mg"),
+        ("900000601", "重複合成錠5mg"),
+        ("900000603", "表記揺れ錠 10mg"),
+    ])
+    v1_dir = tmp_path / "v1"
+    v1_dir.mkdir()
+    cfg1 = _cfg(v1_dir, first)
+    assert drug_catalog.lookup(cfg1, "900000601")["name"] == "重複合成錠5mg"
+    assert drug_catalog.lookup(cfg1, "900000601")["source_edition"]["sha256"] == cfg1["drug_map"]["sha256"]
+    cached_products_id = id(drug_catalog._PRODUCTS[1])
+    assert drug_catalog.lookup(cfg1, "900000602")["name"] == "重複合成錠5mg"
+    assert id(drug_catalog._PRODUCTS[1]) == cached_products_id
+    assert drug_catalog.lookup(cfg1, "999999999") is None
+    assert drug_catalog.lookup_many(cfg1, []) == {}
+    found_many = drug_catalog.lookup_many(cfg1, ["900000601", "999999999", "900000603"])
+    assert set(found_many) == {"900000601", "900000603"}
+    assert found_many["900000603"]["name"] == "表記揺れ錠 10mg"
+
+    assert drug_catalog.lookup_names(cfg1, []) == {}
+    by_name = drug_catalog.lookup_names(cfg1, ["重複合成錠５ｍｇ", "表記揺れ錠　１０ｍｇ", "存在しない錠"])
+    cached_names_id = id(drug_catalog._EXACT_NAMES[1])
+    dup_key = drug_catalog.exact_name_key("重複合成錠5mg")
+    norm_key = drug_catalog.exact_name_key("表記揺れ錠 10mg")
+    assert set(by_name) == {dup_key, norm_key}
+    # duplicate names preserve _index order: (folded name, official code)
+    assert _codes(by_name[dup_key]) == ["900000601", "900000602"]
+    assert _codes(by_name[norm_key]) == ["900000603"]
+
+    # mutating returned list must not corrupt cached name index, and cache hits on second call
+    by_name[dup_key].clear()
+    assert _codes(drug_catalog.lookup_names(cfg1, ["重複合成錠5mg"])[dup_key]) == ["900000601", "900000602"]
+    assert id(drug_catalog._EXACT_NAMES[1]) == cached_names_id
+
+    # replacing dictionary with a different sha256 invalidates all lookup caches
+    second = _products_document([
+        ("900000601", "改定後合成錠5mg"),
+        ("900000604", "新設合成錠20mg"),
+    ])
+    v2_dir = tmp_path / "v2"
+    v2_dir.mkdir()
+    cfg2 = _cfg(v2_dir, second)
+    assert cfg2["drug_map"]["sha256"] != cfg1["drug_map"]["sha256"]
+    updated = drug_catalog.lookup(cfg2, "900000601")
+    assert updated["name"] == "改定後合成錠5mg"
+    assert updated["source_edition"]["sha256"] == cfg2["drug_map"]["sha256"]
+    assert id(drug_catalog._PRODUCTS[1]) != cached_products_id
+    assert drug_catalog.lookup(cfg2, "900000602") is None
+    assert set(drug_catalog.lookup_many(cfg2, ["900000601", "900000602", "900000604"])) == {
+        "900000601", "900000604"}
+    assert drug_catalog.lookup_names(cfg2, ["重複合成錠5mg"]) == {}
+    assert id(drug_catalog._EXACT_NAMES[1]) != cached_names_id
+    v2_names = drug_catalog.lookup_names(cfg2, ["改定後合成錠５ｍｇ", "新設合成錠２０ｍｇ"])
+    assert _codes(v2_names[drug_catalog.exact_name_key("改定後合成錠5mg")]) == ["900000601"]
+    assert _codes(v2_names[drug_catalog.exact_name_key("新設合成錠20mg")]) == ["900000604"]
+
+    # unapproved dictionary returns None / empty
+    unapproved_dir = tmp_path / "unapproved"
+    unapproved_dir.mkdir()
+    unapproved = _cfg(unapproved_dir, second, approved=False)
+    assert drug_catalog.lookup(unapproved, "900000601") is None
+    assert drug_catalog.lookup_many(unapproved, ["900000601"]) == {}
+    assert drug_catalog.lookup_names(unapproved, ["改定後合成錠5mg"]) == {}
+
+
+@pytest.mark.parametrize("bad_code", [None, 123, "", "a" * 65])
+def test_lookup_rejects_invalid_code(bad_code):
+    with pytest.raises(ValueError, match="drug_catalog_code"):
+        drug_catalog.lookup({}, bad_code)
+
+
+@pytest.mark.parametrize("bad_codes", ["900000001", b"900000001", [""], ["a" * 65], [123], ["900000001", None]])
+def test_lookup_many_rejects_invalid_codes(bad_codes):
+    with pytest.raises(ValueError, match="drug_catalog_code"):
+        drug_catalog.lookup_many({}, bad_codes)
