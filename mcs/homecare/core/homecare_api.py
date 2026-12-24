@@ -18,6 +18,7 @@ import patient_channels
 import homecare_links as links
 import homecare_records as records
 import homecare_store
+import homecare_carryovers as carryovers
 import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
@@ -616,6 +617,13 @@ def _day_cards(db, items, day, ctx, *, schedule):
     return _visit_tasks(db, items, ctx.registry)
 
 
+def _read_carryovers(db, params, ctx):
+    visit_id = _id(params["visit"]) if "visit" in params else None
+    if visit_id is not None:
+        links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id)}
+
+
 def _read_visits(db, params, ctx):
     visit_id = _id(params["visit"]) if "visit" in params else None
     if params.get("date"):
@@ -637,6 +645,14 @@ def _read_visits(db, params, ctx):
                  "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                  "memo": memos.get(row["visit_id"])} for row in rows]
     result = records.page(_visit_page, params, size=50)
+    by_visit = {row["visit_id"]: row for row in result["items"]}
+    for row in by_visit.values():
+        row["carryovers"] = []
+    if by_visit:
+        for item in carryovers.for_patient(db, patient_id, visit_id=visit_id):
+            if item["from_visit_id"] in by_visit:
+                by_visit[item["from_visit_id"]]["carryovers"].append(
+                    {key: item[key] for key in ("carryover_id", "from_visit_id", "body", "state", "carried")})
     _visit_tasks(db, result["items"], ctx.registry)
     if visit_id is None:
         result["history_revision"] = visits.history_revision(db, patient_id)
@@ -1348,6 +1364,7 @@ READS = {
     "history/patient": homecare_registry.read(_read_history_patient, subject="patient"),
     "history/day": homecare_registry.read(_read_history_day, subject="office"),
     "history/batch": homecare_registry.read(_read_history_batch, subject="office"),
+    "visit-carryovers": homecare_registry.read(_read_carryovers, subject="patient"),
     "visits": homecare_registry.read(_read_visits, subject="office"),
     "days": homecare_registry.read(_read_days, subject="office"),
     "sheet": homecare_registry.read(_read_sheet, subject="self"),
@@ -1606,6 +1623,9 @@ _WRITE_ROW_REFS = {
     "condition.update": _CONDITION, "condition.end": _CONDITION, "condition.set-primary": _CONDITION,
     "allergy.update": _ALLERGY, "allergy.end": _ALLERGY,
     "keyperson.update": _KEYPERSON, "keyperson.deactivate": _KEYPERSON,
+    "visit_carryover.add": (("visit", "visits", "visit_id", False),),
+    "visit_carryover.mark": (("carryover", "visit_carryovers", "carryover_id", False),
+                             ("visit", "visits", "visit_id", False)),
     "visit_memo.add": (("visit", "visits", "visit_id", False),),
     "file.withdraw": (("id", "patient_files", "file_id", False),),
     "notice.unack": (("id", "notice_acks", "ack_id", False),),
@@ -2317,6 +2337,15 @@ def _write_keyperson_deactivate(db, body, op, ctx):
                                                      expected_contacts=body.get("expected_contacts"))}
 
 
+def _write_carryover_add(db, body, op, ctx):
+    return {"carryover": carryovers.add(db, _id(body.get("visit")), body, actor=body.get("actor"))}
+
+
+def _write_carryover_mark(db, body, op, ctx):
+    visit_id = _id(body["visit"]) if body.get("visit") is not None else None
+    return {"mark": carryovers.mark(db, _id(body.get("carryover")), visit_id, body, actor=body.get("actor"))}
+
+
 def _write_visit_memo_add(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor,
@@ -2800,6 +2829,8 @@ WRITES = {
     "keyperson.update": homecare_registry.write(_write_keyperson_update, level="nonclinical_write"),
     "keyperson.reorder": homecare_registry.write(_write_keyperson_reorder, level="nonclinical_write"),
     "keyperson.deactivate": homecare_registry.write(_write_keyperson_deactivate, level="nonclinical_write"),
+    "visit_carryover.add": homecare_registry.write(_write_carryover_add, level="nonclinical_write"),
+    "visit_carryover.mark": homecare_registry.write(_write_carryover_mark, level="nonclinical_write"),
     "visit_memo.add": homecare_registry.write(_write_visit_memo_add, level="nonclinical_write"),
     "file.withdraw": homecare_registry.write(_write_file_withdraw, level="nonclinical_write"),
     "document.save": homecare_registry.write(document_routes.write_save, level="clinical_draft"),

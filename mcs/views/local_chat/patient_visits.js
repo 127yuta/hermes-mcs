@@ -136,6 +136,99 @@ function visitPurposePicker(form, record) {
   return selected;
 }
 
+function carryoverActions(item, visit, update) {
+  const group = el("div", null, "schedule-buttons");
+  const source = item.from_visit_id === visit.visit_id;
+  let busy = false;
+  for (const [action, label] of source ? [["withdrawn", "取り下げる"]] : [["checked", "確かめた"], ["carried", "持ち越す"]]) {
+    const button = el("button", label, "button", {type: "button"});
+    button.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      for (const child of group.children) child.disabled = true;
+      try {
+        await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action, expected_version: item.carried + 1,
+          ...source ? {} : {visit: visit.visit_id, expected_visit_version: visit.version}},
+          {verify: data => data.mark?.carryover_id === item.carryover_id && data.mark.action === action});
+        if (action === "carried") item.carried++;
+        else item.state = action;
+        update(label + "を記録しました。");
+      } catch (error) {fail(error);}
+      finally {
+        busy = false;
+        for (const child of group.children) child.disabled = false;
+      }
+    };
+    group.append(button);
+  }
+  return group;
+}
+
+function previousCarryovers(form, patient, record) {
+  const day = form.querySelector('[name="visit_date"]'), note = form.querySelector('[name="purpose_note"]');
+  const panel = el("div", null, "visit-carryovers");
+  const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+  form.querySelector(".visit-purposes").before(panel);
+  let items = [];
+  function draw(feedback = "") {
+    const candidates = items.filter(item => item.state === "open" && item.from_visit_id !== record?.visit_id &&
+      (!day.value || item.from_visit_date < day.value));
+    panel.replaceChildren(message);
+    panel.hidden = !candidates.length && !feedback;
+    message.textContent = feedback;
+    if (feedback) message.focus();
+    if (!candidates.length) return;
+    panel.prepend(el("strong", `前回からの申し送り（${candidates.length}件）`));
+    for (const item of candidates) {
+      const copy = el("button", "目的の一言に追加", "button", {type: "button"});
+      copy.onclick = () => {
+        const text = [note.value, item.body].filter(Boolean).join("、");
+        if (text.length > 100) {
+          message.textContent = "100字を超えるため追加できません。要点を目的の一言に入力してください。";
+        } else {
+          note.value = text;
+          note.dispatchEvent(new Event("input", {bubbles: true}));
+          message.textContent = "目的の一言に追加しました。";
+        }
+        note.focus();
+      };
+      panel.append(el("p", `${item.from_visit_date}　${item.body}（持ち越し${item.carried}回）`), copy);
+      if (record && record.status !== "cancelled" && item.from_visit_date < record.visit_date && day.value === record.visit_date) {
+        panel.append(carryoverActions(item, record, draw));
+      }
+    }
+  }
+  panel.append(message);
+  message.textContent = "前回からの申し送りを読み込んでいます…";
+  api("hc/visit-carryovers", {patient: patient.patient_id}).then(data => {
+    if (!Array.isArray(data?.items)) throw new Error();
+    items = data.items;
+    day.addEventListener("change", () => draw());
+    draw();
+  }).catch(() => {message.textContent = "前回からの申し送りを確認できませんでした。";});
+}
+
+function nextCarryoverForm(visit, saved) {
+  const input = el("input", null, "", {type: "text", required: true, maxLength: 200, autocomplete: "off"});
+  const submit = el("button", "申し送りを追加", "button", {type: "submit"});
+  const form = el("form", null, "visit-carryovers", el("label", "次回への申し送り", "hc-field", input), submit);
+  const reset = guardForm(form, "次回への申し送り");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled || !input.value.trim()) return;
+    submit.disabled = input.disabled = true;
+    try {
+      const data = await hcPost("visit_carryover.add", {visit: visit.visit_id, body: input.value,
+        expected_visit_version: visit.version}, {verify: data => data.carryover?.from_visit_id === visit.visit_id});
+      input.value = "";
+      reset();
+      saved({...data.carryover, state: "open", carried: 0});
+    } catch (error) {fail(error);}
+    finally {submit.disabled = input.disabled = false; input.focus();}
+  };
+  return form;
+}
+
 function patientVisitForm(patient, record, saved, date = "", options = {}) {
   const kinds = {...(options.kinds || (record?.round_id || record?.series_id ? plannedVisitKinds() : hc.meta.visit_kinds))};
   if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${record.kind}（現在の種類）`;
@@ -176,6 +269,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   });
   form.classList.add("patient-visit-form");
   bindVisitTime(form);
+  if (hc.meta.visit_purposes) previousCarryovers(form, patient, record);
   Object.assign(form.querySelector('[name="planned_minutes"]'), {min: "1", max: "600", step: "1", placeholder: "未入力なら60分で計算"});
   const name = record ? `${visitWhen(record)}の訪問の編集` : options.title || "訪問の登録";
   form.setAttribute("aria-label", name);
@@ -258,6 +352,20 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const pair = expandRow([key, kindLabel(visit.kind), visitChip(visit), staffLabel(visit.staff_id), clipped(visit.note)],
       () => {
         const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
+        if (visit.status !== "cancelled" && hc.meta.visit_purposes) {
+          const list = el("div", null, "visit-carryovers");
+          const feedback = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+          const append = item => {
+            const line = el("div", null, "", el("p", item.body), carryoverActions(item, visit, text => {
+              line.remove();
+              feedback.textContent = text;
+              feedback.focus();
+            }));
+            list.append(line);
+          };
+          for (const item of visit.carryovers || []) if (item.state === "open") append(item);
+          editor.append(nextCarryoverForm(visit, append), list, feedback);
+        }
         const tasks = visitWork()?.control({...visit, patient_name: patient.name}, reload);
         if (tasks) {
           editor.prepend(tasks);

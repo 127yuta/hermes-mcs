@@ -69,6 +69,8 @@ TABLES = {
     # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
     "document_versions": Table(APPEND_ONLY),
     "document_provisions": Table(APPEND_ONLY),
+    "visit_carryovers": Table(APPEND_ONLY),
+    "visit_carryover_marks": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
     "visit_points": Table(APPEND_ONLY, note="only outdated can transition from 0 to 1 after an address change"),
     "visit_map_updates": Table(APPEND_ONLY, note="only pending requests can be cancelled or receive a final result"),
@@ -137,6 +139,8 @@ BACKUP_TABLES = {
     "patient_mcs_links": 1,
     "audit_events": 1,
     "visits": 2,
+    "visit_carryovers": 62,
+    "visit_carryover_marks": 62,
     "patient_absences": 8,
     "patient_locations": 3,
     "facilities": 5,

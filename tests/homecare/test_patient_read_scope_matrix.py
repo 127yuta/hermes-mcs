@@ -11,6 +11,7 @@ import pytest
 import homecare_absences as absences
 import homecare_api
 import homecare_catalog
+import homecare_carryovers
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_documents as documents
@@ -87,6 +88,7 @@ def _seed(db, actor, patient_id, facility_id, text):
     visit = visits.create(db, REGISTRY, {"patient_id": patient_id, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": TODAY, "start_time": "09:00", "status": "planned",
                                          "note": text}, actor=actor)["visit_id"]
+    homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
     facilities.start_residency(db, {"patient_id": patient_id, "facility_id": facility_id, "started_on": TODAY},
