@@ -304,6 +304,12 @@ def test_what_is_left_of_a_claim(field, body, term, quote, claimed, left):
     ("水分量が1,000mL未満のときは、", "000mL未満のとき", False),
     ("水分量が1,000mL未満のときは、", "水分量が1,000mL未満のとき", True),
     ("発熱したら、息苦しい場合は、", "発熱したら", False),
+    ("念のため、発熱したら", "発熱したら", True),
+    ("念の為，もし発熱したら", "発熱したら", True),
+    ("看護師へ、念のため、発熱したら", "発熱したら", True),
+    ("念のため、発熱がなく、血圧が160を超えたら", "血圧が160を超えたら", False),
+    ("体温が38度以上、念のため、咳が出たら", "咳が出たら", False),
+    ("念のため、体温が38度以上、かつ咳が出たら", "咳が出たら", False),
     ("発熱時は医師へ相談しました。", None, True),
     ("次回訪問時に、", None, True),
     ("本日10時、", None, True),
@@ -372,6 +378,7 @@ def test_a_partial_condition_cannot_skip_a_comparison_before_a_comma(link, addre
 
 
 @pytest.mark.parametrize(("prefix", "own", "action", "independent"), [
+    ("念のため、", "発熱したら", "訪問", True),
     ("発熱の場合は医師へ連絡し、", "平常の場合", "血圧を測定", True),
     ("発熱したら検温を実施して、", "息苦しい場合", "医師に連絡", True),
     ("発熱がなく、", "血圧が160を超えたら", "訪問", False),
@@ -429,6 +436,16 @@ def test_only_an_adjacent_address_or_sender_line_belongs_to_the_request(header, 
     ("現在は飲めていません。", True),
     ("本人は今朝から全く服用できていません。", True),
     ("同薬は服用できていません。", True),
+    ("現在は、服用できていません。", True),
+    ("\n現在は、服用できていません。", True),
+    ("現在は、同薬は、服用できていません。", True),
+    ("同剤は現在，服用していません。", True),
+    ("この薬は, 飲めていません。", True),
+    ("現在は、妻は服用できていません。", False),
+    ("現在は、合成薬Bを服用できていません。", False),
+    ("服用していないのは合成薬Bです。", False),
+    ("飲めていないのは母です。", False),
+    ("飲めていないのは今日だけです。", True),
 ])
 def test_a_denial_must_belong_to_the_same_medication(following, denied):
     body = "合成薬Aを朝食後に内服しています。" + following
@@ -438,6 +455,44 @@ def test_a_denial_must_belong_to_the_same_medication(following, denied):
     assert ("negated" not in item) is denied
     assert bool(item.get("unverified")) is denied
     assert result.get("_evidence_dropped", 0) == int(denied)
+
+
+@pytest.mark.parametrize("first", ["合成薬Aを朝食後に内服しています。", "合成薬Aを内服しています。"])
+@pytest.mark.parametrize(("second", "denied"), [
+    ("現在は、服用できていません。", True),
+    ("本人は、服用できていません。", True),
+    ("同薬は、服用できていません。", True),
+    ("服用していないのは合成薬Bです。", False),
+    ("現在は、服用していないのは合成薬Bです。", False),
+    ("現在は、合成薬Bを服用していません。", False),
+])
+def test_a_denial_does_not_cross_a_named_medicine(first, second, denied):
+    import extract_quality
+    body = first + second
+    claims = [dict(IN_USE, name="合成薬A", evidence=body)]
+    if "合成薬B" in second:
+        claims.append(dict(IN_USE, name="合成薬B", evidence=second, negated=True))
+    drops = {}
+    result = extract_validation.validate({"meds": claims}, body, drops)
+    first_item = result["meds"][0]
+    assert bool(first_item.get("unverified")) is denied
+    assert ("negated" not in first_item) is denied
+    assert not extract_quality.repair_drops(drops)
+    assert extract_validation.validate(copy.deepcopy(result), body)["meds"][0] == first_item
+
+
+def test_a_denial_can_follow_a_reference_without_widening_the_timing_evidence():
+    body = "合成薬Aを朝食後に内服しています。同薬は、服用できていません。就寝前の記録です。"
+    raw = dict(IN_USE, name="合成薬A", evidence=body, timing="就寝前")
+    item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
+    assert item["unverified"] and "negated" not in item and "timing" not in item
+
+
+def test_a_denial_by_the_patient_does_not_change_a_relatives_medication():
+    body = "妻は合成薬Aを朝食後に内服しています。本人は、服用できていません。"
+    raw = dict(IN_USE, name="合成薬A", evidence=body, subject="family")
+    item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
+    assert item["subject"] == "family" and not item.get("unverified") and not item["negated"]
 
 
 @pytest.mark.parametrize(("recipient", "subject"), [("本人", "patient"), ("母本人", "family"), ("別の患者", "other")])

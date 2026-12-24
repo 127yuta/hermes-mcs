@@ -225,9 +225,16 @@ _AXIS13_USE_DENIED = re.compile(
     r"|飲(?:んで(?:い|お[りら])?(?:な[いく]|ませ|ず)|まず|まな[いく]|みませ|めて(?:い|お[りら])?(?:な[いく]|ませ|ず)|めず|めな[いく]|めませ)"
     r"|使(?:わず|わな[いく]|いませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず)|えて(?:い|お[りら])?(?:な[いく]|ませ|ず)|えず|えな[いく])"
     r"|(?:貼|塗)(?:らず|らな[いく]|りませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず))")
+MEDICATION_REFERENCE = re.compile(r"同薬|同剤|当該薬|この薬|その薬")
 _AXIS13_CONTINUATION_LEAD = re.compile(
-    rf"\s*(?:(?:同薬|同剤|この薬|その薬|{_SELF_PERSON}|現在|本日|今日|昨日|今朝|今|まだ|全く)"
-    r"(?:から|より|は|も)?[ \t　]*)*")
+    rf"[ \t　]*(?:(?<!\n)\r?\n[ \t　]*)?(?:(?:(?P<drug>{MEDICATION_REFERENCE.pattern})|(?P<patient>{_SELF_PERSON})"
+    r"|(?P<now>現在|本日|今日|今朝|今)|昨日|まだ|全く)(?:から|より|は|も)?[ \t　]*(?:[、,，][ \t　]*)?)*")
+# A denial may name its subject after the predicate (服用していないのは合成薬Bです).
+# Check this even when the other medicine was omitted from the model's answer.
+_AXIS13_DENIAL_FOCUS = re.compile(
+    rf"の(?:は|が|も)[ \t　]*(?P<focus>{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON}|"
+    r"[一-龥々ァ-ヶーA-Za-z0-9０-９]{0,20}(?:薬|剤|錠|カプセル)[一-龥々ァ-ヶーA-Za-z0-9０-９]{0,12}|"
+    r"[ァ-ヶーA-Za-z0-9０-９]{3,24})(?=です|でした|だ|[。！？!?;；\n]|$)")
 
 
 def target_clause(body, target_end):
@@ -269,18 +276,27 @@ def denial_bound(body, target_start, target_end):
             or _AXIS13_BOUND_DENIAL.match(body, target_end) is not None)
 
 
-def use_denied(text):
+def use_denied(text, *, subject="patient", affirmed=False):
     """Whether the words after a medicine deny its use (…は飲めていません／…は使用せず)."""
     # Attribute evidence may span several sentences. Only an immediate continuation
     # without another subject can supply a denial after the first clause.
     stop = re.search(r"[。！？!?;；\n、，,]", text)
-    if (re.match(r"\s*(?:は|も)?\s*(?:なし|無し|不要)", text)
+    if not affirmed and (re.match(r"\s*(?:は|も)?\s*(?:なし|無し|不要)", text)
             or _AXIS13_USE_DENIED.search(text, 0, stop.start() if stop else len(text))):
         return True
     if stop is None:
         return False
     lead = _AXIS13_CONTINUATION_LEAD.match(text, stop.end())
-    return bool(lead and _AXIS13_USE_DENIED.match(text, lead.end()))
+    if not lead or (lead["patient"] and subject != "patient"):
+        return False
+    # A direct affirmative requires an explicit current correction or a reference.
+    if affirmed and not (lead["now"] or lead["drug"] or lead["patient"]):
+        return False
+    denial = _AXIS13_USE_DENIED.match(text, lead.end())
+    if not denial:
+        return False
+    focus = _AXIS13_DENIAL_FOCUS.match(text, denial.end())
+    return focus is None or MEDICATION_REFERENCE.fullmatch(focus["focus"]) is not None
 
 
 def risk_target(body, target_end, *, before=""):

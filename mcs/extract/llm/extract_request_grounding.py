@@ -144,6 +144,7 @@ _REQUEST_CONDITION = re.compile(
     r"(?:以外|を除き|に限らず|に限り|に限って|でなければ|ではなく|でも)?(?=は|には|に|[、,，\s]|$)"
     rf"|{clinical_scope.CONDITION_LINK}")
 _PRIOR_ACTION = re.compile(r"(?:連絡|報告|相談|確認|測定|記録|訪問|対応|実施)し(?:て)?[、,，]\s*")
+_COURTESY_INTRO = re.compile(r"念の(?:ため|為)[、,，]\s*$")
 
 
 def request_condition_covered(body, assertion, inner):
@@ -174,8 +175,9 @@ def request_condition_covered(body, assertion, inner):
     if not left <= begin < first.start() or end < last.end():
         return False
     # A comma can join a threshold to the following condition (38度以上、かつ…).
-    # Only an independent header can be left out before the first condition.
+    # Allow only the address and a standalone courtesy phrase before the condition.
     prefix = body[left:begin].strip().removesuffix("もし").rstrip()
+    prefix = _COURTESY_INTRO.sub("", prefix).rstrip()
     return not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
 
 

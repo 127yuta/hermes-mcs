@@ -116,7 +116,7 @@ REVIEWED = {
     # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
-    'clinical_scope': '79a0cf7b826d12ef2af2d8baee5253a13ac13d58bc9eb9888c98e0d973e7fcf3',
+    'clinical_scope': 'a0cb86c0a026248e01c867582443d944f67d9ca414757b660ede1c87db72536e',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -127,10 +127,11 @@ REVIEWED = {
     # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
     # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
-    'extract_evidence_checks': 'c45898a08b2da2a31c64bc00978939f97dc8b4e009ff3c32ef1d6902f9a17c61',
+    # A denial after 同薬は、 may qualify use but cannot extend the evidence for a dose or schedule.
+    'extract_evidence_checks': 'cab5595eec95d669c756200228f943020689e7abc0312fa513e1075a74a2d0b6',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
-    'extract_field_validator': '2f00b5431f5876f239a2554fbc222dccfc6015dc38d48457671521d65c0a313a',
+    'extract_field_validator': 'a40075c7287a0f2ba15cb31a1e398912b8212fbf9b0f13611ab2d684363c48e8',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -149,8 +150,9 @@ REVIEWED = {
     'extract_quality': '328e962ab0ee5d5c66e6b6a39a53e51d6f5077f243aea62c27facfca0bf11da0',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: check the address, preceding condition and action separately.
+    # 念のため、 may precede the whole condition. It cannot stand in for a missing qualifier.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': '0d017632658a8c6ceb3496439824007d1b2f11d29a9c4f9edd26f9896033488e',
+    'extract_request_grounding': '4c6ee8547f9a704d7f21718e63c008ae786301b9bb66c36898c01d423a1030b8',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',

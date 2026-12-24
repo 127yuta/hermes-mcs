@@ -249,7 +249,7 @@ class Validator(EvidenceChecks):
                     # its name clause plus following clauses up to the
                     # next clause naming a drug; anything else is dropped
                     # while the medication item remains.
-                    region, quote_end = self._med_attribute_region(item, assertion, med_names)
+                    region, denial_end = self._med_attribute_region(item, assertion, med_names)
                     for key in ("form", "timing", "days", "period"):
                         raw = m.get(key)
                         if raw is None:
@@ -299,9 +299,10 @@ class Validator(EvidenceChecks):
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
-                    elif (not self.published_v12 and reader is None and item.get("negated") is False
-                          and clinical_scope.use_denied(self.body[assertion[2]:quote_end])):
-                        # The reader left the polarity open, and the drug's own later wording denies the use claimed.
+                    elif (not self.published_v12 and item.get("negated") is False
+                          and clinical_scope.use_denied(self.body[assertion[2]:denial_end],
+                                                       subject=item.get("subject"), affirmed=reader is False)):
+                        # Only a denial about the same medicine can contradict this use.
                         self.uncertain(item, "negated")
                     if not self.published_v12 and item.get("negated") is False:
                         # The drug's own completed stop, in the closed forms the views read too

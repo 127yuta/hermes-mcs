@@ -163,23 +163,24 @@ class EvidenceChecks:
         if self.drops is not None and len(self.drops.setdefault("reasons", [])) < 5:
             self.drops["reasons"].append(reason)
 
-    def _clause_names_sibling_medication(self, clause, target, med_names=()) -> bool:
-        """True when a clause names a drug other than the target.
+    @staticmethod
+    def _clause_medications(clause, med_names):
+        """Yield folded medication names from the claims and the source.
 
         The model may list only one of several drugs sharing a sentence;
         a medication-shaped name in subject/object position still ends
         the attribute region so a sibling's wording never attaches.
         """
-        target_flat = flat_text(target)
         folded = flat_text(clause)
         for name in med_names:
             claimed = flat_text(name) if name else ""
-            if claimed and claimed != target_flat and claimed in folded:
-                return True
-        return any(flat_text(match[0]) != target_flat for match in clinical_medication_text.written_medication_mentions(clause))
+            if claimed and claimed in folded:
+                yield claimed
+        for match in clinical_medication_text.written_medication_mentions(clause):
+            yield flat_text(match[0])
 
     def _med_attribute_region(self, item, assertion, med_names) -> tuple[str, int]:
-        """Return this drug's attribute wording and the end of the original quote.
+        """Return this drug's attribute wording and the limit for checking denied use.
 
         From the clause holding the drug name through the following
         clauses of the same quote, stopping before the first clause that
@@ -198,20 +199,26 @@ class EvidenceChecks:
         # segment so the sibling's wording never attaches from behind.
         seg = max(left, max(self.body.rfind(mark, left, start)
                             for mark in "、,，") + 1)
-        if seg > left and self._clause_names_sibling_medication(
-                self.body[left:seg], item["name"], med_names):
+        if seg > left and any(name != flat_text(item["name"])
+                              for name in self._clause_medications(self.body[left:seg], med_names)):
             left = seg
         right, pos, limit = min(assertion[3], quote_span[1]), assertion[3], quote_span[1]
         while pos < limit:
             stop = re.search(r"[。！？!?;；\n]", self.body[pos:limit])
             clause_end = pos + stop.start() if stop else limit
             clause = self.body[pos:clause_end]
-            if (any(name and flat_text(name) in flat_text(clause) for name in med_names)
-                    or self._clause_names_sibling_medication(clause, item["name"], med_names)):
+            names = self._clause_medications(clause, med_names)
+            first = next(names, None)
+            if first is not None:
+                # 同薬は… can deny the preceding drug's use without granting it
+                # another dose or schedule. Any actual name still closes both spans.
+                if (clinical_scope.MEDICATION_REFERENCE.fullmatch(first)
+                        and all(clinical_scope.MEDICATION_REFERENCE.fullmatch(name) for name in names)):
+                    return self.body[left:right], clause_end
                 break
             right = clause_end + (1 if stop else 0)
             pos = right
-        return self.body[left:right], quote_span[1]
+        return self.body[left:right], right
 
     def medication_continuation(self, item, assertion):
         """Prove one positive current medication continuation inside a complete quoted sentence."""
