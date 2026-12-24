@@ -13,9 +13,37 @@ import pharmacy_prescriptions as prescriptions
 _DIGITS = "〇一二三四五六七八九"
 _KANJI = re.compile(r"[〇零一二三四五六七八九十百千]+")
 _VALUE = r"(?:[0-9]+(?:[.][0-9]+)?|[〇零一二三四五六七八九十百千]+)"
-_DATE = rf"(?:{_VALUE}年)?{_VALUE}月{_VALUE}日|[0-9]{{4}}[-/][0-9]{{1,2}}[-/][0-9]{{1,2}}"
-_NUMBER = re.compile(rf"(?P<date>{_DATE})|{_VALUE}(?:年|月|日|時|分|錠|包|個|枚|回|カプセル|mg|ml|g|%)?", re.I)
-_LIKE = re.compile(rf"[ァ-ヺー]{{2,}}?(?=(?:{medication.MED_FORMS}|(?:[0-9]+(?:[.][0-9]+)?)?(?:mg|ml|g)))", re.I)
+_UNIT = r"(?:年|月|日|時|分|錠|包|個|枚|回|カプセル|mg|ml|g|%)"
+_DATE = rf"(?:{_VALUE} *年 *)?{_VALUE} *月 *{_VALUE} *日|[0-9]{{4}}[-/][0-9]{{1,2}}[-/][0-9]{{1,2}}"
+_NUMBER = re.compile(rf"(?P<date>{_DATE})|{_VALUE}(?: *{_UNIT})?", re.I)
+_LIKE = re.compile(rf"[ァ-ヺー]{{2,}}?(?=(?:{medication.MED_FORMS}))", re.I)
+_NON_DRUG_LIKE = frozenset({
+    "ガーゼ", "サージカル", "マスキング", "セロハン", "ビニール", "アルミ", "プラスチック", "シート",
+    "ガム", "メープル", "フルーツ", "オレンジ", "リンゴ", "バナナ", "イチゴ", "メロン", "ブドウ",
+    "コーヒー", "ジュース", "スポーツドリンク", "ヨーグルト", "ゼリー", "アイス", "ミルク", "シロップ",
+})
+_TIME_AFTER_JUBUN = re.compile(r"^(?:間|後|前|ほど|ぐらい|くらい|たっ|経)")
+_NON_QTY_BEFORE = frozenset("万統均唯単専画随不無同平正")
+_NON_QTY_AFTER_BARE = frozenset("緒般度部時番定切方旦瞬生種連斉層貫概通休言週")
+_QTY_AFTER_KANJI = frozenset("つ本袋箱滴貼杯缶瓶粒巻束組対割倍階段軒台件名歳才")
+_COMBINING = frozenset(("\u3099", "\u309a", "\uff9e", "\uff9f"))
+
+
+def _surface_map(raw, *, casefold=False):
+    """NFKC 変換後の文字列と元の文字位置を返す。空白を詰めないため離れた数が結合しない。"""
+    out, starts, ends = [], [], []
+    i, n = 0, len(raw)
+    while i < n:
+        j = i + 1
+        while j < n and (bool(unicodedata.combining(raw[j])) or raw[j] in _COMBINING):
+            j += 1
+        norm = unicodedata.normalize("NFKC", raw[i:j])
+        for c in norm.casefold() if casefold else norm:
+            out.append(" " if c.isspace() else c)
+            starts.append(i)
+            ends.append(j)
+        i = j
+    return "".join(out), starts, ends
 
 
 def _decimal(match):
@@ -36,6 +64,37 @@ def _decimal(match):
 
 def normalized(text):
     return _KANJI.sub(_decimal, unicodedata.normalize("NFKC", text)).casefold()
+
+
+def compact(text):
+    """薬名・数値の照合用に空白を除いた正規化形を返す。"""
+    return "".join(normalized(text).split())
+
+
+def _skip_kanji_number(text, match):
+    word = match[0]
+    if not _KANJI.match(word):
+        return False
+    before = text[match.start() - 1] if match.start() > 0 else ""
+    after = text[match.end():]
+    if before in _NON_QTY_BEFORE:
+        return True
+    stripped = "".join(word.split())
+    if stripped == "一包" and after.startswith("化"):
+        return True
+    if stripped == "十分" and not _TIME_AFTER_JUBUN.match(after):
+        return True
+    if stripped == "一時" and after[:1] in "的休停保預退帰":
+        return True
+    if stripped == "一分" and before == "部":
+        return True
+    if _KANJI.fullmatch(word):
+        nxt = after[:1]
+        if nxt and nxt in _NON_QTY_AFTER_BARE:
+            return True
+        if nxt and re.match(r"[一-龯々]", nxt) and nxt not in _QTY_AFTER_KANJI:
+            return True
+    return False
 
 
 def dictionary_names(rows):
@@ -81,7 +140,8 @@ def prescription(db, patient, day):
                     values.update((date, f"{month}月{d}日", f"{year}年{month}月{d}日"))
                 for word in (name, line["dose"], line["usage"], f'{line["days"]}日' if line["days"] else "",
                              f'{line["per_day"]}回' if line["per_day"] else ""):
-                    values.update(normalized(m[0]) for m in _NUMBER.finditer(fold_map(word or "")[0]))
+                    surf = _surface_map(word or "", casefold=True)[0]
+                    values.update(compact(m[0]) for m in _NUMBER.finditer(surf) if not _skip_kanji_number(surf, m))
                 if not versions or versions[-1][0] != rx["prescription_id"]:
                     versions.append([rx["prescription_id"], rx["version"]])
         if len(page) < 50:
@@ -90,29 +150,34 @@ def prescription(db, patient, day):
     return sorted(names - {""}), sorted(values), versions
 
 
-def tokens(raw, drugs, dictionary=()):
-    text, starts, ends = fold_map(raw, casefold=True)
+def tokens(raw, drugs=(), dictionary=()):
+    surf, s_starts, s_ends = _surface_map(raw, casefold=True)
+    flat, f_starts, f_ends = fold_map(raw, casefold=True)
     names = {fold_map(d, casefold=True)[0] for d in (*drugs, *dictionary)}
-    spans = [m.span() for m in _LIKE.finditer(text)]
+    spans = []
+    for match in _LIKE.finditer(surf):
+        word = raw[s_starts[match.start()]:s_ends[match.end() - 1]]
+        if unicodedata.normalize("NFKC", word) not in _NON_DRUG_LIKE:
+            spans.append((s_starts[match.start()], s_ends[match.end() - 1]))
     if names:
         pattern = "|".join(map(re.escape, sorted(names - {""}, key=len, reverse=True)))
         if pattern:
-            spans.extend(m.span() for m in re.finditer(pattern, text))
+            spans.extend((f_starts[m.start()], f_ends[m.end() - 1]) for m in re.finditer(pattern, flat))
     last = 0
     for left, right in sorted(spans, key=lambda pair: (pair[0], -pair[1])):
         if left >= last:
-            yield "drug", starts[left], raw[starts[left]:ends[right - 1]]
+            yield "drug", left, raw[left:right]
             last = right
-    for m in _NUMBER.finditer(text):
-        if m[0] in _DIGITS and m.end() < len(text) and text[m.end()] in "緒般度部時":
+    for match in _NUMBER.finditer(surf):
+        if _skip_kanji_number(surf, match):
             continue
-        yield m.lastgroup or "number", starts[m.start()], raw[starts[m.start()]:ends[m.end() - 1]]
+        yield match.lastgroup or "number", s_starts[match.start()], raw[s_starts[match.start()]:s_ends[match.end() - 1]]
 
 
 def marks(text, drugs, dictionary, values):
     known = {fold_map(d, casefold=True)[0] for d in drugs}
     return [dict(start=start, end=start + len(word), kind=kind,
-                 match=fold_map(word, casefold=True)[0] in known if kind == "drug" else normalized(word) in values)
+                 match=fold_map(word, casefold=True)[0] in known if kind == "drug" else compact(word) in values)
             for kind, start, word in sorted(tokens(text, drugs, dictionary), key=lambda t: t[1])]
 
 

@@ -279,3 +279,62 @@ def test_clinical_statement_remains_available_as_a_reference_only(word):
     assert not result["fields"]
     assert result["related"] == [dict(turn=0, start=0, end=len(rows[0]["text"]), audio_id=7,
                                       version=2, segment=3, created_at=1000, start_sample=20)]
+
+
+def test_terms_skip_non_quantity_kanji_general_words_and_keep_space_boundaries():
+    import pharmacy_conversation_terms as terms
+
+    assert list(terms.tokens("一包化で十分に管理し、一番・一定・一緒・一部・一度に使う")) == []
+    assert list(terms.tokens("スポーツドリンク500mlとヨーグルト100g、ガーゼテープ")) == [
+        ("number", 8, "500ml"), ("number", 19, "100g")]
+    assert list(terms.tokens("残薬 10 12日分")) == [("number", 3, "10"), ("number", 6, "12日")]
+    marks = terms.marks("合成薬AA 2 錠", ["合成薬AA"], (), ["2錠"])
+    assert [(m["kind"], m["match"]) for m in marks] == [("drug", True), ("number", True)]
+
+
+def test_dictionary_names_and_display_marks_with_synthetic_approved_dictionary(tmp_path, monkeypatch):
+    import hashlib
+    from medications_testkit import _source_document
+    import homecare_testkit as kit
+    import homecare_visits as visits
+    import pharmacy_conversation_terms as terms
+    import pharmacy_drug_search
+
+    def make_cfg(*, approved=True):
+        doc = _source_document()
+        if not approved:
+            doc["source"].pop("approved_by")
+        doc["entries"] = [{
+            "id": "mhlw:medicine:900000901", "kind": "product", "display": "ミホン錠5mg", "aliases": ["ミホン"],
+            "codes": {"medicine": "900000901"}, "forms": [],
+            "source_codes": [{"medicine": "900000901", "drug_price": None, "general_name": None}],
+            "products": [{"medicine": "900000901", "name": "ミホン錠5mg", "unit": "錠", "form_code": "1"}],
+        }]
+        raw = json.dumps(doc, ensure_ascii=False).encode()
+        path = tmp_path / ("approved.json" if approved else "unapproved.json")
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        return {"drug_map": {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}}
+
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.patient(db, actor)["patient_id"]
+        visit = visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+            "kind": "pharmacy.home_visit", "visit_date": "2026-12-10", "start_time": "10:00"}, actor=actor)
+        rows = [{"n": 0, "text": "ミホン錠とミセヌ錠を飲んだ"}]
+        cfg = make_cfg(approved=True)
+        monkeypatch.setattr(pharmacy_drug_search, "config", lambda: cfg)
+        names, digest = terms.dictionary_names(rows)
+        assert "ミホン" in names and digest == cfg["drug_map"]["sha256"]
+        shown = terms.display_marks(db, visit, rows)["0"]
+        assert [(rows[0]["text"][m["start"]:m["end"]], m["kind"], m["match"]) for m in shown] == [
+            ("ミホン", "drug", True), ("ミセヌ", "drug", False)]
+        unapproved = make_cfg(approved=False)
+        monkeypatch.setattr(pharmacy_drug_search, "config", lambda: unapproved)
+        assert terms.dictionary_names(rows) == ([], None)
+        shown_unapproved = terms.display_marks(db, visit, rows)["0"]
+        assert [(rows[0]["text"][m["start"]:m["end"]], m["kind"], m["match"]) for m in shown_unapproved] == [
+            ("ミホン", "drug", False), ("ミセヌ", "drug", False)]
+    finally:
+        db.close()
