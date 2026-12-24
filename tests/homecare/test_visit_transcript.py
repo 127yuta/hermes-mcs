@@ -318,7 +318,7 @@ def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
         ask(2)
     # As reading the text: only the signed-in staff member, and only as that member.
     other = records.create(db, "staff", {"name": "合成 別職員", "qualifications": ["pharmacy.pharmacist"]},
-                           actor=None, registry=REGISTRY)["staff_id"]
+                           actor=actor, registry=REGISTRY)["staff_id"]  # the first staff member is the administrator
     for context, more in ((None, {}), ({"staff_id": actor, "resident": True}, {}), (session(other), {})):
         with pytest.raises(ValueError, match="auth_required"):
             ask(1, context, **more)
