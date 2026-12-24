@@ -135,3 +135,14 @@ def test_roles_cannot_borrow_the_visit_date(role):
     issue, = run(role + "5/3", data).issues
     assert "2026-05-04" in issue.against
     assert not run(role + "5/4", data).issues
+
+
+@pytest.mark.parametrize("text", ["残薬：合成薬A錠、計82錠", "残り：合成薬A錠\n計82錠",
+                                  "合成薬A錠、小計82錠", "合成薬A錠、累計82錠"])
+def test_subtotals_and_remaining_stock_are_not_course_totals(text):
+    assert not run(text, check.Material((check.Drug("合成薬A錠", total=("28錠",)),))).issues
+
+
+def test_two_courses_of_the_same_drug_do_not_identify_a_total():
+    data = check.Material((check.Drug("合成薬A錠", total=("28錠",)), check.Drug("合成薬A錠", total=("14錠",))))
+    assert not run("合成薬A錠、計82錠", data).issues
