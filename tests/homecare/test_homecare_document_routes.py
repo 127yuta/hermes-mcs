@@ -478,3 +478,26 @@ def test_cancellation_while_waiting_for_inference_discards_the_late_answer(defer
     w.queue.pop()()
     assert w.poll(token) == {"state": "gone"} and w.state() == "cancelled"
     assert documents.row(w.db, w.note["document_id"])["version"] == w.note["version"]
+
+
+def test_cloud_suggest_refusal_consumes_no_session_version_or_daily_count(deferred, monkeypatch):
+    w = deferred
+    monkeypatch.setattr(runs.contract, "uses_cloud", lambda *a, **kw: True)
+    monkeypatch.setattr(runs.contract, "resolve", lambda *a, **kw: ("cloud", {"model": "合成"}))
+    purpose = runs.contract.Purpose(
+        "合成", "nursing.suggest.enabled", {"day": str}, lambda db, ids: w.pid,
+        lambda db, ids: ({"day": "2026-06-10"}, [1]), "合成", {"type": "object"}, 20, 100, 1, dict,
+        cloud_read=lambda *a: (_ for _ in ()).throw(ValueError("invalid_fields")))
+    monkeypatch.setitem(REGISTRY.inferences, w.code, purpose)
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", replace(
+        REGISTRY.document_drafters["nursing.note"],
+        collect=lambda db, reading: {"candidate_target": 1}))
+    assert w.start() == {"state": "unavailable"}
+    assert not w.queue
+    assert w.db.execute("SELECT count(*) FROM document_sessions").fetchone()[0] == 0
+    assert w.db.execute("SELECT count(*) FROM audit_events WHERE kind='inference.request'").fetchone()[0] == 0
+    assert documents.row(w.db, w.note["document_id"])["version"] == w.note["version"]
+    links.unlink(w.db, w.pid, 11, actor=w.actor, reason="合成")
+    assert homecare_api.write(w.db, "document.suggest", dict(actor=w.actor, id=w.note["document_id"]),
+                              registry=REGISTRY, inference_runs=w.manager) == {"state": "unavailable"}
+    assert w.db.execute("SELECT count(*) FROM document_sessions").fetchone()[0] == 0

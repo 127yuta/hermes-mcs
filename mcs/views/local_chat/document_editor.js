@@ -429,7 +429,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       next?.();
     });
   };
-  let suggestionPanel;
+  let suggestionPanel, cancelSuggestion = () => {};
   const definition = documentKinds[record.kind]?.suggestion;
   const fields = record.form.filter(entry => entry.method === "llm_candidate" && entry.paper === "none");
   if (definition && fields.length && EDITABLE_DOCUMENT.includes(record.status) &&
@@ -437,7 +437,16 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
     const actor = hc.actor, patient = record.patient_id;
     const status = el("p", "", "hc-quiet", {role: "status"});
     const panel = el("div", null, "hc-field", status);
-    const current = () => panel.isConnected && here() && actor === hc.actor && live.record.version === record.version;
+    const alive = () => panel.isConnected && here() && actor === hc.actor;
+    const current = () => alive() && live.record.version === record.version;
+    const cancelRun = token => {
+      if (token && hc.actor === actor) hcPost("inference.cancel", {patient, run: token}, {quiet: true}).catch(() => {});
+    };
+    const suggestProblem = state => state === "stale" ? "書面が変わったので、もう一度作ってください。" :
+      state === "busy" ? "混み合っています。少し待ってからもう一度お試しください。" :
+      state === "daily_limit" ? "本日の回数上限に達しました。" :
+      state === "gone" || state === "expired" ? "期限が切れました。もう一度お試しください。" :
+      "今は短縮案を作れません。";
     const run = task => guarded(async () => {
       if (!current() || dirty()) {status.textContent = unsaved; return;}
       panel.inert = true;
@@ -446,28 +455,88 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       finally {panel.inert = false;}
     });
     if (hc.meta?.ready_inferences?.includes(definition.purpose)) {
+      let suggestGen = 0, activeRun = null;
       const request = button("短縮案を作る");
-      request.onclick = run(async () => {
+      const stop = el("button", "やめる", "text-button", {type: "button", hidden: true});
+      const finishSuggest = () => {
+        activeRun = null;
+        request.disabled = false;
+        stop.hidden = true;
+      };
+      cancelSuggestion = () => {
+        if (!activeRun) return;
+        suggestGen++;
+        cancelRun(activeRun);
+        finishSuggest();
+      };
+      stop.onclick = () => {
+        suggestGen++;
+        const token = activeRun;
+        finishSuggest();
+        cancelRun(token);
+        status.textContent = "短縮案の作成をやめました。";
+        request.focus();
+      };
+      request.onclick = async () => {
+        if (request.disabled || live.saving || live.operating) return;
+        if (!current()) {if (alive()) status.textContent = "書面が変わったので、もう一度作ってください。"; return;}
+        if (dirty()) {status.textContent = unsaved; return;}
+        const gen = ++suggestGen;
+        request.disabled = true;
+        stop.hidden = false;
         status.textContent = "記録から残す文を選んでいます…";
-        const job = await hcPost("document.suggest", {id}, {quiet: true});
-        if (job.state !== "running" || !job.run) {status.textContent = "今は短縮案を作れません。"; return;}
-        for (let i = 0; i < 110 && current(); i++) {
-          const result = await api("hc/inference-run", {patient, actor, run: job.run});
-          if (!current()) return;
-          if (result.state === "done" && job.request === result.request && result.run === job.run) {
-            return load({focus: "heading", suggestion: result.value});
+        try {
+          const job = await hcPost("document.suggest", {id}, {quiet: true, guard: patientWriteGuard(patient)});
+          if (gen !== suggestGen) {if (job?.run) cancelRun(job.run); return;}
+          if (!alive()) {if (job?.run) cancelRun(job.run); return;}
+          if (live.record.version !== record.version || dirty()) {
+            if (job?.run) cancelRun(job.run);
+            status.textContent = "書面が変わったので、もう一度作ってください。";
+            return;
           }
-          if (result.state !== "running") break;
-          await new Promise(resolve => setTimeout(resolve, 2000));
+          if (job.state !== "running" || !job.run) {status.textContent = suggestProblem(job.state); return;}
+          activeRun = job.run;
+          for (let i = 0; i < 110; i++) {
+            const result = await api("hc/inference-run", {patient, actor, run: job.run});
+            if (gen !== suggestGen) return;
+            if (!alive()) {cancelRun(job.run); return;}
+            if (live.record.version !== record.version || dirty()) {
+              cancelRun(job.run);
+              status.textContent = "書面が変わったので、もう一度作ってください。";
+              return;
+            }
+            if (result.state === "done" && job.request === result.request && result.run === job.run) {
+              activeRun = null;
+              return load({focus: "heading", suggestion: result.value});
+            }
+            if (result.state !== "running") {status.textContent = suggestProblem(result.state); return;}
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            if (gen !== suggestGen) return;
+            if (!alive()) {cancelRun(job.run); return;}
+            if (live.record.version !== record.version || dirty()) {
+              cancelRun(job.run);
+              status.textContent = "書面が変わったので、もう一度作ってください。";
+              return;
+            }
+          }
+          cancelRun(job.run);
+          status.textContent = "今は短縮案を作れません。";
+        } catch (error) {
+          if (gen === suggestGen && alive()) status.textContent = documentProblem(error);
+        } finally {
+          if (gen === suggestGen) finishSuggest();
         }
-        if (current()) status.textContent = "短縮案を取得できませんでした。文書を読み直してください。";
-      });
-      panel.append(request);
+      };
+      panel.append(request, stop);
     }
     const source = suggestion?.document;
-    const proposed = belongs(source) && source.kind === record.kind && source.version === record.version &&
-      source.digest === record.digest ? suggestion.candidates : null;
-    if (proposed) status.textContent = Object.keys(proposed).length ? "紙面に残す文を欄ごとに選んでください。" : "短縮案はありません。";
+    const matched = belongs(source) && source.kind === record.kind && source.version === record.version &&
+      source.digest === record.digest;
+    const candidateState = matched ? suggestion.candidate_state : null;
+    const failedCandidate = candidateState === "unavailable" || candidateState === "invalid";
+    const proposed = matched && !failedCandidate ? suggestion.candidates : null;
+    if (failedCandidate) status.textContent = "今は短縮案を作れません。";
+    else if (proposed) status.textContent = Object.keys(proposed).length ? "紙面に残す文を欄ごとに選んでください。" : "短縮案はありません。";
     else if (suggestion) status.textContent = "文書が変わりました。短縮案を作り直してください。";
     const choices = [];
     for (const entry of fields) {
@@ -570,7 +639,10 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
   // Confirming and making the draft again read the stored draft. Unsaved input must be saved first.
   const sync = blocked => {
     // A comparison can move the draft to a newer version without redrawing the editor.
-    if (live.record.version !== record.version) suggestionPanel?.remove();
+    if (live.record.version !== record.version) {
+      cancelSuggestion();
+      suggestionPanel?.remove();
+    }
     for (const control of [confirm, generate]) control.disabled = blocked;
     waitForSave.textContent = blocked ? unsaved : "";
   };

@@ -182,3 +182,19 @@ def test_conversation_requires_the_signed_in_owner_for_start_and_result(world):
     w.manager.jobs[token].value = "合成の要約"
     with pytest.raises(ValueError, match="auth_required"):
         w.read(token)
+
+
+def test_start_maps_cloud_read_value_error_to_unavailable_and_keeps_conflict(world, monkeypatch):
+    from dataclasses import replace
+    w = world
+    monkeypatch.setattr(runs.contract, "uses_cloud", lambda *a, **kw: True)
+    monkeypatch.setattr(runs.contract, "resolve", lambda *a, **kw: ("cloud", {"model": "合成"}))
+    w.registry.inferences["sample.sort"] = replace(
+        w.registry.inferences["sample.sort"], cloud_read=lambda *a: (_ for _ in ()).throw(ValueError("invalid_fields")))
+    assert w.post() == {"state": "unavailable"} and not w.queue
+    assert w.db.execute("SELECT count(*) FROM audit_events WHERE kind='inference.request'").fetchone()[0] == 0
+    w.registry.inferences["sample.sort"] = replace(
+        w.registry.inferences["sample.sort"],
+        cloud_read=lambda *a: (_ for _ in ()).throw(runs.store.Conflict("not_confirmed")))
+    with pytest.raises(runs.store.Conflict, match="not_confirmed"):
+        w.post()

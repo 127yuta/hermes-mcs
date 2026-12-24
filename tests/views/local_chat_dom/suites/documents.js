@@ -453,6 +453,77 @@ async function checkReportSuggestionRetryAndBatch() {
   }
 }
 
+async function checkReportSuggestionNonBlockingCancelAndStates() {
+  const staff = run("hc.staff");
+  try {
+    await withEditor(async h => {
+      run('hc.staff = [{staff_id:1, qualifications:["pharmacy.pharmacist"]}]; hc.meta.ready_inferences = ["pharmacy.report_shorten"]');
+      const entry = {item: "points_excerpt", method: "llm_candidate", type: "multiline", paper: "none", label: "残す文"};
+      const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM, entry]});
+      h.answers = [report];
+      const read = sandbox.api;
+      let releasePoll;
+      let pollAnswer = null;
+      sandbox.api = async (path, params) => {
+        if (path === "hc/inference-run") {
+          if (pollAnswer) return pollAnswer;
+          return await new Promise(resolve => {releasePoll = resolve;});
+        }
+        return read(path, params);
+      };
+      h.write = async op => op === "document.suggest" ? {state: "running", request: 4, run: "sample"} : {state: "gone"};
+      const box = await open(h);
+      const start = button(box, "短縮案を作る");
+      const stop = button(box, "やめる");
+      const pending = start.onclick();
+      await settle();
+      assert.equal(box.querySelector("form").inert, false, "waiting never locks the form");
+      assert.equal(stop.hidden, false);
+      stop.onclick();
+      releasePoll({state: "done", request: 4, run: "sample", value: {document: report, candidates: {points_excerpt: "合成"}}});
+      await pending;
+      assert.match(content(box), /短縮案の作成をやめました。/);
+      assert.deepEqual(h.posts.at(-1), ["inference.cancel", {patient: 3, run: "sample"}]);
+
+      // Editing while waiting discards the late suggestion instead of overwriting or showing stale candidates.
+      const pendingEdit = start.onclick();
+      await settle();
+      type(box, "observed", "合成の編集");
+      releasePoll({state: "done", request: 4, run: "sample", value: {document: report, candidates: {points_excerpt: "合成"}}});
+      await pendingEdit;
+      assert.match(content(box), /書面が変わったので、もう一度作ってください。/);
+      assert.equal(named(box, "observed").value, "合成の編集");
+      box.remove();
+
+      // Distinguish unavailable/invalid candidates, empty none, busy and daily_limit.
+      for (const [reply, expected] of [
+        [{state: "done", request: 4, run: "sample", value: {document: report, candidates: {}, candidate_state: "unavailable"}}, /今は短縮案を作れません。/],
+        [{state: "done", request: 4, run: "sample", value: {document: report, candidates: {}, candidate_state: "invalid"}}, /今は短縮案を作れません。/],
+        [{state: "done", request: 4, run: "sample", value: {document: report, candidates: {}, candidate_state: "none"}}, /短縮案はありません。/],
+      ]) {
+        pollAnswer = reply;
+        const b = await open(h);
+        await button(b, "短縮案を作る").onclick();
+        await settle();
+        assert.match(content(b), expected);
+        b.remove();
+      }
+      pollAnswer = null;
+      for (const [state, expected] of [["busy", /混み合っています/], ["daily_limit", /上限に達しました/]]) {
+        h.write = async () => ({state});
+        const b = await open(h);
+        await button(b, "短縮案を作る").onclick();
+        await settle();
+        assert.match(content(b), expected);
+        b.remove();
+      }
+    });
+  } finally {
+    sandbox.savedStaff = staff;
+    run("hc.staff = savedStaff");
+  }
+}
+
 async function checkEditorKeepsQualifiedItemsToQualifiedStaff() {
   const savedStaff = run("hc.staff");
   const item = {item: "message", label: "一番伝えたいこと", group: "", type: "multiline", required: false, choices: [],
@@ -2276,6 +2347,7 @@ module.exports = [
   each(checkEditorDrawsTheForm),
   whenPharmacy(each(checkReportSuggestion)),
   whenPharmacy(each(checkReportSuggestionRetryAndBatch)),
+  whenPharmacy(each(checkReportSuggestionNonBlockingCancelAndStates)),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),
   each(checkEditorKeepsInputOnConflict),
