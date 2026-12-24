@@ -4,6 +4,7 @@ import re
 import extract_schema
 import extract_validation_vocab
 import extract_quality
+from extract_evidence_checks import LOSS_COUNTERS
 import clinical_chunking
 import extraction_medications
 
@@ -541,8 +542,7 @@ def _hint_coverage(value, hints, body, *, state=None):
                  else "unresolved" if remaining else "hint_gaps_resolved")
     if not isinstance(hints, dict) or not isinstance(value, dict):
         state = "dispatch_unknown"
-    if state == "hint_gaps_resolved" and isinstance(value, dict) and any(
-            value.get(key) for key in ("_items_dropped", "_evidence_dropped")):
+    if state == "hint_gaps_resolved" and isinstance(value, dict) and any(value.get(key) for key in LOSS_COUNTERS):
         state = "unresolved"
     return {"state": state, "remaining_hint_candidates": remaining}
 

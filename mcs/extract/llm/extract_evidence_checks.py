@@ -9,6 +9,14 @@ from extract_request_grounding import _direct_request_covers, _listed_request_co
 from extract_validation_vocab import _KNOWN_SUBJECTS
 from mcs_util import locate_quote_span, quote_ambiguous
 
+# What one validated result records of its drops. A LOSS_COUNTERS count keeps the result from
+# reading as complete. A descriptive attribute the source does not confirm (how a medicine is
+# taken, whom a request addresses) is removed and counted as a detail instead: without it the
+# item states no person, polarity or time of its own, so the result still reads as complete.
+LOSS_COUNTERS = ("_items_dropped", "_evidence_dropped")
+DROP_COUNTERS = (*LOSS_COUNTERS, "_details_dropped")
+_DETAIL_KEYS = frozenset({"dose", "freq", "route", "prn", "to"})
+
 
 def _label_span(body, start, end, label):
     """The span of the item's own label around the located term (頭痛 inside 咽頭痛 is that label's
@@ -31,6 +39,7 @@ class EvidenceChecks:
         self.flat = flat_text(body) if body is not None else None
         self.ev_dropped = 0
         self.items_dropped = 0
+        self.details_dropped = 0
         self.vital_reading_candidates = {}
         self.med_claimed_names = set()
 
@@ -59,7 +68,7 @@ class EvidenceChecks:
             if conflict:
                 self.conflict(key, value)
             else:
-                self.attr(value)
+                self.attr(value, detail=key in _DETAIL_KEYS)
         if nullable:
             item[key] = None
         else:
@@ -281,15 +290,19 @@ class EvidenceChecks:
         ambiguous = isinstance(q, str) and self.body is not None and quote_ambiguous(self.body, q, dashes=True)
         self._note("ev_ambiguous" if ambiguous else "ev", q)
 
-    def attr(self, value):
+    def attr(self, value, *, detail=False):
         """Count a value the located quote does not confirm: an owner, time,
         hedged polarity, dose or action the validator cannot settle from the
-        source, a request's paraphrased action or unnamed recipient. It stays
-        in the same evidence-drop count as before, but under "attr": the value
-        is removed or the item stays unverified, and no repair is asked for —
-        a re-ask cannot make the source state it, and the validator's own
-        reading of owner and time is not sure enough to correct the model."""
-        self.ev_dropped += 1
+        source, a request's paraphrased action or unnamed recipient. It is
+        noted under "attr": the value is removed or the item stays unverified,
+        and no repair is asked for — a re-ask cannot make the source state it,
+        and the validator's own reading of owner and time is not sure enough
+        to correct the model. ``detail`` counts it as a removed descriptive
+        attribute instead of an evidence drop (``_DETAIL_KEYS``)."""
+        if detail:
+            self.details_dropped += 1
+        else:
+            self.ev_dropped += 1
         self._note("attr", value)
 
     def conflict(self, key, value):

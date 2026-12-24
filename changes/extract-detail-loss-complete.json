@@ -1,0 +1,24 @@
+{
+  "category": "changed",
+  "title": "用量や宛先だけが裏付けられない抽出結果を完了として扱う",
+  "summary": "薬の用量・頻度・経路・頓用と依頼の宛先だけが本文で裏付けられない抽出結果は、その値を外したうえで完了として扱い、「要確認」に残しません。添付ページも同じ場合は停止せず、最初の解析で保存します。対象者・否定・時期など、ほかの値や項目が外れた結果は今までどおり完了になりません。値を外した項目は未確認のままです。本文が薬の開始・中止・変更を述べる場合、未確認の薬ではその記載を拾ったことにならず、結果は完了になりません。",
+  "upgrade": "追加操作は不要です。抽出の世代13で作る結果から適用します。世代12以前の保存済みの結果は保存時の件数のまま読むので、扱いは変わりません。保存する抽出結果と添付ページの結果には、外した記述の属性の件数（_details_dropped）が加わります。何も外していない結果にはこのキーを置きません。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます。",
+  "details": [
+    "extract_evidence_checks.py・extract_validation.py: 用量（dose）・頻度（freq）・経路（route）・頓用（prn）・宛先（to）を外したときは、根拠の脱落（_evidence_dropped）に数えず、記述の属性の脱落（_details_dropped）に数える。分割した結果を合わせるときと、途中記録を読み直すときも、この件数を持ち越す。",
+    "extract_llm_prompts.py・extract_llm_engine.py・extract_llm_proofs.py・attachment_extraction.py: 結果が完了と読めるかの判定は、項目の脱落と根拠の脱落の2つの件数だけを見る。",
+    "extract_llm_progress.py・extract_llm_proofs.py・extract_quality.py: 保存済みの結果を読み直す検査と、最初の答えと補正後の答えの比較は、記述の属性の件数も含めて数える。外した値を書き戻した保存内容は、完了としても患者コンテキストの材料としても扱わない。",
+    "項目を確認済みとする条件と、本文の手がかりに対応する項目を求める検査は変えていない。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_extraction.py",
+    "mcs/extract/attachment_inference_checkpoints.py",
+    "mcs/extract/llm/extract_evidence_checks.py",
+    "mcs/extract/llm/extract_llm_engine.py",
+    "mcs/extract/llm/extract_llm_progress.py",
+    "mcs/extract/llm/extract_llm_prompts.py",
+    "mcs/extract/llm/extract_llm_proofs.py",
+    "mcs/extract/llm/extract_llm_runner.py",
+    "mcs/extract/llm/extract_quality.py",
+    "mcs/extract/llm/extract_validation.py"
+  ]
+}

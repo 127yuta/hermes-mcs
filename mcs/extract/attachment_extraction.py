@@ -17,6 +17,7 @@ import extract_llm
 import extract_quality
 import extract_validation
 import inference_version
+from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 import local_llm
 import original_source_keys
 from mcs_util import load_config, loads_dict, payload_hash, positive
@@ -116,10 +117,9 @@ def validated(document, body, quality):
     if '_chunks_total' in document and (type(document['_chunks_total']) is not int
             or document['_chunks_total'] < 1 or document['_chunks_total'] != quality['completeness_chunks']):
         return False
-    counters = ('_items_dropped', '_evidence_dropped')
-    comparable = {key: value for key, value in document.items() if key not in (*counters, '_chunks_total')}
+    comparable = {key: value for key, value in document.items() if key not in (*DROP_COUNTERS, '_chunks_total')}
     return (cleaned is not None and payload_hash(cleaned) == payload_hash(comparable)
-            and not any(document.get(field) for field in ('_items_dropped', '_evidence_dropped')))
+            and not any(document.get(field) for field in LOSS_COUNTERS))
 
 
 def stored(db, pid, key, stage, cfg):

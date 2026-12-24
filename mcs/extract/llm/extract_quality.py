@@ -10,6 +10,7 @@ import rules_message
 import extract_schema
 import extract_validation
 import extract_med_grounding
+from extract_evidence_checks import DROP_COUNTERS
 import extract_validation_vocab
 import inference_version as inference
 from extract_request_cues import _REQUEST_STEMS, _request_covers, _request_cues
@@ -38,7 +39,7 @@ def drop_total(v: dict | None) -> float:
     repair always wins."""
     if v is None:
         return float("inf")
-    return (v.get("_evidence_dropped", 0) + v.get("_items_dropped", 0)
+    return (sum(v.get(counter, 0) for counter in DROP_COUNTERS)
             + sum(bool(lab.get("unverified")) for lab in v.get("labs") or []))
 
 

@@ -12,6 +12,7 @@ import cloud_backlog_codes
 import cloud_inference
 import extract_validation
 import extract_quality
+from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 from extraction_provenance import (
     provider_strict_dict as _provider_strict_dict,
     provider_result_hash as _provider_result_hash,
@@ -397,7 +398,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         if before is None:
             return False
         if prior_kind == "cached":
-            for counter in ("_items_dropped", "_evidence_dropped"):
+            for counter in DROP_COUNTERS:
                 if type(prior.get(counter)) is int and prior[counter] >= 0:
                     before[counter] = max(before.get(counter, 0), prior[counter])
         if not trimmed_context:
@@ -572,8 +573,8 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
         origin_ref_basis = (False, None)
         validated = extract_validation.validate(content, r["body_text"], references=_frame_refs(r)) if isinstance(content, dict) else None
         if validated is not None:
-            repeated_loss = bool(validated.get("_items_dropped") or validated.get("_evidence_dropped"))
-            for counter in ("_items_dropped", "_evidence_dropped"):
+            repeated_loss = any(validated.get(counter) for counter in DROP_COUNTERS)
+            for counter in DROP_COUNTERS:
                 if type(content.get(counter)) is int and content[counter] >= 0:
                     validated[counter] = max(validated.get(counter, 0), content[counter])
             strict_meta = _provider_strict_dict(raw_meta)
@@ -923,8 +924,7 @@ def _verify_completeness_claim(db, r, context, content, integrity, used_keys,
                 # it must match verbatim, except when recorded drops demote a
                 # stored resolved record to unresolved for the claim.
                 allowed = durable
-                if (durable.get("state") == "hint_gaps_resolved"
-                        and any(leaf.get(field) for field in ("_items_dropped", "_evidence_dropped"))):
+                if durable.get("state") == "hint_gaps_resolved" and any(leaf.get(field) for field in LOSS_COUNTERS):
                     allowed = {**durable, "state": "unresolved"}
                 if claim != allowed:
                     return reject("completeness_terminal")

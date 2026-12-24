@@ -11,6 +11,7 @@ import extract_llm
 import extract_quality
 import extract_validation
 import inference_version
+from extract_evidence_checks import DROP_COUNTERS
 from mcs_util import loads_dict, payload_hash, valid_hash
 from stats_math import finite_number
 
@@ -31,7 +32,7 @@ def validated_leaf(value, source, piece, *, reopen=False):
     candidate = {k: v for k, v in value.items() if k not in ('_quality_status', '_quality_result')}
     cleaned = extract_validation.validate(copy.deepcopy(candidate), source['body_text'])
     if cleaned is not None:
-        for field in ('_items_dropped', '_evidence_dropped'):
+        for field in DROP_COUNTERS:
             if type(candidate.get(field)) is int and candidate[field] >= 0:
                 cleaned[field] = max(cleaned.get(field, 0), candidate[field])
     if (not extract_llm._response_has_required_fields(candidate) or cleaned is None

@@ -6,6 +6,7 @@ import provider_registry
 import inference_version as inference
 import extract_validation
 import extract_quality
+from extract_evidence_checks import DROP_COUNTERS
 from extraction_provenance import (
     provider_strict_dict as _provider_strict_dict,
     provider_result_hash as _provider_result_hash,
@@ -311,8 +312,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         evidenced = extract_quality.completeness_shaped if authentic_only else extract_quality.completeness_resolved
         if (bound and required_contract is None and not evidenced(meta)
                 and not (allow_partial and extract_quality.completeness_shaped(meta))):
-            if (valid is not None and not valid.get("_items_dropped")
-                    and not valid.get("_evidence_dropped")
+            if (valid is not None and not any(valid.get(counter) for counter in DROP_COUNTERS)
                     and extract_quality.completeness_hint_candidates(meta)
                     and not _fix_failed(meta)):
                 out["attention_reason"] = "completeness_unconfirmed"
@@ -369,7 +369,8 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                     return out
         if required_contract is not None and bound and not meta.get("error") and valid is not None:
             out["execution_verified"] = True
-        quality_clean = (not valid.get("_items_dropped") and not valid.get("_evidence_dropped")
+        # Reading the stored final again must remove nothing, a descriptive attribute included.
+        quality_clean = (not any(valid.get(counter) for counter in DROP_COUNTERS)
                          and not _fix_failed(meta)) if valid is not None else False
         if (bound and not meta.get("error") and valid is not None
                 and (authentic_only or (extract_quality.completeness_resolved(meta) and quality_clean))):
@@ -421,7 +422,7 @@ def _reread_lossless(document, valid) -> bool:
     read. That is the known loss only while the final carries at least the count and its
     content reproduces exactly. A lower, missing or malformed count and any changed content
     are a new loss."""
-    counted = {key: valid.get(key, 0) for key in ("_items_dropped", "_evidence_dropped")}
+    counted = {key: valid.get(key, 0) for key in DROP_COUNTERS}
     if not any(counted.values()):
         return True
     try:

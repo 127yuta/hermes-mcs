@@ -18,6 +18,7 @@ import cloud_send_admission
 import extract_schema
 import extract_validation
 import extract_quality
+from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 import extract_llm_local_rebuild as local_rebuild
 import local_llm
 from extraction_provenance import (
@@ -1040,7 +1041,7 @@ class _ExtractPass:
                                   "applied": True}
         if not r.get("_kept_prior"):
             integrity = {**(integrity or {}), "validation": {
-                key[1:]: d.get(key, 0) for key in ("_items_dropped", "_evidence_dropped")}}
+                key[1:]: d.get(key, 0) for key in LOSS_COUNTERS}}
         outcome = _commit_extraction_atomic(
             self.ledger, r, json.dumps(d, ensure_ascii=False), ctx, integrity,
             _qc_fix(r, qc) if qc else None,
@@ -1876,7 +1877,7 @@ class _ExtractPass:
                 _cloud_compare(self.ledger, route="reextract", project_id=r["project_id"], unit=unit,
                     local_facts=_comparison_extract(r, local_result),
                     cloud_facts=_comparison_extract(r, cloud_result) if valid else None,
-                    rejected=sum(cloud_result.get(k, 0) for k in ("_items_dropped", "_evidence_dropped")) if valid else None,
+                    rejected=sum(cloud_result.get(k, 0) for k in DROP_COUNTERS) if valid else None,
                     held=int(bool(extract_quality.protected_lost(local_result, cloud_result, r["body_text"]))) if valid else None,
                     repairs=comparison_meta.get("repairs", 0 if valid else None))
 

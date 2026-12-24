@@ -87,7 +87,9 @@ REVIEWED_GENERATION = 3
 REVIEWED_HOLD_EPOCH = 4
 REVIEWED = {
     # Generation 13: GENERATION is 3, because the entries below change what a page stores.
-    'attachment_extraction': 'e0b7779bd8314e3bc5c8bdf2fbb0842676addb640e9eee2f189b143011e26809',
+    # A stored page that lost only descriptive attributes is current while its content reproduces;
+    # a page that counts an item or evidence loss is not, as before.
+    'attachment_extraction': '74d40a85bc3d6173259e81a8509b0274db7af92e084b39874c1580faa23cfb04',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
     # The operator's retry time also reaches the local checkpoints, to send a finished repair again.
@@ -117,27 +119,36 @@ REVIEWED = {
     'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     # Generation 13: subject, status and negation are checked under the generation-13 axes, and a
-    # claim whose own wording does not settle them stays unconfirmed.
-    'extract_evidence_checks': '50e5a6586f6a91c879640f49e18012e67daa3df620ca0c5fd968b17668e418eb',
+    # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
+    # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
+    'extract_evidence_checks': '4f80cc82b3ba3682d2fef54a9c6bfc832e20421526c099d434df5ab53dc7ce88',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line.
     'extract_field_validator': 'f121d0c01bd9391ef53b27415f756698604140e2f19a29d1a50bc41f04e15d3c',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
-    'extract_llm_engine': 'a0728497c09973b6ea9ed1cf460c22afee7a16fb7326c450d55d7250c482f314',
+    # Generation 13: only an item or evidence loss demotes a replayed completeness record, and a
+    # checkpoint read again keeps the detail count it already carried.
+    'extract_llm_engine': '987bb81cefd8a146009fa4cdd82afd8bc0e9c28c1d298efc2f5d55d975dfa901',
     # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
-    'extract_llm_prompts': '7584513365de901c48e327252a7b1fa8277220d08f5b91fc28eecc709231b311',
+    # A result that lost only descriptive attributes keeps the hint coverage it reached; the prompt
+    # heads are unchanged.
+    'extract_llm_prompts': '9443e6eb0344d3852c98acf8ce91e2683e9b6d3de4848f1d4700971bc0c9081b',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     'extract_med_grounding': 'e689745e85904e4edea3e033ef39cc82df5742e41d210257763e09488c05cc5c',
-    'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',
+    # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
+    # first answer and its repair weighs the same removals as before.
+    'extract_quality': 'fcdeedc094832e8d16f2a580b280e63479f48efaf54c583b1e499fdb6951ee7d',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: the closing words of a request (お願いします) are no plan of the writer.
     'extract_request_grounding': '6a5bafc55ba3ef780b292bb782b25100ab138eb0536cfb480f9ea8086eeb0318',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
-    'extract_validation': '32fb4b3fcb9192b4e47ec6b90286d5e58c545eda7bf02450919d633f1623c0a9',
+    # Generation 13: a result records its removed descriptive attributes under _details_dropped,
+    # through its pieces and merged chunks; the key is absent while nothing was removed.
+    'extract_validation': 'dddcb1764926472693147978735c970bbcd3d4e4344de9e629f4fb1160d1c517',
     'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
     # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.

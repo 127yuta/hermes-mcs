@@ -17,10 +17,9 @@ from extract_testkit import _ledger, _message
 from inference_dependency_loss import source_binding
 
 
-@pytest.fixture
-def uncertain(tmp_path, monkeypatch):
+def _claimed(tmp_path, monkeypatch, body):
+    """A claimed post on a temporary ledger, ready to store its first leaf."""
     ledger = _ledger(tmp_path)
-    body = '本人は合成薬Aを中止したかもしれません。'
     monkeypatch.setattr(worker, '_writer_current', lambda **kwargs: True)
     monkeypatch.setattr(extract_llm_carry, '_writer_current', worker._writer_current)
     monkeypatch.setattr(extract_llm_errors, '_writer_current', worker._writer_current)
@@ -41,10 +40,17 @@ def uncertain(tmp_path, monkeypatch):
     lease = worker._claim(ledger, row)
     assert lease is not None
     worker._capture_checkpoint_state(ledger.db, row, None)
-    candidate = worker.extract_validation.validate_piece({'meds': [{'name': '合成薬A', 'dose': None,
-        'status': 'current', 'subject': 'patient', 'negated': False, 'action': 'stop', 'evidence': body}]}, body, body)
-    assert candidate['_evidence_dropped'] == 2 and 'negated' not in candidate['meds'][0]
+    return ledger, row, lease
+
+
+@pytest.fixture
+def uncertain(tmp_path, monkeypatch):
+    body = '本人は合成薬Aを中止したかもしれません。'
+    ledger, row, lease = _claimed(tmp_path, monkeypatch, body)
     try:
+        candidate = worker.extract_validation.validate_piece({'meds': [{'name': '合成薬A', 'dose': None,
+            'status': 'current', 'subject': 'patient', 'negated': False, 'action': 'stop', 'evidence': body}]}, body, body)
+        assert candidate['_evidence_dropped'] == 2 and 'negated' not in candidate['meds'][0]
         yield ledger, row, lease, candidate
     finally:
         ledger.close()
@@ -87,6 +93,35 @@ def test_repeated_loss_never_authorizes_new_clinical_loss_or_unknown_proof(uncer
     _, saved = worker._saved_chunk_state(ledger.db, row, None, chunk_size=row['_chunk_size'])
     assert saved == {}
     assert [tuple(item) for item in ledger.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')] == before
+
+
+@pytest.mark.parametrize('restated', [False, True])
+def test_leaf_that_lost_only_a_descriptive_attribute_reads_back_until_it_states_the_value_again(
+        tmp_path, monkeypatch, restated):
+    body = '本人は合成薬Aを内服中です。'
+    ledger, row, lease = _claimed(tmp_path, monkeypatch, body)
+    try:
+        # The text never states the dose: it is removed as a detail, which is no loss of the leaf.
+        candidate = worker.extract_validation.validate_piece({'meds': [{'name': '合成薬A', 'dose': '10mg',
+            'status': 'current', 'subject': 'patient', 'negated': False, 'action': 'none',
+            'evidence': '合成薬Aを内服中です'}]}, body, body)
+        assert candidate['_details_dropped'] == 1 and not candidate.get('_evidence_dropped')
+        assert candidate['meds'][0]['dose'] is None
+        if restated:
+            # Reading this leaf again removes the dose again, so its content does not reproduce.
+            candidate['meds'][0]['dose'] = '10mg'
+        quality = worker._hint_coverage(candidate, worker._rule_hints(row), body)
+        value = worker._EvidenceLeaf({**candidate, '_quality_result': quality}, worker._provider_evidence(['local'], True))
+        assert worker._persist_chunks(ledger, row, {0: value}, None, chunk_size=row['_chunk_size'],
+            lease=lease, guard=row['_checkpoint_guard'])
+        _, saved = worker._saved_chunk_state(ledger.db, row, None, chunk_size=row['_chunk_size'])
+        if restated:
+            assert saved == {}
+        else:
+            assert saved[0]['_details_dropped'] == 1 and saved[0]['meds'][0]['dose'] is None
+            assert saved[0]['_quality_result'] == quality == {'state': 'hint_gaps_resolved', 'remaining_hint_candidates': 0}
+    finally:
+        ledger.close()
 
 
 def test_started_uncertainty_stays_unknown_without_another_dispatch(uncertain):

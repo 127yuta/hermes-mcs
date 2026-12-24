@@ -9,6 +9,7 @@ import cloud_inference
 import local_llm
 import extract_validation
 import extract_quality
+from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 from extraction_provenance import (
     provider_evidence as _provider_evidence,
     EvidenceLeaf as _EvidenceLeaf,
@@ -228,8 +229,7 @@ def _replay_record(result, record, piece_hints, piece):
     expected = _hint_coverage(result, piece_hints, piece)
     if not isinstance(record, dict):
         return None if expected["state"] == "unresolved" else expected
-    if record.get("state") == "hint_gaps_resolved" and any(
-            result.get(field) for field in ("_items_dropped", "_evidence_dropped")):
+    if record.get("state") == "hint_gaps_resolved" and any(result.get(field) for field in LOSS_COUNTERS):
         record = {**record, "state": "unresolved"}
     # Terminal history cannot prove an unused repair. Only an explicitly
     # pending candidate may enter the repair path after a recorded attempt.
@@ -476,7 +476,7 @@ def llm_extract(body: str, *, context: str | None = None,
             return None
         if cached is not None:
             # Revalidating a checkpoint cannot erase a previous validation loss.
-            for counter in ("_items_dropped", "_evidence_dropped"):
+            for counter in DROP_COUNTERS:
                 if type(cached.get(counter)) is int and cached[counter] >= 0:
                     value[counter] = max(value.get(counter, 0), cached[counter])
         if not context:

@@ -5,6 +5,7 @@ import json
 import math
 
 import clinical_values
+from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 from extract_field_validator import Validator
 
 # Deterministic vital-sign thresholds, active only when the config
@@ -71,7 +72,10 @@ def validate(d: dict, body: str | None = None,
     verbatim span of the target body — never a context-only or ambiguous
     match — and the stored value is the body's own span, not the
     model's rendering of it. Dropped evidence/items are counted under
-    "_evidence_dropped"/"_items_dropped" so the loss stays observable.
+    "_evidence_dropped"/"_items_dropped" so the loss stays observable. A
+    removed descriptive attribute (a medicine's dose, frequency, route or
+    as-needed use, a request's addressee) is counted under
+    "_details_dropped" instead and is not a loss of the result.
 
     A confirmed medication quote must contain its name and agree with
     its explicit person. Unresolved drug references and missing/unlocated
@@ -83,7 +87,7 @@ def validate(d: dict, body: str | None = None,
     otherwise], "attr": [values the quote leaves open; never repaired],
     "items": [fields with dropped items]} — capped so a pathological
     output can't blow memory. "conflict" and "attr" values are counted in
-    "_evidence_dropped" as before.
+    "_evidence_dropped", except the descriptive attributes above.
 
     `ctx` (the prompt carried thread/summary context) enables the lift
     guard: a med dose/freq or symptom onset/duration absent from the
@@ -106,6 +110,8 @@ def validate(d: dict, body: str | None = None,
             out["_evidence_dropped"] = v.ev_dropped
         if v.items_dropped:
             out["_items_dropped"] = v.items_dropped
+        if v.details_dropped:
+            out["_details_dropped"] = v.details_dropped
         # when every recognized key was corrupt (or emptied by drops)
         # the output is a failure, not an empty extraction
         if v.items_dropped and not any(
@@ -227,7 +233,7 @@ def merge(outs: list[dict]) -> dict:
             _add_urgency_evidence(out, d)
         if "reply" not in out and d.get("reply"):
             out["reply"] = d["reply"]
-        for k in ("_items_dropped", "_evidence_dropped"):
+        for k in DROP_COUNTERS:
             if d.get(k):
                 out[k] = out.get(k, 0) + d[k]
     # Unclear beats routine in the merge: a chunk that could not ground
@@ -268,6 +274,9 @@ def validate_piece(document, piece, body, drops=None, ctx=False, references=None
                 limit = 6 if reason == "vitals" else 5
                 target.extend(values[:max(0, limit - len(target))])
     if validated is not None:
-        for counter in ("_items_dropped", "_evidence_dropped"):
-            validated[counter] = validated.get(counter, 0) + scoped.get(counter, 0)
+        for counter in DROP_COUNTERS:
+            total = validated.get(counter, 0) + scoped.get(counter, 0)
+            # The two loss counts are always present; a detail count only when something was removed.
+            if total or counter in LOSS_COUNTERS:
+                validated[counter] = total
     return validated

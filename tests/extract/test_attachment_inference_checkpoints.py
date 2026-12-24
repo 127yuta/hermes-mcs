@@ -397,6 +397,19 @@ def test_attribute_only_loss_pauses_after_three_visits_without_a_repair(page_sto
     assert len(calls) == 1 and not cloud_calls and not ledger.artifacts(worker.KIND)
 
 
+@pytest.mark.parametrize('page_store', [('本人は合成薬Aを内服中です。',)], indirect=True)
+def test_page_that_lost_only_a_descriptive_attribute_is_saved_at_the_first_visit(page_store):
+    ledger, cfg, key, calls, cloud_calls, answers = page_store
+    # The page never states the dose: it is removed as a detail, and the page still reads as complete.
+    answers['local'] = {'symptoms': [], 'meds': [{'name': '合成薬A', 'status': 'current', 'subject': 'patient',
+                                                  'negated': False, 'dose': '10mg', 'evidence': '合成薬Aを内服中です'}]}
+    assert _visit_local(ledger, cfg)['done'] == 1
+    saved = worker.current(ledger.db, 1, key, cfg=cfg)
+    assert saved['ready'] is True and saved['document']['_details_dropped'] == 1
+    assert saved['document']['meds'][0]['dose'] is None and saved['document']['meds'][0]['unverified'] is True
+    assert len(calls) == 1 and not cloud_calls and not ledger.artifacts(worker.attachment_inference_checkpoints.REPAIR_KIND)
+
+
 @pytest.mark.parametrize('page_store', [(_GAP_PAGE,)], indirect=True)
 def test_operator_retry_sends_the_repair_of_a_paused_page_once(page_store, monkeypatch):
     _tick(monkeypatch)
