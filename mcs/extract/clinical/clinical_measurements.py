@@ -45,7 +45,7 @@ _FOLLOWUP_ITEM = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度
 _TRIGGER_TAIL = re.compile(
     rf"(?:[ \t　]*+{_WRITTEN_UNIT})?(?:{CONDITION_AFTER_READING}|"
     r"[ \t　]*(?:の?場合|の?とき|(?:(?:以上|以下|未満|超)?(?:だっ|であ|になっ)"
-    rf"|を超え|を下回っ?|を切っ?)?(?:{CONDITION_LINK})))", re.I)
+    rf"|を超え|を下回っ?|を切っ?)?(?!ならびに)(?:{CONDITION_LINK})))", re.I)
 _TRIGGER_LABEL = rf"(?:{_FOLLOWUP_ITEM}|{clinical_labs._LAB_SPELLINGS})値?[ \t　]*+(?:[はが:：][ \t　]*+)?"
 _TRIGGER_START = re.compile(rf"[\s:：、,，]*+(?:{_TRIGGER_LABEL})?{_REPLACEMENT_NUMBER.pattern}{_TRIGGER_TAIL.pattern}", re.I)
 _NOT_TRIGGER = rf"(?!(?i:{_TRIGGER_START.pattern}))"
@@ -59,7 +59,10 @@ _NO_CHANGE = (
 _CORRECTION_VERB = rf"訂正(?!{_NO_CHANGE})"
 # Only a completed denial preserves the reading. 「誤りではありませんか」
 # and 「誤りではないかもしれません」 still put it in doubt.
-_DENIED_ERROR = re.compile(r"(?:誤り|誤記)(?:では|じゃ)(?:ない|ありません)(?:です)?(?=$|[、，,。！!;；]|ので|から|が)")
+_DENIED_ERROR = re.compile(
+    r"(?:誤り|誤記)(?:では|じゃ)(?:(?:ない|ありません)(?:です)?|"
+    r"なく[ \t　]*+[、，,]?[ \t　]*+(?:実測値|実際の測定値|測定結果)(?:です|でした|で間違いありません)?)"
+    r"(?=$|[、，,。！!;；]|ので|から|が)")
 _READING_ERROR = rf"(?!{_DENIED_ERROR.pattern})(?:誤り|誤記)"
 _REPLACEMENT_START = re.compile(rf"(?:正しくは|実際は|{_CORRECTION_VERB}(?=[\s:：、,，])){_NOT_TRIGGER}[\s:：、,，]*")
 # A verb closing a replacement (37℃に訂正、…) belongs to the preceding
@@ -70,13 +73,14 @@ _DECLINED_REPLACEMENT = re.compile(rf"(?<=\d){_CHANGE_TO}訂正{_NO_CHANGE}", re
 _UNCONFIRMED_READING = rf"(?:まだ)?(?:未確認|未確定|不明|未実施|{clinical_values._VITAL_UNMEASURED.pattern})"
 _VITAL_RECORD = r"(?:測定値|数値|値|結果|記録|記載|入力|測定)"
 _PAUSED_DOUBT = re.compile(
-    rf"(?<=[、,，])[ \t　]*{_UNCONFIRMED_READING}(?=です|でした|のまま|[、,，。！？!?;；\s]|$)")
+    rf"(?<=[、,，も])[ \t　]*+{_UNCONFIRMED_READING}"
+    r"(?=です|でした|のまま|[、,，。！？!?;；\s]|$)")
 _VITAL_UNCERTAIN_TAIL = re.compile(
     rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)[ \t　]*+)?"
     r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
     rf"(?:の?{_VITAL_RECORD})?(?:は|が|で|と)?{_UNCONFIRMED_READING}|"
     r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    rf"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
+    rf"(?:です|でした)?(?:という|との)?(?:の?{_VITAL_RECORD})?(?:は|が|も)?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
     r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))", re.I)
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
@@ -100,10 +104,13 @@ _CORRECTION_LABELS = {**clinical_values._VITAL_LABELS,
                       "bt": re.compile(rf"{clinical_values._VITAL_LABELS['bt'].pattern}|検温の?(?:結果|値)")}
 _WRITTEN_READING = rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*+{_WRITTEN_UNIT})?"
 _VITAL_SUBJECT_TAIL = re.compile(
-    rf"(?:数|値|飽和度)?\s*+(?:[はが:]\s*+)?(?:{_WRITTEN_READING}\s*+)?"
+    rf"(?:数|値|飽和度)?\s*+(?:[はが:=]\s*+)?(?:{_WRITTEN_READING}\s*+)?"
     rf"(?:の?{_VITAL_RECORD})?(?:のみ|だけ)?"
     rf"(?:(?:を|から)\s*+{_WRITTEN_READING}\s*+[にへと]|[はがをのにへ])?", re.I)
-_REFERS_BACK = re.compile(r"先ほど|先程|上記|直前|前述|その(?:数値|値|結果)|この(?:数値|値|結果)|同じ|ではなく")
+_ADMIN_SUBJECT = re.compile(
+    rf"(?:(?:本日|今日|明日|午前|午後|次回|{FAMILY_PERSON})の){{0,2}}"
+    r"(?:面会|同意|予約|書類|日程)(?:の(?:有無|予定|日時))?[はがをも]?")
+_READING_LINKS = ("と", "や", "及び", "および", "並びに", "ならびに", "・")
 _LIMIT_AFTER_LABEL = re.compile(
     r"(?:数|度|値)?\s*+(?:の\s*+)?(?:(?:連絡|報告|受診|通知)の?)?(?:基準値?|閾値|しきい値|目標値)")
 _OTHER_MEASUREMENT = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})の(?:数値|値|結果|記録|測定|検査|採血)")
@@ -112,13 +119,21 @@ _ADJACENT_UNCERTAIN = re.compile(
     rf"{_MEASUREMENT_DOUBT}|確認(?:中|が必要|します|する)|"
     r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])"
 )
+_DOUBT_PREDICATE = (rf"(?:まだ|やはり)?(?:{_ADJACENT_UNCERTAIN.pattern}|"
+                    rf"{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern})")
+# Additive 「も誤記」 can withdraw both readings, even across a change of time.
+_REFERS_BACK = re.compile(
+    r"先ほど|先程|上記|直前|前述|その(?:数値|値|結果)|この(?:数値|値|結果)|同じ|ではなく"
+    rf"|両方|双方|どちらも|いずれも|ともに|共に|すべて|全て|も[ \t　]*+[、，,]?[ \t　]*+{_DOUBT_PREDICATE}")
 # A pause after a day (昨日は、体温…) or before a predicate (体温は、まだ未確認) keeps its subject.
-_READING_CLAUSE_BREAK = re.compile(
-    rf"(?<!昨日)(?<!昨日は)[、，,](?!\s*+(?:まだ|やはり)?"
-    rf"(?:{_ADJACENT_UNCERTAIN.pattern}|{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern}))")
+_READING_CLAUSE_BREAK = re.compile(rf"(?<!昨日)(?<!昨日は)[、，,](?!\s*+{_DOUBT_PREDICATE})")
 _READING_DAY_LINK = rf"(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+(?:{MEASUREMENT_LINK}(?:は|の)?[ \t　]*+)?"
 _READING_TODAY = re.compile(rf"(?:本日|今日){_READING_DAY_LINK}")
 _READING_YESTERDAY = re.compile(rf"昨日{_READING_DAY_LINK}")
+_READING_PERIOD = re.compile(rf"(?:(?P<am>今朝|早朝|朝|午前)|(?P<pm>午後|夕方|夕|今夜|夜)){_READING_DAY_LINK}")
+_BARE_RETRACTION = re.compile(
+    rf"(?:(?:これ|それ)[はもを])?(?:{_CORRECTION_VERB}(?:します|しました)?|"
+    rf"(?:{_READING_ERROR}|未確認|撤回)(?:です|でした)?)[。！!;；\s]*$")
 _FUTURE_FOLLOWUP = re.compile(
     rf"\s*(?:(?:明日|次回)(?:も|に)?\s*(?P<before>{_FOLLOWUP_ITEM})(?:を|の値を)"
     rf"|(?P<after>{_FOLLOWUP_ITEM})(?:を|の値を)(?:明日|次回)(?:も|に)?)"
@@ -187,7 +202,7 @@ def _instrument_failure(sentence, target_class):
     return False
 
 
-def _names_another_vital(sentence, match, target_class):
+def _has_independent_subject(sentence, match, target_class):
     """Read only an explicit, single subject of a correction or doubt. Lists stay ambiguous."""
     start = max(0, match.start() - 192)
     before = sentence[start:match.start()].rstrip()
@@ -195,20 +210,24 @@ def _names_another_vital(sentence, match, target_class):
         # 「血圧は、誤記」 binds the predicate. A bare pause after a
         # list of readings (SpO2 88%、血圧120/80、訂正) leaves it open.
         before = before[:-1].rstrip()
-        if not before.endswith(("は", "が", "を", "だけ", "のみ")):
+        if not before.endswith(("は", "が", "を", "も", "だけ", "のみ")):
             return False
     boundary = max(before.rfind(mark) for mark in "、,，")
     if ((boundary < 0 and start > 0)
-            or (boundary >= 0 and before[:boundary].rstrip().endswith(("と", "及び", "および")))):
+            or (boundary >= 0 and before[:boundary].rstrip().endswith(_READING_LINKS))):
         return False
     subject = clinical_values.fold_width(before[boundary + 1:].strip())
     subject = re.sub(r"^(?:本人|患者|利用者)の\s*", "", subject)
     if not subject or _CORRECTION_LABELS[target_class].search(match[0]):
         return False
+    # A separate administrative subject cannot withdraw a measurement.
+    # An ambiguous 「も」 or an additional reading can withdraw both.
+    if boundary >= 0 and _ADMIN_SUBJECT.fullmatch(subject):
+        return True
     # An explicit relative's own reading can name the same vital. Require
     # its complete subject and a separate predicate, never a joint list.
     other = _OTHER_VITAL_OWNER.search(subject)
-    if other and not subject[:other.start()].rstrip().endswith(("と", "及び", "および")):
+    if other and not subject[:other.start()].rstrip().endswith(_READING_LINKS):
         marker = DATED_MEASUREMENT.match(subject, other.end())
         own = subject[marker.end() if marker else other.end():].lstrip()
         if ((label := _CORRECTION_LABELS[target_class].match(own))
@@ -226,7 +245,7 @@ def vital_asserted(quote, key):
         wording = _DENIED_ERROR.sub(" ", wording)
     target_class = clinical_values._VITAL_CLASS[key]
     for i, match in enumerate(_UNCERTAIN.finditer(wording)):
-        if (i >= 64 or match[0] in ("?", "？") or not _names_another_vital(wording, match, target_class)):
+        if (i >= 64 or match[0] in ("?", "？") or not _has_independent_subject(wording, match, target_class)):
             return False
     return True
 
@@ -245,7 +264,7 @@ def _correction_candidate(body, *, measurement_context=False, target_class=None)
         if not matches:
             continue
         if (target_class in _CORRECTION_LABELS and len(matches) <= 64
-                and all(_names_another_vital(sentence, match, target_class) for match in matches)):
+                and all(_has_independent_subject(sentence, match, target_class) for match in matches)):
             continue
         if (len(matches) == 1 and other and other.start() <= matches[0].start()
                 and not re.search(r"本人|患者|利用者", sentence[:other.start()] + sentence[other.end():])
@@ -333,7 +352,7 @@ def _replacement_for(sentence, start, label, unit, *, target, before):
     return _replacement_unit_matches(tail, value, kind, target)
 
 
-def measurement_retracted(body, span, *, target, unit=None):
+def measurement_retracted(body, span, *, target, unit=None, located=False):
     """Hold corrected readings in summary, rollup and timeline, without inferring a new value."""
     if not span or not isinstance(body, str):
         return False
@@ -341,22 +360,38 @@ def measurement_retracted(body, span, *, target, unit=None):
     context = body[left:right]
     if not context:
         return False
+    target_class = clinical_values._VITAL_CLASS.get(target)
+    label = _target_label(target, target_class)
+    if located and label and _READING_PERIOD.search(context):
+        context = _located_reading_context(context, span[0] - left, label)
     whole = context
     if "訂正" in context:
         whole = _SCOPED_CORRECTION.sub(r"\1", clinical_values.fold_width(context))
-    target_class = clinical_values._VITAL_CLASS.get(target)
     if _correction_candidate(whole, measurement_context=True, target_class=target_class):
         return True
     if target_class in _CORRECTION_LABELS:
         for doubt in _PAUSED_DOUBT.finditer(context, span[1] - left):
-            if not _names_another_vital(context, doubt, target_class):
+            if not _has_independent_subject(context, doubt, target_class):
                 return True
-    label = _target_label(target, target_class)
     for start in _REPLACEMENT_START.finditer(context):
         if _replacement_for(context, start, label, unit, target=target,
                             before=context[max(0, start.start() - 192):start.start()]):
             return True
-    return _adjacent_measurement_retraction(body, span, target=target, unit=unit, reading=context)
+    if _adjacent_measurement_retraction(body, span, target=target, unit=unit, reading=context):
+        return True
+    # Another measurement may intervene before 「先ほどのSpO2は誤記」.
+    # Only the next mention of this item can refer directly back to it.
+    if target_class in _CORRECTION_LABELS and label and (mention := label.search(body, right)):
+        before, after = _measurement_bounds(body, mention.span())
+        if _REFERS_BACK.search(body, before, mention.start()):
+            if before > right and _questions_target(body[before:after], label, reading=context):
+                return True
+            # A confirmation may itself be qualified in the very next sentence.
+            if _DENIED_ERROR.search(body, mention.end(), after) and after < len(body):
+                followup = _SENTENCE.search(body, after)
+                return _questions_target(body[after:followup.end() if followup else len(body)],
+                                         label, reading=context, allow_reference=True)
+    return False
 
 
 def _measurement_owner(clause, start, end, *, patient_name=None):
@@ -382,8 +417,45 @@ def _questions_reading(text):
                 or _ADJACENT_UNCERTAIN.search(text))
 
 
-def _separate_measurement_day(reading, clause, target_label):
-    """Separate explicit measurement days only. Reporting dates and back references cannot do so."""
+def _measurement_period(text, label):
+    """A single time explicitly attached to this reading, never the time of a later report."""
+    marker = _READING_PERIOD.search(text)
+    if not marker:
+        return None
+    named = label.match(text, marker.end())
+    if (named and not _READING_PERIOD.search(text, marker.end())
+            and not label.search(text, 0, marker.start()) and not label.search(text, named.end())
+            and not _REFERS_BACK.search(text)):
+        return marker.lastgroup
+    return None
+
+
+def _located_reading_context(text, offset, label):
+    """Ignore another explicitly timed reading in this sentence, preserving the selected offset."""
+    if _REFERS_BACK.search(text):
+        return text
+    clauses = _READING_CLAUSE_BREAK.split(text)
+    if len(clauses) < 2 or any(part.rstrip().endswith(_READING_LINKS) for part in clauses[:-1]):
+        return text
+    start = 0
+    for clause in clauses:
+        if start <= offset < start + len(clause):
+            break
+        start += len(clause) + 1
+    else:
+        return text
+    period = _measurement_period(clause, label)
+    if not period:
+        return text
+    for i, other in enumerate(clauses):
+        if (not re.search(r"(?<![はがを])[、，,]", other)
+                and (different := _measurement_period(other, label)) and different != period):
+            clauses[i] = " " * len(other)
+    return "、".join(clauses)
+
+
+def _separate_measurement_time(reading, clause, target_label):
+    """Separate explicit measurement times only. Reporting dates and back references cannot do so."""
     if not reading or _REFERS_BACK.search(clause):
         return False
     if (marker := DATED_MEASUREMENT.search(clause)) and DATED_MEASUREMENT.search(reading):
@@ -396,15 +468,20 @@ def _separate_measurement_day(reading, clause, target_label):
         if not today or "昨日" in reading or not target_label.match(reading, today.end()):
             return False
     else:
-        return False
+        first_period = _measurement_period(reading, target_label)
+        other_period = _measurement_period(clause, target_label)
+        return bool(first_period and other_period and first_period != other_period)
     # 「昨日の記録によると体温は誤り」 dates the report, not the reading.
     return target_label.match(clause[marker.end():].lstrip()) is not None
 
 
 def _questions_target(sentence, target_label, *, reading=None, allow_reference=False):
     """Keep a correction or doubt with its own subject and measurement, even across a family reading."""
+    # Resolve 「誤りではなく、実測値です」 before splitting on that comma.
+    if "誤" in sentence:
+        sentence = _DENIED_ERROR.sub(" ", sentence)
     for clause in _READING_CLAUSE_BREAK.split(sentence):
-        if not _questions_reading(clause) or _separate_measurement_day(reading, clause, target_label):
+        if not _questions_reading(clause) or _separate_measurement_time(reading, clause, target_label):
             continue
         if _may_correct_patient(clause, target_label):
             return True
@@ -413,6 +490,23 @@ def _questions_target(sentence, target_label, *, reading=None, allow_reference=F
         if (allow_reference and not any(rx.search(clause) for rx in _CORRECTION_LABELS.values())
                 and _may_correct_patient(clause, _MEASUREMENT_REFERENCE)):
             return True
+    return False
+
+
+def _refers_to_reading(sentence, reading, label, value, unit):
+    """Recognize a direct follow-up without borrowing a different number, unit or time."""
+    if _BARE_RETRACTION.fullmatch(sentence):
+        return True
+    marker = _READING_PERIOD.match(sentence)
+    if marker and sentence.startswith(("分は", "分を", "分も", "分が"), marker.end()):
+        return bool(reading and label and _measurement_period(reading, label) == marker.lastgroup
+                    and _questions_reading(_READING_CLAUSE_BREAK.split(sentence, maxsplit=1)[0]))
+    number = _REPLACEMENT_NUMBER.match(sentence)
+    if number and isinstance(unit, str) and unit and number[0] == value:
+        suffix = sentence[number.end():].lstrip()
+        if (suffix.casefold().startswith(unit.casefold())
+                and suffix[len(unit):].lstrip().startswith(("は", "が", "も", "を"))):
+            return _questions_reading(_READING_CLAUSE_BREAK.split(sentence, maxsplit=1)[0])
     return False
 
 
@@ -453,6 +547,9 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, read
         return True
     if target_label and _questions_target(sentence, target_label, reading=reading):
         return True
+    if target_class in _CORRECTION_LABELS and _refers_to_reading(
+            sentence, reading, target_label, body[slice(*span)], unit):
+        return True
     named_vital = re.match(rf"(?:その|先ほどの|上記の|直前の)?({label}(?:と{label})*)"
                            r"(?:の(?:測定値|数値|値|結果))?(?:は|が)", following, re.I)
     named = named_vital
@@ -465,8 +562,8 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, read
         if (target_class not in classes and target_label and not target_label.search(trailing)
                 and not re.search(r"本人|患者|利用者|その(?:数値|値|結果)", trailing)):
             return False
-    reference = named or re.match(rf"(?:先ほど|先程|上記|直前|その)(?:の)?(?:{_MEASUREMENT_REFERENCE.pattern})"
-                                  r"(?:は|が)", following)
+    reference = named or re.match(rf"(?:先ほど|先程|上記|直前|その|この)(?:の)?(?:{_MEASUREMENT_REFERENCE.pattern}|記録|記載)"
+                                  r"[はがもをに]", following)
     if reference is None:
         return False
     first, *rest = re.split(r"[、,]", sentence, maxsplit=1)
@@ -571,7 +668,7 @@ def _patient_readings(body, key, readings, *, patient_name):
 
 
 def _readings(folded, key, matches, *, patient_name=None):
-    """Resolve repeated values by owner before applying uncertainty to the patient's reading."""
+    """Keep the uncertainty of each eligible occurrence attached to its own position."""
     readings = []
     for match in matches:
         # A different unit may accompany the same number (体温38℃、体重38kg).
@@ -587,7 +684,7 @@ def _readings(folded, key, matches, *, patient_name=None):
         readings.append((match, end))
     if len(readings) > 1:
         readings = _patient_readings(folded, key, readings, patient_name=patient_name)
-    return [match for match, _ in readings], any(uncertain_vital_tail(folded, end) for _, end in readings)
+    return [(match, uncertain_vital_tail(folded, end)) for match, end in readings]
 
 
 def _vital_unit(body, folded, match, key):
@@ -613,17 +710,21 @@ def _vital_source_span(folded, key, matches):
     return found
 
 
-def _checked_readings(body, folded, key, value, patient_name):
-    """Return eligible occurrences, or None if the source withholds this value."""
+def _checked_readings(body, folded, key, value, patient_name, *, located=False):
+    """Only a uniquely located quote can separate supported occurrences from rejected ones."""
     candidates = _vital_matches(folded, key, value)
-    matches, uncertain = _readings(folded, key, candidates, patient_name=patient_name)
-    if uncertain or candidates and not matches:
+    readings = _readings(folded, key, candidates, patient_name=patient_name)
+    if candidates and not readings:
         return None
-    for match in matches:
-        unit = _vital_unit(body, folded, match, key)
-        if measurement_retracted(folded, match.span(), target=key, unit=unit):
-            return None
-    return matches
+    supported = []
+    for match, uncertain in readings:
+        if uncertain or measurement_retracted(folded, match.span(), target=key, located=located,
+                                              unit=_vital_unit(body, folded, match, key)):
+            if not located:
+                return None
+        else:
+            supported.append(match)
+    return supported
 
 
 def confirmed_vital_at(folded, span: tuple[int, int], checked, *, patient_name=None):
@@ -637,7 +738,7 @@ def confirmed_vital_at(folded, span: tuple[int, int], checked, *, patient_name=N
     value = clinical_values._bp_number(folded[start:end])
     name = clinical_values.fold_width(patient_name)
     if (key, value) not in checked:
-        matches = _checked_readings(folded, folded, key, value, name)
+        matches = _checked_readings(folded, folded, key, value, name, located=True)
         checked[key, value] = {match.span() for match in matches or ()}
     return (span in checked[key, value]
             and patient_source_scope(folded, *span, patient_name=name, measurement=True, dated_vital=True) == "patient")

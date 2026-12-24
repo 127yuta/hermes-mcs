@@ -630,7 +630,7 @@ def vital_threshold_flags(vit: dict, body: str | None,
         # Reproduce the exact historical proof window for a retained answer.
         left, right = 0, len(body)
         if not published_v12:
-            left, right = clinical_scope.vital_evidence_span(folded, s, e)
+            left, right = clinical_scope.vital_evidence_span(folded, s, e, patient_name=patient_name)
         if clause and _VITAL_UNMEASURED.search(folded, max(left, clause[0]), min(right, clause[1])):
             continue
         out.append({"key": key, "value": val,
