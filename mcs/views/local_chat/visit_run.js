@@ -15,7 +15,7 @@ function visitRunButton(visit, reload, patient = null) {
     const root = el("section", null, "visit-run", {"aria-label": "訪問の実施"});
     const current = () => root.isConnected && hc.view === view && actor === hc.actor;
     const close = () => leaveEditors(root, () => {
-      root.remove(); start.hidden = false; start.focus();
+      root.remove(); voice.giveBack(); start.hidden = false; start.focus();
       if (row.version !== visit.version) return reload();
     }, {current: () => root.isConnected}).catch(fail);
     root.closeRun = close;
@@ -33,6 +33,9 @@ function visitRunButton(visit, reload, patient = null) {
     const body = el("div", null, "visit-run-body");
     const foot = el("div", null, "visit-run-foot");
     root.append(head, body, foot);
+    // The recording and the statements stay at the top of every stage, before anything is written down.
+    const voice = visitVoiceBorrow(host, row, person);
+    body.append(voice.node);
     start.hidden = true;
     host.prepend(root);
     const stages = ["準備", "現地", "後工程"].map((label, i) => {

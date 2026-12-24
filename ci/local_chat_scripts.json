@@ -14,6 +14,7 @@
   "Date",
   "Error",
   "Event",
+  "Float32Array",
   "HTMLSelectElement",
   "Int16Array",
   "IntersectionObserver",
@@ -41,6 +42,7 @@
   "Uint8Array",
   "WeakMap",
   "WeakSet",
+  "atob",
   "btoa",
   "clearInterval",
   "clearTimeout",
@@ -1214,6 +1216,7 @@
     "audioBand",
     "audioBandState",
     "audioBase64",
+    "audioChanged",
     "audioChoices",
     "audioClock",
     "audioConsentCard",
@@ -1245,6 +1248,10 @@
     "record_forms.js": [
      "trackEditor"
     ],
+    "visit_transcript.js": [
+     "visitTranscriptRefresh",
+     "visitTranscriptStop"
+    ],
     "homecare.js": [
      "hcPost",
      "longDay",
@@ -1252,6 +1259,49 @@
      "recordActions",
      "siteToday",
      "visitWhen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "visit_transcript.js",
+   "provides": [
+    "TRANSCRIPT_CHANGED",
+    "TRANSCRIPT_GAP",
+    "TRANSCRIPT_GONE",
+    "TRANSCRIPT_LISTEN",
+    "TRANSCRIPT_MARK",
+    "TRANSCRIPT_STATE",
+    "transcriptAway",
+    "transcriptBoxes",
+    "transcriptPlayer",
+    "transcriptSamples",
+    "transcriptText",
+    "transcriptTime",
+    "transcriptWait",
+    "visitTranscript",
+    "visitTranscriptFor",
+    "visitTranscriptMarks",
+    "visitTranscriptRefresh",
+    "visitTranscriptStop",
+    "visitVoice",
+    "visitVoiceBorrow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "visit_audio.js": [
+     "AUDIO_RATE",
+     "audioClock",
+     "visitRecorder"
+    ],
+    "homecare.js": [
+     "hcPost"
     ]
    },
    "needs_at_load": {}
@@ -1621,8 +1671,8 @@
     "visit_memos.js": [
      "memoEditor"
     ],
-    "visit_audio.js": [
-     "visitRecorder"
+    "visit_transcript.js": [
+     "visitVoice"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -1701,6 +1751,9 @@
     ],
     "clinical.js": [
      "allergyNotice"
+    ],
+    "visit_transcript.js": [
+     "visitVoiceBorrow"
     ],
     "patient_visits.js": [
      "visitPurposeText"
