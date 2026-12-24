@@ -209,10 +209,16 @@ if (globalThis.ResizeObserver) {
     const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
-      if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
+      if (rootStyle.getPropertyValue(name) === value + "px") return false;
+      rootStyle.setProperty(name, value + "px");
+      return true;
     };
     setHeight("--mobile-nav-height", navHeight);
     setHeight("--site-height", site);
+    // The keyboard can cover the inline composer without resizing its scroll area.
+    const inset = Math.max(0, Math.round(innerHeight - visible - Math.max(0, viewport?.offsetTop || 0)));
+    if (setHeight("--keyboard-inset", inset) && inset && document.activeElement?.closest(".collab-form"))
+      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
     // Offsets from the top of the viewport: the name row, then the pinned rows below it.
     setHeight("--head-top", stuck);
     setHeight("--name-height", stuck + heading);

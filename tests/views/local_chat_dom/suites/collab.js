@@ -156,6 +156,82 @@ async function checkVisitTaskNotices(run) {
   }
 }
 
+// Filtering and reviewing the roster must not change the submitted IDs or activate the send button.
+function checkComposerRecipients(run) {
+  const home = run("hc"), saved = home.staff, focused = document.activeElement;
+  const draft = {...run("freshMessageDraft()"), channel: "direct", body: "合成の連絡", mentions: [2, 71]};
+  let editor;
+  try {
+    home.staff = [...saved, {staff_id: 71, active: false, name: "在籍外の例"},
+      ...Array.from({length: 54}, (_, i) => ({staff_id: i + 3, name: i ? "合成の例" + i : "合成 花子",
+        active: true, kana: i ? "レイ" : "ゴウセイ ハナコ"}))];
+    editor = run("messageEditor")(draft, null, () => editor.hints());
+    document.body.append(editor.fields);
+    const recipients = editor.fields.querySelector(".compose-recipients");
+    const choices = recipients.querySelector(".collab-mention-picks"), search = recipients.querySelector(".search-input");
+    const review = recipients.querySelector(".recipient-review");
+    const input = id => choices.querySelectorAll("input").find(field => field.value === String(id));
+    const visible = () => [...choices.children].filter(row => !row.hidden).map(row => Number(row.firstChild.value));
+    const enter = target => Object.assign(new StubEvent("keydown", {cancelable: true}), {key: "Enter", target});
+    const select = (id, on) => {const field = input(id); field.checked = on; field.onchange();};
+    const type = value => {search.value = value; search.oninput({});};
+    const ids = () => Array.from(editor.values(editor.read()).mentions);
+    assert.equal(input(1), undefined);
+    search.dispatchEvent(new StubEvent("compositionstart"));
+    type("ごうせい ﾊﾅｺ");
+    assert.equal(visible().length, 56);
+    search.dispatchEvent(new StubEvent("compositionend"));
+    assert.deepEqual(visible(), [2, 3]);
+    assert.match(content(input(3).parentNode), /職員ID 3/);
+    const first = enter(search);
+    recipients.onkeydown(first);
+    assert.ok(first.defaultPrevented);
+    assert.equal(document.activeElement, input(2));
+    const again = enter(input(2));
+    choices.onkeydown(again);
+    assert.ok(again.defaultPrevented, "Enter on a candidate cannot implicitly submit the form");
+    type("職員ＩＤ３");
+    assert.deepEqual(visible(), [3]);
+    select(3, true);
+    assert.deepEqual(ids(), [2, 3, 71]);
+    const [stale, hint] = editor.problem(editor.read());
+    assert.equal(stale, input(71));
+    assert.match(hint, /在籍/);
+    assert.deepEqual(visible(), [2, 3, 71]);
+    select(71, false);
+    assert.equal(document.activeElement, input(3));
+    review.click();
+    assert.equal(search.value, "職員ＩＤ３");
+    assert.deepEqual(visible(), [3]);
+    type("該当なし");
+    assert.equal(visible().length, 0);
+    assert.deepEqual(ids(), [2, 3]);
+    review.click();
+    assert.deepEqual(visible(), [2, 3]);
+    select(2, false); select(3, false);
+    assert.equal(document.activeElement, review);
+    assert.equal(editor.problem(editor.read())[0], search);
+    assert.equal(search.parentNode.hidden, false);
+    recipients.querySelector(".search-clear").click();
+    assert.equal(search.value, "");
+    assert.equal(editor.read().body, draft.body);
+    editor.fill({...draft, mentions: Array.from({length: 51}, (_, i) => i + 2)});
+    assert.match(editor.problem(editor.read())[1], /50人/);
+    assert.equal(visible().length, 51);
+    select(4, false);
+    assert.equal(editor.problem(editor.read()), undefined);
+    assert.equal(ids().length, 50);
+    editor.fill({...draft, channel: "general", mentions: [3]});
+    assert.match(editor.fields.querySelector(".compose-audience").textContent, /事業所全体/);
+    assert.equal(search.value, "");
+    assert.equal(visible().length, 56);
+  } finally {
+    home.staff = saved;
+    editor?.fields.remove();
+    document.activeElement = focused;
+  }
+}
+
 async function checkCollabComposer(run) {
   const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
   const fit = sandbox.fitReviewViewport, watched = new Set();
@@ -243,7 +319,10 @@ async function checkCollabComposer(run) {
     assert.equal(searches.length, 0, "opening either form never fetches a patient roster");
     message.open = true;
     const channel = input(message, "channel");
+    const inlineAudience = message.firstChild.querySelector(".compose-channel");
+    assert.equal(inlineAudience.textContent, "事業所全体");
     channel.value = "patient"; channel.onchange();
+    assert.equal(inlineAudience.textContent, "患者連絡（全体）");
     fill(input(message, "body"), "合成の連絡");
     await submit(message);
     assert.match(content(message), /関連患者を選んでください/);
@@ -1144,6 +1223,7 @@ async function checkTenantCollabAndNotifications() {
     await checkTaskDueSettings(run);
     await checkVisitTaskNotices(run);
     await checkCollabComposer(run);
+    checkComposerRecipients(run);
     await checkComposerPatientLookup(run);
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);
