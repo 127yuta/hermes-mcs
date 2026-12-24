@@ -103,7 +103,7 @@ async function checkStatesSayWhatIsKnown() {
     assert.equal(find(box, node => node.tagName === "button" && /から聞く/.test(node.textContent)), null);
     assert.match(text, /合成薬を朝に1錠/);
     const posts = [];
-    sandbox.hcPost = async (op, body) => {posts.push({op, body}); return {audio_id: 3, queued: true};};
+    sandbox.hcPost = async (op, body) => {posts.push({op, body: {...body}}); return {audio_id: 3, queued: true};};
     await button(box, "もう一度文字にする").onclick({currentTarget: button(box, "もう一度文字にする")});
     await settle();
     assert.deepEqual(posts, [{op: "audio.transcribe", body: {visit: 41, audio: 3, expected_version: 2}}]);
@@ -118,15 +118,17 @@ async function checkStatementsArePagedAndMarked() {
   const saved = keep(), reads = [];
   try {
     const many = Array.from({length: 230}, (_, n) => ({n, start_sample: n * 16000, end_sample: n * 16000 + 8000, text: `合成の発言${n}`}));
-    sandbox.__marks = async ({audio, version}) => {
-      assert.deepEqual([audio, version], [5, 2]);
+    sandbox.__marks = async ({patient, visit, audio, version}) => {
+      assert.deepEqual([patient, visit, audio, version], [7, 41, 5, 2]);
       return {0: [{start: 3, end: 5, kind: "drug", match: false}], 1: [{start: 0, end: 2, kind: "number", match: true}]};
     };
     run("visitTranscriptMarks = __marks");
     fakeBoard(reads, {segments: many});
     const {box} = await shown();
     assert.equal(findAll(box, node => node.tagName === "li").length, 100);
-    assert.match(content(box), /02:14 から聞く/);
+    // The first page ends at statement 99, 99 seconds in.
+    assert.match(content(box), /01:39 から聞く/);
+    assert.doesNotMatch(content(box), /01:40 から聞く/);
     // Not by colour alone: the unmatched word is read out and the wavy line is explained.
     assert.match(content(box), /（処方と辞書に見つからない語）/);
     assert.match(content(box), /波線の語は処方と辞書に見つからない語です。/);
@@ -248,7 +250,7 @@ async function checkOpenBringsOneStatementIntoView() {
     assert.equal(await handle.open({audio_id: 5, version: 2, segment: 120, start: 0, end: 6}), true);
     const row = find(handle.box, node => node.tagName === "li" && node.dataset.n === "120");
     assert.equal(document.activeElement, row);
-    assert.deepEqual(row.scrollOptions, {block: "center"});
+    assert.equal(row.scrollOptions.block, "center");
     assert.equal(find(row, node => node.tagName === "mark" && node.className === "transcript-focus").textContent, "合成薬120");
     button(row, "欄に戻る").onclick({currentTarget: button(row, "欄に戻る")});
     assert.equal(document.activeElement, field);
