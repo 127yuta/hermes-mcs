@@ -3180,6 +3180,7 @@
     "contactLabel",
     "contactPairs",
     "continuePatientRows",
+    "copyOrSelect",
     "currentScreenHash",
     "dayLabel",
     "dayOf",
@@ -3395,6 +3396,7 @@
      "readProblem",
      "restorePrintAddress",
      "reviewAction",
+     "reviewField",
      "rowTable",
      "screenChanged",
      "sectionRuntime",
@@ -4331,6 +4333,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "copyOrSelect",
      "dayLabel",
      "dayOf",
      "focusOperator",
@@ -4729,6 +4732,41 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_chart_copy.js",
+   "provides": [
+    "CHART_COPY_CHANGED",
+    "CHART_COPY_STALE",
+    "chartCopyCurrent",
+    "chartCopyMarkText",
+    "pharmacyChartCopy"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "staff.js": [
+     "staffRef"
+    ],
+    "homecare.js": [
+     "copyOrSelect",
+     "hc",
+     "recordActions",
+     "refreshAfterWrite",
+     "showNotice"
+    ],
+    "pharmacy_records.js": [
+     "pharmacyRecordContents",
+     "recordOverview"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_records.js",
    "provides": [
     "PHARMACY_RECORD_FIELDS",
@@ -4798,6 +4836,9 @@
      "rxPatient",
      "rxPatientHeading",
      "rxProfession"
+    ],
+    "pharmacy_chart_copy.js": [
+     "pharmacyChartCopy"
     ],
     "pharmacy.js": [
      "pharmacyPart"

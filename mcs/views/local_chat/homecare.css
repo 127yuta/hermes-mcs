@@ -980,13 +980,15 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-content { padding: 10px 0 18px; }
 .rx-content .hc-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rx-panel { margin-top: 10px; }
-.rx-panel .record-actions, .rx-output:not(:empty), .rx-draft { display: grid; min-width: 0; gap: 10px; }
+.rx-panel .record-actions, :is(.rx-output,.chart-copy-output):not(:empty), .rx-draft { display: grid; min-width: 0; gap: 10px; }
 .rx-panel .record-actions > button, .rx-draft > button { justify-self: start; }
 .rx-panel .record-actions h4, .rx-panel .record-actions p, .rx-draft p, .rx-copy .hc-caution { margin: 0; }
 .rx-copy-lines { display: grid; gap: 2px; }
 .rx-copy-lines button { width: 100%; min-width: 0; border-top: 1px solid var(--line); justify-content: start; text-align: start; overflow-wrap: anywhere; padding: 8px; }
 .rx-copy .hc-caution { padding: 8px 10px; background: var(--warn-bg); border-inline-start: 4px solid var(--warn-ink); margin-bottom: 10px; }
-.rx-output .rx-selectable { min-height: 8em; font-size: 16px; }
+:is(.rx-output,.chart-copy-output) .copy-selectable { min-height: 8em; font-size: 16px; }
+.chart-copy { display: grid; min-width: 0; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.chart-copy h4, .chart-copy-state p { margin: 0; }
 .rx-source-tasks > summary { grid-template-columns: minmax(0, 1fr) 16px; font-weight: 600; color: var(--accent-ink); }
 .rx-source-tasks .record-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; padding: 7px 0; }
 .rx-source-tasks .record-actions span { overflow-wrap: anywhere; }

@@ -323,6 +323,26 @@ function recordActions(label, reload, refreshScope = null) {
   return {box, controls, message, submit};
 }
 
+// A reviewed text goes to the clipboard. When the browser refuses, the text is shown read-only to select by hand.
+// The output was recorded before the text arrived, so both messages say so. Shared by the prescription copy and the
+// visit record's chart copy (#1418).
+async function copyOrSelect(text, {area, message, label, done, fallback, onClose = null}) {
+  try {
+    await navigator.clipboard.writeText(text);
+    message.textContent = done;
+    return true;
+  } catch {
+    if (!area.isConnected || !area.getClientRects().length) return false;
+    const field = el("textarea", null, "copy-selectable", {readOnly: true, rows: 6, value: text});
+    const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
+    close.onclick = () => {area.replaceChildren(); onClose?.();};
+    area.replaceChildren(reviewField(label, field), close);
+    message.textContent = fallback;
+    field.focus(); field.select();
+    return false;
+  }
+}
+
 // ---------- Shared layout: expandable record tables and "＋ …" forms ----------
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};
 // One record per row; opening it shows its edit form on the row below, built when first opened.

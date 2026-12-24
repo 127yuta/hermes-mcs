@@ -352,7 +352,8 @@ function pharmacyRecordEntry(record, limits, reload) {
     if (record.confirmed_at) details.push(`確定　${postTime(record.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + record.confirmed_by}`);
     body.append(el("p", details.join(" ・ "), "hc-quiet"));
     const panels = new Map([
-      ["read", ["記録の内容", () => draft ? pharmacyConfirmation(record, reload) : pharmacyRecordContents(record)]],
+      ["read", ["記録の内容", () => draft ? pharmacyConfirmation(record, reload) :
+        el("div", null, "", pharmacyRecordContents(record), pharmacyChartCopy(record, reload))]],
       ["edit", [draft ? "下書きを編集" : "訂正する", () => visitRecordForm(record.patient_id, record, record, limits, reload)]],
     ]);
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
