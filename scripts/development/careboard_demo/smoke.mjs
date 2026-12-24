@@ -1,5 +1,8 @@
 // Exercise the real UI in a browser. Only the published, static files of one release can be requested.
 import assert from "node:assert/strict";
+import {mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {parseArgs} from "node:util";
 import {assetName, contextOptions, exercise, explain, observe} from "./exercise.mjs";
 import {AGENT, published, refused, Undecided} from "./http_check.mjs";
@@ -69,15 +72,37 @@ export function classify(error, {url, seen}) {
   return error;
 }
 
+async function openContext(name, options) {
+  if (name !== "webkit") {
+    const browser = await launch(name);
+    const context = await browser.newContext({...contextOptions, ...(options.url && {userAgent: await userAgent(browser)})});
+    return {context, close: () => browser.close()};
+  }
+  // Playwright WebKit's ephemeral newContext clears Cache Storage on reload under COOP; a temporary profile matches Safari.
+  const {webkit} = await import("playwright-core");
+  const profile = mkdtempSync(join(tmpdir(), "careboard-smoke-"));
+  let context;
+  try {
+    context = await webkit.launchPersistentContext(profile, contextOptions);
+  } catch {
+    rmSync(profile, {recursive: true, force: true});
+    throw new Undecided("the browser did not start");
+  }
+  return {context, close: async () => {
+    try { await context.close(); } finally { rmSync(profile, {recursive: true, force: true}); }
+  }};
+}
+
 async function smoke(values) {
   const {home, site, route, stop} = await transport(values);
-  let browser, seen;
+  let closeBrowser, seen;
   try {
-    browser = await launch(values.browser);
-    const context = await browser.newContext({...contextOptions, ...(values.url && {userAgent: await userAgent(browser)})});
+    const opened = await openContext(values.browser, values);
+    const {context} = opened;
+    closeBrowser = opened.close;
     seen = observe(context, home, site);
     if (route) await context.route("**/*", route);
-    const page = await context.newPage();
+    const page = context.pages()[0] ?? await context.newPage();
     const reply = await page.goto(home, {timeout: 95000});
     if (refused(reply.status())) throw new Undecided("refused");
     await exercise(page, {site, home, requests: seen.requests});
@@ -98,7 +123,7 @@ async function smoke(values) {
     throw classify(error, {url: values.url, seen});
   } finally {
     try {
-      await browser?.close();
+      await closeBrowser?.();
     } finally {
       await stop();
     }

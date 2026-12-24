@@ -226,7 +226,11 @@ const fetch = (() => {
   addEventListener("error", event => {
     if (!loaded && event.target.matches?.(required)) failed("network");
   }, true);
-  if ([...document.querySelectorAll('link[rel="stylesheet"]')].some(link => !link.sheet)) failed("network");
+  const checkStyles = () => {
+    if (!loaded && [...document.querySelectorAll('link[rel="stylesheet"]')].some(link => !link.sheet)) failed("network");
+  };
+  if (document.readyState === "complete") checkStyles();
+  else addEventListener("load", checkStyles, {once: true});
 
   return async function localRequest(input, options = {}) {
     const url = new URL(input, base);
