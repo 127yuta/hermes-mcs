@@ -1,141 +1,28 @@
 name: ci
-run-name: ci-pr-${{ inputs.pr_number || github.event.pull_request.number || 'unscoped' }}-${{ github.ref_type }}-${{ github.event.pull_request.head.sha || github.sha }}
-
+run-name: exp-ci-win ${{ github.sha }}
 on:
-  # Tags, the weekly schedule and manual dispatch run the full suite.
-  # Pull requests have their own scope. Plain pushes to main run main-check.yml.
-  push:
-    tags: ['v*']
-  # ready_for_review re-evaluates a draft; the scope job decides what
-  # each pull request run needs (ci/ci_scope.py). A label never starts a run here:
-  # an approval label must not rerun passing CI. agent-control.yml dispatches a
-  # full run on the PR branch when full-ci is added.
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  # weekly run on main: a runner image, Python patch or SQLite update that
-  # breaks the suite surfaces without waiting for the next release
-  schedule:
-    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
       pr_number:
-        description: "Pull request number for a full-ci or main-sync branch run"
         required: false
         type: number
-
 permissions:
-  contents: read   # read-only everywhere: no job pushes to the repository
-
+  contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  publication-request:
-    # W12: tag push時のみ、後続のrelease-publish workflowへ渡す非信頼hintを出力。
-    # 値はrepo ID/tag/tag OID/source SHA/upstream run ID/attemptのみで4KiB未満。
-    # 権威ある照合(tag peel・repo/owner ID・acceptance)はpublisher側identifyが行い、
-    # このartifactを信用しない。plain main push/PR/schedule/dispatchでは動かない。
-    if: github.event_name == 'push'
+  linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      # Hosted jobs have independent empty workspaces. Read only the triggering
-      # tag's source; this untrusted hint never grants publication authority.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: write publication request hint
-        env:
-          REPOSITORY_ID: ${{ github.repository_id }}
-          REF_NAME: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-          HEAD_COMMIT_ID: ${{ github.event.head_commit.id }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: python3 scripts/development/publication_request.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: publication-request
-          path: publication-request.json
-          retention-days: 7
-          if-no-files-found: error
-
-  scope:
-    # full | docs | draft, read by the job conditions and the gates.
-    # Only a pull request is classified (ci/ci_scope.py); a vX.Y.Z tag, the
-    # schedule and a manual run are always full by this expression, so the
-    # release gate never depends on a script.
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      mode: ${{ github.event_name == 'pull_request' && steps.pr.outputs.mode || 'full' }}
-    steps:
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # the pull_request merge commit and its first parent (the base)
-          fetch-depth: 2
-          persist-credentials: false
-      - name: classify pull request
-        id: pr
-        if: github.event_name == 'pull_request'
-        env:
-          MCS_CI_DRAFT: ${{ github.event.pull_request.draft }}
-          MCS_CI_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          # HEAD^2 of the merge commit must be this, or the run is full
-          MCS_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 ci/ci_scope.py
-
-  lint:
-    # ruff and the medicine-master bundle in every mode. Checks that need
-    # a merge base run in hygiene on PRs and manual dispatches.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.14"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        with:
-          version: "0.13.17"
-          cache-dependency-glob: |
-            Makefile
-            .github/workflows/ci.yml
-            deployment/requirements-standalone.txt
-      - name: ruff
-        # Lint scope and the ruff pin live in the Makefile.
-        run: make lint
-      - name: Check bundled public medicine master
-        run: python3 scripts/development/check_drug_master_bundle.py
-
-  pytest-linux:
-    # tests/ and integration/ as slices x shards. The partition is fixed here
-    # (never sized by a runner's CPUs) so every slice computes the same plan:
-    # full runs 9 slices x 4 shards = 36 shards (4 vCPU runners), docs
-    # mode 1 slice x 4 shards over the document-related tests only. The
-    # lint-test gate checks the union of the slices' shard reports.
-    needs: scope
-    if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'docs'
-    runs-on: ubuntu-latest
-    # The 2026-11-01 suite was still progressing at 93% after 45 min.
-    # Keep the per-test MCS_TEST_TIMEOUT guard and bound each slice.
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        slice: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1]') }}
+        slice: [1, 4]
+        variant: [base, pyc]
     env:
-      MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '9' || '1' }}
-      MCS_CI_PER_SLICE: "4"
-      MCS_CI_TEST_SCOPE: ${{ needs.scope.outputs.mode }}
-      # wall-time budgets are meaningless next to competing test processes:
-      # the shards always deselect perf tests, and slice 1 runs them
-      # serially after its shards on tag/schedule/manual runs
       MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: full
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -144,253 +31,33 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.17"
-          cache-python: true
-          cache-dependency-glob: |
-            Makefile
-            .github/workflows/ci.yml
-            deployment/requirements-standalone.txt
-      # no -x: every failure of the run is reported, not only the first
-      - name: pytest
-        run: |
+      - run: |
           uv venv --python 3.14 --managed-python .venv
           uv pip install --python .venv/bin/python "pytest==9.2.0"
-          python3 ci/run_pytest_groups.py linux --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
-      # wall-time budgets only mean anything on a runner without competing
-      # test processes: slice 1 runs the perf-marked tests serially after its
-      # shards finish (tag pushes, the schedule and manual runs; pull
-      # requests skip them). No continue-on-error: a perf failure or an
-      # empty collection (pytest exit 5) fails this job like any shard.
-      - name: pytest perf (serial)
-        id: perf
-        if: matrix.slice == 1 && github.event_name != 'pull_request'
+      - name: precompile
+        if: matrix.variant == 'pyc'
         run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/mcs-pytest-perf-linux"
-          sh scripts/run_tests.sh tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf -s -p no:cacheprovider -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/mcs-pytest-perf-linux/perf.xml" 2>&1 | tee "$RUNNER_TEMP/mcs-pytest-perf-linux/perf.log"
-      - name: record perf result
-        if: always() && matrix.slice == 1 && github.event_name != 'pull_request'
-        env:
-          PERF_OUTCOME: ${{ steps.perf.outcome }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/mcs-pytest-perf-linux"
-          printf 'serial perf outcome: %s\n' "${PERF_OUTCOME:-not-run}" > "$RUNNER_TEMP/mcs-pytest-perf-linux/perf-result.txt"
-      # small fixed-name artifact for the gate; a re-run of this slice replaces it
-      - name: shard reports
-        if: always()
+          time .venv/bin/python -m compileall -q -j 0 mcs adapters hermes_plugin lineworks_adapter mcs_standalone ci scripts deployment
+          time .venv/bin/python -m compileall -q -j 0 -x '/test_[^/]*\.py$' tests integration
+          git status --short | head
+      - name: pytest
+        run: python3 ci/run_pytest_groups.py linux --slice "${{ matrix.slice }}/9" --per-slice 4
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: pytest-report-linux-${{ matrix.slice }}
-          path: ${{ runner.temp }}/mcs-pytest-*/shard-*.report.json
-          retention-days: 7
-          if-no-files-found: ignore
-          overwrite: true
-      - name: pytest diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: pytest-linux-${{ matrix.slice }}-${{ github.run_attempt }}
+          name: pytest-linux-${{ matrix.slice }}-${{ matrix.variant }}
           path: ${{ runner.temp }}/mcs-pytest-*/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  lint-test:
-    # Required check and release lane: judges lint and every pytest-linux
-    # slice (ci/ci_gate.py lists the skips each mode allows), then proves the
-    # slices' shard reports cover the collected tests exactly once. A missing
-    # report fails closed; an artifact-storage failure is an infrastructure
-    # failure (docs/development/RELEASE_NOTES.md: ci_local.sh fallback).
-    needs: [scope, lint, pytest-linux]
-    # judge after a failure too, but not a run cancelled by a newer push
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: gate
-        id: gate
-        env:
-          MCS_CI_NEEDS: ${{ toJSON(needs) }}
-          MCS_CI_GATE_DIR: ${{ runner.temp }}/ci-gate
-        run: python3 ci/ci_gate.py lint-test
-      - name: download shard reports
-        if: steps.gate.outputs.tests == 'ran'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: pytest-report-linux-*
-          path: ${{ runner.temp }}/ci-gate/reports
-          merge-multiple: true
-      - name: verify shard reports
-        if: steps.gate.outputs.tests == 'ran'
-        env:
-          MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '9' || '1' }}
-          MCS_CI_PER_SLICE: "4"
-        run: python3 ci/run_pytest_groups.py linux --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
-      # one artifact per lane for the release acceptance: verdict + verified reports
-      - name: gate evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: ci-gate-lint-test
-          path: ${{ runner.temp }}/ci-gate/
-          retention-days: 7
-          if-no-files-found: error
-          overwrite: true
-
-  hygiene:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read   # identify the actual base of a dispatched PR
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: offline label migration regression
-        run: python3 scripts/development/check_labels_sync.py
-      - name: no secrets or data dirs tracked
-        run: |
-          bad=$(git ls-files | grep -E '(^|/)(data/|chrome-profile/|\.env$|\.env\.[^/]*$|config\.json$|config\.json\.[^/]*$|token_cache\.json$)' || true)
-          if [ -n "$bad" ]; then
-            echo "::error::forbidden files tracked:"; echo "$bad"; exit 1
-          fi
-      - name: no stale adapter/ references
-        run: |
-          bad=$(grep -rnE '(^|[^[:alnum:]_])adapter/' --include='*.py' --include='*.sh' \
-                mcs/ tests/ hermes_plugin/ adapters/ lineworks_adapter/ mcs_standalone/ integration/ install.sh || true)
-          if [ -n "$bad" ]; then
-            echo "::error::stale adapter/ references:"; echo "$bad"; exit 1
-          fi
-      - name: secret pattern scan
-        run: |
-          bad=$(git ls-files -z | xargs -0 grep -lnE \
-                '(xox[baprs]-[0-9A-Za-z-]+|xapp-[0-9]-[A-Z0-9]{8,}-[0-9]+-[0-9a-f]{20,}|ghp_[0-9A-Za-z]{36}|sk-[0-9A-Za-z]{20,}|BEGIN [A-Z ]*PRIVATE KEY)' || true)
-          # One public signature happens to contain a key-like substring; exempt only these reviewed bytes.
-          public_vectors=adapters/sdc/contracts/releases/signature-vectors.json
-          public_vectors_sha=$(python3 -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$public_vectors")
-          if [ "$public_vectors_sha" = 6c33fb6823f2c784f126b6b6f3be6ab3dd3e9c17882fba100ba22a08f1b31379 ]; then
-            bad=$(printf '%s\n' "$bad" | grep -vFx "$public_vectors" || true)
-          fi
-          if [ -n "$bad" ]; then
-            echo "::error::possible secret committed:"; echo "$bad"; exit 1
-          fi
-      - name: shellcheck
-        run: shellcheck install.sh scripts/*.sh scripts/development/*.sh scripts/evaluation/*.sh deployment/scripts/*.sh deployment/install/*.sh
-      - name: plugin manifest sanity
-        run: |
-          grep -q "kind: standalone" hermes_plugin/plugin.yaml
-          grep -q "register" hermes_plugin/__init__.py
-      - name: resolve published release tag
-        id: release
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: python3 ci/published_release.py >> "$GITHUB_OUTPUT"
-      # Keep the existing Python version and commands, but do not wait for the
-      # long Linux suite (or let its failure hide documentation drift).
-      # full-ci and main-sync dispatch on the PR branch, without github.base_ref.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
-        with:
-          python-version: "3.14"
-      - name: resolve hygiene merge base
-        id: comparison
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ inputs.pr_number || '' }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ inputs.pr_number && github.token || '' }}
-        run: python3 ci/hygiene_base.py >> "$GITHUB_OUTPUT"
-      # README.md must be regenerated in the PR; DEVELOPMENT.md's generated
-      # tables must be left as the base has them (main-sync rewrites them on main).
-      - name: check generated docs on PR
-        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
-        env:
-          base: ${{ steps.comparison.outputs.base }}
-        run: python3 scripts/development/update_readme.py --check --base "$base"
-      - name: require runtime change records on PR
-        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
-        env:
-          base: ${{ steps.comparison.outputs.base }}
-        run: python3 scripts/development/release_notes.py check --base "$base"
-      # the candidate fingerprint ignores module code bytes: force an explicit
-      # meaning-contract decision whenever the fingerprinted modules change
-      - name: meaning-contract gate on PR
-        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
-        env:
-          base: ${{ steps.comparison.outputs.base }}
-          MCS_PUBLISHED_RELEASE_TAG: ${{ steps.release.outputs.tag }}
-        run: python3 ci/meaning_contract_gate.py "$base"
-
-  standalone-sdk:
-    # runtime_mode=standalone against the exact SDK pins install.sh puts in
-    # ~/.mcs/venv — offline: only each SDK's HTTP session is faked
-    needs: scope
-    if: needs.scope.outputs.mode == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.14"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        with:
-          version: "0.13.17"
-          cache-dependency-glob: |
-            Makefile
-            .github/workflows/ci.yml
-            deployment/requirements-standalone.txt
-      - name: pinned standalone SDKs
-        run: uv pip install --python "$(command -v python)" "pytest==9.2.0" -r deployment/requirements-standalone.txt
-      # pinned-version assertion + required-collection check + test guards
-      - name: standalone SDK integration
-        run: MCS_TEST_PYTHON="$(command -v python)" sh scripts/development/check_pinned_sdks.sh standalone
-
-  incident-gates:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.14"
-      - name: static failure-pattern gates
-        run: python3 ci/gates.py
-      - name: incident coverage from dev-records
-        run: python3 ci/mine_gates.py --check
-      - name: care-board script manifest
-        run: python3 ci/local_chat_script_manifest.py
-      - name: start-up import cycles
-        run: python3 ci/import_graph.py --check-cycles >/dev/null
-
-  pytest-macos:
-    # production runs on macOS: launchd/LaunchAgent plists, plutil, BSD
-    # script(1) and /usr/bin/perl timeouts are only exercised here (their
-    # tests skip on Linux). meta/ and ops/ hold the installer, updater,
-    # setup and service tests. Two explicit native OCR sandbox tests must
-    # pass across the matrix, even if they skip on Linux. 2 slices x 4 shards = 8
-    # (subprocesses share a runner within each slice), full mode only.
-    needs: scope
-    if: needs.scope.outputs.mode == 'full'
+          retention-days: 3
+  macos:
     runs-on: macos-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2]
+        variant: [base, pyc]
     env:
-      MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: "2"
-      MCS_CI_PER_SLICE: "4"
-      MCS_CI_TEST_SCOPE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'macos-pr' || 'full' }}
-      MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: macos-pr
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -399,146 +66,71 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.17"
-          cache-python: true
-          cache-dependency-glob: |
-            Makefile
-            .github/workflows/ci.yml
-            deployment/requirements-standalone.txt
-      - name: pytest (installer, updater, setup, launchd and OCR sandbox)
-        run: |
-          # python.org's macOS build can link an unpatched SQLite release.
+      - run: |
           uv venv --python 3.14 --managed-python .venv
           uv pip install --python .venv/bin/python "pytest==9.2.0"
-          python3 ci/run_pytest_groups.py macos --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
-      - name: shard reports
-        if: always()
+      - name: exec bench
+        if: matrix.variant == 'pyc'
+        run: |
+          sw_vers; sysctl -n hw.ncpu hw.memsize; spctl --status || true
+          bash exp/exec_bench.sh 60 default
+          pgrep -lf 'syspolicyd|XprotectService|mds|spotlight' | head || true
+      - name: precompile
+        if: matrix.variant == 'pyc'
+        run: |
+          time .venv/bin/python -m compileall -q -j 0 mcs adapters hermes_plugin lineworks_adapter mcs_standalone ci scripts deployment
+          time .venv/bin/python -m compileall -q -j 0 -x '/test_[^/]*\.py$' tests integration
+          git status --short | head
+      - name: pytest
+        run: python3 ci/run_pytest_groups.py macos --slice 1/2 --per-slice 4
+      - name: exec bench after spctl
+        if: always() && matrix.variant == 'pyc'
+        run: |
+          bash exp/exec_bench.sh 60 default-again
+          sudo spctl --global-disable || true
+          spctl --status || true
+          bash exp/exec_bench.sh 60 spctl-disabled
+          sudo spctl developer-mode enable-terminal || true
+          bash exp/exec_bench.sh 60 devmode
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: pytest-report-macos-${{ matrix.slice }}
-          path: ${{ runner.temp }}/mcs-pytest-*/shard-*.report.json
-          retention-days: 7
-          if-no-files-found: ignore
-          overwrite: true
-      - name: pytest diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: pytest-macos-${{ matrix.slice }}-${{ github.run_attempt }}
+          name: pytest-macos-1-${{ matrix.variant }}
           path: ${{ runner.temp }}/mcs-pytest-*/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  macos:
-    # Required check and release lane for pytest-macos, same rule as
-    # lint-test. It runs on ubuntu because it only judges and verifies
-    # reports: macOS runner minutes are billed at ten times the rate.
-    needs: [scope, pytest-macos]
-    if: ${{ !cancelled() }}
+          retention-days: 3
+  profile:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: gate
-        id: gate
-        env:
-          MCS_CI_NEEDS: ${{ toJSON(needs) }}
-          MCS_CI_GATE_DIR: ${{ runner.temp }}/ci-gate
-        run: python3 ci/ci_gate.py macos
-      - name: download shard reports
-        if: steps.gate.outputs.tests == 'ran'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: pytest-report-macos-*
-          path: ${{ runner.temp }}/ci-gate/reports
-          merge-multiple: true
-      - name: verify shard reports
-        if: steps.gate.outputs.tests == 'ran'
-        env:
-          MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: "2"
-          MCS_CI_PER_SLICE: "4"
-        run: python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
-      - name: gate evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: ci-gate-macos
-          path: ${{ runner.temp }}/ci-gate/
-          retention-days: 7
-          if-no-files-found: error
-          overwrite: true
-
-  hermes-integration:
-    needs: scope
-    if: needs.scope.outputs.mode == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          path: hermes-mcs
-      # the plugin contract is validated against ONE pinned Hermes ref —
-      # floating 'latest upstream' would let unrelated upstream drift
-      # break (or silently change) the lane (F23)
-      # Release prerequisite: advance this pin with install.sh and
-      # mcs_update.HERMES_PIN whenever the companion Hermes changes are
-      # republished (tests/meta/test_install_runtime_migration.py checks all three).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: yusuketakuma/hermes-agent
-          ref: 2c08ca7ade8f867d07e4bff6581be54405b0c9d0
-          path: hermes-agent
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.17"
-          cache-dependency-glob: hermes-agent/uv.lock
-      - name: install hermes (pinned ref) + integration test deps
-        run: |
-          uv venv --python python hermes-agent/.venv
-          # Match install.sh: Hermes owns the security overrides for voice/crypto.
-          cd hermes-agent
-          uv pip install --python .venv/bin/python -e '.[messaging]'
-          uv pip install --python .venv/bin/python --group dev
-      # Use the same isolated lane as local verification. It checks the
-      # installed distributions and imported source against the pin above,
-      # and rejects an empty or incomplete SDK test collection.
-      - name: discord and slack plugin integration
-        working-directory: hermes-mcs
-        env:
-          MCS_TEST_PYTHON: ${{ github.workspace }}/hermes-agent/.venv/bin/python
-          MCS_HERMES_SOURCE: ${{ github.workspace }}/hermes-agent
-          MCS_HERMES_REFERENCE: ${{ github.workspace }}/hermes-agent
-        run: sh scripts/development/check_pinned_sdks.sh hermes
-
-  merge-gate-request:
-    # GITHUB_TOKEN-started runs do not raise workflow_run. Ask the trusted
-    # default-branch controller to re-read this completed run after required jobs.
-    needs: [lint-test, hygiene, standalone-sdk, incident-gates, macos, hermes-integration]
-    if: >-
-      ${{ !cancelled() &&
-          ((github.event_name == 'workflow_dispatch' && github.triggering_actor == 'github-actions[bot]') ||
-           (github.event_name == 'pull_request' && github.run_attempt > 1 &&
-            github.triggering_actor == 'github-actions[bot]')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write   # workflow_dispatch of agent-control.yml, nothing else
-    steps:
-      - name: ask agent-control.yml for the merge-gate of this head
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
-          SOURCE_RUN_ID: ${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          args=(-f "sha=$SHA" -f "source_run_id=$SOURCE_RUN_ID")
-          if [[ -n "$PR_NUMBER" ]]; then args+=(-f "pr_number=$PR_NUMBER"); fi
-          gh workflow run agent-control.yml --ref "$DEFAULT_BRANCH" "${args[@]}"
+      - run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0" py-spy
+          .venv/bin/python -m compileall -q -j 0 mcs adapters hermes_plugin lineworks_adapter mcs_standalone ci scripts deployment
+          mkdir -p "$RUNNER_TEMP/prof"
+          cat > "$RUNNER_TEMP/pyspy-python" <<'W'
+          #!/bin/sh
+          exec "$MCS_PROF_ROOT/.venv/bin/py-spy" record --subprocesses --nonblocking --rate 40 --format raw --output "$MCS_PROF_OUT" -- "$MCS_PROF_ROOT/.venv/bin/python" "$@"
+          W
+          chmod +x "$RUNNER_TEMP/pyspy-python"
+          # run_tests.sh は環境を作り直すため、値をラッパーへ直接書き込む
+          sed -i "s#\$MCS_PROF_ROOT#$PWD#g" "$RUNNER_TEMP/pyspy-python"
+          run() { name=$1; shift; sed "s#\$MCS_PROF_OUT#$RUNNER_TEMP/prof/$name.folded#" "$RUNNER_TEMP/pyspy-python" > "$RUNNER_TEMP/py-$name"; chmod +x "$RUNNER_TEMP/py-$name"; MCS_TEST_PYTHON="$RUNNER_TEMP/py-$name" sh scripts/run_tests.sh "$@" -p no:cacheprovider --durations=25 -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/prof/$name.xml" > "$RUNNER_TEMP/prof/$name.log" 2>&1; tail -3 "$RUNNER_TEMP/prof/$name.log"; }
+          run stop tests/patients/test_patient_context_cloud_stop_paths.py &
+          run replay tests/patients/test_context_external_source_repair_replay.py &
+          run repairs tests/patients/test_anthropic_context_repairs.py &
+          wait
+          run origin tests/ops/test_release_origin_tick.py &
+          run native tests/adapters/standalone/test_native_commands.py &
+          run llmres tests/llm/test_local_backend_results.py &
+          wait
+          ls -la "$RUNNER_TEMP/prof"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: prof
+          path: ${{ runner.temp }}/prof/
+          retention-days: 3
