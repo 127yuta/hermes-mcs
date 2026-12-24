@@ -843,7 +843,12 @@ function visitChecks({warnings, same_day: others, absence_kind: absence, preview
     for (const row of warnings) list.append(el("li", visitWarning(row) || "内容を特定できない注意事項があります。予定表を確認してください。"));
     controls.push(list);
   } else if (!absence && !others?.length) controls.push(el("p", "職員の会議・稼働条件、患者の希望に関する警告はありません。", "hc-quiet"));
-  controls.push(el("p", "ほかの訪問との重なりや移動時間は、予定表で確認してください。", "hc-quiet"));
+  if (warnings.some(row => row.code === "staff_visit_overlap")) {
+    controls.push(el("p", "日時や担当を調整するには「戻る」を押してください。"));
+  }
+  controls.push(el("p", !preview?.start_time || !preview.staff_id ?
+    "担当と開始時刻が決まると、ほかの訪問との重なりを確認できます。" :
+    "時刻未定の訪問と移動に必要な時間は、予定表で確認してください。", "hc-quiet"));
   return controls;
 }
 

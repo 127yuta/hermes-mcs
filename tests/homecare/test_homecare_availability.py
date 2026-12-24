@@ -143,6 +143,46 @@ def test_visit_preview_and_save_warn_about_meeting_without_patient_details(db, w
     assert preview["warnings"] == saved["warnings"] == expected
 
 
+def test_preview_and_save_show_only_the_conflict_even_for_a_hidden_visit(db, world):
+    import homecare_api
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-12-21"}
+    moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=pid, start_time="09:30"), actor=actor)
+    hidden = dict(base, patient_id=other, note="合成の非公開メモ")
+    homecare_visits.create(db, REGISTRY, dict(hidden, start_time="11:00", planned_minutes=30), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(hidden, start_time="13:00", status="done",
+                           actual_start_time="14:00", actual_end_time="14:30"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(hidden, visit_date="2026-12-20", status="done",
+                           actual_start_time="23:00", actual_end_time="09:15", actual_end_next_day=True), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(hidden, start_time="15:30", status="cancelled"), actor=actor)
+
+    def preview(start, **extra):
+        return homecare_api.read(db, "visit-move-preview", dict(id=str(moving["visit_id"]), start_time=start, **extra),
+                                 registry=REGISTRY, allowed={11})
+
+    overlap = [{"code": "staff_visit_overlap", "label": "担当職員の別の訪問と重なります"}]
+    changes = db.total_changes
+    for start in ("09:15", "09:30", "10:00", "11:30", "13:00", "14:30", "15:30", "none"):
+        assert preview(start)["warnings"] == []
+    for start in ("09:14", "10:01", "11:29", "13:01", "14:29"):
+        assert preview(start)["warnings"] == overlap
+    assert preview("10:01", staff_id="none")["warnings"] == []
+    assert preview("10:30", planned_minutes="30")["warnings"] == []
+    plan = preview("10:30")
+    assert "非公開" not in str(plan) and "範囲外" not in str(plan)
+    assert db.total_changes == changes
+    saved = homecare_api.write(db, "visit.update", {"actor": actor, "id": moving["visit_id"],
+                              "expected_version": moving["version"], "expected_day_token": plan["day_token"],
+                              "values": {"start_time": "10:30"}}, registry=REGISTRY, allowed={11})
+    assert saved["warnings"] == plan["warnings"] == overlap
+    assert saved["record"]["start_time"] == "10:30"
+
+
 def test_patient_visit_preview_counts_new_and_reopened_plans_without_writing(db, world):
     import homecare_api
     actor, pid = world

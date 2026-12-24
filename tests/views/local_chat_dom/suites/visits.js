@@ -543,11 +543,15 @@ async function checkVisitMove() {
     assert.equal(path, "hc/visit-move-preview");
     checks.push(query);
     return {preview: {...visit, version: stale ? 3 : 2, start_time: query.start_time === "none" ? null : query.start_time,
-      staff_id: query.staff_id === "none" ? null : query.staff_id}, warnings: [{code: "outside_working_hours", label: "稼働の時間帯の外です"}]};
+      staff_id: query.staff_id === "none" ? null : query.staff_id}, warnings: [
+      {code: "outside_working_hours", label: "稼働の時間帯の外です"},
+      {code: "staff_visit_overlap", label: "担当職員の別の訪問と重なります"}]};
   };
   sandbox.reviewAction = async ({collect, controls}) => {
     if (!collect) {
       assert.match(content(controls[0]), /稼働の時間帯の外です/);
+      assert.match(content(controls[0]), /担当職員の別の訪問と重なります/);
+      assert.match(content(controls[1]), /「戻る」/);
       if (back) {back = false; return null;}
       return true;
     }

@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "担当職員の訪問が重なるときに確認画面と保存後にお知らせ",
+  "summary": "訪問を登録・変更するとき、同じ職員の別の訪問と時間が重なる場合は、確認画面と保存後にお知らせします。「戻る」で日時や担当を調整できます。重なりがあっても保存できます。",
+  "details": [
+    "担当と開始時刻が決まった訪問が対象です。別の訪問の予定や実績のほか、前日から続く実績も確かめます。直前の訪問が終わる時刻に始める場合は重なりません。時刻未定の訪問と訪問の移動時間は含みません。",
+    "同じ施設で同時に始まる訪問や同じ巡回の訪問は、所要時間を合計してほかの訪問と比べます。変更中の訪問は二重に数えません。",
+    "表示範囲外の訪問も含めて確認します。お知らせには重なった相手の患者名、訪問時刻、訪問の内容を出しません。"
+  ],
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/views/local_chat/schedule.js",
+    "tests/homecare/test_homecare_availability.py",
+    "tests/homecare/test_homecare_visit_map.py",
+    "tests/views/local_chat_dom/suites/visits.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

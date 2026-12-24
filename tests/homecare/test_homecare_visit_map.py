@@ -474,10 +474,18 @@ class VisitMapTest(VisitMapCase):
                                     registry=self.registry, allowed={11})
         self.assertEqual(moving["slots"]["staff"][self.actor][0]["start"], "09:35")
         self.assertEqual(moving["slots"]["minutes"], 15)
+
+        def warnings():
+            preview = homecare_api.read(self.db, "visit-move-preview", {"id": str(members[self.a])},
+                                        registry=self.registry, allowed={11})
+            return [row["code"] for row in preview["warnings"]]
+
+        self.assertNotIn("staff_visit_overlap", warnings())
         findings = []
         homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
         self.assertFalse(findings)
         self.visit(self.b, "09:49", minutes=15)
+        self.assertIn("staff_visit_overlap", warnings())
         homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
         self.assertEqual(len(findings), 1)
         self.assertEqual(len(findings[0]["visits"]), 3)
