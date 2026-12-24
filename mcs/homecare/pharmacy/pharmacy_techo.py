@@ -126,6 +126,28 @@ def records(raw) -> tuple[str, list[tuple[str, int]]]:
     return (head if re.fullmatch(r"JAHISTC[0-9]{2}(,[12])?", head) else "?"), shape
 
 
+def summary(raw) -> dict:
+    """確認用の道具が出す形だけを数える。氏名・薬の名前・コードの値・医療機関名は返さない。"""
+    head, shape = records(raw)
+    counts, columns, drug_types, usage_types = {}, {}, {}, {}
+    split = None
+    for (number, width), line in zip(shape, _text_lines(raw, MAX_TEXT_BYTES)[1:]):
+        counts[number] = counts.get(number, 0) + 1
+        columns.setdefault(number, set()).add(width)
+        rest = line.partition(",")[2].split(",")
+        # 表 3-20 の薬品コード種別は RP 番号から 5 列目、表 3-23 の用法コード種別は 6 列目。
+        for record, position, tally in (("201", 4, drug_types), ("301", 5, usage_types)):
+            if number == record:
+                value = rest[position] if len(rest) > position and re.fullmatch(r"[0-9]", rest[position]) else "?"
+                tally[value] = tally.get(value, 0) + 1
+        if number == "911" and len(rest) == 3 and all(_COUNT.fullmatch(value) for value in rest[1:]):
+            split = (int(rest[1]), int(rest[2]))
+    return {"head": head, "bytes": len(raw), "counts": counts,
+            "columns": {number: sorted(widths) for number, widths in columns.items()},
+            "drug_code_types": drug_types, "usage_code_types": usage_types, "patient": "1" in counts,
+            "split": split}
+
+
 def _version(head):
     match = re.fullmatch(r"JAHISTC([0-9]{2})(?:,([12]))?", head)
     if not match:
