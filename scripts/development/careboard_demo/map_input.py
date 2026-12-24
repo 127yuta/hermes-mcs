@@ -1,4 +1,6 @@
 """Read a reviewed public road edition. Checking later editions never changes the selected input."""
+from contextlib import redirect_stdout
+import csv
 from datetime import date
 import hashlib
 import json
@@ -7,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import ssl
+import sys
 import tempfile
 import time
 import urllib.error
@@ -100,3 +103,56 @@ def open_extract(root, cache, pin, progress, timing):
     except BaseException:
         stream.close()
         raise
+
+
+def _report():
+    """Inspect public metadata only. A failure of the index says nothing about the pinned file."""
+    import homecare_map_source as source
+    from scripts.development.careboard_demo.build import area
+
+    try:
+        pin = pinned()
+        center, radius = area()
+    except FileNotFoundError:
+        return 2, {"error": "input_missing"}
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, csv.Error, RecursionError):
+        return 2, {"error": "input_invalid"}
+
+    def quiet(*args, **kwargs):
+        pass
+
+    selected = pin["edition"]
+    try:
+        latest = check_edition(center, radius, quiet)
+        metadata = getattr(source, "_metadata", None)
+        if latest != selected and metadata:
+            # An older edition can fall off the index while its reviewed extract is still served.
+            name = f"{pin['region']}-{date.fromisoformat(selected):%y%m%d}.osm.pbf"
+            try:
+                fields = read_source(metadata, pin["region"], name + ".md5", quiet, delays=(5,)).split()
+            except source.MapError as error:
+                if getattr(error.__cause__, "code", None) in (404, 410):
+                    return 2, {"error": "input_missing"}
+                raise
+            if (len(fields) != 2 or not re.fullmatch(rb"[0-9a-f]{32}", fields[0])
+                    or fields[1].lstrip(b"*") != name.encode()):
+                return 1, {"error": "source_unavailable"}
+    except (source.MapError, OSError, ValueError, TypeError, LookupError, OverflowError, RecursionError):
+        return 1, {"error": "source_unavailable"}
+    status = "current" if latest == selected else "newer" if latest > selected else "older"
+    return 0, {"status": status, "pinned": selected, "latest": latest}
+
+
+def main():
+    # Keep build-time retry logs out of this command's one-line machine-readable report.
+    with redirect_stdout(None):
+        code, result = _report()
+    print(json.dumps(result, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "mcs"))
+    import _mcs_path  # noqa: F401
+
+    raise SystemExit(main())
