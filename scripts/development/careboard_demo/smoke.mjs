@@ -1,18 +1,17 @@
-// Exercise the real UI at its project path. Only the staged, static files can be requested.
+// Exercise the real UI at its deployment path. Only the staged, static files can be requested.
 import assert from "node:assert/strict";
-import {readFileSync, readdirSync} from "node:fs";
-import {join} from "node:path";
 import {parseArgs} from "node:util";
 import {chromium} from "playwright-core";
+import {assetName, siteBase, stagedSite} from "./asset_types.mjs";
 
 const site = process.argv[2];
-const home = "https://demo.invalid/hermes-mcs/";
-const files = new Set(readdirSync(site));
-const version = JSON.parse(readFileSync(join(site, "version.json")));
-const types = JSON.parse(readFileSync(new URL("./artifact_files.json", import.meta.url)));
 const {values} = parseArgs({args: process.argv.slice(3), options: {
+  "base-path": {type: "string"},
   measure: {type: "string"}, trials: {type: "string"}, "keep-profile": {type: "string"}, "next-day": {type: "string"}
 }});
+const home = "https://demo.invalid" + siteBase(values["base-path"]);
+const {version, types, snapshot} = stagedSite(site);
+assert(version, "Missing site version");
 const options = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
 
 function observeErrors(page, errors) {
@@ -136,18 +135,18 @@ async function exercise(page, reset) {
 }
 
 async function isolatedSmoke() {
-  const errors = [];
+  const files = snapshot(), errors = [];
   const browser = await chromium.launch({channel: "chrome", headless: true});
   try {
     const context = await browser.newContext(options);
     await context.route("**/*", route => {
       const req = route.request();
-      const name = req.url().slice(home.length) || "index.html";
-      if (!req.url().startsWith(home) || req.method() !== "GET" || !files.has(name) || !Object.hasOwn(types, name)) {
+      const name = assetName(req.url(), home, types);
+      if (req.method() !== "GET" || !files.has(name)) {
         errors.push("unexpected network request");
         return route.abort();
       }
-      return route.fulfill({path: join(site, name), contentType: types[name]});
+      return route.fulfill({body: files.get(name), contentType: types.get(name)});
     });
     const page = await context.newPage();
     observeErrors(page, errors);
@@ -163,7 +162,7 @@ if (values.measure) {
   const {measureBrowser} = await import("./measure_browser.mjs");
   await measureBrowser({site, version, options, exercise, observeErrors, values});
 } else {
-  assert.equal(Object.keys(values).length, 0, "measurement options require --measure FILE");
+  assert(Object.keys(values).every(key => key === "base-path"), "measurement options require --measure FILE");
   await isolatedSmoke();
 }
 console.log(version.tag, values["next-day"] ? "OK: next-day, UI-only update" :

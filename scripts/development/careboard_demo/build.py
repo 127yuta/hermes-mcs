@@ -1,6 +1,5 @@
 """Build one static, self-contained care-board demo from the tracked files of a release."""
 import argparse
-import ast
 from contextlib import contextmanager
 import csv
 import gzip
@@ -9,6 +8,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import ssl
@@ -18,11 +18,20 @@ import tarfile
 import tempfile
 import time
 from time import perf_counter
+import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+# -I does not put the script directory on the import path. Load only the trusted generator's helpers.
+sys.path.insert(0, str(REPO))
+try:
+    from scripts.development.careboard_demo import bundle_contract, python_assets, synthetic_seed, ui_assets
+finally:
+    sys.path.pop(0)
+
 PYODIDE = "314.0.8"
 ENGINE = (f"https://registry.npmjs.org/pyodide/-/pyodide-{PYODIDE}.tgz",
           "9a52704e0ae5b07aaacb8e4fed9f1658e8024694a078695ea45ac79dee4cefcb")
@@ -35,7 +44,7 @@ LICENSES = (
 TIMEZONE = ("https://files.pythonhosted.org/packages/c7/b0/003792df09decd6849a5e39c28b513c06e84436a54440380862b5aeff25d/"
             "tzdata-2025.3-py2.py3-none-any.whl",
             "06a47e5700f3081aab02b2e513160914ff0694bce9947d6b76ebd6bf57cfc5d1")
-ENGINE_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-lock.json", "python_stdlib.zip")
+ENGINE_FILES = bundle_contract.ENGINE_FILES
 SEED = "scripts/development/local_chat_demo.py"
 RESOURCES = ("resources/rx-usage/usage.tsv", "resources/rx-products/exclusions.json")
 ENTRY = ("browser.py", "scenarios.py")
@@ -61,6 +70,7 @@ class Timings:
     def report(self):
         self.switch("other")
         return {"schema": 1, "tag": self.tag, "commit": self.commit, "generator_commit": self.generator_commit,
+                "compression": {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION},
                 "status": "failed" if self.failed_phase else "success", "failed_phase": self.failed_phase,
                 "cache": self.cache, "pbf_bytes": self.pbf_bytes, "seconds": {**self.seconds, "total": self.last - self.started}}
 
@@ -94,8 +104,12 @@ def dependency(pin, cache, timing=None):
         raw = path.read_bytes()
     else:
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        with client.open(url, timeout=45) as response:
-            raw = response.read(12 * 1024 * 1024)
+        try:
+            with client.open(url, timeout=45) as response:
+                raw = response.read(12 * 1024 * 1024)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError(f"unexpected dependency digest: {url}")
     if timing:
@@ -119,39 +133,25 @@ def release(root, tag, timing=None):
         tar = subprocess.check_output(["git", "archive", "--format=tar", sha, "--",
                                        "mcs", "adapters/common", SEED, *RESOURCES], cwd=REPO)
         with tarfile.open(fileobj=BytesIO(tar)) as archive:
+            if any(not (member.isdir() or member.isfile()) for member in archive):
+                raise ValueError("git_archive: unexpected link or special file")
             archive.extractall(root, filter="data")
     return sha
 
 
 def runtime_files(root):
-    """Follow the release's flat imports, including imports deferred until a screen is opened."""
-    import extract_llm_source_contract
+    """Follow the exact released imports, including files hashed by the native reader."""
+    import extract_llm_source_contract as contract
 
-    modules = {p.stem: p for p in (root / "mcs").rglob("*.py") if p.name != "__init__.py"}
-    pending = [HERE / name for name in ENTRY]
-    # These data dependencies include source files hashed at reader startup.
-    pending.extend(Path(name) for name in extract_llm_source_contract._LOADED_SOURCE_PATHS.values())
-    seen = set()
-    while pending:
-        path = pending.pop()
-        if path in seen:
-            continue
-        seen.add(path)
-        if path.parent != HERE:
-            yield path
-        for node in ast.walk(ast.parse(path.read_bytes())):
-            if isinstance(node, ast.ImportFrom):
-                names = [node.module]
-            elif isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            else:
-                continue
-            pending.extend(modules[name] for name in names if name in modules)
-    yield from (root / "mcs/homecare").rglob("*.sql")
-    yield from (root / "adapters/common").glob("*.py")
-    yield root / "mcs/views/local_chat/enroll.html"
-    yield root / "mcs/extract/llm/extract_llm_historical_contracts.json"
-    yield from (root / path for path in RESOURCES)
+    paths = contract._LOADED_SOURCE_PATHS
+    if paths.keys() != contract._LOADED_SOURCE_DIGESTS.keys():
+        raise ValueError("runtime: source hash list mismatch")
+    files = python_assets.runtime_files(root, entries=tuple(HERE / name for name in ENTRY),
+                                        resources=RESOURCES, loaded=paths.values())
+    for name, path in paths.items():
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != contract._LOADED_SOURCE_DIGESTS[name]:
+            raise ValueError(f"runtime: hash mismatch: {name}")
+    return files
 
 
 def snapshot_for_demo(folder):
@@ -207,6 +207,9 @@ def map_assets(root, output, timing=None):
                 return fetch(*args)
             except source.MapError as error:
                 cause = error.__cause__
+                # Earlier releases retained the HTTP response on the exception, including during backoff.
+                if isinstance(cause, urllib.error.HTTPError) and not cause.closed:
+                    cause.close()
                 if (error.args != ("network",) or attempt == len(delays)
                         or isinstance(cause, ssl.SSLError) or isinstance(getattr(cause, "reason", None), ssl.SSLError)
                         or getattr(cause, "code", None) not in (None, 408, 500, 502, 503, 504)):
@@ -274,29 +277,22 @@ def pack(root, output, cache, timing=None):
             (output / name).write_bytes(archive.extractfile("package/" + name).read())
     notices = [(HERE / "NOTICE.txt").read_bytes(), *(fetch(pin).read() for pin in LICENSES)]
     (output / "NOTICE.txt").write_bytes(b"\n\n".join(notices))
-    with zipfile.ZipFile(output / "office.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=7) as bundle:
-        for path in sorted(runtime_files(root)):
-            bundle.write(path, path.relative_to(root))
-        for name in (*ENTRY, "kitakyushu.tsv"):
-            bundle.write(HERE / name, name)
-        bundle.write(snapshot, "fictional.db")
-        bundle.writestr("map.json", json.dumps(region))
-        with zipfile.ZipFile(fetch(TIMEZONE)) as tz:
-            for name in tz.namelist():
-                if name in ("tzdata/__init__.py", "tzdata/zoneinfo/__init__.py", "tzdata/zoneinfo/Asia/__init__.py",
-                            "tzdata/zoneinfo/Asia/Tokyo") or "/licenses/" in name:
-                    bundle.writestr(name, tz.read(name))
-    assets = local_chat_assets.resident_page()
-    for name in ("workspace.js", "workspace.css"):
-        (output / name).write_bytes(assets[name][0])
-    shutil.copyfile(local_chat_assets.ASSETS / "mcs-reactions.png", output / "mcs-reactions.png")
-    return assets[""][0].decode(), region
-
-
-def insert(page, marker, replacement):
-    if page.count(marker) != 1:
-        raise ValueError(f"the release's UI changed at {marker!r}; inspect before publishing")
-    return page.replace(marker, replacement, 1)
+    contents = {path.relative_to(root).as_posix(): path.read_bytes() for path in runtime_files(root)}
+    for name in (*ENTRY, "kitakyushu.tsv"):
+        contents[name] = (HERE / name).read_bytes()
+    contents["fictional.db"] = synthetic_seed.seed_bytes(Path(snapshot))
+    contents["map.json"] = json.dumps(region, sort_keys=True, separators=(",", ":")).encode()
+    with zipfile.ZipFile(fetch(TIMEZONE)) as tz:
+        for name in bundle_contract.TZ_FILES:
+            contents[name] = tz.read(name)
+    members = bundle_contract.write_office(output / "office.zip", contents)
+    page, assets, types = ui_assets.collect(local_chat_assets, reserved=bundle_contract.FIXED)
+    for name, data in assets.items():
+        target = output / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as file:
+            file.write(data)
+    return page, region, types, members
 
 
 def render(page, output, version):
@@ -305,16 +301,8 @@ def render(page, output, version):
     policy = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
               "font-src 'self'; worker-src 'self'; connect-src 'none'; object-src 'none'; "
               "base-uri 'none'; form-action 'none'")
-    page = insert(page, "<title>ケアボード</title>", f"""<title>ケアボードを試す | {version}</title>
-  <meta http-equiv="Content-Security-Policy" content="{policy}">
-  <meta name="referrer" content="no-referrer">
-  <meta name="description" content="患者の登録、処方の入力、訪問の準備を架空の事業所で試せます。アカウント登録は不要です。">
-  <link rel="icon" type="image/svg+xml" href="demo.svg">""")
-    js = '<script src="workspace.js" defer></script>'
-    page = insert(page, js, '<link rel="stylesheet" href="demo.css">\n  <script src="demo.js" defer></script>\n  ' + js)
-    header = '<header id="site-header">'
     demo = (HERE / "demo.html").read_text(encoding="utf-8").replace("{{version}}", version)
-    page = insert(page, header, header + "\n" + demo)
+    page = ui_assets.render(page, version=version, demo=demo, policy=policy)
     (output / "index.html").write_text(page, encoding="utf-8")
 
 
@@ -327,10 +315,11 @@ def build(args, output, timing=None):
         stage = root / "site"
         stage.mkdir()
         with measure(timing, "pack"):
-            page, region = pack(root, stage, cache, timing)
+            page, region, types, members = pack(root, stage, cache, timing)
             render(page, stage, args.tag)
-            manifest = {"tag": args.tag, "commit": sha, "map": region}
-            (stage / "version.json").write_text(json.dumps(manifest) + "\n")
+            manifest = {"tag": args.tag, "commit": sha, "map": region,
+                        "bundle": bundle_contract.describe(stage, types, members)}
+            (stage / "version.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
             shutil.copytree(stage, output)
 
 

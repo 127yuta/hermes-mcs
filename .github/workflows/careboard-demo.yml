@@ -37,7 +37,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.14"
+          # Keep the ZIP and gzip implementation fixed for comparable per-asset digests.
+          python-version: "3.14.11"
+      - name: Check the compression runtime
+        run: |
+          python3 -IB - <<'PY'
+          import platform, zlib
+          print("CPython", platform.python_version(), "zlib", zlib.ZLIB_RUNTIME_VERSION)
+          if zlib.ZLIB_RUNTIME_VERSION != "1.3.1":
+              raise SystemExit("Review archive and map reproducibility before changing the zlib version")
+          PY
       - name: Resolve latest stable release, including on a rerun
         id: release
         env:

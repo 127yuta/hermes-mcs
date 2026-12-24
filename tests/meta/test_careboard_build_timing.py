@@ -22,6 +22,9 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/development/careboard_de
 SPEC = importlib.util.spec_from_file_location("careboard_build", SCRIPT)
 build = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build)
+fixture_spec = importlib.util.spec_from_file_location("careboard_fixture", Path(__file__).with_name("careboard_fixture.py"))
+fixture = importlib.util.module_from_spec(fixture_spec)
+fixture_spec.loader.exec_module(fixture)
 
 
 class BuildTiming(unittest.TestCase):
@@ -40,11 +43,14 @@ class BuildTiming(unittest.TestCase):
         self.enterContext(patch.object(build, "runtime_files", return_value=[]))
         self.enterContext(patch.object(build, "snapshot_for_demo", self.snapshot))
         self.source = SimpleNamespace(editions=self.editions, download=self.download, MapError=RuntimeError)
-        page = '<title>ケアボード</title><script src="workspace.js" defer></script><header id="site-header">'.encode()
-        assets = {"": (page,), "workspace.js": (b"scripts",), "workspace.css": (b"style",)}
+        page = ('<html><head><title>別の題名</title><link rel="stylesheet" href="workspace.css">'
+                '<script src="workspace.js" defer></script></head><body><header id="site-header"></header></body></html>').encode()
+        assets = {"": (page,), "workspace.js": (b'img.src="mcs-reactions.png";',), "workspace.css": (b"body {}",)}
         self.enterContext(patch.dict(sys.modules, {
             "homecare_map_source": self.source, "homecare_map_builder": SimpleNamespace(build=self.map_build),
-            "local_chat_assets": SimpleNamespace(ASSETS=self.root, resident_page=lambda: assets),
+            "local_chat_assets": SimpleNamespace(ASSETS=self.root, resident_page=lambda: assets,
+                BUNDLES={"workspace.js": "text/javascript", "workspace.css": "text/css"},
+                FILES={"mcs-reactions.png": ("mcs-reactions.png", "image/png")}),
         }))
         for filename in (*build.ENTRY, "demo.js", "demo.html", "demo.css", "demo.svg", "worker.js", "NOTICE.txt", "mcs-reactions.png"):
             (self.root / filename).write_bytes(b"stub")
@@ -54,7 +60,8 @@ class BuildTiming(unittest.TestCase):
             for name in build.ENGINE_FILES:
                 tar.addfile(tarfile.TarInfo("package/" + name))
         with zipfile.ZipFile(timezone, "w") as files:
-            files.writestr("tzdata/zoneinfo/Asia/Tokyo", b"synthetic")
+            for name in build.bundle_contract.TZ_FILES:
+                files.writestr(name, b"synthetic")
         self.payloads = {"engine": package.getvalue(), "timezone": timezone.getvalue(), "license": b"test"}
         pins = {name: (name, hashlib.sha256(data).hexdigest()) for name, data in self.payloads.items()}
         self.enterContext(patch.multiple(build, ENGINE=pins["engine"], TIMEZONE=pins["timezone"], LICENSES=[pins["license"]]))
@@ -91,7 +98,7 @@ class BuildTiming(unittest.TestCase):
         self.now += 11
         path = folder / "public/ledger-snapshot.db"
         path.parent.mkdir(parents=True)
-        path.write_bytes(b"synthetic")
+        path.write_bytes(fixture.published_fixture())
         return path
 
     def test_lazy_download_excluded_from_conversion_and_dependency_reads_excluded_from_pack(self):
@@ -100,6 +107,8 @@ class BuildTiming(unittest.TestCase):
         result = json.loads(self.report.read_text())
         self.assertEqual(result["status"], "success")
         self.assertIsNone(result["failed_phase"])
+        self.assertEqual(result["compression"], {"python": build.platform.python_version(),
+                                                 "zlib": build.zlib.ZLIB_RUNTIME_VERSION})
         self.assertEqual((result["tag"], result["commit"], result["generator_commit"]), ("v1.2.3", "b" * 40, "a" * 40))
         self.assertEqual(result["seconds"], {"git_archive": 3, "source_editions": 5, "source_download": 7,
                                             "map_convert": 10, "dependencies": 6, "pack": 11, "other": 2, "total": 44})
@@ -111,6 +120,7 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual(head["cache"], {"persistent": True, "hits": 3, "misses": 0})
         self.assertEqual(head["seconds"]["dependencies"], 0)
         self.assertEqual(head["commit"], head["generator_commit"])
+        self.assertEqual((self.output / "office.zip").read_bytes(), (self.root / "head/office.zip").read_bytes())
         first_map = (self.output / "kitakyushu.sqlite.gz").read_bytes()
         self.assertEqual(first_map[4:8], bytes(4), "gzip MTIME must be fixed")
         self.assertFalse(first_map[3] & 8, "do not include the source filename")
@@ -154,6 +164,15 @@ class BuildTiming(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "source_editions")
 
+    def test_failed_dependency_response_closes_without_filling_cache(self):
+        error = urllib.error.HTTPError("https://example.invalid", 404, "missing", {}, BytesIO())
+        with patch.object(build.urllib.request.build_opener.return_value, "open", side_effect=error):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                build.dependency(build.ENGINE, self.root)
+        self.assertIs(caught.exception, error)
+        self.assertTrue(error.closed)
+        self.assertFalse((self.root / build.ENGINE[1]).exists())
+
     def test_map_integrity_and_permanent_http_errors_are_not_retried(self):
         refused = RuntimeError("network")
         refused.__cause__ = urllib.error.HTTPError("https://example.invalid", 403, "denied", {}, None)
@@ -169,12 +188,17 @@ class BuildTiming(unittest.TestCase):
                     build.map_assets(self.root, self.root)
                 self.source.download.assert_called_once()
                 wait.assert_not_called()
+        self.assertTrue(refused.__cause__.closed)
 
     def test_road_archive_download_has_only_one_retry_and_keeps_the_edition(self):
         unavailable = RuntimeError("network")
         unavailable.__cause__ = urllib.error.HTTPError("https://example.invalid", 503, "busy", {}, None)
         self.source.download = Mock(side_effect=unavailable)
-        with patch("time.sleep") as wait, self.assertRaisesRegex(RuntimeError, "network"):
+
+        def require_closed(delay):
+            self.assertTrue(unavailable.__cause__.closed)
+
+        with patch("time.sleep", side_effect=require_closed) as wait, self.assertRaisesRegex(RuntimeError, "network"):
             build.main(self.args)
         wait.assert_called_once_with(5)
         self.assertEqual([c.args[:2] for c in self.source.download.call_args_list], [("kyushu", "2026-12-01")] * 2)

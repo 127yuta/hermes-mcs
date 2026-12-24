@@ -32,12 +32,24 @@
 demo=scripts/development/careboard_demo
 temporary=$(mktemp -d)
 python3 -IB "$demo/build.py" --tag v1.5.1 --output "$temporary/site"
-cp "$demo"/{package.json,package-lock.json,artifact_files.json,smoke.mjs,measure_*.mjs} "$temporary/"
+cp "$demo"/{package.json,package-lock.json,artifact_files.json,asset_types.mjs,smoke.mjs,measure_*.mjs} "$temporary/"
 (cd "$temporary" && npm ci --ignore-scripts --no-audit --no-fund)
 node "$temporary/smoke.mjs" "$temporary/site"
 ```
 
 出力先にはまだ存在しないディレクトリを指定します。未公開の変更との互換性を調べるときだけ `--tag HEAD` を指定できます。ビルドではGitに記録されたソースから合成データを作ります。稼働環境の設定やデータを置かないでください。画面テストではChromeに出力先のファイルだけを返し、それ以外へのリクエストがあれば失敗します。
+
+既定の配信パスは `/hermes-mcs/` です。ルート直下の動作は `node "$temporary/smoke.mjs" "$temporary/site" --base-path /` で確認できます。`--measure` とも併用できます。
+
+### 画面と処理を配布する範囲
+
+本体の `resident_page()` が返すHTMLから、スクリプト、スタイルシート、画像などの参照をたどります。追加したファイルは本体の配布一覧に登録してください。登録しただけで画面から参照されないファイルや管理画面専用の資産は配りません。参照先が見つからないときや、通信の切り替えを本体の処理よりも先に実行できないときは、生成を止めます。本番のHTMLには案内も通信の切り替えも加えません。
+
+Pythonの処理は、読み込むモジュール、台帳の移行用SQL、処方の辞書、解析結果の互換性を確かめるファイルを含めて集めます。読み込み先を実行時に決める処理は [python_assets.py](python_assets.py) で個別に確認します。外部サービスへの通知、常駐処理の起動、更新や復旧の実行、解析候補の承認にはMac上の接続先や権限が必要です。これらの処理専用の依存先はブラウザーに追加しません。
+
+`office.zip` はブラウザー内の `/app` に展開します。合成DBはこの中に1件だけ収めます。配布用の複製で生成時刻と世代IDを固定し、事前に確認した合成データと内容を照合します。意図して合成データを変更した場合も、変更内容を確認してから [synthetic_seed.py](synthetic_seed.py) の照合値を更新してください。新しい外部資産を追加するときは、配布条件と[出典の記載](NOTICE.txt)も確認してください。
+
+配布用の圧縮処理はCIでPython 3.14.11とzlib 1.3.1に固定しています。手元で再現性を比較するときは、`--timings` の `compression` に記録された版をそろえてください。ZIP内の相対パスと内容の照合値は検査結果の `office_members` に残ります。`version.json` の `bundle.hashes` で、本体、合成DB、地図、地図の版情報、実行環境、起動画面の変更を別々に確かめられます。元の配布形式に戻す場合は、同じ版の生成器と配布物を一組で使ってください。
 
 ### 配布できるファイルの大きさと地図の確認
 
@@ -89,7 +101,7 @@ work="$temporary/v1.5.1"
 node "$temporary/smoke.mjs" "$work/site" --measure "$work/first.json" --keep-profile "$work/profile"
 ```
 
-翌日（日本時間）に、同じ作業ディレクトリで次のコマンドを実行します。計測中にChromeの版や配布物が変わった場合や、元のポートが使えない場合は中止します。CSSの変更は再訪のあとに試します。`HEAD` も調べる場合は、初日から `work` を `"$temporary/HEAD"` に替えて別に実行します。計測後は試験用プロファイルを削除してください。
+翌日（日本時間）に、同じ作業ディレクトリで次のコマンドを実行します。初日に `--base-path /` を指定したときは、翌日も同じ指定を加えてください。配信パス、Chromeの版、配布物が変わった場合や、元のポートが使えない場合は計測を中止します。CSSの変更は再訪のあとに試します。`HEAD` も調べる場合は、初日から `work` を `"$temporary/HEAD"` に替えて別に実行します。計測後は試験用プロファイルを削除してください。
 
 ```bash
 node "$temporary/smoke.mjs" "$work/site" --measure "$work/next.json" --next-day "$work/profile"

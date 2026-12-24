@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -63,4 +64,26 @@ test("resume requires the next JST date, original bytes, host port and a private
   const alias = join(dir, "alias");
   symlinkSync(root, alias, "dir");
   assert.throws(() => resumeInfo(alias, followingDay));
+});
+
+test("resume binds the exact measurement URL as well as the staged bytes", t => {
+  for (const path of ["/", "/hermes-mcs/"]) {
+    const {site, root, report, server} = fixture(t);
+    const origin = new URL(server.home).origin;
+    server.home = origin + path;
+    const start = Date.parse("2026-12-24T15:10:00+09:00");
+    const initial = trialProfile(settings(site, {measure: report, "keep-profile": root}), server);
+    initial.finish(start, "Chrome-1");
+    initial.close();
+    const next = settings(site, {measure: report, "next-day": root});
+    const prior = resumeInfo(root, start + 86400000);
+    assert.equal(trialProfile(next, server, prior).chrome, initial.chrome);
+    const other = path === "/" ? "/hermes-mcs/" : "/";
+    for (const home of [origin + other, "http://127.0.0.1:31235" + path, "http://localhost:31234" + path]) {
+      assert.throws(() => trialProfile(next, {...server, home}, prior), /exact same site/);
+    }
+    const legacy = {...prior, schema: 1, fingerprint: createHash("sha256").update(JSON.stringify(server.files)).digest("hex")};
+    if (path === "/hermes-mcs/") assert.equal(trialProfile(next, server, legacy).chrome, initial.chrome);
+    else assert.throws(() => trialProfile(next, server, legacy), /exact same site/);
+  }
 });
