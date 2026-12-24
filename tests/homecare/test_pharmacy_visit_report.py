@@ -712,6 +712,84 @@ def test_the_binding_keeps_a_digest_of_the_selection_not_the_value(world):
     assert len(choices["prescription_excluded"]) == 64 and int(choices["prescription_excluded"], 16) >= 0
 
 
+
+# ---- 一番伝えたいこと ----
+
+KEY = "合成の伝えたいこと。夜に眠れないと話していた。"
+
+
+def test_the_key_message_opens_the_body_and_the_selection_stays_off_paper():
+    form = visit_report.SCHEMA.form(visit_report.PHYSICIAN_ITEMS)
+    assert [entry["item"] for entry in form[:3]] == ["title", "key_message", "visit_date"]
+    key = form[1]
+    assert (key["label"], key["type"], key["required"], key["max_length"], key["method"], key["paper"],
+            key["qualification"]) == ("一番伝えたいこと", "multiline", False, 1000, "manual", "lead", "pharmacy.pharmacist")
+    assert next(entry for entry in form if entry["item"] == "prescription_excluded")["paper"] == "none"
+    assert {entry["paper"] for entry in form if entry["item"] not in ("key_message", "prescription_excluded")} == {"row"}
+    assert visit_report.SCHEMA.provided_items("caremanager") == visit_report.PHYSICIAN_ITEMS
+
+
+def test_only_a_pharmacist_writes_the_key_message(world):
+    visit = world.visit()
+    world.record(visit)
+    document = world.open(visit)
+    with pytest.raises(ValueError, match="not_qualified"):
+        world.save(document, {"key_message": KEY}, actor=world.clerk)
+    assert world.save(document, {"key_message": KEY})["values"]["key_message"] == KEY
+
+
+def test_the_key_message_survives_generation_other_saves_confirmation_and_correction(world):
+    dropped = world.rx("2026-12-01")
+    visit = world.visit()
+    world.record(visit)
+    document = world.open(visit)
+    world.save(document, {"key_message": KEY})
+    generated = world.generate(document)
+    assert generated["values"]["key_message"] == KEY
+    saved = world.save(generated, {"prescription_excluded": [str(dropped["prescription_id"])]})
+    assert saved["values"]["key_message"] == KEY
+    confirmed = world.confirm(world.generate(saved))
+    assert documents.version(world.db, REGISTRY, document["document_id"], 1)["values"]["key_message"] == KEY
+    with homecare_store.transaction(world.db):
+        correcting = lifecycle.start_correction_tx(world.db, REGISTRY, document["document_id"], "合成の訂正",
+                                                   expected_version=confirmed["version"], actor=world.pharmacist,
+                                                   today=TODAY)
+    assert correcting["values"]["key_message"] == KEY
+    world.save(correcting, {"key_message": "合成の書き直し"})
+    assert documents.version(world.db, REGISTRY, document["document_id"], 1)["values"]["key_message"] == KEY
+
+
+def test_the_key_message_is_checked_like_the_record_text(world):
+    world.rx("2026-12-01")
+    visit = world.visit()
+    world.record(visit)
+    document = world.generate(world.open(visit))
+    document = world.save(document, {"key_message": "合成薬A錠10mg を飲み忘れていた。"})
+    issues = reviewed(world, document)["issues"]
+    assert [(i["item"], i["kind"], i["found"]) for i in issues] == [("key_message", "amount", "10mg")]
+
+
+def test_the_left_out_prescriptions_are_not_searched_but_the_key_message_is(world):
+    from unittest.mock import Mock
+
+    import homecare_search
+    import pharmacy_search
+
+    dropped = world.rx("2026-12-01")
+    visit = world.visit()
+    world.record(visit)
+    document = world.open(visit)
+    world.save(document, {"key_message": KEY, "prescription_excluded": [str(dropped["prescription_id"])]})
+    world.confirm(world.generate(document))
+    search = homecare_search.LedgerSearch(world.db, Mock(), registry=REGISTRY, allowed=None, patients=None,
+                                          projects=None, actor=world.clerk)
+    search.patient_item = Mock()
+    pharmacy_search.providers(search)["reports"]()
+    parts = search.patient_item.call_args.args[4:]
+    assert KEY in parts
+    assert str(dropped["prescription_id"]) not in parts
+
+
 # ---- 選び方の境目 ----
 
 def test_after_a_source_is_unmerged_the_other_source_is_no_longer_compared(world):

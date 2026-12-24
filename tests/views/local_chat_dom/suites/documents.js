@@ -72,6 +72,27 @@ function checkDocumentPaper() {
   });
 }
 
+// A lead item opens the body as a heading row and its text across the whole width, and is left out while blank; an
+// operation item (paper "none") never reaches paper.
+function checkDocumentPaperLeadAndOperationItems() {
+  withMeta(() => {
+    const lead = {item: "message", label: "一番伝えたいこと", group: "", type: "multiline", required: false, choices: [],
+      max_length: 1000, method: "manual", paper: "lead", qualification: ""};
+    const operation = {item: "left_out", label: "載せない処方", group: "合意", type: "lines", required: false, choices: [],
+      max_length: 20, method: "manual", paper: "none", qualification: ""};
+    const form = [lead, FORM[0], operation, FORM[2]];
+    const values = {message: "合成の<伝えたいこと>", visit_day: "2026-06-10", left_out: ["9"], agreed: true};
+    const paper = run("documentPaper")(synthetic({form, values}));
+    const rows = paper.querySelectorAll("tr").filter(row => row.parentNode.tagName === "tbody");
+    assert.deepEqual(rows.map(row => [row.className, row.children.map(cell => cell.textContent).join("|")]), [
+      ["paper-group paper-lead", "一番伝えたいこと"], ["paper-lead-body", "合成の<伝えたいこと>"],
+      ["paper-group", "訪問"], ["", "訪問日|2026-06-10"], ["paper-group", "合意"], ["", "同意|はい"]]);
+    assert.doesNotMatch(content(paper), /載せない処方|\b9\b/);
+    const blank = run("documentPaper")(synthetic({form, values: {...values, message: "  "}}));
+    assert.doesNotMatch(content(blank), /一番伝えたいこと/);
+  });
+}
+
 // The care plan and the earlier visit report keep their paper: one status row, the same class and the same rows.
 async function checkPharmacyPaperUnchanged() {
   const saved = sandbox.showPrintPreview, shown = [];
@@ -224,6 +245,32 @@ async function checkEditorDrawsTheForm() {
       ["確定する", "下書きを作り直す", "取り下げる"]);
     box.remove();
   });
+}
+
+// An item that needs a qualification is read, not typed, by staff without it, and says who writes it; staff with the
+// qualification, or a screen that has not read the staff list, get the input.
+async function checkEditorKeepsQualifiedItemsToQualifiedStaff() {
+  const savedStaff = run("hc.staff");
+  const item = {item: "message", label: "一番伝えたいこと", group: "", type: "multiline", required: false, choices: [],
+    max_length: 1000, method: "manual", paper: "lead", qualification: "nursing.synthetic"};
+  try {
+    await withEditor(async h => {
+      h.answers = [synthetic({form: [item, ...FORM], values: {message: "合成の一言"}})];
+      for (const [staff, typed] of [[[{staff_id: 1, active: true, qualifications: []}], false],
+        [[{staff_id: 1, active: true, qualifications: ["nursing.synthetic"]}], true], [[], true]]) {
+        sandbox.savedStaff = staff;
+        run("hc.staff = savedStaff");
+        const box = await open(h);
+        assert.equal(Boolean(named(box, "message")), typed);
+        assert.equal(/が書く欄です。/.test(content(box)), !typed);
+        if (!typed) assert.match(content(box), /合成の一言/);
+        box.remove();
+      }
+    });
+  } finally {
+    sandbox.savedStaff = savedStaff;
+    run("hc.staff = savedStaff");
+  }
 }
 
 // Only changed items are sent, typed as the schema says; a cleared item is sent as null. Unsaved input blocks
@@ -853,9 +900,11 @@ async function checkOldReportEntryStepsAside() {
 
 module.exports = [
   direct(checkDocumentPaper),
+  direct(checkDocumentPaperLeadAndOperationItems),
   whenPharmacy(direct(checkPharmacyPaperUnchanged)),
   direct(checkPrintSheetLifetime),
   direct(checkEditorDrawsTheForm),
+  direct(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   direct(checkEditorSavesOnlyChanges),
   direct(checkEditorKeepsInputOnConflict),
   direct(checkEditorDropsLateAnswers),

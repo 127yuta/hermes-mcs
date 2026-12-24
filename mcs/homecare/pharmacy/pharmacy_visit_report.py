@@ -124,7 +124,12 @@ def _record_field(item):
     return Field(item, "multiline", required=item == "patient_specific", max_length=limit)
 
 
-FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), Field("insurance", "text", max_length=100),
+KEY_MESSAGE_LIMIT = 1000
+FIELDS = (Field("title", "text", max_length=100),
+          # 薬剤師が訪問で得た情報のうち、いちばん伝えたいこと。本文の先頭に出す（所有者の指示 2026-12-24）。
+          Field("key_message", "multiline", required=False, max_length=KEY_MESSAGE_LIMIT, generation="manual",
+                qualification="pharmacy.pharmacist", paper="lead"),
+          Field("visit_date", "date"), Field("insurance", "text", max_length=100),
           Field("purposes", "lines", max_length=100), Field("purpose_note", "text", required=False, max_length=100),
           Field("request_on", "date", required=False), Field("request_note", "multiline", required=False, max_length=200),
           _record_field("consultation"),
@@ -132,12 +137,13 @@ FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), F
           Field("prescription_list", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
           # 規則が選んだ処方のうち、薬剤師が書面から外す処方の番号。既定は何も外さない。
           Field("prescription_excluded", "lines", required=False, max_length=20, generation="manual",
-                qualification="pharmacy.pharmacist"),
+                qualification="pharmacy.pharmacist", paper="none"),
           *(_record_field(item) for item in RECORD_ITEMS if item != "consultation"))
 # ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
 CAREMANAGER_ITEMS = PHYSICIAN_ITEMS
-LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
+LABELS = {"title": "題", "key_message": "一番伝えたいこと",
+          "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
           "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_excluded": "載せない処方",
           "purposes": "訪問の目的", "purpose_note": "目的の補足", "request_on": "依頼の日", "request_note": "依頼の内容",
           "leftover": "残薬の状況", "adherence": "服用の状況", "storage": "保管の状況", "support": "服薬支援の措置",

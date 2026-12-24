@@ -103,7 +103,8 @@ def inputs(db, registry, document, *, allowed):
         internal_texts=tuple(patient[key] or "" for key in ("contact_note", "access_note", "caution_note", "note")),
         recognise=_recogniser() if compare_drugs else None)
     texts = []
-    for item in report.RECORD_ITEMS:
+    # 記録から写した欄と、薬剤師が報告書に直接書く「一番伝えたいこと」。
+    for item in ("key_message", *report.RECORD_ITEMS):
         value = document["values"].get(item)
         if isinstance(value, str) and value:
             kinds = ("party", "date")

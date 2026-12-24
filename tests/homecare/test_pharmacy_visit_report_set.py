@@ -77,6 +77,45 @@ def test_both_recipients_open_in_one_call_and_another_call_changes_nothing(world
     assert (count(world), versions(world)) == (2, before)
 
 
+
+# ---- 一番伝えたいこと ----
+
+KEY = "合成の伝えたいこと。家族が服薬を手伝い始めた。"
+
+
+def key_messages(world):
+    return {row["recipient_relation"]: documents.get(world.db, REGISTRY, row["document_id"], today=TODAY)["values"].get(
+        "key_message") for row in world.db.execute("SELECT document_id,recipient_relation FROM documents")}
+
+
+def test_one_key_message_goes_into_every_new_draft_and_never_over_an_existing_one(world):
+    record = done_record(world)
+    assert states(prepare(world, record, [both(world)[0]], key_message=KEY, actor=world.pharmacist)) == {
+        "physician": "created"}
+    assert key_messages(world) == {"physician": KEY}
+    # 医師あては既にあるので変えず、新しく開いたケアマネジャーあてにだけ今回の文が入る。
+    again = prepare(world, record, key_message="合成の別の文", actor=world.pharmacist)
+    assert states(again) == {"physician": "kept", "caremanager": "created"}
+    assert key_messages(world) == {"physician": KEY, "caremanager": "合成の別の文"}
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    assert {entry["relation"]: entry["document"]["key_message"] for entry in shown["recipients"]} == key_messages(world)
+
+
+def test_a_key_message_from_someone_who_is_not_a_pharmacist_opens_nothing(world):
+    record = done_record(world)
+    with pytest.raises(ValueError, match="not_qualified"):
+        prepare(world, record, key_message=KEY, actor=world.clerk)
+    assert count(world) == 0
+    with pytest.raises(homecare_records.InvalidFields):
+        prepare(world, record, key_message="長" * 1001, actor=world.pharmacist)
+    with pytest.raises(homecare_records.InvalidFields):
+        prepare(world, record, key_message=None, actor=world.pharmacist)
+    assert count(world) == 0
+    # 空白だけの文は書かれていないのと同じで、誰でも作れる。
+    assert states(prepare(world, record, key_message=" \n　", actor=world.clerk)) == {
+        "physician": "created", "caremanager": "created"}
+    assert key_messages(world) == {"physician": None, "caremanager": None}
+
 def test_a_failed_generation_keeps_the_other_and_a_second_call_continues(world, monkeypatch):
     record = done_record(world)
     generate = report_set.pipeline.generate

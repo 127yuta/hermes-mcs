@@ -96,6 +96,7 @@ def _shown(db, registry, document_id, chosen, coverage, *, allowed, today):
     document = documents.get(db, registry, document_id, allowed=allowed, today=today)
     return {"document_id": document_id, "status": document["status"], "version": document["version"],
             "generated": document["generated"], "problems": document["problems"],
+            "key_message": document["values"].get("key_message"),
             "outdated": _outdated(document, chosen, coverage)}
 
 
@@ -157,10 +158,14 @@ def _clean_recipients(recipients):
 
 
 def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expected_visit_version, seen_old_reports,
-             actor, allowed, today):
+             key_message, actor, allowed, today):
     """1つの transaction で範囲・版・状態を確かめ、宛先ごとの文書を見つけるか開く。どれか1つでも合わなければ、
-    1件も開かない。旧い様式の報告を見たと示されていなければ開かず、その報告を返す。"""
+    1件も開かない。旧い様式の報告を見たと示されていなければ開かず、その報告を返す。
+
+    key_message（空なら無し）は、ここで新しく開いた下書きにだけ人の保存として入れる。既にある文書は変えない。"""
     record = _record(db, record_id, allowed)
+    if key_message and visit_report.PHARMACIST not in records.qualifications(db, actor):
+        raise ValueError("not_qualified")
     for expected in (expected_record_version, expected_visit_version):
         if type(expected) is not int:
             raise Conflict("version_conflict")
@@ -181,8 +186,11 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
         if held is None:
             request = ContextRequest(record["patient_id"], visit_report.KIND, visit_report.SCHEMA.version,
                                      visit_id=visit["visit_id"], recipient=recipient)
-            held = documents.open_draft_tx(db, registry, request, actor=actor, allowed=allowed,
-                                           today=today)["document_id"]
+            draft = documents.open_draft_tx(db, registry, request, actor=actor, allowed=allowed, today=today)
+            held = draft["document_id"]
+            if key_message:
+                documents.save_draft_tx(db, registry, held, {"key_message": key_message},
+                                        expected_version=draft["version"], actor=actor, allowed=allowed)
             opened.append((recipient, held, True))
         else:
             opened.append((recipient, held, False))
@@ -194,8 +202,11 @@ def _code(problem):
 
 
 def prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor,
-            seen_old_reports=(), allowed=None, now=None, today=None):
+            seen_old_reports=(), key_message="", allowed=None, now=None, today=None):
     """宛先のセットをそろえる。開く処理を1つの transaction で終えてから、宛先ごとに生成する。
+
+    key_message は「一番伝えたいこと」の文で、今回新しく開いた下書きすべてに入る（前後の空白だけなら入れない）。
+    文を渡せるのは薬剤師だけで、ほかの職員なら not_qualified で1件も開かない。
 
     生成するのは、状態が draft で、まだ生成していないか problems があるものだけ。確定済み・訂正中には触れない。
     宛先ごとに created・regenerated・kept・failed（符号つき）を返し、1件の失敗でほかを取り消さない。
@@ -204,11 +215,13 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     wanted = _clean_recipients(recipients)
     if not isinstance(seen_old_reports, (list, tuple)) or any(type(item) is not int for item in seen_old_reports):
         raise records.InvalidFields(["seen_old_reports"])
+    if not isinstance(key_message, str):
+        raise records.InvalidFields(["key_message"])
     today = today or visits.site_today()
     with homecare_store.transaction(db):
         old, opened = _open_tx(db, registry, record_id, wanted, expected_record_version=expected_record_version,
                                expected_visit_version=expected_visit_version, seen_old_reports=seen_old_reports,
-                               actor=actor, allowed=allowed, today=today)
+                               key_message=key_message if key_message.strip() else "", actor=actor, allowed=allowed, today=today)
     record = _record(db, record_id, allowed)
     visit = _visit(db, record["visit_id"])
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])

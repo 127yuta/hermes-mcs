@@ -8,7 +8,7 @@
 
 - 訪問1件・宛先1件につき1件。用途は訪問（`encounter`）と提供先で、提供先の関係は `physician`（医師）か `caremanager`（ケアマネジャー）に限る。
 - 確定できるのは薬剤師（資格 `pharmacy.pharmacist`）だけ。
-- 薬剤師が外す処方の番号（`prescription_excluded`）のほかは、規則で起こす（`rule`）。値を直すときは、元の記録を直して生成し直す。
+- 薬剤師が書く「一番伝えたいこと」（`key_message`）と、薬剤師が外す処方の番号（`prescription_excluded`）のほかは、規則で起こす（`rule`）。値を直すときは、元の記録を直して生成し直す。人が書く2項目は、生成し直しても変わらない。
 - 医師あてとケアマネジャーあては同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 
 ## 作れる条件
@@ -32,6 +32,7 @@
 | 項目 | 型 | 必須 | 値 | 根拠 |
 | --- | --- | --- | --- | --- |
 | `title` | 1行 | ○ | 訪問日の保険の別で決まる題 | 保険の別 |
+| `key_message` | 複数行（1000文字まで） | | 「一番伝えたいこと」。薬剤師が訪問で得た情報を自由文で書く（`manual`）。保存できるのは薬剤師の資格を持つ職員だけ。紙面では本文の先頭に、見出しの行と全幅の本文で出し、空なら出さない（`paper="lead"`）。記録の欄と同じく、氏名・日付・薬の名前・用量を照合する（`pharmacy_report_review.inputs`） | — |
 | `visit_date` | 日付 | ○ | 訪問日 | 訪問 |
 | `insurance` | 1行 | ○ | 訪問日の保険の別と要介護度 | 保険の別 |
 | `purposes` | 行の並び | ○ | 訪問の目的の表示名（最大3つ、先頭が主な目的）。空なら「未記入」 | 訪問の目的 |
@@ -40,7 +41,7 @@
 | `consultation` | 複数行 | | 訪問記録の「相談の事項」。書面の見出しは「主訴・相談」 | 訪問記録 |
 | `prescription_changes` | 行の並び | | 処方の前回との違い（下の「処方」） | 処方・比べた前回の処方・訪問 |
 | `prescription_list` | 行の並び | | 処方の内容（下の「処方」） | 処方と訪問 |
-| `prescription_excluded` | 行の並び | | 薬剤師が書面から外す処方の番号（文字列）。既定は何も外さない | — |
+| `prescription_excluded` | 行の並び | | 薬剤師が書面から外す処方の番号（文字列）。既定は何も外さない。操作のための項目で、紙面・検索には出さない（`paper="none"`） | — |
 | `leftover` | 複数行 | | 訪問記録の残薬。「残薬なし」の印があれば先頭に「残薬なし」 | 訪問記録 |
 | `leftover_adjustment` | 選択 | ○ | 残薬の調整の要否（未記入・要る・要らない） | 訪問記録 |
 | `adherence`・`storage`・`support` | 複数行 | | 訪問記録の同名の欄 | 訪問記録 |
@@ -142,7 +143,7 @@
 | `blockers` | 作成を止める理由の符号（`not_confirmed`・`invalid_visit_kind`・`visit_not_done`・`pharmacist_required`・`office_profile_missing`） |
 | `office_missing` | 事業所の設定で空の項目（`name`・`address`・`phone`・`fax`）。名前が空なら作れず、住所・電話・FAX が空なら、その行を出さずに作れる |
 
-`document` は `document_id`・`status`・`version`・`generated`・`problems`・`outdated` を持つ。`outdated` は、生成した後に選び方の結果が変わった（後から処方や保険を登録した）ことを示す。固定した根拠には出ない変化なので、ここで知らせる。
+`document` は `document_id`・`status`・`version`・`generated`・`problems`・`key_message`（その文書の今の「一番伝えたいこと」。無ければ `null`）・`outdated` を持つ。`outdated` は、生成した後に選び方の結果が変わった（後から処方や保険を登録した）ことを示す。固定した根拠には出ない変化なので、ここで知らせる。
 
 | 初期の選択 | 宛先 | 理由の符号 |
 | --- | --- | --- |
@@ -152,13 +153,14 @@
 | 介護保険 | 主治医とケアマネジャー | `care_insurance` |
 | 医療保険 | 主治医 | `medical_insurance` |
 
-### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, seen_old_reports=(), allowed=None, now=None, today=None)`
+### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, seen_old_reports=(), key_message="", allowed=None, now=None, today=None)`
 
 `recipients` は `[{organization_id, contact_id, relation}]` で、関係は `physician` か `caremanager`、同じ関係は1件だけ（違えば `invalid_fields`）。生成は transaction の中では動かないので、呼出し側は transaction を開かずに呼ぶ。
 
 1. 1つの transaction で、範囲、記録と訪問の版（どちらも整数で渡す。違えば `version_conflict`）、記録の確定（`not_confirmed`）、訪問が対象であること（下の「作れる条件」の符号）、事業所の名前（`office_profile_missing`）を確かめる。記録の確かめ方は旧い様式の作成と同じ関数（`pharmacy_records_reports.confirmed_record`）を使う。
 2. 同じ記録・同じ宛先の種類の旧い様式の報告があるときは、その番号の組を `seen_old_reports` で渡さない限り1件も開かず、`old_reports` に返す。
 3. 宛先ごとに、同じ訪問・事業所・関係の取り下げていない文書を探し、あればそれを使う。担当者は比べないので、担当者だけが変わっても2件目はできない。無ければ下書きを開く。提供先が今の結びつきでないなど1件でも開けなければ、1件も開かない。
+   `key_message`（文字列。違えば `invalid_fields`）は、ここで新しく開いた下書きにだけ、同じ transaction の中で人の保存（`save_draft_tx`）として入れる。1回書けば、選んだ宛先の新しい下書きすべてに入る。前後の空白だけなら入れない。文を渡せるのは薬剤師の資格を持つ職員だけで、ほかの職員なら `not_qualified` で1件も開かない。文が空なら誰でも作れる。既にある下書き・訂正中・確定済みの文書の文は上書きしない。
 4. transaction を閉じた後、宛先ごとに生成する。生成するのは、状態が下書きで、まだ生成していないか `problems` があるものだけ。確定済み・訂正中の文書には触れない。
 
 返り値は `{"record_id", "old_reports", "results"}`。`results` は宛先ごとに `relation`・`organization_id`・`document_id`・`status` と、`state` を持つ。
