@@ -124,3 +124,18 @@ def provisions(db, document_id, *, allowed=None):
     row = documents.row(db, document_id)
     links.require_patient_scope(db, row["patient_id"], allowed)
     return _read(db, "p.document_id=?", (document_id,))
+
+
+# 出力した版のうち最も新しいもの。旧版を後から出力しても、現行版の出力の記録は消えない。
+# 呼出し側で閲覧範囲を絞った文書に、患者・種別・文書番号をそろえて結ぶ。
+OUTPUT_VERSIONS = """
+    SELECT json_extract(scope_json,'$.patient_id') AS patient_id,
+           json_extract(scope_json,'$.kind') AS kind,
+           json_extract(scope_json,'$.document_id') AS document_id,
+           MAX(json_extract(scope_json,'$.confirmed_version')) AS output_version
+    FROM output_events
+    WHERE report='document' AND CASE WHEN json_valid(scope_json) THEN
+        json_type(scope_json,'$.patient_id')='integer' AND json_type(scope_json,'$.document_id')='integer'
+        AND json_type(scope_json,'$.confirmed_version')='integer' END
+    GROUP BY 1,2,3
+"""
