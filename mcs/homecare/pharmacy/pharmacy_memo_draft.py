@@ -4,7 +4,7 @@ from homecare_inference_contract import Purpose
 import pharmacy_cloud_sources
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, locate_quote_span
-from pharmacy_records_reports import LABELS, TEXT_LIMITS
+from pharmacy_record_fields import LABELS, TEXT_LIMITS
 
 CODE = "pharmacy.visit_memo"
 FIELDS = {k: LABELS[k] for k in TEXT_LIMITS if k not in ("patient_specific", "interactions")}
