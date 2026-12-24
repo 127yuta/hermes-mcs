@@ -66,8 +66,14 @@ _TRIGGER_TAIL = re.compile(
     r"[ \t　]*(?:の?場合|の?とき|(?:(?:以上|以下|未満|超)?(?:だっ|であ|になっ)"
     rf"|を超え|を下回っ?|を切っ?)?(?:{CONDITION_LINK})))", re.I)
 _TRIGGER_LABEL = rf"(?:{_FOLLOWUP_ITEM}|{clinical_labs._LAB_SPELLINGS})値?[ \t　]*+(?:[はが:：][ \t　]*+)?"
-_NOT_TRIGGER = rf"(?![\s:：、,，]*+(?i:(?:{_TRIGGER_LABEL})?{_REPLACEMENT_NUMBER.pattern}{_TRIGGER_TAIL.pattern}))"
+_TRIGGER_START = re.compile(rf"[\s:：、,，]*+(?:{_TRIGGER_LABEL})?{_REPLACEMENT_NUMBER.pattern}{_TRIGGER_TAIL.pattern}", re.I)
+_NOT_TRIGGER = rf"(?!(?i:{_TRIGGER_START.pattern}))"
 _REPLACEMENT_START = re.compile(rf"(?:正しくは|実際は|訂正(?=[\s:：、,，])){_NOT_TRIGGER}[\s:：、,，]*")
+# A verb closing a replacement (37℃に訂正、…) belongs to the preceding
+# value even when the next clause opens with a contact threshold.
+_CORRECTION_VERB = r"訂正(?!は(?:不要|ありません)|し(?:ない|ません)|する必要はない)"
+_REPLACEMENT_END = re.compile(
+    rf"(?<!\d){_REPLACEMENT_NUMBER.pattern}(?:[ \t　]*{_WRITTEN_UNIT})?[ \t　]*[にへと][ \t　]*{_CORRECTION_VERB}", re.I)
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
 _SCOPED_CORRECTION = re.compile(
@@ -76,7 +82,7 @@ _SCOPED_CORRECTION = re.compile(
 _CORRECTION = re.compile(
     r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
     r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
-    rf"訂正(?!は(?:不要|ありません)|し(?:ない|ません)|する必要はない){_NOT_TRIGGER}|撤回|取り消|取消|"
+    rf"{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回|取り消|取消|"
     r"(?:数値|値|結果|記録|記載|投稿|件|内容|測定|検査|採血)"
     r"[^。！？!?;；\n]{0,60}(?:違(?:う|います|いました|った)|異な(?:る|ります|りました|った)|"
     r"誤っ(?:た|て(?:いました|いた|います|いる)))|"
@@ -159,6 +165,9 @@ def _correction_candidate(body, *, measurement_context=False):
         return False
     for sentence in _SENTENCE.split(body):
         matches = list(_CORRECTION.finditer(sentence))
+        if "訂正" in sentence:
+            # Only the markers excluded by _NOT_TRIGGER need a look back.
+            matches.extend(m for m in _REPLACEMENT_END.finditer(sentence) if _TRIGGER_START.match(sentence, m.end()))
         if measurement_context:
             matches.extend(_VALUE_CORRECTION.finditer(sentence))
         other = _OTHER_MEASUREMENT.search(sentence)
@@ -219,10 +228,14 @@ def _replacement_unit_matches(tail, value, kind, target):
 
 def _replacement_for(sentence, start, label, unit, *, target, before):
     """A named correction identifies the item. A bare number needs a matching source reading."""
-    if not start or not isinstance(target, str):
+    if not isinstance(target, str):
         return False
-    named = label.match(sentence, start.end()) if label else None
-    pos = named.end() if named else start.end()
+    if not start and not _REPLACEMENT_END.match(sentence):
+        return False
+    pos = start.end() if start else 0
+    named = label.match(sentence, pos) if label else None
+    if named:
+        pos = named.end()
     tail = clinical_values.fold_width(sentence[pos:pos + 128]).lstrip("は: \t")
     value = _REPLACEMENT_NUMBER.match(tail)
     if not value:

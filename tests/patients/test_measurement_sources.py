@@ -186,6 +186,7 @@ def test_adjacent_unrelated_or_negated_correction_preserves_vital(suffix):
     "正しくは37℃を超えたら連絡してください。", "訂正、体温は37℃だったら連絡してください。",
     "訂正、体温は37℃以上であれば連絡してください。", "訂正、体温は37℃を下回ったら連絡してください。",
     "訂正、体温は38℃以上の場合は連絡してください。", "訂正：体温は38℃以上なら連絡。",
+    "37℃に訂正しません、体温37℃以上なら連絡。", "連絡基準を訂正、体温37℃以上なら連絡。",
 ])
 def test_a_revised_contact_threshold_preserves_the_reading_and_its_source(instruction):
     body = "体温38℃。" + instruction
@@ -197,6 +198,27 @@ def test_a_revised_contact_threshold_preserves_the_reading_and_its_source(instru
     spans = {}
     assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {"bt": 38}
     assert spans == {"bt": (2, 4)}
+
+
+@pytest.mark.parametrize("correction", [
+    "を37℃に訂正", "を37℃へ訂正", "、３７℃ と 訂正", "。37℃に訂正", "。体温は37℃に訂正",
+    "、正しくは37℃に訂正",
+])
+def test_a_reading_corrected_before_a_contact_threshold_stays_retracted(correction):
+    body = "体温38℃" + correction + "、体温37℃以上なら連絡してください。"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+    assert measurement_sources._correction_candidate(body)
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {}
+    assert not spans
+
+
+def test_a_bare_replacement_in_the_next_sentence_must_match_the_measurement():
+    body = "脈拍は72回/分。37℃に訂正、体温37℃以上なら連絡してください。"
+    assert measurement_sources.unretracted_vitals(body, {"hr": 72}) == {"hr": 72}
 
 
 @pytest.mark.parametrize(("text", "values"), [

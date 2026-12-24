@@ -112,6 +112,7 @@ class ChatRecordsTest(unittest.TestCase):
                     (20, "体温38℃。訂正、体温は37℃以上なら連絡してください。", {"bt": 38}),
                     (21, "体温38℃。訂正、体温は38℃以上なら連絡してください。", {"bt": 38}),
                     (22, "P72。訂正、P72以上なら連絡。", {"hr": 72}),
+                    (23, "体温38℃を37℃に訂正、体温37℃以上なら連絡してください。", {"bt": 38}),
                 ):
                     _seed(store, mid, body, extract_validation.validate({"vitals": readings}, body))
             snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
@@ -231,7 +232,7 @@ class ChatRecordsTest(unittest.TestCase):
                                      [["70"], ["１２０", "７０"]])
 
     def test_ambiguous_or_retracted_readings_supply_no_link_or_headline(self):
-        for mid in (15, 16):
+        for mid in (15, 16, 23):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 self.assertNotIn("headline", [z["key"] for z in message["summary_zones"]])
