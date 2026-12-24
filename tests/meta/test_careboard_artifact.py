@@ -39,8 +39,8 @@ class ArtifactTest(unittest.TestCase):
         with zipfile.ZipFile(self.site / "python_stdlib.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("runtime.py", b"synthetic-runtime")
 
-    def cli(self, output, expected=0):
-        result = subprocess.run([sys.executable, "-IB", str(SCRIPT), str(self.site), "--output", str(output)],
+    def cli(self, output, expected=0, *options):
+        result = subprocess.run([sys.executable, "-IB", str(SCRIPT), str(self.site), "--output", str(output), *options],
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, expected, result.stderr)
         self.assertNotIn(str(self.root), result.stdout + result.stderr)
@@ -89,6 +89,7 @@ class ArtifactTest(unittest.TestCase):
                 result = inspector.inspect_artifact(self.site)
                 self.assertIn(problem, result["errors"])
                 self.assertNotIn("edition", result["map"])
+                self.assertIsNone(result["cloudflare"]["map_format"])
 
     def test_per_asset_boundaries_do_not_block_the_legacy_build(self):
         def resize(name, size):
@@ -111,6 +112,79 @@ class ArtifactTest(unittest.TestCase):
                 self.assertEqual(cloud["warning_files"], ["workspace.js"] if state == "warning" else [])
                 asset = next(row for row in report["files"] if row["path"] == "workspace.js")
                 self.assertEqual(asset["cloudflare"], state)
+
+    def test_cloudflare_gate_keeps_every_oversized_asset_out_of_the_new_delivery(self):
+        mib = 1024 * 1024
+        extra = self.site / "extra"
+        extra.mkdir()
+        for path in (extra / "another.wasm", self.site / "pyodide.asm.wasm"):
+            with path.open("wb") as stream:
+                stream.truncate(25 * mib + 1)
+        block = bytes(mib)
+        for name in ("python_stdlib.zip", "office.zip"):
+            with zipfile.ZipFile(self.site / name, "a") as archive, archive.open("padding", "w") as stream:
+                for _ in range(25):
+                    stream.write(block)
+        report = self.cli(self.root / "legacy.json")
+        strict = self.cli(self.root / "cf.json", 1, "--require-cloudflare")
+        self.assertEqual(report, strict)
+        self.assertTrue(report["valid"])
+        self.assertFalse(report["cloudflare"]["eligible"])
+        self.assertFalse(report["cloudflare"]["map_split_required"])
+        self.assertEqual(report["cloudflare"]["oversized_files"], [
+            "extra/another.wasm", "office.zip", "pyodide.asm.wasm", "python_stdlib.zip"])
+
+    def update_map(self, region):
+        self.version["map"] = region
+        (self.site / "version.json").write_text(json.dumps(self.version), encoding="utf-8")
+        self.office["map.json"] = json.dumps(region).encode()
+        with zipfile.ZipFile(self.site / "office.zip", "w") as archive:
+            for name, data in self.office.items():
+                archive.writestr(name, data)
+
+    def test_expanded_map_can_exceed_25_mib_only_the_compressed_file_needs_to_fit(self):
+        path = self.site / inspector.MAP_FILE
+        block = bytes(1024 * 1024)
+        for level in (6, 0):
+            digest = hashlib.sha256()
+            with gzip.open(path, "wb", compresslevel=level) as stream:
+                for _ in range(26):
+                    digest.update(block)
+                    stream.write(block)
+            self.update_map({**self.version["map"], "bytes": 26 * len(block), "digest": digest.hexdigest()})
+            report = self.cli(self.root / f"map-{level}.json", int(level == 0), "--require-cloudflare")
+            self.assertTrue(report["valid"])
+            self.assertEqual(report["cloudflare"]["map_format"], "gzip")
+            self.assertEqual(report["cloudflare"]["eligible"], level != 0)
+            self.assertEqual(report["cloudflare"]["map_split_required"], level == 0)
+            self.assertEqual(report["cloudflare"]["oversized_files"], [inspector.MAP_FILE] if not level else [])
+
+    def test_single_map_manifest_and_transport_must_match(self):
+        path = self.site / inspector.MAP_FILE
+        data = path.read_bytes()
+        region = {**self.version["map"], "format": "gzip", "compressed_bytes": len(data),
+                  "compressed_sha256": hashlib.sha256(data).hexdigest()}
+        self.update_map(region)
+        self.assertTrue(self.cli(self.root / "ok.json", 0, "--require-cloudflare")["cloudflare"]["eligible"])
+        for change in ({"format": "parts"}, {"format": None}, {"parts": []}, {"bytes": 1},
+                       {"compressed_bytes": float(len(data))},
+                       {"compressed_bytes": len(data) + 1}, {"compressed_sha256": "0" * 64}):
+            with self.subTest(change=change):
+                self.update_map({**region, **change})
+                report = inspector.inspect_artifact(self.site)
+                self.assertFalse(report["valid"])
+                self.assertFalse(report["cloudflare"]["eligible"])
+        self.update_map(region)
+        # JSON numbers with decimal points compare equal to integer sizes in Python.
+        for field in ("bytes", "compressed_bytes"):
+            changed = {**region, field: float(region[field])}
+            (self.site / "version.json").write_text(json.dumps({**self.version, "map": changed}))
+            self.assertIn("invalid:version.json", inspector.inspect_artifact(self.site)["errors"])
+        self.update_map(region)
+        # Even identical expanded bytes are a different asset if the gzip header changed.
+        path.write_bytes(data[:4] + bytes([data[4] ^ 1]) + data[5:])
+        self.assertEqual(gzip.decompress(path.read_bytes()), self.raw)
+        self.assertIn("map_archive_mismatch", inspector.inspect_artifact(self.site)["errors"])
 
     def test_invalid_inputs_produce_a_report_and_fail(self):
         (self.site / "workspace.js").unlink()
@@ -139,7 +213,9 @@ class ArtifactTest(unittest.TestCase):
     def test_zip_crc_is_verified_without_extracting(self):
         office = self.site / "office.zip"
         office.write_bytes(office.read_bytes().replace(b"private-test-body", b"changed-test-body"))
-        self.assertIn("invalid:office.zip", inspector.inspect_artifact(self.site)["errors"])
+        report = inspector.inspect_artifact(self.site)
+        self.assertEqual(report["errors"], ["invalid:office.zip"])
+        self.assertEqual(report["map"]["expanded_bytes"], len(self.raw))
         self.assertFalse((self.site / "fictional.db").exists())
 
     def test_map_is_checked_against_both_sources(self):

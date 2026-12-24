@@ -1,5 +1,6 @@
 """Exercise the build timer without Git, network, production records or a real road extract."""
 import contextlib
+import gzip
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -108,6 +109,22 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual(head["cache"], {"persistent": True, "hits": 3, "misses": 0})
         self.assertEqual(head["seconds"]["dependencies"], 0)
         self.assertEqual(head["commit"], head["generator_commit"])
+        first_map = (self.output / "kitakyushu.sqlite.gz").read_bytes()
+        self.assertEqual(first_map[4:8], bytes(4), "gzip MTIME must be fixed")
+        self.assertFalse(first_map[3] & 8, "do not include the source filename")
+        self.assertEqual(gzip.decompress(first_map), b"synthetic roads")
+        self.assertEqual((self.root / "head/kitakyushu.sqlite.gz").read_bytes(), first_map)
+        region = json.loads((self.output / "version.json").read_text())["map"]
+        self.assertEqual(region["format"], "gzip")
+        self.assertEqual(region["compressed_bytes"], len(first_map))
+        self.assertEqual(region["compressed_sha256"], hashlib.sha256(first_map).hexdigest())
+        self.assertEqual(region["digest"], hashlib.sha256(b"synthetic roads").hexdigest())
+        renamed = self.root / "another-name.sqlite"
+        renamed.write_bytes(b"synthetic roads")
+        with patch("time.time", return_value=1_234_567_890):
+            archive = self.root / "renamed.gz"
+            build.compress_map(renamed, archive)
+        self.assertEqual(archive.read_bytes(), first_map)
 
         plain = self.root / "plain"
         build.main(["--tag", "v1.2.3", "--output", str(plain)] + cache)

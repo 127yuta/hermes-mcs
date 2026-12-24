@@ -1,4 +1,4 @@
-"""Measure an existing static care-board build, without changing its files or its publication policy."""
+"""Inspect a static care-board build and optionally require Cloudflare delivery eligibility."""
 import argparse
 from datetime import date
 import gzip
@@ -15,13 +15,16 @@ MIME_BY_SUFFIX = {Path(name).suffix: mime for name, mime in REQUIRED.items()}
 WARNING_BYTES = 20 * 1024 * 1024
 LIMIT_BYTES = 25 * 1024 * 1024
 MAP_FILE = "kitakyushu.sqlite.gz"
+LEGACY_MAP_KEYS = {"edition", "center", "radius", "digest", "bytes", "lines", "arcs"}
 
 
-def _measure(stream):
+def _measure(stream, *, limit=None):
     digest = hashlib.sha256()
     size = 0
     while chunk := stream.read(1024 * 1024):
         size += len(chunk)
+        if limit is not None and size > limit:
+            raise ValueError("map_too_large")
         digest.update(chunk)
     return size, digest.hexdigest()
 
@@ -75,6 +78,10 @@ def _version(path):
     edition = region.get("edition") if isinstance(region, dict) else None
     if not isinstance(edition, str) or date.fromisoformat(edition).isoformat() != edition:
         raise ValueError("map_edition")
+    if type(region.get("bytes")) is not int or region["bytes"] <= 0:
+        raise ValueError("map_size")
+    if "compressed_bytes" in region and type(region["compressed_bytes"]) is not int:
+        raise ValueError("compressed_map_size")
     return version
 
 
@@ -96,6 +103,16 @@ def _archive(path, size):
                 "entries": len(entries)}, region
 
 
+def _single_gzip(manifest, asset):
+    # Earlier builds named only the expanded database. Reject partial upgrades
+    # and unknown layouts rather than verifying a leftover single file as a new map.
+    archive = {k: v for k, v in manifest.items() if k not in LEGACY_MAP_KEYS}
+    if not archive:
+        return True
+    return type(archive.get("compressed_bytes")) is int and archive == {
+        "format": "gzip", "compressed_bytes": asset["bytes"], "compressed_sha256": asset["sha256"]}
+
+
 def inspect_artifact(site: Path) -> dict:
     """Return a path-independent inventory. An oversized asset affects Cloudflare eligibility only."""
     site = Path(site)
@@ -112,8 +129,17 @@ def inspect_artifact(site: Path) -> dict:
             if name == "version.json":
                 version = _version(site / name)
             elif name == MAP_FILE:
+                metadata = embedded if embedded is not None else version.get("map")
                 with gzip.open(site / name, "rb") as stream:
-                    size, digest = _measure(stream)
+                    if metadata is None:
+                        # Neither manifest is valid. Diagnose a broken header without expanding the file.
+                        if not stream.read(1):
+                            raise ValueError("empty_map")
+                        continue
+                    expected = metadata.get("bytes")
+                    if type(expected) is not int or expected <= 0:
+                        raise ValueError("map_size")
+                    size, digest = _measure(stream, limit=expected)
                 if not size:
                     raise ValueError("empty_map")
                 region = {"compressed_bytes": sizes[name], "expanded_bytes": size, "sha256": digest}
@@ -123,13 +149,19 @@ def inspect_artifact(site: Path) -> dict:
                     office, embedded = archive, manifest
         except (OSError, ValueError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
             errors.append("invalid:" + name)
-    if version and embedded is not None and version.get("map") != embedded:
+    agreed = version.get("map") == embedded and embedded is not None
+    if version and embedded is not None and not agreed:
         errors.append("map_manifest_mismatch")
-    elif version and embedded is not None and region:
+    elif agreed and region:
         region["edition"] = embedded["edition"]
-    if region and embedded is not None and (embedded.get("bytes") != region["expanded_bytes"]
-                                            or embedded.get("digest") != region["sha256"]):
-        errors.append("map_content_mismatch")
+    map_format = None
+    if region and embedded is not None:
+        if not _single_gzip(embedded, next(row for row in files if row["path"] == MAP_FILE)):
+            errors.append("map_archive_mismatch")
+        elif agreed:
+            map_format = "gzip"
+        if embedded.get("bytes") != region["expanded_bytes"] or embedded.get("digest") != region["sha256"]:
+            errors.append("map_content_mismatch")
     largest = max(sizes, key=sizes.get, default=None)
     warnings = [row["path"] for row in files if row["cloudflare"] == "warning"]
     oversized = [row["path"] for row in files if row["cloudflare"] == "too_large"]
@@ -139,6 +171,7 @@ def inspect_artifact(site: Path) -> dict:
         "largest_file": {"path": largest, "bytes": sizes[largest]} if largest else None,
         "unlisted_files": sorted(sizes.keys() - REQUIRED.keys()), "office": office, "map": region,
         "cloudflare": {"eligible": not errors and not oversized, "warning_bytes": WARNING_BYTES,
+                       "map_format": map_format, "map_split_required": MAP_FILE in oversized,
                        "limit_bytes": LIMIT_BYTES, "warning_files": warnings, "oversized_files": oversized},
     }
 
@@ -147,6 +180,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="New JSON report outside the site")
+    parser.add_argument("--require-cloudflare", action="store_true",
+                        help="Also fail if a file exceeds the per-asset limit. Never deploys.")
     args = parser.parse_args(argv)
     try:
         if args.output.resolve().is_relative_to(args.site.resolve()):
@@ -158,7 +193,13 @@ def main(argv=None):
     except OSError:
         print("Cannot inspect site or create a new report.", file=sys.stderr)
         return 2
-    return 0 if report["valid"] else 1
+    cloud = report["cloudflare"]
+    if cloud["oversized_files"]:
+        print(f"Cloudflare delivery on hold: {len(cloud['oversized_files'])} oversized asset(s).", file=sys.stderr)
+    elif cloud["warning_files"]:
+        print(f"Cloudflare size warning: {len(cloud['warning_files'])} asset(s) at or above 20 MiB.", file=sys.stderr)
+    accepted = cloud["eligible"] if args.require_cloudflare else report["valid"]
+    return 0 if accepted else 1
 
 
 if __name__ == "__main__":

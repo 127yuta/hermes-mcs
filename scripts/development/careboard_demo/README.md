@@ -39,6 +39,29 @@ node "$temporary/smoke.mjs" "$temporary/site"
 
 出力先にはまだ存在しないディレクトリを指定します。未公開の変更との互換性を調べるときだけ `--tag HEAD` を指定できます。ビルドではGitに記録されたソースから合成データを作ります。稼働環境の設定やデータを置かないでください。画面テストではChromeに出力先のファイルだけを返し、それ以外へのリクエストがあれば失敗します。
 
+### 配布できるファイルの大きさと地図の確認
+
+現在の地図は `kitakyushu.sqlite.gz` 1ファイルです。地図の分割や再結合は不要です。同じ道路データを同じ環境で圧縮すると、ファイル名や生成日時、画面の更新に左右されず、同じ内容になります。
+
+Cloudflareへの配信候補は、次のコマンドで検査します。対象にはサブフォルダーのファイルも含みます。1ファイルでも25 MiB（26,214,400バイト）を超えると、検査結果を保存して終了コード1を返します。ファイルの合計や展開後の大きさは、この上限の対象外です。検査だけで配信を開始することはありません。
+
+```bash
+python3 -IB "$demo/inspect_artifact.py" "$temporary/site" --output "$temporary/limits.json" --require-cloudflare
+```
+
+- `cloudflare.oversized_files` に上限を超えたファイルが並びます。地図の圧縮ファイルが上限を超えた場合に限り、`map_split_required` が `true` になります。地図や実行環境の分割には未対応です。対象のファイルを見直し、再検査に通るまでCloudflareへの配信を見送ります。従来のPages配信は容量超過だけでは止まりません。
+- 加工後の道路データは、同じ配布先の `version.json` と `kitakyushu.sqlite.gz` を組み合わせて確認します。`map.format` は `gzip` です。圧縮したままのバイト数とSHA-256は `map.compressed_bytes` と `map.compressed_sha256`、展開後は `map.bytes` と `map.digest` に照合します。検査では `office.zip` 内の `map.json` とも照合します。旧版には展開後の情報だけがあり、未知の配布形式は検査に通りません。
+
+次の例は、新しい作業フォルダーにデータベースを復元する手順です。元の圧縮ファイルも残ります。データの利用条件と出典は[使用ソフトウェアと出典](NOTICE.txt)をご覧ください。
+
+```bash
+mkdir "$temporary/restored"
+gzip -dc "$temporary/site/kitakyushu.sqlite.gz" > "$temporary/restored/kitakyushu.sqlite"
+wc -c "$temporary/site/kitakyushu.sqlite.gz" "$temporary/restored/kitakyushu.sqlite"
+shasum -a 256 "$temporary/site/kitakyushu.sqlite.gz" "$temporary/restored/kitakyushu.sqlite"
+cat "$temporary/site/version.json"
+```
+
 ### 配布ファイルと起動時間を測る
 
 上の手順で用意した環境を使います。正式版と開発版を別々のプロセスで生成し、計測結果を配布ディレクトリの外に保存します。各ファイルのサイズは [Cloudflareの上限](https://developers.cloudflare.com/workers/platform/limits/) と照合します。20 MiB以上で予告し、25 MiBを超えると `cloudflare.eligible` が `false` になります。この判定だけで現在の配信は止まりません。
