@@ -484,6 +484,7 @@
    }
   ],
   "prep_state": "ok",
+  "prep_unreadable": 0,
   "causes": [
    {
     "cause_id": 31,

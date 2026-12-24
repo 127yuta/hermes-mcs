@@ -411,7 +411,11 @@ def test_an_unreadable_direction_on_either_side_is_not_compared_and_not_no_diffe
     _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
     db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
                ('{"form":"1","form_name":"","supplements":null}', first["prescription_id"]))
-    _old, new = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    assert result["prep_unreadable"] == 1 and result["prep_state"] == "ok"
+    assert any(line.get("unreadable_direction") and frozenset(line) in _sample_lines()
+               for rx in result["prescriptions"] for line in rx["lines"])
+    _old, new = _row(result, "合成薬A錠5mg")["items"]
     assert new["comparison"] == "unreadable" and new["changes"] is None
 
 
@@ -549,28 +553,10 @@ def test_each_pair_of_prescriptions_is_compared_once(world, monkeypatch):
                         lambda *a, **k: calls.append("timeline" if k.get("ignored") else "prep") or real(*a, **k))
     _read(db, pid, "2026-09-01", "2026-12-31")
     # The timeline's own comparison (days and totals left out, a switched drug renamed) runs once per pair. The
-    # dispensing history compares on its own terms, once per pair of the whole history; their results differ, so
+    # dispensing history compares on its own terms, once per pair in the window; their results differ, so
     # neither stands in for the other.
     assert calls.count("timeline") == 1
     assert calls.count("prep") == 1
-
-
-def test_a_direction_missing_what_the_comparison_reads_is_not_compared_and_is_flagged(world):
-    """The stored read lets a direction without its usage code through; the comparison would fail on it."""
-    db, actor, pid = world
-    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
-    second = _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
-    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
-               ('{"form":"1","form_name":"","supplements":[]}', second["prescription_id"]))
-    result = _read(db, pid, "2026-09-01", "2026-12-31")
-    _first, item = _row(result, "合成薬A錠5mg")["items"]
-    assert item["comparison"] == "unreadable" and item["changes"] is None
-    (flagged,) = [line for rx in result["prescriptions"] if rx["prescription_id"] == second["prescription_id"]
-                  for line in rx["lines"]]
-    assert flagged["unreadable_direction"] is True
-    assert frozenset(flagged) in _sample_lines()
-    # The dispensing history read through the shared comparison may fail on the same line: it is named, not raised.
-    assert result["prep_state"] in ("ok", "unavailable")
 
 
 def test_a_course_issued_in_the_window_and_starting_after_it_belongs_to_it(world):
@@ -600,3 +586,32 @@ def test_a_window_at_the_calendars_end_still_reads(world):
     _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
     result = _read(db, pid, "9999-01-01", "9999-12-31")
     assert result["rows"] == [] and result["to"] == "9999-12-31"
+
+
+@pytest.mark.parametrize("usage", ["合成用法", "合成用法夕"])
+def test_missing_usage_code_compares_the_text_and_keeps_the_preparation_change(world, usage):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    second = _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15", usage=usage),
+                 prep_groups=[_pack(1)], mixes=[])
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
+               ('{"form":"1","form_name":"","supplements":[]}', second["prescription_id"]))
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    _first, item = _row(result, "合成薬A錠5mg")["items"]
+    assert item["comparison"] == "ok"
+    text = " ".join(item["changes"])
+    assert "用法コード" not in text and ("合成用法夕" in text) == (usage == "合成用法夕")
+    assert result["prep_state"] == "ok" and result["prep_unreadable"] == 0
+    change, = result["prep_changes"]
+    assert change["prescription_id"] == second["prescription_id"] and "一包化" in change["text"]
+
+
+def test_window_limits_the_changes_before_applying_the_cap(world):
+    db, actor, pid = world
+    for index in range(102):
+        pharmacy_prep.save(db, pid, {"expected_revision": index, "effective_on": "2020-01-02" if index else "2020-01-01",
+                                     "values": {"holder": "BOX"}, "reason": "合成の理由"}, actor=actor)
+    old = _read(db, pid, "2020-01-01", "2020-01-01")
+    assert old["prep_state"] == "ok" and [e["revision"] for e in old["prep_changes"]] == [1]
+    recent = _read(db, pid, "2020-01-02", "2020-01-02")
+    assert recent["prep_state"] == "more" and len(recent["prep_changes"]) == 100

@@ -657,7 +657,7 @@ function dtWithPurposes(work) {
 
 async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
   await dtWithPurposes(async () => {
-    const h = dtHarness([dtMarked()]);
+    const h = dtHarness([dtMarked({prep_unreadable: 2})]);
     const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
     const previews = [];
     sandbox.hcPost = () => Promise.resolve({timeline: dtMarked(), patient_name: "合成 花子", printed_on: "2026-12-24"});
@@ -681,6 +681,7 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
       assert.match(content(events), /実施した訪問・目的 処方変更後の確認、残薬の確認と調整/);
       assert.match(content(events), /予定の訪問・目的 合成のメモ/);
       assert.match(content(events), /調剤方法の変更・一包化 朝・理由 合成の理由/);
+      assert.match(content(events), /読み取れない処方が2件/);
       assert.match(content(events), /変化のきっかけ（薬剤師が結んだもの）[\s\S]*の処方 ← .*処方提案・結果確定（反映）.*（結んだ人 合成 薬剤師）/);
       const text = content(h.box) + context.map(label).join("\n");
       assert.ok(!/目的なし|中止|AI/.test(text));

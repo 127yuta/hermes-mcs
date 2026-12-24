@@ -14,6 +14,7 @@ from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
 import homecare_outputs
 import pharmacy_directions as directions
+import pharmacy_dosage
 from pharmacy_dosage import with_unit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
@@ -379,12 +380,30 @@ _COMPARED = (("dose", "用量"), ("usage", "用法"), ("line_kind", "区分"), (
              ("portions", "不均等"), ("potency", "力価区分"), ("conversion", "換算"))
 
 
+def comparable(line):
+    """保存済みの用法・用量を比較できるか。旧形式の文字だけの行と、読めなかった行は区別する。"""
+    if line.get("unreadable_direction"):
+        return False
+    direction, dosage = line.get("direction"), line.get("dosage")
+    if direction is None:
+        return dosage is None
+    code = direction.get("code")
+    if code is not None and not isinstance(code, str):
+        return False
+    if not code and not (line.get("usage") or "").strip():
+        return False
+    errors = []
+    clean = pharmacy_dosage.clean(dosage, form=direction["form"], daily_count=line.get("per_day"), errors=errors)
+    # 比較は保存値をそのまま分数などに変換するため、入力時の正規化が必要な値も除く。
+    return not errors and clean == dosage
+
+
 def _compared(line, field):
     if direction := line.get("direction"):
         if field == "line_kind":
             return _form(direction)
         if field == "usage_code":
-            return direction["code"]
+            return direction.get("code")
         if field == "supplements":
             return _supplements(direction)
     if field == "line_kind":
@@ -657,6 +676,9 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
         if field in ignored:
             return False
+        if field == "usage_code" and not (value(old, field) and value(line, field)):
+            # コードが片側にしかなければ用法の文字で比べ、コードの有無を変更としない。
+            return False
         if field == "supplements":
             return (old.get("direction") or {}).get("supplements", []) != (line.get("direction") or {}).get("supplements", [])
         if field == "dose" and id(old) in single_keys and id(line) in single_keys:
@@ -914,7 +936,7 @@ def _order_timestamp(day):
 
 
 def compared_courses(db, patient_id, limit):
-    """Share the batched source selection and the comparison behind both histories."""
+    """Compare the effective courses selected for the chronological care-board view."""
     total, page = prescriptions.effective_history(db, patient_id, limit)
     return total, ((rx, key, previous, other, course_details(previous, rx))
                    for rx, key, previous, other in page)
