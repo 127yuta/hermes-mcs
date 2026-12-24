@@ -1,0 +1,171 @@
+"""処方提案・疑義照会の下書き、伝達、回答、薬剤師による結果の確定。"""
+import time
+
+import homecare_states
+from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
+                              require_same_version, text_field, unknown_fields)
+from homecare_store import Conflict, audit
+from pharmacy_receipts import active_prescription, local_minute, patient_reference
+from pharmacy_staff import require_pharmacist
+
+TRANSITIONS = {
+    "draft": frozenset({"sent", "withdrawn"}),
+    "sent": frozenset({"reflected", "partial", "rejected", "withdrawn"}),
+    "reflected": frozenset(), "partial": frozenset(), "rejected": frozenset(), "withdrawn": frozenset(),
+}
+TIMELINE_LIMIT = 200
+WRITE_FIELDS = {
+    "inquiry.save": ("values",),
+    "inquiry.send": ("sent_at",),
+    "inquiry.answer": ("answered_at", "answer", "answer_source", "reason"),
+    "inquiry.withdraw": ("reason",),
+    "inquiry.resolve": ("status", "reflected_prescription_id", "reflected_scope"),
+}
+DRAFT_FIELDS = ("patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
+                "content", "rationale", "channel", "to_whom")
+
+
+def _get(db, ident):
+    row = db.execute("SELECT * FROM pharmacy_inquiries WHERE inquiry_id=?", (ident,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return dict(row)
+
+
+def _draft(db, values, before):
+    if not isinstance(values, dict):
+        raise InvalidFields(["values"])
+    bad = unknown_fields(values, DRAFT_FIELDS)
+    patient = record_id(values.get("patient_id"))
+    if before and patient != before["patient_id"]:
+        raise InvalidFields(["patient_id"])
+    get(db, "patient", patient)
+    visit = patient_reference(db, patient, "visits", "visit_id", values.get("visit_id"))
+    rx = values.get("prescription_id")
+    if rx is not None:
+        rx = active_prescription(db, patient, rx)["prescription_id"]
+    fields = {"patient_id": patient, "visit_id": visit, "prescription_id": rx}
+    for key, choices in (("kind", ("proposal", "inquiry")),
+                         ("category", ("residual", "duplicate", "interaction", "form", "support", "other")),
+                         ("channel", ("", "phone", "fax", "visit", "ict"))):
+        fields[key] = values.get(key, "")
+        if fields[key] not in choices:
+            bad.append(key)
+    for key, limit in (("target_drug", 100), ("content", 1000), ("rationale", 1000), ("to_whom", 100)):
+        fields[key] = text_field(values, bad, key, limit, required=key == "content")
+    if bad:
+        raise InvalidFields(bad)
+    return fields
+
+
+def _answer(body, before):
+    if before["status"] != "sent":
+        raise Conflict("bad_transition")
+    bad = []
+    answered = body.get("answered_at")
+    if not local_minute(answered) or answered < before["sent_at"]:
+        bad.append("answered_at")
+    result = {"answered_at": answered, "answer": text_field(body, bad, "answer", 1000, required=True),
+              "answer_source": text_field(body, bad, "answer_source", 200, required=True)}
+    if before["answered_at"]:
+        result["reason"] = text_field(body, bad, "reason", 200, required=True)
+    if bad:
+        raise InvalidFields(bad)
+    return result
+
+
+def _transition(db, op, body, before, actor, registry):
+    status = body.get("status") if op == "inquiry.resolve" else {
+        "inquiry.send": "sent", "inquiry.withdraw": "withdrawn"}[op]
+    if op == "inquiry.resolve" and status not in ("reflected", "partial", "rejected"):
+        raise Conflict("bad_transition")
+    if not homecare_states.allows(TRANSITIONS, before["status"], status):
+        raise Conflict("bad_transition")
+    bad = []
+    result = {"status": status}
+    if status != "withdrawn" or before["status"] == "sent":
+        require_pharmacist(db, actor, registry)
+    if status == "withdrawn":
+        result["reason"] = text_field(body, bad, "reason", 200, required=True)
+    elif status == "sent":
+        bad.extend(k for k in ("rationale", "to_whom", "channel") if not before[k])
+        if before["prescription_id"]:
+            active_prescription(db, before["patient_id"], before["prescription_id"])
+        if not local_minute(body.get("sent_at")):
+            bad.append("sent_at")
+        result.update(sent_at=body.get("sent_at"), sent_by=actor)
+    else:
+        if not before["answered_at"]:
+            bad.append("answered_at")
+        rx = body.get("reflected_prescription_id")
+        if status in ("reflected", "partial"):
+            if rx is None:
+                bad.append("reflected_prescription_id")
+            else:
+                result["reflected_prescription_id"] = active_prescription(db, before["patient_id"], rx)["prescription_id"]
+            result["reflected_scope"] = text_field(body, bad, "reflected_scope", 500, required=status == "partial")
+        elif rx is not None or body.get("reflected_scope"):
+            bad.append("reflected_prescription_id")
+    if bad:
+        raise InvalidFields(bad)
+    return result
+
+
+def write_tx(db, op, body, *, actor, registry):
+    if not db.in_transaction:
+        raise RuntimeError("inquiry outside transaction")
+    require_actor(db, actor)
+    creating = op == "inquiry.save" and "id" not in body
+    keys = () if creating else ("id", "expected_version")
+    if unknown_fields(body, ("actor", *keys, *WRITE_FIELDS[op])):
+        raise InvalidFields(["values"])
+    before = None if creating else _get(db, record_id(body.get("id")))
+    if before:
+        require_same_version(before, body.get("expected_version"))
+    if op == "inquiry.save":
+        if before and before["status"] != "draft":
+            raise Conflict("bad_transition")
+        fields = _draft(db, body.get("values"), before)
+    elif op == "inquiry.answer":
+        fields = _answer(body, before)
+    else:
+        fields = _transition(db, op, body, before, actor, registry)
+    fields["updated_at"] = time.time()
+    if creating:
+        fields.update(created_by=actor, created_at=fields["updated_at"])
+        ident = db.execute(f"INSERT INTO pharmacy_inquiries({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                           tuple(fields.values())).lastrowid
+    else:
+        ident = before["inquiry_id"]
+        assignments = ",".join(f"{key}=?" for key in fields)
+        db.execute(f"UPDATE pharmacy_inquiries SET {assignments},version=version+1 WHERE inquiry_id=?",
+                   (*fields.values(), ident))
+    after = _get(db, ident)
+    audit(db, actor, "pharmacy." + op, ident, before, after)
+    return after
+
+
+def listing(db, patient, params, prescription=None):
+    where, args = "i.patient_id=?", (patient,)
+    if prescription is not None:
+        where += " AND (i.prescription_id=? OR i.reflected_prescription_id=?)"
+        args += (prescription, prescription)
+
+    def fetch(limit, offset):
+        return [dict(row) for row in db.execute(
+            "SELECT i.*, s.name AS sender, v.visit_date FROM pharmacy_inquiries i "
+            "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
+            f"WHERE {where} ORDER BY i.inquiry_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
+
+    return page(fetch, params, size=50)
+
+
+def timeline(db, patient, start, end):
+    """Only dated, communicated records make marks. Both local calendar boundaries are inclusive."""
+    if not calendar_date(start) or not calendar_date(end) or end < start:
+        raise InvalidFields(["from", "to"])
+    rows = db.execute(
+        "SELECT substr(sent_at,1,10) AS date,kind,status FROM pharmacy_inquiries "
+        "WHERE patient_id=? AND sent_at BETWEEN ? AND ? ORDER BY sent_at DESC,inquiry_id DESC LIMIT ?",
+        (record_id(patient), start + "T00:00", end + "T23:59", TIMELINE_LIMIT + 1)).fetchall()
+    return {"items": [dict(row) for row in rows[:TIMELINE_LIMIT]], "more": len(rows) > TIMELINE_LIMIT}
