@@ -1633,6 +1633,8 @@
     "patientVisits",
     "previousCarryovers",
     "reviewPatientVisit",
+    "visitCauseLabel",
+    "visitCausePicker",
     "visitDescription",
     "visitHistoryFilter",
     "visitHistoryMarks",
@@ -1650,7 +1652,12 @@
      "rowTable"
     ],
     "app.js": [
-     "api"
+     "api",
+     "chronological",
+     "patientApi",
+     "sameChannel",
+     "scopeParams",
+     "timelineMatches"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -1690,6 +1697,7 @@
     "homecare.js": [
      "HC_ERRORS",
      "VISIT_STATUS",
+     "careScopeGuard",
      "dayLabel",
      "emptyRow",
      "endedPatientVisits",
@@ -1698,6 +1706,7 @@
      "hcPost",
      "historyPages",
      "kindLabel",
+     "latestPost",
      "loadHcPatients",
      "longDay",
      "notifEnabled",
@@ -1705,6 +1714,7 @@
      "plannedVisitKinds",
      "refreshAfterWrite",
      "registerSection",
+     "scopeAllowsPatient",
      "siteToday",
      "visitChip",
      "visitWhen"
@@ -5185,6 +5195,7 @@
     "outstandingReturn",
     "outstandingTotal",
     "outstandingVisitTasks",
+    "outstandingWork",
     "paymentReview",
     "pharmacyVisitWork",
     "selectedVisitWork",
@@ -5194,6 +5205,7 @@
     "visitTaskControl",
     "visitTaskEditor",
     "visitTaskMarks",
+    "visitWorkRow",
     "yenText"
    ],
    "needs": {

@@ -349,6 +349,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("transcript-segments", "visit", "visits", "visit_id"),
         ("audio-clip", "visit", "visits", "visit_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
+        ("pharmacy/visit-run", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),
         ("pharmacy/visit-candidates", "prescription_id", "pharmacy_prescriptions", "prescription_id"),

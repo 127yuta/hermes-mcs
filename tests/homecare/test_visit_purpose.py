@@ -69,3 +69,43 @@ def test_refuse_invalid_details(world, bad):
     with pytest.raises(records.InvalidFields):
         visits.create(db, registry, values | bad, actor=actor)
     assert visits.create(db, registry, values, actor=actor)["purposes"] == []
+
+
+def test_mcs_cause_is_checked_in_the_patient_room_on_create_and_edit(world):
+    from contextlib import contextmanager
+
+    import homecare_api
+    import homecare_links
+
+    db, registry, actor, values = world
+    homecare_links.link(db, values["patient_id"], 11, actor=actor)
+    other = records.create(db, "patient", {"name": "合成 別人", "phone": "000"}, actor=actor,
+                           registry=registry)["patient_id"]
+    homecare_links.link(db, other, 12, actor=actor)
+    observed = []
+
+    @contextmanager
+    def reader(projects):
+        assert list(projects) == [11]
+
+        def render(channel, *, part, source, message):
+            observed.append((part, source, message))
+            return (source, message) == (11, 27)
+        yield [{"project_id": 11, "patient_name": "合成 花子", "project_type": "patient"}], render
+
+    def save(ref, allowed, **target):
+        fields = dict(cause="core.cause.mcs_post", cause_ref=ref)
+        return homecare_api.write(db, "visit.update" if target else "visit.create",
+                                  dict(actor=actor, values=fields if target else values | fields, **target),
+                                  registry=registry, allowed=allowed, sheet_reader=reader)["record"]
+
+    for ref, allowed in (("mcs:12:27", {11}), ("mcs:12:27", None), ("mcs:11:28", {11}), ("mcs:11:0", None)):
+        with pytest.raises(records.InvalidFields):
+            save(ref, allowed)
+    row = save("mcs:11:27", {11})
+    assert observed == [("visit-cause", 11, 28), ("visit-cause", 11, 27)]
+    with pytest.raises(records.InvalidFields):
+        save("mcs:12:27", None, id=row["visit_id"], expected_version=row["version"])
+    changed = visits.update(db, registry, row["visit_id"], {"note": "合成の追記"},
+                            expected_version=row["version"], actor=actor)
+    assert changed["cause_ref"] == "mcs:11:27"

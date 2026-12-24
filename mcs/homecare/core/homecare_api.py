@@ -1504,7 +1504,7 @@ def _round_answer(db, registry, record):
 
 @_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None, inference_runs=None):
+          actor_context=None, room_posts=None, professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -1518,7 +1518,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
                                         map_downloads=map_downloads, inference_runs=inference_runs,
                                         route_settings=route_settings, followup_items=followup_items,
-                                        actor_context=actor_context, room_posts=room_posts,
+                                        actor_context=actor_context, room_posts=room_posts, sheet_reader=sheet_reader,
                                         professional_posts=professional_posts)
 
         scoped = allowed is not None and op not in _LINK_WRITES
@@ -2370,11 +2370,24 @@ def _write_notice_unack(db, body, op, ctx):
     return {"record": homecare_notices.unack(db, _id(body.get("id")), actor=actor)}
 
 
+def _visit_post_check(db, ctx):
+    def check(patient, project, message):
+        params = {"patient": patient, "project": project, "message": message}
+        try:
+            with _sheet_post_source(db, params, ctx) as (_, channel, render, source, mid):
+                return channel.get("kind") == "patient_room" and render(
+                    channel, part="visit-cause", source=source, message=mid)
+        except ValueError:
+            # A missing post and a post in another patient's room must give the same answer.
+            return False
+    return check
+
+
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         # ``write`` checks the scope of the request and of the saved record in this same transaction.
-        created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
+        created = visits.create(db, ctx.registry, body.get("values"), actor=actor, check_post=_visit_post_check(db, ctx))
         warnings = _checked_visit_warnings(db, ctx.registry, body, created)
         if "visit_tasks" in body:
             request = body["visit_tasks"]
@@ -2392,7 +2405,7 @@ def _write_visit_update(db, body, op, ctx):
     with transaction(db):
         updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor,
-                                expected_leaves_round=body.get("expected_leaves_round"))
+                                expected_leaves_round=body.get("expected_leaves_round"), check_post=_visit_post_check(db, ctx))
         warnings = _checked_visit_warnings(db, ctx.registry, body, updated)
     return {"record": updated, "warnings": warnings}
 

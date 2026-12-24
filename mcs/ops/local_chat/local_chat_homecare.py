@@ -328,7 +328,7 @@ def _related_rooms(view, allowed, projects):
     return by_id.values()
 
 
-def sheet_reader(snapshot, allowed, *, pinned=None):
+def sheet_reader(snapshot, allowed, *, pinned=None, record_access=None):
     """Pin the published room identities and the sheet's MCS cards to one read-only view."""
     @contextmanager
     def read(projects):
@@ -351,6 +351,11 @@ def sheet_reader(snapshot, allowed, *, pinned=None):
                 if part is not None:
                     # A post id from the other half of a merged channel must not redirect this read.
                     local_chat_view.require_project(source, scope)
+                    if part == "visit-cause":
+                        if record_access and not record_access(source):
+                            raise AccessLogError("access_log_unavailable")
+                        return view.db.execute("SELECT 1 FROM messages WHERE project_id=? AND message_id=? "
+                                               "AND body_state IS NOT 'deleted'", (source, message)).fetchone() is not None
                     if len(ids) > 1 or part == "original":
                         view._require_message(source, message)
                     if part == "original":
@@ -1159,6 +1164,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      due_snoozes=due_snoozes, actor_context=actor_context)
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
+            sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
             professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
             mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
             route_settings=server.route_settings, followup_items=items,

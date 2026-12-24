@@ -202,6 +202,8 @@ def _named(route, ids):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route == "pharmacy/conversation-marks":
         return {k: str(ids[k]) for k in ("patient", "visit", "audio")} | {"version": "1"}
+    if route == "pharmacy/visit-run":
+        return {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
     if route == "pharmacy/visit-marks":
         return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
     if route == "inference-run":

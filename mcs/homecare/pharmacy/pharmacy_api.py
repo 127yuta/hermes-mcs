@@ -1,6 +1,7 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+import homecare_scope
 import homecare_locations
 import homecare_registry
 import homecare_write_requests
@@ -36,6 +37,7 @@ import pharmacy_count_exceptions as count_exceptions
 import pharmacy_cooperation as cooperation
 import pharmacy_cooperation_templates as templates
 import pharmacy_episodes as episodes
+import pharmacy_visit_run as visit_run
 
 # Route handlers' dependencies, hoisted to module level; pharmacy_module stays function-local (circular).
 import homecare_external_visits as external
@@ -755,6 +757,13 @@ def _read_work_items(db, params, ctx):
             raise ValueError("bad_request")
         filters["visit_date"] = params["on"]
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    assignee = params.get("assignee")
+    if "through" in params:
+        if not calendar_date(params["through"]):
+            raise ValueError("bad_request")
+        filters["through"] = params["through"]
+        inside = homecare_links.compose_scope(inside, homecare_scope.visit_filter(
+            db, params.get("scope", "all"), actor=_optional_id(params.get("actor"))))
 
     def fetch(limit, offset):
         return episodes.work_items(
@@ -762,8 +771,10 @@ def _read_work_items(db, params, ctx):
             patient_ids=inside, **filters,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)
+            assignee="none" if assignee == "none" and "through" in params else _optional_id(assignee), before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
+    if "through" in params:
+        result["history_revision"] = homecare_scope.ledger_version(db)
     if "offset" not in params:
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result
@@ -784,6 +795,7 @@ READS = {
     "visit-counts": homecare_registry.read(_read_visit_counts, subject="patient"),
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
+    "visit-run": homecare_registry.read(visit_run.read, subject="patient"),
     "visit-marks": homecare_registry.read(pharmacy_visit_marks.read, subject="patient"),
     "report-status": homecare_registry.read(pharmacy_report_status.read, subject="office"),
     "visits-missing-marks": homecare_registry.read(pharmacy_visit_marks.missing, subject="patient"),
@@ -952,6 +964,8 @@ _WRITE_ROW_REFS = {
                             ("visit_id", "visits", "visit_id", False),
                             ("inquiry_id", "pharmacy_inquiries", "inquiry_id", False)),
     "change-cause.remove": (("id", "pharmacy_change_causes", "cause_id", False),),
+    **{f"visit-run.{action}": (("visit", "visits", "visit_id", False),)
+       for action in ("progress", "save", "block", "finish")},
     "episode.create": (("visit_id", "visits", "visit_id", True),),
     "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
     "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
@@ -1729,6 +1743,10 @@ WRITES = {
     "usage-preset.preview": homecare_registry.write(_usage_preset_preview, actor="none", transactional=False,
                                                    idempotent=True, level="nonclinical_write"),
     "usage-preset.import": homecare_registry.write(_write_usage_preset_import, level="nonclinical_write"),
+    "visit-run.progress": homecare_registry.write(visit_run.write, level="nonclinical_write"),
+    "visit-run.save": homecare_registry.write(visit_run.write, level="nonclinical_write"),
+    "visit-run.block": homecare_registry.write(visit_run.write, level="nonclinical_write"),
+    "visit-run.finish": homecare_registry.write(visit_run.write, level="clinical_confirm"),
     "episode.create": homecare_registry.write(_write_episode_create, level="nonclinical_write"),
     "episode.update": homecare_registry.write(_write_episode_update, level="nonclinical_write"),
     # Finishing the visit, and completing an audit, a drug history or a report, ask for clinical_confirm themselves.
