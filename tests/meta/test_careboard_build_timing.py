@@ -188,6 +188,7 @@ class BuildTiming(unittest.TestCase):
                 self.assertEqual(self.source.download.call_count, 1)
                 self.assertEqual(self.source.download.call_args.args[:2], ("kyushu", "2026-12-01"))
                 self.assertEqual(json.loads(report.read_text())["failed_phase"], "source_download")
+                self.assertEqual(json.loads(report.read_text())["map_error"], "input_invalid" if stream else "input_missing")
                 self.assertFalse(target.exists())
                 if stream:
                     self.assertTrue(stream.closed)
@@ -258,6 +259,7 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual([c.args[:2] for c in self.source.download.call_args_list], [("kyushu", "2026-12-01")] * 2)
         self.assertFalse(self.output.exists())
         self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "source_download")
+        self.assertEqual(json.loads(self.report.read_text())["map_error"], "source_unavailable")
 
     def test_partial_failure_preserves_the_failed_phase_and_does_not_copy_error_text(self):
         def fail(*args):
@@ -268,6 +270,7 @@ class BuildTiming(unittest.TestCase):
             build.main(self.args)
         result = json.loads(self.report.read_text())
         self.assertEqual((result["status"], result["failed_phase"]), ("failed", "source_download"))
+        self.assertIsNone(result["map_error"], "an unexpected local error is not an upstream outage")
         self.assertEqual(result["seconds"]["source_download"], 4)
         self.assertIsNone(result["seconds"]["dependencies"])
         self.assertIsNone(result["pbf_bytes"])

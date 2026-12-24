@@ -86,11 +86,21 @@ def open_extract(root, cache, pin, progress, timing):
         stream.close()
     if timing:
         timing.map_input = "download"
-    stream = read_source(source.download, pin["region"], pin["edition"], root, progress, delays=(5,))
+    try:
+        stream = read_source(source.download, pin["region"], pin["edition"], root, progress, delays=(5,))
+    except source.MapError as error:
+        if timing and error.args == ("network",):
+            missing = getattr(error.__cause__, "code", None) in (404, 410)
+            timing.map_error = "input_missing" if missing else "source_unavailable"
+        elif timing and error.args in (("checksum",), ("size",), ("format",)):
+            timing.map_error = "input_invalid"
+        raise
     try:
         if timing:
             timing.pbf_bytes = stream.seek(0, os.SEEK_END)
         if not _valid(stream, pin):
+            if timing:
+                timing.map_error = "input_invalid"
             raise ValueError("pinned map input size or digest mismatch")
         if path is not None:
             with tempfile.TemporaryDirectory(dir=cache) as folder:

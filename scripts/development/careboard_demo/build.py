@@ -59,6 +59,7 @@ class Timings:
         self.cache = {"persistent": args.cache is not None, "hits": 0, "misses": 0}
         self.map_input = "unused"
         self.map_cache = "disabled"
+        self.map_error = None
         self.tag = None
         self.commit = self.generator_commit = self.failed_phase = self.pbf_bytes = None
         self.active = "other"
@@ -74,7 +75,7 @@ class Timings:
         return {"schema": 1, "tag": self.tag, "commit": self.commit, "generator_commit": self.generator_commit,
                 "compression": {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION},
                 "status": "failed" if self.failed_phase else "success", "failed_phase": self.failed_phase,
-                "cache": self.cache, "map_input": self.map_input, "map_cache": self.map_cache,
+                "cache": self.cache, "map_input": self.map_input, "map_cache": self.map_cache, "map_error": self.map_error,
                 "pbf_bytes": self.pbf_bytes, "seconds": {**self.seconds, "total": self.last - self.started}}
 
 
