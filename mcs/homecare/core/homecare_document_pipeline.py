@@ -224,7 +224,7 @@ def _candidate_problem(registry, row, schema, items, evidence, item, value):
         method = schema.method(item)
     except ContractError:
         return "unknown_item"
-    if method == "rule":
+    if method != "llm_candidate":
         return "not_candidate_item"
     if item not in items:
         return "item_not_allowed"
@@ -234,7 +234,7 @@ def _candidate_problem(registry, row, schema, items, evidence, item, value):
         documents.clean_values(registry, row, {item: value})
     except ContractError:
         return "invalid_value"
-    return "no_evidence" if method == "llm_candidate" and not evidence.get(item) else None
+    return "no_evidence" if not evidence.get(item) else None
 
 
 def _sift_candidates(registry, row, evidence, candidates, state):

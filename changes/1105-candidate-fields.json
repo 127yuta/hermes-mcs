@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "文書の候補を専用の欄に限定",
+  "summary": "手入力欄や規則で作る欄に候補が返っても破棄します。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/homecare/core/homecare_document_pipeline.py"
+  ]
+}
