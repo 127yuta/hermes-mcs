@@ -106,6 +106,23 @@ class InferenceContinuity(unittest.TestCase):
             self.assertEqual(baseline.current_extraction(self.db, 1, 1)["artifact_id"], live["artifact_id"])
         self.assertNotIn(baseline.UPGRADE_EXTRACTION, patient_context_reset.ERASED_KINDS)
 
+    def test_generation_13_can_replace_a_generation_12_chat_record_without_losing_its_source(self):
+        import extract_validation
+        import mcs_queries
+
+        old = {"summary": "合成の経過報告", "symptoms": [
+            {"text": "発熱", "negated": True, "subject": "patient", "evidence": "本人は発熱なし"}]}
+        self.seed_extract(extract_version=12, content=json.dumps(old), source_binding=self.source["_source_binding"])
+        previous, = self.rows(contract.KIND)
+        new = extract_validation.validate({"summary": "本人は発熱なし", "symptoms": [
+            {**old["symptoms"][0], "status": "ongoing"}]}, self.source["body_text"])
+        self.assertFalse(new["symptoms"][0].get("unverified"))
+        self.assertTrue(store._replace_current(self.ledger, self.source, json.dumps(new)))
+        self.check_copy(previous, baseline.EXTRACTION)
+        self.assertEqual(mcs_queries.current_message_extract_version(self.db, contract.KIND, 1), contract.EXTRACT_VERSION)
+        self.assertEqual(mcs_queries.current_message_facts(self.db, 1), new)
+        self.assertFalse(self.rows("extract_upgrade_v1"))
+
     def test_upgrade_without_an_earlier_comparison_needs_only_one_copy(self):
         self.seed_extract(extract_version=contract.EXTRACT_VERSION - 1)
         previous, = self.rows(contract.KIND)
