@@ -271,6 +271,7 @@ def test_daily_warning_counts_each_active_round_once_even_when_detaching_its_las
         # The first leaves a populated round. The last leaves just two standalone visits.
         preview = _read(db, "visit-move-preview", {"id": visit["visit_id"], "start_time": time})
         saved = _write(db, "visit.update", {"id": visit["visit_id"], "values": {"start_time": time},
+                                            "expected_warning_token": preview["warning_token"],
                                             "expected_version": visit["version"]}, actor)
         assert warning_counts(preview) == warning_counts(saved) == [2]
 
@@ -316,8 +317,10 @@ def test_returning_an_overnight_visit_to_planned_checks_the_current_round(db):
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         _write(db, "visit.update", {"id": done["visit_id"], "expected_version": done["version"],
                                     "expected_leaves_round": previous["leaves_round"], "values": {"status": "planned"}}, actor)
-    assert preview(done)["leaves_round"]
+    next_plan = preview(done)
+    assert next_plan["leaves_round"]
     restored = _write(db, "visit.update", {"id": done["visit_id"], "expected_version": done["version"],
+                                          "expected_warning_token": next_plan["warning_token"],
                                           "expected_leaves_round": True, "values": {"status": "planned"}}, actor)["record"]
     assert restored["round_id"] is None and restored["start_time"] == "23:30"
     assert restored["actual_end_time"] is None and restored["actual_end_next_day"] is None

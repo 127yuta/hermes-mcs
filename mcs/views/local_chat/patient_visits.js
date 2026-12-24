@@ -81,7 +81,7 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   if (values.status === "planned" || (record?.round_id && record.status === "cancelled" && values.status === "done")) {
     const plan = await visitPreview(record, patient.patient_id, values);
     if (!form.isConnected || hc.actor !== actor) return false;
-    reviewed.expected_day_token = plan.day_token;
+    Object.assign(reviewed, visitReviewTokens(plan, values.status === "planned"));
     if (record?.round_id && typeof plan.leaves_round === "boolean") reviewed.expected_leaves_round = plan.leaves_round;
     controls.push(...visitChecks(plan, detached));
   } else if (detached) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));

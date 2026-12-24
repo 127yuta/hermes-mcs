@@ -2780,6 +2780,9 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .visit-move .hc-field select { height: 44px; }
 .visit-move > :not(.hc-field:has(input:is([type="date"], [type="time"]))) { grid-column: 1 / -1; }
 .visit-move .visit-move-feedback { color: var(--accent-ink); font-weight: 600; }
+.visit-move-feedback > .state-note {
+  display: block; padding: 8px 12px; border-inline-start: 4px solid var(--warn-ink); background: var(--warn-bg);
+}
 .visit-slot-tools [aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); }
 .visit-slot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .visit-slot-tools .button { min-height: 44px; flex: 1 1 auto; }

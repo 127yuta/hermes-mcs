@@ -57,7 +57,7 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
 
     assert {"bad_route_data", "billing_on_hold", "block_size_must_be_positive", "route_plan_expired",
             "route_timeout", "urgent_already_booked",
-            "visit_settled"} <= HOMECARE_ERROR_CODES
+            "visit_settled", "visit_warnings_changed"} <= HOMECARE_ERROR_CODES
     assert SHARED_ERROR_CODES.isdisjoint(HOMECARE_ERROR_CODES)
     for code in HOMECARE_ERROR_CODES:
         assert code in KNOWN_ERROR_CODES

@@ -78,6 +78,7 @@ import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
 ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
+                    "visit_warnings_changed",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
                     "route_busy", "route_timeout", "route_plan_expired", "urgent_already_booked", "payload_too_large",
@@ -421,10 +422,19 @@ def _visit_day(db, row):
     return {"same_day": others, "absence_kind": kind, "day_token": hashlib.sha256(snapshot).hexdigest()}
 
 
-def _check_day_token(db, body, record):
-    # Older clients and edits without a preview omit the token.
+def _warning_token(warnings):
+    """Bind the preview to just the warnings shown, never to another patient's booking details."""
+    return hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
+
+
+def _checked_visit_warnings(db, registry, body, record):
+    """Check the saved state in the write transaction. Older clients may omit either token."""
     if "expected_day_token" in body and body["expected_day_token"] != _visit_day(db, record)["day_token"]:
         raise homecare_store.Conflict("version_conflict")
+    warnings = homecare_schedule.planned_visit_warnings(db, registry, record)
+    if "expected_warning_token" in body and body["expected_warning_token"] != _warning_token(warnings):
+        raise homecare_store.Conflict("visit_warnings_changed")
+    return warnings
 
 
 def _visit_to_move(db, params, ctx):
@@ -497,10 +507,11 @@ def _read_visit_move_preview(db, params, ctx):
         separate = row["round_id"] is None or db.execute(
             "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
             (row["round_id"], staff, day)).fetchone() is None
+    warnings = homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)
     return {**_visit_day(db, hypothetical), "leaves_round": detached,
             "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
-            "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
+            "warnings": warnings, "warning_token": _warning_token(warnings)}
 
 
 def _read_schedule_checks(db, params, ctx):
@@ -2307,7 +2318,7 @@ def _write_visit_create(db, body, op, ctx):
     with transaction(db):
         # ``write`` checks the scope of the request and of the saved record in this same transaction.
         created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
-        _check_day_token(db, body, created)
+        warnings = _checked_visit_warnings(db, ctx.registry, body, created)
         if "visit_tasks" in body:
             request = body["visit_tasks"]
             if not isinstance(request, dict) or not isinstance(request.get("module"), str):
@@ -2316,7 +2327,7 @@ def _write_visit_create(db, body, op, ctx):
             if tasks is None:
                 raise ValueError("module_disabled")
             created["visit_tasks"] = tasks.at_creation(db, created, request.get("values"), actor=actor)
-    return {"record": created, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, created)}
+    return {"record": created, "warnings": warnings}
 
 
 def _write_visit_update(db, body, op, ctx):
@@ -2325,8 +2336,8 @@ def _write_visit_update(db, body, op, ctx):
         updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor,
                                 expected_leaves_round=body.get("expected_leaves_round"))
-        _check_day_token(db, body, updated)
-    return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
+        warnings = _checked_visit_warnings(db, ctx.registry, body, updated)
+    return {"record": updated, "warnings": warnings}
 
 
 def _write_output(db, body, op, ctx):

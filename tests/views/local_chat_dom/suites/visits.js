@@ -360,6 +360,7 @@ async function checkPatientVisitReview() {
     assert.equal(params.start_time, "none");
     checks++;
     return {preview: {...current, visit_date: params.visit_date}, absence_kind: "hospital", warnings: [],
+      day_token: "day", warning_token: "available",
       same_day: [{visit_id: 20, staff_id: 2, kind: "home", status: "planned"}]};
   };
   sandbox.reviewAction = async ({fields, controls}) => {
@@ -374,16 +375,20 @@ async function checkPatientVisitReview() {
     assert.equal(await review(person, {...current, start_time: "", note: "申し送り"}, current, form), true);
     assert.equal(checks, 0); assert.equal(shown, 0);
     await assert.rejects(review(person, {...current, staff_id: null, status: "done"}, current, form), {code: "invalid_fields"});
-    assert.equal(await review(person, {...current, visit_date: "2026-12-18", note: "合成"}, current, form), null);
+    const planned = {};
+    assert.equal(await review(person, {...current, visit_date: "2026-12-18", note: "合成"}, current, form, planned), null);
+    assert.equal(planned.expected_day_token, "day");
+    assert.equal(planned.expected_warning_token, "available");
     assert.equal(checks, 1); assert.equal(shown, 1);
     const reviewed = {};
     sandbox.api = async (_, params) => {
       assert.equal(params.as_planned, "1");
-      return {preview: current, absence_kind: "hospital", warnings: [], leaves_round: true,
+      return {preview: current, absence_kind: "hospital", warnings: [], leaves_round: true, warning_token: "not-a-booking",
         same_day: [{visit_id: 20, staff_id: 2, kind: "home", status: "planned"}]};
     };
     assert.equal(await review(person, {...current, status: "done"}, {...current, status: "cancelled"}, form, reviewed), null);
     assert.equal(reviewed.expected_leaves_round, true);
+    assert.equal(Object.hasOwn(reviewed, "expected_warning_token"), false);
   } finally {
     hc.actor = before; Object.assign(sandbox, previous);
   }
@@ -579,7 +584,8 @@ async function checkVisitMove() {
   sandbox.api = async (path, query) => {
     assert.equal(path, "hc/visit-move-preview");
     checks.push(query);
-    return {preview: {...visit, version: stale ? 3 : 2, start_time: query.start_time === "none" ? null : query.start_time,
+    return {warning_token: "warning-" + checks.length, day_token: "day",
+      preview: {...visit, version: stale ? 3 : 2, start_time: query.start_time === "none" ? null : query.start_time,
       staff_id: query.staff_id === "none" ? null : query.staff_id}, warnings: [
       {code: "outside_working_hours", label: "稼働の時間帯の外です"},
       {code: "staff_visit_overlap", label: "担当職員の別の訪問と重なります"}]};
@@ -614,6 +620,7 @@ async function checkVisitMove() {
     assert.equal(checks.length, 2, "the corrected appointment needs a fresh preview");
     assert.equal(writes.length, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), {op: "visit.update", body: {id: 11, expected_version: 2,
+      expected_day_token: "day", expected_warning_token: "warning-2",
       values: {visit_date: "2026-12-04", staff_id: 1, start_time: "08:00"}}});
     stale = true;
     const conflict = wrap();
@@ -625,6 +632,29 @@ async function checkVisitMove() {
     await button(lost, "変更").onclick(); await button(lost, "変更").onclick();
     assert.equal(writes.length, 2, "no automatic retry after an unknown write");
     assert.ok(button(lost, "予定を読み直す"));
+    unknown = false;
+    const attempts = [], dialog = sandbox.reviewAction;
+    let reopened = false;
+    sandbox.hcPost = async (op, body) => {
+      attempts.push(body.expected_warning_token);
+      if (attempts.length === 1) throw Object.assign(new Error(), {code: "visit_warnings_changed"});
+      return {record: body.values, warnings: []};
+    };
+    sandbox.reviewAction = async options => {
+      if (options.collect && attempts.length) {
+        assert.equal(attempts.length, 1, "the user must review before another write");
+        const box = options.controls[0];
+        assert.match(content(box.querySelector(".state-note")), /注意事項が変わったため、保存していません/);
+        assert.equal(box.querySelector('[name="start_time"]').value, "08:00");
+        assert.equal(box.querySelector("select").value, "1");
+        reopened = true;
+      }
+      return dialog(options);
+    };
+    const offset = checks.length;
+    await button(wrap(), "変更").onclick();
+    assert.ok(reopened);
+    assert.deepEqual(attempts, ["warning-" + (offset + 1), "warning-" + (offset + 2)]);
   } finally {
     Object.assign(sandbox, previous);
     run("hc.notice = null");
@@ -731,7 +761,7 @@ async function checkVisitActualTimesForm() {
         sandbox.api = async (path, params) => {
           assert.equal(path, "hc/visit-move-preview");
           assert.equal(params.as_planned, "1");
-          return {preview: withTimes, leaves_round: leaves, warnings: []};
+          return {preview: withTimes, leaves_round: leaves, warnings: [], warning_token: "reviewed"};
         };
         const member = run("patientVisitForm")(person, {...withTimes, round_id: 4}, async () => {});
         const plannedStatus = actualField(member, "status");
@@ -740,6 +770,7 @@ async function checkVisitActualTimesForm() {
         await member.onsubmit({preventDefault() {}});
         assert.equal(posts.length, beforeSend + 1);
         assert.equal(posts.at(-1).body.expected_leaves_round, leaves);
+        assert.equal(posts.at(-1).body.expected_warning_token, "reviewed");
         assert.equal(Object.hasOwn(posts.at(-1).body.values, "expected_leaves_round"), false);
         assert.equal(question.controls.some(node => content(node).includes("巡回から外れます")), leaves === true);
       }

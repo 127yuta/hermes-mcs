@@ -868,7 +868,7 @@ function moveEditor(visit) {
   box.prepend(feedback);
   box.addEventListener("input", () => {feedback.textContent = "";});
   const clearSlots = visitSlotPicker(visit, box, date, time, staff, feedback, resetContact);
-  return {box, clearSlots, collect() {
+  return {box, clearSlots, feedback, collect() {
     const values = moveValues(box);
     const confirmed = box.querySelector('[name="time_confirmed"]').checked;
     if (confirmed || visit.time_confirmed) values.time_confirmed = confirmed;
@@ -894,6 +894,13 @@ async function visitPreview(visit, patientId, values) {
     throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
   }
   return result;
+}
+
+function visitReviewTokens(plan, planned) {
+  // Restoring a cancelled round member as done previews the stop but does not book a planned visit.
+  const tokens = {expected_day_token: plan.day_token};
+  if (planned && plan.warning_token !== undefined) tokens.expected_warning_token = plan.warning_token;
+  return tokens;
 }
 
 function visitChecks({warnings, same_day: others, absence_kind: absence, preview, leaves_round: detached}, leavesRound) {
@@ -930,7 +937,7 @@ async function changeVisit(visit, button, status, reload) {
     focusOperator();
     return;
   }
-  const {box, collect, clearSlots} = moveEditor(visit);
+  const {box, collect, clearSlots, feedback} = moveEditor(visit);
   const actor = hc.actor, current = () => button.isConnected && actor === hc.actor;
   button.disabled = true;
   let locked = false;
@@ -949,8 +956,15 @@ async function changeVisit(visit, button, status, reload) {
       if (!current()) return;
       if (!accepted) continue;
       status.textContent = "変更を保存しています…";
-      const response = await hcPost("visit.update", {id: visit.visit_id, expected_version: plan.preview.version, values,
-        expected_day_token: plan.day_token}, {quiet: true});
+      let response;
+      try {
+        response = await hcPost("visit.update", {id: visit.visit_id, expected_version: plan.preview.version, values,
+          ...visitReviewTokens(plan, true)}, {quiet: true});
+      } catch (error) {
+        if (error.code !== "visit_warnings_changed") throw error;
+        feedback.replaceChildren(el("span", HC_ERRORS.visit_warnings_changed, "state-note"));
+        continue;
+      }
       locked = true;
       if (!current()) return;
       const note = warningText(response.record, response.warnings || []);
