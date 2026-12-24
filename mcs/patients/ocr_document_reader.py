@@ -3,6 +3,7 @@ import time
 
 import attachment_extraction
 import attachment_ocr
+import mcs_queries
 from mcs_util import load_config, payload_hash, positive
 from patient_read_scope import patient_scope_valid, read_snapshot
 from snapshot_access import table_exists
@@ -57,31 +58,31 @@ def _read(db, project_id, cfg, limit):
             coverage['limited'] = True
             break
         coverage['attachments_examined'] += 1
-        document = attachment_ocr.current(db, row['attachment_id'], project_id=project_id)
-        if document is None:
-            status = attachment_ocr.view(db, row['attachment_id'], project_id=project_id, cfg=cfg)
-            state = status['state']
-            coverage['excluded' if state in attachment_ocr.EXCLUDED_STATES else 'pending'] += 1
-            coverage['original_pruned'] += int(state == 'original_pruned')
-            if state == 'rejected_by_policy':
-                coverage['policy_rejected'] += 1
-                result['excluded_documents'].append(status)
-            continue
-        used += sum(len(page['text'].encode('utf-8')) for page in document['pages'])
-        if used > MAX_SOURCE_BYTES:
-            coverage['limited'] = True
-            break
-        sources = {}
-        for page in document['pages']:
-            if not page['text'].strip():
+        with mcs_queries.current_ocr_document(db, project_id, row['attachment_id']) as document:
+            if document is None:
+                status = attachment_ocr.view(db, row['attachment_id'], project_id=project_id, cfg=cfg)
+                state = status['state']
+                coverage['excluded' if state in attachment_ocr.EXCLUDED_STATES else 'pending'] += 1
+                coverage['original_pruned'] += int(state == 'original_pruned')
+                if state == 'rejected_by_policy':
+                    coverage['policy_rejected'] += 1
+                    result['excluded_documents'].append(status)
                 continue
-            if time.monotonic() >= deadline:
+            used += sum(len(page['text'].encode('utf-8')) for page in document['pages'])
+            if used > MAX_SOURCE_BYTES:
                 coverage['limited'] = True
                 break
-            key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
-            source = attachment_extraction.source(db, project_id, key, cfg=cfg)
-            if source is not None:
-                sources[page['page']] = source
+            sources = {}
+            for page in document['pages']:
+                if not page['text'].strip():
+                    continue
+                if time.monotonic() >= deadline:
+                    coverage['limited'] = True
+                    break
+                key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
+                source = attachment_extraction.source(db, project_id, key, cfg=cfg)
+                if source is not None:
+                    sources[page['page']] = source
         ready = len(sources) == sum(bool(page['text'].strip()) for page in document['pages'])
         if not ready:
             coverage['pending'] += 1

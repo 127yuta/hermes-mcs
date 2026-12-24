@@ -1,5 +1,6 @@
 """Referral chronology checks original identity and clinical readiness on temporary ledgers."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +51,37 @@ def test_referral_read_keeps_dates_provenance_and_literal_denial_without_writes(
                for row in result['events'])
     assert not any('生年月日' in row['text'] or '文書作成日' in row['text'] for row in result['events'])
     assert ledger.db.total_changes == changes
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_timeline_validates_once_and_checks_each_visible_page_before_deadline(referral, monkeypatch, timeout):
+    import mcs_queries
+    ledger, key = referral
+    artifact = original_source_keys.parse(key)[1]
+    value = json.loads(ledger.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (artifact,)).fetchone()[0])
+    value["pages"].extend(dict(value["pages"][0], page=i) for i in (2, 3))
+    value["text_hash"] = attachment_ocr._hash(json.dumps(value["pages"], ensure_ascii=False, sort_keys=True))
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(value), artifact))
+    ledger.db.execute("PRAGMA query_only=ON")
+    validated = []
+    completed = attachment_ocr._completed
+
+    def counted(doc):
+        validated.append(doc["artifact_id"])
+        return completed(doc)
+
+    monkeypatch.setattr(attachment_ocr, "_completed", counted)
+    times = iter([0, 0, 0, 0, ocr_document_reader.READ_SECONDS if timeout else 0])
+    monkeypatch.setattr(ocr_document_reader, "time", SimpleNamespace(monotonic=lambda: next(times)))
+    result = ocr_document_reader.read(ledger.db, 1, cfg=CFG)
+    assert validated == [artifact] and mcs_queries._message_reads.get() is None
+    assert result["coverage"]["limited"] is timeout
+    assert result["coverage"]["complete"] is not timeout
+    row, = result["documents"]
+    assert row["ready"] is not timeout
+    assert list(row["sources"]) == ([1, 2] if timeout else [1, 2, 3])
+    assert len({s["_source_binding"] for s in row["sources"].values()}) == len(row["sources"])
 
 
 @pytest.mark.parametrize('fault', ['pending', 'binding', 'withdrawn', 'foreign', 'off', 'permission'])

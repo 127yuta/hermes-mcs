@@ -1016,17 +1016,22 @@ def attachment_context_items(document, source):
 
 
 def _attachment_ocr_keys(db, pid, mid):
-    from attachment_ocr import current
+    import attachment_ocr
 
     params = (pid, mid) if mid is not None else (pid,)
     for row in db.execute(
             "SELECT a.attachment_id FROM attachments a JOIN messages m ON m.message_id=a.message_id "
             "WHERE m.project_id=? " + ("AND m.message_id=? " if mid is not None else "")
             + "ORDER BY m.message_id,a.attachment_id", params):
-        document = current(db, row["attachment_id"], project_id=pid)
+        aid = row["attachment_id"]
+        read = attachment_ocr.page_reader(db, aid, pid) if _can_share_message_reads(db) else None
+        document = read() if read else attachment_ocr.current(db, aid, project_id=pid)
         if document is not None:
-            for page in document["pages"]:
-                yield f"attachment_ocr:{document['artifact_id']}:{page['page']}"
+            # Keep the original key set even if the document changes between yields.
+            keys = [f"attachment_ocr:{document['artifact_id']}:{page['page']}" for page in document["pages"]]
+            del document
+            for key in keys:
+                yield key, read
 
 
 def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
@@ -1044,13 +1049,18 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
     if external and (not original_source_keys.valid(mid)
                      or original_source_keys.parse(mid)[0] != "attachment_ocr"):
         return
-    keys = (mid,) if external else _attachment_ocr_keys(db, pid, mid)
-    for key in keys:
-        record = original_source_keys.source(db, pid, key)
-        if record is None:
-            continue
-        analysis = (None if record["empty"] else
-                    attachment_extraction.current(db, pid, key, **({"cfg": cfg} if cfg is not None else {})))
+    keys = ((mid, None),) if external else _attachment_ocr_keys(db, pid, mid)
+    for key, read in keys:
+        # Borrow the document only for synchronous reads of this page. Neither a
+        # SQLite read anchor nor a context variable may stay active across yield.
+        with _ocr_document_scope(db, read) as document:
+            if read and document is None:
+                continue
+            record = original_source_keys.source(db, pid, key)
+            if record is None:
+                continue
+            analysis = (None if record["empty"] else
+                        attachment_extraction.current(db, pid, key, **({"cfg": cfg} if cfg is not None else {})))
         ready = bool(analysis and analysis.get("ready") is True)
         # Readiness is signed on its own: ready with no items differs from pending.
         record["extraction_ready"] = record["empty"] or ready
@@ -1079,12 +1089,31 @@ def _ocr_read_scope(db):
 
 
 def _pinned_ocr_document(db, pid, artifact_id):
-    """Borrow only the one verified document already being read by this synchronous coverage check."""
+    """Borrow only the one verified document already being read by this synchronous operation."""
     scope = _ocr_read_scope(db)
     doc = scope.ocr_document if scope is not None else None
     if doc is not None and doc["project_id"] == pid and doc["artifact_id"] == artifact_id and scope.current():
         return doc
     return None
+
+
+@contextmanager
+def _ocr_document_scope(db, read):
+    if read is None:  # Direct lookup or proof recording. Do not lend a document.
+        yield None
+        return
+    with current_message_read_scope(db):
+        document = read()
+        scope = _ocr_read_scope(db)
+        if scope is not None:
+            scope.ocr_document = document
+        yield document
+
+
+def current_ocr_document(db, pid, attachment_id):
+    """Use one validated OCR document for a synchronous, source-bound page scan."""
+    import attachment_ocr
+    return _ocr_document_scope(db, lambda: attachment_ocr.current(db, attachment_id, project_id=pid))
 
 
 def _attachment_page_status(db, pid, attachment_id, cfg):
@@ -1093,13 +1122,9 @@ def _attachment_page_status(db, pid, attachment_id, cfg):
     import attachment_ocr
     import original_source_keys
 
-    with current_message_read_scope(db):
-        document = attachment_ocr.current(db, attachment_id, project_id=pid)
+    with current_ocr_document(db, pid, attachment_id) as document:
         if document is None:
             return attachment_ocr.view(db, attachment_id, project_id=pid, cfg=cfg), None, []
-        scope = _ocr_read_scope(db)
-        if scope is not None:
-            scope.ocr_document = document
         identity = []
         ready = True
         for page in document["pages"]:
