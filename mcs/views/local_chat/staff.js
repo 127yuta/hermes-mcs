@@ -1051,3 +1051,11 @@ function renderAuditLog(root, current) {
   renderTabs();
   load();
 }
+function localAIAllowed() {
+  if (!hc.enabled || hc.readOnly || hc.localAI !== true) return false;
+  // The resident bar is the verified session's administrator flag; the local workspace has no
+  // session, so it applies the same bar to the acting staff member, exactly like staff management.
+  return hc.resident ? hc.tenantAdmin === true : staffCanManage();
+}
+officeScreens.register("staff", {label: "職員", order: 10, show: ({organization, staff} = {}) =>
+  organization || staff ? showStaff(organization ? "organizations" : "staff", organization || staff) : showStaff()});

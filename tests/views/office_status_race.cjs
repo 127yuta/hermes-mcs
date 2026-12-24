@@ -15,7 +15,7 @@ const context = {
   setTimeout: callback => timers.push(callback)
 };
 vm.createContext(context);
-for (const file of ["model_runs.js", "office_status.js"]) {
+for (const file of ["model_runs.js", "office_screens.js", "office_status.js"]) {
   vm.runInContext(fs.readFileSync("mcs/views/local_chat/" + file, "utf8"), context);
 }
 const load = panel => context.loadModelPanel(panel, () => true);

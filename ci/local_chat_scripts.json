@@ -2049,6 +2049,32 @@
    "needs_at_load": {}
   },
   {
+   "name": "office_screens.js",
+   "provides": [
+    "officeChoices",
+    "officeLoading",
+    "officePage",
+    "officeReadProblem",
+    "officeScreens",
+    "officeSection",
+    "showOffice"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem",
+     "tabs"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcMain",
+     "pickList",
+     "setScreen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "staff.js",
    "provides": [
     "AUDIT_COPIES",
@@ -2073,6 +2099,7 @@
     "dutyTime",
     "identityFields",
     "installStaff",
+    "localAIAllowed",
     "loginSettings",
     "renderAuditLog",
     "renderStaffDirectory",
@@ -2125,6 +2152,10 @@
     "organizations.js": [
      "renderOrganizationDirectory"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "resident_session.js": [
      "closeResidentScreen",
      "enrollAddress",
@@ -2138,7 +2169,6 @@
      "hcMain",
      "hcScreen",
      "markPatient",
-     "officePage",
      "pickList",
      "qualificationLabel",
      "recordActions",
@@ -2146,7 +2176,11 @@
      "updateAccountMenu"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "urgent.js",
@@ -2178,6 +2212,10 @@
      "trackEditor",
      "trackPageDraft"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -2194,7 +2232,6 @@
      "kindLabel",
      "longDay",
      "markPatient",
-     "officePage",
      "patientRef",
      "pickList",
      "plannedVisitKinds",
@@ -2206,7 +2243,11 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "suggestions.js",
@@ -2243,6 +2284,10 @@
      "directoryKey",
      "staffLabel"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "homecare.js": [
      "VISIT_STATUS",
      "hc",
@@ -2251,7 +2296,6 @@
      "kindLabel",
      "longDay",
      "markPatient",
-     "officePage",
      "patientRef",
      "pickList",
      "recordActions",
@@ -2262,7 +2306,11 @@
      "visitWarning"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "schedule_checks.js",
@@ -2298,6 +2346,10 @@
      "directoryKey",
      "staffLabel"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "staff.js": [
      "dutyTime"
     ],
@@ -2316,7 +2368,6 @@
      "kindLabel",
      "markPatient",
      "monthDates",
-     "officePage",
      "openPatient",
      "patientRef",
      "pickList",
@@ -2325,7 +2376,11 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "office_status.js",
@@ -2347,6 +2402,7 @@
     "observedCount",
     "previousClosings",
     "showClosingHistory",
+    "showLocalAI",
     "showModelPanels",
     "showOfficeSystem",
     "stampSystemStatus",
@@ -2380,6 +2436,19 @@
     "today.js": [
      "closingFields"
     ],
+    "office_screens.js": [
+     "officeLoading",
+     "officePage",
+     "officeReadProblem",
+     "officeScreens",
+     "showOffice"
+    ],
+    "staff.js": [
+     "localAIAllowed"
+    ],
+    "llm_status.js": [
+     "llmStatusPanel"
+    ],
     "model_runs.js": [
      "modelPolls",
      "mountLocalAI"
@@ -2395,16 +2464,16 @@
      "hc",
      "hcMain",
      "hcScreen",
-     "localAIAllowed",
      "markPatient",
-     "officeLoading",
-     "officePage",
-     "officeReadProblem",
      "shiftDay",
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "llm_status.js",
@@ -2646,7 +2715,14 @@
      "newRequestKey",
      "recordControlId"
     ],
+    "office_screens.js": [
+     "officeLoading",
+     "officePage",
+     "officeReadProblem",
+     "officeScreens"
+    ],
     "staff.js": [
+     "localAIAllowed",
      "staffCanManage"
     ],
     "map_settings.js": [
@@ -2660,11 +2736,7 @@
      "hc",
      "hcMain",
      "hcScreen",
-     "localAIAllowed",
      "markPatient",
-     "officeLoading",
-     "officePage",
-     "officeReadProblem",
      "operatorPrompt",
      "pickList",
      "recordActions",
@@ -2672,7 +2744,11 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "monthly_outputs.js",
@@ -2712,6 +2788,10 @@
      "recordTasks",
      "visitActualText"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "office_status.js": [
      "observedCount"
     ],
@@ -2728,7 +2808,6 @@
      "hcScreen",
      "markPatient",
      "monthDates",
-     "officePage",
      "pickList",
      "recordActions",
      "scopeLabel",
@@ -2736,7 +2815,11 @@
      "siteToday"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "recipient_output.js",
@@ -2836,6 +2919,10 @@
      "recordControlId",
      "staffOptionLabel"
     ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
     "office_status.js": [
      "observedCount"
     ],
@@ -2854,7 +2941,6 @@
      "hcScreen",
      "longDay",
      "markPatient",
-     "officePage",
      "openPatient",
      "patientRef",
      "pickList",
@@ -2867,7 +2953,11 @@
      "openTaskView"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
   },
   {
    "name": "meetings.js",
@@ -3416,7 +3506,6 @@
     "LATEST_POSTS",
     "LEDGER_SEARCH_LIMIT",
     "LEGACY_MODE_MAP",
-    "OFFICE_SECTIONS",
     "PARTICIPATION_PAGE_SIZE",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
@@ -3524,7 +3613,6 @@
     "loadHcPatients",
     "loadNotification",
     "loadScopeBar",
-    "localAIAllowed",
     "longDay",
     "markMode",
     "markPatient",
@@ -3538,10 +3626,6 @@
     "newPatient",
     "noticeBar",
     "notifEnabled",
-    "officeLoading",
-    "officePage",
-    "officeReadProblem",
-    "officeSection",
     "openLinkedMessage",
     "openLinkedPatient",
     "openMcs",
@@ -3631,9 +3715,7 @@
     "showHcPatient",
     "showLinkReview",
     "showLinkedPharmacyPatient",
-    "showLocalAI",
     "showNotice",
-    "showOffice",
     "showOutsideUrgent",
     "showPatientBoard",
     "showPatientTimeline",
@@ -3832,38 +3914,14 @@
      "facilityReturnAction",
      "showFacilities"
     ],
+    "office_screens.js": [
+     "officeSection",
+     "showOffice"
+    ],
     "staff.js": [
      "installStaff",
-     "showDeviceGuide",
-     "showStaff",
-     "staffCanManage"
-    ],
-    "urgent.js": [
-     "showUrgentStaffing"
-    ],
-    "suggestions.js": [
-     "showSuggestions"
-    ],
-    "schedule_checks.js": [
-     "showScheduleChecks"
-    ],
-    "office_status.js": [
-     "modelProgressPanel",
-     "showClosingHistory",
-     "showModelPanels",
-     "showOfficeSystem"
-    ],
-    "llm_status.js": [
-     "llmStatusPanel"
-    ],
-    "settings.js": [
-     "showOfficeSettings"
-    ],
-    "monthly_outputs.js": [
-     "showOutputs"
-    ],
-    "statistics.js": [
-     "showStats"
+     "localAIAllowed",
+     "showDeviceGuide"
     ],
     "meetings.js": [
      "meetingSection"
@@ -3911,30 +3969,8 @@
      "screenChanged",
      "sectionRuntime"
     ],
-    "staff.js": [
-     "showStaff"
-    ],
-    "urgent.js": [
-     "showUrgentStaffing"
-    ],
-    "suggestions.js": [
-     "showSuggestions"
-    ],
-    "schedule_checks.js": [
-     "showScheduleChecks"
-    ],
-    "office_status.js": [
-     "showClosingHistory",
-     "showOfficeSystem"
-    ],
-    "settings.js": [
-     "showOfficeSettings"
-    ],
-    "monthly_outputs.js": [
-     "showOutputs"
-    ],
-    "statistics.js": [
-     "showStats"
+    "office_screens.js": [
+     "showOffice"
     ]
    }
   },
@@ -6603,11 +6639,13 @@
      "hasEditors",
      "leaveEditors"
     ],
+    "office_screens.js": [
+     "officeChoices"
+    ],
     "resident_session.js": [
      "closingSession"
     ],
     "homecare.js": [
-     "OFFICE_SECTIONS",
      "PATIENT_STATUS",
      "TASK_STATUSES",
      "VISIT_STATUS",
@@ -6616,7 +6654,6 @@
      "focusRegisterSection",
      "hc",
      "hcScreens",
-     "officeSection",
      "openLinkedMessage",
      "openLinkedPatient",
      "openPatient",

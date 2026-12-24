@@ -104,7 +104,9 @@ const show = async data => {
   assert.match(text(await show(new Error())), /読み込めませんでした/);
 
   // The notification is marked read from this answer: not before the notices are read, and not when they were not.
-  vm.runInContext(fs.readFileSync("mcs/views/local_chat/office_status.js", "utf8"), context);
+  for (const file of ["office_screens.js", "office_status.js"]) {
+    vm.runInContext(fs.readFileSync("mcs/views/local_chat/" + file, "utf8"), context);
+  }
   let live, reply, page;
   Object.assign(context, {hcScreen: () => () => live, closeDetail() {}, markPatient() {}, shell: {heading() {}},
     officeLoading() {}, officePage: (_, news) => news, systemDetails: () => [], localAIAllowed: () => false,

@@ -535,3 +535,4 @@ function stampOperatorSettings(current) {
   panel.ontoggle = () => {if (panel.open) load();};
   return panel;
 }
+officeScreens.register("settings", {label: "設定", order: 80, show: () => showOfficeSettings()});
