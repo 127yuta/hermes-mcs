@@ -59,6 +59,10 @@ def test_full_width_cue_alone_cannot_release_a_held_high(body):
     ("ＳｐＯ２＝８８％は誤記です、書類を至急確認してください。", False),
     ("血圧の記載は誤りです、書類を至急確認してください。", False),
     ("本人が呼吸困難です、至急確認してください。", True),
+    ("本人の呼吸がない、至急確認してください。", True),
+    ("本人の呼吸数は、未確認です、書類を至急確認してください。", False),
+    ("本人の呼吸の記録がありません、書類を至急確認してください。", False),
+    ("本人の呼吸停止はありません、書類を至急確認してください。", False),
     ("SpO2 88%は未確認です、書類を至急確認してください。", False),
     ("SpO2 88%の記録は未確認です、書類を至急確認してください。", False),
     ("SpO2 88%は測定不能です、書類を至急確認してください。", False),
@@ -111,6 +115,36 @@ def test_short_urgency_evidence_does_not_hide_a_retraction(body, quote):
     facts = {"urgency": "high", "urgency_evidence": [quote]}
     details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
     assert details["source"] is None and details["held"] and details["verdict"] == "unclear"
+
+
+@pytest.mark.parametrize("body,confirmed", [
+    ("本人の呼吸がありません。", True),
+    ("本人の自発呼吸なし。", True),
+    ("本人の呼吸がない。呼吸数は未確認です。", True),
+    ("本人の呼吸がない。血圧の記載は誤りです。", True),
+    ("本人の呼吸がない場合は連絡してください。", False),
+    ("本人の呼吸がないかもしれません。", False),
+    ("本人の呼吸がありませんか？", False),
+    ("本人の呼吸がないわけではありません。", False),
+    ("本人の呼吸がない。先ほどの記載は誤りです。", False),
+    ("昨日は本人の呼吸がない。", False),
+    ("母の呼吸がない。", False),
+    ("本人の無呼吸なし。", False),
+    ("本人の呼吸数がありません。", False),
+    ("本人の呼吸数は未確認です。", False),
+    ("本人の呼吸数は正常です。", False),
+    ("本人の呼吸困難なし。", False),
+    ("本人の呼吸停止の記録は誤りです。", False),
+])
+def test_breathing_report_uses_the_source_predicate_even_for_a_short_quote(body, confirmed):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    for quote in (body, body.split("。")[0]):
+        facts = {"urgency": "high", "urgency_evidence": [quote]}
+        details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
+        assert details["source"] == ("llm" if confirmed else None)
+        assert details["held"] == (not confirmed)
+    if body.count("呼吸") == 1:
+        assert clinical_urgency.clinical_urgency_quote("呼吸", body=body) is confirmed
 
 
 @pytest.mark.parametrize("body,expected", [
@@ -188,6 +222,7 @@ def test_request_and_patient_sign_across_sentences_keep_independent_source_scope
     ("本人の発熱はありません。", "clinical", None),
     ("本人の意識がない。", "clinical", "llm"),
     ("本人の呼吸がない。", "clinical", "llm"),
+    ("本人の呼吸がない。先ほどの呼吸の記載を訂正します。", "clinical", None),
     ("本人は呼びかけに反応がありません。", "clinical", "llm"),
     ("本人は呼びかけても反応がない。", "clinical", "llm"),
     ("本人は刺激に対する反応を認めません。", "clinical", "llm"),

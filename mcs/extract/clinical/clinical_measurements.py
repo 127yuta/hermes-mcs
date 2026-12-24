@@ -76,11 +76,11 @@ _PAUSED_DOUBT = re.compile(
     rf"(?<=[、,，も])[ \t　]*+{_UNCONFIRMED_READING}"
     r"(?=です|でした|のまま|[、,，。！？!?;；\s]|$)")
 _VITAL_UNCERTAIN_TAIL = re.compile(
-    rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)[ \t　]*+)?"
-    r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
+    rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)[ \t　]*+(?:[、,][ \t　]*+)?)?"
+    rf"(?:(?:の?{_VITAL_RECORD}[はがも]?)?(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
     rf"(?:の?{_VITAL_RECORD})?(?:は|が|で|と)?{_UNCONFIRMED_READING}|"
     r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    rf"(?:です|でした)?(?:という|との)?(?:の?{_VITAL_RECORD})?(?:は|が|も)?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
+    rf"(?:です|でした)?(?:という|との)?(?:の?{_VITAL_RECORD})?[はがもを]?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
     r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))", re.I)
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
@@ -98,6 +98,8 @@ _CORRECTION = re.compile(
 # A reference to the reading can stand alone. The 値 in a notification
 # threshold (連絡の基準値) is part of a different noun.
 _MEASUREMENT_REFERENCE = re.compile(r"(?:検査|測定|実測)(?:値|結果)|数値|(?<![一-龥])(?:値|結果)")
+_PREVIOUS_RECORD = r"(?:先ほど|先程|上記|直前|その|この)(?:の)?"
+_RECORD_REFERENCE = re.compile(rf"{_PREVIOUS_RECORD}(?:記録|記載)[はがもをに]")
 # A reference to a temperature reading can retract it without itself
 # supplying a new measured value or qualifying another vital.
 _CORRECTION_LABELS = {**clinical_values._VITAL_LABELS,
@@ -510,24 +512,48 @@ def _refers_to_reading(sentence, reading, label, value, unit):
     return False
 
 
-def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, reading=None):
-    """Hold a measurement when the next sentence questions that value."""
-    if not isinstance(body, str) or not span:
-        return False
+def _following_sentence(body, span):
+    """Return the boundary and next sentence. None means the scope exceeded the input limit."""
     boundary = _SENTENCE.search(body, span[0], min(len(body), span[0] + _MAX_BODY_BYTES + 1))
     if boundary is None:
-        return len(body) - span[0] > _MAX_BODY_BYTES
+        return None if len(body) - span[0] > _MAX_BODY_BYTES else (len(body), "")
     start = boundary.end()
     while start < len(body) and body[start].isspace() and start - boundary.end() <= _MAX_BODY_BYTES:
         start += 1
     if start - boundary.end() > _MAX_BODY_BYTES:
-        return True
+        return None
     end = _SENTENCE.search(body, start, min(len(body), start + _MAX_BODY_BYTES + 1))
     if end is None and len(body) - start > _MAX_BODY_BYTES:
-        return True
+        return None
     sentence = body[start:end.end() if end else len(body)]
     if _bounded_text(sentence, _MAX_BODY_BYTES) is None:
+        return None
+    return boundary.start(), sentence
+
+
+def observation_retracted(body, span, label, *, target_class):
+    """Check a nonnumeric observation for a correction, without borrowing doubts about a count."""
+    following = _following_sentence(body, span)
+    if following is None:
         return True
+    end, sentence = following
+    if _correction_candidate(body[span[1]:end], target_class=target_class):
+        return True
+    return bool(_BARE_RETRACTION.fullmatch(sentence)
+                or (_RECORD_REFERENCE.match(sentence) and _questions_reading(sentence))
+                or _questions_target(sentence, label))
+
+
+def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, reading=None):
+    """Hold a measurement when the next sentence questions that value."""
+    if not isinstance(body, str) or not span:
+        return False
+    adjacent = _following_sentence(body, span)
+    if adjacent is None:
+        return True
+    boundary, sentence = adjacent
+    if not sentence:
+        return False
     following = sentence
     labels = {"体温": "bt", "脈拍": "hr", "呼吸数": "rr", "血圧": "bp", "血糖": "bs",
               "spo2": "spo2", "酸素飽和度": "spo2", "酸素飽和": "spo2"}
@@ -543,7 +569,7 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, read
     if _clearly_separate_followup(sentence, target_label):
         return False
     if _replacement_for(sentence, _REPLACEMENT_START.match(sentence), target_label, unit, target=target,
-                        before=body[max(0, boundary.start() - 192):boundary.start()]):
+                        before=body[max(0, boundary - 192):boundary]):
         return True
     if target_label and _questions_target(sentence, target_label, reading=reading):
         return True
@@ -562,8 +588,8 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, read
         if (target_class not in classes and target_label and not target_label.search(trailing)
                 and not re.search(r"本人|患者|利用者|その(?:数値|値|結果)", trailing)):
             return False
-    reference = named or re.match(rf"(?:先ほど|先程|上記|直前|その|この)(?:の)?(?:{_MEASUREMENT_REFERENCE.pattern}|記録|記載)"
-                                  r"[はがもをに]", following)
+    reference = named or _RECORD_REFERENCE.match(following) or re.match(
+        rf"{_PREVIOUS_RECORD}(?:{_MEASUREMENT_REFERENCE.pattern})[はがもをに]", following)
     if reference is None:
         return False
     first, *rest = re.split(r"[、,]", sentence, maxsplit=1)
