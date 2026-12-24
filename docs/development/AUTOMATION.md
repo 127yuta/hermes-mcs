@@ -417,7 +417,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - このリポジトリ内のブランチから既定ブランチへ向けた、下書きでない PR であること（fork の PR は対象外）。
 - 現在の head に人の承認があること。作者以外で write 以上の権限を持つ人の Approve か、有効な「オーナー承認」ラベルです。取り下げられていない Request changes があれば対象外です。
 - 必須の CI ジョブと `merge-gate` が、現在の head で成功していること。
-- GitHub の判定が clean であること（main の最新を取り込み済みで、branch protection を満たしている）。
+- GitHub の判定（`mergeable_state`）が clean であること。main の最新を取り込み済みかどうかは調べません。main-protect も取り込みを必須にしていないため、遅れている PR も clean になることがあります。
 
 マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。`.github/labels.json` を変えた PR が自動マージされたときは、`labels-sync` は始まらないので手動で実行します。
 この直接マージは、パスや PR の種類では絞りません（`merge-ready` の判定とは別の経路です）。
@@ -432,7 +432,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 | 古いコミットの成功後に追加 push | 古い成功を流用しない |
 | 外部 Issue に不正な操作指示 | AI が起動しない |
 | 利用枠・上限への到達 | 保留になり、有料経路へ切り替わらない |
-| 個別には成功するが組合せで失敗する PR | main の最新を取り込むまでマージされない |
+| 個別には成功するが組合せで失敗する PR | main の最新を取り込むまでマージされない（今の `merge_pr` と main-protect の設定では満たせません） |
 | 停止後に遅れて届いた完了 | マージされない |
 
 「マージ済み」は「提供済み」ではありません。実機への反映が要る変更は、マージ後も `要実機作業`・`要再起動` の Issue を開いたままにし、

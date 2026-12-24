@@ -62,8 +62,8 @@ inner manifestは暗号化payload内にあり、2 MiB 上限を超える場合�
 canonical 絶対パスで指し、記録された bytes・SHA-256と実ファイルが一致し、コピー前後で変わらない場合だけ含める
 （`attachment_payloads_included:true`, `attachment_payload_scope:"downloaded_current_payloads"`）。
 上限は `max_snapshot_bytes` と10,000件。形・hash・サイズが合わない行を黙って抜かず、backupを失敗させる。
-homecare の記録DBは含まれるが、`data/homecare_files/` は #649/#704 側の実装がまだないため、
-v3 でも本体は含めない。manifest と復元証拠には `homecare_files_included:false` と
+homecare の記録DBは含まれるが、患者ファイルの実体 `data/homecare_files/` は、v3 でも含めない。
+台帳が参照する実体は、[ローカルの写し](#local)（`data/backups/homecare_files/`）で保管する。manifest と復元証拠には `homecare_files_included:false` と
 `homecare_files_status:"unsupported_format_absent"` を記録する。
 認証情報、`config.json`、`.env`、Keychain、ブラウザ profile、配送 journal、
 サービス設定も bundle の収集対象外。それぞれ別の回復手段を決める。暗号化媒体・鍵・
