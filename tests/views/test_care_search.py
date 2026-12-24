@@ -133,6 +133,8 @@ def _snapshot(directory):
                        (f"{mid:032x}", f"urgent:{mid}", "urgent", pid, mid))
             db.execute("INSERT INTO attachments(message_id,name,local_path) VALUES(?,?,?)",
                        (mid, label + "見本資料.pdf", "非公開の保管先"))
+        db.execute("INSERT INTO attachments(message_id,file_id,name,state) "
+                   "VALUES(111,'retired','旧見本資料.pdf','withdrawn')")
         db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=103")
         db.execute("UPDATE patients SET project_type='medical', karte_id=21 WHERE project_id=101")
         db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,body_text,"
@@ -287,6 +289,17 @@ class SearchReadTest(unittest.TestCase):
         self.assertTrue(self.audit[0]["query"])
         self.assertNotIn("見本", str(self.audit))
         self.assertEqual(self.read(logged=False, status=503), "access_log_unavailable")
+
+    def test_withdrawn_filename_is_hidden_but_other_files_on_the_same_post_still_match(self):
+        self.server.allowed = {101}
+        for group in ("all", "attachments"):
+            with self.subTest(group=group):
+                result = self.read("見本資料", "group=" + group)
+                self.assertEqual(result["missing"], [])
+                self.assertEqual([(item["message_id"], item["title"]) for item in result["items"]],
+                                 [(111, "左見本資料.pdf")])
+                files = [g for g in result["groups"] if g["source"] == "attachments"]
+                self.assertEqual(files, [{"source": "attachments", "count": 1, "more": False}])
 
     def test_current_handoffs_and_open_signals_recheck_all_references(self):
         for source, term, text in (("handoffs", "連携文", "最後に取得した連携文"),
