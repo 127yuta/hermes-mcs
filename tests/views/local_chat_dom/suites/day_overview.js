@@ -18,6 +18,9 @@ async function checkTodayVisitLine() {
   assert.equal(text([visit(1, "09:30"), visit(2, null)]), "今日の訪問 残り 2件", "no later time is not shown as a next visit");
   assert.match(text([visit(1, "11:00", {patient_name: "合成 同名"}), visit(2, "12:00", {patient_name: "合成 同名"})]),
     /合成 同名さん（患者ID 1）/);
+  assert.match(text([visit(4, "14:00"), visit(5, "14:00"), visit(1, "10:00"), visit(2, "10:00"),
+    visit(3, "10:00", {status: "done"}), visit(6, "10:00", {status: "cancelled"}), visit(7, "10:00", {kind: "pharmacy.task.collection"})]),
+  /次は 10:00 合成 患者1さん・同時刻にほか1件$/, "only the earliest remaining time contributes to the number");
 
   const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, home = run("hc"), before = {...home};
   const reads = [], moves = [], realNow = run("Date.now"), targets = [], days = [];
@@ -47,6 +50,7 @@ async function checkTodayVisitLine() {
     line().querySelector("button").onclick();
     assert.deepEqual(moves, [["visits", run("siteToday()")]]);
     assert.equal(targets[0].next.visit_id, 1);
+    assert.equal(targets[0].allStaff, false);
     assert.doesNotMatch(JSON.stringify(targets[0]), /患者/);
     schedule = {visits: [visit(1, "11:30"), visit(1, "14:00", {visit_id: 3})]};
     await run("showToday()"); await tick(); await tick();
@@ -85,6 +89,72 @@ async function checkTodayVisitLine() {
     await button(line(), "訪問予定を読み直す").onclick(); await tick();
     assert.match(content(line()), /今日の訪問予定はありません/);
   } finally {run("Date").now = realNow; Object.assign(sandbox, saved); Object.assign(home, before);}
+}
+
+async function checkTodayOperator() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen, AbortController: sandbox.AbortController,
+    openLinkedMessage: sandbox.openLinkedMessage}, focused = document.activeElement;
+  const schedules = [], pages = [], opened = [], realNow = run("Date.now");
+  const next = id => ({visit_id: id, patient_id: id, patient_name: "合成 訪問" + id, visit_date: run("siteToday()"),
+    version: 1, created_at: 2, start_time: "23:59", status: "planned", kind: "pharmacy.visit"});
+  try {
+    sandbox.AbortController = AbortController;
+    run("Date.now = () => Date.UTC(2026, 5, 16, 0)");
+    Object.assign(home, {enabled: true, mode: "today", actor: null, scope: "all", scopeResolved: null,
+      todayKind: "", user: null, resident: false, todayPlaces: new Map()});
+    sandbox.api = async (kind, params, {signal} = {}) => {
+      if (kind === "hc/schedule") return new Promise(resolve => schedules.push({resolve, signal}));
+      if (kind !== "followups") return {items: [], acked_items: [], counts: {}};
+      const page = params.cursor ? 2 : 1;
+      pages.push(page);
+      return {items: [{item_id: "item" + page, project_id: page, patient_name: "合成の例" + page, message_id: page,
+        kind: "task", reason: "合成の確認"}], next_cursor: page === 1 ? "two" : null, counts: {task: 2}};
+    };
+    sandbox.openLinkedMessage = (project, message) => opened.push([project, message]);
+    let target;
+    sandbox.setScreen = (_, options) => {target = options.todayTarget;};
+    const guest = run("todayPlace()");
+    await run("showToday()"); await tick();
+    const line = home.page.querySelector(".today-visit-line");
+    assert.ok(home.page.querySelectorAll(".actor-restricted").includes(line));
+    home.actor = 1;
+    const old = line.refreshActor();
+    home.actor = 2;
+    const fresh = line.refreshActor();
+    await tick();
+    assert.equal(schedules.length, 3);
+    assert.ok(schedules[0].signal.aborted && schedules[1].signal.aborted);
+    schedules[2].resolve({visits: [next(21), next(22)]}); await fresh;
+    schedules[1].resolve({visits: [next(11)]}); schedules[0].resolve({visits: [next(1)]});
+    await old; await tick();
+    assert.match(content(line), /合成 訪問21さん[\s\S]*同時刻にほか1件/);
+    assert.doesNotMatch(content(line), /合成 訪問1|表示範囲が変わりました/);
+    line.querySelector("button").onclick();
+    assert.equal(target.next.visit_id, 21);
+    assert.ok(target.allStaff);
+    await button(home.page, "さらに表示").onclick(); await tick();
+    home.page.querySelectorAll(".work-item-head")[1].onclick();
+    assert.deepEqual(opened, [[2, 2]]);
+    assert.deepEqual([guest.pages, guest.opened], [1, null]);
+    assert.equal(run("todayPlace().opened"), "item2");
+    assert.ok(run("todayLabels.size"));
+    run("hcTurn()");
+    assert.ok(target.current(), "navigation alone must not invalidate the visit target");
+    assert.equal(run("todayLabels.size + todayNames.size"), 0, "the previous screen releases names and DOM callbacks");
+    await run("showToday()"); await tick();
+    assert.deepEqual(pages, [1, 2, 1, 2], "the new operator's reading position survives a return");
+    assert.equal(document.activeElement, home.page.querySelectorAll(".work-item-head")[1]);
+    home.actor = 1;
+    assert.equal(target.current(), false);
+    run("hcTurn()");
+    schedules[3].resolve({visits: []}); await tick();
+  } finally {
+    run("Date").now = realNow;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    document.activeElement = focused;
+  }
 }
 
 async function checkTodayUncounted() {
@@ -430,6 +500,7 @@ function checkDayEntryForms() {
 
 module.exports = [
   collected("today visit line", checkTodayVisitLine),
+  collected("today operator switch", checkTodayOperator),
   collected("today uncounted rooms", checkTodayUncounted),
   collected("ledger notice groups", checkNoticeGroups),
   collected("post patient suggestion", checkPostPatientSuggestion),

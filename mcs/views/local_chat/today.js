@@ -19,6 +19,10 @@ const recordError = code => requestErrors[code] || "対象と最新の記録を�
 // this screen share a name, or when the name is missing. Two rooms of one patient are one patient: the room pair
 // (project_ids) or the ledger patient (patient_id) tells so. A row with neither is one person per room.
 const todayNames = new Map(), todayLabels = new Set();
+function clearTodayNames() {
+  todayNames.clear();
+  todayLabels.clear();
+}
 const todayName = row => (row.heading || row.patient_name || "").trim();
 const todayPerson = row => {
   if (Object.hasOwn(row, "project_ids")) {
@@ -893,25 +897,32 @@ function visitsLeft(visits, now) {
   if (!today.length) return {text: "今日の訪問予定はありません"};
   if (!left.length) return {text: `今日の訪問 残り 0件（実施 ${today.length}件）`};
   const text = `今日の訪問 残り ${left.length}件`;
-  let next = null;
+  let next = null, together = 0;
   for (const visit of left) {
-    if (visit.start_time >= now && (!next || visit.start_time < next.start_time)) next = visit;
+    if (!visit.start_time || visit.start_time < now) continue;
+    if (!next || visit.start_time < next.start_time) {
+      next = visit;
+      together = 1;
+    } else if (visit.start_time === next.start_time) together++;
   }
   if (!next) return {text};
   const patient = sameNameLabels(left, visit => visit.patient_name ? visit.patient_name + "さん" : "")(next);
-  return {text: `${text}・次は ${next.start_time} ${patient}`, total: text, patient, next: dayVisitRef(next)};
+  const others = together > 1 ? `同時刻にほか${together - 1}件` : "";
+  return {text: `${text}・次は ${next.start_time} ${patient}` + (others ? "・" + others : ""),
+    total: text, patient, next: dayVisitRef(next), together, others};
 }
-function todayVisitLine(signal, readHeader) {
-  const line = el("section", null, "today-collab-banner today-visit-line", {"aria-label": "今日の訪問", role: "status"});
+function todayVisitLine(screenSignal, readHeader) {
+  const line = el("section", null, "today-collab-banner today-visit-line actor-restricted", {"aria-label": "今日の訪問", role: "status"});
+  const reads = panelReads(screenSignal);
   const label = el("span", null, "today-visit-summary");
   const button = el("button", null, "today-metric", {type: "button"}, label,
     el("span", null, "today-visit-action", el("span", "予定を見る"), icon("chevron")));
-  let date, visits, current, next;
+  let date, visits, current, target;
   function problem(message) {
-    visits = next = null;
+    visits = target = null;
     label.textContent = "";
     line.replaceChildren(el("span", message, "state-note"),
-      el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: read}));
+      el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: () => read()}));
   }
   // The existing minute and foreground ticks move the clock without polling for patient data.
   line.updateVisit = () => {
@@ -920,31 +931,35 @@ function todayVisitLine(signal, readHeader) {
     if (document.hidden) return;
     if (date !== siteToday()) return read();
     const summary = visitsLeft(visits, siteDateTime().slice(11));
-    next = summary.next;
+    const next = summary.next;
+    target = {date, next, current, allStaff: summary.together > 1};
     const title = summary.text + "。訪問予定を開く";
     if (button.getAttribute("aria-label") !== title) {
       button.setAttribute("aria-label", title);
       label.replaceChildren(el("b", summary.total || summary.text));
       if (next) label.append(el("span", null, "today-visit-next",
         el("time", "次は " + next.start_time, "", {dateTime: date + "T" + next.start_time}),
-        el("span", summary.patient)));
+        el("span", summary.patient), summary.others ? el("span", summary.others, "today-visit-others") : null));
     }
     if (line.firstElementChild !== button) line.replaceChildren(button);
   };
   button.onclick = () => {
-    if (!button.isConnected || !current() || date !== siteToday()) return line.updateVisit();
-    return setScreen("visits", {date, todayTarget: {date, next, current}});
+    if (!button.isConnected || !target || !current() || date !== siteToday()) return line.updateVisit();
+    return setScreen("visits", {date, todayTarget: target});
   };
-  async function read() {
-    visits = next = null;
+  async function read(load = api) {
+    if (screenSignal?.aborted || !line.isConnected) return;
+    const {signal, current: active} = reads.begin(() => line.isConnected);
+    visits = target = null;
     button.removeAttribute("aria-label");
     label.textContent = "";
     line.replaceChildren(el("span", "今日の訪問予定を読み込んでいます…", "hc-quiet"));
     date = siteToday();
+    // The destination rechecks this scope after the Today screen itself is gone.
     current = careScopeGuard();
     try {
-      const data = await readHeader("hc/schedule", scopeParams({date, view: "overview"}), {signal});
-      if (signal?.aborted || !line.isConnected) return;
+      const data = await load("hc/schedule", scopeParams({date, view: "overview"}), {signal});
+      if (!active()) return;
       if (!current()) return problem("表示範囲が変わりました。");
       const rows = scheduleDayRows(data?.visits, "visit", date);
       if (!rows || rows.some(v => typeof v.kind !== "string" || !v.kind ||
@@ -955,10 +970,12 @@ function todayVisitLine(signal, readHeader) {
         ({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}));
       return line.updateVisit();
     } catch {
-      if (!signal?.aborted && line.isConnected) problem("今日の訪問予定を読み込めませんでした。");
+      if (active()) problem("今日の訪問予定を読み込めませんでした。");
     }
   }
-  return {line, read};
+  // Switching back to a previous operator still needs a fresh request.
+  line.refreshActor = () => read();
+  return {line, read: () => read(readHeader)};
 }
 
 // Only a kind change reuses the in-flight reads above the queue. Never cache
@@ -983,8 +1000,18 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
                           focusQueue = false, focusUncounted = false} = {}, header = todayHeaderReads()) {
   const current = hcTurn(), {signal} = current;
   shell.heading("今日の対応");
-  todayNames.clear(); todayLabels.clear();
-  const place = todayPlace();
+  clearTodayNames();
+  // The label callbacks refer to the rows and their DOM. Do not keep them after leaving Today.
+  signal?.addEventListener?.("abort", clearTodayNames, {once: true});
+  const place = todayPlace(), sameReader = () => place === todayPlace();
+  // An operator can be selected while the list is open. A later selection
+  // belongs to the current operator, even when the row came from an earlier page.
+  let pages = 1;
+  function rememberItem(item) {
+    const reader = todayPlace();
+    reader.opened = todayItemKey(item);
+    reader.pages = Math.max(reader.pages, pages);
+  }
   // A later choice on this screen supersedes the lookup, even before navigation starts.
   let adoption = null;
   function cancelAdoption() {
@@ -1132,6 +1159,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
 
   let cursor = null;
   async function readItems() {
+    const reader = todayPlace();
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
@@ -1176,7 +1204,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         }
       }
     }
-    return {data, marksByItem, roundsByMessage, warnings, preview};
+    return {data, marksByItem, roundsByMessage, warnings, preview, reader};
   }
 
   let lineNumber = 0;
@@ -1194,7 +1222,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         reason: item.reason,
         age_s: item.age_s,
       }, "記録を照合中…", () => {
-        place.opened = todayItemKey(item);
+        if (!current() || !host.isConnected) return;
+        rememberItem(item);
         if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
       });
       const patientName = title.querySelector("strong");
@@ -1243,7 +1272,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
             cancelAdoption();
             const choice = {button: adopt};
             adoption = choice;
-            place.opened = todayItemKey(item);
+            rememberItem(item);
             try {await adoptLoopCandidate(item, adopt, status, () => adoption === choice);}
             finally {if (adoption === choice) cancelAdoption();}
           };
@@ -1330,10 +1359,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (!page || !host.isConnected) return;
     const {data} = page;
     appendPage(page);
-    if (cursor && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
+    if (cursor && sameReader() && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
     // Coming back reads again the pages that were shown (fresh records, not a stored copy), up to ten.
-    let pages = 1, reread = null;
-    while (cursor && pages < Math.min(place.pages, 10)) {
+    let reread = null;
+    while (cursor && sameReader() && pages < Math.min(place.pages, 10)) {
       let next;
       try {next = await readItems();} catch (error) {reread = error; break;}
       if (!next) return;
@@ -1342,7 +1371,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     }
     // A failed re-read is said so, and the pages to read stay as they were for the next try.
     if (reread) list.append(readProblem("続きを読み直せませんでした。", reread, showToday));
-    else place.pages = pages;
+    else if (sameReader()) place.pages = pages;
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
@@ -1353,7 +1382,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     paging.append(feedback, more);
     listContinuation({more, feedback, valid: current}, readItems, next => {
       const first = appendPage(next);
-      place.pages++;
+      pages++;
+      next.reader.pages = pages;
       if (!cursor) more.remove();
       return first || (cursor ? more : listEnd(feedback, "表示できる確認項目はここまでです。"));
     }, "続きの確認項目を読み込めませんでした。");
@@ -1387,7 +1417,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       title.scrollIntoView?.({block: "start"});
     };
     function next() {
-      if (!host.isConnected) return;
+      if (!current() || !host.isConnected) return;
       const fragment = document.createDocumentFragment();
       for (const row of rows.slice(drawn, drawn + 48)) {
         const patient = nameTodayLine(el("button", null, "text-button"), () => todayPatient(row));
@@ -1434,7 +1464,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       tools.open = true;
       filter.focus();
     } else roundStart.focus();
-  } else if (!focusRound && !focusFilter && !focusQueue && place.opened && host.isConnected) {
+  } else if (!focusRound && !focusFilter && !focusQueue && place.opened && host.isConnected && sameReader()) {
     // Back from an opened item: its line takes focus again, once. One that has since left the list hands focus to the
     // first line. Focus the person moved into this screen, or into a field, while it loaded is left where it is.
     const opened = place.opened, active = document.activeElement;

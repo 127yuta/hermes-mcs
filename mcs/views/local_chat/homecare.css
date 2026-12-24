@@ -3825,6 +3825,7 @@ button.is-loading > .icon { display: none; }
 .today-visit-summary b { color: var(--ink); font-size: var(--fs); }
 .today-visit-next { gap: 2px 8px; }
 .today-visit-next time { color: var(--planned-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-visit-others { color: var(--accent-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .today-visit-action {
   display: inline-flex; flex: none; gap: 4px; align-items: center; font-weight: 600; color: var(--accent-ink);
 }
