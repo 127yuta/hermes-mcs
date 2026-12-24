@@ -828,6 +828,28 @@ def test_report_excerpts_are_choices_from_the_current_record(world):
     assert world.generate(document)["values"]["guidance"] == "訂正した説明。"
 
 
+def test_only_a_pharmacist_can_save_or_clear_report_excerpts_in_draft_and_correction(world):
+    original = "合成の説明。用紙を整理。"
+    _, _, document = drafted(world, "caremanager", guidance=original)
+    with pytest.raises(ValueError, match="not_qualified"):
+        world.save(document, {"guidance_excerpt": "合成の説明。"}, actor=world.clerk)
+    world.save(document, {"guidance_excerpt": "合成の説明。"})
+    with pytest.raises(ValueError, match="not_qualified"):
+        world.save(document, {"guidance_excerpt": ""}, actor=world.clerk)
+    generated = world.generate(document)
+    assert generated["values"]["guidance"] == "合成の説明。"
+    confirmed = world.confirm(generated)
+    with homecare_store.transaction(world.db):
+        lifecycle.start_correction_tx(world.db, REGISTRY, confirmed["document_id"], "合成の訂正理由",
+                                      expected_version=confirmed["version"], actor=world.pharmacist, today=TODAY)
+    with pytest.raises(ValueError, match="not_qualified"):
+        world.save(document, {"guidance_excerpt": ""}, actor=world.clerk)
+    with pytest.raises(ValueError, match="not_qualified"):
+        world.save(document, {"guidance_excerpt": "合成の説明。"}, actor=world.clerk)
+    world.save(document, {"guidance_excerpt": ""})
+    assert world.generate(document)["values"]["guidance"] == original
+
+
 def test_only_a_pharmacist_writes_the_key_message(world):
     visit = world.visit()
     world.record(visit)
