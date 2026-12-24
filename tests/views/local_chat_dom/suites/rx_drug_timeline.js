@@ -18,7 +18,7 @@ function dtLine(position, drug_name, amount, fields = {}) {
     total_quantity: null, total_unit: "", ...fields};
 }
 function dtRx(prescription_id, issued_on, lines, fields = {}) {
-  return {prescription_id, patient_id: 1, issued_on, institution: "合成医院", department: "", prescription_kind: "",
+  return {prescription_id, patient_id: 1, version: 1, issued_on, institution: "合成医院", department: "", prescription_kind: "",
     lines, prep_groups: [], mixes: [], ...fields};
 }
 // Every key the server sends for a bar, so the material has the reply's own shape.
@@ -50,11 +50,36 @@ function dtData(fields = {}) {
         added: true, changes: [], comparison: "ok", compared_with: 11})], {drug_code: "690000012"}),
     ],
     absences: [{absence_id: 1, kind: "hospital", started_on: "2026-08-20", ended_on: "2026-08-25"}],
-    visits: [{visit_id: 7, visit_date: "2026-09-10", kind: "pharmacy.home_visit", status: "done"},
-      {visit_id: 6, visit_date: "2026-08-25", kind: "pharmacy.home_visit", status: "done"},
-      {visit_id: 8, visit_date: "2026-11-01", kind: "pharmacy.home_visit", status: "planned"}],
+    visits: [dtVisit(7, "2026-09-10", "done"), dtVisit(6, "2026-08-25", "done"), dtVisit(8, "2026-11-01", "planned")],
+    inquiries: [], inquiries_more: false, prep_changes: [], prep_state: "ok", causes: [],
     links: [],
     ...fields};
+}
+function dtVisit(visit_id, visit_date, status, fields = {}) {
+  return {visit_id, visit_date, kind: "pharmacy.home_visit", status, version: 1, purposes: [], purpose_note: "", ...fields};
+}
+// An inquiry as the inquiry list returns it (the timeline sends the same entries, so it opens in place).
+function dtInquiry(inquiry_id, sent_at, fields = {}) {
+  return {inquiry_id, patient_id: 1, kind: "inquiry", category: "other", visit_id: null, prescription_id: 12,
+    residual_item_key: null, target_drug: "合成薬A錠", content: "合成の照会", rationale: "合成の検討", to_whom: "合成医",
+    channel: "phone", status: "sent", sent_at, sent_by: 3, answered_at: null, answer: "", answer_source: "",
+    reflected_prescription_id: null, reflected_scope: "", reason: "", version: 2, created_by: 3, created_at: 1796000000,
+    updated_at: 1796000000, reflected_version: null, sender: "合成 薬剤師", visit_date: null, target_voided_at: null,
+    reflected_voided_at: null, current_version: null, ...fields};
+}
+// The marks laid over the bars: purposes, inquiries with their state, a dispensing change and one joined cause.
+function dtMarked(fields = {}) {
+  return dtData({
+    visits: [dtVisit(7, "2026-09-10", "done", {purposes: ["pharmacy.purpose.rx_change", "pharmacy.purpose.leftover"]}),
+      dtVisit(6, "2026-08-25", "done"), dtVisit(8, "2026-11-01", "planned", {purpose_note: "合成のメモ"})],
+    inquiries: [dtInquiry(21, "2026-08-28T10:00"),
+      dtInquiry(22, "2026-09-03T11:00", {kind: "proposal", status: "reflected", answered_at: "2026-09-04T09:00",
+        answer: "合成の回答", answer_source: "合成医に電話", reflected_prescription_id: 12, reflected_version: 1, current_version: 1})],
+    prep_changes: [{kind: "prescription", date: "2026-09-01", prescription_id: 12, text: "一包化 朝", reason: "合成の理由"}],
+    causes: [{cause_id: 31, version: 1, kind: "inquiry", prescription_id: 12, visit_id: null, inquiry_id: 22,
+      created_at: 1797000000, created_by_name: "合成 薬剤師", visit_date: null, visit_status: null, visit_kind: null,
+      visit_purposes: []}],
+    ...fields});
 }
 // The clock is fixed for every harness: the windows and the short dates never depend on the day the check runs.
 const DT_NOW = Date.UTC(2026, 11, 24, 3, 0);
@@ -110,6 +135,14 @@ async function checkDrugTimelineMaterialHasTheServersShape() {
   }
   for (const visit of data.visits) assert.deepEqual(keys(visit), [...SHAPE.visit].sort());
   for (const absence of data.absences) assert.deepEqual(keys(absence), [...SHAPE.absence].sort());
+  const marked = dtMarked();
+  assert.deepEqual(keys(marked), [...SHAPE.top].filter(name => name !== "today" && name !== "history_revision")
+    .concat("today", "history_revision").sort());
+  for (const inquiry of marked.inquiries) assert.deepEqual(keys(inquiry), [...SHAPE.inquiry].sort());
+  for (const cause of marked.causes) assert.deepEqual(keys(cause), [...SHAPE.cause].sort());
+  for (const change of marked.prep_changes) {
+    assert.deepEqual(Object.keys(change).filter(name => !SHAPE.prep_change.includes(name) && !SHAPE.prep_change_optional.includes(name)), []);
+  }
   for (const link of dtJoined().links) assert.deepEqual(keys(link), [...SHAPE.link].sort());
 }
 
@@ -260,7 +293,11 @@ async function checkDrugTimelineDayAndViews() {
     assert.match(content(entries[0]), /合成頓服：この処方元で新しく出た薬/);
     const visits = findAll(entries[0], node => node.tagName === "button" && node.textContent.endsWith("の訪問を開く"));
     assert.deepEqual(visits.map(node => node.textContent), [`${day("2026-08-25")} 実施の訪問を開く`, `${day("2026-09-10")} 実施の訪問を開く`]);
-    assert.ok(!/原因|きっかけ/.test(content(changes)));
+    // Nearness joins nothing: no cause is named until a pharmacist joins one, and without one signed in none is offered.
+    assert.match(content(entries[0]), /きっかけとして結んだ訪問・照会はありません。/);
+    assert.ok(!/原因/.test(content(changes)));
+    assert.ok(!button(changes, "きっかけとして結ぶ"));
+    assert.match(content(changes), /きっかけを結ぶ・外す操作は、薬剤師が常駐ログインして行います。/);
     const compare = find(h.box, node => node.className === "dt-compare");
     assert.match(content(compare), /この処方に記載なし/);
     assert.equal(h.requests.length, 1, "switching views reads nothing more");
@@ -293,7 +330,7 @@ async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
     await print.onclick();
     await settle();
     assert.equal(previews.length, 1, "a changed record stops the print");
-    assert.match(content(h.box), /表示した後に処方・訪問・不在・結んだ薬の記録が変わったため、印刷を止めました。/);
+    assert.match(content(h.box), /表示した後に処方・訪問・不在・照会・調剤方法・結んだ薬・きっかけの記録が変わったため、印刷を止めました。/);
   } finally {
     sandbox.hcPost = originalPost;
     sandbox.showPrintPreview = originalPreview;
@@ -648,6 +685,123 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
   } finally {h.leave();}
 }
 
+const DT_PURPOSES = {"pharmacy.purpose.rx_change": "処方変更後の確認", "pharmacy.purpose.leftover": "残薬の確認と調整"};
+function dtWithPurposes(work) {
+  const model = vm.runInContext("hc", sandbox), meta = model.meta;
+  model.meta = {...meta, purpose_labels: DT_PURPOSES};
+  return work().finally(() => {model.meta = meta;});
+}
+
+async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
+  await dtWithPurposes(async () => {
+    const h = dtHarness([dtMarked()]);
+    const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+    const previews = [];
+    sandbox.hcPost = () => Promise.resolve({timeline: dtMarked(), patient_name: "合成 花子", printed_on: "2026-12-24"});
+    sandbox.showPrintPreview = (title, trigger, ...parts) => {previews.push(parts); return {};};
+    try {
+      button(h.box, "年表を開く").onclick();
+      await settle();
+      const context = findAll(h.box, node => String(node.className).startsWith("dt-visit"));
+      const names = context.map(node => [node.textContent, label(node), node.getAttribute("role")]);
+      assert.deepEqual(names, [
+        ["訪", `実施した訪問 ${day("2026-09-10")}・処方変更後の確認`, "img"],
+        ["訪", `実施した訪問 ${day("2026-08-25")}・目的の記録なし`, "img"],
+        ["予", `予定の訪問 ${day("2026-11-01")}・目的の記録なし`, "img"],
+        ["照", `${day("2026-08-28")} 疑義照会・結果は未確定・合成薬A錠`, "img"],
+        ["提", `${day("2026-09-03")} 処方提案・結果確定（反映）・合成薬A錠`, "img"],
+        ["調", `${day("2026-09-01")} 調剤方法の変更・一包化 朝・理由 合成の理由`, "img"]]);
+      // Told apart by their letters and their border style, not only by colour.
+      assert.ok(context.some(node => String(node.className).includes("dt-inquiry")) && context.some(node => String(node.className).includes("dt-prep")));
+      const events = find(h.box, node => node.className === "dt-events");
+      assert.match(content(events), /実施した訪問・目的 処方変更後の確認、残薬の確認と調整/);
+      assert.match(content(events), /予定の訪問・目的 合成のメモ/);
+      assert.match(content(events), /調剤方法の変更・一包化 朝・理由 合成の理由/);
+      assert.match(content(events), /変化のきっかけ（薬剤師が結んだもの）[\s\S]*の処方 ← .*処方提案・結果確定（反映）.*（結んだ人 合成 薬剤師）/);
+      const text = content(h.box) + context.map(label).join("\n");
+      assert.ok(!/目的なし|中止|AI/.test(text));
+      const legend = find(h.box, node => String(node.className).includes("dt-legend-box"));
+      assert.match(content(legend), /照・提[\s\S]*疑義照会・処方提案[\s\S]*調[\s\S]*調剤方法が変わった日/);
+      const input = find(h.box, node => node.tagName === "input" && node.type === "date");
+      input.value = "2026-09-10";
+      input.onchange();
+      assert.match(content(find(h.box, node => node.className === "dt-day-list")),
+        /この日の訪問・照会・調剤方法の変更[\s\S]*実施した訪問・目的 処方変更後の確認/);
+      marks(h.box).find(node => kind(node, "dt-changed")).onclick();
+      const detail = find(h.box, node => node.className === "dt-detail");
+      assert.match(content(detail), /調剤方法の変更の理由[\s\S]*一包化 朝（理由 合成の理由）[\s\S]*変化のきっかけ[\s\S]*処方提案/);
+      await button(h.box, "印刷").onclick();
+      await settle();
+      const sheet = previews[0][0];
+      assert.match(content(sheet), /訪問・照会・調剤方法の変更[\s\S]*処方変更後の確認[\s\S]*疑義照会・結果は未確定/);
+      assert.match(content(sheet), /照・提/);
+    } finally {
+      sandbox.hcPost = originalPost;
+      sandbox.showPrintPreview = originalPreview;
+      h.leave();
+    }
+  });
+}
+
+async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
+  const saved = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, dtCanLink: sandbox.dtCanLink, setScreen: sandbox.setScreen};
+  const posts = [], reviews = [], screens = [];
+  let accept = false;
+  sandbox.hcPost = (op, body) => {posts.push([op, JSON.parse(JSON.stringify(body))]); return Promise.resolve({record: {}});};
+  sandbox.reviewAction = async options => {reviews.push(options); return accept;};
+  sandbox.setScreen = (name, params) => {screens.push([name, JSON.parse(JSON.stringify(params))]);};
+  sandbox.dtCanLink = () => true;
+  await dtWithPurposes(async () => {
+    const h = dtHarness([dtMarked(), dtMarked(), dtMarked()]);
+    try {
+      button(h.box, "年表を開く").onclick();
+      await settle();
+      const changes = find(h.box, node => node.className === "dt-changes");
+      const entry = findAll(changes, node => node.className === "dt-change")[0];
+      assert.match(content(entry), /近い日の訪問・照会（選んで結ぶまでは、きっかけになりません）/);
+      // The joined inquiry is listed under 「きっかけ」 with who joined it, and is no longer a candidate.
+      const joined = find(entry, node => String(node.className).includes("dt-cause"));
+      assert.match(content(joined), /処方提案・結果確定（反映）.*（結んだ人 合成 薬剤師・/);
+      const candidates = findAll(entry, node => node.className === "dt-candidate");
+      const long = vm.runInContext("longDay", sandbox);
+      assert.deepEqual(candidates.map(node => content(node.firstChild)), [`実施した訪問 ${long("2026-08-25")}・目的の記録なし`,
+        `実施した訪問 ${long("2026-09-10")}・処方変更後の確認`, `${long("2026-08-28")} 疑義照会・結果は未確定・合成薬A錠`]);
+      assert.equal(posts.length, 0, "listing candidates joins nothing");
+      const join = button(candidates[1], "きっかけとして結ぶ");
+      assert.match(join.getAttribute("aria-label"), /処方変更後の確認 をこの処方のきっかけとして結ぶ$/);
+      await join.onclick();
+      await settle();
+      assert.equal(posts.length, 0, "a review that is not accepted joins nothing");
+      accept = true;
+      await join.onclick();
+      await settle();
+      assert.equal(reviews[1].title, "きっかけとして結びますか？");
+      assert.equal(reviews[1].fields[0][0], "患者");
+      assert.deepEqual(posts, [["pharmacy/change-cause.create", {prescription_id: 12, expected_prescription_version: 1,
+        visit_id: 7, expected_target_version: 1}]]);
+      assert.equal(h.requests.length, 2, "the timeline is read again after a join");
+      const after = findAll(find(h.box, node => node.className === "dt-changes"), node => node.className === "dt-change")[0];
+      const inquiry = findAll(after, node => node.className === "dt-candidate")[2];
+      await button(inquiry, "疑義照会を開く").onclick();
+      const opened = find(inquiry, node => node.tagName === "details");
+      assert.ok(opened && opened.open, "an inquiry opens in place");
+      assert.match(content(opened), /合成の照会/);
+      const cause = find(after, node => String(node.className).includes("dt-cause"));
+      await button(cause, "外す").onclick();
+      await settle();
+      assert.equal(reviews[2].title, "きっかけから外しますか？");
+      assert.deepEqual(posts[1], ["pharmacy/change-cause.remove", {id: 31, expected_version: 1}]);
+      assert.equal(h.requests.length, 3);
+      button(findAll(find(h.box, node => node.className === "dt-changes"), node => node.className === "dt-candidate")[1],
+        `${day("2026-09-10")} 実施の訪問を開く`).onclick();
+      assert.deepEqual(screens, [["patients", {patient: 1, tab: "visits", section: {visit: 7, date: "2026-09-10"}}]]);
+    } finally {
+      h.leave();
+      Object.assign(sandbox, saved);
+    }
+  });
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -669,4 +823,6 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineColumnsAndLinesFollowTheIssueDay", checkDrugTimelineColumnsAndLinesFollowTheIssueDay)),
   whenPharmacy(collected("1425 checkDrugTimelineIsHeldUntilReadAfterAChange", checkDrugTimelineIsHeldUntilReadAfterAChange)),
   whenPharmacy(collected("1425 checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen", checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen)),
+  whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
+  whenPharmacy(collected("1425 checkDrugTimelineJoinsACauseOnlyWhenPicked", checkDrugTimelineJoinsACauseOnlyWhenPicked)),
 ];
