@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
 
 if sys.platform != "emscripten":
     raise RuntimeError("This entry point only runs inside the static demo worker.")
@@ -37,6 +38,9 @@ if sqlite3.sqlite_version_info < (3, 43):
 
 # The platform guard, in-memory root and SQLite compatibility must precede board imports.
 import _mcs_path  # noqa: E402, F401
+import homecare_map_files  # noqa: E402
+import homecare_route  # noqa: E402
+import homecare_store  # noqa: E402
 import mcs_local_chat as board  # noqa: E402
 import scenarios  # noqa: E402
 
@@ -80,8 +84,7 @@ class BrowserRequest(board.ChatHandler):
             self._error(405, "bad_request")
 
     def _session(self):
-        return {**super()._session(), "stamps": False, "routes": False, "visit_map": False,
-                "local_ai": False, "summary": False}
+        return {**super()._session(), "stamps": False, "local_ai": False, "summary": False}
 
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
         binary = not (mime.startswith("application/json") or "charset=utf-8" in mime.lower())
@@ -94,6 +97,32 @@ def request(method, target, headers, body):
     return json.dumps(reply.response, ensure_ascii=False)
 
 
+def install_map():
+    """Adopt only the build's verified road database in this tab's disposable ledger."""
+    site = server.map_downloads.files
+    manifest = json.loads(Path("/app/map.json").read_text())
+    key = manifest["digest"][:32]
+    site.directory(create=True)
+    path = site.path(key)
+    Path("/demo/map.sqlite").rename(path)
+    path.chmod(0o400)
+    site.verify({**manifest, "file_id": key})
+    registry = server.homecare_registry
+    db = homecare_store.connect(homecare, registry.modules, migrate=False)
+    try:
+        center = homecare_map_files.office(db, registry)
+        if tuple(manifest["center"]) != center:
+            raise ValueError("unexpected office")
+        now = time.time()
+        db.execute("INSERT INTO visit_map_updates(requested_by,started,finished,radius,office_hash,status,"
+                   "edition,file_id,digest,bytes,lines,arcs) VALUES(?,?,?,?,?,'ready',?,?,?,?,?,?)",
+                   (actor, now, now, manifest["radius"], homecare_map_files.fingerprint(center), manifest["edition"],
+                    key, manifest["digest"], manifest["bytes"], manifest["lines"], manifest["arcs"]))
+    finally:
+        db.close()
+
+
 snapshot = Path("/app/fictional.db")
 homecare, actor, example = scenarios.populate(ROOT, snapshot)
-server = BrowserBoard(snapshot, None, homecare=homecare, modules=["pharmacy"])
+routes = homecare_route.RouteSettings(ROOT / "route-settings.json", server=True)
+server = BrowserBoard(snapshot, None, homecare=homecare, modules=["pharmacy"], route_settings=routes)

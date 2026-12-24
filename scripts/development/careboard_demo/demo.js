@@ -87,6 +87,13 @@ const fetch = (() => {
     worker.onerror = failed;
     worker.onmessage = ({data}) => {
       if (data.stage === "failed") return failed();
+      if (data.stage === "map") {
+        const label = byId("demo-map");
+        label.dataset.ready = String(data.loaded);
+        label.textContent = data.loaded ? "「訪問マップ・ルート」で訪問先の位置を確認"
+          : "道路地図を読み込めませんでした。予定とメモは使えます";
+        return;
+      }
       if (data.stage === "office") {
         status.querySelector("span").textContent = "患者の記録と今日の予定を準備しています…";
         return;

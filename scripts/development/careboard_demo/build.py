@@ -1,6 +1,8 @@
 """Build one static, self-contained care-board demo from the tracked files of a release."""
 import argparse
 import ast
+import csv
+import gzip
 import hashlib
 from io import BytesIO
 import json
@@ -132,6 +134,42 @@ def snapshot_for_demo(folder):
         ledger.close()
 
 
+def map_assets(root, output):
+    """Build a public Kyushu extract once per release, outside the browser."""
+    import homecare_map_builder as builder
+    import homecare_map_source as source
+
+    with (HERE / "kitakyushu.tsv").open(encoding="utf-8") as data:
+        office = next(row for row in csv.DictReader(data, delimiter="\t") if row["role"] == "office")
+    center = (float(office["lon"]), float(office["lat"]))
+    radius = 25
+
+    def progress(stage, *, done=0, size=0):
+        if stage == "verifying" or stage == "downloading" and done == size:
+            print("Kitakyushu map:", stage, size, flush=True)
+
+    regions, edition = source.editions(center, radius, progress)
+    if "kyushu" not in regions:
+        raise ValueError("the office must be in the Kyushu extract")
+
+    def load():
+        # All demo sites are in Kitakyushu. The other shore of the strait is outside the demo.
+        with source.download("kyushu", edition, root, progress) as stream:
+            yield stream
+
+    path = root / "kitakyushu.sqlite"
+    lines, arcs = builder.build(path, center, radius, load, progress)
+    if not arcs:
+        raise ValueError("the published map must contain routable roads")
+    with path.open("rb") as raw:
+        digest = hashlib.file_digest(raw, "sha256").hexdigest()
+        raw.seek(0)
+        with gzip.open(output / "kitakyushu.sqlite.gz", "wb", compresslevel=6) as compressed:
+            shutil.copyfileobj(raw, compressed)
+    return {"edition": edition, "center": center, "radius": radius, "digest": digest,
+            "bytes": path.stat().st_size, "lines": lines, "arcs": arcs}
+
+
 def pack(root, output, cache):
     """Prepare synthetic data with the native publisher. Never give it an installed root."""
     private = root / "empty"
@@ -143,6 +181,7 @@ def pack(root, output, cache):
         raise RuntimeError("the synthetic snapshot could not be published")
     import local_chat_assets
 
+    region = map_assets(root, output)
     with tarfile.open(fileobj=dependency(ENGINE, cache)) as archive:
         for name in ENGINE_FILES:
             (output / name).write_bytes(archive.extractfile("package/" + name).read())
@@ -151,9 +190,10 @@ def pack(root, output, cache):
     with zipfile.ZipFile(output / "office.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=7) as bundle:
         for path in sorted(runtime_files(root)):
             bundle.write(path, path.relative_to(root))
-        for name in ENTRY:
+        for name in (*ENTRY, "kitakyushu.tsv"):
             bundle.write(HERE / name, name)
         bundle.write(snapshot, "fictional.db")
+        bundle.writestr("map.json", json.dumps(region))
         with zipfile.ZipFile(dependency(TIMEZONE, cache)) as tz:
             for name in tz.namelist():
                 if name in ("tzdata/__init__.py", "tzdata/zoneinfo/__init__.py", "tzdata/zoneinfo/Asia/__init__.py",
@@ -163,7 +203,7 @@ def pack(root, output, cache):
     for name in ("workspace.js", "workspace.css"):
         (output / name).write_bytes(assets[name][0])
     shutil.copyfile(local_chat_assets.ASSETS / "mcs-reactions.png", output / "mcs-reactions.png")
-    return assets[""][0].decode()
+    return assets[""][0].decode(), region
 
 
 def insert(page, marker, replacement):
@@ -207,9 +247,10 @@ def main():
         sha = release(root, args.tag)
         stage = root / "site"
         stage.mkdir()
-        page = pack(root, stage, cache)
+        page, region = pack(root, stage, cache)
         render(page, stage, args.tag)
-        (stage / "version.json").write_text(json.dumps({"tag": args.tag, "commit": sha}) + "\n")
+        manifest = {"tag": args.tag, "commit": sha, "map": region}
+        (stage / "version.json").write_text(json.dumps(manifest) + "\n")
         shutil.copytree(stage, output)
 
 

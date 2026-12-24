@@ -1,6 +1,20 @@
 ケアボード 体験版
 このサイトで、架空のデータを使った画面操作を試せます。
-実際の業務や診療には使用できません。ソフトウェアの再配布や再利用を許諾するものではありません。
+実際の業務や診療には使用できません。薬局、施設、人物、処方は架空で、北九州市と各公共施設はこの体験版に関与していません。
+ケアボード本体の再配布や再利用を許諾するものではありません。以下のデータとソフトウェアにはそれぞれのライセンスが適用されます。
+
+デモ薬局と訪問先の所在地・座標
+北九州市「公共施設一覧」（CC BY）から小倉北区役所と市民センターの位置を抽出し、住所・郵便番号を市の一覧に合わせて加工しました。座標は施設の代表点です。
+https://data.bodik.jp/dataset/401005_public_facility
+https://www.city.kitakyushu.lg.jp/contents/924_01742.html
+https://www.city.kitakyushu.lg.jp/contents/924_01394.html
+
+訪問マップ　© OpenStreetMap contributors
+Geofabrik の九州地方のデータから薬局の半径25km内の道路・鉄道・水路と経路計算用のデータを抽出しました。
+加工後のデータベース（同じフォルダーの kitakyushu.sqlite.gz）と、道路データから選んだ仮の出発点・乗降地点（office.zip 内の kitakyushu.tsv の stop_lat・stop_lon）を ODbL 1.0 で提供します。地図の版は version.json に記載しています。実際の駐車場所や入口を示すものではありません。
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+https://download.geofabrik.de/asia/japan/kyushu.html
 
 Pyodide 314.0.8 (MPL-2.0), unmodified runtime and source
 https://github.com/pyodide/pyodide/tree/314.0.8

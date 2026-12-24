@@ -89,6 +89,8 @@ body:has(#demo-welcome[open]) { overflow: hidden; }
 }
 .demo-notice strong { color: var(--ink-2); }
 .demo-notice a { color: var(--accent-ink); text-decoration: underline; width: fit-content; }
+.demo-notice summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; }
+.demo-notice details p { margin-block: 4px; }
 #demo-status { min-height: 46px; margin-top: 18px; color: var(--ink-2); font-size: .8125rem; }
 #demo-status progress { display: block; width: 100%; height: 7px; margin: 0 0 8px; accent-color: var(--accent); }
 #demo-open, #demo-retry, #demo-confirm button {

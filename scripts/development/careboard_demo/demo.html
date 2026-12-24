@@ -9,8 +9,8 @@
     <span>ケアボード</span><span class="demo-version">体験版 {{version}}</span>
     <button id="demo-close" type="button" aria-label="閉じる" hidden>×</button>
   </div>
-  <h1 id="demo-title" tabindex="-1" autofocus>架空の薬局で試してみる</h1>
-  <p>患者12人、施設2件、職員3人の事業所です。<br>薬剤師として、気になる操作から始められます。</p>
+  <h1 id="demo-title" tabindex="-1" autofocus>北九州のデモ薬局を試す</h1>
+  <p>全7区・患者100人・施設3件・処方300件<br>薬剤師として、気になる操作から始められます。</p>
   <div class="demo-start" id="demo-start" aria-busy="true">
     <button data-path="patient" type="button" disabled>
       <svg aria-hidden="true" class="icon"><use href="#i-patients"/></svg>
@@ -24,7 +24,7 @@
     </button>
     <button data-path="visit" type="button" disabled>
       <svg aria-hidden="true" class="icon"><use href="#i-visits"/></svg>
-      <span><strong>今日の訪問予定を見る</strong><span>訪問先と担当を確認して、メモを保存</span></span>
+      <span><strong>訪問予定と地図を見る</strong><span id="demo-map" role="status">訪問先と道路の地図を準備しています…</span></span>
     </button>
   </div>
   <div id="demo-status" role="status">
@@ -35,7 +35,11 @@
   <button id="demo-retry" type="button" hidden>再読み込み</button>
   <div class="demo-notice">
     <strong>実際の氏名や連絡先は入力しないでください。</strong>
-    <span>入力はこの画面の中だけに保存され、再読み込みで消えます。実際のMCSへの送信や外部サービスとの連携はできません。</span>
+    <span>入力はこのタブにだけ残り、再読み込みで消えます。実際のMCSとは連携しません。</span>
+    <details>
+      <summary>デモ薬局の所在地と地図について</summary>
+      <p>〒803-8510 北九州市小倉北区大手町1番1号（小倉北区役所）。住所は公共施設の所在地です。薬局、患者、施設、処方はすべて架空です。車の出発点と乗降地点は体験用の仮設定です。実際の訪問には使わないでください。</p>
+    </details>
     <a href="NOTICE.txt" target="_blank" rel="noopener noreferrer">使用ソフトウェアと出典</a>
   </div>
 </dialog>
