@@ -58,6 +58,7 @@ import homecare_check_results
 import homecare_checks
 import homecare_devices
 import homecare_audio_routes as audio_routes
+import homecare_transcript_routes as transcript_routes
 import homecare_document_routes as document_routes
 import homecare_duties
 import homecare_external_visits as external
@@ -828,7 +829,14 @@ def _read_sheet_brief(db, params, ctx):
 
 def _read_meta(db, params, ctx):
     ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
+    open_documents = []
+    for module in ctx.registry.modules:
+        for kind in dict.fromkeys(schema.kind for schema in module.documents):
+            key = module.document_open_settings.get(kind)
+            if key is None or homecare_settings.stored_value(db, module.settings, key) is True:
+                open_documents.append(kind)
     return {**ctx.registry.describe(),
+            **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
@@ -1370,6 +1378,10 @@ READS = {
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
     "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
     "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
+    # 会話の文字は同意の取消し・音声の削除の後も読める。音は選んだ発言の中だけで、サインインした職員だけ。
+    "transcript": homecare_registry.read(transcript_routes.read_transcript, subject="patient"),
+    "transcript-segments": homecare_registry.read(transcript_routes.read_segments, subject="patient"),
+    "audio-clip": homecare_registry.read(transcript_routes.read_clip, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1614,6 +1626,7 @@ _WRITE_ROW_REFS = {
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
     "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
+    "audio.transcribe": _AUDIO_VISIT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
                                     "document_provisions.provision_id", False),),
 }
@@ -2840,10 +2853,13 @@ WRITES = {
     "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
                                                     level="nonclinical_write"),
     # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
+    # 足せない片は区間を「欠けあり」で閉じてから断るので、片は外側の取引で包まない（包むと閉じたことも巻き戻る）。
     "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft"),
-    "audio.piece": homecare_registry.write(audio_routes.write_piece, level="clinical_draft"),
+    "audio.piece": homecare_registry.write(audio_routes.write_piece, transactional=False, level="clinical_draft"),
     "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
     "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
+    # 文字にできなかった録音を、人の頼みでもう一度だけ待ち行列へ戻す（止めると同じ段階）。
+    "audio.transcribe": homecare_registry.write(transcript_routes.write_transcribe, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),

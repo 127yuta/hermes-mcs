@@ -1,0 +1,169 @@
+"""完全合成の院外処方箋で版・連結・患者照合・下書きへの転記範囲を確かめる。"""
+from dataclasses import replace
+from functools import reduce
+import json
+from operator import xor
+
+import pytest
+
+import pharmacy_jahis as jahis
+import pharmacy_jahis_rx as paper
+import pharmacy_read_draft as draft
+import pharmacy_techo as techo
+from techo_testkit import encode, example
+
+PATIENT = {"name": "合成 空", "birth_date": "1998-08-17"}
+KNOWN = {"690000001": {"name": "合成薬A錠", "unit": "錠", "form_code": "1", "generic_name": "合成成分A", "generic": False}}
+HEAD = ["JAHIS11", "1,1,9100003,12,合成診療所", "2,,合成住所", "3,000-000-0022,,",
+        "4,1,,合成科", "5,,,合成 医師", "11,,合成 空,", "12,2", "13,4100817",
+        "22,99989898", "23,TESTPOLICY,TESTID,1,01", "27,99000004,9988991", "51,5081217"]
+RP = ["101,1,1,,8", "111,1,1,,１日２回朝夕食後　服用,2", "201,1,1,1,2,690000001,,2,1,錠"]
+
+
+def raw(rows=None):
+    return ("\r\n".join(HEAD + RP if rows is None else rows) + "\r\n\x1a").encode("shift_jis")
+
+
+def build(data, patient=PATIENT):
+    return paper.build(paper.parse_rx(data), patient, KNOWN, {})
+
+
+def test_same_record_numbers_are_format_specific():
+    book = encode(example())
+    assert jahis.identify(book) == "techo"
+    assert jahis.identify(raw()) == "rx"
+    assert jahis.identify(b"other") is None
+    document, = techo.assemble([techo.read_part(book)])["documents"]
+    old, = techo.parse(document)["prescriptions"]
+    assert old["institution"]["name"] == "合成医療法人 合成病院"  # 51
+    with pytest.raises(techo.TechoError, match="not_techo"):
+        techo.read_part(raw())
+    with pytest.raises(jahis.JahisError, match="not_rx"):
+        paper.parse_rx(book)
+    result = build(raw())
+    assert result["patient"] == "match" and result["blocked"] is None
+    item, = result["drafts"]
+    assert item["dispensed_on"] is None and item["blocked"] is None
+    assert item["checks"][0] == {"kind": "issued_on", "issued_on": "2026-12-17"}
+    record = item["record"]
+    assert record["issued_on"] == "2026-12-17" and record["institution"] == "合成診療所"
+    assert record["department"] == "合成科" and record["prescriber"] == "合成 医師"
+    line, = record["lines"]
+    assert line["days"] == 8 and line["usage"] == "１日２回朝夕食後　服用"
+    assert line["drug_name"] == "合成薬A錠" and line["dosage"]["amount"] == "2"
+
+
+def test_unused_fields_do_not_even_change_the_digest():
+    rows = HEAD + ["61,,合成住所,000-000-0022", "81,1,,TESTPOLICY"] + RP
+    data = raw(rows)
+    parsed = paper.parse_rx(data)
+    other = data.replace(b"99989898", b"99000000").replace(b"TESTPOLICY", b"TESTOTHER").replace(b"12,2", b"12,1")
+    assert parsed == paper.parse_rx(other)
+    text = json.dumps([parsed, build(data)], ensure_ascii=False)
+    for marker in ("99989898", "TESTPOLICY", "TESTID", "99000004", "9988991", "合成住所", "000-000-0022", "sex"):
+        assert marker not in text
+    assert "合成 空" not in json.dumps(build(data), ensure_ascii=False)
+
+
+def test_qr_join_precedes_decoding_and_never_guesses_order():
+    data = raw()
+    cut = data.index("空".encode("shift_jis")) + 1
+    parity = reduce(xor, data, 0)
+    a, b = paper.Part(data[:cut], 0, 2, parity), paper.Part(data[cut:], 1, 2, parity)
+    assert paper.parse_rx([b, a, a]) == paper.parse_rx(data)
+    for bad in ([a], [a.raw, b.raw], [a, replace(b, total=3)], [a, replace(b, parity=parity ^ 1)],
+                [a, replace(b, raw=b.raw + b"x")], [a, b, replace(b, raw=b"x")],
+                [a, replace(b, raw=encode(example()))], [replace(a, index=-1), b]):
+        with pytest.raises(jahis.JahisError):
+            paper.parse_rx(bad)
+
+
+@pytest.mark.parametrize("key,value", [("name", "合成 海"), ("birth_date", "1998-08-18")])
+def test_patient_mismatch_blocks_before_drafting(key, value):
+    result = build(raw(), {**PATIENT, key: value})
+    assert result["blocked"] == "patient_mismatch" and result["drafts"] == []
+
+
+@pytest.mark.parametrize("birth", ["1998", "41008", "199808"])
+def test_partial_birth_is_not_a_mismatch_or_a_match(birth):
+    result = build(raw().replace(b"4100817", birth.encode()))
+    assert result["patient"] == "unknown"
+    assert {"kind": "patient"} in result["drafts"][0]["checks"]
+
+
+def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
+    data = raw(HEAD + ["63,2,1", "81,1,1,合成の指示", RP[0], "102,1,3,8", RP[1], "181,1,1,4,合成の指示,,",
+                       RP[2], "281,1,1,1,1,合成の指示,", "101,2,2,,4", "102,2,2,4", "111,2,1,,合成の用法,",
+                       "201,2,1,1,2,690000002,合成薬B,0.5,2,g"])
+    item, = build(data)["drafts"]
+    first, second = item["record"]["lines"]
+    assert first["days"] == 8 and second["times"] == 4
+    assert second["usage"] == second["drug_name"] == second["drug_code"] == ""
+    assert second["dosage"]["potency"] == "" and not first["comment"]
+    assert "prep_groups" not in item["record"]
+    instructions = {(c.get("rp"), c.get("line")): c["read"] for c in item["checks"] if c["kind"] == "instruction"}
+    assert "一包化" in instructions[None, None] and "粉砕" in instructions[1, None]
+    assert "今回3" in instructions[1, None] and "一包化" in instructions[None, 1]
+    assert {"kind": "potency", "line": 2} in item["checks"]
+    assert any(c["kind"] == "drug" and c["line"] == 2 for c in item["checks"])
+
+
+@pytest.mark.parametrize("missing", [1, 5, 11, 12, 13, 22, 23, 51, 101, 111, 201])
+def test_required_records(missing):
+    with pytest.raises(jahis.JahisError):
+        paper.parse_rx(raw([line for line in HEAD + RP if not line.startswith(str(missing) + ",")]))
+
+
+def test_encoding_version_order_and_conflicting_flags_are_refused():
+    data = raw()
+    for bad in (data.replace(b"JAHIS11", b"JAHIS10"), data[:-1], data.replace(b"\r\n", b"\n"),
+                data.replace(b"TESTID", b"\xff"), data.replace(b"5081217", b"5080230"),
+                raw(HEAD + [RP[1], RP[0], RP[2]]), raw(HEAD + ["63,2,3"] + RP),
+                raw(HEAD + ["63,2,1"] + RP), raw(HEAD + [RP[0], "102,1,1,8"] + RP[1:]),
+                raw(HEAD + ["63,2,1", RP[0], "102,1,3,7"] + RP[1:]),
+                data.replace(b"201,1,1,1,", b"201,1,1,2,"), data.replace(b"111,1,", b"111,2,"),
+                raw(HEAD + RP + ["241,1,1,1,3"]), raw(HEAD + RP + ["281,1,1,1,7,合成,"])):
+        with pytest.raises(jahis.JahisError) as caught:
+            paper.parse_rx(bad)
+        assert str(caught.value) in ("malformed", "unsupported_version", "encoding")
+
+
+def test_kanji_mismatch_overrides_matching_kana_and_birth():
+    data = raw([row if not row.startswith("11,") else "11,,合成 空,ｺﾞｳｾｲ ｿﾗ" for row in HEAD + RP])
+    assert build(data, {**PATIENT, "name": "合成 宙", "kana": "ゴウセイ ソラ"})["blocked"] == "patient_mismatch"
+    assert {"kind": "patient"} in build(data, {"name": "合成 空"})["drafts"][0]["checks"]
+
+
+def test_same_code_different_strength_is_not_selected():
+    data = raw(HEAD + RP[:2] + ["201,1,1,1,2,690000001,合成薬A錠10mg,2,1,錠",
+                               "201,1,2,1,2,690000001,合成薬A錠５ｍｇ,1,1,錠"])
+    known = {"690000001": {**KNOWN["690000001"], "name": "合成薬A錠5mg"}}
+    item, = paper.build(paper.parse_rx(data), PATIENT, known, {})["drafts"]
+    a, b = item["record"]["lines"]
+    assert not a["drug_name"] and not a["drug_code"] and "selection_digest" not in a
+    assert b["drug_code"] == "690000001" and b["selection_digest"]
+    check, = [c for c in item["checks"] if c["kind"] == "drug_conflict"]
+    assert (check["line"], check["read"], check["master"]) == (1, "合成薬A錠10mg", "合成薬A錠5mg")
+
+
+def test_material_and_unresolved_quantity_are_not_filled():
+    data = raw(HEAD + ["101,1,6,,5", "111,1,1,,合成用法,", "201,1,1,2,2,690000001,合成材料,1,1,本"])
+    assert not draft.receipt_codes(paper.parse_rx(data))
+    item, = build(data)["drafts"]
+    assert {"kind": "quantity", "rp": 1, "read": "5"} in item["checks"]
+    assert not item["record"]["lines"][0]["drug_name"]
+
+
+@pytest.mark.parametrize("old,new", [("5081217", "5010430"), ("5081217", "4320101"),
+                                     ("9100003,12", "9100003,99"), ("朝夕食後", "合" * 51),
+                                     ("111,1,1,", "111,1,0,"), ("2,1,錠", "2,3,錠"),
+                                     ("101,1,1,,8", "101,1,1,,1000")])
+def test_bounds_and_era_transitions(old, new):
+    with pytest.raises(jahis.JahisError):
+        paper.parse_rx(raw().replace(old.encode("shift_jis"), new.encode("shift_jis")))
+
+
+def test_reduction_and_information_is_not_the_legacy_information_flag():
+    data = raw(HEAD + ["62,2"] + RP)
+    assert paper.parse_rx(data)["prescriptions"][0]["residual_instruction"] == "reduce_inform"
+    assert any("減量した上で" in c.get("read", "") for c in build(data)["drafts"][0]["checks"])

@@ -97,7 +97,7 @@ const documentReview = (() => {
   }
 
   async function bundle(versions, read, print, prepare) {
-    const describe = v => [documentTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
+    const describe = v => [documentPaperTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
     async function partition() {
       const results = await Promise.all(versions.map(v => readCheck(v, read)));
       const keep = [], separate = [];
@@ -125,5 +125,5 @@ const documentReview = (() => {
     };
     return request;
   }
-  return {single, bundle};
+  return {single, bundle, readCheck, details};
 })();

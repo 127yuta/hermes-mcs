@@ -72,9 +72,54 @@ def test_the_text_lists_every_filled_field_with_its_name_and_no_empty_one(world)
         "患者名 合成 花子", "訪問日 2026-12-01　薬剤師 合成 一郎",
         "服用の状況: 朝の飲み忘れが2回", "残薬の状況: 残薬なし　合成の錠剤が3日分",
         "今後の留意点: 次回は合成の点を確かめる", "患者個別の確認結果: 合成の確認結果"])
+    # The review shows the very items of the text, from the same read as its digest.
+    assert shown["review"] == {"header": [["患者名", "合成 花子"], ["訪問日", "2026-12-01"], ["薬剤師", "合成 一郎"]],
+                               "fields": [["服用の状況", "朝の飲み忘れが2回"], ["残薬の状況", "残薬なし　合成の錠剤が3日分"],
+                                          ["今後の留意点", "次回は合成の点を確かめる"], ["患者個別の確認結果", "合成の確認結果"]]}
+    assert chart_copy.text_digest(copied["text"]) == shown["digest"]
     # Every number and day in the text comes from the record; nothing is shortened or inferred.
     for value in (*FILLED.values(), "2026-12-01"):
         assert value in copied["text"]
+
+
+def test_a_staff_member_without_a_pharmacist_qualification_is_named_the_visit_staff(world):
+    db, pharmacist, pid, _record = world
+    clerk = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": ["core.clerk"]},
+                                    actor=pharmacist, registry=REGISTRY)["staff_id"]
+    visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": clerk, "kind": "pharmacy.delivery",
+                                                  "visit_date": "2026-12-02", "start_time": "11:00", "status": "planned"},
+                                   actor=pharmacist)
+    with homecare_store.transaction(db):
+        record = records_reports.create_tx(db, {"visit_id": visit["visit_id"], "patient_id": pid,
+                                                "patient_specific": "合成の確認結果"}, actor=clerk)
+    record = confirm(db, pharmacist, record)
+    shown = read(db, record["record_id"])
+    assert shown["review"]["header"] == [["患者名", "合成 花子"], ["訪問日", "2026-12-02"], ["担当", "合成 事務"],
+                                         ["確定した薬剤師", "合成 一郎"]]
+    copied = write(db, pharmacist, "chart-copy.text", id=record["record_id"], expected_version=record["version"],
+                   expected_digest=shown["digest"])["record"]
+    assert copied["text"].splitlines()[:3] == ["患者名 合成 花子", "訪問日 2026-12-02　担当 合成 事務", "確定した薬剤師 合成 一郎"]
+
+
+def test_a_choice_field_is_written_with_its_shown_name_and_an_unchosen_one_is_left_out(world):
+    db, actor, pid, _record = world
+    visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                  "visit_date": "2026-12-03", "start_time": "10:00", "status": "done"},
+                                   actor=actor)
+    with homecare_store.transaction(db):
+        record = records_reports.create_tx(db, {"visit_id": visit["visit_id"], "patient_id": pid,
+                                                "patient_specific": "合成の確認結果", "adverse_event": "yes"},
+                                           actor=actor)
+    record = confirm(db, actor, record)
+    shown = read(db, record["record_id"])
+    fields = dict(map(tuple, shown["review"]["fields"]))
+    assert fields[records_reports.LABELS["adverse_event"]] == records_reports.RECORD_CHOICES["adverse_event"]["yes"]
+    assert records_reports.LABELS["leftover_adjustment"] not in fields, "an unchosen choice is not written"
+    copied = write(db, actor, "chart-copy.text", id=record["record_id"], expected_version=record["version"],
+                   expected_digest=shown["digest"])["record"]
+    assert f'{records_reports.LABELS["adverse_event"]}: あり' in copied["text"].splitlines()
+    for code in ("yes", "needed", "not_needed", "unknown"):
+        assert code not in copied["text"]
 
 
 def test_every_record_field_has_a_name_for_the_text():
@@ -145,6 +190,7 @@ def test_a_mark_is_one_per_record_and_shows_when_the_record_changed_after_it(wor
                                                reason="合成の理由", expected_version=record["version"], actor=actor)
     after = read(db, record["record_id"])
     assert after["mark"] == marked and after["changed"] is True and after["version"] == corrected["version"]
+    assert after["corrected"] is True and after["text_changed"] is True
     # Marking the corrected content replaces what counts as the mark; the earlier row stays.
     fresh = write(db, actor, "chart-copy.mark", id=record["record_id"], expected_version=corrected["version"],
                   expected_digest=after["digest"])["record"]
@@ -197,3 +243,45 @@ def test_a_write_without_a_staff_member_is_refused(world):
     with pytest.raises(ValueError, match="actor_required"):
         write(db, None, "chart-copy.text", id=record["record_id"], expected_version=record["version"], expected_digest=digest)
     assert outputs(db) == []
+
+
+def test_a_correction_and_a_changed_name_are_told_apart(world):
+    db, actor, pid, record = world
+    record = confirm(db, actor, record)
+    digest = read(db, record["record_id"])["digest"]
+    write(db, actor, "chart-copy.mark", id=record["record_id"], expected_version=record["version"], expected_digest=digest)
+    # The patient's name changes; the record keeps its version, the text does not.
+    homecare_records.update(db, "patient", pid, {"name": "合成 春子"}, expected_version=1, actor=actor, registry=REGISTRY)
+    moved = read(db, record["record_id"])
+    assert moved["review"]["header"][0] == ["患者名", "合成 春子"]
+    assert (moved["corrected"], moved["text_changed"], moved["changed"]) == (False, True, True)
+    # A copy marked before the change is refused: the pharmacist copies the new text again.
+    with pytest.raises(Conflict, match="version_conflict"):
+        write(db, actor, "chart-copy.mark", id=record["record_id"], expected_version=record["version"],
+              expected_digest=digest)
+    homecare_records.update(db, "patient", pid, {"name": "合成 花子"}, expected_version=2, actor=actor, registry=REGISTRY)
+    # A correction that comes back to the same text still says the record was corrected.
+    with homecare_store.transaction(db):
+        changed = records_reports.correct_tx(db, record["record_id"],
+                                             {**FILLED, "leftover_none": True, "points": "合成の訂正"},
+                                             reason="合成の理由", expected_version=record["version"], actor=actor)
+    with homecare_store.transaction(db):
+        records_reports.correct_tx(db, record["record_id"], {**FILLED, "leftover_none": True}, reason="合成の理由",
+                                   expected_version=changed["version"], actor=actor)
+    back = read(db, record["record_id"])
+    assert (back["corrected"], back["text_changed"], back["changed"]) == (True, False, True)
+
+
+def test_reversing_the_latest_mark_brings_back_the_one_before(world):
+    db, actor, pid, record = world
+    record = confirm(db, actor, record)
+    first = write(db, actor, "chart-copy.mark", id=record["record_id"], expected_version=record["version"],
+                  expected_digest=read(db, record["record_id"])["digest"])["record"]
+    with homecare_store.transaction(db):
+        corrected = records_reports.correct_tx(db, record["record_id"], {**FILLED, "points": "合成の訂正"},
+                                               reason="合成の理由", expected_version=record["version"], actor=actor)
+    latest = write(db, actor, "chart-copy.mark", id=record["record_id"], expected_version=corrected["version"],
+                   expected_digest=read(db, record["record_id"])["digest"])["record"]
+    write(db, actor, "chart-copy.reverse", id=latest["copy_id"])
+    shown = read(db, record["record_id"])
+    assert shown["mark"] == first and shown["corrected"] is True

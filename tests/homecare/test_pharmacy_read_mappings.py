@@ -36,9 +36,12 @@ def people(db):
     return {"admin": admin, "clerk": one("合成 事務", ["core.clerk"]), "other": one("合成 その他", ["core.other"])}
 
 
-def remember(db, text, code, actor):
+def remember(db, text, code, actor, *, version=None, edition=None):
+    """``version`` は確かめた時の行の版。省けば今の版を使う（同じ人が続けて選んだ場合）。"""
     with transaction(db):
-        return mappings.remember_tx(db, text, code, actor=actor)
+        seen = mappings.versions(db, [text]).get(text) if version is None else version
+        return mappings.remember_tx(db, text, code, actor=actor, expected_version=seen,
+                                    edition=master.EDITION if edition is None else edition)
 
 
 def audits(db):
@@ -52,7 +55,7 @@ def test_a_chosen_usage_applies_to_the_same_text_next_time(db, people):
     outcome, mapping_id = remember(db, TEXT, TWICE, people["clerk"])
     assert outcome == "added"
     assert mappings.applicable(db, [TEXT, "【分３ 毎食後服用】", ""]) == {
-        TEXT: {"mapping_id": mapping_id, "code": TWICE, "name": master.get(TWICE)["name"]}}
+        TEXT: {"mapping_id": mapping_id, "code": TWICE, "name": master.get(TWICE)["name"], "version": 1}}
     # 文字が少しでも違えば当てない（表記の揺れから推定しない）
     assert mappings.applicable(db, ["【分２ 朝夕食後服用】 ", "【分2 朝夕食後服用】"]) == {}
     assert remember(db, TEXT, TWICE, people["clerk"]) == ("unchanged", mapping_id)
@@ -108,14 +111,15 @@ def test_only_a_listed_official_usage_for_a_plain_text_is_remembered(db, people,
 
 def test_remembering_only_happens_inside_the_registration_transaction(db, people):
     with pytest.raises(RuntimeError):
-        mappings.remember_tx(db, TEXT, TWICE, actor=people["clerk"])
+        mappings.remember_tx(db, TEXT, TWICE, actor=people["clerk"], expected_version=None, edition=master.EDITION)
     assert mappings.listing(db)["items"] == []
 
 
 def test_a_failed_registration_leaves_no_mapping(db, people):
     with pytest.raises(ZeroDivisionError):
         with transaction(db):
-            mappings.remember_tx(db, TEXT, TWICE, actor=people["clerk"])
+            mappings.remember_tx(db, TEXT, TWICE, actor=people["clerk"], expected_version=None,
+                                 edition=master.EDITION)
             1 / 0
     assert mappings.listing(db)["items"] == [] and audits(db) == []
 
@@ -141,3 +145,29 @@ def test_the_list_and_removal_are_for_the_whole_office_only(db, people):
     body = {"id": mapping_id, "expected_version": 1}
     removed = pharmacy_api.write(db, "read-mapping.remove", body, actor=people["clerk"], registry=REGISTRY)
     assert removed["record"]["removed_at"] is not None
+
+
+def test_a_change_made_after_checking_is_not_overwritten(db, people):
+    # 確かめた時には行が無かったが、その間にほかの人が覚えた
+    _, mapping_id = remember(db, TEXT, TWICE, people["admin"])
+    with pytest.raises(Conflict):
+        with transaction(db):
+            mappings.remember_tx(db, TEXT, THRICE, actor=people["clerk"], expected_version=None, edition=master.EDITION)
+    # 確かめた後にほかの人が変えた
+    with pytest.raises(Conflict):
+        remember(db, TEXT, THRICE, people["clerk"], version=0)
+    # ほかの人が外した後に、外す前の版で選び直しても戻さない
+    mappings.remove(db, mapping_id, expected_version=1, actor=people["clerk"])
+    with pytest.raises(Conflict):
+        remember(db, TEXT, THRICE, people["clerk"], version=1)
+    # 外した後の版を見て選び直すのは通る
+    assert remember(db, TEXT, THRICE, people["clerk"], version=2) == ("changed", mapping_id)
+    assert mappings.applicable(db, [TEXT])[TEXT] == {"mapping_id": mapping_id, "code": THRICE,
+                                                    "name": master.get(THRICE)["name"], "version": 3}
+    assert mappings.versions(db, [TEXT, "【分３ 毎食後服用】"]) == {TEXT: 3}
+
+
+def test_a_choice_made_on_another_master_edition_is_not_remembered(db, people):
+    with pytest.raises(Conflict):
+        remember(db, TEXT, TWICE, people["clerk"], edition="19990101")
+    assert mappings.listing(db)["items"] == []

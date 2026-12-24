@@ -184,6 +184,10 @@ function rxDefaultForm(patientId, latest, source, reload) {
   return form;
 }
 
+function rxPrepWarning(count) {
+  return el("p", `読み取れない処方が${count}件あるため、その前後の調剤方法の変更は示せません。`, "state-note");
+}
+
 function rxDefaultsSection(patientId, current, readPart) {
   return registerSection("いつもの調剤方法", async (box, reload) => {
     try {
@@ -218,7 +222,8 @@ function rxDefaultsSection(patientId, current, readPart) {
           if (!current() || !history.isConnected) return;
           events.replaceChildren(...result.items.map(item => el("p", [item.date,
             item.kind === "default" ? "いつもの調剤方法" : "処方", item.text, item.reason].join("　"))));
-          if (!result.items.length) events.textContent = "変更の記録はありません。";
+          if (result.unreadable) events.prepend(rxPrepWarning(result.unreadable));
+          else if (!result.items.length) events.textContent = "変更の記録はありません。";
         } catch (error) {events.replaceChildren(readProblem("変更の履歴を読めませんでした。", error, history.ontoggle));}
       };
       box.replaceChildren(...nodes, history);

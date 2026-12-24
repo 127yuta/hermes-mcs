@@ -576,11 +576,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (unreadable?.length) form.prepend(el("p",
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
 
+  let read = options.read ? rxReadReview(form, options.read, () => changed()) : null;
+  if (read) {
+    main.insertBefore(read.panel, grid.legend);
+    save.textContent = "内容を確認";
+  }
   const reset = guardForm(form, "処方");
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
-  const snapshot = () => JSON.stringify(values());
+  const snapshot = (input = values()) => JSON.stringify(read ? [input, read.request()] : input);
   const markUnsaved = () => {
     if (!ready) return;
     if (!draft && form.dataset.unsaved === "true") return;
@@ -594,12 +599,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let busy = false, blocked = false, pending = null;
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
-    const count = held();
+    const count = held(), remaining = read?.remaining() || 0;
     nextText.textContent = blocked && !pending ? "入力はこの画面に残しています。ここからは再登録できません。" :
+      remaining ? `「確かめる所」に未確認の項目が${remaining}件あります。` :
       count ? `要確認 ${count}行を直すか、このまま使うを選んでください。` :
       "";
     nextText.hidden = !nextText.textContent;
-    save.disabled = busy || blocked || count > 0;
+    save.disabled = busy || blocked || count > 0 || remaining > 0;
     save.hidden = !resend.hidden;
     resend.disabled = busy;
     toInputs.disabled = busy || blocked;
@@ -647,6 +653,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const values = plan => ({...formValues(form, RX_FORM), ...grid.collect(plan)});
   const asRequest = input => current ? {id: current.prescription_id, expected_version: current.version, values: input} : {
     values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
+    ...(read ? {read: read.request()} : {}),
     ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
     ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
   };
@@ -693,7 +700,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const preview = async () => {
     const turn = ++previewTurn;
     if (busy) return;
-    if (rxProblems(form).length) {
+    if (read?.remaining() || rxProblems(form).length) {
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
     }
@@ -739,6 +746,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const target = event?.target;
     if (!event.isComposing) startNext(target);
     if (target?.closest?.(".rx-grid-scroll")) changed(true);
+    else if (read) refreshNext();
   });
 
   // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
@@ -802,8 +810,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A continuation can still be loading its source list when a manual registration finishes.
   // The same form is now an editor. Never start a copy into a saved or saving record.
   let doReading = false;
-  const canCopy = () => !doReading && !busy && !current && form.isConnected;
-  const defaults = current ? null : rxDefaultBar(grid, patientId, () => canCopy() && !blocked, () => edits);
+  const canCopy = () => !read && !doReading && !busy && !current && form.isConnected;
+  const defaults = current || read ? null : rxDefaultBar(grid, patientId, () => canCopy() && !blocked, () => edits);
   if (defaults) main.insertBefore(defaults, grid.legend);
   const showStarts = () => {
     const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
@@ -1182,7 +1190,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     message.append(retry);
   }
   const submit = async () => {
-    if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
+    if (read && !busy && !blocked) refreshNext();
+    if (busy || save.disabled) {if (held() || read) message.textContent = nextText.textContent; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     const active = rxConflictScope(form, patientId);
@@ -1202,15 +1211,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
       if (!stillReviewing()) {message.textContent = "患者情報か操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
+      if (read?.remaining()) {lock(false); return;}
       if (problems.show(rxProblems(form))) {lock(false); return;}
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = null;
       previewTurn++;
       const plan = grid.mixPlan();
       input = values(plan);
-      const before = JSON.stringify(input);
+      const before = snapshot(input);
       const checked = await inspect(input);
-      if (!stillReviewing() || before !== JSON.stringify(values())) {
+      if (!stillReviewing() || read?.remaining() || before !== snapshot()) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
@@ -1221,6 +1231,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const details = [identity(), ...form.allergyFields(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
+      if (read) {
+        const accepted = read.request();
+        details.push(["調剤日", options.read.dispensed_on], ["交付日", input.issued_on]);
+        if (checked.duplicate) details.push(["重複の確認", "同じ内容の処方が既にあります。交付日 " + checked.duplicate.issued_on]);
+        if (accepted.excluded.length) details.push(["外す行", accepted.excluded.join("・")]);
+        if (accepted.remember.length) details.push(["用法を覚える剤", accepted.remember.join("・")]);
+      }
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
       if (copiedFrom && !current) details.push(["写し元の処方", `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + " " : ""}（処方ID ${copiedFrom.id}）`]);
       grid.rps().filter(rp => grid.rowsOf(rp).some(row => row.inputs.drug_name.value.trim())).forEach((rp, index) => {
@@ -1235,6 +1252,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const accept = () => {
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
+        if (read && !box?.checked) return "登録する";
         return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
       };
       const displayLines = checked.lines.map((line, index) => ({
@@ -1271,7 +1289,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         accept: accept(),
         collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked, prepReason: prepReason.value.trim()},
       });
-      const unchanged = form.isConnected && rxShown(form) && actor === hc.actor && before === JSON.stringify(values());
+      const unchanged = form.isConnected && rxShown(form) && actor === hc.actor && !read?.remaining() && before === snapshot();
       const patientUnchanged = samePatient();
       if (!choice || !unchanged || !patientUnchanged) {
         lock(false);
@@ -1325,7 +1343,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || !pending || !form.isConnected) return;
     const elapsed = Date.now() - pending.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS ||
-        pending.before !== snapshot() || pending.actor !== hc.actor ||
+        read?.remaining() || pending.before !== snapshot() || pending.actor !== hc.actor ||
         JSON.stringify(pending.review) !== JSON.stringify(form.reviewPatient())) {
       message.textContent = "確認時の条件が変わりました。再送せず、処方履歴で登録結果を確認してください。";
       resend.hidden = true;
@@ -1339,7 +1357,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const {op, body, checked} = approved;
     try {
       const result = await rxWrite(form, save, () => saveRecord(op, body, "prescription_id", current, patientId, record =>
-        rxMatchesReview(record, checked) && (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
+        rxMatchesReview(record, checked) && (!body.read || record.entry_method === "read" && record.dispensed_on === options.read.dispensed_on) &&
+        (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
       current = result.record;
       pending = null;
       blocked = false;
@@ -1362,6 +1381,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     starts.replaceChildren();
+    if (read) {
+      read.panel.remove();
+      read = null;
+      origin.textContent = "お薬手帳から登録済み";
+    }
     counter?.stop();
     defaults?.remove();
     grid.saved(current);

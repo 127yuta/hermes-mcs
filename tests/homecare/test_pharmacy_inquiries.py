@@ -180,9 +180,26 @@ def test_reflection_keeps_version_after_changes_and_void(world):
     answered = write(db, actor, "answer", sent, **ANSWER)
     write(db, actor, "resolve", answered, status="reflected", reflected_prescription_id=rid)
     assert pharmacy_api.read(db, "prescriptions", {"patient": pid})["items"][0]["inquiry_count"] == 1
-    db.execute("UPDATE pharmacy_prescriptions SET version=version+1 WHERE prescription_id=?", (rid,))
+    rx.update(db, rid, {"received_at": SENT}, expected_version=1, actor=actor)
     item = pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]
     assert (item["reflected_version"], item["current_version"]) == (1, 2)
-    rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
+    assert not item["content_changed"]
+    rx.update(db, rid, {"prescriber": "合成 医師乙"}, expected_version=2, actor=actor)
+    assert pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]["content_changed"]
+    rx.void(db, rid, "duplicate", "", expected_version=3, actor=actor)
     item = pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]
     assert item["reflected_voided_at"] and item["target_voided_at"]
+
+
+def test_removed_residual_can_be_kept_only_on_existing_draft(world):
+    db, actor, _, pid, _ = world
+    item = pharmacy_api.write(db, "residual.save", {"values": {"patient_id": pid, "drug_name": "合成薬A"}},
+                              actor=actor)["record"]
+    values = draft(pid, residual_item_key=item["item_key"])
+    row = write(db, actor, "save", values=values)
+    pharmacy_api.write(db, "residual.remove", {"item_key": item["item_key"], "expected_version": 1,
+                                               "reason": "合成の取消"}, actor=actor)
+    edited = write(db, actor, "save", row, values={**values, "content": "合成の訂正"})
+    assert edited["content"] == "合成の訂正" and edited["residual_item_key"] == item["item_key"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, actor, "save", values=values)
