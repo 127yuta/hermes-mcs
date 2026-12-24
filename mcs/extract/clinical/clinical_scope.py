@@ -136,11 +136,12 @@ _AXIS13_NEIGHBOUR = r"(?:方|人|患者|入居者|利用者|(?:男|女)性(?:入
 _AXIS13_OTHER = (rf"(?:(?:別|他|ほか|同室|隣室)の{_AXIS13_NEIGHBOUR}|他(?:利用者|入居者|患者)|同室者"
                  rf"|(?:隣|向かい)の(?:お?部屋|居室|ベッド|席)の{_AXIS13_NEIGHBOUR}"
                  rf"|隣に(?:座る|いる){_AXIS13_NEIGHBOUR})(?:さん|様|さま)?")
+_AXIS13_RESIDENT = rf"(?:{_AXIS13_OTHER}(?:{_AXIS13_COUNT})?|(?:利用者|入居者)(?:さん|様)?{_AXIS13_COUNT})"
+_AXIS13_WORKER = rf"(?:担当者|担当職員|(?:夜勤|日勤)者{_AXIS13_COUNT}?|{STAFF_PERSON}[A-Za-zＡ-Ｚａ-ｚ]{{1,3}}(?:さん|様)?)"
 # These owners hold for their own sentence only, unlike a named person, who owns what follows.
 _AXIS13_OWNER = re.compile(
-    rf"(?P<other>(?:{_AXIS13_OTHER}(?:{_AXIS13_COUNT})?|(?:利用者|入居者)(?:さん|様)?{_AXIS13_COUNT})(?:は|が|も|に|の)"
-    rf"|(?:担当者|担当職員|(?:夜勤|日勤)者{_AXIS13_COUNT}?|{STAFF_PERSON}[A-Za-zＡ-Ｚａ-ｚ]{{1,3}}(?:さん|様)?)"
-    rf"(?:は|が|も|の|ですが[、,]|[、, \t　])|{STAFF_PERSON}[、,])"
+    rf"(?P<other>{_AXIS13_RESIDENT}(?:は|が|も|に|の)"
+    rf"|{_AXIS13_WORKER}(?:は|が|も|の|ですが[、,]|[、, \t　])|{STAFF_PERSON}[、,])"
     rf"|(?P<family>(?:{FAMILY_PERSON})(?:さん|様|さま)?(?:[、, \t　]|の(?=[一-龥々]{{1,4}}(?:に|が|の))))"
     rf"|(?P<interview>(?:{FAMILY_PERSON})(?:さん|様|さま)?と(?:お話し?|面談|会話)したところ[、,])"
     r"|(?P<writer>(?:私|わたし|自分)(?:の(?:ほう|方))?(?:が|も)|(?:私|わたし|自分|当方)自身(?:は|が|も)?|当方(?:が|も)?)")
@@ -217,24 +218,33 @@ _AXIS13_SOURCE = re.compile(
     rf"(?P<person>{FAMILY_PERSON}|{STAFF_PERSON})(?:さん|様|さま)?(?:から|より|いわく|曰く|によると|によれば|の話では|の話だと)")
 _AXIS13_SELF = re.compile(r"(?:ご自身|自分|自身)(?:の|が|は|も)")
 _AXIS13_PLANNED = re.compile(r"検討(?:中|し|を)|方向で(?:調整|検討|進め|考え)|調整中|導入(?:を|する)?(?:予定|方向)|追加(?:を|する)?(?:予定|方向)")
+_CLAUSE_PUNCTUATION = re.compile(r"[。！？!?;；\n、，,]")
+_AXIS13_BARE_DENIAL = re.compile(r"\s*(?:は|も)?\s*(?:なし|無し|不要)")
 _AXIS13_USE_DENIED = re.compile(
     r"(?:使った|飲んだ|(?:内服|服用|使用|投与)した)こと(?:が|は|も)(?:ない|ありません|ございません)"
     r"|(?:服用|内服|服薬|使用|投与|投薬|与薬|処方|貼付|貼用|塗布|点眼|点鼻|吸入|注射|点滴|継続|再開|追加|開始|導入|頓用|頓服|屯用)(?:は|を|も)?"
-    r"(?:(?:して|されて|できて)(?:い|お[りら])?(?:な[いく]|ませ|ず)|せず|しな[いく]|しませ|されず|されな[いく]|されませ|でき(?:ず|な[いく]|ませ)"
+    r"(?:(?:して|されて|できて)(?:い|お[りら])?(?:な[いく]|ません|ず)|せず|しな[いく]|しません|されず|されな[いく]|されません|でき(?:ず|な[いく]|ません)"
     r"|なし|無し|な[くい](?!な[りっる])|無[くい](?!な[りっる]))"
-    r"|飲(?:んで(?:い|お[りら])?(?:な[いく]|ませ|ず)|まず|まな[いく]|みませ|めて(?:い|お[りら])?(?:な[いく]|ませ|ず)|めず|めな[いく]|めませ)"
-    r"|使(?:わず|わな[いく]|いませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず)|えて(?:い|お[りら])?(?:な[いく]|ませ|ず)|えず|えな[いく])"
-    r"|(?:貼|塗)(?:らず|らな[いく]|りませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず))")
+    r"|飲(?:んで(?:い|お[りら])?(?:な[いく]|ません|ず)|まず|まな[いく]|みません|めて(?:い|お[りら])?(?:な[いく]|ません|ず)|めず|めな[いく]|めません)"
+    r"|使(?:わず|わな[いく]|いません|って(?:い|お[りら])?(?:な[いく]|ません|ず)|えて(?:い|お[りら])?(?:な[いく]|ません|ず)|えず|えな[いく])"
+    r"|(?:貼|塗)(?:らず|らな[いく]|りません|って(?:い|お[りら])?(?:な[いく]|ません|ず))")
 MEDICATION_REFERENCE = re.compile(r"同薬|同剤|当該薬|この薬|その薬")
 _AXIS13_CONTINUATION_LEAD = re.compile(
     rf"[ \t　]*(?:(?<!\n)\r?\n[ \t　]*)?(?:(?:(?P<drug>{MEDICATION_REFERENCE.pattern})|(?P<patient>{_SELF_PERSON})"
     r"|(?P<now>現在|本日|今日|今朝|今)|昨日|まだ|全く)(?:から|より|は|も)?[ \t　]*(?:[、,，][ \t　]*)?)*")
+# Only a question or condition attached to this predicate can make it
+# hypothetical. ませんから is causal; a later question may ask about next steps.
+_AXIS13_DENIAL_NONREPORT = re.compile(
+    r"[ \t　]*+(?:(?:の|ん)(?:では|じゃ)|(?:こと|わけ|訳)はない|"
+    r"(?:とのこと|そう|よう|状態|の|ん)?(?:(?:です|でした|でしょう|だった|だ)?[ \t　]*(?:[？?]|か(?!ら))"
+    rf"|{CONDITION_TIME}|{CONDITION_LINK}|際|であれば|でしたら|だったら))")
 # A denial may name its subject after the predicate (服用していないのは合成薬Bです).
 # Check this even when the other medicine was omitted from the model's answer.
 _AXIS13_DENIAL_FOCUS = re.compile(
-    rf"の(?:は|が|も)[ \t　]*(?P<focus>{MEDICATION_REFERENCE.pattern}|{_SELF_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON}|"
+    rf"の(?:は|が|も)[ \t　]*(?P<focus>{MEDICATION_REFERENCE.pattern}|{_SELF_PERSON}|{_AXIS13_RESIDENT}|{_AXIS13_WORKER}|"
+    rf"{_COMPOUND_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON}|"
     r"[一-龥々ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20}(?:薬|剤|錠|カプセル)[一-龥々ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,12}|"
-    r"[ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{3,24})(?=です|でした|だ|[。！？!?;；\n]|$)")
+    rf"[ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{{3,24}})(?=です|でした|だ|[。！？!?;；\n]|$|{_AXIS13_DENIAL_NONREPORT.pattern})")
 
 
 def target_clause(body, target_end):
@@ -242,7 +252,7 @@ def target_clause(body, target_end):
     right after its particle (発熱は、ありません) and through the predicate a bare list of
     findings shares (咳、痰、呼吸困難いずれも認めず)."""
     start = target_end
-    for mark in re.compile(r"[。！？!?;；\n、，,]").finditer(body, target_end):
+    for mark in _CLAUSE_PUNCTUATION.finditer(body, target_end):
         if mark[0] not in "、，,":
             return body[target_end:mark.start()]
         last = body[start:mark.start()]
@@ -276,23 +286,28 @@ def denial_bound(body, target_start, target_end):
             or _AXIS13_BOUND_DENIAL.match(body, target_end) is not None)
 
 
-def use_denied(text, *, name, subject, affirmed):
-    """Whether the words after a medicine deny its use (…は飲めていません／…は使用せず)."""
+def use_denied(body, start, end, *, name, subject, affirmed):
+    """Check quoted denials of use without losing an unquoted question or condition ending."""
     # Attribute evidence may span several sentences. Only an immediate continuation
     # without another subject can supply a denial after the first clause.
-    stop = re.search(r"[。！？!?;；\n、，,]", text)
-    if not affirmed and (re.match(r"\s*(?:は|も)?\s*(?:なし|無し|不要)", text)
-            or _AXIS13_USE_DENIED.search(text, 0, stop.start() if stop else len(text))):
+    stop = _CLAUSE_PUNCTUATION.search(body, start, end)
+    if not affirmed and (_AXIS13_BARE_DENIAL.match(body, start, end)
+            or _AXIS13_USE_DENIED.search(body, start, stop.start() if stop else end)):
         return True
     if stop is None:
         return False
-    lead = _AXIS13_CONTINUATION_LEAD.match(text, stop.end())
+    lead = _AXIS13_CONTINUATION_LEAD.match(body, stop.end(), end)
     if not lead or (lead["patient"] and subject != "patient"):
         return False
-    denial = _AXIS13_USE_DENIED.match(text, lead.end())
+    denial = _AXIS13_USE_DENIED.match(body, lead.end(), end)
     if not denial:
         return False
-    focus = _AXIS13_DENIAL_FOCUS.match(text, denial.end())
+    # The denial itself must be quoted. Read its ending in the original
+    # sentence so dropping か？ or 場合 from the quote never turns it into fact.
+    focus = _AXIS13_DENIAL_FOCUS.match(body, denial.end())
+    if _AXIS13_DENIAL_NONREPORT.match(body, focus.end() if focus else denial.end()):
+        # 合成薬Aは、飲めていませんか？ alone cannot establish current use.
+        return not affirmed and not body[start:stop.start()].strip(" \t　はがもを")
     if focus:
         target = focus["focus"]
         if re.fullmatch(_SELF_PERSON, target):

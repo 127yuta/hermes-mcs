@@ -117,7 +117,8 @@ REVIEWED = {
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
     # A numeric condition may start at the first digit after a named measurement.
-    'clinical_scope': 'a95c0249d1830a900dc97301489f1560948e8704bba96d0e1e37ee2bcdbd2ea7',
+    # A question or condition about taking a medicine is not a correction to an earlier report.
+    'clinical_scope': 'a103e5477b827762db6daf3dc19a5cd68150ae2e3d103c720cdf238150c354a7',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -132,7 +133,8 @@ REVIEWED = {
     'extract_evidence_checks': '4bac06316cf4c4e2164d64ba2a394aa084c1effd86c04ddde8429521de3fc6e9',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
-    'extract_field_validator': 'e952c68c128635b342e5e22f2746e7f27212e2cced3edf97ad5f06fc259b5f48',
+    # A quoted medication denial is checked against the original predicate ending and owner.
+    'extract_field_validator': '4874f8a21ad24b31f096339686a9715d6ceb655454f5324bb3490eab9152f723',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.

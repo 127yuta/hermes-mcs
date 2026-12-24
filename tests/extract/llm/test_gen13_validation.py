@@ -480,6 +480,12 @@ def test_a_denial_must_belong_to_the_same_medication(following, denied):
     ("服用していないのは合成薬Bです。", False),
     ("現在は、服用していないのは合成薬Bです。", False),
     ("現在は、合成薬Bを服用していません。", False),
+    ("現在は、服用していないのは別の患者です。", False),
+    ("現在は、服用していないのは別の入居者です。", False),
+    ("現在は、服用していないのは隣の部屋の利用者さんです。", False),
+    ("現在は、服用していないのは同室者です。", False),
+    ("現在は、服用していないのは入居者2名です。", False),
+    ("現在は、服用していないのは看護師Aです。", False),
 ])
 def test_a_denial_does_not_cross_a_named_medicine(first, second, denied):
     import extract_quality
@@ -494,6 +500,55 @@ def test_a_denial_does_not_cross_a_named_medicine(first, second, denied):
     assert ("negated" not in first_item) is denied
     assert not extract_quality.repair_drops(drops)
     assert extract_validation.validate(copy.deepcopy(result), body)["meds"][0] == first_item
+
+
+@pytest.mark.parametrize(("predicate", "ending", "denied"), [
+    ("服用できていません", "か？", False),
+    ("服用できていません", "か。", False),
+    ("服用できていません", "？", False),
+    ("服用できていない", "場合のみ連絡してください。", False),
+    ("服用できていない", "ときは電話してください。", False),
+    ("服用できていない", "なら相談してください。", False),
+    ("服用できていない", "のであれば連絡してください。", False),
+    ("服用できていない", "ようでしたら連絡してください。", False),
+    ("服用できていない", "状態でしょうか。", False),
+    ("服用できていない", "のではないですか？", False),
+    ("服用できていない", "とのことですか？", False),
+    ("飲めていない", "か確認してください。", False),
+    ("服用していない", "かもしれません。", False),
+    ("服用していない", "のは本人ですか？", False),
+    ("服用していない", "のは本人でしょうか。", False),
+    ("服用していない", "のは本人なら連絡してください。", False),
+    ("服用していない", "のは別の入居者です。", False),
+    ("服用できていません", "。", True),
+    ("服用できていません", "から連絡しました。", True),
+    ("服用できていない", "状態です。", True),
+    ("飲めていない", "との報告がありました。", True),
+    ("飲めていない", "とのことです。", True),
+    ("服用できていない", "ので、どうすればよいですか？", True),
+    ("服用できていません", "。次回はいつですか？", True),
+])
+def test_a_denial_must_be_reported_even_when_the_quote_omits_the_ending(predicate, ending, denied):
+    import extract_quality
+    prefix = "合成薬Aを内服しています。同薬は、" + predicate
+    body = prefix + ending
+    for quote in (body, prefix):
+        drops = {}
+        raw = dict(IN_USE, name="合成薬A", evidence=quote)
+        result = extract_validation.validate({"meds": [raw]}, body, drops)
+        item, = result["meds"]
+        assert bool(item.get("unverified")) is denied
+        assert ("negated" not in item) is denied
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body)["meds"][0] == item
+
+
+@pytest.mark.parametrize("ending", ["服用できていませんか？", "服用できていない場合のみ連絡してください。"])
+def test_a_denial_cannot_establish_current_use_without_an_earlier_report(ending):
+    body = "合成薬Aは、" + ending
+    raw = dict(IN_USE, name="合成薬A", evidence=body)
+    item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
+    assert item["unverified"]
 
 
 def test_a_denial_can_follow_a_reference_without_widening_the_timing_evidence():
