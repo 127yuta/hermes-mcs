@@ -232,6 +232,21 @@ def test_a_split_prescription_code_waits_for_every_piece(desk):
     assert other["drafts"] == [] and other["unreadable"] == 1
 
 
+def test_same_parity_does_not_prove_two_photos_belong_to_one_prescription(desk):
+    # 薬品コードの数字の順が違ってもパリティは変わらない。
+    other = RX.replace(b"690000001", b"690000010")
+    cut = RX.index(b"201,")
+    parity = 0
+    for byte in RX:
+        parity ^= byte
+    start = write(desk, "prescription.scan", {"patient_id": desk["patient"], "symbols": [(RX[:cut], (0, 2, parity))]})
+    end = write(desk, "prescription.scan", {"patient_id": desk["patient"], "scan_id": start["scan_id"],
+                                           "symbols": [(other[cut:], (1, 2, parity))]})
+    draft, = end["drafts"]
+    assert {"kind": "same_paper", "count": 2} in draft["checks"]
+    assert any(c.get("code") == "690000010" for c in draft["checks"])
+
+
 def count(desk, table="pharmacy_prescriptions"):
     return desk["db"].execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 

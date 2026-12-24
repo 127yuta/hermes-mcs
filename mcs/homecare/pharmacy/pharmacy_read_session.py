@@ -320,6 +320,7 @@ def _parts(scan, symbols, unreadable):
     持ち直さない。読めない手帳の片は数えて捨てる。"""
     ignored = 0
     photo = next(_ORDER)
+    captured = {}
     for raw, append in symbols:
         try:
             piece = jahis.piece(raw, append)
@@ -330,6 +331,8 @@ def _parts(scan, symbols, unreadable):
             ignored += 1
             continue
         if piece is not None:
+            if piece.total > 1:
+                captured.setdefault(("qr", piece.parity, piece.total), set()).add(piece)
             if piece not in scan.pieces:
                 _hold(scan, scan.pieces, replace(piece, photo=photo))
             continue
@@ -338,8 +341,15 @@ def _parts(scan, symbols, unreadable):
         except techo.TechoError:
             unreadable += 1
             continue
+        if part.split:
+            captured.setdefault(("techo", *part.split[:2]), set()).add(part)
         if all(held.digest != part.digest for held in scan.parts):
             _hold(scan, scan.parts, replace(part, photos=frozenset({photo})))
+    # 先に一部を撮っていても、撮り直した写真だけで組がそろえば別撮影の片には頼らない。
+    complete = {p for (_, _, total), group in captured.items() if len(group) == total for p in group}
+    if complete:
+        scan.pieces[:] = [replace(p, photo=photo) if p in complete else p for p in scan.pieces]
+        scan.parts[:] = [replace(p, photos=frozenset({photo})) if p in complete else p for p in scan.parts]
     return ignored, unreadable
 
 

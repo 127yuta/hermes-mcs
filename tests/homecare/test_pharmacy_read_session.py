@@ -154,6 +154,9 @@ def test_parts_are_held_until_complete_and_then_dropped(world):
     assert {"kind": "same_paper", "count": 2} in draft["checks"]
     together, = scan(world, [first, second])["drafts"]
     assert not any(c["kind"] == "same_paper" for c in together["checks"])
+    started = scan(world, [first])
+    retaken, = scan(world, [first, second], scan_id=started["scan_id"])["drafts"]
+    assert not any(c["kind"] == "same_paper" for c in retaken["checks"])
 
 
 def test_the_answer_has_the_shape_of_the_shared_fixture(world):
@@ -209,6 +212,10 @@ def test_a_techo_split_by_qr_append_is_joined_in_order_and_never_read_in_part(wo
     assert {"kind": "same_paper", "count": 2} in answer["drafts"][0]["checks"]
     together, = scan(world, [head, tail], appends=[(0, 2, parity), (1, 2, parity)])["drafts"]
     assert not any(c["kind"] == "same_paper" for c in together["checks"])
+    started = scan(world, [head], appends=[(0, 2, parity)])
+    retaken, = scan(world, [head, tail], appends=[(0, 2, parity), (1, 2, parity)],
+                    scan_id=started["scan_id"])["drafts"]
+    assert not any(c["kind"] == "same_paper" for c in retaken["checks"])
     # パリティの合わない組は読まずに数えて捨て、撮り直せる
     answer = scan(world, [head, tail], appends=[(0, 2, parity ^ 1), (1, 2, parity ^ 1)])
     assert answer["drafts"] == [] and answer["unreadable"] == 1
