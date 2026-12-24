@@ -792,7 +792,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | `この Mac に他のログインユーザー（N 件）があります`（注意） | 複数のユーザーがログインできる Mac では、専用 Chrome の自動起動が安全保護（`manual_required:multi_user_host`）で止まる | ソフトの準備までは進むが、MCS へのログインと収集を始められない。専用の Mac として使えるかを施設の管理担当者に相談する。ユーザーの削除や安全確認の解除で回避しない |
 | `未対応のオプションです` | 存在しないオプション | `./install.sh --help` で確認 |
 | `既存の MCS の処理または登録を検出しました` | 初回導入で、以前の導入の常駐設定、Hermes の定期ジョブ、実行中の MCS の処理のどれかが見つかった。導入のコマンドと同じ行に MCS のコマンド（`mcs_standalone`・`mcs/ops/` を含むものなど）をつなげた場合も、そのコマンドが検出される | 設定は作成されていない。表示された場所（`~/Library/LaunchAgents` の `ai.mcs.*`・`local.mcs-*`・`org.mcs.recovery`、`launchctl list`、`hermes cron list --all`、`ps`）を確認して競合を解消し、同じ引数で再実行する。導入のコマンドは単独で実行する |
-| `既存の処理や登録との競合の有無を確認できません` | 実行中の処理や常駐サービスの一覧を取得できない。MCS単独の導入で Hermes のフォルダー（既定は `~/.hermes`）が残り、その定期ジョブを確認できない場合（`hermes` コマンドが見つからない・応答しない・`profiles` フォルダーにプロファイルがある）にも起きる | 設定は作成されていない。表示された説明に従って原因を解消し、同じ引数で再実行する。Hermes を使っていなければ、そのフォルダーを別の場所へ移す |
+| `既存の処理や登録との競合の有無を確認できません`／`既存の Hermes 実行環境を確認できないため、処理や登録との競合の有無を確認できません` | 実行中の処理や常駐サービスの一覧を取得できない。MCS単独の導入で Hermes のフォルダー（既定は `~/.hermes`）が残り、その定期ジョブを確認できない場合（`hermes` コマンドが見つからない・応答しない・`profiles` フォルダーにプロファイルがある）にも起きる。2つ目の表示は、Hermes 連携の導入で、既存の Hermes 実行環境を実行できない場合に出る | 設定は作成されていない。表示された説明に従って原因を解消し、同じ引数で再実行する。Hermes を使っていなければ、そのフォルダー（2つ目の表示では、表示された `hermes-agent` フォルダー）を別の場所へ移す |
 | 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します | 表示された段階で停止した | 直前の `エラー:` 行の指示に従って直し、同じフラグで `./install.sh` を再実行（完了分は skip） |
 | 初回導入を中断しました。設定はまだ保存していません。表示された原因を解消し、同じコマンドを再実行すると初回導入を再開します | 初回導入が、設定を保存する前に停止した | 直前の `エラー:` 行の指示に従って直し、同じフラグで `./install.sh` を再実行する。`~/.mcs` の中の記録は消さない |
 | `導入は保留中です。設定と記録を保持し、担当者に確認してください`／`初回導入が中断された記録があります。設定と記録を保持し、担当者に確認してください` | 初回導入が設定の作成中に打ち切られた形跡などがあり、既存のデータを守るために止まっている | 同じコマンドを繰り返しても同じ所で止まる。`~/.mcs` の設定や記録を削除・編集せず、表示されたエラーの全文を添えて担当者に確認する |
@@ -814,30 +814,30 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | 表示内容の要旨（詳しい説明と対処は診断結果に表示されます） | 原因・対処 |
 |---|---|
 | 設定ツールにはPython 3.14以上が必要です | macOS標準のPythonや古い実行環境を使っている可能性があります。`install.sh` で導入したPython（3.14以上）を使ってください。1.0.17以前の仮想環境は[更新手順](UPGRADE_AGENT.md)に従って更新ツールで移行します。 |
-| 実行用または復旧用 Python の SQLite が安全条件を満たしていません | 定期ジョブ（または復旧 watchdog）を実際に動かす Python のリンクする SQLite が影響版。`services`・`update` は変更前に停止し、`doctor` は `checks.runtime` / `checks.recovery_runtime` を blocked にする（`runtimes.*` は事実の表示だけ） — 修正済み SQLite（§1 の要件）をリンクした Python で venv を作り直す。復旧側は `--recovery-python` / `init --recovery-python` で安全な独立 Python を指定する |
-| 実行用 Python が見つからないか、実行できません | 定期ジョブが起動できない — `./install.sh` を再実行（stage 2 が venv を作り直す）→ `~/.local/bin/mcs setup services`。`services` もこの状態では何も描画せず止まる（独立モードでは専用venvを診断する） |
-| 定期実行から Hermes を呼び出せません | 手元の shell では見えるが定期ジョブから見えない — 表示の `ln -s <hermes> ~/.local/bin/hermes`、または `init --set hermes_bin='"<パス>"'` |
+| 常駐処理のSQLiteに安全なデータ保存の修正がありません／復旧監視: 実行環境のSQLiteに、データ保存の安全性に必要な修正がありません | 定期ジョブ（または復旧 watchdog）を実際に動かす Python のリンクする SQLite が影響版。`services`・`update` は変更前に停止し、`doctor` は `checks.runtime` / `checks.recovery_runtime` を blocked にする（`runtimes.*` は事実の表示だけ） — 修正済み SQLite（§1 の要件）をリンクした Python で venv を作り直す。復旧側は `--recovery-python` / `init --recovery-python` で安全な独立 Python を指定する |
+| Pythonが見つからないか、実行できません | 定期ジョブが起動できない — `./install.sh` を再実行（stage 2 が venv を作り直す）→ `~/.local/bin/mcs setup services`。`services` もこの状態では何も描画せず止まる（独立モードでは専用venvを診断する） |
+| この操作環境ではHermesを使えますが、常駐処理の検索先では見つからず、定期処理から通知できません | 手元の shell では見えるが定期ジョブから見えない — 表示の `ln -s <hermes> ~/.local/bin/hermes`、または `init --set hermes_bin='"<パス>"'` |
 | 設定ファイルを読み取れないか、形式が不正です | `~/.mcs/config.json` を確認して直す。本人所有で内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクは、対応環境で `~/.local/bin/mcs setup init --yes` により `config.json.corrupt-<日時>` へ退避できる。通常ファイルに複数のハードリンクがある場合や、親フォルダーの権限が退避に適さない場合は停止する。退避を完了できない場合は停止し、表示に従って現在の設定と退避先を確認する |
-| 必須設定（mcs_login_id、notify_target）が不足しています | `mcs setup` で不足分を設定。外部通知が不要なら「ケアボードだけで使う」を選択 |
-| Keychain に MCS のパスワードが登録されていません | パスワード未登録 — `init` で登録（`.env` `MCS_PASSWORD` があれば警告に格下げ） |
-| Keychain の登録内容を読み取れません | login keychain がロック中 — `security unlock-keychain` か GUI ログイン。再起動後も収集が必要な場合は `init` の `.env` フォールバック設定を確認 |
-| Google Chrome が見つかりません | Chrome が `/Applications` に無い — `brew install --cask google-chrome` |
-| ローカル AI に接続できません | llama-server 未起動 — Path A-1 または [スタンドアローン導入](STANDALONE.md)。収集自体は動く（警告） |
+| 必須の設定項目がありません（mcs_login_id、notify_target） | `mcs setup` で不足分を設定。外部通知が不要なら「ケアボードだけで使う」を選択 |
+| キーチェーンに'mcs-adapter'が見つかりません | パスワード未登録 — `init` で登録（`.env` `MCS_PASSWORD` があれば警告に格下げ） |
+| キーチェーンに'mcs-adapter'はありますが、読み取れません | login keychain がロック中 — `security unlock-keychain` か GUI ログイン。再起動後も収集が必要な場合は `init` の `.env` フォールバック設定を確認 |
+| Chromeが見つかりません | Chrome が `/Applications` に無い — `brew install --cask google-chrome` |
+| ローカルAIに接続できません | llama-server 未起動 — Path A-1 または [スタンドアローン導入](STANDALONE.md)。収集自体は動く（警告） |
 | AIサーバーの同時処理枠は{N}ですが、設定では3です | `-np` が選択スロット数（3）未満 — plist の `-np 3` を確認 |
-| ローカル AI の起動設定はありますが、起動していません | LLM サーバが止まっている — 表示の `launchctl bootstrap gui/<uid> <plist>` |
-| ローカル AI の起動設定がありません（注意） | 自前サーバを `local_llm.url` で使うなら問題なし。そうでなければ `./install.sh`（stage 4） |
+| ローカルAIの常駐処理は導入済みですが読み込まれておらず、AIは停止しています | LLM サーバが止まっている — 表示の `launchctl bootstrap gui/<uid> <plist>` |
+| ローカルAIの常駐設定がありません（注意） | 自前サーバを `local_llm.url` で使うなら問題なし。そうでなければ `./install.sh`（stage 4）。`--no-llm` を付けて導入した環境では表示されません |
 | 更新の復旧監視が未導入です（注意） | `./install.sh`（stage 6。`--no-recovery` で導入しなかった場合は想定内） |
-| 配置済みの復旧ツールが配布版と異なります（注意） | 復旧ツールが古い — `./install.sh` を再実行（旧版は `.prev` に残る） |
-| 復旧監視が別の保存先を参照しています（注意） | checkout を移動した・別 checkout から実行している — 正しい checkout で `./install.sh`（§A-7） |
-| 復旧監視の設定はありますが、起動していません | 表示の `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/org.mcs.recovery.plist` |
-| 常駐処理の設定はありますが、起動していません | MCS の agent が止まっている — `~/.local/bin/mcs setup services` |
-| 常駐処理の設定がありません（注意） | `services` 未実行 — `~/.local/bin/mcs setup services` |
-| 配置済みのスクリプトが配布版と異なります | 更新後に services を再実行していない — `~/.local/bin/mcs setup services` |
-| 定期実行スクリプトが未配置です（注意） | `services` 未実行 — `~/.local/bin/mcs setup services` |
-| このセッションから macOS の常駐処理を確認できません（注意） | ssh 等 GUI セッション外で実行している — ログイン中の端末で再実行して確認 |
-| Hermes コマンドが見つかりません | hermes 未導入（Hermesモードのエラー。独立モードならSTANDALONE.mdを確認。Path Aなら `install.sh` 再実行か `hermes_bin` 設定） |
-| Hermes の通知接続が常駐管理されていません | `services` を実行（`hermes gateway install`+`start` で常駐化） |
-| 通知接続が更新前のプログラムで動いています（注意） | `hermes gateway restart`（§A-6） |
+| 復旧ツールが配布版と異なります（注意） | 復旧ツールが古い — `./install.sh` を再実行（旧版は `.prev` に残る） |
+| 復旧監視の対象が、この導入先とは異なります（注意） | checkout を移動した・別 checkout から実行している — 正しい checkout で `./install.sh`（§A-7） |
+| 復旧監視は導入済みですが読み込まれていません | 表示の `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/org.mcs.recovery.plist` |
+| 常駐処理は導入済みですが読み込まれていません | MCS の agent が止まっている — `~/.local/bin/mcs setup services` |
+| 常駐処理が未導入です（注意） | `services` 未実行 — `~/.local/bin/mcs setup services` |
+| 配備済みの定期処理が配布版と異なります | 更新後に services を再実行していない — `~/.local/bin/mcs setup services` |
+| 定期処理が未配備です（注意） | `services` 未実行 — `~/.local/bin/mcs setup services` |
+| このセッションから常駐処理の管理先に接続できないため、稼働状態を確認できません（注意） | ssh 等 GUI セッション外で実行している — ログイン中の端末で再実行して確認 |
+| Hermesコマンドが見つかりません | hermes 未導入（Hermesモードのエラー。独立モードならSTANDALONE.mdを確認。Path Aなら `install.sh` 再実行か `hermes_bin` 設定） |
+| Hermesの接続サービスが常駐管理されていません（注意） | `services` を実行（`hermes gateway install`+`start` で常駐化） |
+| 接続サービスが使うプログラムが稼働中のサービスより新しくなっています（注意） | `hermes gateway restart`（§A-6） |
 | 意味解析は有効ですが、TYPESAFE_API_KEYを取得できません（no_api_key） | `semantic.judge=jev` で `semantic.mode` を `off` 以外に明示した環境で必須 — `~/.mcs/.env` に登録。`semantic.judge=local`、`mode=off`、mode を省略しキーがない環境は Jev を使わず、この警告は出ません（最後の環境は「情報: Jev: 未導入」を1行表示） |
 | 抽出の監査注記（semantic.extract_qc=annotate）は作成されません（extract_qc_inactive） | 警告文が理由に合う対処を示す。semantic の設定に問題があるときは、まず同じチェックの問題・注意に従って設定を直す。`semantic.mode=off` を明示している場合は mode を `off` 以外に変え、`semantic.project_ids` を設定する。`semantic.judge=jev` でキーがない場合は TYPESAFE_API_KEY を登録する。上限が0の場合は 0 より大きい `semantic.daily_request_budget` を設定する（mode を明示すると上限の既定は0）。施設の確認で保留されている場合は、キーの再登録ではなく施設の確認で Jev を含めて記録する。`semantic.judge=local` では Jev のキーと上限は不要。注記が不要なら `extract_qc` を外す |
 
