@@ -79,7 +79,7 @@ def split(material, *, drugs=(), background=""):
         last, end = turn["n"], turn["end_sample"]
         text = turn["text"]
         tokens = [(pos, pos + len(word)) for _, pos, word in _tokens(text, drugs, checks.get("dictionary", []))]
-        metadata = {k: turn[k] for k in ("audio_id", "version", "segment") if k in turn}
+        metadata = {k: turn[k] for k in ("audio_id", "version", "segment", "created_at", "start_sample") if k in turn}
         context = _CONTEXT.search(text)
         if index + 1 < len(turns):
             following = turns[index + 1]
@@ -218,7 +218,8 @@ def _used(fields, drugs):
 
 
 def _position(row, start, end):
-    return dict(turn=row["n"], start=start, end=end,
+    timing = {k: row[k] for k in ("created_at", "start_sample")} if "created_at" in row else {}
+    return dict(turn=row["n"], start=start, end=end, **timing,
                 **{k: row[k] for k in ("audio_id", "version", "segment") if k in row})
 
 
@@ -250,7 +251,7 @@ def accept(material, answer):
     topics = {word for word in _WORD.findall(material["background"]) if len(word) >= 2}
     for row in rows:
         offset = row.get("offset", 0)
-        if any(word in row["text"] for word in topics) or re.search(r"本人|家族|困っ|気にな|心配|希望", row["text"]):
+        if any(word in row["text"] for word in topics) or re.search(r"本人|家族|困っ|気にな|心配|希望|疑い|診断|勧め|推奨", row["text"]):
             related.append(_position(row, offset, offset + len(row["text"])))
         for mark in terms.marks(row["text"], drugs, dictionary, values):
             start, end = offset + mark["start"], offset + mark["end"]
@@ -313,7 +314,7 @@ def collect(db, ids):
     if not holder or audio.refused(db, visit):
         raise ValueError("not_found")
     clips = db.execute(
-        "SELECT a.audio_id,a.has_gap,a.samples,a.state AS audio_state,t.version,t.state,v.version AS visit_version FROM visit_audio a "
+        "SELECT a.audio_id,a.created_at,a.has_gap,a.samples,a.state AS audio_state,t.version,t.state,v.version AS visit_version FROM visit_audio a "
         "JOIN visits v USING(visit_id) LEFT JOIN visit_transcripts t USING(audio_id) "
         "WHERE a.visit_id=? AND a.patient_id=? AND a.consent_id=? AND v.status!='cancelled' "
         "AND (a.samples>0 OR a.has_gap OR a.state='recording') ORDER BY a.audio_id",
@@ -323,17 +324,17 @@ def collect(db, ids):
         key, version = clip["audio_id"], clip["version"]
         versions.append([clip["visit_version"], key, version, clip["state"], clip["has_gap"]])
         if clip["has_gap"]:
-            issues.append(dict(audio_id=key, state="gap", start_sample=clip["samples"], end_sample=None))
+            issues.append(dict(audio_id=key, created_at=clip["created_at"], state="gap", start_sample=clip["samples"], end_sample=None))
         if clip["state"] not in ("ready", "silent"):
             if not clip["samples"] and clip["has_gap"]:
                 continue
             state = clip["state"] or ("recording" if clip["audio_state"] == "recording" else "unprocessed")
-            issues.append(dict(audio_id=key, state=state, start_sample=0, end_sample=clip["samples"]))
+            issues.append(dict(audio_id=key, created_at=clip["created_at"], state=state, start_sample=0, end_sample=clip["samples"]))
             continue
         for segment in transcription.segments(db, visit, key, version):
             text = segment["text"]
             rows.append(dict(n=len(rows), offset=0, length=len(text), text=text,
-                             audio_id=key, version=version, segment=segment["n"],
+                             audio_id=key, created_at=clip["created_at"], version=version, segment=segment["n"],
                              start_sample=segment["start_sample"], end_sample=segment["end_sample"]))
     if not rows:
         raise ValueError("not_found")
@@ -356,9 +357,7 @@ def collect(db, ids):
 
 def conversation_marks(db, visit, key, version):
     rows = transcription.segments(db, visit["visit_id"], key, version)
-    drugs, values, _ = terms.prescription(db, visit["patient_id"], visit["visit_date"])
-    dictionary, _ = terms.dictionary_names(rows)
-    return {"marks": {str(row["n"]): terms.marks(row["text"], drugs, dictionary, values) for row in rows}}
+    return {"marks": terms.display_marks(db, visit, rows)}
 
 
 @dataclass(frozen=True)
@@ -379,4 +378,4 @@ PURPOSE = ConversationPurpose(
     "本人の訪問記録に必要な事実を欄ごとに選ぶ。背景だけの情報、別人、訂正、診断や治療の勧めは除く。服用の肯定と否定は別々に残す。"
     "処方医への相談はcontact_physician、他職種への連絡はcontact_team。"
     "turn は n、start と end は offset を含む元の発言内の位置。quote は末尾の完結した文。連続する発言は2件まで。",
-    _SCHEMA, 700, 4000, 4, accept)
+    _SCHEMA, 700, 4000, 5, accept)

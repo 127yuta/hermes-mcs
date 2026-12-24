@@ -64,6 +64,7 @@ function fakeBoard(reads, {recordings = [recording()], segments = SEGMENTS, bloc
     assert.equal(query.visit, 41);
     assert.equal(query.patient, 7);
     if (path === "hc/transcript") return {visit_id: 41, patient_id: 7, recordings, listen_blocked: blocked};
+    if (path === "hc/pharmacy/conversation-marks") return {marks: {}};
     if (path === "hc/transcript-segments") {
       const after = query.after ?? -1;
       const later = segments.filter(item => item.n > after);

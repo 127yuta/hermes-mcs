@@ -5,17 +5,35 @@ if (typeof visitTranscriptMarks !== "undefined") {
   visitTranscriptMarks = async params => (await api("hc/pharmacy/conversation-marks", params)).marks;
 }
 
-function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
+function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready) {
   const visitId = visit.visit_id;
   const actor = hc.actor, purpose = conversation ? "pharmacy.visit_conversation" : "pharmacy.visit_memo";
   const title = conversation ? "会話から下書きを作る" : "メモを項目に分ける";
-  const box = el("section", null, "note-memo-draft", {"aria-label": title});
+  const box = el("section", null, "note-memo-draft", {"aria-label": conversation ? title : "保存済みの訪問メモ"});
   const start = el("button", title, "button", {type: "button"});
   const stop = el("button", "やめる", "text-button", {type: "button", hidden: true});
   const status = el("p", "", "hc-quiet", {role: "status"});
   const source = el("p", "", "hc-memo-old"), list = el("div", null, "note-memo-options");
   const related = el("div", null, "note-memo-draft");
-  const transcript = conversation && visitTranscript(visit, {patient_id: patient});
+  const existing = conversation && visitTranscriptFor(visitId);
+  const transcript = conversation && (existing || visitTranscript(visit, {patient_id: patient}));
+  const recording = ref => fmt(ref.created_at, {hour: "2-digit", minute: "2-digit"}) + " からの録音";
+  let displayed = null;
+  function display(memo) {
+    displayed = memo;
+    source.replaceChildren(el("span", memo?.body || "この訪問に保存済みのメモは見つかりません。"));
+    if (!memo) return;
+    api("hc/pharmacy/conversation-marks", {patient, visit: visitId, memo: memo.memo_id}).then(data => {
+      if (actor !== hc.actor || displayed !== memo || data.memo_id !== memo.memo_id || !data.marks?.length) return;
+      source.replaceChildren(transcriptText(memo.body, data.marks),
+        el("small", "波線の語は処方と辞書に見つからない語です。", "hc-quiet"));
+    }).catch(() => {}); // 照合できなくても原文を残す。
+  }
+  async function savedMemo() {
+    const row = (await api("hc/visits", {patient, visit: visitId})).items[0];
+    if (row?.visit_id !== visitId || row.patient_id !== patient) throw new Error();
+    return row.memo?.latest;
+  }
   const choices = new Map();
   let generation = 0, run = null, request = null;
   const current = id => box.isConnected && generation === id && hc.actor === actor;
@@ -51,7 +69,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
     };
     return button;
   };
-  function candidate(key, label, part, evidence) {
+  function candidate(key, label, part, evidence, initial = false) {
     const input = fields.get(key);
     const add = el("button", "", "button", {type: "button"});
     const reject = el("button", "この候補を見送る", "text-button", {type: "button"});
@@ -71,7 +89,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
       note.textContent = "見送りました。";
       input.focus();
     };
-    add.onclick = () => {
+    function insert(focus) {
       if (add.disabled || !box.isConnected || actor !== hc.actor) return;
       if (key === "leftover" && none.checked) {
         note.textContent = "残薬を記入する場合は「残薬なしを確認」を外してください。"; return;
@@ -85,9 +103,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
       input.dispatchEvent(new Event("input", {bubbles: true}));
       choice.added = true;
       add.disabled = reject.disabled = true;
-      note.textContent = "追加しました。";
-      input.focus();
-    };
+      note.textContent = focus ? "追加しました。" : "下書きに入れました。";
+      if (focus) input.focus();
+    }
+    add.onclick = () => insert(true);
     const item = el("div", null, "note-memo-item", el("strong", label));
     if (part.verbatim) item.append(el("span", "発言のまま", "hc-quiet"));
     item.append(el("p", part.text, "hc-memo-old"));
@@ -96,7 +115,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
       item.append(el("p", "処方と一致しない語　" +
         part.unmatched.map(m => chars.slice(m.start, m.end).join("")).join("、")));
     }
-    item.append(...evidence, add, reject, note);
+    if (initial) insert(false);
+    item.append(...evidence);
+    if (!choice.added) item.append(add, reject);
+    item.append(note);
     list.append(item);
   }
   function show(memo, result) {
@@ -106,10 +128,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
       const states = {gap: "届かなかった区間があります", unprocessed: "文字にする前です", queued: "文字にする順番待ちです",
         running: "文字にしています", failed: "文字にできませんでした", recording: "録音中です"};
       if (value.incomplete) list.append(el("p", "録音の一部は文字になっていません。"));
-      for (const issue of value.issues) list.append(el("p", "録音 " + issue.audio_id + "　" + states[issue.state]));
+      for (const issue of value.issues) list.append(el("p", recording(issue) + "　" + states[issue.state]));
       if (value.more) list.append(el("p", "表示できなかった残りがあります。会話の文字も確認してください。"));
       for (const ref of value.related) related.append(link(ref, fields.get("patient_specific"),
-        "関連する発言　録音 " + ref.audio_id + " の " + (ref.segment + 1) + " 番目"));
+        "関連する発言　" + recording(ref) + "　" + transcriptTime(ref.start_sample)));
     }
     for (const [key, label, options] of PHARMACY_RECORD_FIELDS) {
       if (options || key === "patient_specific" || key === "interactions" || !fields.has(key)) continue;
@@ -118,11 +140,12 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
           candidate(key, label, item, item.refs.map(ref => link(ref, fields.get(key))));
         }
       } else {
+        const initial = !fields.get(key).value && !(key === "leftover" && none.checked);
         for (const part of value[key] || []) {
           if (chars.slice(part.start, part.end).join("") !== part.text) continue;
           candidate(key, label, part, [el("details", null, "review-evidence", el("summary", "メモの該当部分"),
             el("p", null, "hc-memo-old", el("span", chars.slice(0, part.start).join("")),
-              el("mark", part.text), el("span", chars.slice(part.end).join(""))))]);
+              el("mark", part.text), el("span", chars.slice(part.end).join(""))))], initial);
         }
       }
     }
@@ -133,7 +156,9 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
       for (const ref of value.omissions) list.append(el("div", null, "note-memo-item",
         el("span", ref.quote + (ref.match ? "" : "（処方と一致しません）")), link(ref)));
     }
-    finish(choices.size ? "追加したい文を選んでください。入力済みの欄には末尾に追加します。" : "追加できる候補はありません。");
+    const instruction = conversation ? "追加したい文を選んでください。入力済みの欄には末尾に追加します。" :
+      "空欄に入れた文を確認してください。記入済みの欄には文を選んで追加できます。";
+    finish(choices.size ? instruction : "追加できる候補はありません。");
     start.hidden = true;
   }
   start.onclick = async () => {
@@ -144,11 +169,9 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
       let memo;
       if (!conversation) {
         status.textContent = "保存済みのメモを確認しています…";
-        const row = (await api("hc/visits", {patient, visit: visitId})).items[0];
+        memo = await savedMemo();
         if (!current(id)) return;
-        if (row?.visit_id !== visitId || row.patient_id !== patient) return problem("stale");
-        memo = row.memo?.latest;
-        source.textContent = memo?.body || "";
+        display(memo);
         if (!memo) return finish("この訪問に保存済みのメモは見つかりません。");
       }
       status.textContent = conversation ? "会話から下書きを作っています…" : "メモを項目に分けています…";
@@ -184,7 +207,23 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation) {
     }
     return Object.keys(outcomes).length ? {request, fields: outcomes} : null;
   }
-  box.append(start, stop, status, source, list);
-  if (transcript) box.append(transcript.box);
+  if (!conversation) {
+    box.append(el("h5", "保存済みの訪問メモ"), source);
+    if (visit.memo?.latest) display(visit.memo.latest);
+    else {
+      source.textContent = "メモを読み込んでいます…";
+      savedMemo().then(memo => {
+        if (!generation && actor === hc.actor) display(memo);
+      }).catch(() => {
+        if (!generation) source.textContent = "保存済みのメモを読み込めませんでした。";
+      });
+    }
+  }
+  if (ready) box.append(start, stop);
+  else status.textContent = visit.status === "confirmed" || visit.visit_status === "cancelled" || visit.status === "cancelled"
+    ? "確定後や中止した訪問ではメモを振り分けられません。"
+    : "振り分けの設定か準備が整っていません。メモを見ながら入力できます。";
+  box.append(status, list);
+  if (transcript && !existing) box.append(transcript.box);
   return {box, related, decision};
 }

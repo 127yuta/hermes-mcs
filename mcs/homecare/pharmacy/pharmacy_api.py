@@ -253,6 +253,8 @@ def _read_conversation_marks(db, params, ctx):
     visit = _pharmacy_visit(db, params, ctx)
     if _id(params.get("patient")) != visit["patient_id"]:
         raise ValueError("not_found")
+    if "memo" in params:
+        return pharmacy_memo_draft.memo_marks(db, visit, _id(params["memo"]))
     return pharmacy_conversation.conversation_marks(db, visit, _id(params.get("audio")), _id(params.get("version")))
 
 

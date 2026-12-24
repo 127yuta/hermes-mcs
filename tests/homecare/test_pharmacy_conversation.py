@@ -269,3 +269,13 @@ def test_result_limit_keeps_whole_items_and_announces_more():
     result = conversation.draft(turns("3錠。" * 201), lambda code, part: ("done", conversation.accept(part, {"fields": []})))
     assert result["more"] and len(result["omissions"]) == 200
     assert all(item["quote"] == "3錠" for item in result["omissions"])
+
+
+@pytest.mark.parametrize("word", ["疑い", "診断", "勧め", "推奨"])
+def test_clinical_statement_remains_available_as_a_reference_only(word):
+    rows = turns(f"その{word}について聞きました")
+    rows[0].update(audio_id=7, version=2, segment=3, created_at=1000, start_sample=20)
+    result = accepted(rows, pick("guidance", *rows))
+    assert not result["fields"]
+    assert result["related"] == [dict(turn=0, start=0, end=len(rows[0]["text"]), audio_id=7,
+                                      version=2, segment=3, created_at=1000, start_sample=20)]
