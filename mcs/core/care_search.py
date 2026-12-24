@@ -248,8 +248,10 @@ class Results:
         if match:
             self.keep(source, match, title=title, text=text, at=at, matcher=matcher, **fields)
 
-    def keep(self, source, match, *, title="", text="", at=None, matcher=None, **fields):
-        """Keep the best matching records for this source; ties preserve the source's stable order."""
+    def keep(self, source, match, *, title="", text="", at=None, matcher=None, highlight=None, **fields):
+        """Keep the best matching records for this source; ties preserve the source's stable order.
+
+        ``highlight`` is for a source with its own comparison: its ``spans(text, fold)`` are the parts it hit."""
         heap = self._heaps.setdefault(source, [])
         self._counts[source] += 1
         self._sequence += 1
@@ -267,7 +269,7 @@ class Results:
         if len(text) > _DEFER_EXCERPT_LIMIT:
             item.update(query.snippet(text))
             text = ""
-        row = (key, -self._sequence, item, text, query)
+        row = (key, -self._sequence, item, text, query, highlight)
         if len(heap) < self.limit:
             heapq.heappush(heap, row)
         else:
@@ -276,9 +278,15 @@ class Results:
     def response(self):
         """Flat items in global order also give the best entry and order within each genre."""
         items = []
-        for _, _, item, text, query in sorted((row for heap in self._heaps.values() for row in heap), reverse=True):
-            snippet = query.snippet(text) if text else {}
-            items.append({**item, **snippet})
+        for _, _, item, text, query, highlight in sorted((row for heap in self._heaps.values() for row in heap),
+                                                         reverse=True):
+            if text:
+                item = {**item, **query.snippet(text)}
+            if highlight:
+                # Located in the final displayed text. The browser only draws these code-point ranges.
+                item = {**item, "highlight": {"title": highlight.spans(item["title"], patient_name_key),
+                                              "excerpt": highlight.spans(item.get("excerpt", ""), search_fold)}}
+            items.append(item)
         groups = [{"source": name, "count": self._counts[name], "more": self._counts[name] > len(heap),
                    **({"problem": self._problems[name]} if name in self._problems else {})}
                   for name, heap in self._heaps.items()]

@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 import drug_catalog
+from mcs_util import search_fold
 from medications_testkit import DOCUMENT, _source_document
 
 
@@ -287,3 +288,20 @@ def test_grouped_strength_requires_complete_thousands(tmp_path):
         assert _codes(drug_catalog.search(cfg, query)) == ["900000001"]
     assert drug_catalog.search(cfg, "150mg") == []
     assert drug_catalog.search(cfg, "500") == []
+
+
+@pytest.mark.parametrize("query,text,marked", [
+    ("5mg", "合成15mg・2.5mg・５．０ｍｇ・5mg/10mL", ["５．０ｍｇ", "5mg"]),
+    ("5 mg", "𠮷薬５．００㎎", ["５．００㎎"]),
+    ("5mg/10ml", "合成液５ｍｇ／１０ｍＬ", ["５ｍｇ／１０ｍＬ"]),
+    ("1,005mg", "合成1005mg 005mg", ["1005mg"]),
+    (".5g", "合成０．５g 5g", ["０．５g"]),
+    ("ｶﾞﾗｽ 5", "見本ガラス15・ｶﾞﾗｽ5", ["ガラス", "ｶﾞﾗｽ5"]),
+    ("5mg", "合成15mg", []), ("5mg", "", [])])
+def test_highlight_marks_whole_amounts_in_the_displayed_spelling(query, text, marked):
+    found = drug_catalog.amount_highlight(query).spans(text, search_fold)
+    assert [text[start:end] for start, end in found] == marked
+
+
+def test_a_search_without_a_number_has_no_amount_highlight():
+    assert drug_catalog.amount_highlight("合成錠") is None

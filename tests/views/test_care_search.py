@@ -461,6 +461,13 @@ class SearchReadTest(unittest.TestCase):
 
         for term in ("5mg", "５ ｍｇ", "5.00mg", "ひだり 5mg", "見本処方元 5mg", "2026-11 5mg", "合成錠5mg"):
             self.assertEqual(titles(term), {"5.0mg", "５ｍｇ", "5mg/10mL"}, term)
+        # What is marked is what was compared: whole amounts with a unit, plain text without one.
+        marked = {hit["title"]: hit["highlight"] for hit in self.read("5 ｍｇ", "group=prescriptions&limit=100")["items"]}
+        self.assertEqual({title: [title[a:b] for a, b in found["title"]] for title, found in marked.items()},
+                         {"合成錠5.0mg": ["5.0mg"], "合成錠５ｍｇ": ["５ｍｇ"], "合成錠5mg/10mL": ["5mg"]})
+        unitless = self.read("合成錠15", "group=prescriptions&limit=100")["items"]
+        self.assertEqual([hit["title"] for hit in unitless], ["合成錠15mg"])
+        self.assertNotIn("highlight", unitless[0])
         self.assertEqual(titles("0.5mg"), {"0.5mg"})
         self.assertEqual(titles("5μg"), {"5μg"})
         self.assertEqual(titles("5mg/10ml"), {"5mg/10mL"})
@@ -585,6 +592,9 @@ class SearchReadTest(unittest.TestCase):
                 self.assertIn("【般】架空5mg錠", page["items"][0]["excerpt"])
                 self.assertNotIn("900000002", str(page))
                 self.assertFalse(page["truncated"])
+            found = self.read("5 mg", "group=adopted")["items"][0]["highlight"]
+            self.assertEqual(found["title"], [[5, 8]])
+            self.assertNotIn("highlight", self.read("架空後発", "group=adopted")["items"][0])
             for query in ("合成の旧名", "002", "外した薬", "架空製品", "0.5mg"):
                 self.assertEqual(self.read(query, "group=adopted")["items"], [], query)
             self.assertEqual(self.read("15mg", "group=adopted")["items"][0]["status"], "unlisted")
