@@ -171,10 +171,12 @@ def period_end(started_on, days):
         return None
 
 
-def _with_lines(db, rows, *, for_review=False):
+def _with_lines(db, rows, *, for_review=False, positions=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
-    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back."""
+    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
+    ``positions`` adds each line's stored position for readers that match lines to groups or bars by it (the
+    timeline); every other reply keeps its shape and digest."""
     rows = [dict(row) for row in rows]
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
@@ -182,7 +184,8 @@ def _with_lines(db, rows, *, for_review=False):
     mixes = {key: [] for key in ids}
     if ids:
         where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
-        for line in db.execute(f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
+        columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
+        for line in db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
                                f"{where}, position", ids):
             decoded = _line(line, for_review=for_review)
             lines[decoded.pop("prescription_id")].append(decoded)
@@ -685,14 +688,16 @@ def comparison_partners(headers, ids):
     return partners
 
 
-def courses_by_id(db, ids):
-    """Full prescriptions for review readers (history, timeline), by id; an unusable direction is flagged, not raised."""
+def courses_by_id(db, ids, *, positions=False):
+    """Full prescriptions for review readers (history, timeline), by id; an unusable direction is flagged, not raised.
+
+    ``positions`` as in ``_with_lines``."""
     if not ids:
         return {}
     marks, args = in_values(sorted(ids))
     rows = db.execute(f"SELECT * FROM pharmacy_prescriptions WHERE prescription_id IN ({marks}) "
                       "ORDER BY issued_on, prescription_id", args)
-    return {rx["prescription_id"]: rx for rx in _with_lines(db, rows, for_review=True)}
+    return {rx["prescription_id"]: rx for rx in _with_lines(db, rows, for_review=True, positions=positions)}
 
 
 def effective_history(db, patient_id, limit):

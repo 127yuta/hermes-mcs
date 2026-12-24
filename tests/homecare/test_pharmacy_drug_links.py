@@ -41,8 +41,19 @@ def _switch(db, actor, pid):
     return _rx(db, actor, pid, "2026-09-29", _drug("合成薬B錠5mg", CODE_B, "2026-09-29", amount="2"))
 
 
-def _link(db, actor, pid, a, b):
-    return drug_links.create(db, {"patient_id": pid, "a": a, "b": b}, actor=actor, registry=REGISTRY)
+def _members(db, pid, key):
+    """The row the screen showed for ``key``: every drug on the effective prescriptions joined with it."""
+    if not isinstance(key, str):
+        return []
+    joined = drug_links.groups(drug_links.live(db, pid))
+    root = joined.get(key, key)
+    return [other for other in drug_links._effective_drugs(db, pid) if joined.get(other, other) == root]
+
+
+def _link(db, actor, pid, a, b, **shown):
+    values = {"patient_id": pid, "a": a, "b": b, "a_members": _members(db, pid, a), "b_members": _members(db, pid, b),
+              **shown}
+    return drug_links.create(db, values, actor=actor, registry=REGISTRY)
 
 
 def _rows(db, pid):
@@ -187,7 +198,7 @@ def test_only_a_pharmacist_joins_or_removes(world):
 def test_the_write_route_needs_a_signed_in_session(world):
     db, actor, pid = world
     _switch(db, actor, pid)
-    body = {"actor": actor, "patient": str(pid), "a": KEY_A, "b": KEY_B}
+    body = {"actor": actor, "patient": str(pid), "a": KEY_A, "b": KEY_B, "a_members": [KEY_A], "b_members": [KEY_B]}
     with pytest.raises(ValueError, match="^auth_required$"):
         homecare_api.write(db, "pharmacy/drug-link.create", body, registry=REGISTRY, allowed=None,
                            actor_context=NORMAL)
@@ -212,3 +223,30 @@ def test_uncoded_legacy_lines_are_joined_by_name(world):
     assert (link["b_name"], link["b_code"]) == ("合成薬A錠5mg", "")
     (row,) = _rows(db, pid)["rows"]
     assert row["members"] == [KEY_B, "name:合成薬A錠5mg"]
+
+
+def test_a_drug_added_beside_a_joined_one_is_a_new_drug_not_a_switch(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"))
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬A錠5mg", CODE_A, "2026-09-15"),
+        _drug("合成薬A錠10mg", CODE_B, "2026-09-15", rp_no=2))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    (row,) = _rows(db, pid)["rows"]
+    added = next(item for item in row["items"] if item["drug_key"] == KEY_B)
+    assert added["switched_from"] is None and added["added"] and added["changes"] == []
+    assert all(item["switched_from"] is None for item in row["items"])
+
+
+def test_a_row_changed_since_it_was_confirmed_is_refused(world):
+    """Another device joined B and C while A and B were being confirmed: saving would gather three drugs."""
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    _rx(db, actor, pid, "2026-10-13", _drug("合成薬C錠5mg", CODE_C, "2026-10-13"))
+    confirmed = {"a_members": [KEY_A], "b_members": [KEY_B]}
+    _link(db, actor, pid, KEY_B, KEY_C)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _link(db, actor, pid, KEY_A, KEY_B, **confirmed)
+    for missing in ({"a_members": None}, {"b_members": "x"}):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            _link(db, actor, pid, KEY_A, KEY_B, **missing)
+    assert len(drug_links.live(db, pid)) == 1

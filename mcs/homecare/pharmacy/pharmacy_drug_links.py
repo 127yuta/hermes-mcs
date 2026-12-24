@@ -76,8 +76,11 @@ def _chosen(values, side, drugs):
 def create_tx(db, values, *, actor, registry):
     """Join two drugs of one patient inside a caller's transaction.
 
-    ``values``: patient_id, a and b — each the drug key the timeline returned. Both must be on the patient's
-    effective prescriptions and must not already share a row; the pair is stored in key order."""
+    ``values``: patient_id, a and b — each the drug key the timeline returned — and a_members and b_members, the
+    keys of the two rows the pharmacist confirmed (the timeline's ``members``). Both drugs must be on the patient's
+    effective prescriptions and must not already share a row; a row that changed since it was confirmed (another
+    join or removal) is refused with ``version_conflict``, so a join never gathers more than was reviewed.
+    The pair is stored in key order."""
     if not db.in_transaction:
         raise RuntimeError("drug link outside transaction")
     require_pharmacist(db, actor, registry)
@@ -91,6 +94,12 @@ def create_tx(db, values, *, actor, registry):
     joined = groups(live(db, patient["patient_id"]))
     if joined.get(first, first) == joined.get(second, second):
         raise Conflict("drug_already_linked")
+    for side in _SIDES:
+        root = joined.get(values[side], values[side])
+        members = sorted(key for key in drugs if joined.get(key, key) == root)
+        shown = values.get(f"{side}_members")
+        if not isinstance(shown, list) or sorted(shown) != members:
+            raise Conflict("version_conflict")
     now = time.time()
     a, b = drugs[first], drugs[second]
     link_id = db.execute(

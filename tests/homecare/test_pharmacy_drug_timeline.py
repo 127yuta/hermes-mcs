@@ -1,5 +1,6 @@
 """薬の年表（#1425）の読取り: 期間・変更・処方の記録が無い期間・不在・訪問 — 完全合成。"""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
+SHAPE = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "drug_timeline_shape.json").read_text("utf-8"))
 CODE_A, CODE_B = "690000011", "690000012"
 
 
@@ -28,9 +30,9 @@ def world(tmp_path):
     db.close()
 
 
-def _rx(db, actor, pid, issued_on, *lines, institution="合成医院", kind=""):
+def _rx(db, actor, pid, issued_on, *lines, institution="合成医院", kind="", **extra):
     return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": institution,
-                                     "prescription_kind": kind, "lines": list(lines)}, actor=actor)
+                                     "prescription_kind": kind, "lines": list(lines), **extra}, actor=actor)
 
 
 def _drug(name="合成薬A錠5mg", code=CODE_A, *, amount="1", days=14, started_on=None, **fields):
@@ -281,3 +283,124 @@ def test_print_goes_through_the_pharmacy_write_route(world):
                                                             "to": "2026-12-31", "expected_revision": revision},
                                 actor=actor, registry=REGISTRY)
     assert answer["timeline"]["history_revision"] == revision and len(_outputs(db)) == 1
+
+
+# --- review fixes (#1425): the reply's shape, every comparison, the window edges ---------------------------------
+
+def test_the_reply_keeps_the_shape_the_screen_material_is_checked_against(world):
+    """Lines carry their stored position, so bars, groups and the compare table find their line (the DOM
+    material is refused when it has a key outside this shape); other replies keep theirs."""
+    db, actor, pid = world
+    saved = _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"),
+                _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
+    absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2026-10-01", "ended_on": "2026-10-03"},
+                    actor=actor)
+    visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-10-05", "start_time": "10:00", "status": "planned"}, actor=actor)
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    lines = {(rx["prescription_id"], line["position"]): line for rx in result["prescriptions"] for line in rx["lines"]}
+    assert all(set(line) == set(SHAPE["line"]) for line in lines.values())
+    for row in result["rows"]:
+        assert set(row) == set(SHAPE["row"])
+        for item in row["items"]:
+            assert set(item) == set(SHAPE["item"])
+            assert lines[item["prescription_id"], item["position"]]["drug_name"] == item["drug_name"]
+    assert all(set(gap) == set(SHAPE["gap"]) for row in result["rows"] for gap in row["gaps"])
+    assert [set(entry) for entry in result["visits"]] == [set(SHAPE["visit"])]
+    assert [set(entry) for entry in result["absences"]] == [set(SHAPE["absence"])]
+    assert "position" not in prescriptions.prescription(db, saved["prescription_id"])["lines"][0]
+    _total, history = prescriptions.effective_history(db, pid, 20)
+    assert all("position" not in line for rx, *_rest in history for line in rx["lines"])
+
+
+def test_a_group_change_on_a_drug_is_read_with_the_lines_numbered_by_position(world):
+    db, actor, pid = world
+    group = {"group_no": 1, "kind": "one_pack", "label": "", "timings": [], "note": "", "positions": [2]}
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01"),
+        _drug(started_on="2026-09-01", rp_no=2), prep_groups=[group], mixes=[])
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-15"),
+        _drug(started_on="2026-09-15", rp_no=2), prep_groups=[], mixes=[])
+    _first, second = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    assert second["comparison"] == "ok"
+    assert any("一包化" in text for text in second["changes"]), "a preparation change is never 'no difference'"
+    _b1, b2 = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬B錠5mg")["items"]
+    assert b2["changes"] == [], "the other drug of the prescription is not marked by A's group"
+
+
+def test_a_mix_ratio_change_is_read_for_the_mixed_drug(world):
+    db, actor, pid = world
+
+    def ointment(name, code, day, position):
+        return line(name, position, form="3", unit="g", mix_no=1, usage="塗布", drug_code=code, started_on=day)
+
+    for day, ratio in (("2026-09-01", "1:1"), ("2026-09-15", "2:1")):
+        _rx(db, actor, pid, day, ointment("合成軟膏A", CODE_A, day, 1), ointment("合成軟膏B", CODE_B, day, 1),
+            prep_groups=[], mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": ratio, "note": ""}])
+    items = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成軟膏A")["items"]
+    assert any("比率 1:1 → 2:1" in text for text in items[-1]["changes"])
+
+
+def test_an_unreadable_direction_on_either_side_is_not_compared_and_not_no_difference(world):
+    db, actor, pid = world
+    first = _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
+               ('{"form":"1","form_name":"","supplements":null}', first["prescription_id"]))
+    _old, new = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    assert new["comparison"] == "unreadable" and new["changes"] is None
+
+
+def test_a_start_standing_in_from_the_issue_day_is_marked_whichever_end_was_entered(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on=None, ended_on="2026-09-10"))
+    _rx(db, actor, pid, "2026-09-20", _drug(started_on="2026-09-20"))
+    row = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")
+    first, second = row["items"]
+    assert first["derivation"] == "entered_end" and first["start_substituted"] and not second["start_substituted"]
+    assert row["gaps"][0]["estimated"], "a gap next to a substituted start is an estimate"
+    assert not first["confirmed"]
+
+
+def test_confirmed_periods_are_marked(world):
+    db, actor, pid = world
+    saved = _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    prescriptions.confirm_periods(db, saved["prescription_id"], expected_version=saved["version"], actor=actor,
+                                  registry=REGISTRY)
+    (item,) = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    assert item["confirmed"]
+
+
+def test_visits_just_outside_the_window_are_returned_for_the_near_list(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-12-28", _drug(started_on="2026-12-28", days=3))
+    for day in ("2027-01-10", "2027-01-20", "2026-06-20"):
+        visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                     "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
+    result = _read(db, pid, "2026-07-01", "2026-12-31")
+    assert [visit["visit_date"] for visit in result["visits"]] == ["2026-06-20", "2027-01-10"]
+
+
+def test_the_row_is_named_by_the_newest_spelling_drawn_in_the_window(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", started_on="2026-09-01"))
+    _rx(db, actor, pid, "2027-02-01", _drug("合成薬A錠5ｍｇ", started_on="2027-02-01"))
+    (row,) = _read(db, pid, "2026-09-01", "2026-12-31")["rows"]
+    assert row["name"] == "合成薬A錠5mg"
+
+
+def test_the_query_count_with_twenty_drugs_does_not_grow(world):
+    """The perf test is deselected on pull requests; this count runs in every CI."""
+    db, actor, pid = world
+
+    def course(day):
+        return [_drug(f"合成薬{n:02d}錠", f"6900002{n:02d}", started_on=day, days=7, rp_no=n + 1) for n in range(20)]
+
+    for week in range(3):
+        day = f"2026-0{7 + week}-01"
+        _rx(db, actor, pid, day, *course(day))
+    small = _queries(db, pid)
+    for week in range(3, 9):
+        day = f"2026-{7 + week // 2:02d}-{1 + 14 * (week % 2):02d}"
+        _rx(db, actor, pid, day, *course(day))
+    assert _queries(db, pid) == small

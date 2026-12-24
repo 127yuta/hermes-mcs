@@ -18,12 +18,18 @@ import pharmacy_directions
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
 import pharmacy_prescriptions as prescriptions
-import pharmacy_rp as rp
 
 MAX_DAYS = 731
+# Visits this many days around the window are returned too, so a change near its edge still lists its near visits;
+# the screen draws only those inside the window.
+NEAR_VISIT_DAYS = 14
 DEFAULT_MONTHS = 6
 # Days and totals are read from the bar's length and the line itself; only how the drug is taken is marked.
 _NEUTRAL = ("days", "times", "total_quantity", "total_unit")
+
+
+def _shift(day, days):
+    return (datetime.date.fromisoformat(day) + datetime.timedelta(days=days)).isoformat()
 
 
 def _month_start(day, shift):
@@ -74,14 +80,16 @@ def _item(line, header):
             "drug_key": drug_key(line), "drug_name": line["drug_name"],
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
-            "derivation": None, "reason": found.get("reason")}
+            "derivation": None, "reason": found.get("reason"), "start_substituted": False}
     if found["mark"] == "period":
         end = found["end"].isoformat()
         if end < found["start"]:
             # An end entered before the issue day standing in for a start: never draw a reversed bar.
             item.update(mark="unknown", reason="end_before_start", start=found["start"])
         else:
-            item.update(start=found["start"], end=end, derivation=found["derivation"])
+            # The start stands in from the issue day whenever none was entered, whichever way the end was found.
+            item.update(start=found["start"], end=end, derivation=found["derivation"],
+                        start_substituted=not line["started_on"])
     else:
         item["start"] = found.get("start") or line["started_on"] or header["issued_on"]
     return item
@@ -104,7 +112,7 @@ def gaps(items):
             continue
         start = datetime.date.fromisoformat(item["start"])
         end = datetime.date.fromisoformat(item["end"])
-        substituted = item["derivation"] == "issue_day_substituted"
+        substituted = item["start_substituted"]
         if covered is not None and not blocked and start > covered + datetime.timedelta(days=1):
             first, last = covered + datetime.timedelta(days=1), start - datetime.timedelta(days=1)
             out.append({"from": first.isoformat(), "to": last.isoformat(), "days": (last - first).days + 1,
@@ -132,16 +140,6 @@ def lanes(items):
     return items
 
 
-def _prep_label(line, groups):
-    """How the line is prepared, by the marks the screen shows next to it; group numbers are local."""
-    kinds = [rp.PREP_KINDS.get(group["kind"], group["kind"]) for group in groups if line["position"] in group["positions"]]
-    if line.get("one_pack") and "一包化" not in kinds:
-        kinds.append("一包化")
-    if line.get("mixing") or line.get("mix_no"):
-        kinds.append("混合")
-    return "・".join(sorted(kinds)) or "なし"
-
-
 def _neutral(line):
     copy = {**line, **dict.fromkeys(_NEUTRAL)}
     dosage = line.get("dosage")
@@ -151,24 +149,34 @@ def _neutral(line):
     return copy
 
 
-def changes(previous_lines, previous_groups, current_lines, current_groups):
-    """The differences in how one drug is taken between two courses, in the prescription detail's own words."""
-    before = [_neutral(line) for line in previous_lines]
-    after = [_neutral(line) for line in current_lines]
-    found = pharmacy_copy.compare_lines(before, after)
-    if found and (len(before) > 1 or len(after) > 1):
-        # Several lines of one drug on one prescription are not paired by guess.
-        return ["用量・用法の組み合わせが前回と違う"]
-    if len(before) == 1 and len(after) == 1:
-        old, new = _prep_label(previous_lines[0], previous_groups), _prep_label(current_lines[0], current_groups)
-        if old != new:
-            found.append(f"調剤方法 {old} → {new}")
-    return found
+def _part(course, wanted):
+    """The lines of one drug with the preparation groups and mixes they belong to, numbered within the part.
+
+    compare_lines reads a group's members as line numbers of the rows it is given, so they are renumbered here;
+    a group or mix keeps only this drug's members, which is what the row compares."""
+    picked = [line for line in course["lines"] if wanted(line)]
+    number = {line["position"]: index for index, line in enumerate(picked, 1)}
+    groups = [{**group, "positions": [number[p] for p in group["positions"] if p in number]}
+              for group in course["prep_groups"] if any(p in number for p in group["positions"])]
+    mixed = {line.get("mix_no") for line in picked if line.get("mix_no")}
+    return picked, groups, [mix for mix in course["mixes"] if mix["mix_no"] in mixed]
+
+
+def changes(previous, current):
+    """The differences in how one drug is taken between two parts (``_part``), by the prescription detail's own
+    comparison: lines, preparation groups and mixes alike. ``None`` when a direction cannot be read."""
+    (old, old_groups, old_mixes), (new, new_groups, new_mixes) = previous, current
+    if any(line.get("unreadable_direction") for line in old + new):
+        return None
+    return pharmacy_copy.compare_lines([_neutral(line) for line in old], [_neutral(line) for line in new],
+                                       previous_mixes=old_mixes, current_mixes=new_mixes,
+                                       previous_groups=old_groups, current_groups=new_groups)
 
 
 def _switches(items):
     """Mark where a joined row moves from one drug to another: an item whose drug the previous prescription of the
-    row did not carry takes the drug that prescription had and this one dropped.
+    row did not carry takes the drug that prescription had and this one dropped. When none was dropped (a drug
+    joined the row alongside the one before), it is no switch: the comparison reads it as a newly seen drug.
 
     Nothing about the order is stored; it is read from the bars, so three drugs, a return to the first, or two
     joined strengths prescribed together (no switch) all read as they are."""
@@ -181,9 +189,9 @@ def _switches(items):
         if previous is not None:
             before = {i["drug_key"] for i in previous}
             now = {i["drug_key"] for i in current}
-            gone = next((i for i in previous if i["drug_key"] not in now), previous[0])
+            gone = next((i for i in previous if i["drug_key"] not in now), None)
             for item in current:
-                if item["drug_key"] not in before:
+                if gone is not None and item["drug_key"] not in before:
                     item["switched_from"] = {"key": gone["drug_key"], "name": gone["drug_name"]}
         previous = current
 
@@ -227,18 +235,12 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     links = drug_links.live(db, patient_id)
     joined = drug_links.groups(links)
     per_drug = {}
-    names = {}
     present = set()
     for line in _light_lines(db, patient_id):
         header = by_id[line["prescription_id"]]
         present.add(drug_key(line))
         key = joined.get(drug_key(line), drug_key(line))
         per_drug.setdefault(key, []).append(_item(line, header))
-        named = (header["issued_on"], header["prescription_id"], line["drug_name"], line["code_system"],
-                 line["drug_code"])
-        # The row is titled by its newest spelling; a spelling change under one code is marked in changes.
-        if key not in names or named[:2] > names[key][:2]:
-            names[key] = named
     shown = {}
     for key, items in per_drug.items():
         _switches(items)
@@ -254,16 +256,21 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     partners = prescriptions.comparison_partners(headers, wanted)
     full_ids = {i["prescription_id"] for items in shown.values() for i in items}
     full_ids |= {prior for _key, prior, _other in partners.values() if prior is not None}
-    courses = prescriptions.courses_by_id(db, full_ids)
+    courses = prescriptions.courses_by_id(db, full_ids, positions=True)
     rows = []
     for key, items in shown.items():
         for item in items:
             _attach_changes(item, key, courses, partners, joined)
-        _issued, _pid, name, system, code = names[key]
-        newest = max(i["issued_on"] for i in items)
-        rows.append({"key": key, "name": name, "code_system": system or "", "drug_code": code or "",
+        # The row is titled by the newest spelling drawn in this window, so a joined drug shown only outside it
+        # never names the row; each bar keeps its own drug's name.
+        latest = max(items, key=lambda i: (i["issued_on"], i["prescription_id"], i["position"]))
+        kind, _sep, rest = latest["drug_key"].partition(":")
+        system, code = rest.split(":", 1) if kind == "code" else ("", "")
+        newest = latest["issued_on"]
+        placed = lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"])))
+        rows.append({"key": key, "name": latest["drug_name"], "code_system": system, "drug_code": code,
                      "members": sorted({i["drug_key"] for i in per_drug[key]}),
-                     "items": lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"]))),
+                     "lanes": 1 + max(i["lane"] for i in placed), "items": placed,
                      "gaps": [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start],
                      "_newest": newest})
     rows.sort(key=lambda row: row["name"])
@@ -278,35 +285,51 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
                "has_history": bool(headers),
                "prescriptions": [courses[i] for i in sorted(courses, key=lambda i: (by_id[i]["issued_on"], i))],
                "rows": rows, "absences": _absences(db, patient_id, start, end),
-               "visits": _visits(db, patient_id, start, end), "links": _links(links, present)}
+               "visits": _visits(db, patient_id, _shift(start, -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)),
+               "links": _links(links, present)}
     return {**payload, "today": today, "history_revision": _revision(payload)}
 
 
 def _attach_changes(item, key, courses, partners, joined):
+    current = courses[item["prescription_id"]]
     item["changes"] = None
     item["added"] = False
+    item["compared_with"] = None
+    # Whether the pharmacist confirmed the course's periods, apart from how each end was found (#452).
+    item["confirmed"] = current.get("period_confirmed_at") is not None
     if item["temporary"]:
         item["comparison"] = "temporary"
         return
-    current = courses[item["prescription_id"]]
     partner = partners[item["prescription_id"]]
     item["comparison"] = _comparison_state(partner)
     if item["comparison"] != "ok":
         return
     previous = courses[partner[1]]
     item["compared_with"] = partner[1]
-    old = [line for line in previous["lines"] if joined.get(drug_key(line), drug_key(line)) == key]
-    new = [line for line in current["lines"] if joined.get(drug_key(line), drug_key(line)) == key]
-    if not old:
-        item["added"] = True
-        item["changes"] = []
-        return
-    switched = []
-    if len(old) == 1 and len(new) == 1 and drug_key(old[0]) != drug_key(new[0]):
+    def in_row(line):
+        return joined.get(drug_key(line), drug_key(line)) == key
+
+    old, new = _part(previous, in_row), _part(current, in_row)
+    if not any(drug_key(line) == item["drug_key"] for line in old[0]):
+        if item.get("switched_from") is None or len(old[0]) != 1 or len(new[0]) != 1:
+            # The drug was not on the compared prescription and no dropped drug hands over to it.
+            item["added"] = True
+            item["changes"] = []
+            return
         # A joined switch: name the drug change once and compare the rest as one drug.
-        switched = [f"薬 {old[0]['drug_name']} → {new[0]['drug_name']}"]
-        old = [{**old[0], **{field: new[0].get(field) for field in ("drug_name", "code_system", "drug_code")}}]
-    item["changes"] = switched + changes(old, previous["prep_groups"], new, current["prep_groups"])
+        before, after = old[0][0], new[0][0]
+        renamed = {**before, **{field: after.get(field) for field in ("drug_name", "code_system", "drug_code")}}
+        found = changes(([renamed], old[1], old[2]), new)
+        if found is None:
+            item["comparison"] = "unreadable"
+            return
+        item["changes"] = [f"薬 {before['drug_name']} → {after['drug_name']}"] + found
+        return
+    found = changes(old, new)
+    if found is None:
+        item["comparison"] = "unreadable"
+        return
+    item["changes"] = found
 
 
 def _absences(db, patient_id, start, end):

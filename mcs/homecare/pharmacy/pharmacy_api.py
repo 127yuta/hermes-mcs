@@ -1339,7 +1339,9 @@ def _write_drug_timeline_print(db, body, op, ctx):
 
 def _write_drug_link_create(db, body, op, ctx):
     return {"record": drug_links.create(db, {"patient_id": _id(body.get("patient")), "a": body.get("a"),
-                                             "b": body.get("b")}, actor=ctx.actor, registry=ctx.registry)}
+                                             "b": body.get("b"), "a_members": body.get("a_members"),
+                                             "b_members": body.get("b_members")},
+                                        actor=ctx.actor, registry=ctx.registry)}
 
 
 def _write_drug_link_remove(db, body, op, ctx):
