@@ -310,7 +310,7 @@ def _latest_row(db, kind, pid, mid=None):
     return db.execute("SELECT content,meta FROM artifacts WHERE kind IN ("
                       + ",".join("?" for _ in kinds) + ") AND project_id=? "
                       "AND message_id IS ? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-                      + " ORDER BY artifact_id DESC LIMIT 1",
+                      + " ORDER BY +artifact_id DESC LIMIT 1",
                       (*kinds, pid, mid)).fetchone()
 
 
@@ -324,7 +324,7 @@ def _overview_rows(db, pid):
     newest one and the published one kept beside it."""
     rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
                       "AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-                      + " ORDER BY artifact_id DESC LIMIT 2", (KIND, LEGACY_KIND, pid)).fetchall()
+                      + " ORDER BY +artifact_id DESC LIMIT 2", (KIND, LEGACY_KIND, pid)).fetchall()
     return [(row[0], loads_dict(row[1]) or {}, loads_dict(row[2]) or {}) for row in rows]
 
 
@@ -363,7 +363,7 @@ def _drop_kept_tx(db, pid):
 def _published_version(db, pid):
     """Newest context/progress row of this patient: the selection-time
     inputs are stale once it moves."""
-    return db.execute("SELECT MAX(artifact_id) FROM artifacts WHERE project_id=? "
+    return db.execute("SELECT MAX(+artifact_id) FROM artifacts WHERE project_id=? "
                       "AND kind IN (?,?,?) AND " + current_meta_pred("meta", target=CURRENT_VERSION),
                       (pid, KIND, LEGACY_KIND, PROGRESS)).fetchone()[0]
 
