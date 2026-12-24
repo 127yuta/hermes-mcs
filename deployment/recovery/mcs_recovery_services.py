@@ -208,14 +208,15 @@ def _restart_gateway():
     mode = mcs_recovery_core._runtime_mode()
     if mode == "standalone":
         live = _standalone_status()
-        if live is not None:
-            path = Path(mcs_recovery_core.DATA, "standalone-restart.request")
-            value = {"generation": live["generation"], "request_id": uuid.uuid4().hex,
-                     "requested_at": time.time()}
-            try:
-                mcs_recovery_gateway._atomic_json(str(path), value, ".restart.", suffix="")
-            except OSError:
-                return False
+        if live is None:
+            return False
+        path = Path(mcs_recovery_core.DATA, "standalone-restart.request")
+        value = {"generation": live["generation"], "request_id": uuid.uuid4().hex,
+                 "requested_at": time.time()}
+        try:
+            mcs_recovery_gateway._atomic_json(str(path), value, ".restart.", suffix="")
+        except OSError:
+            return False
         return True
     if mode != "hermes":
         return True
