@@ -94,25 +94,11 @@ def _old_reports(db, record_id, relations):
         "ORDER BY report_id", (record_id, *relations))] if relations else []
 
 
-def _outdated(document, chosen, coverage):
-    """生成した後に選び方の結果が変わったか（後から処方や保険を登録したとき）。固定した根拠には出ない変化を補う。"""
-    if not document["generated"]:
-        return False
-    evidence = document.get("evidence") or {}
-    pinned = sorted(row_id for code, row_id in evidence.get("prescription_list", [])
-                    if code == visit_report.PRESCRIPTION.code)
-    excluded = document["values"].get("prescription_excluded") or []
-    current = sorted(row_id for row_id in chosen["prescription_ids"] if str(row_id) not in excluded)
-    pinned_coverage = [row_id for code, row_id in evidence.get("title", []) if code == visit_report.COVERAGE.code]
-    return pinned != current or pinned_coverage != ([] if coverage is None else [coverage["coverage_id"]])
-
-
-def _shown(db, registry, document_id, chosen, coverage, *, allowed, today):
+def _shown(db, registry, document_id, *, allowed, today):
     document = documents.get(db, registry, document_id, allowed=allowed, today=today)
     return {"document_id": document_id, "status": document["status"], "version": document["version"],
             "generated": document["generated"], "problems": document["problems"],
-            "key_message": document["values"].get("key_message"),
-            "outdated": _outdated(document, chosen, coverage)}
+            "key_message": document["values"].get("key_message")}
 
 
 def _prescription_rows(db, ids):
@@ -147,8 +133,7 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
         # 前の担当あての確定版があるときは、初期には選ばない（選べば今の担当者あてに新しく作る）。
         candidates.append({**link, "contact": link["contact"] or "",
                            "selected": link["relation"] in selected and not former, "former": _former(db, former),
-                           "document": None if held is None else _shown(db, registry, held, chosen, coverage,
-                                                                         allowed=allowed, today=today),
+                           "document": None if held is None else _shown(db, registry, held, allowed=allowed, today=today),
                            "old_reports": _old_reports(db, record["record_id"], (link["relation"],))})
     return {"record": {"record_id": record["record_id"], "version": record["version"], "status": record["status"]},
             "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {
@@ -255,18 +240,13 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
         old, opened = _open_tx(db, registry, record_id, wanted, expected_record_version=expected_record_version,
                                expected_visit_version=expected_visit_version, seen_old_reports=seen_old_reports,
                                key_message=key_message if key_message.strip() else "", actor=actor, allowed=allowed, today=today)
-    record = _record(db, record_id, allowed)
-    visit = _visit(db, record["visit_id"])
-    chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
-    coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
     results, stale = [], False
     for recipient, document_id, created in opened:
         entry = {"relation": recipient.relation, "organization_id": recipient.organization_id,
                  "document_id": document_id}
         document = documents.get(db, registry, document_id, allowed=allowed, today=today)
         if document["status"] != "draft" or (document["generated"] and not document["problems"]):
-            results.append({**entry, "state": "kept", "status": document["status"],
-                            "outdated": _outdated(document, chosen, coverage)})
+            results.append({**entry, "state": "kept", "status": document["status"]})
             continue
         # 生成の途中で記録か訪問が訂正されたら、残りを作らない（宛先ごとに違う版で作らない）。
         stale = stale or not _versions_held(db, record_id, expected_record_version, expected_visit_version)

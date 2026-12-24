@@ -868,6 +868,16 @@ def _previous(db, rx, key, skip=()):
          *((key, key) if key is not None else ()), *skip)).fetchone()
 
 
+def partner_id(db, rx, skip=()):
+    """The id of the same-source partner select_comparison would pick, without reading it; None when there is
+    none (a temporary prescription, no source, or no older one)."""
+    if rx["prescription_kind"] == "temporary" or not rx["source_id"]:
+        return None
+    key = sources.key_of(db, rx)
+    found = _previous(db, rx, key, skip) if key is not None else None
+    return None if found is None else found["prescription_id"]
+
+
 def select_comparison(db, rx, skip=()):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 

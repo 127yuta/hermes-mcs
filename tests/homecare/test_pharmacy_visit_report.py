@@ -204,9 +204,10 @@ def test_the_title_and_insurance_follow_the_coverage_on_the_visit_day(world, kin
     db = world.db
     db.execute("UPDATE pharmacy_patient_coverages SET ended_on='2026-12-09'")
     covering = world.coverage(kind, level, started_on="2026-12-10")
-    _visit, _record, document = drafted(world)
+    visit, _record, document = drafted(world)
     assert (document["values"]["title"], document["values"]["insurance"]) == (title, insurance)
-    assert document["evidence"]["insurance"] == [["pharmacy.coverage", covering["coverage_id"]]]
+    assert sorted(document["evidence"]["insurance"]) == [["pharmacy.coverage", covering["coverage_id"]],
+                                                         ["pharmacy.visit_report_selection", visit["visit_id"]]]
 
 
 # ---- 作れないとき ----
@@ -378,7 +379,8 @@ def test_no_regular_prescription_says_what_was_looked_for(world, temporary_only)
     visit, document = reported(world)
     for item in ("prescription_changes", "prescription_list"):
         assert document["values"][item] == ["前の訪問の確定した記録が無く、この訪問日までの定期の処方の記録も見つかりません。"]
-        assert document["evidence"][item] == [["pharmacy.visit_day", visit["visit_id"]]]
+        assert sorted(document["evidence"][item]) == [["pharmacy.visit_day", visit["visit_id"]],
+                                                      ["pharmacy.visit_report_selection", visit["visit_id"]]]
 
 
 def test_two_regular_prescriptions_of_one_source_on_one_day_are_listed_but_not_compared(world):
@@ -479,7 +481,8 @@ def test_the_memo_and_the_periods_are_not_a_change_and_voiding_the_prescription_
     assert world.get(document)["changed"] == []
     prescriptions.void(world.db, current["prescription_id"], "entry_error", "", expected_version=confirmed["version"],
                        actor=world.pharmacist)
-    assert world.get(document)["changed"] == [["pharmacy.prescription", current["prescription_id"]]]
+    assert sorted(world.get(document)["changed"]) == [["pharmacy.prescription", current["prescription_id"]],
+                                                      ["pharmacy.visit_report_selection", document["visit_id"]]]
 
 
 def reviewed(world, document, **kwargs):
@@ -864,6 +867,52 @@ def test_after_a_source_is_unmerged_the_other_source_is_no_longer_compared(world
     world.record(visit)
     changes = world.generate(world.open(visit))["values"]["prescription_changes"]
     assert "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。" in changes
+
+
+def test_unmerging_the_source_after_drafting_asks_for_a_new_draft_and_marks_the_confirmed_report(world):
+    import pharmacy_sources as sources
+    old = world.rx("2026-11-20", institution="合成 旧医院")
+    visited_before(world)
+    current = world.rx("2026-12-01", institution="合成 医院")
+    with homecare_store.transaction(world.db):
+        merged = sources.merge_tx(world.db, old["source_id"], current["source_id"], "合成の統合",
+                                  expected_version=sources.get(world.db, old["source_id"])["version"],
+                                  actor=world.pharmacist)
+    visit, document = reported(world)
+    confirmed = world.confirm(document)
+    with homecare_store.transaction(world.db):
+        sources.unmerge_tx(world.db, old["source_id"], "合成の解除", expected_version=merged["version"],
+                           actor=world.pharmacist)
+    shown = world.get(confirmed)
+    assert shown["values"] == confirmed["values"]
+    assert ["pharmacy.visit_report_selection", visit["visit_id"]] in shown["changed"]
+
+
+def test_a_prescription_registered_after_drafting_asks_for_a_new_draft(world):
+    world.rx("2026-12-01")
+    visit, document = reported(world)
+    assert world.get(document)["problems"] == []
+    world.rx("2026-12-05")
+    shown = world.get(document)
+    assert "evidence_corrected" in shown["problems"]
+    assert ["pharmacy.visit_report_selection", visit["visit_id"]] in shown["changed"]
+    with pytest.raises(Exception):
+        world.confirm(shown)
+
+
+def test_recording_a_collection_alone_neither_stops_confirming_nor_marks_the_report(world):
+    visit, _record, document = drafted(world)
+    homecare_visits.update(world.db, REGISTRY, visit["visit_id"], {"note": "合成の集金の記録"},
+                           expected_version=homecare_visits.visit(world.db, visit["visit_id"])["version"],
+                           actor=world.pharmacist)
+    assert world.get(document)["problems"] == []
+    confirmed = world.confirm(world.get(document))
+    homecare_visits.update(world.db, REGISTRY, visit["visit_id"], {"note": "合成の二度目の記録"},
+                           expected_version=homecare_visits.visit(world.db, visit["visit_id"])["version"],
+                           actor=world.pharmacist)
+    shown = world.get(confirmed)
+    assert (shown["problems"], shown["changed"]) == ([], [])
+
 
 
 def test_a_visit_on_the_same_day_is_not_the_previous_visit(world):

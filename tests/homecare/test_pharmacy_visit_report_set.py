@@ -340,17 +340,21 @@ def test_recipients_this_version_cannot_make_are_named_with_a_reason(world):
     assert {entry["code"] for entry in unsupported} == {"recipient_not_supported"}
 
 
-def test_the_materials_list_the_prescriptions_and_mark_a_kept_draft_whose_selection_moved(world):
+def test_the_materials_list_the_prescriptions_and_a_moved_selection_makes_the_drafts_again(world):
     first = world.rx("2026-12-01")
     record = done_record(world)
     prepare(world, record)
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
     assert [row["prescription_id"] for row in shown["prescriptions"]["items"]] == [first["prescription_id"]]
-    assert [entry["document"]["outdated"] for entry in shown["recipients"]] == [False, False]
-    world.rx("2026-12-05")  # 下書きの後に登録した処方は、固定した根拠に無い
+    assert [entry["document"]["problems"] for entry in shown["recipients"]] == [[], []]
+    later = world.rx("2026-12-05")  # 下書きの後に登録した処方で、選び方の結果が変わる
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
-    assert [entry["document"]["outdated"] for entry in shown["recipients"]] == [True, True]
-    assert [entry["outdated"] for entry in prepare(world, record)["results"]] == [True, True]
+    assert all("evidence_corrected" in entry["document"]["problems"] for entry in shown["recipients"])
+    assert states(prepare(world, record)) == {"physician": "regenerated", "caremanager": "regenerated"}
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    # 前の訪問が無いので、この訪問日までのいちばん新しい定期の処方だけが載る
+    assert [row["prescription_id"] for row in shown["prescriptions"]["items"]] == [later["prescription_id"]]
+    assert [entry["document"]["problems"] for entry in shown["recipients"]] == [[], []]
 
 
 def test_a_report_to_a_replaced_care_manager_stays_readable_but_cannot_be_corrected(world):

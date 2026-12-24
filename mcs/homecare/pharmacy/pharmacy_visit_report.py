@@ -45,6 +45,7 @@ class ContentReader(EvidenceReader):
     確認状態として比べる。内容は台帳に保存しない。"""
     code: str
     read: object
+    covers_visit: bool = False
 
     def observe(self, db, row_id, *, allowed=None):
         found = self.read(db, row_id)
@@ -55,11 +56,16 @@ class ContentReader(EvidenceReader):
 
 
 def _visit_day(db, visit_id):
-    """訪問の日付と、取り消したかどうか。予定から実施済みへ変わっただけでは変わらない。"""
-    row = db.execute("SELECT patient_id,visit_date,status FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+    """訪問の日付・取り消したかどうか・訪問の種類・担当者。予定から実施済みへ変わっただけでは変わらない。
+
+    種類は報告書の対象かどうかに、担当者は見出しの薬剤師の名前に関わる。この読み手は訪問の変化を引き受ける
+    （covers_visit）ので、集金の記録など書面に関わらない保存で訪問の版が進んでも、作り直しにならない。"""
+    row = db.execute("SELECT patient_id,visit_date,status,kind,staff_id FROM visits WHERE visit_id=?",
+                     (visit_id,)).fetchone()
     if row is None:
         return None
-    return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"] == "cancelled"]
+    return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"] == "cancelled", row["kind"],
+                                                  row["staff_id"]]
 
 
 # 書面に写す処方の行の列。服用期間（開始日・終了日）は書面に出さないので入れない。
@@ -103,9 +109,11 @@ def _visit_purpose(db, visit_id):
                                                   row["request_note"]]
 
 
-VISIT_DAY = ContentReader("pharmacy.visit_day", _visit_day)
+VISIT_DAY = ContentReader("pharmacy.visit_day", _visit_day, covers_visit=True)
 PRESCRIPTION = ContentReader("pharmacy.prescription", _prescription_content)
 VISIT_PURPOSE = ContentReader("pharmacy.visit_purpose", _visit_purpose)
+# 選び方の結果は _selection（下）が読む。後から処方や保険を登録した・取り消した・処方元を統合した・解除したときに変わる。
+SELECTION = ContentReader("pharmacy.visit_report_selection", lambda db, visit_id: _selection(db, visit_id))
 VISIT_RECORD = EvidenceSource("pharmacy.visit_record", "pharmacy_visit_records", "record_id", "patient_id",
                               status="status")
 COVERAGE = EvidenceSource("pharmacy.coverage", "pharmacy_patient_coverages", "coverage_id", "patient_id")
@@ -229,21 +237,57 @@ def visit_prescriptions(db, patient_id, visit_date):
             "prescription_ids": [] if latest is None else [latest[0]]}
 
 
-def _same_day_regulars(db, rx, skip=()):
-    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期の処方の件数。
+def _same_day_ids(db, rx):
+    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期の処方の番号。
 
-    区分が未入力の処方は定期と決め込まないので数えない（比べる相手に選ばれたときは呼出元が区分を見て断る）。
-    薬剤師が外した処方（skip）も数えない。2件以上なら互いを比べてしまうので、違いを載せない。"""
+    区分が未入力の処方は定期と決め込まないので入れない（比べる相手に選ばれたときは呼出元が区分を見て断る）。"""
     key = sources.key_of(db, rx)
     if key is None or rx["prescription_kind"] != "regular":
-        return 0
-    skip = tuple(skip)
-    left_out = f" AND p.prescription_id NOT IN ({','.join('?' * len(skip))})" if skip else ""
-    return db.execute(
-        "SELECT COUNT(*) FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-        "WHERE p.patient_id=? AND p.voided_at IS NULL AND p.prescription_kind='regular' AND p.issued_on=? "
-        f"AND COALESCE(s.merged_into,p.source_id)=?{left_out}",
-        (rx["patient_id"], rx["issued_on"], key, *skip)).fetchone()[0]
+        return []
+    return [row[0] for row in db.execute(
+        "SELECT p.prescription_id FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s "
+        "ON s.source_id=p.source_id WHERE p.patient_id=? AND p.voided_at IS NULL AND p.prescription_kind='regular' "
+        "AND p.issued_on=? AND COALESCE(s.merged_into,p.source_id)=? ORDER BY p.prescription_id",
+        (rx["patient_id"], rx["issued_on"], key))]
+
+
+def _same_day_regulars(db, rx, skip=()):
+    """同じ日の定期の処方の件数。薬剤師が外した処方（skip）は数えない。2件以上なら互いを比べてしまうので、
+    違いを載せない。"""
+    return len([prescription_id for prescription_id in _same_day_ids(db, rx) if prescription_id not in skip])
+
+
+def _selection(db, visit_id):
+    """この訪問で選んだ処方と保険（選び方の結果）。(患者, 訪問日, 内容) か None。
+
+    内容は、選び方（state・前の訪問の日・処方の番号）、処方ごとの統合をたどった処方元と比べる相手の候補（外せるのは
+    この訪問で選ばれた処方なので、選ばれていない最初の1件までの並び）とそれぞれの同じ日の定期の処方、その日の保険。"""
+    row = db.execute("SELECT patient_id,visit_date FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+    if row is None:
+        return None
+    chosen = visit_prescriptions(db, row["patient_id"], row["visit_date"])
+    picked, courses = set(chosen["prescription_ids"]), []
+
+    def head(prescription_id):
+        return db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind "
+                          "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
+
+    for prescription_id in chosen["prescription_ids"]:
+        rx, partners = head(prescription_id), []
+        while len(partners) <= len(picked):
+            partner = copying.partner_id(db, rx, skip=partners)
+            if partner is None:
+                break
+            partners.append(partner)
+            if partner not in picked:
+                break
+        courses.append([prescription_id, sources.key_of(db, rx), _same_day_ids(db, rx),
+                        [[partner, _same_day_ids(db, head(partner))] for partner in partners]])
+    coverage = coverages.on_day(db, row["patient_id"], row["visit_date"])
+    return row["patient_id"], row["visit_date"], {
+        "state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
+        "prescriptions": chosen["prescription_ids"], "courses": courses,
+        "coverage": None if coverage is None else coverage["coverage_id"]}
 
 
 # 組（調剤の指示のグループ）にしていない、行ごとの印。今の違いの比べ方は印を見ないので、報告書の側で比べる。
@@ -344,8 +388,9 @@ def _prescriptions(db, reading, visit_date):
     if not items:
         return {}
     excluded = (reading.choice("prescription_excluded") if "prescription_excluded" in reading.items else None) or []
-    # 選ぶ処方は訪問日で決まる。
+    # 選ぶ処方は訪問日で決まり、選び方の結果は後から登録した処方や処方元の統合でも変わる。
     reading.pin(VISIT_DAY, reading.visit_id, items=items)
+    reading.pin(SELECTION, reading.visit_id, items=items)
     chosen = visit_prescriptions(db, reading.patient_id, visit_date)
     if chosen["state"] == "none":
         return dict.fromkeys(items, [_nothing_found(chosen)])
@@ -401,6 +446,8 @@ def collect(db, reading):
     reading.pin(VISIT_DAY, visit["visit_id"], items=_allowed(reading, ("visit_date",)))
     reading.pin(VISIT_RECORD, record["record_id"], items=_allowed(reading, RECORD_ITEMS))
     coverage = coverages.on_day(db, reading.patient_id, visit["visit_date"])
+    # 保険を後から登録した・替えたときも、選び方の結果が変わる。
+    reading.pin(SELECTION, visit["visit_id"], items=_allowed(reading, ("title", "insurance")))
     if coverage is not None:
         reading.pin(COVERAGE, coverage["coverage_id"], items=_allowed(reading, ("title", "insurance")))
     return {"visit_date": visit["visit_date"],
@@ -455,7 +502,7 @@ def header(db, request):
             "footer_note": note.strip() if isinstance(note, str) else ""}
 
 
-DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE), collect=collect,
+DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION), collect=collect,
                   compose=compose, header=header)
 
 

@@ -83,7 +83,10 @@ class Observation:
 class EvidenceReader:
     """根拠の読み手。code の符号で区別し、observe が現在の姿を返す（無ければ None）。
 
-    allowed は起動の範囲。患者より細かい範囲（部屋）を持つ読み手は、ここで自分の範囲も確かめる。"""
+    allowed は起動の範囲。患者より細かい範囲（部屋）を持つ読み手は、ここで自分の範囲も確かめる。
+    covers_visit は、この読み手で文書の訪問を固定すれば、訪問の書面に関わる変化をその内容の違いとして引き受ける印。
+    そのときは訪問の版が進んだだけ（集金の記録など）では visit_changed にしない。既定は引き受けない。"""
+    covers_visit = False
 
     def observe(self, db, row_id, *, allowed=None):
         raise NotImplementedError
@@ -366,6 +369,13 @@ def observe_pins(db, session, sources, *, allowed=None):
             yield pin, seen, _pin_state(seen, pin), None
 
 
+def _visit_covered(session, sources):
+    """文書の訪問を、訪問の変化を引き受ける読み手（covers_visit）で固定してあるか。"""
+    covering = {source.code for source in sources if source.covers_visit}
+    return session.visit_id is not None and any(
+        pin.source in covering and pin.row_id == session.visit_id for pin in session.pins)
+
+
 def inspect_session(db, session, sources, *, now=None, allowed=None, today=None, observations=None, changed=None):
     """束縛の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。生成の終了・下書きの読取り・確定の前に使う。
 
@@ -385,7 +395,7 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None,
         observations.extend((generation, visit_version))
     if generation != session.link_generation:
         problems.append("link_changed")
-    if visit_version != session.visit_version:
+    if visit_version != session.visit_version and not _visit_covered(session, sources):
         problems.append("visit_changed")
     if not links.patient_in_scope(db, session.patient_id, allowed):
         problems.append("project_not_allowed")
