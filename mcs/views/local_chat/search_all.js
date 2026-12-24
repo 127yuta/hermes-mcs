@@ -836,6 +836,24 @@ function careSearchSection(current, close = null) {
     const coverage = picked === "chat" || picked === "attachment_ocr" ? data.coverage : null;
     return {items: data.items.filter(item => item.source === picked), groups: [group], coverage, snapshot: data.snapshot};
   }
+  // A longer list can reveal a withdrawal or edit since the first search. A related
+  // message or notification may be in another group, so discard the whole earlier page.
+  function reconcile(picked, fresh) {
+    if (!broad || picked === "screens") return;
+    const page = broad.data, group = fresh.groups[0];
+    const previous = page.items.filter(item => item.source === picked);
+    if (fresh.missing?.length || !group || group.problem || fresh.coverage?.scan_interrupted ||
+        fresh.snapshot && fresh.snapshot.generation_id !== page.snapshot?.generation_id ||
+        previous.some((item, i) => JSON.stringify(item) !== JSON.stringify(fresh.items[i]))) {
+      broad = null;
+      return;
+    }
+    // The same prefix still has its original rank. Reuse only that short prefix, with
+    // the current count. A retry of an empty, interrupted group keeps its return point.
+    if (!previous.length) return;
+    broad.data = {...page, groups: page.groups.map(old => old.source === picked ?
+      {...old, count: group.count, more: previous.length < group.count} : old)};
+  }
   async function resume({q, group: picked, order: sort, key}) {
     if (!active() || picked !== "all" && !groups.has(picked)) {
       input.focus({preventScroll: true});
@@ -885,6 +903,7 @@ function careSearchSection(current, close = null) {
         }
       }
       if (picked === "all") broad = {q, order: sort, data};
+      else reconcile(picked, data);
       draw(data, terms, picked);
       if (returnKey && document.activeElement === priorFocus) {
         const matches = [...body.querySelectorAll(".search-hit")].filter(row => row.searchKey === returnKey);

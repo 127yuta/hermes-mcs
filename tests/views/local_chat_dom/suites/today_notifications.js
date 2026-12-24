@@ -446,6 +446,7 @@ async function checkCareSearch() {
     assert.equal(reads[1].limit, 100);
     await choose("all");
     assert.equal(reads.length, 2);
+    assert.match(content(output.querySelector(".search-count")), /2件一致/, "reuse the unchanged prefix with the new count");
     filters[1].value = "latest"; await filters[1].onchange();
     assert.equal(reads[2].order, "latest");
     await choose("screens");
@@ -505,6 +506,29 @@ async function checkCareSearch() {
     assert.equal(document.activeElement, output.querySelector(".search-more"));
     assert.equal(output.scrollTop, 310);
     assert.doesNotMatch(content(output.querySelector(".search-count")), /上位/);
+    const old = {source: "notifications", title: "合成の返信", excerpt: "取り下げ前の抜粋", root_id: 33};
+    const revised = {...old, excerpt: "訂正後の抜粋"};
+    for (const scoped of [
+      {items: [], groups: [{source: "notifications", count: 0}]},
+      {items: [revised], groups: [{source: "notifications", count: 2, more: true}]},
+      {items: [], groups: [], missing: ["ledger"]},
+      {items: [old], groups: [{source: "notifications", count: 1, problem: "interrupted"}]},
+    ]) {
+      let allReads = 0;
+      sandbox.api = async (_, params) => {
+        if (params.group !== "all") return scoped;
+        if (++allReads === 1) return {items: [old, task], groups: [
+          {source: "notifications", count: 2, more: true}, {source: "tasks", count: 1}]};
+        return {items: [task], groups: [{source: "tasks", count: 1}, {source: "notifications", count: 0}]};
+      };
+      await submit();
+      assert.match(content(output), /取り下げ前の抜粋/);
+      await output.querySelector(".search-more").onclick();
+      await output.querySelector(".search-reset").onclick();
+      assert.equal(allReads, 2);
+      assert.doesNotMatch(content(output), /取り下げ前の抜粋/);
+      assert.match(content(output), /受け取りの確認/);
+    }
     // A failed refresh must not bring back old matches through a filter.
     sandbox.api = async () => {throw new Error("合成の失敗");};
     await submit();
