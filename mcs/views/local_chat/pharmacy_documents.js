@@ -37,6 +37,9 @@ const VISIT_REPORT_PROBLEMS = {...VISIT_REPORT_BLOCKERS,
   not_found: "この訪問記録を確かめられません。画面を読み直してください。",
 };
 const VISIT_REPORT_STATES = {created: "作成しました", regenerated: "作り直しました", kept: "既にあります", failed: "作れませんでした"};
+// materials names a document by its status only (no version number), so the stage is worded here.
+const VISIT_REPORT_STAGES = {draft: "下書き", correcting: "訂正中", confirmed: "確定済み"};
+const visitReportStage = doc => VISIT_REPORT_STAGES[doc.status] || "状態を確認できない";
 const VISIT_REPORT_KINDS = {regular: "定期", temporary: "臨時", "": "定期・臨時の区分は未入力"};
 const visitReportProblem = code => VISIT_REPORT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
   "作れませんでした。画面を読み直してください。";
@@ -65,14 +68,14 @@ function visitReportRecipient(entry, index) {
       el("span", `${VISIT_REPORT_RELATIONS[entry.relation]}　${entry.organization}${contact}`)));
   const held = entry.document;
   if (held) {
-    item.append(el("p", `${documentStage(held)}の文書が既にあります（文書 ${held.document_id}）。この宛先の文書は変わりません。`, "hc-quiet"));
+    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。この宛先の文書は変わりません。`, "hc-quiet"));
     if (held.key_message) item.append(el("p", `先頭の文　${held.key_message}`, "visit-report-key-held"));
     if (held.status === "draft" && held.problems?.length) {
       item.append(el("p", "作った後に元の記録（処方・保険の登録など）が変わりました。「下書きを作る」で今の内容に作り直します。", "hc-caution"));
     }
   }
   for (const former of entry.former || []) {
-    item.append(el("p", `前の担当（${former.contact || "担当者未登録"}）あての${documentStage(former)}の文書があります（文書 ${former.document_id}）。` +
+    item.append(el("p", `前の担当（${former.contact || "担当者未登録"}）あての${visitReportStage(former)}の文書があります（文書 ${former.document_id}）。` +
       "読むことはできますが、訂正はできません。選ぶと今の担当者あてに新しく作ります。", "hc-quiet"));
   }
   let seen = null;
@@ -86,8 +89,10 @@ function visitReportRecipient(entry, index) {
   return {item, box, seen, entry};
 }
 
-// What prepare answered, one line per recipient, each with 「書面を開く」.
-function visitReportResults(results, recipients, open) {
+// What prepare answered, one line per recipient. 「書面を開く」 draws that document's editor inside its line, so the
+// other lines stay readable, and closing it returns focus to the button. 「作成を終える」 hands the first document to
+// done, which closes this form and reads the patient's list again.
+function visitReportResults(patientId, results, recipients, done) {
   const heading = el("h4", "作成の結果", "", {tabIndex: -1});
   const list = el("ul", null, "visit-report-results");
   for (const result of results) {
@@ -101,12 +106,32 @@ function visitReportResults(results, recipients, open) {
       const held = recipient?.document?.key_message;
       if (held) row.append(el("p", `先頭の文　${held}`, "visit-report-key-held"));
     }
-    const opener = el("button", "書面を開く", "text-button", {type: "button", "aria-label": `${name}の書面を開く`});
-    opener.onclick = () => open(result.document_id);
-    row.append(opener);
+    const opener = el("button", "書面を開く", "text-button", {type: "button", "aria-expanded": "false",
+      "aria-label": `${name}の書面を開く`});
+    const holder = el("div", null, "visit-report-paper");
+    opener.onclick = () => {
+      if (!holder.firstChild) {
+        holder.append(documentEditor(result.document_id, {patientId}));
+        opener.textContent = "書面を閉じる"; opener.setAttribute("aria-expanded", "true");
+        return;
+      }
+      leaveEditors(holder, () => {
+        holder.replaceChildren();
+        opener.textContent = "書面を開く"; opener.setAttribute("aria-expanded", "false");
+        opener.focus();
+      }, {closing: true}).catch(fail);
+    };
+    row.append(opener, holder);
     list.append(row);
   }
-  return {node: el("section", null, "visit-report-result-list", {"aria-label": "作成の結果"}, heading, list), heading};
+  const section = el("section", null, "visit-report-result-list", {"aria-label": "作成の結果"}, heading, list);
+  const made = results.find(result => result.document_id)?.document_id;
+  if (made) {
+    const finish = el("button", "作成を終える", "button", {type: "button"});
+    finish.onclick = () => leaveEditors(list, () => done(made), {closing: true}).catch(fail);
+    section.append(finish);
+  }
+  return {node: section, heading};
 }
 
 // The form drawn from one materials answer. `kept` carries the key message typed before a re-read.
@@ -208,7 +233,7 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
       return;
     }
     make.hidden = true;
-    const shown = visitReportResults(answer.record.results, materials.recipients || [], done);
+    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done);
     result.replaceChildren(shown.node);
     shown.heading.focus();
   };

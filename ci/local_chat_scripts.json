@@ -5364,6 +5364,7 @@
     "VISIT_REPORT_PROBLEMS",
     "VISIT_REPORT_REASONS",
     "VISIT_REPORT_RELATIONS",
+    "VISIT_REPORT_STAGES",
     "VISIT_REPORT_STATES",
     "pharmacyDocument",
     "planDocumentAction",
@@ -5373,7 +5374,8 @@
     "visitReportPrescriptions",
     "visitReportProblem",
     "visitReportRecipient",
-    "visitReportResults"
+    "visitReportResults",
+    "visitReportStage"
    ],
    "needs": {
     "ui_kit.js": [
@@ -5406,11 +5408,11 @@
      "visitWhen"
     ],
     "document_paper.js": [
-     "carePaper",
-     "documentStage"
+     "carePaper"
     ],
     "document_editor.js": [
      "DOCUMENT_PROBLEMS",
+     "documentEditor",
      "documentKinds"
     ],
     "pharmacy_editor.js": [

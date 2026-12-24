@@ -932,6 +932,7 @@ async function withReportMaker(test) {
       if (h.readFails) throw Object.assign(new Error("合成の読み込みの失敗"), {code: "unavailable"});
       return structuredClone({...h.materials, record: {...h.materials.record, record_id: params.record_id}});
     }
+    if (path === "hc/document") return {record: synthetic({document_id: params.id})};
     throw new Error(`unexpected read ${path}`);
   };
   sandbox.hcPost = async (op, body, options = {}) => {
@@ -944,7 +945,7 @@ async function withReportMaker(test) {
   sandbox.showHcPatient = (...args) => h.screens.push(["patient", ...args]);
   run("hc.patient = 3; hc.actor = 1");
   run(`hc.staff = [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}, {staff_id: 2, active: true, qualifications: []}]`);
-  run(`hc.meta = Object.assign({}, hc.meta, {visit_kinds: {pharmacy_home: "合成の訪問"}})`);
+  run(`hc.meta = Object.assign({}, hc.meta, {visit_kinds: {pharmacy_home: "合成の訪問"}, drafters: {"${KIND}": "合成の記録書"}})`);
   try {
     await test(h);
   } finally {
@@ -981,7 +982,7 @@ async function checkVisitReportMakerDrawsAndSends() {
     for (const part of [/2026年6月10日[\s\S]*合成の訪問[\s\S]*訪問番号 40/, /介護保険（要介護1）/, /一番伝えたいこと（任意）/,
       /新しい下書きすべての先頭に入ります/, /介護保険のため、主治医とケアマネジャーを選んでいます。/, /主治医　合成 診療所（合成 医師）/,
       /下書きの文書が既にあります（文書 15）。この宛先の文書は変わりません。/, /先頭の文　合成の先頭の文/,
-      /前の担当（合成 担当）あての確定の文書があります（文書 14）/, /旧い様式で作った主治医あての報告があります: 報告 31（確定）/,
+      /前の担当（合成 担当）あての確定済みの文書があります（文書 14）/, /旧い様式で作った主治医あての報告があります: 報告 31（確定）/,
       /訪問看護あての報告書は、この版では作れません。/, /前の訪問（2026-05-27）の後に出た処方/, /2026-06-01 ・ 合成 診療所 ・ 内科 ・ 定期/]) {
       assert.match(text, part);
     }
@@ -1012,8 +1013,20 @@ async function checkVisitReportMakerDrawsAndSends() {
     assert.match(content(results), /ケアマネジャー　合成 居宅：既にあります[\s\S]*中身は変えていません[\s\S]*先頭の文　合成の先頭の文/);
     assert.equal(document.activeElement?.textContent, "作成の結果");
     assert.equal(make.hidden, true);
-    findAll(results, node => node.tagName === "button")[1].onclick();
-    assert.deepEqual(h.opened, [15]);
+    // A document opens inside its line, the other lines stay, and closing returns focus to the button.
+    const paper = button(findAll(results, node => node.className === "visit-report-result")[1], "書面を開く");
+    paper.onclick();
+    await settle();
+    assert.equal(paper.getAttribute("aria-expanded"), "true");
+    assert.ok(find(results, node => node.className?.startsWith("document-editor")));
+    assert.match(content(results), /主治医　合成 診療所：作成しました/);
+    paper.onclick();
+    await settle();
+    assert.equal(find(results, node => node.className?.startsWith("document-editor")), null);
+    assert.equal(document.activeElement, paper);
+    button(box, "作成を終える").onclick();
+    await settle();
+    assert.deepEqual(h.opened, [16]);
     box.remove();
   });
 }
