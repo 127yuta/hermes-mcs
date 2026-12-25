@@ -414,6 +414,8 @@ jobs:
             Makefile
             .github/workflows/ci.yml
             deployment/requirements-standalone.txt
+      - name: RAM-backed scratch volume for test temporaries
+        run: bash scripts/development/macos_ram_disk.sh
       - name: pytest (installer, updater, setup, launchd and OCR sandbox)
         run: |
           # python.org's macOS build can link an unpatched SQLite release.
