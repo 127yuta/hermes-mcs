@@ -3,7 +3,7 @@ name: test cull mutation proof v2
 run-name: test-probe test-cull-fill-one-v2
 on:
   push:
-    branches: ['probe/test-cull-fill-one-v2']
+    branches: ['probe/test-cull-fill-one-v3']
 permissions:
   contents: read
 jobs:
