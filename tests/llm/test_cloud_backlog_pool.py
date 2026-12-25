@@ -679,7 +679,10 @@ def test_stored_message_pool_grows_by_trailing_min_while_context_pool_refills_im
         owner.sync(cfg)
         assert spawned == [True, True]
         # Dip to 0 and retire context children; recover to 8 within 300s.
-        clock[0] += 15.0
+        # Memory pressure retires a child at the end of the pass in hand, which runs past
+        # the quick-exit window, so these exits are normal long-lived ones and the refill
+        # on recovery is not held back by the crash restart backoff.
+        clock[0] += 65.0
         mem[0] = 0
         for child in owner.children:
             child.alive = False
