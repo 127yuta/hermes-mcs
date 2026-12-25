@@ -686,6 +686,27 @@ STATUS_INTERVAL_S = 30
 SERVICE_TICK_SECONDS = 1.0
 
 
+def record_startup_refusal(access_log_dir, reason, now=None):
+    """Add why the resident did not start to its last status, so health_watch can say why the board is down.
+
+    Only a code and a time. The next successful start rewrites the whole file, which clears it."""
+    if access_log_dir is None:
+        return
+    from health_policy import STATUS_MAX_BYTES
+    path = str(Path(access_log_dir) / STATUS_FILENAME)
+    try:
+        status = safe_io.read_json_nofollow(path, STATUS_MAX_BYTES)
+    except (OSError, ValueError, RecursionError):
+        status = None
+    if not isinstance(status, dict):
+        status = {"version": 1}
+    status["startup_refused"] = {"reason": reason, "at": time.time() if now is None else now}
+    try:
+        safe_io.atomic_publish_text(path, json.dumps(status, ensure_ascii=False))
+    except OSError:
+        pass
+
+
 class ChatServer(ThreadingHTTPServer):
     """A loopback capability URL or a resident workspace. Both resident transports share staff sessions,
     access logging and the same read-only route restrictions. A login-restricted (personal) workspace is
@@ -1853,6 +1874,7 @@ def main(argv=None):
         from remote_access_setup import device_login
         viewer_login = device_login(args.tailnet_host)
         if viewer_login is None:
+            record_startup_refusal(args.access_log_dir, "tailscale_unconfirmed")
             parser.exit(2, "このMacのTailscaleアカウントを確認できません。画面は起動していません。\n")
     if args.tailnet_host and (not args.homecare_db or args.socket is None
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
@@ -1903,8 +1925,10 @@ def main(argv=None):
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger,
                             read_only=args.read_only, viewer_login=viewer_login, https_identity=https_identity)
     except ValueError:
+        record_startup_refusal(args.access_log_dir, "server_settings_invalid")
         parser.exit(2, "ケアボードを起動できません。ソケットの場所とアクセス権、接続設定を確認してください。\n")
     except (OSError, sqlite3.Error, RuntimeError):
+        record_startup_refusal(args.access_log_dir, "homecare_ledger_unavailable")
         parser.exit(2, "訪問台帳を開けないため、サーバーは起動していません。\n")
     with server:
         if server.https_identity:
