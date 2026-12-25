@@ -11,6 +11,11 @@ is "full" by a workflow expression and never reaches this script.
   docs   a ready PR that only adds or edits documents: lint, hygiene and
          incident gates run, and pytest-linux runs doc_test_files()
 
+A full PR also gets a macOS verdict: full when it changes the installer,
+updater, service/launchd, native OCR, shell/deployment or CI ownership that
+only pytest-macos exercises, otherwise skip. Ownership is explicit and new or
+unknown paths stay full; Linux already runs the portable test suite.
+
 The changed files are the first-parent diff of the pull_request merge commit
 (HEAD^1..HEAD), so they are exactly what the PR adds to the current base.
 That holds only for a two-parent merge whose second parent is the PR head
@@ -29,12 +34,141 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("full", "docs", "draft")
+MACOS_MODES = ("full", "skip")
 FULL_CI_LABEL = "full-ci"
 # Only files that no code, gate or test consumes as data. Contract copies and
 # READMEs under adapters/, mcs/, resources/, evaluation/, deployment/ and
 # hermes_plugin/, and docs/ json/html/py/txt are read by code or checks.
 DOC_SUFFIXES = (".md", ".png", ".svg", ".jpg", ".jpeg")
 DOC_PREFIXES = ("changes/", ".github/ISSUE_TEMPLATE/")
+# pytest-macos is not a second portable-suite run: pytest-linux already runs
+# tests/meta and tests/ops. Keep macOS for the ownership that needs macOS
+# semantics (installer/updater, launchd/services, shell/deployment, keychain,
+# OCR sandboxes and the lane definition itself). Unknown roots are full below.
+MACOS_NATIVE_PREFIXES = (
+    ".github/",
+    "ci/",
+    "deployment/",
+    "tests/meta/",
+    "tests/ops/",
+    "mcs/ops/update/",
+    "mcs/ops/setup/",
+    "mcs/ops/services/",
+    "mcs/ops/sdc/",
+    "mcs/ops/diagnostics/",
+    "mcs/ops/backup/",
+    "mcs/core/runtime/",
+    "mcs/llm/transport/",
+    "mcs_standalone/",
+    "scripts/setup",
+)
+MACOS_NATIVE_FILES = {
+    "install.sh",
+    "Makefile",
+    "pyproject.toml",
+    "conftest.py",
+    "tests/conftest.py",
+    "adapters/common/paths.py",
+    "adapters/lineworks/service.py",
+    "adapters/sdc/keychain.py",
+    "adapters/sdc/protocol.py",
+    "adapters/sdc/release_auto_contract.py",
+    "adapters/sdc/telemetry.py",
+    "mcs/core/ledger.py",
+    "mcs/core/maintenance.py",
+    "mcs/core/mcs_util.py",
+    "mcs/core/quarantine_bootstrap.py",
+    "mcs/core/run_log.py",
+    "mcs/core/safe_io.py",
+    "mcs/core/scheduled_jobs.py",
+    "mcs/core/stats_math.py",
+    "mcs/extract/attachment_ocr.py",
+    "mcs/extract/attachment_ocr_ack.py",
+    "mcs/extract/ocr_model_contract.py",
+    "mcs/homecare/core/homecare_transcription_engine.py",
+    "mcs/ingest/health_alert_text.py",
+    "mcs/ingest/health_delivery.py",
+    "mcs/ingest/health_recovery.py",
+    "mcs/ingest/health_watch.py",
+    "mcs/ingest/mcs_authentication.py",
+    "mcs/ingest/run_check.py",
+    "mcs/ingest/run_command_modes.py",
+    "mcs/llm/admission/llm_availability.py",
+    "mcs/llm/cloud_backlog_pool.py",
+    "mcs/ops/install_options.py",
+    "mcs/ops/install_venv_mark.py",
+    "mcs/ops/mcs_backup.py",
+    "mcs/ops/mcs_local_backup.py",
+    "mcs/ops/mcs_ocr.py",
+    "mcs/ops/mcs_repair.py",
+    "mcs/ops/mcs_restore.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/mcs_update.py",
+    "mcs/ops/ocr_failure_ack.py",
+    "mcs/ops/owned_process.py",
+    "mcs/ops/release_dependency_lock.py",
+    "mcs/ops/run_log_install.py",
+    "mcs/ops/sdc_keychain.py",
+    "mcs/ops/sdc_restart_credential.py",
+    "mcs/ops/sdc_restart_transport.py",
+    "mcs/ops/local_chat/local_chat_model_runs.py",
+    "mcs/ops/local_chat/local_chat_models.py",
+    "mcs/ops/local_chat/local_chat_qr.py",
+    "mcs/ops/local_chat/tailnet_client.py",
+    "mcs/ops/local_chat/tailnet_https.py",
+    "tests/extract/test_attachment_ocr.py",
+    "tests/extract/test_attachment_ocr_migration.py",
+    "tests/extract/test_attachment_ocr_occurrence.py",
+    "tests/extract/test_attachment_ocr_rejection.py",
+    "tests/extract/test_bugsweep_ocr_sandbox_profile.py",
+    "scripts/install_local.py",
+    "scripts/run_tests.sh",
+    "scripts/development/ci_local.sh",
+    "scripts/development/macos_ram_disk.sh",
+}
+MACOS_NATIVE_SUFFIXES = (".sh", ".plist")
+# Known portable ownership. Native files/prefixes above win first; anything
+# outside both lists is unknown and therefore keeps the full macOS lane.
+MACOS_PORTABLE_PREFIXES = (
+    "adapters/",
+    "changes/",
+    "docs/",
+    "evaluation/",
+    "hermes_plugin/",
+    "integration/",
+    "lineworks_adapter/",
+    "mcs/",
+    "resources/",
+    "scripts/",
+    "tests/",
+)
+MACOS_PORTABLE_FILES = {
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    "LICENSE",
+    "README.md",
+    "REVIEW.md",
+    "SECURITY.md",
+}
+
+
+def is_macos_native_path(path):
+    """True when a repository-relative path owns behavior only pytest-macos exercises."""
+    if path in MACOS_NATIVE_FILES or path.endswith(MACOS_NATIVE_SUFFIXES):
+        return True
+    if any(path.startswith(prefix) for prefix in MACOS_NATIVE_PREFIXES):
+        return True
+    name = path.rsplit("/", 1)[-1]
+    return path.startswith("tests/") and (name == "conftest.py" or name.endswith("_testkit.py"))
+
+
+def is_macos_portable_path(path):
+    """True when a path is known not to own macOS-specific behavior."""
+    return path in MACOS_PORTABLE_FILES or any(path.startswith(prefix) for prefix in MACOS_PORTABLE_PREFIXES)
+
+
 # A test that names one of these can be affected by a document change.
 DOC_REFERENCE = re.compile(r"docs/|README|CHANGELOG|changes/|\.md\b")
 
@@ -79,6 +213,28 @@ def classify(changes, draft, labels):
         if status[:1] in ("D", "R", "C"):
             return "full", f"{path} is deleted or renamed: a reference to it may break"
     return "docs", f"{len(changes)} changed files, all in the docs set: only document-related tests run"
+
+
+def classify_macos(changes, mode, labels):
+    """Return (macOS verdict, reason) for a pull request.
+
+    The verdict is deliberately independent of the portable suite: a full PR
+    whose changes cannot exercise macOS-specific ownership skips pytest-macos,
+    while tags, weekly and manual runs never use this classifier.
+    """
+    if FULL_CI_LABEL in labels:
+        return "full", f"labelled {FULL_CI_LABEL}"
+    if mode != "full":
+        return "skip", f"{mode} mode does not run pytest-macos"
+    if not changes:
+        return "full", "no changed files"
+    for _status, path in changes:
+        if is_macos_native_path(path):
+            return "full", f"{path} is macOS-owned"
+    for _status, path in changes:
+        if not is_macos_portable_path(path):
+            return "full", f"{path} has no portable macOS ownership"
+    return "skip", "no macOS-owned files changed"
 
 
 def _test_files(root, targets):
@@ -200,11 +356,13 @@ def main(argv=None):
     else:
         changes = parse_name_status(_git("diff", "--name-status", "-z", "--no-renames", "HEAD^1", "HEAD"))
         mode, reason = classify(changes, draft, labels)
+    macos, macos_reason = classify_macos(changes, mode, labels)
     print(f"mode={mode}: {reason}")
+    print(f"macos={macos}: {macos_reason}")
     for status, path in changes:
         print(f"  {status}\t{path}")
-    _append("GITHUB_OUTPUT", f"mode={mode}\n")
-    _append("GITHUB_STEP_SUMMARY", f"### CI scope: {mode}\n\n{reason}\n")
+    _append("GITHUB_OUTPUT", f"mode={mode}\nmacos={macos}\n")
+    _append("GITHUB_STEP_SUMMARY", f"### CI scope: {mode}; macOS {macos}\n\n{reason}\n\nmacOS: {macos_reason}\n")
     return 0
 
 

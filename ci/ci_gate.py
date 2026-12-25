@@ -17,6 +17,7 @@ import sys
 
 
 MODES = ("full", "docs", "draft")
+MACOS_MODES = ("full", "skip")
 # gate -> {needed job: modes in which ci.yml skips that job by design}.
 # full allows no skip: a release tag, the schedule and manual runs are full.
 GATES = {
@@ -36,17 +37,23 @@ def decide(gate, needs):
     results = {job: (value.get("result") if isinstance(value, dict) else None) for job, value in needs.items()}
     outputs = needs["scope"].get("outputs") if isinstance(needs["scope"], dict) else None
     mode = outputs.get("mode") if isinstance(outputs, dict) else None
+    macos = outputs.get("macos") if isinstance(outputs, dict) else None
     lines, ok = [], True
     if results["scope"] != "success":
         return False, None, [f"scope: {results['scope']} (the run's mode is unknown)"], False
     if mode not in MODES:
         return False, None, [f"scope: unknown mode {mode!r}"], False
+    if gate == "macos" and macos not in MACOS_MODES:
+        return False, None, [f"scope: unknown macOS verdict {macos!r}"], False
     for job in sorted(table):
         result = results[job]
+        scoped_out = result == "skipped" and (
+            mode in table[job] or (gate == "macos" and job == "pytest-macos" and macos == "skip"))
         if result == "success":
             lines.append(f"{job}: success")
-        elif result == "skipped" and mode in table[job]:
-            lines.append(f"{job}: skipped by design in {mode} mode (tests not run)")
+        elif scoped_out:
+            reason = f"{mode} mode" if mode in table[job] else "macOS skip scope"
+            lines.append(f"{job}: skipped by design in {reason} (tests not run)")
         else:
             ok = False
             lines.append(f"{job}: {result} — not allowed in {mode} mode")
@@ -71,6 +78,8 @@ def main(argv=None):
     except ValueError:
         needs = None
     ok, mode, lines, tests_ran = decide(gate, needs)
+    outputs = needs.get("scope", {}).get("outputs", {}) if isinstance(needs, dict) else {}
+    macos = outputs.get("macos") if isinstance(outputs, dict) else None
     verdict = "pass" if ok else "fail"
     for line in lines:
         print(f"{gate}: {line}", flush=True)
@@ -83,8 +92,8 @@ def main(argv=None):
     if directory:
         Path(directory).mkdir(parents=True, exist_ok=True)
         (Path(directory) / "verdict.json").write_text(json.dumps(
-            {"gate": gate, "verdict": verdict, "mode": mode, "tests_ran": ok and tests_ran,
-             "jobs": lines, "needs": needs}, indent=1, sort_keys=True) + "\n")
+            {"gate": gate, "verdict": verdict, "mode": mode, "macos": macos,
+             "tests_ran": ok and tests_ran, "jobs": lines, "needs": needs}, indent=1, sort_keys=True) + "\n")
     return 0 if ok else 1
 
 

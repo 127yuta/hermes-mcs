@@ -36,13 +36,14 @@ def _jobs():
     return dict(zip(parts[1::2], parts[2::2]))
 
 
-def _evaluate(expression, mode="full", event="pull_request", pr_mode=""):
+def _evaluate(expression, mode="full", event="pull_request", pr_mode="", macos="full"):
     """The few workflow expressions ci.yml uses, evaluated for one mode and event."""
     text = expression.strip()
     if not text.startswith("${{"):
         return json.loads(text)   # a YAML literal such as "2" or [1, 2]
     text = text[3:].rsplit("}}", 1)[0]
     for name, value in (("needs.scope.outputs.mode", mode), ("steps.pr.outputs.mode", pr_mode),
+                        ("needs.scope.outputs.macos", macos), ("steps.pr.outputs.macos", macos),
                         ("github.event_name", event)):
         text = text.replace(name, repr(value))
     text = text.replace("&&", " and ").replace("||", " or ").replace("fromJSON(", "_json(")
@@ -95,6 +96,38 @@ def test_classify(changes, draft, labels, mode):
     assert scope.classify(changes, draft, labels)[0] == mode
 
 
+@pytest.mark.parametrize("path,native", [
+    ("mcs/views/local_chat/app.js", False),
+    ("mcs/core/ledger.py", True),
+    ("mcs/ingest/health_recovery.py", True),
+    ("mcs/ops/update/update_cli.py", True),
+    ("mcs/ops/commands/mcs_operations.py", False),
+    ("adapters/slack/delivery.py", False),
+    ("adapters/sdc/keychain.py", True),
+    ("ci/gates.py", True),
+    ("scripts/run_tests.sh", True),
+    ("scripts/development/careboard_demo/build.py", False),
+    ("tests/ops/test_update.py", True),
+    ("tests/homecare/test_homecare.py", False),
+    ("tests/homecare/homecare_testkit.py", True),
+    (".github/workflows/ci.yml", True),
+])
+def test_macos_native_ownership_is_explicit(path, native):
+    assert scope.is_macos_native_path(path) is native
+
+
+@pytest.mark.parametrize("changes,mode,labels,macos", [
+    ([("M", "mcs/views/local_chat/app.js")], "full", [], "skip"),
+    ([("M", "mcs/ops/update/update_cli.py")], "full", [], "full"),
+    ([("M", "newarea/module.py")], "full", [], "full"),
+    ([("M", "mcs/views/local_chat/app.js")], "full", ["full-ci"], "full"),
+    ([("M", "mcs/views/local_chat/app.js")], "docs", [], "skip"),
+    ([], "full", [], "full"),
+])
+def test_classify_macos(changes, mode, labels, macos):
+    assert scope.classify_macos(changes, mode, labels)[0] == macos
+
+
 def test_name_status_parsing_keeps_odd_paths_and_rejects_garbage():
     raw = b"M\0README.md\0A\0docs/a b\tc.md\0D\0docs/old.md\0"
     assert scope.parse_name_status(raw) == [("M", "README.md"), ("A", "docs/a b\tc.md"), ("D", "docs/old.md")]
@@ -135,7 +168,9 @@ def test_scope_script_diffs_the_merge_commit_against_its_base(tmp_path, edit, dr
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
     result, output, summary = _run_scope(tmp_path, repo, draft, labels, _git(repo, "rev-parse", "pr").strip())
     assert result.returncode == 0, result.stderr
-    assert output.read_text() == f"mode={mode}\n"
+    lines = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert lines["mode"] == mode
+    assert lines["macos"] in scope.MACOS_MODES
     assert f"CI scope: {mode}" in summary.read_text()
     assert "base-only.py" not in result.stdout
 
@@ -179,7 +214,9 @@ def test_scope_script_is_full_unless_head_is_the_merge_of_the_pr_head(tmp_path, 
         head_sha = "0" * 40
     result, output, summary = _run_scope(tmp_path, repo, "false", [], head_sha)
     assert result.returncode == 0, result.stderr
-    assert output.read_text() == "mode=full\n"
+    lines = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert lines["mode"] == "full"
+    assert lines["macos"] == "full"
     assert "the changed files are unknown" in summary.read_text()
 
 
@@ -255,8 +292,9 @@ ALLOWED = {("lint-test", "pytest-linux"): {"draft"}, ("macos", "pytest-macos"): 
 RESULTS = ("success", "failure", "cancelled", "skipped")
 
 
-def _needs(name, mode, results):
-    needs = {"scope": {"result": results.get("scope", "success"), "outputs": {"mode": mode}}}
+def _needs(name, mode, results, macos="full"):
+    needs = {"scope": {"result": results.get("scope", "success"),
+                       "outputs": {"mode": mode, "macos": macos}}}
     for job in gate.GATES[name]:
         if job != "scope":
             needs[job] = {"result": results.get(job, "success"), "outputs": {}}
@@ -267,22 +305,35 @@ def _needs(name, mode, results):
 def test_gate_table_is_exhaustively_this_policy(name):
     jobs = [job for job in gate.GATES[name] if job != "scope"]
     for mode in (*gate.MODES, "", "partial"):
-        for scope_result in RESULTS:
-            for combination in itertools.product(RESULTS, repeat=len(jobs)):
-                results = {"scope": scope_result, **dict(zip(jobs, combination))}
-                ok, _, lines, tests_ran = gate.decide(name, _needs(name, mode, results))
-                expected = (scope_result == "success" and mode in ("full", "docs", "draft") and all(
-                    result == "success" or (result == "skipped" and mode in ALLOWED.get((name, job), ()))
-                    for job, result in zip(jobs, combination)))
-                assert ok is expected, (mode, results, lines)
-                assert tests_ran is (ok and results[gate.TESTS[name]] == "success") or not ok
+        for macos_mode in (("full", "skip") if name == "macos" else ("full",)):
+            for scope_result in RESULTS:
+                for combination in itertools.product(RESULTS, repeat=len(jobs)):
+                    results = {"scope": scope_result, **dict(zip(jobs, combination))}
+                    ok, _, lines, tests_ran = gate.decide(name, _needs(name, mode, results, macos_mode))
+                    def scoped(job, result):
+                        return result == "skipped" and (
+                            mode in ALLOWED.get((name, job), ())
+                            or (name, job, macos_mode) == ("macos", "pytest-macos", "skip"))
+                    expected = (scope_result == "success" and mode in ("full", "docs", "draft") and all(
+                        result == "success" or scoped(job, result)
+                        for job, result in zip(jobs, combination)))
+                    assert ok is expected, (mode, macos_mode, results, lines)
+                    assert tests_ran is (ok and results[gate.TESTS[name]] == "success") or not ok
 
 
 @pytest.mark.parametrize("name", sorted(gate.GATES))
-def test_full_mode_never_allows_a_skip(name):
+def test_full_mode_never_allows_a_skip_without_a_scope_exemption(name):
     for job in gate.GATES[name]:
         if job != "scope":
             assert not gate.decide(name, _needs(name, "full", {job: "skipped"}))[0]
+
+
+def test_full_pr_with_portable_only_scope_allows_the_macos_lane_to_skip():
+    ok, mode, lines, tests_ran = gate.decide(
+        "macos", _needs("macos", "full", {"pytest-macos": "skipped"}, "skip"))
+    assert (ok, mode, tests_ran) == (True, "full", False)
+    assert "macOS skip scope" in lines[-1]
+    assert not gate.decide("macos", _needs("macos", "full", {"pytest-macos": "skipped"}, "unknown"))[0]
 
 
 @pytest.mark.parametrize("needs", [None, [], {"scope": {"result": "success", "outputs": {"mode": "full"}}},
@@ -318,7 +369,9 @@ def test_gate_script_reports_verdict_outputs_and_summary(tmp_path):
 def test_non_pull_request_runs_are_always_full():
     block = _jobs()["scope"]
     expression = _field(block, "mode", indent=6)
+    macos_expression = _field(block, "macos", indent=6)
     assert expression == "${{ github.event_name == 'pull_request' && steps.pr.outputs.mode || 'full' }}"
+    assert macos_expression == "${{ github.event_name == 'pull_request' && steps.pr.outputs.macos || 'full' }}"
     # the classifier (and its checkout) run only for pull requests
     assert block.count("if: github.event_name == 'pull_request'") == 2
     # the classifier checks HEAD^2 against the event's PR head
@@ -326,8 +379,11 @@ def test_non_pull_request_runs_are_always_full():
     for event in ("push", "schedule", "workflow_dispatch"):
         for pr_mode in ("", "docs", "draft"):
             assert _evaluate(expression, event=event, pr_mode=pr_mode) == "full"
+            assert _evaluate(macos_expression, event=event, macos="skip") == "full"
     assert _evaluate(expression, pr_mode="docs") == "docs"
     assert _evaluate(expression, pr_mode="") == "full"   # a silent classifier is full, never a skip
+    assert _evaluate(macos_expression, macos="skip") == "skip"
+    assert _evaluate(macos_expression, macos="") == "full"
 
 
 def test_job_conditions_match_the_gate_skip_table():
@@ -393,6 +449,13 @@ def test_label_events_never_start_ci_and_full_ci_is_dispatched():
 
 
 # ---------- the fixed matrix ----------
+
+
+def test_pytest_macos_runs_only_when_the_macos_scope_is_full():
+    condition = _field(_jobs()["pytest-macos"], "if")
+    assert _evaluate("${{ " + condition + " }}", mode="full", macos="full") is True
+    assert _evaluate("${{ " + condition + " }}", mode="full", macos="skip") is False
+    assert _evaluate("${{ " + condition + " }}", mode="docs", macos="full") is False
 
 
 def test_only_ordinary_prs_leave_portable_macos_checks_to_linux():
