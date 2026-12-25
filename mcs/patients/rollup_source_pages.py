@@ -210,22 +210,28 @@ def _rollup_inputs(db, messages, arts, refs, cfg, *, expected_model=_unresolved_
         yield from zip(page, blobs, decoded, kinds, bound)
 
 
-def _current_extraction_page(db, project_id, message_ids):
-    """Read current extractions for a message page in the original artifact order."""
-    # The page filter names a.message_id (equal to m.message_id by the join) so SQLite drops the other
-    # pages' artifacts before the current-row checks that read m. The patient's artifacts are still
-    # visited once per page, at a much smaller cost each.
+def _current_extraction_page_with_refs(db, project_id, message_ids):
+    """Read current extractions and their artifact IDs for a message page in one query."""
     arts = {}
+    refs = {}
     for row in db.execute(f"""
-        SELECT a.message_id,a.kind,a.content FROM artifacts a
-        JOIN messages m ON m.message_id=a.message_id
-        WHERE m.project_id=? AND a.message_id IN (SELECT value FROM json_each(?))
+        SELECT a.artifact_id,a.message_id,a.kind,a.content
+        FROM (SELECT DISTINCT value AS message_id FROM json_each(?)) p
+        CROSS JOIN messages m ON m.message_id=p.message_id
+        CROSS JOIN artifacts a ON a.message_id=m.message_id
+        WHERE m.project_id=?
           AND a.kind IN ({EXTRACTION_KINDS_SQL}) {current_extract_pred()}
           AND (a.kind IN ('extract_v1','extract_llm') OR (1=1 {current_fact_pred()}))
         ORDER BY a.artifact_id
-    """, (project_id, json.dumps(message_ids))):
+    """, (json.dumps(message_ids), project_id)):
         arts.setdefault(row['message_id'], {})[row['kind']] = row['content']
-    return arts
+        refs[(row['message_id'], row['kind'])] = row['artifact_id']
+    return arts, refs
+
+
+def _current_extraction_page(db, project_id, message_ids):
+    """Read current extractions for a message page in the original artifact order."""
+    return _current_extraction_page_with_refs(db, project_id, message_ids)[0]
 
 
 def _rollup_source_pages(db, project_id, cursor, first_page, cfg, *, html_available, deadline=None):
@@ -240,8 +246,12 @@ def _rollup_source_pages(db, project_id, cursor, first_page, cfg, *, html_availa
         while page:
             _check_deadline(deadline)
             ids = [row['message_id'] for row in page]
-            arts = _current_extraction_page(db, project_id, ids)
-            refs = _clinical_artifact_refs(db, project_id, arts, ids)
+            if (_current_extraction_page is _default_extraction_page
+                    and _clinical_artifact_refs is _default_clinical_artifact_refs):
+                arts, refs = _current_extraction_page_with_refs(db, project_id, ids)
+            else:
+                arts = _current_extraction_page(db, project_id, ids)
+                refs = _clinical_artifact_refs(db, project_id, arts, ids)
             ref_mids = {row[0] for row in db.execute(
                 "SELECT DISTINCT a.message_id FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
                 "WHERE a.kind=? AND m.project_id=? AND a.message_id IN (SELECT value FROM json_each(?))",
@@ -330,3 +340,7 @@ def _clinical_artifact_refs(db, project_id, blobs, message_ids=None):
     if (row["content"] == blobs.get(row["message_id"], {}).get(row["kind"])
             or extraction_consumer_content(row["content"]) == extraction_consumer_content(
                 blobs.get(row["message_id"], {}).get(row["kind"])))}
+
+
+_default_extraction_page = _current_extraction_page
+_default_clinical_artifact_refs = _clinical_artifact_refs
