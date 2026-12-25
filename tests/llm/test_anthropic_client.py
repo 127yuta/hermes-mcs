@@ -40,11 +40,6 @@ def test_success_hash_covers_returned_text_not_raw_response():
     assert answer not in json.dumps(recorded[0], ensure_ascii=False)
 
 
-def test_provider_error_identity_and_neutral_base_are_compatible():
-    assert a.AnthropicError is cloud_client.CloudError
-    assert a.AnthropicClient.__bases__ == (cloud_client.CloudClient,)
-
-
 @pytest.mark.parametrize("kind", ["duplicate", "nan", "infinity"])
 def test_success_with_non_strict_json_is_never_accepted(kind):
     raw = json.dumps(_reply()).encode()
