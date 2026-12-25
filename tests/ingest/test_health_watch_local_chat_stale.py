@@ -128,7 +128,7 @@ def test_a_recent_startup_refusal_says_why_the_board_is_down(tmp_path):
     text = "\n".join(health_alert_text._alert_lines(
         {**obs, "alert": True, "disk_alert": False, "run_status": "ok", "health_at": NOW, "last_ok_at": NOW - 7200}))
     assert "Tailscaleのアカウントを確認できません" in text and "自動で起動します" in text
-    assert "ケアボードに遅れや不具合があります" in text
+    assert "まちそいに遅れや不具合があります" in text
     assert "原因未分類" not in text and "unknown" not in text
 
 
@@ -154,4 +154,4 @@ def test_every_local_chat_reason_has_staff_wording():
     import health_alert_text
     for code in ("local_chat_heartbeat_stale", "local_chat_tls_renewal_failed", "local_chat_patient_import_failed"):
         meaning, action = health_alert_text._REASON_JA[code]
-        assert "ケアボード" in meaning and action
+        assert "まちそい" in meaning and action

@@ -35,11 +35,11 @@ _REASON_JA = {
     "recovery_postcheck_failed": ("更新の復旧後に行った動作確認に失敗しました",
                                   "このMacで ~/.local/bin/mcs update status を確認。再適用せず、管理者に照会コードを伝えてください"),
     "run_lock_starved": ("収集が実行ロックを繰り返し取得できていません", "収集と同時に実行中の台帳処理を確認してください"),
-    "local_chat_heartbeat_stale": ("ケアボードが動いていません（常駐の画面から状態の記録が届いていません）",
+    "local_chat_heartbeat_stale": ("まちそいが動いていません（常駐の画面から状態の記録が届いていません）",
                                    f"{_COLLECTION_LOG} の末尾に起動を止めた理由がないか確認。続く場合は {_CHECK}"),
-    "local_chat_tls_renewal_failed": ("ケアボードのHTTPS証明書を更新できていません",
+    "local_chat_tls_renewal_failed": ("まちそいのHTTPS証明書を更新できていません",
                                       "Tailscaleの接続と証明書の状態を確認してください。期限が切れると固定URLを開けなくなります"),
-    "local_chat_patient_import_failed": ("ケアボードへの患者の取込みが続けて失敗しています",
+    "local_chat_patient_import_failed": ("まちそいへの患者の取込みが続けて失敗しています",
                                          f"{_COLLECTION_LOG} の末尾と、収集が公開するスナップショットの更新を確認してください"),
     'attachment_ocr_acknowledged_gap': ('過去のOCR警報は受付済みですが、本文は未回収です',
         '原本の確認状況は未確認です。必要な情報は元の添付で確認してください'),
@@ -296,15 +296,15 @@ _AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（
             ("notification", "通知"), ("card_delivery", "通知"), ("cmd_int", "操作の取込み"),
             ("collection_incomplete", "一部患者の記録取得"), ("disk_low", "保存"),
             ("ledger", "保存データ"), ("backup", "バックアップ"), ("access_log", "閲覧・操作記録"),
-            ("heartbeat", "外部死活監視"), ("recovery_postcheck", "更新後の動作確認"), ("local_chat", "ケアボード"))
+            ("heartbeat", "外部死活監視"), ("recovery_postcheck", "更新後の動作確認"), ("local_chat", "まちそい"))
 # Why the resident board refused to start, as it recorded beside its last status.
 _LOCAL_CHAT_REFUSAL_JA = {
-    "tailscale_unconfirmed": ("ケアボードが起動していません。このMacのTailscaleのアカウントを確認できません",
+    "tailscale_unconfirmed": ("まちそいが起動していません。このMacのTailscaleのアカウントを確認できません",
                               "Tailscaleがつながっているか確認してください（「接続中」のまま止まっているときは、"
-                              "システム設定でVPNを一度オフにしてからオンに戻す）。つながれば、ケアボードは自動で起動します"),
-    "server_settings_invalid": ("ケアボードが起動していません。接続の設定かソケットの場所に問題があります",
+                              "システム設定でVPNを一度オフにしてからオンに戻す）。つながれば、まちそいは自動で起動します"),
+    "server_settings_invalid": ("まちそいが起動していません。接続の設定かソケットの場所に問題があります",
                                 f"~/.local/bin/mcs setup remote の設定を確認。続く場合は {_CHECK}"),
-    "homecare_ledger_unavailable": ("ケアボードが起動していません。訪問台帳を開けません",
+    "homecare_ledger_unavailable": ("まちそいが起動していません。訪問台帳を開けません",
                                     f"{_CHECK} で台帳の場所・権限・空き容量を確認"),
 }
 

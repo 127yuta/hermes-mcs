@@ -1,5 +1,5 @@
 ---
-name: ケアボード
+name: まちそい
 description: 在宅医療・介護の多職種が患者の状態を理解し、安全かつ少ない手間で業務を進めるワークスペース。
 colors:
   primary: "#006d63"
@@ -84,7 +84,7 @@ components:
     backgroundColor: "{colors.primary-soft}"
 ---
 
-# ケアボード デザインシステム v1.2.1
+# まちそい デザインシステム v1.2.1
 
 2026-12-25 | 所有者採用済み v1.2 の配置・運用整合版（v1.2.1）
 
@@ -103,7 +103,7 @@ components:
 5. 画面だけで理解・操作でき、必要なときに「？」で補足を開ける。
 6. 不要な承認・確認・二重入力を増やさない。必要な人承認・権限・安全ゲート・監査を維持する。
 
-**詳細UX設計：** [ux-contract.md](docs/specs/ux-contract.md)。情報配置、業務別仕様の作り方、操作契約、承認区分、実画面検証、PR受入基準、外部の一次資料を含む。既存の [AGENTS.md](AGENTS.md)、[SECURITY.md](SECURITY.md)、[AUTOMATION.md](docs/development/AUTOMATION.md)、[多患者UX設計](docs/roadmap/multi-patient-ux.md)、[表示語・状態の規則](docs/specs/local-chat-vocabulary.md) の非UI的条件と個別仕様を上書きしない。[既存の操作設計](docs/specs/interaction-model.md) はケアボード・帳票・通知・端末案内の横断契約として維持し、詳細UX設計はUIの判断・レビュー方法を補完する。
+**詳細UX設計：** [ux-contract.md](docs/specs/ux-contract.md)。情報配置、業務別仕様の作り方、操作契約、承認区分、実画面検証、PR受入基準、外部の一次資料を含む。既存の [AGENTS.md](AGENTS.md)、[SECURITY.md](SECURITY.md)、[AUTOMATION.md](docs/development/AUTOMATION.md)、[多患者UX設計](docs/roadmap/multi-patient-ux.md)、[表示語・状態の規則](docs/specs/local-chat-vocabulary.md) の非UI的条件と個別仕様を上書きしない。[既存の操作設計](docs/specs/interaction-model.md) はまちそい・帳票・通知・端末案内の横断契約として維持し、詳細UX設計はUIの判断・レビュー方法を補完する。
 
 この文書のYAMLは共通部品の代表値（全ての個別CSSの列挙ではない）。基準コミット c2916b17c2db61300282b5bca28dd0327a75c208 の [style.css](mcs/views/local_chat/style.css) から抽出しており、継承すべき規範とする。実装の値とずれた場合は理由を特定し、承認された変更で両者を同期する。画面別CSS、レスポンシブ・状態別の上書きまで一律に固定するものではない。本書の導入では新規トークン・テーマ・依存ライブラリは導入しない。人の許可が必要な実行時挙動・安全ゲートを変更しない。
 
