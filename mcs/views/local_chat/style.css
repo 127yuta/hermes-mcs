@@ -307,6 +307,8 @@ button.chip:hover { filter: brightness(.96); }
 .app-bar { --focus: #f9d776; display: flex; align-items: center; gap: clamp(12px, 2vw, 32px); min-height: 52px; padding: 4px var(--gutter); color: white; background: var(--nav); }
 .brand { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; color: white; font-size: var(--fs-lg); font-weight: 700; text-decoration: none; letter-spacing: -.025em; white-space: nowrap; }
 .brand-mark { width: 30px; height: 30px; flex: none; }
+@media (max-width: 90rem) { .app-bar .brand .brand-tagline { display: none; } }
+.brand-tagline { font-size: var(--fs-xs); font-weight: 400; letter-spacing: 0; opacity: .82; }
 .local-badge { display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-xs); color: #d4e8e7; white-space: nowrap; }
 .local-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #65e3be; }
 .hc-tools[hidden] ~ .local-badge { margin-left: auto; }

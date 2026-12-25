@@ -146,7 +146,7 @@ _REASON_JA = {
     "backup_local_overdue": ("日次ローカルバックアップが2日以上更新されていません",
                              f"{_COLLECTION_LOG} の backup のエラーと空き容量を確認。"
                              "手元の世代は mcs/ops/mcs_local_backup.py list --verify で確認"),
-    "cmd_int_backlog_stalled": (f"ケアボードやチャットからの操作・通知の受領記録（コマンド）の取込みが{CMD_INT_STALL_S // 60}分以上止まっています",
+    "cmd_int_backlog_stalled": (f"まちそいやチャットからの操作・通知の受領記録（コマンド）の取込みが{CMD_INT_STALL_S // 60}分以上止まっています",
                                 f"{_COLLECTION_LOG} の cmd_int のエラーと収集の所要時間を確認。取込みが進めば次回の収集で消えます。"
                                 "送信記録の届いていない受領記録は取り込まれずに残るため、この警報の原因になることがあります。"
                                 f"続く場合は data/cmd_int のファイルを削除せず、{_DOCTOR} --share の結果を開発元へ"),

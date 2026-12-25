@@ -1,6 +1,6 @@
 "use strict";
 const PROBLEMS = {
-  developer_not_registered: "このTailscaleアカウントは開発者として登録されていません。ケアボードを動かしているMacで登録してください。",
+  developer_not_registered: "このTailscaleアカウントは開発者として登録されていません。まちそいを動かしているMacで登録してください。",
   developer_unverified: "開発者の登録を確認できません。設定や職員の台帳が読めるようになってから、もう一度操作してください。",
   enrollment_invalid: "この登録コードは使えません。Macの端末で新しいコードを発行してください。",
   enrollment_expired: "登録コードの期限（30分）が過ぎました。Macの端末で新しいコードを発行してください。",
@@ -30,7 +30,7 @@ const PROBLEMS = {
 };
 // 更新のボタンを出さない理由と、代わりにすること。
 const BLOCKED = {
-  commands_unavailable: ["この画面からは更新できません", "ケアボードが操作を受け付ける設定になっていません。Macの端末で mcs update を実行してください。"],
+  commands_unavailable: ["この画面からは更新できません", "まちそいが操作を受け付ける設定になっていません。Macの端末で mcs update を実行してください。"],
   state_unreadable: ["更新の記録を読み取れません", "記録を消さずに、Macの端末で mcs update status を実行してください。"],
   in_progress: ["ほかの更新か復旧が進行中です", "終わると、この画面の表示が変わります。長く続くときは、Macの端末で mcs update status を実行してください。"],
   update_off: ["更新の確認が止められています", "Macの端末で update.mode を notify にすると、新しい版を確認します。"],
@@ -73,7 +73,7 @@ const ROLLBACK = {
   none: "この版では台帳の形式が変わります。画面からは戻せません。",
   unverified: "戻せるかどうかを確認できませんでした。戻せないものとして判断してください。",
 };
-const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
+const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "まちそい"};
 let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false, leaving = null;
 // turn: only the newest read may change the page. reread: the session was asked again after a bare 403.
 let turn = 0, reread = false, sessionTurn = 0, changing = false;
@@ -153,7 +153,7 @@ function show(session) {
     $("signout").hidden = session.staff;
     refresh();
   } else if (session.staff) {
-    problem("職員として登録済みです。先にケアボードへログインしてから、この画面を開き直してください。");
+    problem("職員として登録済みです。先にまちそいへログインしてから、この画面を開き直してください。");
   } else {
     $("token").focus();
   }
@@ -229,10 +229,10 @@ function reservationBox(row) {
     }));
     const extra = [el("p", `${row.reason}　受付: ${by(row.actor)}`, "hc-quiet")];
     if (!pending) extra.push(stop);
-    if (row.undo) return stateBox(`${row.tag} を元の版へ戻します`, "準備をしています。ケアボードが数分間使えなくなります。", {extra});
+    if (row.undo) return stateBox(`${row.tag} を元の版へ戻します`, "準備をしています。まちそいが数分間使えなくなります。", {extra});
     return stateBox(row.status === "waiting" ? `${row.tag} への更新を予定しています` : `${row.tag} への更新を始めます`,
       row.status === "waiting" ? `${clock(row.not_before)}以降、7時までに始めます。始まるまでは取り消せます。`
-        : "更新の準備をしています。ケアボードが数分間使えなくなります。",
+        : "更新の準備をしています。まちそいが数分間使えなくなります。",
       {extra});
   }
   if (row.status === "running") {
@@ -256,7 +256,7 @@ function rows(target, pairs) {
 const spaceLabel = storage => `${size(storage.free_bytes)}（更新に必要な目安は${size(storage.need_bytes)}）`;
 function impactRows({offer}) {
   const restarts = (offer.impact.restarts || []).map(name => RESTARTS[name] || name);
-  return [["更新中の停止", "ケアボードと収集が数分間止まります。"],
+  return [["更新中の停止", "まちそいと収集が数分間止まります。"],
     ["再起動するもの", ["収集と通知", ...restarts].join("、")],
     ["戻すとき", ROLLBACK[offer.impact.rollback]]];
 }
@@ -344,7 +344,7 @@ async function unread(error, asked) {
   const ending = leaving && !leaving.gate;      // the version it returns to has no update page
   if (ending && olderVersion(error)) {
     lost = false;
-    $("notice").textContent = `元の版（${leaving.to_name}）に戻りました。この版には更新の画面がありません。ケアボードはこれまでどおり使えます。`;
+    $("notice").textContent = `元の版（${leaving.to_name}）に戻りました。この版には更新の画面がありません。まちそいはこれまでどおり使えます。`;
     $("notice").hidden = false;
     for (const id of ["situation", "release", "undo", "signout"]) $(id).hidden = true;
   } else if (error.status === 403 && !error.code && !reread) {
@@ -363,7 +363,7 @@ async function unread(error, asked) {
     const text = !waiting(error) ? explain(error)
       : error.code === "developer_unverified" ? "開発者の登録を確認できません。自動で確かめ直しています。"
       : error.code ? "いまは更新の状態を確認できません。自動で確かめ直しています。"
-        : "接続を待っています。更新中はケアボードが数分間止まります。";
+        : "接続を待っています。更新中はまちそいが数分間止まります。";
     if ($("notice").textContent !== text) $("notice").textContent = text;     // said once, not every retry
     $("notice").hidden = false;
     lost = true;

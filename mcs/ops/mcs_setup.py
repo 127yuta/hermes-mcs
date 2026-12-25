@@ -422,7 +422,7 @@ def cmd_init(args) -> int:
         import account_setup
         print("設定を保存し、動作条件を確認しました。")
         if setup_wizard.workspace_only(cfg):
-            print("新着はケアボードで確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
+            print("新着はまちそいで確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
         else:
             _print_notification_start_guidance(cfg, HOME)
         if account_setup.direct_setup(cfg) and not account_setup.setup_warning(cfg, HOME):
@@ -461,7 +461,7 @@ def _print_notification_start_guidance(cfg: dict, home: str) -> None:
     ntf = cfg.get("notify")
     if isinstance(ntf, dict) and ntf.get("interactive") in ("slack", "discord", "lineworks") \
             and not operator_set(cfg.get("stamps")):
-        print("通知カードやケアボードからMCSへスタンプを送る場合は、共有アカウント確認後に stamps.operators を設定してください（docs/guides/INSTALLATION.md）。")
+        print("通知カードやまちそいからMCSへスタンプを送る場合は、共有アカウント確認後に stamps.operators を設定してください（docs/guides/INSTALLATION.md）。")
 
 
 def _offer_browser_sign_in() -> None:

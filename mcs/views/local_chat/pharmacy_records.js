@@ -31,7 +31,7 @@ function recordOverview(patientId, visit, record = null) {
 }
 
 // Keep the target fixed while typing. Changing it discards a draft only after a separate decision.
-function chooseRecordVisit(patientId, data, reload) {
+function chooseRecordVisit(patientId, data, reload, target = null) {
   const root = el("div", null, "note-encounter");
   const date = el("input", null, "", {type: "date", name: "visit_date"});
   const byDate = el("button", "日付で絞る", "button", {type: "button"});
@@ -42,11 +42,16 @@ function chooseRecordVisit(patientId, data, reload) {
   const more = el("button", "以前の訪問を表示", "text-button", {type: "button"});
   const start = el("button", "この訪問の記録を書く", "button button-primary", {type: "button"});
   const errors = el("div"), chosen = el("p", null, "visit-context", {role: "status"});
-  area.append(reviewField("記録する訪問（必須）", picker), chosen, state, more, errors, start);
+  const selectField = reviewField("記録する訪問（必須）", picker);
+  const other = el("button", "別の訪問を選ぶ", "text-button", {type: "button", hidden: true});
+  area.append(selectField, chosen, state, more, errors, start, other);
   const filter = el("div", null, "note-picker", rxPatientHeading(patientId), tools, area);
   root.append(filter);
   const visits = new Map(), done = new Set(data.records.map(record => record.visit_id));
-  let day = "", turn = 0, seen = 0;
+  const current = careScopeGuard();
+  const allowed = () => current() && scopeAllowsPatient(patientId);
+  let day = target?.back?.date || target?.date || "", turn = 0, seen = 0;
+  date.value = day;
   const resetChoices = append => {
     if (!append) {
       visits.clear(); seen = 0; chosen.textContent = "";
@@ -59,19 +64,30 @@ function chooseRecordVisit(patientId, data, reload) {
     resetChoices(false);
     state.textContent = "訪問日を変更しました。「日付で絞る」か「全期間」を押してください。";
   };
-  const load = async append => {
+  const load = async (append, selected = null) => {
+    if (!allowed()) return;
     const generation = ++turn;
     resetChoices(append);
     state.textContent = "訪問を読み込んでいます…";
     try {
-      const page = await api("hc/visits", {patient: patientId, on: day, offset: seen});
-      if (turn !== generation || !root.isConnected) return;
+      const params = selected ? {patient: patientId, visit: selected} : {patient: patientId, on: day, offset: seen};
+      const page = await api("hc/visits", params);
+      if (turn !== generation || !root.isConnected || !allowed()) return;
+      if (selected) {
+        const row = page.items.length === 1 && page.items[0];
+        if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row) ||
+            !isDayValue(row.visit_date) || (day && day !== row.visit_date)) {
+          state.textContent = "選んだ訪問を確認できません。日付で絞るか、全期間から訪問を選び直してください。";
+          return;
+        }
+        day = date.value = row.visit_date;
+      }
       if (page.items.some(row => row.patient_id !== patientId || (day && row.visit_date !== day))) {
         throw new Error("患者と訪問日を照合できませんでした。");
       }
       seen += page.items.length;
       for (const visit of page.items) {
-        if (!visit.kind.startsWith("pharmacy.") || visit.kind.startsWith("pharmacy.task.") || visits.has(visit.visit_id)) continue;
+        if (!pharmacyWorkVisit(visit) || visits.has(visit.visit_id)) continue;
         visits.set(visit.visit_id, visit);
         const recorded = done.has(visit.visit_id);
         const label = [recordVisitLabel(visit), recorded ? "記録あり" : ""].filter(Boolean).join(" ・ ");
@@ -81,10 +97,17 @@ function chooseRecordVisit(patientId, data, reload) {
       state.textContent = `${day || "全期間"} ・ 表示中の${visits.size}件中、選べる訪問は${count}件です。記録済みの訪問は履歴から開けます。`;
       picker.disabled = count === 0;
       more.hidden = !page.more;
+      if (selected) {
+        state.textContent = "";
+        selectField.hidden = tools.hidden = true;
+        other.hidden = false;
+        picker.value = String(selected);
+        picker.onchange();
+      }
     } catch (error) {
-      if (turn !== generation || !root.isConnected) return;
+      if (turn !== generation || !root.isConnected || !allowed()) return;
       state.textContent = "";
-      errors.append(readProblem("訪問の候補を読み込めませんでした。", error, () => load(append)));
+      errors.append(readProblem("訪問の候補を読み込めませんでした。", error, () => load(append, selected)));
       picker.disabled = !append || !visits.size;
     }
     start.disabled = picker.disabled || !picker.value;
@@ -95,6 +118,12 @@ function chooseRecordVisit(patientId, data, reload) {
     return load(false);
   };
   reset.onclick = () => {day = date.value = ""; date.required = false; return load(false);};
+  other.onclick = () => {
+    selectField.hidden = tools.hidden = false;
+    other.hidden = true;
+    date.focus();
+    return load(false);
+  };
   more.onclick = () => load(true);
   picker.onchange = () => {
     const visit = visits.get(Number(picker.value));
@@ -103,17 +132,19 @@ function chooseRecordVisit(patientId, data, reload) {
   };
   start.onclick = () => {
     const visit = visits.get(Number(picker.value));
-    if (!visit || done.has(visit.visit_id) || date.value !== day || date.validity?.badInput) return;
+    if (!allowed() || !visit || !pharmacyWorkVisit(visit) || done.has(visit.visit_id) || date.value !== day || date.validity?.badInput) return;
     filter.hidden = true;
     const change = el("button", "訪問を選び直す", "text-button", {type: "button"});
     const form = visitRecordForm(patientId, visit, null, data.limits, reload);
     change.onclick = () => leaveEditors(form, () => {
-      change.remove(); form.remove(); filter.hidden = false; picker.focus();
+      change.remove(); form.remove(); filter.hidden = false;
+      if (!other.hidden) return other.onclick();
+      picker.focus();
     }).catch(fail);
     root.append(change, form);
     form.querySelector("textarea").focus();
   };
-  load(false);
+  load(false, done.has(target?.visit) ? null : target?.visit);
   return root;
 }
 
@@ -143,10 +174,12 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
     check.disabled = true;
     box.replaceChildren(el("p", "訪問の実際の時刻を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const row = (await api("hc/visits", {patient: patientId, visit: visit.visit_id}))?.items?.[0];
+      const {items} = await api("hc/visits", {patient: patientId, visit: visit.visit_id});
+      const row = items?.length === 1 && items[0];
       if (!box.isConnected) return;
       // A record header and its visit are read separately. Do not combine two different versions.
-      if (row?.visit_id !== visit.visit_id || row.patient_id !== patientId || row.version !== visit.visit_version) {
+      const target = {patient: patientId, visit: visit.visit_id, created: visit.visit_created_at};
+      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || row.version !== visit.visit_version) {
         box.replaceChildren(el("p", "訪問が変わったか、記録との一致を確認できません。入力は残しています。保存する前に画面を読み直してください。",
           "state-note", {role: "alert"}), el("button", "画面を読み直す", "text-button",
           {type: "button", onclick: () => refreshAfterWrite(readBack, false)}));
@@ -192,6 +225,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   form.append(el("h4", title), rxPatientHeading(patientId), context,
     el("p", correction ? "元の記録を残します。訂正の理由を入力してください。" : "下書きは途中で保存できます。確定するには患者個別の確認結果が必要です。", "hc-quiet"),
     issues.summary);
+  const index = el("nav", null, "visit-record-index", {"aria-label": "訪問記録の入力欄に移動"});
+  const jump = (label, field) => el("button", label, "button", {type: "button", onclick: () => {
+    field.focus({preventScroll: true});
+    field.scrollIntoView({block: "center"});
+  }});
+  form.append(index);
   for (const [heading, items] of PHARMACY_RECORD_GROUPS) {
     const group = el("fieldset", null, "note-group", el("legend", heading));
     for (const [key, label, options] of items) {
@@ -213,9 +252,14 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       if (required && conversationReady) group.append(conversation.related);
     }
     actions.controls.append(group);
+    index.append(jump(heading, fields.get(items[0][0])));
   }
   const reason = el("textarea", null, "", {name: "reason", rows: 2, maxLength: 200, required: true});
-  if (correction) actions.controls.append(reviewField("訂正の理由（必須）", reason, "200字まで"));
+  if (correction) {
+    actions.controls.append(reviewField("訂正の理由（必須）", reason, "200字まで"));
+    index.append(jump("訂正の理由", reason));
+  }
+  index.append(jump("確認ボタンへ", check));
   actions.controls.append(check);
   form.append(actions.box);
   reset = guardForm(form, title, choiceData ? dirty => {
@@ -273,10 +317,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
-    if (!timesChanged) return actions.submit({op, body, review, saved, failure: error => "保存できていません。" + error.message, clearDraft: acknowledge});
+    if (!timesChanged) return actions.submit({op, body, review, failure: error => "保存できていません。" + error.message,
+      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledge)});
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
+        (times.row.created_at == null || row.created_at === times.row.created_at) &&
         Number.isSafeInteger(row.version) && row.version > visitVersion &&
         Object.keys(actual).every(key => row[key] === actual[key]),
       review: recordChanged ? {...review, description: `訪問の実際の時刻を先に保存し、続けて記録を保存します。${review.description}`} :
@@ -287,11 +333,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
         times.row = row; visitVersion = row.version;
         visit = {...visit, ...visitActualValues(row)};
         context.textContent = recordVisitLabel(visit);
+        let result = {record};
         if (recordChanged) {
           body.expected_visit_version = visitVersion;
           actions.controls.disabled = true;
           actions.message.textContent = "記録を保存しています…";
-          try {await hcPost(op, body, {quiet: true});}
+          try {result = await hcPost(op, body, {quiet: true});}
           catch (error) {
             if (!form.isConnected) return;
             const lost = error.code === "outcome_unknown", stale = RECORD_WRITE_STALE.includes(error.code);
@@ -305,9 +352,8 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
             return;
           }
         }
-        acknowledge();
-        showNotice(recordChanged ? `実際の時刻を保存しました。${saved}` : "実際の時刻を保存しました。", "done");
-        await refreshAfterWrite(reload);
+        const message = "実際の時刻を保存しました。" + (recordChanged ? saved : "");
+        await pharmacyFollowupSaved(actions, reload, visit, message, acknowledge)(result);
       }});
   };
   return form;
@@ -353,7 +399,7 @@ function pharmacyConfirmation(record, reload) {
         review: {title: "訪問の記録を確定しますか？", fields: recordOverview(record.patient_id, record, record),
           controls: [pharmacyRecordContents(record)],
           description: "確定後に直すときは、元の記録と訂正の理由が残ります。訪問の実施状況は変わりません。", accept: "記録を確定"},
-        saved: "訪問の記録を確定しました。報告の作成に使えます。"});
+        onResult: pharmacyFollowupSaved(actions, reload, record, "訪問の記録を確定しました。報告の作成に使えます。")});
     };
     actions.controls.append(restrictToActor(confirm, rxProfession));
     view.append(restrictToActor(caution, () => !rxProfession()), actions.box);
@@ -364,6 +410,7 @@ function pharmacyConfirmation(record, reload) {
 function pharmacyRecordEntry(record, limits, reload) {
   const draft = record.status === "draft";
   const entry = el("details", null, "pharmacy-entry");
+  entry.matchesWorkTarget = target => record.visit_status !== "cancelled" && pharmacyMatchesVisit(target, record);
   const header = el("summary", null, "pharmacy-entry-head",
     el("b", visitWhen(record)), el("span", kindLabel(record.visit_kind)),
     el("span", `${VISIT_STATUS[record.visit_status]} ・ 訪問番号 ${record.visit_id} ・ 記録ID ${record.record_id}`, "hc-quiet"),
@@ -406,18 +453,72 @@ function pharmacyRecordEntry(record, limits, reload) {
 
 function pharmacyVisitRecords(patientId, current, read, changed) {
   const title = "訪問の記録";
-  const part = pharmacyPart(title, current, read, (data, reload) => {
-    const save = async () => {
-      changed();
+  const scope = careScopeGuard();
+  let pending = null;
+  const allowed = () => current() && scope() && scopeAllowsPatient(patientId);
+  const part = pharmacyPart(title, allowed, read, (data, reload) => {
+    const save = async (visit, record) => {
+      if (!allowed()) return;
+      const created = visit?.record_id ? visit.visit_created_at : visit?.created_at;
+      const follow = visit?.patient_id === patientId && created != null;
+      pending = follow ? {target: {patient: patientId, visit: visit.visit_id, created}, previous: current.workTarget,
+        sourceId: visit.record_id, record} : null;
       await reload();
+      if (pending) pending.retry = true;
+      if (allowed()) changed();
     };
-    const add = canDraftClinical() ? adder("＋ 訪問の記録を書く", () => chooseRecordVisit(patientId, data, save)) : null;
+    // Consume the selection only after a successful read. A newer choice in a sibling card takes priority.
+    const saved = pending?.previous === current.workTarget ? pending : null;
+    pending = null;
+    let target = saved?.target || pharmacyTarget(patientId, current);
     const list = el("div", null, "pharmacy-notes");
-    if (!data.records.length) list.append(el("p", "この患者の訪問記録はまだありません。", "hc-quiet"));
-    for (const record of data.records) list.append(pharmacyRecordEntry(record, data.limits, save));
-    return el("div", null, "pharmacy-notes-wrap", add ? [add.button, add.area] : visitRecordLogin(), list);
+    const matches = target.visit ? data.records.filter(record =>
+      record.patient_id === patientId && record.visit_id === target.visit) : [];
+    const row = matches.length === 1 && matches[0];
+    const receipt = saved?.record;
+    const verified = !saved || (row && receipt?.patient_id === patientId && receipt.visit_id === target.visit &&
+      registerRecordKey(receipt, "record_id") && Number.isSafeInteger(receipt.version) && (!saved.sourceId || receipt.record_id === saved.sourceId) &&
+      receipt.record_id === row.record_id && receipt.version === row.version && receipt.status === row.status);
+    const matched = verified && row && pharmacyMatchesVisit(target, row);
+    const selected = matched && row.visit_status !== "cancelled" ? row : null;
+    if (saved && matched && pharmacySelectVisit(row, current, row.visit_created_at, Boolean(selected), "records")) {
+      if (selected) target = current.workTarget;
+      if (saved.retry) changed();
+    }
+    const direct = !saved && target.section === "records" && target.visit && !matches.length && canDraftClinical();
+    const choose = () => chooseRecordVisit(patientId, data, save, target);
+    const add = !direct && canDraftClinical() ? adder("＋ 訪問の記録を書く", choose) : null;
+    let lead;
+    if (selected) {
+      const entry = pharmacyRecordEntry(selected, data.limits, save);
+      const documents = selected.status === "confirmed" && documentOpener("pharmacy.visit_report");
+      if (current.workTarget?.section === "records") {
+        if (documents) entry.documentsForVisit = target.visit;
+        entry.open = true;
+      }
+      const label = selected.status === "draft" ? "報告書を作るには、この訪問記録の確定が必要です。" :
+        documents ? "この訪問の報告書" : "選んだ訪問の記録";
+      lead = el("div", null, "pharmacy-selected", el("strong", label), entry);
+    } else if (direct) {
+      lead = el("div", null, "pharmacy-selected", el("strong", "報告書の作成には訪問記録の確定が必要です。"), choose());
+    } else if (target.visit) {
+      const message = saved ? `訪問ID ${target.visit} の記録を照合できませんでした。履歴を確認してください。` :
+        !matches.length ? "選んだ訪問の記録が見つかりません。報告書の作成には確定した訪問記録が必要です。" :
+        "選んだ訪問の記録を特定できませんでした。訪問番号を確認してください。";
+      lead = el("p", message, "state-note");
+    } else if (!data.records.length) list.append(el("p", "この患者の訪問記録はまだありません。", "hc-quiet"));
+    for (const record of data.records) {
+      if (record.patient_id === patientId && record !== selected) list.append(pharmacyRecordEntry(record, data.limits, save));
+    }
+    const reports = documentOpener("pharmacy.visit_report") ?
+      el("button", "従来の報告を確認", "text-button", {type: "button",
+        onclick: () => allowed() && pharmacyOpenRegister(pharmacyTarget(patientId, current), "reports")}) : null;
+    const writer = add ? [add.button, add.area] : canDraftClinical() ? null : visitRecordLogin();
+    return el("div", null, "pharmacy-notes-wrap", lead, writer, reports, list);
   });
-  return registerCard(title, [part.box], part.ready);
+  const card = registerCard(title, [part.box], part.ready);
+  card.refresh = part.refresh;
+  return card;
 }
 
 function visitRecordLogin() {
@@ -430,10 +531,12 @@ function pharmacyRunRecord(visit, current) {
     api("hc/pharmacy/visit-records", {patient_id: patientId}),
     editable ? api("hc/pharmacy/visit-choices", {patient: patientId, visit: visit.visit_id}) : null,
   ]), ([{records, limits}, data], reload) => {
-      const record = records.find(item => item.visit_id === visit.visit_id);
-      if (editable && (data.patient_id !== patientId || data.visit_id !== visit.visit_id || data.visit_version !== visit.version ||
-          data.record_version !== (record?.version ?? null)) ||
-          record && (record.patient_id !== patientId || record.visit_version !== visit.version))
+      const target = {patient: patientId, visit: visit.visit_id, created: visit.created_at};
+      const matches = row => pharmacyMatchesVisit(target, row) && row.visit_version === visit.version;
+      const candidates = records.filter(item => item.visit_id === visit.visit_id);
+      const record = candidates[0];
+      if (candidates.length > 1 || (record && !matches(record)) ||
+          (editable && (!matches(data) || data.record_version !== (record?.version ?? null))))
         return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
       if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
       if (!editable) return el("div", null, "", pharmacyRunDiff(visit, current, null),

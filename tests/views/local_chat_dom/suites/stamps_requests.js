@@ -248,7 +248,7 @@ async function checkLocalStampSend() {
   };
   await press.onclick(); await settle();
   assert.equal(posted.generation_id, "shown");
-  assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "ケアボードのスタンプ操作：「見ました」を送信"]);
+  assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "まちそいのスタンプ操作：「見ました」を送信"]);
   assert.equal(press.disabled, true, "an accepted stamp is not sent twice from the same button");
   assert.match(statusOf(box)[0].textContent, /拒否/);
   assert.ok(box.querySelector(".stamp-refresh"));
@@ -353,7 +353,7 @@ async function checkLocalStampSend() {
   await settle();
   assert.equal(sent.length, 1);
   assert.deepEqual([sent[0].project_id, sent[0].message_id, sent[0].op, sent[0].reaction_type], [101, 5, "add", "thanked"]);
-  assert.equal(sent[0].reason, "ケアボードのスタンプ操作：「承知」から「感謝」に変更");
+  assert.equal(sent[0].reason, "まちそいのスタンプ操作：「承知」から「感謝」に変更");
   run("stampAttempts.clear()");
   // 取り消し sends a cancel without a kind; the poll reports a confirmed send, and says when it stops following.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "👀"}}); press = button(box, "取り消し");
@@ -364,7 +364,7 @@ async function checkLocalStampSend() {
   await press.onclick(); await settle();
   assert.equal(posted.generation_id, "shown");
   assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
-  assert.equal(posted.reason, "ケアボードのスタンプ操作：「見ました」を取り消し");
+  assert.equal(posted.reason, "まちそいのスタンプ操作：「見ました」を取り消し");
   await runTimers();
   assert.equal(statusOf(box)[0].textContent, "見ましたを取り消しました");
   run("stampAttempts.clear()");

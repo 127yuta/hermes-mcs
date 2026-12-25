@@ -341,7 +341,7 @@ def restart_agents(bounce: bool = True) -> list[str]:
     return _restart_drainers(bounce) + start_care_board()
 
 
-CARE_BOARD_DOWN = "\nケアボードを起動できませんでした。Macの端末で mcs setup services を実行してください。"
+CARE_BOARD_DOWN = "\nまちそいを起動できませんでした。Macの端末で mcs setup services を実行してください。"
 
 
 def take_care_board_failure(problems: list[str]) -> str:

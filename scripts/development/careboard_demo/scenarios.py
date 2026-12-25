@@ -58,7 +58,7 @@ def _catalog(root):
                         "source_codes": [{"medicine": code, "drug_price": None, "general_name": None}],
                         "products": [{"medicine": code, "name": name, "unit": unit, "form_code": form}]})
     catalog = {"schema": drug_map.SOURCE_SCHEMA, "dict_id": "fictional-demo",
-               "source": {"name": "ケアボード体験用の架空医薬品", "url": "https://example.invalid/demo",
+               "source": {"name": "まちそい体験用の架空医薬品", "url": "https://example.invalid/demo",
                           "terms_checked_on": "2026-12-01", "approved_by": "fictional-demo"},
                "entries": entries}
     data = json.dumps(catalog, ensure_ascii=False).encode()

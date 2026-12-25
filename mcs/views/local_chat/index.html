@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="application-name" content="ケアボード">
-  <meta name="apple-mobile-web-app-title" content="ケアボード">
-  <title>ケアボード</title>
+  <meta name="application-name" content="まちそい">
+  <meta name="apple-mobile-web-app-title" content="まちそい">
+  <title>まちそい</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="mcs.css">
   <link rel="stylesheet" href="homecare.css">
@@ -145,12 +145,21 @@
   <header id="site-header">
     <button type="button" id="skip-main" class="skip">本文へ移動</button>
     <div class="app-bar">
-      <a class="brand" href="./" aria-label="ケアボードの最初の画面へ">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-          <path fill="currentColor" d="M3 4h7v9h5v6h-5v9H3zM29 4h-7v9h-5v6h5v9h7z"/>
-          <path fill="#65e3be" d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z"/>
+      <a class="brand" href="./" aria-label="まちそいの最初の画面へ">
+        <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
+          <rect width="256" height="256" rx="52" fill="white"/>
+          <path d="M48 109 L110 51 Q128 34 146 51 L208 109"
+                fill="none" stroke="#102F3C" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M48 142 C48 177 72 199 104 208 Q116 211 128 211
+                   Q140 211 152 208 C184 199 208 177 208 142"
+                fill="none" stroke="#006D63" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="128" cy="115" r="16" fill="#102F3C"/>
+          <path d="M97 147 Q128 131 159 147 Q167 151 161 160
+                   Q147 180 128 196 Q109 180 95 160 Q89 151 97 147Z"
+                fill="#006D63"/>
         </svg>
-        <span>ケアボード</span>
+        <span>まちそい</span>
+        <span class="brand-tagline">一人の暮らしに、まちで寄り添う。</span>
       </a>
       <button type="button" id="open-search-all" class="bar-search" hidden aria-label="全体検索" aria-haspopup="dialog"
               aria-keyshortcuts="Control+k Meta+k" title="全体検索（⌘K / Ctrl+K）">
@@ -249,7 +258,7 @@
     <header id="page-head" class="page-head">
       <button id="patients-toggle" class="patients-toggle button" type="button" aria-label="患者一覧を開く" aria-controls="sidebar" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>一覧</span></button>
       <div class="page-title">
-        <h1 id="patient-name" tabindex="-1">ケアボード</h1>
+        <h1 id="patient-name" tabindex="-1">まちそい</h1>
         <span id="patient-id" class="patient-id"></span>
         <span id="board-scope" class="reading-scope"></span>
       </div>

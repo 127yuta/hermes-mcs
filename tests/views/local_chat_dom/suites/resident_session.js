@@ -389,7 +389,7 @@ async function checkSharedWorkstation() {
   assert.equal(restored.doc.cookie, "__Host-mcs_unlocked=two.other", "a stale page cannot lock the next user");
   // An update restart or a stalled reply is not a sign-out: stay hidden, keep the unlock value and ask again.
   const stalled = tab();
-  stalled.doc.title = "合成 | ケアボード";
+  stalled.doc.title = "合成 | まちそい";
   stalled.context.api = (_kind, _args, {signal}) => new Promise((_resolve, reject) => {
     signal.addEventListener("abort", () => reject(Error("session timeout")));
   });
@@ -411,7 +411,7 @@ async function checkSharedWorkstation() {
   assert.match(content(waitNote), /サーバーとの接続を待っています。つながると自動で戻ります/);
   assert.match(content(waitNote), /事業所のネットワークを確認/);
   assert.doesNotMatch(content(waitNote), /合成/);
-  assert.equal(stalled.doc.title, "接続を待っています | ケアボード");
+  assert.equal(stalled.doc.title, "接続を待っています | まちそい");
   assert.deepEqual(visited, []);
   assert.equal(delays.get(stalled.context.verifySharedScreen), 5000, "the hidden screen asks again by itself");
   stalled.context.api = async () => {throw Error("offline");};
@@ -425,7 +425,7 @@ async function checkSharedWorkstation() {
   assert.equal(stalled.doc.documentElement.hidden, false, "a valid login reappears after the restart");
   assert.equal(waitRoot.classList.contains("connection-waiting"), false);
   assert.equal(waitRoot.children.length, 0);
-  assert.equal(stalled.doc.title, "合成 | ケアボード");
+  assert.equal(stalled.doc.title, "合成 | まちそい");
   assert.equal(stalled.context.hc.csrf, "after-restart");
   assert.equal(delays.get(stalled.context.verifySharedScreen), 300000);
   // If the outage lasts past the shared-PC idle deadline, the browser lock cannot wait for the server:
@@ -441,7 +441,7 @@ async function checkSharedWorkstation() {
   assert.match(content(lockedNote), /画面をロックしました/);
   assert.match(content(lockedNote), /もう一度ログイン/);
   assert.doesNotMatch(content(lockedNote), /合成/);
-  assert.equal(offlineExpired.doc.title, "画面をロックしました | ケアボード");
+  assert.equal(offlineExpired.doc.title, "画面をロックしました | まちそい");
   // Only the server's answer that the login ended erases the unlock value before that deadline.
   const ended = tab();
   ended.context.api = async () => {throw Error("offline");};

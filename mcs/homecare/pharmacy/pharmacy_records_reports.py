@@ -249,7 +249,7 @@ def of_patient(db, patient_id):
     """Use the visit chronology, independent of the order in which staff entered the records."""
     return [dict(row) for row in db.execute(
         "SELECT r.*,v.visit_date,v.start_time,v.kind AS visit_kind,v.status AS visit_status,"
-        "v.version AS visit_version,s.name AS staff_name "
+        "v.version AS visit_version,v.created_at AS visit_created_at,v.staff_id,s.name AS staff_name "
         "FROM pharmacy_visit_records r JOIN visits v ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
         "LEFT JOIN staff s ON v.staff_id=s.staff_id WHERE r.patient_id=? "
         "ORDER BY v.visit_date DESC,v.start_time IS NULL,v.start_time DESC,v.visit_id DESC", (patient_id,))]
@@ -382,10 +382,17 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
 
 def reports_of_patient(db, patient_id, *, summary=False):
     """The on-screen list needs no patient notes. Load the stored text when a report is opened."""
-    fields = ("report_id,record_id,patient_id,recipient_kind,recipient,status,created_at,confirmed_by,confirmed_at,"
-              "provided_on,provided_method,provided_note,version" if summary else "*")
+    if summary:
+        return [dict(row) for row in db.execute(
+            "SELECT p.report_id,p.record_id,p.patient_id,p.recipient_kind,p.recipient,p.status,p.created_at,"
+            "p.confirmed_by,p.confirmed_at,p.provided_on,p.provided_method,p.provided_note,p.version,"
+            "v.visit_id,v.created_at AS visit_created_at,v.visit_date,v.start_time,v.staff_id,v.status AS visit_status "
+            "FROM pharmacy_reports p "
+            "LEFT JOIN pharmacy_visit_records r ON r.record_id=p.record_id AND r.patient_id=p.patient_id "
+            "LEFT JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=p.patient_id "
+            "WHERE p.patient_id=? ORDER BY p.created_at DESC,p.report_id DESC", (patient_id,))]
     return [dict(row) for row in db.execute(
-        f"SELECT {fields} FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
+        "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
 def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
@@ -415,7 +422,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     # Keep it off the printed document and out of the existing document digest.
     if patient_id is not None and expected_version is not None:
         visit = db.execute(
-            "SELECT visit_id,visit_date,start_time,status,actual_start_time,actual_end_time,actual_end_next_day,version "
+            "SELECT visit_id,created_at,visit_date,start_time,status,actual_start_time,actual_end_time,actual_end_next_day,version "
             "FROM visits WHERE visit_id=? AND patient_id=?", (source["visit_id"], patient_id)).fetchone()
         if visit is None:
             raise ValueError("not_found")

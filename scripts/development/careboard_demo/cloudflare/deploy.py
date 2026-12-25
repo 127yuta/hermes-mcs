@@ -709,7 +709,7 @@ def notice(state, reason, env, api, *, tag=None, hold=None, current=False):
     body = (f"{MARKER}\n<!-- {facts} -->\n{_EXPLANATION[state]}\n\n- 状態: `{state}`（`{reason}`）\n"
             f"- 対象: {tag or '不明'}\n- [実行結果]({link})\n{kept if holds else ''}\n"
             "直るまで Issue は増えません。最新の正式版が公開され、確認に合格すると自動で閉じます。\n")
-    title = "ケアボード体験版の公開で確認が必要"
+    title = "まちそい体験版の公開で確認が必要"
     return ({"action": "edit", "number": issue["number"], "title": title, "body": body} if issue
             else {"action": "create", "title": title, "body": body})
 

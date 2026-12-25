@@ -305,7 +305,7 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
         import notify_local_link
         link = notify_local_link.screen_link(db, cfg, card["project_id"], card["root_message_id"])
         if link is not None:
-            lines.append(f"ケアボードで開く: {link}")
+            lines.append(f"まちそいで開く: {link}")
     # one footer item: every item costs a component slot on Discord
     out = [{"type": "text", "text": "\n".join(lines)}] if lines else []
     return out, {"acked": bool(ackers), "has_tasks": bool(tasks),

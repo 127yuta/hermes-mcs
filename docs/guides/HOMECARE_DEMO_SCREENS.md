@@ -1,4 +1,4 @@
-# ケアボードの完全合成デモ
+# まちそいの完全合成デモ
 
 このページは、患者が多い事業所と施設在宅の見え方を確認するための完全合成デモです。ここに並べる SVG は **アプリの実画面を撮影したものではありません**。`evaluation/v150_homecare/demo_ui_data.json` の合成データから、`tests/fixtures/v150_homecare/v150_homecare_generator.py` が機械生成する説明図です。
 

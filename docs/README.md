@@ -14,7 +14,7 @@
 | 初めて使う・日常の操作を知る | [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
 | 導入や接続を設定する | [詳細な導入手順](guides/INSTALLATION.md) · [MCS単独の導入と運用（推奨の構成）](guides/STANDALONE.md) · [LINE WORKS接続（非推奨・既存の接続向け）](guides/LINEWORKS.md) |
 | AIエージェントに新規導入を依頼する | [エージェントの入口](guides/AGENT_START.md) · [新規導入の手順](guides/SETUP_AGENT.md) · [一時フォルダから導入する場合](guides/LOCAL_AGENT_INSTALL.md) |
-| 薬局のMacで訪問・処方を記録する | [ケアボード](guides/LOCAL_CHAT.md) · [訪問時の録音と要約（準備中）](guides/HOMECARE_VISIT_AUDIO.md) · [ケアボードの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
+| 薬局のMacで訪問・処方を記録する | [まちそい](guides/LOCAL_CHAT.md) · [訪問時の録音と要約（準備中）](guides/HOMECARE_VISIT_AUDIO.md) · [まちそいの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
 | 既存環境を更新・復旧する | [更新と中断時の復旧](guides/UPGRADE_AGENT.md) · [通知の個別復旧](guides/NOTIFICATION_RECOVERY.md) |
 | バックアップや端末喪失に備える | [鍵の保管と復元](guides/BACKUP.md) · [事業継続計画と停止訓練](guides/BCP.md) |
 | 外部AIの利用・対象・費用を設定する | [Jev・Anthropic・OpenAIの設定と利用状況](guides/CLOUD_LLM.md) |
@@ -28,8 +28,8 @@
 | 目的 | 読む文書 |
 |---|---|
 | コードの場所と検証方法を知る | [責務・依存・移植範囲](development/REPOSITORY_STRUCTURE.md) · [リポジトリ構成と開発リファレンス](development/DEVELOPMENT.md#構成) · [安全上の制約](../SECURITY.md) |
-| ケアボードのUI/UXを設計・改善し、検証する | [DESIGN.md](../DESIGN.md) · [UX設計契約と自己改善手順](specs/ux-contract.md) |
-| 画面・通知・操作案内を設計し、合成データで試す | [ケアボードと外部通知の設計方針](specs/interaction-model.md) |
+| まちそいのUI/UXを設計・改善し、検証する | [DESIGN.md](../DESIGN.md) · [UX設計契約と自己改善手順](specs/ux-contract.md) |
+| 画面・通知・操作案内を設計し、合成データで試す | [まちそいと外部通知の設計方針](specs/interaction-model.md) |
 | 患者情報の整理と表示を確認する | [患者背景の構造化契約](specs/patient-context.md) · [在宅薬局で扱う情報](specs/pharmacy-visit-information.md) · [介護・医療介入イベントの記録契約](specs/care-intervention-events.md) · [ローカル管理画面の語と状態](specs/local-chat-vocabulary.md) |
 | MCSスタンプの操作と安全条件を確認する | [スタンプ管理の設定・責務・送信契約](specs/stamp-management.md) |
 | 通知の添付と訪問前ノートの配信を確認する | [Discordの原文と添付の一括配信](specs/discord-file-groups.md) · [訪問前ノートの個別配信（LINE WORKS）](specs/private-previsit.md) |

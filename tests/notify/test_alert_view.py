@@ -139,21 +139,21 @@ def test_alert_link_uses_the_followup_item_identifier(led, access, port):
     link = f"https://mac-mini.example.ts.net{port}/#item=" + "d" * 32
     parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW}, led.db, cfg)
     text = notify_render.parts_text(parts)
-    assert "ケアボードで開く: " + link in text
+    assert "まちそいで開く: " + link in text
     assert "#item=100" not in text
     from adapters.slack.presentation import render_parts as slack_blocks
     rendered = json.dumps(slack_blocks(parts), ensure_ascii=False)
-    assert f"<{link}|ケアボードで開く>" in rendered
-    queued = json.loads(json.dumps(parts, ensure_ascii=False).replace("ケアボードで開く", "画面で開く"))
-    assert f"<{link}|ケアボードで開く>" in json.dumps(slack_blocks(queued), ensure_ascii=False)
+    assert f"<{link}|まちそいで開く>" in rendered
+    queued = json.loads(json.dumps(parts, ensure_ascii=False).replace("まちそいで開く", "画面で開く"))
+    assert f"<{link}|まちそいで開く>" in json.dumps(slack_blocks(queued), ensure_ascii=False)
     from adapters.discord.cards import _zones
-    assert any(f"ケアボードで開く: {link}" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
+    assert any(f"まちそいで開く: {link}" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
     from present_lineworks import parts_text as lineworks_text, urgent_room_head
-    assert "ケアボードで開く: " + link in lineworks_text(urgent_room_head(parts))
+    assert "まちそいで開く: " + link in lineworks_text(urgent_room_head(parts))
     parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW},
                                     led.db, {"remote_access": cfg["remote_access"]})
     text = notify_render.parts_text(parts)
-    assert "ケアボードで開く" not in text and "#item=" not in text
+    assert "まちそいで開く" not in text and "#item=" not in text
 
 
 def _item(led, item_id, source_key, kind, mid, *, closed_at=None, seen=1.0):
@@ -173,10 +173,10 @@ def test_request_notice_links_the_open_addressed_post_item(led):
     # a closed item is settled work: no link to it
     _item(led, "e" * 32, "mention:100", "mention", 100, closed_at=2.0, seen=2.0)
     text = notify_render.parts_text(alert_view.render_parts(checked, led.db, cfg))
-    assert "ケアボードで開く" not in text and "#item=" not in text
+    assert "まちそいで開く" not in text and "#item=" not in text
     _item(led, "f" * 32, "loop:7", "loop", 100)
     text = notify_render.parts_text(alert_view.render_parts(checked, led.db, cfg))
-    assert "ケアボードで開く: https://mac-mini.example.ts.net/#item=" + "f" * 32 in text
+    assert "まちそいで開く: https://mac-mini.example.ts.net/#item=" + "f" * 32 in text
     with led.db:
         led.db.execute("UPDATE followup_items SET closed_at=NULL WHERE item_id=?", ("e" * 32,))
     text = notify_render.parts_text(alert_view.render_parts(checked, led.db, cfg))

@@ -3,15 +3,218 @@
 // the opener of a patient's register section and the name of a prescription. Nothing here may call another pharmacy
 // script, so the screens can use it without a loop.
 
+const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
+
 // Opens the register of one patient at one section.
 function pharmacyPatientOpen(patientId, section) {
   return () => setScreen("patients", {patient: patientId, tab: "edit", section});
+}
+
+// Keep the source of a visit separate from the prescription. A trip through the
+// register is not evidence that the prescription has been linked to that visit.
+function pharmacyTarget(patient, current) {
+  const target = current.workTarget;
+  if (target?.patient === patient && target.current()) return target;
+  const origin = patientChartOrigin(patient);
+  return origin?.screen === "visits" && origin.workVisit && origin.visitId ?
+    {patient, visit: origin.visitId, time: origin.time, back: origin, ...origin.work} : {patient};
+}
+
+function pharmacyDispensingTarget(target) {
+  const {patient, prescription, visit} = target;
+  const options = {patient, workTarget: {...target, current: careScopeGuard()}};
+  if (prescription) options.prescription = prescription;
+  else if (visit) options.visit = visit;
+  return setScreen("pharmacy.dispensing", options);
+}
+
+function pharmacyOpenRegister(target, section) {
+  const {patient, prescription} = target;
+  const workTarget = {...target, section, current: careScopeGuard()};
+  if (section === "prescriptions" && prescription) {
+    return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
+      section, {caption: "選んだ処方", workTarget});
+  }
+  return setScreen("patients", {patient, tab: "edit", section, workTarget});
+}
+
+function pharmacyPatientFlow(patient, current, step = "") {
+  return pharmacyFlow(step, pharmacyTarget(patient, current), current);
+}
+
+// The register index keeps each card mounted, including hidden ones with unsaved input.
+// Share the selection only for this render of the patient's chart.
+function pharmacyRegisterFlow(card, patient, current, step) {
+  const menus = current.pharmacyMenus ??= new Map();
+  menus.set(card, step);
+  const menu = pharmacyPatientFlow(patient, current, step);
+  card.firstElementChild.after(menu);
+  return menu;
+}
+
+function pharmacyDaySelection({prescription, order, orderKind, sourceOnly}) {
+  return {prescription, order, orderKind, sourceOnly};
+}
+
+function pharmacyWithoutPrescription(target) {
+  return {...target, prescription: null, order: null, orderKind: null, sourceOnly: false};
+}
+
+function pharmacySelectWork(current, target) {
+  current.workTarget = target;
+  const origin = patientChartOrigin(target.patient);
+  if (origin?.workVisit) {
+    if (target.back === origin) origin.work = pharmacyDaySelection(target);
+    else delete origin.work;
+  }
+  current.refreshVisitFlows?.();
+  for (const [card, step] of current.pharmacyMenus || []) {
+    const receipt = card.querySelector(".rx-saved-next");
+    if (receipt && receipt.dataset.prescription !== String(target.prescription)) receipt.replaceChildren();
+    card.querySelector(".pharmacy-flow")?.remove();
+    card.firstElementChild.after(pharmacyPatientFlow(target.patient, current, step));
+  }
+}
+
+function pharmacyWorkVisit(row) {
+  return row.kind?.startsWith("pharmacy.") && !row.kind.startsWith("pharmacy.task.") && row.status !== "cancelled";
+}
+
+// Only an edit of the selected appointment can move its return destination.
+function pharmacyVisitUpdated(row, current) {
+  const patient = row.patient_id, target = pharmacyTarget(patient, current);
+  if (row.created_at == null || !pharmacyMatchesVisit(target, row, row.created_at)) return false;
+  return pharmacySelectVisit(row, current, row.created_at, pharmacyWorkVisit(row));
+}
+
+// Read the date, time and assignment from the verified visit, including a fresh record or report list.
+function pharmacySelectVisit(row, current, created, active, section) {
+  const patient = row.patient_id;
+  if (created == null || !row.visit_id || !isDayValue(row.visit_date)) return false;
+  const previous = pharmacyTarget(patient, current);
+  if (!active && !pharmacyMatchesVisit(previous, row, created)) return false;
+  const next = active ? pharmacyVisitTarget(row, current, created) : {patient, prescription: previous.prescription};
+  pharmacyUpdateReturn(active ? next.back : previous.back, row, active);
+  pharmacySelectWork(current, {...next, section: section ?? next.section, current: careScopeGuard()});
+  return true;
+}
+
+function pharmacyUpdateReturn(back, row, active) {
+  if (!back) return;
+  back.workVisit = active;
+  if (!active) delete back.work;
+  if (isDayValue(row.visit_date)) {
+    back.date = row.visit_date;
+    back.time = row.start_time;
+    if (row.staff_id !== undefined && back.staff !== (row.staff_id ?? "none")) back.staff = "all";
+  }
+}
+
+// Records and episodes have their own creation times. Compare the parent visit's timestamp.
+function pharmacyMatchesVisit(target, row, created = row.visit_created_at) {
+  const expected = target.back?.created ?? target.created;
+  return row.patient_id === target.patient && row.visit_id === target.visit && (expected == null || expected === created);
+}
+
+function pharmacyVisitTarget(row, current, created = row.created_at) {
+  const patient = row.patient_id, visit = row.visit_id;
+  const previous = pharmacyTarget(patient, current);
+  const target = {patient, visit, date: row.visit_date, time: row.start_time, created};
+  if (pharmacyMatchesVisit(previous, row, created)) return {...previous, ...target};
+  if (!previous.visit && previous.prescription) {
+    target.prescription = previous.prescription;
+    target.order = previous.order;
+    target.orderKind = previous.orderKind;
+    target.sourceOnly = true;
+  }
+  return target;
+}
+
+function pharmacyVisitFlow(row, current) {
+  if (!pharmacyWorkVisit(row)) return null;
+  return pharmacyFlow("", pharmacyVisitTarget(row, current.chart || current), current);
+}
+
+function pharmacyDayFlow(row, origin) {
+  if (!pharmacyWorkVisit(row)) return null;
+  const current = careScopeGuard();
+  const details = el("details", null, "pharmacy-day-flow",
+    el("summary", "薬局業務", "", {"aria-label": visitActionLabel("薬局業務", row)}));
+  details.ontoggle = () => {
+    if (!details.open || !details.isConnected || !current() || !scopeAllowsPatient(row.patient_id)) return;
+    const back = {...origin(), current};
+    const target = {patient: row.patient_id, visit: row.visit_id, time: row.start_time, back, ...back.work};
+    details.querySelector(".pharmacy-flow")?.remove();
+    details.append(pharmacyFlow("schedule", target, current));
+  };
+  return details;
+}
+
+function pharmacyFlow(active, target, current) {
+  const {patient, visit, prescription, back} = target;
+  const scope = careScopeGuard();
+  const nav = el("nav", null, "pharmacy-flow", {"aria-label": "この患者の薬局業務"});
+  const valid = () => nav.isConnected && current() && scope() && scopeAllowsPatient(patient);
+  const note = el("span", "", "pharmacy-flow-note", {role: "status"});
+  const date = back?.date || target.date;
+  const when = date && visitWhen({visit_date: date, start_time: target.time});
+  const context = ["患者ID " + patient, when, visit && (target.sourceOnly ? "移動元の訪問ID " : "訪問ID ") + visit,
+    prescription && "処方ID " + prescription, target.order && "指図 " + target.order].filter(Boolean);
+  const links = el("div", null, "pharmacy-flow-links");
+  nav.append(el("div", null, "pharmacy-flow-context", context.map(label => el("span", label)), note), links);
+  let reading = false;
+  async function schedule() {
+    if (!visit) return setScreen("patients", {patient, tab: "visits", workTarget: {...target, current: scope}});
+    const openDay = origin => setScreen("visits", {date: origin.date,
+      chartTarget: {...origin, work: pharmacyDaySelection(target)}});
+    if (back?.current()) return openDay(back);
+    // An order's delivery date can differ from the visit date.
+    if (reading) return;
+    reading = true;
+    note.textContent = "訪問を確認中…";
+    try {
+      const {items} = await api("hc/visits", {patient, visit});
+      if (!valid()) return;
+      const row = items.length === 1 && items[0];
+      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row) ||
+          !isDayValue(row.visit_date)) throw new Error();
+      note.textContent = "";
+      const chartTarget = {patientId: patient, visitId: visit, date: row.visit_date, created: row.created_at,
+        staff: "all", current: scope};
+      return openDay(chartTarget);
+    } catch {
+      if (valid()) note.textContent = "訪問日を確認できません。もう一度お試しください。";
+    } finally {reading = false;}
+  }
+  const steps = [
+    ["prescriptions", "処方登録", () => pharmacyOpenRegister(target, "prescriptions")],
+    ["dispensing", "調剤", () => pharmacyDispensingTarget(target)],
+    ["schedule", "スケジュール", schedule],
+    ["reports", "報告書", () => pharmacyOpenRegister(target, documentOpener("pharmacy.visit_report") ? "records" : "reports")],
+  ];
+  for (const [key, label, open] of steps) {
+    links.append(key === active ? el("span", label, "", {"aria-current": "step"}) :
+      el("button", label, "", {type: "button", onclick: () => valid() && open()}));
+  }
+  return nav;
 }
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.
 function pharmacyRxLabel(row, position = null) {
   const source = scopeAllowsPatient(row.patient_id) && row.institution !== null && (row.institution || "医療機関の登録なし");
   return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", source,
     position != null && `${position}行目`].filter(Boolean).join("・");
+}
+
+// A follow-up save has committed before the history read. Keep the submitted controls
+// locked while a sibling editor holds the list, and only retry the read on failure.
+function pharmacyFollowupSaved(action, reload, source, message, acknowledge = null) {
+  return async ({record}) => {
+    action.controls.disabled = true;
+    acknowledge?.();
+    action.message.textContent = message;
+    showNotice(message, "done");
+    await refreshAfterWrite(() => reload(source, record));
+  };
 }
 
 // Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
@@ -22,6 +225,7 @@ function pharmacyPart(title, current, read, render) {
     if (preserveEditors(box, reload, title)) return;
     const turn = ++generation;
     box.replaceChildren(el("p", `${title}を読み込んでいます…`, "state-note"));
+    const before = document.activeElement;
     try {
       const data = await read();
       if (!current() || turn !== generation) return;
@@ -30,10 +234,13 @@ function pharmacyPart(title, current, read, render) {
       if (!current() || turn !== generation) return;
       box.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, reload));
     }
-    if (focus && box.isConnected) {
-      box.tabIndex = -1;
-      box.focus({preventScroll: true});
-      box.scrollIntoView({block: "nearest"});
+    if (focus && box.isConnected && !document.hidden && document.activeElement === before) {
+      // The whole list may be taller than the viewport. Return to the open entry itself.
+      const heading = box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
+      if (!heading) box.tabIndex = -1;
+      const target = heading || box;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: heading ? "start" : "nearest"});
     }
   }
   const reload = () => load(true);

@@ -713,7 +713,7 @@ async function checkLoginResume(source, item) {
     assert.deepEqual(again.visits, [], "a second automatic return within a minute is blocked");
     assert.equal(again.fields.passkey.disabled, false);
     assert.equal(again.fields.passkey.hidden, false);
-    assert.equal(again.fields.passkey.textContent, "ケアボードを開く");
+    assert.equal(again.fields.passkey.textContent, "まちそいを開く");
     assert.ok(again.fields["remember-row"].hidden && again.fields.alternate.hidden);
     await again.fields.passkey.onclick();
     assert.deepEqual(again.calls.map(row => row[0]), ["api/session?resume", "api/session"]);
@@ -1052,7 +1052,7 @@ async function checkEnrollmentReturn(source) {
     await page.fields.passkey.onclick();
     assert.deepEqual(page.visits, ["/" + position]);
     const late = await load({hash: "#passkey" + back(position), setup: {can_register: false}});
-    assert.equal(late.fields.alternate.textContent, "ケアボードに戻る");
+    assert.equal(late.fields.alternate.textContent, "まちそいに戻る");
     late.fields.alternate.onclick();
     assert.deepEqual(late.visits, ["/" + position]);
     const other = await load({hash: "#passkey" + back(position, 6), setup: {can_register: false}});

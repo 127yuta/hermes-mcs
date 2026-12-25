@@ -590,6 +590,12 @@ function checkScheduleChartReturn() {
     area.scrollTop = 0;
     document.getElementById("patient-name").focus();
     assert.ok(run("awaitingChartReturn")(origin));
+    board.querySelector(".day-entries").querySelector(".visit-done").focus();
+    assert.ok(!run("awaitingChartReturn")(origin), "keep focus on the selected control");
+    document.getElementById("timeline-panel").focus();
+    assert.ok(run("awaitingChartReturn")(origin), "Safari leaves focus on the main panel after tapping a link");
+    assert.ok(!run("canFocusCareTarget")(), "panel focus is accepted only for returning to an earlier screen");
+    assert.ok(!run("awaitingChartReturn")({...origin, current: () => false}), "ignore a stale visit after scope changes");
     area.scrollTop = 120;
     assert.ok(!run("awaitingChartReturn")(origin), "do not move a reader already scrolling");
     const restore = run("focusDayChartPlace");
@@ -611,7 +617,42 @@ function checkScheduleChartReturn() {
     assert.equal(board.querySelector(".day-grid").hidden, false);
     assert.equal(board.querySelector(".time-grid-filter").querySelector("input").checked, true);
     assert.ok(board.querySelector(".time-grid-empty").hidden);
+    // A late meeting rebuilds the grid, and choosing a staff member rebuilds both views.
+    home.readOnly = true;
+    home.meta.modules = [{name: "synthetic"}];
+    home.modules = {synthetic: {visitWork: {
+      supportsFlow: visit => visit.status !== "cancelled",
+      marks: () => null, control: () => null, summary: () => null, outstanding: () => null,
+    }}};
+    const appointment = {...row, kind: "synthetic.visit"};
+    board = draw(appointment);
+    board.querySelector(".day-entries").querySelector(".visit-done").click();
+    origin.work = {prescription: 33, order: 7, orderKind: "regular"};
+    const returning = origin;
+    restore(board, returning);
+    const selection = node => run("dayChartTarget")(node, board.querySelector(".day-visits")).work;
+    const gridVisit = () => board.querySelectorAll(".time-grid-visit").find(link => link.gridKey === "visit:8");
+    const listVisit = () => board.querySelector(".day-entries").querySelector(".visit-done");
+    assert.equal(selection(gridVisit()), returning.work);
+    board.showMeetings([]);
+    assert.equal(selection(gridVisit()), returning.work);
+    board.querySelector(".day-staff").querySelectorAll("button").find(node => node.textContent === "合成 2").click();
+    assert.equal(selection(listVisit()), returning.work);
+    assert.equal(selection(gridVisit()), returning.work);
+    gridVisit().click();
+    board = draw(appointment);
+    restore(board, origin);
+    assert.equal(document.activeElement.gridKey, "visit:8");
+    assert.equal(selection(listVisit()), returning.work);
+    for (const change of [{status: "cancelled"}, {created_at: 101}, {patient_id: 4}]) {
+      board = draw({...appointment, ...change});
+      restore(board, returning);
+      assert.equal(selection(gridVisit()), undefined);
+    }
+    board = draw(appointment);
+    restore(board, returning);
     home.actor = 2;
+    assert.equal(selection(listVisit()), undefined);
     assert.equal(origin.current(), false);
   } finally {
     area.scrollTop = top; document.activeElement = focused; sandbox.setScreen = saved; Object.assign(home, before);

@@ -458,6 +458,7 @@ async function checkPrescriptionAndPlanAccess() {
     const plans = h.run("pharmacyPlans")(1, () => true);
     await settle();
     const item = history.querySelector(".rx-record");
+    assert.match(content(item.querySelector("summary")), /定期.*処方ID 7/s);
     const [pending, approved] = plans.querySelectorAll(".plan-entry");
     open(item); open(pending); open(approved);
     await settle();
@@ -470,6 +471,11 @@ async function checkPrescriptionAndPlanAccess() {
   };
   try {
     const normal = await draw("nonclinical_write");
+    const view = normal.item.querySelector(".rx-read");
+    const action = view.querySelector(".rx-dispense");
+    assert.ok(button(action, "この処方で調剤"));
+    assert.match(content(action), /処方ID/);
+    assert.ok([...view.children].indexOf(action) < [...view.children].indexOf(view.querySelector("table")));
     assert.ok(button(normal.history, "＋ 処方を受け付ける") && button(normal.item, "直す"));
     assert.equal(button(normal.item, confirm), null);
     assert.match(content(normal.item), /服用期間の確定.*ログイン/);

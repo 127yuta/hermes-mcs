@@ -283,7 +283,8 @@ async function focusRegisterHit(section, record, current) {
     if (!active()) return;
     matches = section.querySelectorAll(selector);
   }
-  const hit = matches.length === 1 ? matches[0] : null;
+  const hit = matches.length === 1 && (!record.workTarget?.visit || !matches[0].matchesWorkTarget ||
+    matches[0].matchesWorkTarget(record.workTarget)) ? matches[0] : null;
   const missing = unavailable ? "以前の記録を読み込めませんでした。" : record.caption ?
     record.caption + "を現在の一覧で確認できませんでした。" : "この一覧で検索した記録を特定できませんでした。";
   const target = hit?.matches("details") ? hit.querySelector("summary") :
@@ -310,18 +311,19 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, target);
 }
-function openRegisterSearchHit(item, section, {caption, documentsForVisit, openDocument} = {}) {
+function openRegisterSearchHit(item, section, {caption, documentsForVisit, openDocument, workTarget} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
   const sheet = field === "document_id";
   const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
+  if (workTarget) options.workTarget = workTarget;
   if (key) {
     const current = careScopeGuard();
     const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
-    const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument};
+    const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument, workTarget};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');

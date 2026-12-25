@@ -164,7 +164,7 @@ function careReviewPanel(patientId, data, reload) {
   });
   add("証を確認・履歴に追加", () => careReviewForm(patient, data, reload, true));
   box.append(controls, editor);
-  if (!canOpenPatientFiles()) box.append(el("p", "写しの登録・閲覧には職員認証付きのケアボードを使います。", "hc-quiet"));
+  if (!canOpenPatientFiles()) box.append(el("p", "写しの登録・閲覧には職員認証付きのまちそいを使います。", "hc-quiet"));
   else {
     const notice = sharedPdfNotice(data.documents);
     if (notice) box.append(el("p", notice, "hc-quiet"));

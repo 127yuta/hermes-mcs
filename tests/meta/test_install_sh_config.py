@@ -99,7 +99,7 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     home, _, stub, env = _world(tmp_path, tailscale=installed)
     flags = ["--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services"]
     output = _interactive_install(env, flags, answer + b"1\n").decode()
-    question = "iPhoneや別のMacからもケアボードを開きますか？"
+    question = "iPhoneや別のMacからもまちそいを開きますか？"
     assert output.index(question) < output.index("この内容で導入する") < output.index("【1/6】")
     assert "固定URLを使う（推奨）" in output
     assert ("Homebrewで自動インストール" in output) is not installed

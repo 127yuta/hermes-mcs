@@ -9,7 +9,7 @@
 #   通常のユーザーで実行します。sudo は使いません。
 #
 # 接続方法を選ぶ
-#   --mode standalone   ケアボードを使う（新規導入の標準）。こちらを推奨します。
+#   --mode standalone   まちそいを使う（新規導入の標準）。こちらを推奨します。
 #                       専用の Python 環境を用意。外部チャットへの通知は任意です。
 #   --mode hermes       導入済みの Hermes を通じて接続します（新規導入では非推奨）。
 #   省略時は既存の設定を優先します。初期設定の前に対話で再実行したときは、
@@ -17,7 +17,7 @@
 #   保存先の指定は Hermes 接続時のみ可能です（省略時 ~/.hermes）。
 #
 # このMacで使う機能
-#   --with-tailscale    iPhoneや別のMacからもケアボードを開く（新規のMacで単独利用する場合の推奨）。
+#   --with-tailscale    iPhoneや別のMacからもまちそいを開く（新規のMacで単独利用する場合の推奨）。
 #                       TailscaleがなければHomebrewで導入します。導入済みならそのまま使います。
 #                       固定URLとテナント管理者の登録は、初期設定で本人が確認してから行います。
 #   --with-yomitoku     非商用OCR専用の Python 3.13 環境とモデルを導入。
@@ -228,7 +228,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="41104f663e50282024f8389e6233a5055c7a3067ba99fa0cf22c7abb4cabfd93"
+INSTALL_RUNTIME_SHA256="51a23a21a521f81f5e7ee2e0cba7bd02ed768c299e529d02c1af288ea884afa4"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -750,7 +750,7 @@ if os.path.lexists(os.path.join(root, "pending")): raise SystemExit(77)
         case "$_model_status" in
             0) ;;
             75) die "ローカルAIの比較・切替が進行中です。終わってから再実行してください" ;;
-            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「LLM稼働状況」で「元のモデルに復旧」を選ぶか、python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
+            76) die "ローカルAIの比較が途中で止まった記録があります。まちそいの「LLM稼働状況」で「元のモデルに復旧」を選ぶか、python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
             77)
                 # Repairing Qwen's launch definition is the way out when returning to Qwen itself fails.
                 # The lock is held and the record stays until llm_switch.py confirms Qwen.
@@ -917,11 +917,11 @@ else
 fi
 if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
-    printf '%s\n' "MCS の導入を始めます。ケアボードは、患者ごとの投稿や訪問予定を確認する画面です。" \
+    printf '%s\n' "MCS の導入を始めます。まちそいは、患者ごとの投稿や訪問予定を確認する画面です。" \
         "番号を入力して Enter で進みます。この質問では Enter だけで 1 を選べます。" \
         "" "MCSをどのように使いますか？" \
         "  1) MCS 単独で使う（推奨）" \
-        "     初めての方はこちら。ケアボードに必要なソフトをこのMacに用意します。" \
+        "     初めての方はこちら。まちそいに必要なソフトをこのMacに用意します。" \
         "  2) Hermes Agent と連携する（新しく始める方には推奨していません）" \
         "     Hermes Agent を導入済みで、続けて連携して使う方はこちら。" \
         "どちらでも、外部チャットへの通知は後から追加できます（新しく使う場合の推奨はSlackです）。"
@@ -1340,10 +1340,10 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         && { [ "$_fresh_install" -eq 1 ] || [ -n "$_bootstrap_runtime_token" ]; }; then
     WITH_TAILSCALE=1
     if [ "$MODE" = install ] && [ "$SKIP_BREW" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-        printf '\n%s\n' "iPhoneや別のMacからもケアボードを開きますか？"
+        printf '\n%s\n' "iPhoneや別のMacからもまちそいを開きますか？"
         printf '%s\n' "  1) 固定URLを使う（推奨）" \
             "     職場の端末をつなぐTailscaleを使い、同じURLをブックマークできます。" \
-            "     このMacの常駐ケアボード（パスキー認証・在宅管理台帳）も固定URLで動きます。"
+            "     このMacの常駐まちそい（パスキー認証・在宅管理台帳）も固定URLで動きます。"
         if tailscale_installed; then
             printf '%s\n' "     Tailscaleは導入済みです。今のものを使います。"
         else
@@ -1351,7 +1351,7 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         fi
         printf '%s\n' "     固定URLは初期設定で本人が同意してから有効になります。職員のログインが必要です。" \
             "  2) 今は固定URLを使わない" \
-            "     Tailscaleの導入と職員登録を省きます。固定URLのケアボードは使えません（このMacで開く閲覧専用の画面は使えます）。" \
+            "     Tailscaleの導入と職員登録を省きます。固定URLのまちそいは使えません（このMacで開く閲覧専用の画面は使えます）。" \
             "     固定URLは後から、今回と同じ指定に --with-tailscale を加えて install.sh を再実行すると追加できます。"
         choose '固定URLの選択 [1・推奨（Enter） / 2 / 0・中止]: '
         if [ "$_answer" = 2 ]; then
@@ -1764,7 +1764,7 @@ preflight() {
     # Only a first install has no saved choice; a later run restores it after this check.
     if [ "$RUNTIME_MODE" = hermes ] && [ "$_fresh_install" -eq 1 ] && [ "$OS" = Darwin ] \
             && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
-        pf_info "ケアボードの固定URL（Tailscale）を併用する場合は --with-tailscale を指定できます"
+        pf_info "まちそいの固定URL（Tailscale）を併用する場合は --with-tailscale を指定できます"
     fi
     if model_profile_is_qwen4 "$MODEL_PROFILE" && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
         _pf_llama_bin="$(command -v llama-server || true)"
@@ -1979,7 +1979,7 @@ dry_run_plan() {
         plan_line "追加OCR" "$MCS_ROOT/ocr-venv に Python 3.13・Yomitoku ${_yomitoku_ver:-未検出}・CPUモデルを導入（非商用向け、利用開始は別途設定）"
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
-        plan_line "ケアボード" "Tailscaleを準備。初期設定で同意した後に、組織のTailscale内だけの固定URLとテナント管理者の職員認証を設定します"
+        plan_line "まちそい" "Tailscaleを準備。初期設定で同意した後に、組織のTailscale内だけの固定URLとテナント管理者の職員認証を設定します"
         plan_line "" "新規の専用HTTPSでは証明書台帳に端末名とtailnetのDNS名が公開されます。Tailscaleの導入を省く場合は --without-tailscale"
     fi
     plan_line "省略項目の保存" "$MCS_ROOT/config.json （更新計画の install_args に表示。旧記録は保持）"
@@ -2051,7 +2051,7 @@ fi
 if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     printf '\nこれから行うこと\n'
     if [ "$RUNTIME_MODE" = standalone ]; then
-        printf '  このMacにMCS単独で使うケアボードを用意します。\n'
+        printf '  このMacにMCS単独で使うまちそいを用意します。\n'
     else
         printf '  このMacにHermes Agentと連携する環境を用意します。\n'
     fi

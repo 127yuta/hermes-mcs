@@ -1104,7 +1104,7 @@ def test_japanese_help_is_read_only(tmp_path):
     assert result.returncode == 0
     assert '使い方:' in result.stdout
     assert '次の6段階' in result.stdout
-    assert 'ケアボードを使う（新規導入の標準）' in result.stdout
+    assert 'まちそいを使う（新規導入の標準）' in result.stdout
     assert '固定URLとテナント管理者' in result.stdout
     assert 'TailscaleがなければHomebrewで導入します' in result.stdout
     assert '外部チャットへの通知は任意' in result.stdout

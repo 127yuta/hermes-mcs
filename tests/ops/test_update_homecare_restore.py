@@ -263,7 +263,7 @@ def test_an_older_recovery_tool_refuses_before_anything_stops(world, updater, mo
 def test_a_care_board_that_does_not_start_is_told_but_is_no_failed_rollback(world, updater, monkeypatch):
     patch_updater(monkeypatch, "restart_agents", lambda **_k: ["bootstrap_failed:ai.mcs.local-chat"])
     assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
-    assert world.state()["executed"]["rb-1"]["result"] == "rolled_back" and "ケアボードを起動できませんでした" in world.notices[-1]
+    assert world.state()["executed"]["rb-1"]["result"] == "rolled_back" and "まちそいを起動できませんでした" in world.notices[-1]
 
 
 class Died(BaseException):
@@ -362,7 +362,7 @@ def test_recovery_returns_the_records_of_the_program_that_stayed(interrupted):
 def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_return(interrupted, monkeypatch):
     import mcs_local_chat
     assert update_homecare.return_unfinished()
-    with pytest.raises(SystemExit, match="ケアボードを起動していません"):
+    with pytest.raises(SystemExit, match="まちそいを起動していません"):
         mcs_local_chat.main(["--resident"])
     homecare_store.connect(interrupted.ledger, NEW).close()         # a start before this version held itself
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
@@ -400,7 +400,7 @@ def test_a_care_board_started_by_hand_waits_for_the_return_but_a_copy_elsewhere_
                                  "--homecare-db", str(ledger), "--homecare-module", "pharmacy"])
         return str(stopped.value)
     for ledger in (interrupted.ledger, alias):
-        assert "ケアボードを起動していません" in start(ledger)
+        assert "まちそいを起動していません" in start(ledger)
     assert opened == [] and _core(interrupted.ledger) < NEWEST          # neither opened nor migrated
     start(kept)
     assert opened == [kept]
@@ -525,7 +525,7 @@ def test_a_care_board_that_does_not_start_never_keeps_a_recovery_unfinished(worl
     patch_updater(monkeypatch, "start_care_board", lambda: ["bootstrap_failed:ai.mcs.local-chat"])
     assert updater.recover_interrupted() == 0
     assert world.state()["applying"] is None and world.state()["stages"] == []
-    assert "ケアボードを起動できませんでした" in world.notices[-1]
+    assert "まちそいを起動できませんでした" in world.notices[-1]
 
 
 @pytest.fixture
@@ -552,7 +552,7 @@ def board_down(updater, world, monkeypatch):
 def test_services_that_fail_only_for_the_care_board_do_not_fail_the_rollback(world, updater, board_down):
     assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
     assert board_down == [False, True] and world.at() == world.prev and _count(world.ledger) == 1
-    assert world.state()["applying"] is None and "ケアボードを起動できませんでした" in world.notices[-1]
+    assert world.state()["applying"] is None and "まちそいを起動できませんでした" in world.notices[-1]
 
 
 def test_services_that_fail_for_something_else_still_fail(world, monkeypatch, board_down):
@@ -571,7 +571,7 @@ def test_a_resumed_update_is_finished_while_the_care_board_stays_down(world, upd
         [] if os.environ.get(service_contract.CARE_BOARD_HOLD_ENV) else ["new_env_error: ai.mcs.local-chat"]))
     updater.recover_interrupted()
     assert board_down == [False, True] and world.state()["applying"] is None
-    assert any("ケアボードを起動できませんでした" in text for text in world.notices)
+    assert any("まちそいを起動できませんでした" in text for text in world.notices)
 
 
 def _access(path):

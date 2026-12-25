@@ -396,7 +396,7 @@ def render(page: str, *, version: str, demo: str, policy: str) -> str:
     if not start < end <= parsed.scripts[0] < header:
         raise ValueError("invalid order of resident page anchors")
     policy = html.escape(policy, quote=False).replace('"', "&quot;")
-    title = f"""<title>ケアボードを試す | {html.escape(version)}</title>
+    title = f"""<title>まちそいを試す | {html.escape(version)}</title>
   <meta http-equiv="Content-Security-Policy" content="{policy}">
   <meta name="referrer" content="no-referrer">
   <meta name="description" content="患者の登録、処方の入力、訪問の準備を架空の事業所で試せます。アカウント登録は不要です。">

@@ -10,7 +10,7 @@ repo との drift になる。
 
 | パス | 内容 |
 |---|---|
-| `launchagents/` | Hermes、独立host、ケアボードの常駐、CSDC、ローカルLLM、復旧監視のplist。CSDCの常駐は `sdc.enabled` で制御し、省略時は有効。ジョブ構成・プレースホルダ規則は [launchagents/README.md](launchagents/README.md) |
+| `launchagents/` | Hermes、独立host、まちそいの常駐、CSDC、ローカルLLM、復旧監視のplist。CSDCの常駐は `sdc.enabled` で制御し、省略時は有効。ジョブ構成・プレースホルダ規則は [launchagents/README.md](launchagents/README.md) |
 | `scripts/` | 定期収集、OCR、稼働監視、LLM処理、更新、任意の外部バックアップに使うラッパー。Hermesは`~/.hermes/scripts/`、独立実行は`~/.mcs/scripts/`へレンダリング |
 | `install/` | `runtime.sh`による実導入処理。`install.sh`がhashを確認した私有コピーから読み込む。入口と一緒に同梱する |
 | `recovery/` | `mcs_recover.py`と補助4ファイルの独立watchdog。`prepare_recovery.py`が同じ世代を`~/.mcs-recovery/`へ配置し、`org.mcs.recovery`で定期起動する |
