@@ -10,6 +10,7 @@ import extract_llm_selection
 import extract_llm_source_contract
 import extract_llm_store
 import json
+import threading
 import time
 import pytest
 from anthropic_client import AnthropicClient
@@ -353,6 +354,18 @@ def test_run_pending_acknowledged_split_keeps_full_cloud_coverage(routed, monkey
 def test_run_pending_split_ack_wait_releases_on_deadline_or_owner_stop(routed, monkeypatch, stop):
     led, _, _, _, _ = routed
     bodies, posts, rejected = _split_checkpoint_cloud_jobs(routed, monkeypatch, 2)
+    # Both initial requests must be in flight before either response can
+    # trigger the stop. A slow first post is not a retry of a rejected split.
+    both_sent = threading.Barrier(len(bodies), timeout=2)
+    send = AnthropicClient.request
+
+    def first_responses(self, *args, **kwargs):
+        response = send(self, *args, **kwargs)
+        if not rejected:
+            both_sent.wait()
+        return response
+
+    monkeypatch.setattr(AnthropicClient, "request", first_responses)
     persist, clock = worker._persist_chunks, time.monotonic
     started = clock()
 
@@ -375,7 +388,9 @@ def test_run_pending_split_ack_wait_releases_on_deadline_or_owner_stop(routed, m
         else:
             assert worker.run_pending(led, limit=2, workers=2, budget_s=180, cloud_only=True)["done"] == 0
     assert clock() - started < 3 and rejected
-    assert 1 <= len(posts) <= 2 and not [post for post in posts if post["after_rejection"]]
+    assert len(posts) == len(bodies)
+    assert {post["message_id"]: post["piece"] for post in posts} == bodies
+    assert not any(post["after_rejection"] for post in posts)
     assert not _current_artifacts(led)
 
 

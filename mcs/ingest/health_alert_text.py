@@ -35,6 +35,12 @@ _REASON_JA = {
     "recovery_postcheck_failed": ("更新の復旧後に行った動作確認に失敗しました",
                                   "このMacで ~/.local/bin/mcs update status を確認。再適用せず、管理者に照会コードを伝えてください"),
     "run_lock_starved": ("収集が実行ロックを繰り返し取得できていません", "収集と同時に実行中の台帳処理を確認してください"),
+    "local_chat_heartbeat_stale": ("まちそいが動いていません（常駐の画面から状態の記録が届いていません）",
+                                   f"{_COLLECTION_LOG} の末尾に起動を止めた理由がないか確認。続く場合は {_CHECK}"),
+    "local_chat_tls_renewal_failed": ("まちそいのHTTPS証明書を更新できていません",
+                                      "Tailscaleの接続と証明書の状態を確認してください。期限が切れると固定URLを開けなくなります"),
+    "local_chat_patient_import_failed": ("まちそいへの患者の取込みが続けて失敗しています",
+                                         f"{_COLLECTION_LOG} の末尾と、収集が公開するスナップショットの更新を確認してください"),
     'attachment_ocr_acknowledged_gap': ('過去のOCR警報は受付済みですが、本文は未回収です',
         '原本の確認状況は未確認です。必要な情報は元の添付で確認してください'),
     'attachment_ocr_policy_excluded': ('表構造を検証できない添付を設定に従ってOCR採用対象から除外しています',
@@ -140,7 +146,7 @@ _REASON_JA = {
     "backup_local_overdue": ("日次ローカルバックアップが2日以上更新されていません",
                              f"{_COLLECTION_LOG} の backup のエラーと空き容量を確認。"
                              "手元の世代は mcs/ops/mcs_local_backup.py list --verify で確認"),
-    "cmd_int_backlog_stalled": (f"ケアボードやチャットからの操作・通知の受領記録（コマンド）の取込みが{CMD_INT_STALL_S // 60}分以上止まっています",
+    "cmd_int_backlog_stalled": (f"まちそいやチャットからの操作・通知の受領記録（コマンド）の取込みが{CMD_INT_STALL_S // 60}分以上止まっています",
                                 f"{_COLLECTION_LOG} の cmd_int のエラーと収集の所要時間を確認。取込みが進めば次回の収集で消えます。"
                                 "送信記録の届いていない受領記録は取り込まれずに残るため、この警報の原因になることがあります。"
                                 f"続く場合は data/cmd_int のファイルを削除せず、{_DOCTOR} --share の結果を開発元へ"),
@@ -290,7 +296,17 @@ _AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（
             ("notification", "通知"), ("card_delivery", "通知"), ("cmd_int", "操作の取込み"),
             ("collection_incomplete", "一部患者の記録取得"), ("disk_low", "保存"),
             ("ledger", "保存データ"), ("backup", "バックアップ"), ("access_log", "閲覧・操作記録"),
-            ("heartbeat", "外部死活監視"), ("recovery_postcheck", "更新後の動作確認"))
+            ("heartbeat", "外部死活監視"), ("recovery_postcheck", "更新後の動作確認"), ("local_chat", "まちそい"))
+# Why the resident board refused to start, as it recorded beside its last status.
+_LOCAL_CHAT_REFUSAL_JA = {
+    "tailscale_unconfirmed": ("まちそいが起動していません。このMacのTailscaleのアカウントを確認できません",
+                              "Tailscaleがつながっているか確認してください（「接続中」のまま止まっているときは、"
+                              "システム設定でVPNを一度オフにしてからオンに戻す）。つながれば、まちそいは自動で起動します"),
+    "server_settings_invalid": ("まちそいが起動していません。接続の設定かソケットの場所に問題があります",
+                                f"~/.local/bin/mcs setup remote の設定を確認。続く場合は {_CHECK}"),
+    "homecare_ledger_unavailable": ("まちそいが起動していません。訪問台帳を開けません",
+                                    f"{_CHECK} で台帳の場所・権限・空き容量を確認"),
+}
 
 
 def _jst(ts, *, with_year: bool = False) -> str:
@@ -525,6 +541,11 @@ def _reason_rows(report: dict, reasons) -> list[str]:
             action = _STANDALONE_ACTION.get(base, action)
         else:
             action = lw_actions.get(base, action)
+        if base == "local_chat_heartbeat_stale":
+            local_chat = report.get("local_chat")
+            refusal = local_chat.get("startup_refused") if isinstance(local_chat, dict) else None
+            if isinstance(refusal, str) and refusal in _LOCAL_CHAT_REFUSAL_JA:
+                meaning, action = _LOCAL_CHAT_REFUSAL_JA[refusal]
         if base == "run_lock_starved" and report.get("run_lock_starved"):
             evidence = report["run_lock_starved"]
             meaning += f"（{evidence['span_s'] / 60:.0f}分間に{evidence['consecutive']}回）"

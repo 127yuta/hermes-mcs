@@ -1,5 +1,6 @@
 """Paid external-original repairs replay without derived inputs or another dispatch."""
 import json
+import sqlite3
 
 import pytest
 
@@ -54,8 +55,17 @@ def format_one_questions():
     patch.undo()
 
 
+@pytest.fixture(scope='module')
+def _paid_snapshots():
+    """Keep only completed synthetic repairs. Every replay writes to its own ledger."""
+    snapshots = {}
+    yield snapshots
+    for snapshot in snapshots.values():
+        snapshot.close()
+
+
 @pytest.fixture(params=['karte', 'attachment_ocr'])
-def paid_external(runtime, source_repair, request, monkeypatch):
+def paid_external(runtime, source_repair, request, monkeypatch, _paid_snapshots):
     # Restore the real provider and writer checks after the independent Jev oracle.
     monkeypatch.setattr(anthropic_client, 'AnthropicClient', _SOURCE_REPAIR_CLIENT)
     cfg, posts = request.getfixturevalue('real_cloud')
@@ -106,14 +116,25 @@ def paid_external(runtime, source_repair, request, monkeypatch):
         return 200, {}, json.dumps(value).encode()
 
     monkeypatch.setattr(openai_client.OpenAIClient, 'request', transport)
-    finish(runtime, cfg)
+    # Current and legacy questions have different signatures, even for the same original.
+    identity = key, semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
+    assert not ledger.db.in_transaction
+    if identity not in _paid_snapshots:
+        finish(runtime, cfg)
+        assert any('source_quality_findings' in payload for payload in posts)
+        assert not ledger.db.in_transaction
+        snapshot = sqlite3.connect(':memory:')
+        ledger.db.backup(snapshot)
+        _paid_snapshots[identity] = snapshot
+    else:
+        _paid_snapshots[identity].backup(ledger.db)
     header = next(row for row in ledger.artifacts(state.SOURCE_REPAIR, project_id=1)
                   if json.loads(row['meta'])['source_key'] == key)
     rows = [dict(row) for row in ledger.artifacts(state.SOURCE_REPAIR_CANDIDATE, project_id=1)
             if json.loads(row['meta'])['source_key'] == key]
     assert rows and 'original_source_sig' in json.loads(header['meta'])
     assert 'repair_provider' in json.loads(header['meta']), json.loads(header['meta'])
-    assert any('source_quality_findings' in payload for payload in posts)
+    assert receipts(ledger)
     return ledger, cfg, posts, key, json.loads(header['meta']), rows
 
 

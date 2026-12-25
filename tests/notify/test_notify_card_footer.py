@@ -17,22 +17,22 @@ def test_thread_card_link_is_optional_and_carries_no_patient_values(tmp_path):
                "notify": {"card_local_link": True}}
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg=cfg)
         text = "\n".join(item["text"] for item in footer)
-        assert "ケアボードで開く: https://mac-mini.example.ts.net/#item=" + "c" * 32 in text
+        assert "まちそいで開く: https://mac-mini.example.ts.net/#item=" + "c" * 32 in text
         assert "合成 花子" not in text
         assert "#item=123" not in text
         direct = {**cfg["remote_access"], "viewer": "personal", "https_identity": "f" * 64}
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg={**cfg, "remote_access": direct})
-        assert any("ケアボードで開く: https://mac-mini.example.ts.net:8443/#item=" + "c" * 32 in item["text"]
+        assert any("まちそいで開く: https://mac-mini.example.ts.net:8443/#item=" + "c" * 32 in item["text"]
                    for item in footer)
         store.db.execute("UPDATE followup_items SET item_id=?", ("g" * 32,))
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg=cfg)
-        assert not any("ケアボードで開く" in item["text"] or "#item=" in item["text"] for item in footer)
+        assert not any("まちそいで開く" in item["text"] or "#item=" in item["text"] for item in footer)
         store.db.execute("UPDATE followup_items SET item_id=?", ("c" * 32,))
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True,
                                    cfg={"remote_access": cfg["remote_access"]})
-        assert not any("ケアボードで開く" in item["text"] or "#item=" in item["text"] for item in footer)
+        assert not any("まちそいで開く" in item["text"] or "#item=" in item["text"] for item in footer)
         footer, _toggles = _footer(store.db, card, [123, 124], 1, stamp_details=True, cfg=cfg)
-        assert not any("ケアボードで開く" in item["text"] or "#item=" in item["text"] for item in footer)
+        assert not any("まちそいで開く" in item["text"] or "#item=" in item["text"] for item in footer)
     finally:
         store.close()
 
@@ -129,3 +129,15 @@ def test_footer_batches_local_evidence_without_scanning_delivery_history(tmp_pat
         assert sum("FROM round_confirmations" in sql for sql in statements) == 1
     finally:
         store.close()
+
+
+def test_renamed_screen_link_keeps_the_stored_card_fingerprint():
+    import notify_render
+
+    def fingerprint(text):
+        return notify_render.content_fingerprint(
+            {"containers": [], "footer": [{"type": "text", "text": text}], "shown": [1], "page": 1})
+
+    link = "https://mac-mini.example.ts.net/#item=" + "c" * 32
+    assert fingerprint("まちそいで開く: " + link) == fingerprint("ケアボードで開く: " + link)
+    assert fingerprint("まちそいで開く: " + link) != fingerprint("まちそいで開く: " + link[:-1] + "d")

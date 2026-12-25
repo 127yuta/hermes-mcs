@@ -198,7 +198,7 @@ function rxHistoryAction(actions, rx, request) {
     return action;
   });
 }
-function rxVoidForm(rx, reload) {
+function rxVoidForm(rx, reload, onVoided = null) {
   const form = el("form", null, "rx-reason");
   const kind = pickList([["", "理由を選択"], ...Object.entries(RX_VOID_KINDS)]);
   const note = el("textarea", null, "", {rows: 2, maxLength: 200});
@@ -227,7 +227,7 @@ function rxVoidForm(rx, reload) {
       fields: [...rxIdentity(rx), ["理由", RX_VOID_KINDS[body.kind]], ["メモ", body.note]],
       description: "履歴に行と理由を残し、見込み日やお知らせの計算から外します。",
       controls: [rxTable(rx.lines, rx)], accept: "処方を取り消す",
-    }, clearDraft: reset, saved: "処方を取り消しました。"}));
+    }, clearDraft: () => {reset(); onVoided?.();}, saved: "処方を取り消しました。"}));
   };
   return form;
 }
@@ -455,8 +455,11 @@ function rxDoseTable(read) {
   return panel;
 }
 
-function rxReadView(rx) {
-  const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines, rx), rxDoseTable(() => rx));
+function rxReadView(rx, dispense = null) {
+  const info = rxEntryInfo(rx);
+  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
+    el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
+  const view = el("div", null, "rx-read", header, rxTable(rx.lines, rx), rxDoseTable(() => rx));
   // The patient's own cautions sit on the same screen as every prescription detail:
   // a note about the person changes how the lines are read.
   const person = ledgerPatient(rx.patient_id);
@@ -539,12 +542,26 @@ function rxVisitCandidates(rx, reload) {
   return box;
 }
 
-function rxEntry(rx, reload, initial = "read", invalidate = null) {
+function rxEntry(rx, reload, initial = "read", invalidate = null, current = null) {
   const item = el("details", null, "rx-record");
+  const scope = careRangeGuard();
+  function clearVoidedSelection() {
+    if (!current?.() || !scope() || !scopeAllowsPatient(rx.patient_id)) return;
+    const target = pharmacyTarget(rx.patient_id, current);
+    if (target.prescription !== rx.prescription_id) return;
+    pharmacySelectWork(current, {...pharmacyWithoutPrescription(target), current: scope});
+  }
+  if (rx.voided_at) clearVoidedSelection();
+  function dispense() {
+    if (!scope() || !scopeAllowsPatient(rx.patient_id) || (current && !current())) return;
+    const target = current ? pharmacyTarget(rx.patient_id, current) : {patient: rx.patient_id};
+    if (target.prescription === rx.prescription_id) return pharmacyDispensingTarget(target);
+    return pharmacyDispensingTarget({...target, prescription: rx.prescription_id, order: null, orderKind: null, sourceOnly: Boolean(target.visit)});
+  }
   // Replace this entire history entry: all its actions close over the same reviewed version.
   const openLatest = latest => {
     invalidate?.();
-    const next = rxEntry(latest, reload, latest.voided_at ? "read" : "edit", invalidate);
+    const next = rxEntry(latest, reload, latest.voided_at ? "read" : "edit", invalidate, current);
     item.parentNode.insertBefore(next, item);
     item.remove();
     next.open = true;
@@ -553,6 +570,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null) {
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
   const reason = RX_VOID_KINDS[rx.void_kind] || rx.void_kind;
   const headline = rxHeadline(rx, reason);
+  const reference = [rx.prescription_kind && RX_KINDS[rx.prescription_kind], "処方ID " + rx.prescription_id];
+  headline.querySelector(".rx-main-date").append(el("small", reference.filter(Boolean).join(" ・ "), "hc-quiet"));
   const content = el("div", null, "rx-content");
   item.append(headline, content);
   item.ontoggle = () => {
@@ -564,11 +583,11 @@ function rxEntry(rx, reload, initial = "read", invalidate = null) {
     const readable = !rx.lines.some(line => line.unreadable_direction);
     const writable = canWriteNonclinical();
     const panels = new Map([["read", ["内容", () => {
-      const view = rxReadView(rx);
+      const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
+        "button", {type: "button", onclick: dispense});
+      const view = rxReadView(rx, action);
       view.append(rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
-      if (readable && !rx.voided_at) view.append(el("button", writable ? "調剤を始める" : "調剤ボードを見る", "button", {type: "button",
-        onclick: () => setScreen("pharmacy.dispensing", {patient: rx.patient_id, prescription: rx.prescription_id})}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
@@ -583,7 +602,11 @@ function rxEntry(rx, reload, initial = "read", invalidate = null) {
     if (writable && readable) panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
     if (readable && !rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
     if (writable && rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
-    else if (writable) panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
+    else if (writable) panels.set("void", ["取り消す", () => rxVoidForm(rx, reload, () => {
+      // The cancelled entry may stay mounted if another draft holds the list or a read fails.
+      content.querySelector(".rx-nav")?.remove();
+      clearVoidedSelection();
+    })]);
     recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, initial, reload);
   };
   return registerRecord(item, rx, "prescription_id");
@@ -637,9 +660,11 @@ function rxSourceManagement(readPart = api) {
 }
 
 function rxHistory(patientId, current, refreshBrief, readPart = api, historyChanged = null) {
+  const scope = careRangeGuard();
   const writable = canWriteNonclinical();
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
-  let redraw = null, registered = null;
+  let redraw = null;
+  const receipt = el("div", null, "rx-saved-next", {role: "status"});
   let generation = 0;
   const invalidate = () => {generation++; historyChanged?.(null, redraw);};
   const fetchPage = async (offset, id) => {
@@ -654,8 +679,23 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   // Every save path tells the views beside the list at once (the timeline reads again), even while another editor
   // holds the list back; a newly registered one is offered on the dispensing board.
   const saved = (rx, register = true) => {
+    if (!current() || !scope() || !scopeAllowsPatient(patientId)) return;
     invalidate();
-    if (register && rx?.patient_id === patientId) registered = rx.prescription_id;
+    receipt.replaceChildren();
+    if (register && rx?.patient_id === patientId && registerRecordKey(rx, "prescription_id")) {
+      const previous = pharmacyTarget(patientId, current);
+      const target = {...previous, prescription: rx.prescription_id, order: null, orderKind: null,
+        sourceOnly: Boolean(previous.visit), current: scope};
+      pharmacySelectWork(current, target);
+      // The write already succeeded. Keep its destination even if the history read fails or waits for another draft.
+      const open = el("button", "登録した処方を調剤ボードで開く", "button button-primary", {type: "button", onclick: () => {
+        if (!open.isConnected || !current() || !scope() || !scopeAllowsPatient(patientId)) return;
+        const selected = pharmacyTarget(patientId, current);
+        if (selected.prescription === rx.prescription_id) return pharmacyDispensingTarget(selected);
+      }});
+      receipt.dataset.prescription = String(rx.prescription_id);
+      receipt.append(el("strong", "処方ID " + rx.prescription_id + " を登録しました"), open);
+    }
     refreshBrief?.();
   };
   const section = registerSection("処方", async (box, reload, initial) => {
@@ -667,12 +707,6 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       if (turn !== generation || !current()) return;
       if (preserveEditors(box, reload, "処方")) {invalidate(); return;}
       const list = el("div", null, "rx-history");
-      if (registered) {
-        const prescription = registered;
-        list.append(el("button", "登録した処方を調剤ボードで開く", "button", {type: "button",
-          onclick: () => setScreen("pharmacy.dispensing", {patient: patientId, prescription})}));
-        registered = null;
-      }
       const afterEntry = (rx, options) => {
         saved(rx, options?.registered === true);
         return reload();
@@ -686,7 +720,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
         if (offset && turn === generation && current() && page.history_revision !== data.history_revision) invalidate();
         return page;
       };
-      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry, "read", invalidate), continued, "以前の処方を表示",
+      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry, "read", invalidate, current), continued, "以前の処方を表示",
         current, reload, "prescription_id");
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
       historyChanged?.(data, reload);
@@ -698,8 +732,14 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     }
   }, writable ? {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
     saved(rx);
-    if (remaining?.length && redraw) await redraw(); else await added();
+    if (remaining?.length && redraw) await redraw();
+    else {
+      await added();
+      if (current() && canFocusCareTarget() && receipt.isConnected) receipt.querySelector("button")?.focus();
+    }
   }, {doFrom: source, fromList: Boolean(source)})} : null);
+  const flow = pharmacyRegisterFlow(section, patientId, current, "prescriptions");
+  flow.after(receipt);
   if (!writable) return section;
   rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
     rxReadQueue(area, drafts, close, active, patientId, rx => {

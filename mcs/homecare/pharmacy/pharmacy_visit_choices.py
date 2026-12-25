@@ -69,6 +69,7 @@ def for_visit(db, visit):
                 choices[key] = kept
         previous = {"record_id": prior["record_id"], "visit_date": prior["visit_date"], "choices": choices}
     return {"patient_id": pid, "visit_id": visit["visit_id"], "visit_version": visit["version"],
+            "visit_created_at": visit["created_at"],
             "record_version": current["version"] if current else None,
             "choices": _latest(db, current["record_id"]) if current else {}, "previous": previous,
             "fields": {key: [{"code": code, "label": label} for code, label in options.items()]

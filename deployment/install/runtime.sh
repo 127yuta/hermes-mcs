@@ -1490,7 +1490,7 @@ printf '  パスワードは初期設定の非表示の入力欄と、専用Chro
 printf '  投稿を取り込むには、専用 Chrome の起動・MCS へのログインが必要です。\n'
 if [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf '  職場のTailscaleアカウントと、最初の管理者本人が使うMacかiPhoneを用意します。\n'
-    printf '  管理者はケアボードを使う職員や共用PCを登録する人です。\n'
+    printf '  管理者はまちそいを使う職員や共用PCを登録する人です。\n'
 fi
 printf '  初めての方は「必要な項目だけ設定する」を選んでください。\n'
 printf '  外部チャットへの通知は任意です。後から追加できます（新しく使う場合の推奨はSlackです）。\n'

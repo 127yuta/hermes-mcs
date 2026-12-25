@@ -1,4 +1,4 @@
-"""ケアボード患者ワークスペース読取りの合成統合: 台帳・薬局・MCS引用を1回で返す。"""
+"""まちそい患者ワークスペース読取りの合成統合: 台帳・薬局・MCS引用を1回で返す。"""
 from types import SimpleNamespace
 
 import pytest

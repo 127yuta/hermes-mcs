@@ -13,13 +13,6 @@ import pharmacy_sources as sources
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _staff(db):
     return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                           actor=None, registry=REGISTRY)["staff_id"]

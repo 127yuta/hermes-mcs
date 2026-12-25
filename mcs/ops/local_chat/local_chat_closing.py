@@ -1,4 +1,4 @@
-"""ケアボードの1日締め操作と締め履歴を、原本DBの記録から提供する。"""
+"""まちそいの1日締め操作と締め履歴を、原本DBの記録から提供する。"""
 import json
 import sqlite3
 from urllib.parse import parse_qs

@@ -31,7 +31,7 @@ _COMMANDS = {
     },
     "導入と更新": {
         "install": "このMacに導入する",
-        "setup": "ケアボードの初期設定、固定URL、テナント管理者・端末の登録、外部通知の追加",
+        "setup": "まちそいの初期設定、固定URL、テナント管理者・端末の登録、外部通知の追加",
         "update": "更新の確認・適用・復帰。計画だけなら mcs update plan",
         "recover": "中断した更新の復旧。状態の確認は mcs recover --status",
     },

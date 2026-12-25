@@ -1,23 +1,14 @@
 """Synthetic-only reads of patients whose MCS participation is missing or narrow."""
 from datetime import datetime, timedelta
 
-import pytest
 
 import homecare_api
 import homecare_catalog
 import homecare_links as links
 import homecare_records as records
-import homecare_store
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _staff(db):

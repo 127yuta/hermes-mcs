@@ -11,15 +11,6 @@ import pytest
 import homecare_notifications
 import local_chat_homecare
 
-import homecare_testkit as kit
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = kit.connect(tmp_path / "homecare.db")
-    yield connection
-    connection.close()
-
 
 @pytest.fixture(autouse=True)
 def _clean_sync_memo():

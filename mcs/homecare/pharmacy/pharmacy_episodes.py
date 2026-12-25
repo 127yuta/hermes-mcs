@@ -57,7 +57,8 @@ _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 _VISIT_JOIN = "JOIN visits v ON v.visit_id=e.visit_id AND v.patient_id=e.patient_id "
 _VISIT_FIELDS = "v.status AS visit_status,v.kind AS visit_kind"
 _EPISODE_READ = (
-    f"SELECT e.*,p.name AS patient_name,{_VISIT_FIELDS} FROM pharmacy_visit_episodes e "
+    f"SELECT e.*,p.name AS patient_name,v.created_at AS visit_created_at,v.visit_date,v.start_time,{_VISIT_FIELDS} "
+    "FROM pharmacy_visit_episodes e "
     "JOIN patients p ON p.patient_id=e.patient_id " + _VISIT_JOIN)
 WORK_VISIT_JOIN = (
     "JOIN pharmacy_visit_episodes e ON e.episode_id=x.episode_id AND e.patient_id=x.patient_id " + _VISIT_JOIN)

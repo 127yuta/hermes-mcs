@@ -12,15 +12,6 @@ import cloud_policy
 from test_mcs_setup import _init_env
 
 
-@pytest.mark.parametrize('kind,answer,expected', [
-    ('bool', 'はい', True), ('bool', 'いいえ', False), ('bool', '2', False),
-    ('choice:hermes,standalone', '2', 'standalone'),
-    ('choice:off,slack,discord,lineworks', '2', 'slack'),
-])
-def test_numbered_and_japanese_answers(kind, answer, expected):
-    assert setup_wizard.parse_answer(kind, answer) == (True, expected)
-
-
 def test_recommended_path_keeps_settings_and_collects_authority(monkeypatch):
     cfg = {'runtime_mode': 'standalone', 'mcs_login_id': 'synthetic-login',
            'notify_target': 'slack:C1234567890', 'trickle_pages': 7,

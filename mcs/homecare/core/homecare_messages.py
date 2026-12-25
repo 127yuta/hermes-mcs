@@ -783,8 +783,7 @@ def listing(
         # Filter visible threads before pagination, with the same reply scope as _hydrate.
         clauses.append(
             "(m.title LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\' OR COALESCE(p.name, '') LIKE ? ESCAPE '\\' "
-            "OR EXISTS(SELECT 1 FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL "
-            f"AND {notifications.same_thread_scope_sql('r', 'm')} AND r.body LIKE ? ESCAPE '\\'))"
+            f"OR EXISTS(SELECT 1 {notifications.active_replies_sql('m')} AND r.body LIKE ? ESCAPE '\\'))"
         )
         args.extend([like, like, like, like])
     if before is not None:

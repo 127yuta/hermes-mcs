@@ -143,17 +143,17 @@ def test_interrupted_default_claim_resumes_with_the_same_runtime(tmp_path, claim
     assert external_transfer.status(root)["state"] == "pending"
 
 
-@pytest.mark.parametrize('partial', [b'', b'{"version":1,"ro'])
-def test_crash_before_record_publication_resumes_with_the_hold(tmp_path, partial):
+def test_crash_before_record_publication_resumes_with_the_hold(tmp_path):
     """The record is written to a private temporary name and renamed into
     place, so a crash mid-write leaves only that temporary file and never a
     visible partial record. The rerun replaces it under the claim lock and
-    completes the same first install with the facility-confirmation hold."""
+    completes the same first install with the facility-confirmation hold.
+    Empty temporary bytes take the same rm -f path as a truncated write."""
     home, hermes_home, stub_root, env = _world(tmp_path)
     root = home / '.mcs'
     root.mkdir(mode=0o700, parents=True)
     stale = root / '.install-claim.json.tmp'
-    stale.write_bytes(partial)
+    stale.write_bytes(b'{"version":1,"ro')
     os.chmod(stale, 0o600)
     result = _run(env, hermes_home)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -203,19 +203,18 @@ def test_claim_marker_survives_until_bootstrap(tmp_path):
     assert '再開します' in second.stdout
 
 
-@pytest.mark.parametrize('corrupt', ['content', 'empty', 'partial', 'symlink', 'not_file'])
+@pytest.mark.parametrize('corrupt', ['content', 'symlink', 'not_file'])
 def test_invalid_claim_record_refuses_before_writes(tmp_path, corrupt):
     """A claim record that fails validation (not a regular file, a symlink,
-    empty or partial, or content that does not match the live root) stops
-    the install before any write and is kept as found. Records are published
-    complete, so an empty or partial one is never repaired."""
+    or content that does not match the live root) stops the install before
+    any write and is kept as found. Empty and partial bytes take the same
+    cmp mismatch as content."""
     home, hermes_home, stub_root, env = _world(tmp_path)
     root = home / '.mcs'
     root.mkdir(mode=0o700, parents=True)
     record = root / '.install-claim.json'
-    if corrupt in ('content', 'empty', 'partial'):
-        record.write_text({'content': '{"version":1,"root":[0,0,0,0]}\n', 'empty': '',
-                           'partial': _claim_record_text(root)[:12]}[corrupt])
+    if corrupt == 'content':
+        record.write_text('{"version":1,"root":[0,0,0,0]}\n')
         os.chmod(record, 0o600)
     elif corrupt == 'symlink':
         target = root / 'elsewhere.json'
@@ -1104,7 +1103,7 @@ def test_japanese_help_is_read_only(tmp_path):
     assert result.returncode == 0
     assert '使い方:' in result.stdout
     assert '次の6段階' in result.stdout
-    assert 'ケアボードを使う（新規導入の標準）' in result.stdout
+    assert 'まちそいを使う（新規導入の標準）' in result.stdout
     assert '固定URLとテナント管理者' in result.stdout
     assert 'TailscaleがなければHomebrewで導入します' in result.stdout
     assert '外部チャットへの通知は任意' in result.stdout

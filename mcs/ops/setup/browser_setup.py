@@ -67,7 +67,7 @@ def _verify_account(adapter, ask) -> bool:
             print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
             import account_setup
             if isinstance(cfg, dict) and account_setup.direct_setup(cfg):
-                print("  注意: 固定URLのケアボードを有効にするには、薬局共有アカウントの登録が必要です（後で mcs setup browser で登録できます）。")
+                print("  注意: 固定URLのまちそいを有効にするには、薬局共有アカウントの登録が必要です（後で mcs setup browser で登録できます）。")
             return True
         print("  y（はい）または Enter（いいえ）で入力してください。")
     import config_edit
@@ -157,7 +157,7 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
             started = bool(start_initial_check and start_initial_check(mcs_util.HOME))
             print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。")
             if started:
-                print("  初回のデータ収集をバックグラウンドで開始しました（完了次第ケアボードと mcs doctor に反映されます）。")
+                print("  初回のデータ収集をバックグラウンドで開始しました（完了次第まちそいと mcs doctor に反映されます）。")
             else:
                 print("  次にすること: 10分ほど待ってから mcs doctor を実行し、収集と通知が届いたかを確認します。")
             return 0

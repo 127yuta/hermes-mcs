@@ -1,4 +1,4 @@
-"""ケアボードの依頼操作（人承認の preview・confirm・受領確認）と依頼一覧の閲覧を、認証済み職員だけに提供する。"""
+"""まちそいの依頼操作（人承認の preview・confirm・受領確認）と依頼一覧の閲覧を、認証済み職員だけに提供する。"""
 import sqlite3
 from urllib.parse import parse_qs, urlencode
 

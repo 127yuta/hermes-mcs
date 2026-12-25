@@ -14,8 +14,7 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     pharmacist = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                                          actor=None, registry=REGISTRY)["staff_id"]
     clerical = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": []},
@@ -24,8 +23,7 @@ def world(tmp_path):
     visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": pharmacist, "kind": "pharmacy.home_visit",
                                                   "visit_date": "2026-12-10", "start_time": "10:00", "status": "done"},
                                    actor=pharmacist)
-    yield db, pharmacist, clerical, pid, visit["visit_id"]
-    db.close()
+    return db, pharmacist, clerical, pid, visit["visit_id"]
 
 
 def test_draft_confirm_requires_patient_specific_and_pharmacist(world):
@@ -73,6 +71,7 @@ def test_visit_selection_is_unique_and_checks_version_at_each_write(world):
         records_reports.correct_tx(db, rec["record_id"], values, expected_version=saved["version"], reason="訂正",
                                    expected_visit_version=visit["version"], actor=pharmacist)
     [listed] = records_reports.of_patient(db, pid)
+    assert listed["visit_created_at"] == visit["created_at"]
     assert listed["visit_version"] == moved["version"] and listed["start_time"] == "13:45"
     assert not records_reports.revisions(db, rec["record_id"])
 
@@ -153,6 +152,11 @@ def test_report_review_is_bound_to_the_record_and_keeps_the_original_text(world)
     assert "残薬なし" in before["html"] and "補足" in before["html"]
     summary = pharmacy_api.read(db, "reports", {"patient_id": str(pid), "summary": "1"}, registry=REGISTRY)
     assert "snapshot_json" not in summary["reports"][0]
+    assert summary["reports"][0]["visit_id"] == visit_id
+    assert before["visit"]["created_at"] == summary["reports"][0]["visit_created_at"]
+    assert before["visit"]["status"] == summary["reports"][0]["visit_status"]
+    assert summary["reports"][0]["staff_id"] == records_reports.of_patient(db, pid)[0]["staff_id"]
+    assert summary["reports"][0]["visit_created_at"] == records_reports.of_patient(db, pid)[0]["visit_created_at"]
     assert "snapshot_json" in records_reports.reports_of_patient(db, pid)[0]
     with homecare_store.transaction(db):
         records_reports.correct_tx(db, rec["record_id"], {"patient_specific": "合成の訂正"},
@@ -475,6 +479,9 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
                   expected_digest=current["digest"])
         current = read(1)
         assert current == {**legacy, "visit": current["visit"]}
+        listed = records_reports.reports_of_patient(db, pid, summary=True)[0]
+        assert listed["visit_status"] == current["visit"]["status"]
+        assert listed["visit_date"] == current["visit"]["visit_date"]
         assert all(current["visit"][k] == v for k, v in change.items())
     assert not db.execute("SELECT 1 FROM audit_events WHERE kind='report.confirm'").fetchone()
     assert write("report.confirm", current, expected_record_version=2, expected_digest=legacy["digest"])["status"] == "confirmed"

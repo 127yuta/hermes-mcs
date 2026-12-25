@@ -15,7 +15,6 @@ import homecare_store
 import homecare_tasks
 import local_chat_homecare as hc
 from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient, staff
-from homecare_notification_testkit import db as db  # noqa: F401
 
 
 def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):
@@ -432,6 +431,75 @@ def test_first_page_work_is_bounded_when_unpinned_history_grows(db):
 
     initial = steps(0, 200)
     assert 0 < steps(200, 2000) < 3 * initial
+
+
+@pytest.mark.parametrize("replies", [3, 30])
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_reply_search_work_grows_with_the_messages_not_their_square(db, replies, analyzed):
+    """Each root reads only its own replies, with or without planner statistics."""
+    author, me, _other, _pid = _setup_tenant(db)
+
+    def grow(threads):
+        with homecare_store.transaction(db):
+            for _ in range(threads):
+                root = db.execute(
+                    "INSERT INTO tenant_messages(channel, body, priority, author_staff_id, created_at, updated_at) "
+                    "VALUES ('general', '合成連絡', 'important', ?, 1, 1)", (author,)).lastrowid
+                db.executemany(
+                    "INSERT INTO tenant_messages(channel, parent_id, body, author_staff_id, created_at, updated_at) "
+                    "VALUES ('general', ?, '合成返信', ?, 1, 1)", ((root, author) for _ in range(replies)))
+                # A few archived rows make the statistics favour the channel or whole-table read.
+                db.executemany(
+                    "INSERT INTO tenant_messages(channel, parent_id, body, author_staff_id, archived_at, archived_by, "
+                    "created_at, updated_at) VALUES ('general', ?, '合成返信', ?, ?, ?, 1, 1)",
+                    ((root, author, root + i, author) for i in range(1 + replies // 30)))
+        if analyzed:
+            db.execute("ANALYZE")
+
+    def search():
+        assert not homecare_messages.listing(db, actor=me, query="一致しない語")["items"]
+
+    step = 1200 // (replies + 1)
+    grow(step)
+    before = _sqlite_work(db, search)
+    grow(step * 3)
+    # Four times the messages: linear work is about 4x and one channel scan per root about 16x.
+    assert 0 < _sqlite_work(db, search) < 8 * before
+
+
+@pytest.mark.parametrize("summary", ["handover", "patient"])
+def test_reply_counts_do_not_read_other_threads_in_the_channel(db, summary):
+    author, me, _other, pid = _setup_tenant(db)
+    unrelated = patient(db, author, name="合成患者2")["patient_id"]
+
+    def post(parent=None, count=1, archived=None, patient_id=pid):
+        return db.executemany(
+            "INSERT INTO tenant_messages(channel, patient_id, parent_id, body, priority, author_staff_id, "
+            "archived_at, archived_by, created_at, updated_at) VALUES ('patient', ?, ?, '合成連絡', 'important', ?, ?, ?, 1, 1)",
+            ((patient_id, parent, author, archived, archived and author) for _ in range(count)))
+
+    def newest():
+        return db.execute("SELECT MAX(message_id) FROM tenant_messages").fetchone()[0]
+
+    def read():
+        if summary == "handover":
+            messages = homecare_notifications.handover_summary(db, actor=me, today="2027-01-20")["messages"]
+        else:
+            messages = homecare_notifications.patient_brief(db, pid, actor=me, today="2027-01-20")["messages"]
+        assert [message["reply_count"] for message in messages] == [3] * 5
+
+    with homecare_store.transaction(db):
+        for _ in range(5):
+            post()
+            post(newest(), 3)
+        post(archived=1, patient_id=unrelated)
+        hidden = newest()
+        post(hidden, 300, patient_id=unrelated)
+    before = _sqlite_work(db, read)
+    with homecare_store.transaction(db):
+        post(hidden, 2700, patient_id=unrelated)
+    # The page is unchanged; only replies of a thread it does not show were added.
+    assert 0 < _sqlite_work(db, read) < 2 * before + 10
 
 
 @pytest.mark.parametrize("entity", ["message", "task"])

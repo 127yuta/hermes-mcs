@@ -1,5 +1,5 @@
 ---
-name: ケアボード
+name: まちそい
 description: 在宅医療・介護の多職種が患者の状態を理解し、安全かつ少ない手間で業務を進めるワークスペース。
 colors:
   primary: "#006d63"
@@ -101,7 +101,7 @@ components:
     backgroundColor: "{colors.primary-soft}"
 ---
 
-# ケアボード デザインシステム v1.3.0
+# まちそい デザインシステム v1.3.0
 
 2026-12-25 | v1.2.1 を継承した配置・共通トークン・実画面検証版（v1.3.0）
 
@@ -120,7 +120,7 @@ components:
 5. 画面だけで理解・操作でき、必要なときに「？」で補足を開ける。
 6. 不要な承認・確認・二重入力を増やさない。必要な人承認・権限・安全ゲート・監査を維持する。
 
-**詳細UX設計：** [ux-contract.md](docs/specs/ux-contract.md)。情報配置、業務別仕様の作り方、操作契約、承認区分、実画面検証、PR受入基準、外部の一次資料を含む。既存の [AGENTS.md](AGENTS.md)、[SECURITY.md](SECURITY.md)、[AUTOMATION.md](docs/development/AUTOMATION.md)、[多患者UX設計](docs/roadmap/multi-patient-ux.md)、[表示語・状態の規則](docs/specs/local-chat-vocabulary.md) の非UI的条件と個別仕様を上書きしない。[既存の操作設計](docs/specs/interaction-model.md) はケアボード・帳票・通知・端末案内の横断契約として維持し、詳細UX設計はUIの判断・レビュー方法を補完する。
+**詳細UX設計：** [ux-contract.md](docs/specs/ux-contract.md)。情報配置、業務別仕様の作り方、操作契約、承認区分、実画面検証、PR受入基準、外部の一次資料を含む。既存の [AGENTS.md](AGENTS.md)、[SECURITY.md](SECURITY.md)、[AUTOMATION.md](docs/development/AUTOMATION.md)、[多患者UX設計](docs/roadmap/multi-patient-ux.md)、[表示語・状態の規則](docs/specs/local-chat-vocabulary.md) の非UI的条件と個別仕様を上書きしない。[既存の操作設計](docs/specs/interaction-model.md) はまちそい・帳票・通知・端末案内の横断契約として維持し、詳細UX設計はUIの判断・レビュー方法を補完する。
 
 この文書のYAMLは共通部品の代表値（全ての個別CSSの列挙ではない）。基準コミット c2916b17c2db61300282b5bca28dd0327a75c208 の [style.css](mcs/views/local_chat/style.css) から抽出しており、継承すべき規範とする。実装の値とずれた場合は理由を特定し、承認された変更で両者を同期する。画面別CSS、レスポンシブ・状態別の上書きまで一律に固定するものではない。v1.3では既存の数値を変えず共通寸法のトークンを追加する。外部デザインテーマ・依存ライブラリは導入しない。人の許可が必要な実行時挙動・安全ゲートを変更しない。
 
@@ -161,7 +161,7 @@ components:
 
 ### デザイン体系の選択と配置の規則
 
-構造の主参考は IBM Carbon の 2x Grid と Spacing とする。多職種の高密度な業務画面、一覧・詳細の比較、狭幅への再配置に適する。現行のケアボードの色・角丸・文字・操作体系と技術構成は変更しない。Carbonのコンポーネント、CSS、16カラムやブレークポイントの数値を強制導入しない。他の5体系も比較・評価に用いるが、別規格の値を混ぜない。比較と採用理由は [一次資料と体系選定](docs/specs/design-system-basis.md)。
+構造の主参考は IBM Carbon の 2x Grid と Spacing とする。多職種の高密度な業務画面、一覧・詳細の比較、狭幅への再配置に適する。現行のまちそいの色・角丸・文字・操作体系と技術構成は変更しない。Carbonのコンポーネント、CSS、16カラムやブレークポイントの数値を強制導入しない。他の5体系も比較・評価に用いるが、別規格の値を混ぜない。比較と採用理由は [一次資料と体系選定](docs/specs/design-system-basis.md)。
 
 - 新規の構造は共通の開始線と終端を決め、同じ列の見出し・値・操作を揃える。グリッドは必要な面だけで使用し、一覧・詳細の分割は既存のCSS Grid/Flexとレイアウト変数を優先する。列数を先に決めず、情報とタスクを先に決める。
 - 間隔は近接する項目 → グループ内 → グループ間 → 大領域、の順に段階をつける。親の gap・padding で関係を表現する。狭い画面では周辺余白を先に詰め、操作対象や重要文字を縮めない。

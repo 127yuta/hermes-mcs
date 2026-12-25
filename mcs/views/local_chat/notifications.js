@@ -121,7 +121,7 @@ function getBaseDocTitle() {
     baseDocTitle = document.title.replace(/^\(\d+\+?\)\s*/, "");
     return baseDocTitle;
   }
-  return "ケアボード";
+  return "まちそい";
 }
 
 function notifTime(ts) {
@@ -571,7 +571,7 @@ function showBrowserNotification(item) {
   const title = item.os_title || "新しい通知があります";
   try {
     const notice = new Notification(title, {
-      body: "クリックしてケアボードの画面を開きます。",
+      body: "クリックしてまちそいの画面を開きます。",
       tag: `hermes-mcs-notif-${item.notification_id}`,
       silent: item.severity === "info",
     });
@@ -589,7 +589,7 @@ function showAggregateBrowserNotification(extraCount) {
   if (notifState.quietActive || extraCount <= 0) return;
   try {
     const notice = new Notification(`ほか ${extraCount} 件の新しい通知があります`, {
-      body: "クリックしてケアボードの通知一覧を開きます。",
+      body: "クリックしてまちそいの通知一覧を開きます。",
       tag: "hermes-mcs-notif-overflow",
       silent: false,
     });

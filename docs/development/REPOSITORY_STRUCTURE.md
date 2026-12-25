@@ -78,7 +78,7 @@
 | `mcs/ops/diagnostics/` | 添付・クラウド・環境・実行状態の読取り診断 |
 | `mcs/ops/commands/` | 操作・依頼・失敗ジョブのCLIと共通契約 |
 | `mcs/ops/services/` | 常駐処理の構成と照合・適用 |
-| `mcs/ops/local_chat/` | ケアボードの機能別処理（`local_chat_homecare`の在宅記録APIと職員セッション、`local_chat_access`の閲覧記録に残す項目、`local_chat_files`の患者ファイル、`local_chat_requests`の依頼操作、`local_chat_stamps`のスタンプ操作、`local_chat_rounds`の巡回確認、`local_chat_closing`の1日の締め、`local_chat_notifications`の通知取り下げと却下・誤り報告、`local_chat_system`のシステム状態、`local_chat_passkeys`・`local_chat_webauthn`のパスキー認証、`tailnet_client`・`tailnet_https`のTailscale専用HTTPS、`local_chat_assets`の静的ファイル配信）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
+| `mcs/ops/local_chat/` | まちそいの機能別処理（`local_chat_homecare`の在宅記録APIと職員セッション、`local_chat_access`の閲覧記録に残す項目、`local_chat_files`の患者ファイル、`local_chat_requests`の依頼操作、`local_chat_stamps`のスタンプ操作、`local_chat_rounds`の巡回確認、`local_chat_closing`の1日の締め、`local_chat_notifications`の通知取り下げと却下・誤り報告、`local_chat_system`のシステム状態、`local_chat_passkeys`・`local_chat_webauthn`のパスキー認証、`tailnet_client`・`tailnet_https`のTailscale専用HTTPS、`local_chat_assets`の静的ファイル配信）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
 | `mcs/ops/sdc/` | 状態監視（CSDC）の操作CLI・診断・在庫・テレメトリ・初期設定の取り込み。launchd・子プロセスがパスで起動する`sdc_tick`・`sdc_keychain`・`sdc_restart_credential`・`sdc_restart_transport`と、更新の所有者ファイル一覧にある`sdc_support_signatures`は直下に残す |
 | `mcs/medications/drug_info.py` | 公開医薬品情報の照会 |
 
@@ -97,7 +97,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 - MCSの値・例外は`mcs_contract`、登録データの検証は`project_metadata_contract`が正本です。読取側が通信クライアントや取得CLIの実装をimportする必要を減らします。
 - ルールとLLMは共通の臨床scope/値を利用します。臨床scopeが抽出統括へ戻る循環は作りません。
 - LLM統括はschema/検証/品質を呼びます。純粋な検証moduleは`extract_llm`のglobals、endpoint、call notesを操作しません。
-- `cloud_profile_contract`は`cloud_policy`を読み込み、逆向きのimportは作りません。`cloud_policy.refusal_code`が使う切替先の判定は、`cloud_profile_contract`が読み込み時に`set_failover_judge`で登録します。常駐サービス（ケアボード、standalone、LINE WORKS、Hermesのgateway）は、更新後のファイルが稼働中のprocessに混ざらないよう、起動時に`cloud_profile_contract`を読み込みます。
+- `cloud_profile_contract`は`cloud_policy`を読み込み、逆向きのimportは作りません。`cloud_policy.refusal_code`が使う切替先の判定は、`cloud_profile_contract`が読み込み時に`set_failover_judge`で登録します。常駐サービス（まちそい、standalone、LINE WORKS、Hermesのgateway）は、更新後のファイルが稼働中のprocessに混ざらないよう、起動時に`cloud_profile_contract`を読み込みます。
 - semanticの処理はtransport/store/QC/renderの正本を呼び、CLI moduleへの遅延importやmodule全体の引数注入を使いません。
 - semanticのlive/cache/repairは同じ純粋な組立てを利用します。cache再構築は呼出元のconnectionを借用し、擬似writerやLLMの代用品を作りません。chunk・preflight・関係判定が未完了なら再構築成功として返しません。
 - semanticの停止理由と品質診断は各job、補助抽出の集計は各passが所有し、必要な処理へ明示的に渡します。入れ子の実行や次のQC jobへ診断を持ち越しません。公平性のturnと再投入の抑制時刻は、常駐workerの状態として別に保持します。
@@ -146,7 +146,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 | 通知のpart/再開 | `notify_parts`, `notify_part_receipts`, `notify_journal`, `notify_transport`, `notify_transport_settle` | 同一TX、receipt/冪等性、送信結果不明、commit後publish |
 | 通知操作・人承認復旧 | `notify_actions`, `notify_action_tokens`, `notify_action_context`, `notify_action_views`, `notify_recovery` | token/source/scopeの再照合、保存と公開の順序、worker証跡、結果不明の保持 |
 | MCSスタンプの追加・取消・表示 | `stamp_contract`, `stamp_read`, `stamp_format`, `stamp_write` | 確認済みの操作者とアカウント、投稿の版、receipt/TX、復元後の再送防止、未取得と0件の区別 |
-| ケアボードのscript（`mcs/views/local_chat/*.js`） | `ci/local_chat_scripts.json`, `ci/local_chat_script_manifest.py` | scriptが共有するglobal名の提供元と利用先、`_SCRIPTS`と`index.html`の読込順。意図して依存を増やしたら`--write`でmanifestを更新する。ブラウザ標準の名前（`environment`）は自動では増えないので、必要なら手で加える。互いに必要とし合うscriptの組は`max_mutual_needs`を超えて増やさない。組が減ると`--write`が上限を下げる。増やす必要があるときは、理由をPRに書いて手で上限を上げる |
+| まちそいのscript（`mcs/views/local_chat/*.js`） | `ci/local_chat_scripts.json`, `ci/local_chat_script_manifest.py` | scriptが共有するglobal名の提供元と利用先、`_SCRIPTS`と`index.html`の読込順。意図して依存を増やしたら`--write`でmanifestを更新する。ブラウザ標準の名前（`environment`）は自動では増えないので、必要なら手で加える。互いに必要とし合うscriptの組は`max_mutual_needs`を超えて増やさない。組が減ると`--write`が上限を下げる。増やす必要があるときは、理由をPRに書いて手で上限を上げる |
 | schema・台帳構造 | `ledger_schema`, `ledger_migrations`, `ledger_table_ddl`, `ledger_static_contract`, `ledger`, `mcs_queries` | 接続の所有、同一TX、旧updaterの数値literal読取、既存DBのmigration/backup/rollback |
 | 更新/復旧 | `mcs_update`, `update_policy`, `update_journal`, `mcs_recover` | 旧版が新treeを読むこと、journal/lock/rollback、独立復旧入口 |
 

@@ -10,13 +10,6 @@ import homecare_store
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
-@pytest.fixture
-def db(tmp_path):
-    conn = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield conn
-    conn.close()
-
-
 def _admin(db):
     return records.create(db, "staff", {"name": "合成 管理者", "qualifications": ["pharmacy.pharmacist"]}, actor=None, registry=REGISTRY)
 

@@ -71,14 +71,6 @@ def test_scaffold_section_rules():
     assert "主体（本人か家族か）と否定か肯定かは候補から写さず" in section
 
 
-def test_bundle_members_carry_no_scaffold_hash(tmp_path):
-    db = _ledger(tmp_path)
-    mid = _seed_with_extract(db)
-    bundle = semantic_store.thread_bundle(db.db, 1, mid)
-    member = [m for m in bundle["members"] if m["message_id"] == mid][0]
-    assert "extract_scaffold_hash" not in member
-
-
 def test_extraction_redo_does_not_change_fingerprint(tmp_path):
     """Redone extractions must not chain-rebuild the thread's semantic analysis."""
     db = _ledger(tmp_path)

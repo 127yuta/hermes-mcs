@@ -16,13 +16,6 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 KEY = "synthetic-request-key-0001"
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _setup(db):
     actor = records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]

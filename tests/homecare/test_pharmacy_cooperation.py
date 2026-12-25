@@ -28,13 +28,6 @@ def visible_mcs_patients():
 
 
 @pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
-@pytest.fixture
 def ledger():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row

@@ -26,7 +26,7 @@ _SYSTEM_TEXT = {
 _UPDATE_STATUS = '~/.local/bin/mcs update status で更新記録を確認してください。'
 
 
-_CARE_BOARD_NEWS = 'ケアボードの「事業所」の「システムの状態」で、システムのお知らせを開いてください。'
+_CARE_BOARD_NEWS = 'まちそいの「事業所」の「システムの状態」で、システムのお知らせを開いてください。'
 
 
 _SUMMARY_LIMIT = 200
@@ -48,7 +48,7 @@ _UPDATE_TEXT = {
                            '復旧の記録を保存しました。収集・通知の再開はこの通知だけでは確認できません。', _UPDATE_CHECK),
     'recovery_required': ('🔴 中断した更新を復旧できません', '更新・収集が停止している可能性があります。',
                           _UPDATE_STATUS + ' 管理者へこのコードを伝えてください。'),
-    'care_board_down': ('🟠 ケアボードを起動できませんでした', '更新または復旧の処理は終わりましたが、ケアボードを開けません。',
+    'care_board_down': ('🟠 まちそいを起動できませんでした', '更新または復旧の処理は終わりましたが、まちそいを開けません。',
                         '稼働中のMacの端末で ~/.local/bin/mcs setup services を実行してください。'),
     'homecare_attention': ('🟠 在宅台帳の確認が必要です', '中断した更新の復旧は続けています。',
                            '稼働中のMacの data/backups/ にある在宅台帳のコピーを消さずに残し、管理者へこのコードを伝えてください。'),
@@ -74,7 +74,7 @@ _UPDATE_TEXT = {
 
 # What an updater notice adds about the care board and its ledger: the sentence in its text, and the fixed line shown.
 _UPDATE_NOTES = (
-    ('ケアボードを起動できませんでした', 'ケアボードを起動できませんでした。Macの端末で ~/.local/bin/mcs setup services を実行してください。'),
+    ('まちそいを起動できませんでした', 'まちそいを起動できませんでした。Macの端末で ~/.local/bin/mcs setup services を実行してください。'),
     ('在宅の記録は更新前の状態に戻りました',
      '在宅の記録は更新前の状態に戻りました。戻す直前の台帳は data/backups/ の homecare-rollback-*.db に残っています。'),
     ('在宅の記録は更新前の状態に戻せませんでした', '在宅の記録は更新前の状態に戻せませんでした。'),
@@ -150,6 +150,8 @@ def _update_notes(code, payload):
     text = payload.get('text')
     if not isinstance(text, str) or code == 'unknown':
         return []
+    # An update may have queued the notice under the previous display name.
+    text = text.replace('ケアボードを起動できませんでした', _UPDATE_NOTES[0][0])
     return ['補足: ' + line for phrase, line in _UPDATE_NOTES
             if phrase in text and not (code == 'care_board_down' and phrase == _UPDATE_NOTES[0][0])]
 

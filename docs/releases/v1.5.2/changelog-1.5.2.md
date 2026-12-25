@@ -38,7 +38,7 @@
 > **更新前にご確認ください**
 >
 > - **意味解析を承認して使っている場合**は、v1.5.1からの更新でも再評価と再承認が必要です。`fact_source=canonical` では、承認が済むまで意味解析が止まります。設定を変えていなくても、投稿の読み取り方が変わるためです。
-> - **v1.5.1からこの版へ更新する場合**は、インストーラーが変わるため、Macの端末で[更新の手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)に沿って更新計画を確認してください。経路が `reinstall` なら、前回の導入で省いた機能を確認して再導入します。ケアボードからの更新予約は、この版を導入した後に使えます。
+> - **v1.5.1からこの版へ更新する場合**は、インストーラーが変わるため、Macの端末で[更新の手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)に沿って更新計画を確認してください。経路が `reinstall` なら、前回の導入で省いた機能を確認して再導入します。Hermesを使わない構成（standalone）でも、手引きの§2の方法で更新します。v1.5.1の `mcs update` は、この版を対象にすると `ignored_path_tracked` を表示して止まります。ケアボードからの更新予約は、この版を導入した後に使えます。
 > - **チャットから更新・ロールバック・DB復元を承認している導入先**では、登録した開発者以外は承認できなくなります。更新後にMacの端末で `mcs update developers add --chat` に続けてIDを付けて実行し、登録してください。IDは、未登録の人が `/mcs` で更新を承認しようとしたときの返信に表示されます。登録が0人の間も、Macの端末からの更新と復旧は使えます。
 > - **自動適用（`update.mode=auto`）を使っている導入先**では、自動で更新されなくなり、新しい版を知らせるだけになります。設定の変更は不要です。
 > - **`update.mode` を設定に書いていない導入先**（初回設定で「新しい版を確認しない」を選んだ環境を含む）では、更新後は毎朝GitHubへ接続して新しい版を確認します。`update.mode=off` と書いてあれば確認しません。止めておく場合は「更新時の注意」のコマンドを実行してください。
@@ -126,6 +126,15 @@
   管理者は「ローカルAI」と「システムの状態」から比較を開始・中止し、情報抽出・対応タスクと期限・要約・JSON形式のそれぞれについて、推薦と理由を確認できます。薬の用量や対象者の取り違えなど重大な誤りが1件でもあるモデルは、速くても推薦しません。採点には架空の症例だけを使います。推薦は参考の表示で、使用するモデルは変わりません。モデルは中身で見分けるため、同じ名前の別の量子化や、差し替えた重みも区別します。
   比較は既定で無効です。使う場合は `profile.json` の `web_switch` と `web_benchmark` を有効にし、候補を登録します。比較中は、通常のAI処理と添付ファイルの読み取りが保留になり、元のモデルに戻ってから続きます。実機のMacで複数のモデルを比べる受入試験は、まだ実行していません。手順は[Inklingの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
 
+- **長期間読み取れない部屋を自動でアーカイブ**
+  チャットから外されるなどで一覧に載らなくなった部屋は、これまで「参加状況の確認が必要」の状態のまま残り続けました。確認待ちになってから3日経っても戻らない部屋は、自動でアーカイブされるようになります。蓄積済みのメッセージや解析結果は残り、読めます。部屋が再び一覧に現れれば（再招待など）、これまでどおり自動でアーカイブが解除され収集が再開します。アーカイブしたときは管理者へのシステム通知が1回届き、部屋から外された可能性（403）か部屋が削除された可能性（404）かに応じた案内が表示されます。確認待ちの間も、チップの表示がこの2つを区別するようになります。
+
+- **地図の保存範囲外が分かるように案内**
+  訪問地図で保存した範囲の外側を表示したとき、道路がないのか未保存なのかを区別できるようになりました。管理者には設定で半径を広げられることを表示し、一般の職員には管理者への相談を案内します。範囲外を表示しただけでダウンロードが始まることはありません。
+
+- **体験版を Cloudflare で公開開始**
+  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。アカウント登録は不要で、架空の事業所で患者の登録、処方の入力、訪問の準備を試せます。入力した内容を受け取るサーバーはありません。入力した内容は開いているタブの中だけに残り、再読み込みで消えます。
+
 ### 改善
 
 - **全体検索で添付ファイルの取得状況を表示**
@@ -212,6 +221,105 @@
 
 - **比較が途中で止まっても、元のモデルに戻せるように変更**
   次のモデルは、前のモデルのプロセスが終わり、メモリの状態が落ち着いてから起動します。途中で止まったときは、画面の「元のモデルに復旧」か、端末の `llm_switch.py recover` で戻せます。元のモデルのファイルを失ったときは、本人の確認と理由を付けてQwenで再開できます。元のモデルに戻ったと確かめるまで、通常のAI処理・比較・切替・更新は保留のままです。
+
+- **患者コンテキスト選定・抽出コンテキスト参照時の SQLite 索引選択を修正**
+  患者コンテキストの選定やスレッドコンテキスト参照時の SQLite クエリが複合索引を使うように修正し、処理負荷とディスク読込みを抑えます。抽出・要約・表示の結果や意味の解釈は変わりません。
+
+- **承認済み医薬品辞書のコード・名称照会をキャッシュ化し高速化**
+  承認済み医薬品辞書に対する単一コード照会・複数コード照会・名称照会の応答を高速化しました（18,444品目の公式マスター相当で、単一コード照会 71.7倍、10件コード照会 40.7倍、10件名称照会 367.7倍を実測）。返却内容・並び順・エラー条件に変更はありません。
+
+- **訪問ルート計算の道路グラフ探索を事前縮約と2回訪問縮約で高速化**
+  広域の道路地図や訪問先が多い日の訪問ルート計算が大幅に速くなり、大規模地図で発生していた5秒タイムアウトを起きにくくします。計算される所要時間・距離・経路および右左折規制の扱いは変わりません。
+
+- **訪問ルート順序と昼休み候補の評価を厳密同値のまま高速化**
+  訪問ルート試算（順序最適化と昼休み候補の評価）の出力・除外判定・例外を一切変えずに計算を高速化しました。合成ベンチマーク（N=25〜40）では昼休み調整を伴うシナリオで 8.5x〜13.5x 短縮されます。
+
+- **意味解析パイプラインの artifacts 参照クエリで既存索引 idx_artifacts_lookup を確実に使うよう修正**
+  ANALYZE（sqlite_stat1）未実行の台帳でも、意味解析の入力保持ダイジェスト・バンドル入力世代検索・進捗確認・患者ソース品質PASS取得の4クエリが患者全体の artifacts を走査せず既存の idx_artifacts_lookup 索引を使うようになり、大規模患者での処理遅延を抑えます。返却値・並び順・判定条件・スキーマ・候補指紋は一切変わりません。
+
+- **シグナル定期評価を患者単位の増分評価に対応し処理を高速化**
+  投稿や抽出結果が一部の患者だけに追加されたとき、定期評価では変更のあった患者だけを既存検出器で再評価するようになり、結果を変えずに評価コストを大幅に削減します（220患者・約2万投稿の合成台帳で1患者更新時のSQL数を16.46倍・SQLite VMステップを13.88倍・壁時計時間を7.33倍高速化）。設定・閾値・患者一覧・依頼登録・削除やロールバック時は従来どおり全件評価へ自動フォールバックし、30分間隔およびJST日付変更時の全件定期評価も維持されます。
+
+- **体験版の最初の読み込みを軽くし、使えない操作を案内**
+  体験版の道路地図は、「訪問マップ・ルート」を初めて開いたときに読み込みます。最初の画面では約20 MBの地図を受信しません。見本データと地図は端末に残し、次に開くときに使います。入力した内容は残しません。体験版で使えない操作を選ぶと、画面の上部でお知らせします。
+
+- **doctor用の患者コンテキスト作業件数の集計が複数ワーカーで重複しないように変更**
+  患者コンテキストの作業件数集計で、保存行の保存時刻（created_at）をもとに鮮度と他ワーカーの保存完了を判定し、クラウドの患者コンテキストワーカーが複数ある場合は index 0 のみが集計するようにします。doctor が表示する age_s や件数の定義は変わりません。
+
+- **スナップショット消失かつ無操作の端末内ケアボードを自動終了**
+  端末内モード（--tailnet-host なし）のケアボードで、公開スナップショットが FileNotFoundError で30分連続して不在かつ正しい専用 URL への要求・実行中要求がない場合に自動終了します。常駐モード（--tailnet-host あり）や通常の実データ利用には影響しません。
+
+- **対応版の llama-server 起動設定に -lv 2（warning 以上）を付与**
+  llama-server の --help で「2: warning」「3: info」の両方を確認できる版に限り、LaunchAgent の起動引数へ -lv 2 を追加して通常の info ログ（slot print_timing 等）によるログ書込みを大幅に減らします。古い版では引数を付けず、モデル比較の識別子からは -lv を除外して互換性を保ちます。
+
+- **ローカル解析レーンの患者優先選択で直近投稿を患者順の索引走査から取得するように変更**
+  ローカル解析レーンの患者優先選択で、全投稿の並べ替えを行う前に直近30日の投稿がある患者を活動順に索引走査（idx_messages_project_time）で探索し、必要件数がそろえば即座に返します。直近分で足りない場合・最古順・到着分限定は従来の経路へフォールバックし、選択順序と条件は変わりません。
+
+- **保存済み投稿クラウドワーカーの増員安定化と起動ログの短縮**
+  保存済み投稿のクラウドワーカーを増員するときだけ直近5分の空きメモリ標本の最小値を使うことで、一時的な揺れによる起動直後の退役を減らします。あわせて cloud_worker_started の156ファイル分のダイジェスト辞書を1つのハッシュと件数へ短縮します。患者コンテキストのワーカーの補充速度・退役条件・ソース照合は変わりません。
+
+- **ログ保存ヘルパーで1回の読取りに含まれる完成行をまとめて確定し不要な初期importを遅延化**
+  run_log.py のパイプ読取りループで、1回の read に含まれる複数の完成行を1回の確定手順でまとめて書き込むようにし、起動時・連続出力時の fsync と状態ファイル書換え回数を減らします。保存形式・回復手順・クラッシュ耐性は変わりません。
+
+- **クラウド抽出の候補選択で費用集計を毎回作り直さないように変更**
+  クラウド抽出の候補選択時に一時的な読取り専用接続で月次・期間の費用集計を毎回再構築する処理を止め、不要なディスク読込みと処理時間を削減します。送信の可否・予算上限・停止判定・取得範囲は変わりません。
+
+- **クラウド2回目抽出の終了確認をプロセスごとに5分間隔へ間引くように変更**
+  抽出パスのたびに開いたままのクラウド2回目試行を全件走査するのを止め、設定を確認できて終了対象が残っていないと分かったプロセスでは5分間（300秒）再走査を省きます。新しい試行が開かれたときは次のパスで再確認します。送信可否の判定やロック待ち・設定未確認時の即時再試行は変わりません。
+
+- **在宅台帳の仕様書とdocstringの記述を現行の実装へ合わせるように変更**
+  在宅台帳の候補状態・段階的な導入方針・参照先issueの説明を、現行コードと所有者の決定に合わせて修正します。実行時の動作、保存形式、画面、通知、既定値は変わりません。
+
+- **患者一覧の集計がないときのスナップショット作成を短縮**
+  患者一覧の集計がまだない場合は、返信件数の照合に使う処理を読み込まずにスナップショットを作成します。表示する件数や集計の有効性を確かめる条件は変わりません。
+
+- **抽出の世代を13に上げ、対象者・時期・否定の確かめ方を変更**
+  保存済みの抽出結果と添付ページの解析結果は古い世代になり、通常の処理枠で順に抽出し直します。薬と症状は、誰の・いつの話か、否定かを必ずモデルに書かせ、本文から裏付けられない主張は未確認として残します。家族や別の利用者の話、疑問、過去、中止や希望の記載を、本人の現在の事実として確定しにくくなります。メモ書きの薬、疑問形の依頼、宛名の行に書いた宛先は、本文で確かめられれば確認済みになります。
+
+- **ケアボードの患者コンテキスト表示で未使用のケア出来事集計を省略**
+  ケアボードで患者を開いたときのコンテキスト読取り（context / context?side=1）で、表示に使われない care_events の組み立てを省略し、表示内容・順序・権限確認を変えずに応答負荷を下げます。合成の一時台帳（1患者・解析済み投稿80件）での実測では、SQL回数が 352回→152回（-56.8%、side=1 は 367回→167回・-54.5%）、SQLite 進捗ステップ数（100ステップ単位）が 1,376→578（-58.0%、side=1 は 1,592→794・-50.1%）に減少しました。
+
+- **日次サマリー作成時の緊急度判定の重複計算を解消**
+  日次サマリーの表示結果や判定内容は変えず、内部で新着一覧と緊急度判定を2回計算していた重複を1回にまとめました。
+
+- **受信箱同期でのLoop候補の読み込み範囲と不要なスレッド再構築を削減**
+  受信箱（followup_items）の同期でLoop候補を取得する際、最新500件のartifact_idをインデックスだけで絞ってから本文を読み込むようにし、無効化済み・旧方針・旧リビジョンの候補ではスレッド再構築を省くようにしました。同期結果や表示内容・並び順は変わりません。
+
+- **対応待ち集計のメタデータ読取りをバッチ化**
+  日次ダイジェスト・朝ブリーフ・対応待ち一覧で使う投稿メタデータと本人リアクションの読取りを一括取得にまとめ、DBクエリ数を削減しました。返却内容・判定条件・表示結果は変わりません。
+
+- **期間予定チェックのデータベース読取りを一括化**
+  期間をまとめて確かめる予定チェック（homecare_checks.run）の判定結果や表示内容を変えずに、職員予定・会議・患者不在・稼働目安・患者希望・定期系列の読取りを一括取得へまとめ、SQL実行回数を大幅に削減しました。
+
+- **スタンプ再取得の対象選定クエリを高速化**
+  スタンプ再取得の対象選定で、未確認カードの抽出を先に1回へまとめ、直近30日以内に活動があるスレッドと優先監視スレッドへ対象を事前限定するよう改善しました。選定される投稿の範囲・順序・既定値は変わりません。
+
+- **朝ブリーフ集計のメタデータ読取りをバッチ化**
+  朝ブリーフのスナップショット集計で投稿ごとのメタデータ読取りを900件単位の一括取得にまとめ、DBクエリ数を削減しました。返却内容・判定条件・表示結果は変わりません。
+
+- **添付OCRの開始ロック待ち上限を収集1回分に拡大**
+  収集の実行中に毎分起動する添付OCRジョブ（mcs_ocr.py）の最初の実行ロック待ち上限を50秒から収集1回の上限（480秒、RUN_DEADLINE_S）に合わせ、収集中に毎分 writer_busy で終了する無駄な再起動を減らします。処理時間の期限（DRAIN_BUDGET_S=900秒）は台帳を開いた後に数え始めるため、待ち時間でOCR・ローカル解析の処理枠が減りません。待ち時間中の再起動要求・更新印・コード世代変化での早期終了と、ロック取得後の設定再検証（無効化・設定不正の即時反映）を維持します。
+
+- **通知スプール復旧点検で正常行への不要な更新を省略**
+  通知の定期復旧点検で、すでにファイルが存在し公開済みの正常な行に対して仕様本文の読取りや書込みトランザクションを行わないようにしました。動作や復旧の条件は変わりません。
+
+- **公開スナップショット上で care_events の読取りを世代・設定ごとに再利用**
+  同じ公開スナップショット上で概要・背景・訪問前確認・経過タイムラインなど複数の患者画面を続けて開くとき、出来事の記録（care_events）の読取りを同一世代・同一設定で最大60秒・最大16人まで再利用し、重複する集計とDB読取りを減らします。稼働中の台帳での読取りや、世代・設定の変更時、60秒経過時は従来どおり読み直します。
+
+- **ロールアップ署名計算で32KB以下の列をSQL内インライン取得に最適化**
+  ロールアップの入力・公開状態の照合値や検証結果を変えずに、32,768バイト以下のTEXT/BLOB列をSQL内で直接取得するようにし、列ごとのblobopen呼び出しを大幅に削減しました。
+
+- **患者ロールアップの設定一致確認で本文の重複JSON解析を解消**
+  患者ごとの更新判定（scan_dirty_projects）の動作と照合結果は変わりません。設定一致の確認時に本文JSONを重複してシリアライズ・再解析しないようにし、meta 側の軽い条件で不一致なら本文を解析しないことで走査時間を短縮しました。
+
+- **患者ロールアップのページ抽出読取りを1回のクエリに統合**
+  患者ロールアップ構築時の出力や動作を変えずに、各ページで抽出本文と artifact ID を1回の SQL クエリでまとめて取得するようにしました。合成台帳での計測では、投稿128件で SQLite ステップ数が 6,002 から 3,977（SQL 回数 36→34）、投稿512件で 46,655 から 15,001（SQL 回数 54→46）に減少しました。
+
+- **通知カードの閲覧操作後に不要な全カード点検を省略**
+  本文表示・患者情報・検索・一覧表示やモーダル表示など、カード状態を変更しない通知操作が適用されただけのときは直後の全カード点検（sweep）を省略し、確認・担当・タスク更新・ページ送り・人のコマンド・再描画・拒否応答では従来どおり点検します。
+
+- **期限リマインドの定期確認で不要な書き込みロック取得を回避**
+  毎回の定期実行で動くタスク期限リマインド確認（task_reminders）について、初回基準（baseline）登録済みの環境やリマインド対象が0件のときに SQLite の書き込みロック（BEGIN IMMEDIATE）を取得しないようにしました。通知内容・通知時間帯・重複防止などの利用者向け動作は変わりません。
 
 ### 不具合修正
 
@@ -319,6 +427,33 @@
 - **Inklingへの要求が途中で切れた直後に、次の要求や切替が始まる問題を修正**
   サーバーの空きを確認できるまで、または2秒の待ち時間を過ぎるまで、次の要求とモデルの切替を受け付けません。サーバーが応答しないときは、最長で約6秒かかります。Qwenを使っている環境の動作は変わりません。
 
+- **開発版で更新した機器の「システムのお知らせ」が古い版で止まる問題を修正**
+  エージェントが開発版の固定コミットで更新した機器では、お知らせの更新履歴がタグで適用した最後の版で止まり、実際に動いている版の変更点が表示されませんでした。開発版に含まれる最新のリリース版を読み取り、その版に更新したものとして変更履歴（途中の版を含む）を表示するように修正しました。リリース版どうしで更新する機器での表示は変わりません。
+
+- **ロックファイルの初回作成が重なったときの誤った「確認できません」を修正**
+  ローカルAIの操作や定期ジョブの実行ロックを複数の処理が初めて同時に取り合うとき、macOS では片方に「操作が重なっていないか確認できません」と誤って出ることがありました。ロックファイルの作成をその場でやり直すことで、後から来た側は正しく「ほかの操作の実行中」となります。
+
+- **スマートフォンで実績報告の下書きが画面の外へはみ出す問題を修正**
+  在宅協力の「精算・報告」をスマートフォンの幅で開いても、実績報告の下書きを画面の中で折り返して表示します。横に動かさずに最後まで読めます。
+
+- **通知カードの定期点検で新規描画 spec を二重書き出ししないように修正**
+  通知カードの定期点検（sweep）で新しく発行した描画 spec が、同じ処理内の未公開監視でも再収集されて2回ファイル書き出しされる重複を解消しました。未公開のまま残った古い描画の再書き出しは維持されます。
+
+- **意味解析の承認が内部の進捗名で必要になる誤判定を修正**
+  クラウド再抽出の終了確認を間引く時刻を覚える内部名を、意味の解釈を決める定数と区別しました。利用者の操作や解析結果は変わりません。v1.5.2では抽出の世代13への変更で既に意味解析の承認更新が必要であり、この修正だけで追加の承認は発生しません。
+
+- **体験版にアイコン画像を同梱し、配布確認が止まる問題を修正**
+  体験版の利用には影響ありません。体験版の公開前確認が、画面の動作と関係ないアイコン画像の見つからない要求だけで失敗し、体験版の変更を確かめられない状態になっていた問題を修正しました。あわせて、利用時の案内文書などを直接開いたときにもタブへアイコンが出るようになります。
+
+- **スタンプ送信者の登録が混雑時に失敗する問題を修正**
+  ケアボードでのスタンプ送信者の登録・解除が、収集や解析が混み合っている時間帯に失敗することがあった問題を修正しました。保存はほかの操作と同じしくみ（コマンドの待ち行列）で処理されるようになり、処理が終わるまで画面が結果を確認します。混雑を理由に保存が失敗しにくくなります。
+
+- **baseが進んだPRでも体験版の検査を始められるように修正**
+  PRの作成後にbase側へ別の変更が入ったり、依存関係のあるPRを重ねたりすると、GitHubが作る統合候補を体験版の検査が不正な統合と誤判定し、検査が始まらないことがありました。検査の範囲は狭めず、利用者の操作や画面は変わりません。
+
+- **ignore対象から追跡対象へ変わるファイルを含む版へ更新できるようにする**
+  開発用設定のように、旧版ではignore対象で新版では追跡対象になるファイルを含む更新が、実際の上書き危険がない場合には止まらなくなります。利用者の既存ファイルがある場合は、これまでどおり更新を止めて衝突を示します。
+
 ### 更新時の注意
 
 - 更新を元に戻す際、更新後に外した職員の資格や担当は復活しません。更新後に初めて記録した録音の拒否も引き継ぎます。
@@ -387,6 +522,70 @@
 - 一日量と1回量の区別には保存済みの数値を使います。このために別途、再抽出を指示する必要はありません。
 
 - モデルの切替用フォルダーを確認できずに導入や更新が止まった場合、復旧記録を消さずに `~/.mcs-llm-switch` の保存場所、所有者、書き込み権限を確認してください。
+
+- 追加操作は不要です。
+
+- 追加操作は不要です。既定値や地図ファイル形式の変更はありません。プロセス内に現在の地図世代1件分の事前縮約キャッシュを保持します（地図の digest が切り替わると旧世代を破棄します）。
+
+- 追加操作は不要です。既定値・スキーマ・外部依存・タイムアウト（route_timeout）契約は変わりません。
+
+- 追加操作は不要です。スキーマ・索引・候補指紋・保存済み結果の識別値は変更されないため、再解析や承認更新は発生しません。
+
+- 追加操作は不要です。既存の既定値・通知条件・承認条件・signal_eval_v1 の互換性を維持しています。
+
+- 導入済みの事業所での操作は不要です。体験版には実際の個人情報を入力しないでください。
+
+- 追加操作は不要です。すでに置き忘れられている旧プロセスは手動で停止してください。
+
+- 対応版の llama-server を利用する環境では、install.sh の実行により plist が1回更新され再起動待ちになります（毎日の定期再起動または手動再起動で反映されます）。
+
+- 追加操作は不要です。親と子のソース差分を確認したい場合は、同じログの extractor_started または git 差分を参照してください。
+
+- run_log.py の内容変更に伴いヘルパーのハッシュ名が変わるため、次回更新時に常駐サービスの定義が再配置されます。手動操作は不要です。
+
+- 追加の移行コマンドは不要です。抽出の世代は12から13、添付ページの世代は2から3、保留の世代（HOLD_EPOCH）は3から4、意味の契約（MEANING_CONTRACT_VERSION）は3から4になります。既存の投稿・保留中の投稿・添付ページは、通常の処理枠で順に抽出し直します。保存済みの結果は残します。投稿の旧結果は閲覧条件を満たす間、保存時の世代の読み方で表示します。添付の旧結果は新しい世代の解析が完了するまで現行の結果として表示しません。意味解析の候補指紋が変わるため、fact_source=canonical で承認済みの環境では、承認を更新するまで意味解析が止まります。shadow の環境では、保存済みの結果と品質確認の合格記録を現行として再利用しなくなります。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます。
+
+- 追加操作は不要です。取得できないまま3日以上経過した確認待ちの部屋は、収集の実行ごとに順次アーカイブされます。
+
+- 追加操作は不要です。ロックファイルは2回目以降の利用では既に存在するため、この問題は各ロックの最初の作成が重なった瞬間だけに限られていました。
+
+- 追加操作は不要です。既存の画面表示・権限範囲・返却JSONは変わりません。
+
+- 追加操作は不要です。既定値や通知・既読化・承認条件は変わりません。
+
+- 追加操作は不要です。既定値や出力形式の変更はありません。
+
+- 追加操作は不要です。既存の台帳・設定のまま次回同期から適用されます。
+
+- 追加操作は不要です。既定値や出力形式は変わりません。
+
+- 追加操作は不要です。既定値・設定・監視対象の範囲は変わりません。
+
+- 追加操作は不要です。次回の定期起動から自動で新しい待機上限（480秒）が適用されます。
+
+- 追加操作は不要です。既定値や対象範囲の変更はありません。
+
+- 追加操作は不要です。保持期限（60秒）と患者上限（16人）は既存の patient_context evidence と共通の既定値を用い、新しい設定項目は追加しません。
+
+- 追加操作は不要です。既定値・照合値・保存済み結果の扱いは変わりません。
+
+- 追加操作は不要です。既定値・照合値・保存済みロールアップの扱いには変更ありません。
+
+- 追加操作は不要です。既定値・出力形式・意味解析の解釈は変わりません。
+
+- 追加操作は不要です。既定の動作として通知コマンドの取り込み（cmd_int）に適用されます。
+
+- 追加操作は不要です。既定値・通知時間帯・取得範囲・既読化・承認条件は変わりません。
+
+- fact_source=canonical で承認済みの環境は、v1.5.2の抽出の世代13への変更により、承認を更新するまで意味解析が止まります。この修正はその承認更新に含まれ、追加操作は不要です。
+
+- 導入済みの事業所での操作は不要です。
+
+- 追加操作は不要です。保存の完了まで従来より数秒から数十秒かかる場合があります。
+
+- 追加操作は不要です。必要な範囲が保存範囲より広い場合だけ、管理者が設定の「訪問地図」で半径を変更して地図を再取得してください。
+
+- 追加操作は不要です。更新前に衝突が示された場合は、表示されたファイルを利用者が確認して移動または退避してから更新し直してください。
 
 ### 技術詳細
 
@@ -3546,6 +3745,12 @@
 - 用法が読めず、終了日も未入力のときは、日数や同日の短い処方から次回の見込み日を推定しません。後に登録された別の処方で期間が分かるときは、年表にその処方の期間を表示します。
 - 根拠: mcs/homecare/pharmacy/pharmacy_drug_timeline.py、mcs/homecare/pharmacy/pharmacy_expected.py
 
+#### ignore対象から追跡対象へ変わるファイルを含む版へ更新できるようにする
+
+- 更新前検査は、現在のcheckoutではなく移行先の追跡済み.gitignoreを使って、移行先が自分のignore規則に反するファイルを追跡していないか確認する。
+- 旧checkoutではignoreされていたが移行先で追跡対象になるファイルについて、実際の未追跡ファイルやシンボリックリンクが更新先やその親経路に既にある場合はuntracked_collisionとして拒否する。
+- 根拠: mcs/ops/update/update_preflight.py、tests/ops/test_mcs_update_release_boundary.py
+
 #### 訪問録音の停止要求の重複と、画面を離れた後の読み込みを修正
 
 - 録音を始める準備中にマイクの接続が切れた場合も、録音の準備を終了します。
@@ -3673,5 +3878,298 @@
 - 長い手順を保存した後も、次の手順を横にスクロールせずに追加できます。
 - 狭い画面では手順の下に並べ替えと削除のボタンを表示します。順番を変えると、移動した手順にフォーカスが移ります。
 - 根拠: mcs/views/local_chat/homecare.css、mcs/views/local_chat/collab.js
+
+#### 患者コンテキスト選定・抽出コンテキスト参照時の SQLite 索引選択を修正
+
+- artifacts テーブルの kind + project_id 検索で ORDER BY +artifact_id / MAX(+artifact_id) を使い、idx_artifacts_project ではなく idx_artifacts_lookup が選ばれるようにした。
+- extract_llm_context._thread_context に COALESCE(parent_id, message_id)=? 条件を追加し、idx_messages_thread_time を使えるようにした。
+- 根拠: mcs/core/karte_summary_queries.py、mcs/core/mcs_queries.py、mcs/extract/llm/extract_llm_context.py、mcs/patients/patient_context_refresh_sources.py、mcs/patients/patient_context_refresh_state.py
+
+#### 承認済み医薬品辞書のコード・名称照会をキャッシュ化し高速化
+
+- lookup で辞書ハッシュ単位の軽量なコード引きキャッシュを導入し、検索用インデックスを構築せずに O(1) で参照するようにした。
+- lookup_many で既存インデックスの全件線形走査をやめ、コードごとの O(1) 辞書参照（合計 O(K)）に変更した。
+- lookup_names で正規化名称キーの遅延キャッシュを構築し、既存の並び順を保ったまま O(K) で参照するようにした。辞書または検索ファイルの更新時は既存インデックスと連動して無効化する。
+- 根拠: mcs/medications/drug_catalog.py
+
+#### 訪問ルート計算の道路グラフ探索を事前縮約と2回訪問縮約で高速化
+
+- 不変地図 DB の arcs・turns を2クエリで一括読込し、右左折規制のない次数2鎖を事前縮約して digest ごとに最大1世代キャッシュする（未縮約の隣接表は常駐させず、検索対象と合成コネクタが触れた鎖だけを原辺へ一時展開する）。
+- 右左折規制のある交差点は厳密な状態展開を維持しつつ、無規制ノードに厳密な2回訪問縮約を適用して状態数とヒープ操作を削減する。
+- 探索コストを桁上がりしない動的ビット幅の整数へパックし、512 pop ごとの期限確認と入口での即時確認により route_timeout 契約を維持する。
+- 根拠: mcs/homecare/core/homecare_map_graph.py、tests/homecare/test_homecare_map_graph.py
+
+#### 訪問ルート順序と昼休み候補の評価を厳密同値のまま高速化
+
+- homecare_local_route.py: 移動時間行列の整数インデックス化・事前展開タプル・利用不可区間の事前マージにより、順序探索内の経路評価での辞書引きと一時オブジェクト生成を削減した。
+- homecare_route_order.py: 挿入探索（_insert）と区間反転（2-opt）で評価器がプレフィックス再利用に対応している場合に order[:i] の計算済み状態を共有する。
+- homecare_local_route.py: 昼休み候補の評価で二分探索による午後のみ再計算、lunch_fallback=near_stop 時の未完走枝刈り、同一分岐点の単調失敗キャッシュと suffix_min による O(1) 下界判定を導入した（shift_return 時は事務所帰着による距離短縮を考慮して厳密評価を維持し、worked スパン付きなどの条件は既存の _itinerary/_with_lunch 経路へフォールバックする）。
+- tests/homecare/test_homecare_route_order_fast_eval.py: 100シードのランダムファズおよび MAX_STOPS=40・shift_return 境界・非単調帰着時刻・worked フォールバック・route_timeout での厳密同値回帰テストを追加した。
+- 根拠: mcs/homecare/core/homecare_local_route.py、mcs/homecare/core/homecare_route_order.py
+
+#### 意味解析パイプラインの artifacts 参照クエリで既存索引 idx_artifacts_lookup を確実に使うよう修正
+
+- semantic_due_selection._input_hold_digest、semantic_store._stored_bundle_input_generation、semantic_extraction.progress_for_message、semantic_usage_receipts.patient_source_pass_descriptor の4箇所で ORDER BY artifact_id を ORDER BY +artifact_id に変更し、SQLite クエリプランナによる idx_artifacts_project 誤選択を防いだ。
+- ANALYZE 未実行・実行済みの両条件で idx_artifacts_lookup が選択されることと、0件・1件・大量行で旧クエリと結果・順序が一致する契約テストを追加した。
+- 根拠: mcs/semantic/semantic_due_selection.py、mcs/semantic/semantic_store.py、mcs/semantic/semantic_extraction.py、mcs/semantic/semantic_usage_receipts.py、tests/semantic/test_semantic_index_plan.py
+
+#### シグナル定期評価を患者単位の増分評価に対応し処理を高速化
+
+- signal_eval_v1 に保守的な入力ウォーターマークを保存し、前回全件評価から30分未満かつ同JST日付で一部患者の投稿・改訂・抽出のみが増えた場合だけ、その患者集合に限定して全14検出器と適用処理を実行する。
+- 増分評価では ran_at を更新せず、30分間隔（SCHEDULED_INTERVAL_S）とJST日付変更時の全件定期評価タイマーを維持する。途中中断やエラー時はウォーターマークと指紋を破棄し、次回ティックで全件評価へ安全に復旧する。
+- posting_silence の患者ごとの N+1 クエリを一括集計へ統合し、対象患者のカバー欠損検査も対象集合に絞って実行する。
+- 根拠: mcs/signals/mcs_signals.py、mcs/signals/signal_detectors.py、mcs/signals/signal_evidence_queries.py、mcs/signals/signal_list_stats.py
+
+#### 開発版で更新した機器の「システムのお知らせ」が古い版で止まる問題を修正
+
+- 更新記録のいちばん新しい適用行が candidate:固定コミット のとき、そのコミットに含まれる最新のリリースタグを git で1回だけ解決し、記録済みのリリースより新しければ「その版に更新しました」のお知らせを合成する。
+- 変更履歴の表示範囲は従来の版またぎと同じ仕組みで、最後に適用したリリースから含まれる版までの全セクションを1つのお知らせにまとめる。
+- コミットを解決できないときや含まれるリリースがないときは従来どおりの表示に留まる。
+- 開発版が同じリリースを含んだまま先へ進んでも、お知らせは同じ出来事として扱い、更新のたびにベル通知を繰り返さない。
+- 根拠: mcs/ops/local_chat/local_chat_news.py、tests/homecare/test_system_news.py
+
+#### 体験版の最初の読み込みを軽くし、使えない操作を案内
+
+- Cloudflareから静的ファイルだけを配信します。入力した内容を受け取るサーバーやデータベースはありません。
+- 使えるAPIを一覧で決め、一覧にない操作は画面側と処理側の両方で断ります。起動後は、配布した地図の取得以外の通信を止めます。
+- 正式版を公開すると、その版から体験版を作り、日付を変えた業務の操作と画面の操作を確かめてから公開します。公開した画面に問題があれば、直前の正常な版へ戻します。
+- 未読数をほかのタブへ伝えません。初期化の確認は1回だけ表示します。読み込みに90秒を超えても、そのまま待てます。
+- 根拠: scripts/development/careboard_demo/、.github/workflows/careboard-demo.yml、.github/workflows/careboard-check.yml
+
+#### doctor用の患者コンテキスト作業件数の集計が複数ワーカーで重複しないように変更
+
+- patient_context_status.recorded_work_counts_stored_at を追加し、record_status の開始時・再開時に保存時刻から30分以内または他ワーカーの新規保存を検出したら途中経過を捨てて fresh を返すようにした。
+- cloud_backlog._context_worker では index 0（または単一実行）だけが record_status を実行するようにした。
+- 根拠: mcs/patients/patient_context_refresh.py、mcs/patients/patient_context_status.py、mcs/extract/llm/extract_llm_resident.py、mcs/llm/cloud_backlog.py、docs/specs/patient-context.md
+
+#### スナップショット消失かつ無操作の端末内ケアボードを自動終了
+
+- ChatServer に check_idle_exit と mark_activity を追加し、端末内モードのみ5秒ごとにスナップショットの存在を確認して30分連続の不在・無操作で停止するようにした。
+- FileNotFoundError 以外の I/O・権限エラーでは計時を進めず、ファイルが戻った場合は計時をリセットする。
+- 根拠: mcs/ops/mcs_local_chat.py
+
+#### 対応版の llama-server 起動設定に -lv 2（warning 以上）を付与
+
+- install.sh に llama_log_verbosity_warn_ready を追加し、--help で 2: warning と 3: info の両方を確認できた場合のみ runtime.sh から -lv 2 を差し込むようにした。
+- llm_candidates.py で -lv / --log-verbosity 引数を候補識別子（_bind の settings）から除外し、過去のモデル比較結果が失効しないようにした。
+- 根拠: install.sh、deployment/install/runtime.sh、deployment/launchagents/ai.mcs.llamaserver.plist、mcs/llm/transport/llm_candidates.py
+
+#### ローカル解析レーンの患者優先選択で直近投稿を患者順の索引走査から取得するように変更
+
+- extract_llm_selection._select_pending_impl に直近30日患者順の索引走査（local_recent_walk）を追加し、limit に達した時点で全件ソートを避けるようにした。
+- 直近分で不足した場合は選択済み message_id を除外して従来の全体 SQL へフォールバックし、日時なし投稿や NULL project_id の順序を含めて一致を維持した。
+- 根拠: mcs/extract/llm/extract_llm_selection.py
+
+#### 保存済み投稿クラウドワーカーの増員安定化と起動ログの短縮
+
+- cloud_backlog_pool.CloudBacklogPool._decide で、保存済み投稿ワーカー（context_only=False）の増員計算にのみ直近300秒のメモリ標本最小値を使うようにした（患者コンテキスト側は従来の1標本を維持）。
+- cloud_backlog.worker の cloud_worker_started イベントを source_digest（mcs_util.payload_hash）と source_count に短縮した。
+- 根拠: mcs/llm/cloud_backlog_pool.py、mcs/llm/cloud_backlog.py、docs/guides/CLOUD_LLM.md
+
+#### ログ保存ヘルパーで1回の読取りに含まれる完成行をまとめて確定し不要な初期importを遅延化
+
+- PipeCapture._drain で 1回の read の最後の改行までをまとめて _emit し、SpooledTemporaryFile の上限を 2*BLOCK にして通常行の連続で一時ファイルへ退避しないようにした。
+- select・subprocess の import を exec_logged 内へ移し、一時ファイル名生成を os.urandom(16).hex() へ置き換えた。
+- 確定失敗時は同じ塊に含まれる行がまとめて失われ、close() が失敗を返す（従来の行単位失敗と同じく子の実行は止めない）。
+- 根拠: mcs/core/run_log.py
+
+#### クラウド抽出の候補選択で費用集計を毎回作り直さないように変更
+
+- extract_llm_selection._select_pending_impl の resolve_runtime_profile 呼出しから一時 ledger を外し、契約の組立てだけを行うようにした。
+- 予算・停止・回路の判定は既存の backlog_turn・_prepare_jobs・送信直前の判定で引き続き行う。
+- 根拠: mcs/extract/llm/extract_llm_selection.py
+
+#### クラウド2回目抽出の終了確認をプロセスごとに5分間隔へ間引くように変更
+
+- extract_llm_store._end_withdrawn_cloud_attempts_impl を追加し、設定確認・ロック取得・期限内完了がすべて成立したときだけ完了印を返すようにした。
+- extract_llm_runner._collect_stale で ledger ごとの前回確認時刻を保持し、300秒以内は再走査をスキップするようにした。
+- 新しいクラウド試行の記録が増えたときは前回確認時刻を外し、その ledger の次のパスで終了確認を行うようにした。
+- 根拠: mcs/extract/llm/extract_llm_runner.py、mcs/extract/llm/extract_llm_store.py
+
+#### 在宅台帳の仕様書とdocstringの記述を現行の実装へ合わせるように変更
+
+- 候補の採用済み状態を現行コードと同じ adopted と表記した。
+- 段階Bへ広げる方針と実際の移行時期の判断を分けて記述した。
+- homecare_registry.py のdocstringが参照するissueを現行の追跡先へ合わせた。
+- 根拠: docs/specs/homecare-local-inference.md、docs/specs/homecare-patient-unit.md、mcs/homecare/core/homecare_registry.py
+
+#### 患者一覧の集計がないときのスナップショット作成を短縮
+
+- 集計が0件でも返信件数の表を空の状態で作り直し、古い件数を残しません。
+- 集計がある場合は従来どおり、設定と集計の有効期限を確かめます。
+- 根拠: mcs/patients/snapshot_read_model.py、tests/patients/test_patient_list_stats.py
+
+#### 長期間読み取れない部屋を自動でアーカイブ
+
+- 確認待ち（15回のペア観測で一覧なしが続いた部屋）の記録時刻から3日経過し、なお一覧に戻らない部屋を、収集のペアウォークの終わりにアーカイブする。
+- アーカイブは部屋のローカルな判断であり、患者の氏名・カルテ紐付け・最終確認時刻などの属性は一切書き換えない。カルテ側でアーカイブされた場合の従来の経路と同じく、最終の履歴照合ジョブを同じ commit で予約する。
+- 部屋の削除（404）と権限の喪失（403）のどちらで一覧から外れた場合も対象になる。一時的な通信障害（429・5xx）では確認待ちに進まないため対象にならない。
+- アーカイブされた部屋は確認待ちの一覧と警告から外れ、アーカイブ済みとして表示される。
+- 確認待ちの記録はペア観測で最後に確認した失敗の種類（403 の forbidden・404 の http_error）を保持する。確認待ちの間、チップの表示は「MCSが部屋から外された可能性・再招待の確認を」（403）と「部屋が削除された可能性・参加状況の確認を」（404）に分かれ、種類の残っていない従来の記録は従来の汎用表示のまま。
+- アーカイブのたびに部屋ごとの出来事が台帳に1件記録され、管理者へのシステム通知が1回届く。通知の文面は 403 なら再招待を、404 なら部屋の再作成と紐付け直しを案内する。通知は外部へ転送され得るため利用者の氏名は含めず、対象はケアボードのアーカイブ表示で確認する。復帰後に再度アーカイブされた場合は再度通知される。
+- 根拠: mcs/ingest/frontier_retry.py、mcs/ingest/run_check.py、mcs/ingest/health_report.py、mcs/core/ledger.py、mcs/views/local_chat_view.py、mcs/ops/local_chat/local_chat_notifications.py、tests/ingest/test_walk_tick_cap.py、tests/ingest/test_job_discovery_archive.py、tests/views/test_chat_freshness.py、tests/homecare/test_homecare_notification_sync.py
+
+#### ロックファイルの初回作成が重なったときの誤った「確認できません」を修正
+
+- macOS では open(O_CREAT) が同じファイルの初回作成と同時に重なると、ごく稀に ENOENT を返すことを確認し、safe_io.open_lock_file と llm_operation.open_model_lock で即時の再試行（最大4回）を行うようにした。
+- 再試行後は従来どおり flock で直列化され、後続側は llm_operation_busy または実行中扱いになる。ロックの所有者検査・NOFOLLOW・0600 の条件は変わらない。
+- 根拠: mcs/core/safe_io.py、mcs/llm/transport/llm_operation.py
+
+#### スマートフォンで実績報告の下書きが画面の外へはみ出す問題を修正
+
+- システムの状態を示す画面でも、「運用構成を確認・変更するコマンド」を同じように折り返します。
+- 集計の内容と、写し取る下書きの文は変わりません。
+- 根拠: mcs/views/local_chat/homecare.css、mcs/views/local_chat/office_status.js
+
+#### ケアボードの患者コンテキスト表示で未使用のケア出来事集計を省略
+
+- local_chat_view.read の context 分岐で、require_project と patient_channels.view_projects による権限確認後に load_config() を取得し、patient_context_view.evidence → background(ev, care=None) → role_order(..., None) を直接組み立てるよう変更。
+- care_events を呼ばずに allergies 先頭・固定カテゴリ順および返却JSON全フィールドの完全一致を検証するテストを追加。
+- 根拠: mcs/views/local_chat_view.py、tests/views/test_local_chat_context_no_care_events.py
+
+#### 通知カードの定期点検で新規描画 spec を二重書き出ししないように修正
+
+- sweep の未公開 render 監視で、同じ sweep 内で issue_render が追加済みの delivery_id を除外し、publish_file の重複呼び出しをなくした。
+- 合成台帳で配信済みカード2枚を更新した sweep 実測では、publish_file の呼び出し回数が4回から2回になり、未公開の古い描画1件を混ぜた場合も3回（新規2件＋未公開1件）で重複なく書き出されることを確認した。
+- 根拠: mcs/notify/notify_card_maintenance.py、tests/notify/test_sweep_spec_publish_dedupe.py
+
+#### 日次サマリー作成時の緊急度判定の重複計算を解消
+
+- notify_morning_brief.snapshot() に計算済みの rows・urgent を受け取る任意引数を追加した。
+- notify_digest.build() が内部で snapshot() を生成するときだけ計算済みの rows・urgent を渡し、単独呼び出しや外部 snapshot_data 指定時の挙動は維持した。
+- 根拠: mcs/notify/notify_digest.py、mcs/notify/notify_morning_brief.py
+
+#### 受信箱同期でのLoop候補の読み込み範囲と不要なスレッド再構築を削減
+
+- followup_items._desired の loop_candidate 取得を、内側で artifact_id のみ最新500件に絞り外側で ORDER BY artifact_id DESC を指定するクエリへ変更し、500件を超える古い候補の content/meta 読み出しと一時B-treeソートを避けるようにした。
+- request_loops._loop_source_state で invalidated・policy_fingerprint・origin.revision を先に判定し、現行でないと確定した候補では semantic_store.thread_bundle の呼び出しを省略するようにした。
+- 合成台帳（loop_candidate 6,000件、最新500件に無効化・旧方針・旧リビジョン等を混在）での followup_items.sync 実測では、SQLite ステップ数が 1,048,400→510,900（-51.3%）、SQL回数が 7,082→5,182（-26.8%）、thread_bundle 呼出し回数が 495→95（-80.8%）に減少した。
+- 根拠: mcs/views/followup_items.py、mcs/ops/commands/request_loops.py
+
+#### 対応待ち集計のメタデータ読取りをバッチ化
+
+- followup_queue.own_unreacted_rows と addressed_unanswered_rows で message_observations.capture_page を900件単位でバッチ呼出しするよう変更した。
+- followup_queue.response_state で取得済みメタデータと解決済み self_id を message_observations.response_observation へ直接渡せるようにし、重複読取りを省いた。
+- followup_queue.self_reaction_counts の初回クエリに content・checked_at・last_error を含め、ループ内の再クエリを廃止して decode_metadata を直接呼ぶようにした。
+- 根拠: mcs/views/followup_queue.py、tests/views/test_followup_queue.py
+
+#### 期間予定チェックのデータベース読取りを一括化
+
+- 深夜跨ぎ予定の翌日照合を維持するため、職員予定と会議は対象期間に翌日1日を加えた範囲（[start, end + 1日]）を一括取得する。
+- 日別訪問件数（planned_count）は対象患者フィルタ前の全予定訪問からメモリ上で集計し、フィルタ指定時も職員の全予定件数を維持する。
+- 定期系列の未生成日判定（pending_dates）は例外日・cancelled を含む既存訪問・移動済み訪問（version が 2 以上の visit.create 監査記録）を一括取得し、従来の単発判定と厳密に一致させる。
+- 合成1ヶ月データ（職員10名・患者40名・訪問200件規模）で、homecare_checks.run の SQL 実行回数が全体で 1,451回→43回（-97.0%）、SQLite ステップ数が 48,012→20,073（-58.2%）に減少した。
+- 根拠: mcs/homecare/core/homecare_checks.py、mcs/homecare/core/homecare_availability.py、mcs/homecare/core/homecare_preferences.py、mcs/homecare/core/homecare_schedule.py、mcs/homecare/core/homecare_series.py
+
+#### スタンプ再取得の対象選定クエリを高速化
+
+- metadata_watch_targets で未確認の配信済みカード集合（unacked_cards）を MATERIALIZED CTE として1回だけ抽出し、行ごとの相関 EXISTS を解消した。
+- 直近30日以内に活動がある非アーカイブ患者のスレッドと優先スレッド集合へ候補を事前限定し、スレッド最新日時と対象投稿の走査範囲を削減した（合成台帳3,000件・カード100枚での SQLite ステップ数が 6,150,566 から 368,994 へ減少）。
+- 根拠: mcs/core/ledger/message_observations.py、tests/core/test_metadata_watch.py
+
+#### 朝ブリーフ集計のメタデータ読取りをバッチ化
+
+- notify_morning_brief.snapshot で非アーカイブ投稿のリアクション状態取得を get_message_metadata の1件ずつ読取りから followup_queue._capture_metadata（900件チャンク分割）による一括取得へ置き換えた。
+- message_metadata テーブル不在時のフォールバック挙動とスナップショット返却形式を維持した。
+- 根拠: mcs/notify/notify_morning_brief.py、tests/notify/test_morning_brief_batch_metadata.py
+
+#### 添付OCRの開始ロック待ち上限を収集1回分に拡大
+
+- mcs/ops/mcs_ocr.py の START_WAIT_S を 50 秒から run_stage_budget.RUN_DEADLINE_S（480秒）へ変更し、全体（待ち480秒＋処理900秒）が CRON_TIMEOUT_S（3600秒）に収まる構成とした。
+- DRAIN_BUDGET_S に基づく deadline と work_deadline の算出を台帳オープン後へ移し、ロック待ち時間で処理枠が削られないようにした。
+- ロック待ち後に live_config の場合は load_config() と enabled / config_error を再検証し、待ち時間中の設定無効化・設定不正が台帳オープンや _drain（_reconcile_terminal_cloud_loss を含む）の前に反映されるようにした。
+- 合成時計と一時フォルダーによる模擬計測で、run.lock を237秒・480秒保持した場合の writer_busy 回数が変更前の4回・8回からともに0回（1回目の起動で取得、処理枠840.0秒を維持）へ減ることを確認した。
+- 根拠: mcs/ops/mcs_ocr.py、tests/ops/test_mcs_ocr_entry.py
+
+#### 通知スプール復旧点検で正常行への不要な更新を省略
+
+- notify_spool.recover の初期クエリを delivery_id・transport・state・spec_published に絞り、spec_json はファイルが欠損している行だけ状態条件付きで後から読み取るようにした。
+- ファイルが存在し spec_published=1 の行は更新対象から外し、更新対象が空のときは BEGIN IMMEDIATE による書込みトランザクション自体を省略する。
+- 根拠: mcs/notify/notify_spool.py、tests/notify/test_spool_recover_cadence.py
+
+#### 公開スナップショット上で care_events の読取りを世代・設定ごとに再利用
+
+- generation_store に公開スナップショット向け TTL 付き有界キャッシュ補助（projection_generation / projection_key / reuse_projection）を集約し、evidence と care_events で共通化。
+- care_events は evidence とは別のバケットタグ（patient_context_care_events）で保持し、最大16人の上限枠が互いに干渉しないように分離。
+- 保存時と返却時の deepcopy により呼び出し元の変更がキャッシュに影響しないことを維持。
+- 合成スナップショット（検証済みイベント2件）で care_events を4回連続呼出しした計測では、care_event_sources.collect が 4 回から 1 回、SQL 実行回数が 303 回から 91 回へ減少。
+- 根拠: mcs/views/generation_store.py、mcs/views/patient_context_view.py、mcs/views/patient_timeline_view.py
+
+#### ロールアップ署名計算で32KB以下の列をSQL内インライン取得に最適化
+
+- _extraction_source_signature・_publication_source_signature・_body_source_fingerprintで32,768バイト以下の列はCAST(col AS BLOB)でインライン取得し、長さ検証と厳格UTF-8検証を共通補助関数で行う。
+- 32,768バイトを超える列は従来どおりblobopenで分割読み込みし、blobopen未対応接続でのfail-closed契約を維持する。
+- _extraction_source_signatureをartifact_id先並べ＋バッチ引きの2段構成にし、ORDER BYの一時B-treeに本文を載せないようにした。
+- 根拠: mcs/patients/rollup_source_signature.py
+
+#### 患者ロールアップの設定一致確認で本文の重複JSON解析を解消
+
+- rollup_coverage.content_fingerprint と _content_identity に解析済み dict をそのまま受け取る parsed=True 経路を追加し、元の dict を変更せずに generated_at のみを除いて正規化書き出しを行うようにした。
+- rollup_scan._config_current で meta の軽い条件（generated_at・content_fingerprint 型・config_generation）を先に判定し、不一致時は本文の strict_json 解析を省くようにした。
+- scan_dirty_projects の shared 辞書に config_generation(cfg) を _config_current の try 内で遅延キャッシュし、不正な設定時の False 返却契約を維持したまま再計算を省いた。
+- 根拠: mcs/patients/rollup_coverage.py、mcs/patients/rollup_scan.py
+
+#### 患者ロールアップのページ抽出読取りを1回のクエリに統合
+
+- ページ内の重複を除いた message_id 集合から messages・artifacts へ順に結合して抽出本文と artifact_id を一度に取得する内部関数を追加した。
+- _rollup_source_pages の通常経路で同一スナップショット上の2重クエリを廃止した。既存の _current_extraction_page と _clinical_artifact_refs の引数・戻り値は維持している。
+- 根拠: mcs/patients/rollup_source_pages.py
+
+#### 通知カードの閲覧操作後に不要な全カード点検を省略
+
+- notify_action_tokens.py に書込みを伴わない閲覧結果の集合 VIEW_RESULT_ACTIONS を定義する。
+- drain_int_commands で op='notification' かつ outcome='applied' の閲覧結果または modal 表示のみの場合は cmd_int_sweep を立てない。
+- ack・assign・task_status・page・stamp_press・refresh・人のコマンド・outcome='rejected' では従来どおり点検を実行する。
+- 根拠: mcs/notify/notify_action_tokens.py、mcs/notify/notify_cmds.py
+
+#### 期限リマインドの定期確認で不要な書き込みロック取得を回避
+
+- notification_task_reminders の baseline 行は一度記録されると削除されないため、トランザクション外の read-only SELECT で存在確認してから不在時のみ BEGIN IMMEDIATE 内で再確認・登録する double-checked locking に変更した。
+- 通知時間帯内のリマインド対象検索も、トランザクション外の read-only SELECT 1 ... LIMIT 1 で対象0件なら即座に 0 を返し、対象があるときだけ BEGIN IMMEDIATE 内で対象取得と outbox 登録を行うようにした。
+- 合成一時台帳での実測では、baseline 済み・夜間の BEGIN IMMEDIATE 回数が 1 回から 0 回（SQL 3 文→1 文）、baseline 済み・日中・対象 0 件が 2 回から 0 回（SQL 6 文→2 文）、baseline 済み・日中・対象 2 件が 2 回から 1 回（SQL 12 文→11 文）に減少した。
+- 根拠: mcs/notify/notify_card_maintenance.py、tests/notify/test_task_reminders_readonly_probe.py
+
+#### 意味解析の承認が内部の進捗名で必要になる誤判定を修正
+
+- extract_llm_store の _withdrawn_attempt_scan_key を小文字の内部名にし、候補指紋が読む宣言的な定数から外した。
+- extract_llm_runner は同じ内部名を使い、終了確認の間隔や再確認の条件は変えない。
+- 根拠: mcs/extract/llm/extract_llm_runner.py、mcs/extract/llm/extract_llm_store.py
+
+#### 体験版にアイコン画像を同梱し、配布確認が止まる問題を修正
+
+- 案内文書（NOTICE.txt）などのHTMLではない画面を開くと、ブラウザーは決まりで /favicon.ico を求めます。体験版はアイコン画像を配布していなかったため、その要求だけが見つからない返信になり、配布したファイル以外のやり取りがないことを確かめる公開前確認が失敗していました。
+- 体験版のアイコン（demo.svg）と同じ図柄を、ビルド時に依存なしで描いた画像として favicon.ico に同梱します。ブラウザーが求める標準のICO形式で、外部の画像ツールは使いません。
+- 確認の失敗時には、どの要求が原因か分かるように、名前・方法・応答の状態をあわせて記録するようにしました。要求のアドレスそのものは従来どおり記録しません。
+- ICO画像の型は、Cloudflareが実際に配信する登録済みの型（image/vnd.microsoft.icon）に合わせます。生成時の期待と配信の実態が違うと、公開前の内容照合がこのファイルだけで失敗しました。
+- 根拠: scripts/development/careboard_demo/
+
+#### スタンプ送信者の登録が混雑時に失敗する問題を修正
+
+- 従来は保存処理が書込みロックを1秒だけ待ち、取れなければ失敗していました。常駐の収集・解析がロックを使い合うため、混雑時は短い待機では間に合いませんでした。
+- 依頼や通知レベルの変更と同じく、コマンドを待ち行列に入れて収集側の処理に委ね、画面は処理結果の記録を確認する方式に変えました。
+- 保存時の検査（管理者の確認・対象職員の状態・設定の版）は従来どおり受付時に行い、適用時にも設定の版が再検査されます。ほかの設定変更と重なった場合は従来どおり「別の変更がありました」と表示されます。
+- あわせて、患者の部屋を持たないコマンド（設定の変更・日次の締めなど）の処理結果を api/ops/receipt が常に拒否していた問題を修正しました。この修正の保存結果確認はこの照会に依存するため、事業所全体に関わるコマンドの結果は、閲覧範囲に制限のない管理者だけが照会できるかたちにしました。
+- 根拠: mcs/ops/local_chat/local_chat_stamp_operators.py、mcs/views/local_chat/settings.js、mcs/ops/local_chat/local_chat_requests.py
+
+#### 地図の保存範囲外が分かるように案内
+
+- 地図の背景を返す応答に、表示範囲が保存済みの円内か、一部だけ外れるか、外側かを示す区分を追加する。
+- 応答には、操作している職員が地図を取得できる管理者かどうかも含め、案内文を権限に合わせる。
+- 表示範囲や利用者の操作履歴は台帳へ保存せず、外部通信は従来どおり管理者の明示操作だけで始める。
+- 根拠: mcs/homecare/core/homecare_map_graph.py、mcs/homecare/core/homecare_map_files.py、mcs/homecare/core/homecare_visit_map.py、mcs/views/local_chat/visit_map.js、tests/homecare/test_homecare_map_downloads.py、tests/views/local_chat_dom/suites/facilities.js
+
+#### 体験版を Cloudflare で公開開始
+
+- 配るのは静的ファイルだけです。動的なWorker、データベース、追加のログや分析は使いません。
+- 公開した版は v1.5.1 です。配信した全ファイルの内容と画面操作を公開先のURLで確認してから公開を完了しています。
+- 今後は正式版が公開されるたびに、差分を検査してから自動で公開します。問題があれば直前の正常な版へ戻します。
+- 根拠: scripts/development/careboard_demo/cloudflare/
+
+#### baseが進んだPRでも体験版の検査を始められるように修正
+
+- pull requestの統合候補は2つの親を持ち、PRのheadが第2親であることは変わらず確かめる。
+- base側が進んでイベント情報と一致しなくなった場合や、依存関係のあるPRの仮想的な統合でも、その統合候補に記録された第1親を比較元に使い、この候補で実際に変わったファイルだけを選ぶ。
+- 比較に必要な履歴が浅い取得で足りない場合は、これまでどおり範囲を推測せず広い検査に戻す。
+- 根拠: scripts/development/careboard_demo/ci_diff.py、tests/meta/test_careboard_ci_diff.py
 
 </details>

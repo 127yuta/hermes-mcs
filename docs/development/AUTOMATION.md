@@ -72,6 +72,8 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 ## マージ判定ゲート（`merge-gate`）
 
 `agent-control.yml` の `gate` job が CI 完了のたびに、PR の現在の head に `merge-gate` の commit status を出します。
+CI・レビュー通知の完了と `workflow_dispatch` では、その head の PR だけを判定します。PR の作成・push・ラベルなどのイベントでは、main 向けの開いた PR をすべて判定し直し、取りこぼした判定もここで補います。
+`gate` が API エラーなどで失敗した head の `merge-gate` は、次に PR のイベントが起きるまで前の結果のままです。急ぐときは `workflow_dispatch` にその head を指定して判定し直します。
 古い CI の整理に失敗しても判定と自動再実行は続け、失敗は最後の手順で job の失敗として残します。
 判定は `ci/agent_control.py` が行い、main 側の定義だけを使います。
 
@@ -497,7 +499,7 @@ Issue #121 には、Settings → Actions → Policies で `allow-pull-request-ta
 対象は `agent-control.yml` と `labeler.yml` で、作成時の許可イベントは `pull_request_target`・`workflow_run`・`issues` です。現在の `agent-control.yml` には `workflow_dispatch` の許可も必要です。
 `pull_request_target` の許可がないと、PR 更新時の `merge-gate` の「実行待ち」表示と PR ラベルの自動付与が止まります。対象や起動イベントを変えたら、この設定も見直してください。
 
-ケアボード体験版の自動公開には、environment `careboard-public` と変数 `CAREBOARD_PUBLIC` を使います。設定・停止・復旧の方法は[体験版の公開と復旧](../../scripts/development/careboard_demo/cloudflare/README.md)にあります。
+まちそい体験版の自動公開には、environment `careboard-public` と変数 `CAREBOARD_PUBLIC` を使います。設定・停止・復旧の方法は[体験版の公開と復旧](../../scripts/development/careboard_demo/cloudflare/README.md)にあります。
 
 `main-sync` の取り込みに使う `SYNC_PUSH_TOKEN` は次の手順で設定します。トークンは所有者が GitHub の Settings → Developer settings → Fine-grained tokens で作り、
 対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。

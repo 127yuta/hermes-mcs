@@ -2166,6 +2166,26 @@ async function checkOldReportEntryStepsAside() {
     const before = await shown();
     assert.ok(button(before, "＋ 報告を作る"));
     before.remove();
+    const current = sandbox.careScopeGuard();
+    current.workTarget = {patient: 3, visit: 11, created: 125, section: "reports", current};
+    const draft = {patient_id: 3, visit_id: 11, visit_created_at: 125, visit_date: "2026-12-10", start_time: "11:00",
+      report_id: 31, record_id: 22, recipient_kind: "physician", created_at: 140, version: 1, status: "draft"};
+    const reports = [{...draft, visit_id: 12, report_id: 34}, {...draft, report_id: 33, visit_created_at: 124},
+      {...draft, report_id: 32, status: "confirmed", provided_on: "2026-12-12"}, draft];
+    const {node} = sandbox.pharmacyReports(3, current, async () => ({records: []}),
+      async () => ({reports, kinds: {physician: "医師"}}));
+    document.body.append(node);
+    await node.registerReady;
+    const selected = node.querySelector(".pharmacy-selected");
+    assert.match(content(selected), /この訪問の報告 2件/);
+    assert.match(content(selected), /提供を記録済み/);
+    assert.match(content(selected), /下書き/);
+    assert.doesNotMatch(content(selected), /報告 3[34]/);
+    assert.equal(node.querySelectorAll(".report-entry").length, 4);
+    button(node, "＋ 報告を作る").click();
+    await settle();
+    assert.ok(button(node, "訪問記録を開く"));
+    node.remove();
     run(`hc.meta = Object.assign({}, hc.meta, {documents: {"pharmacy.visit_report": [1]}})`);
     const saved = run(`documentKinds["pharmacy.visit_report"].open`);
     run(`documentKinds["pharmacy.visit_report"].open = () => el("p", "合成")`);
@@ -3156,20 +3176,25 @@ async function checkVisitReportRecordLink() {
     sandbox.patientDocuments = () => ({node: document.createElement("section")});
     sandbox.pharmacyChartCopy = () => document.createElement("section");
     try {
-      for (const [visit, state, opens] of [[40, "confirmed", true], [41, "confirmed", false], [40, "draft", false]]) {
-        const entry = run("pharmacyRecordEntry")({...data, status: state}, {}, () => {});
+      const selection = {patient: 3, visit: 40, created: 125, current: () => true};
+      for (const [visit, state, opens, workTarget, found = true] of [
+        [40, "confirmed", true], [41, "confirmed", false], [40, "draft", false],
+        [40, "confirmed", true, selection], [40, "confirmed", false, {...selection, created: 126}, false],
+        [41, "confirmed", false, {...selection, visit: 41}, false],
+      ]) {
+        const entry = run("pharmacyRecordEntry")({...data, status: state, visit_created_at: 125}, {}, () => {});
         const card = run("registerCard")("訪問の記録", [entry], Promise.resolve());
         card.dataset.registerSection = "records";
         hc.page = run("el")("div", null, "hc-register", card);
         document.body.append(hc.page);
         run("openRegisterSearchHit")({source: "records", patient_id: 3, record_id: 70}, "records",
-          {caption: "この訪問の記録", documentsForVisit: visit});
+          {caption: "この訪問の記録", documentsForVisit: visit, workTarget});
         const options = h.screens.at(-1)[2];
         assert.equal(options.section, "records");
         card.querySelector("h3").focus();
         await options.onShown("edit");
-        assert.equal(entry.open, true);
-        assert.match(content(card), /この訪問の記録/);
+        assert.equal(Boolean(entry.open), found);
+        assert.match(content(card), found ? /この訪問の記録/ : /現在の一覧で確認できませんでした/);
         await entry.ontoggle();
         assert.deepEqual(visits.splice(0), opens ? [[3, 40]] : []);
         hc.page.remove();

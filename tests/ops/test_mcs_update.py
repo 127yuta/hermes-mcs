@@ -129,19 +129,6 @@ def test_post_merge_leaves_an_omitted_cloud_mode_unwritten(updater, monkeypatch)
     assert sorted(path.name for path in home.glob("config.json*")) == ["config.json"]
 
 
-def test_repo_fixture_clones_main_with_master_default(tmp_path, monkeypatch):
-    """Fixture HEAD must be valid independently of the host Git default."""
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "init.defaultBranch")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "master")
-    repo, bare = _make_repo(tmp_path)
-    assert _git(bare, "symbolic-ref", "HEAD").stdout.strip() == "refs/heads/main"
-    assert _git(repo, "branch", "--show-current").stdout.strip() == "main"
-    assert (_git(repo, "rev-parse", "HEAD").stdout
-            == _git(repo, "rev-parse", "v1.1.0^{commit}").stdout)
-    assert (repo / "f.txt").read_text() == "two"
-
-
 def test_standalone_precheck_does_not_require_hermes(updater, monkeypatch):
     monkeypatch.setattr(updater, "_tree_clean", lambda: True)
     monkeypatch.setattr(update_apply, '_tree_clean', updater._tree_clean)
@@ -249,12 +236,19 @@ def test_remote_tag_sha_annotated_and_lightweight(updater, tmp_path):
 
 
 def test_detect_latest_semver_max(updater, tmp_path, monkeypatch):
-    repo, _ = _make_repo(tmp_path)
+    # The release on main resolves to the checked-out commit even if Git defaults to master.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "init.defaultBranch")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "master")
+    repo, bare = _make_repo(tmp_path)
     publish_releases(monkeypatch, "v1.0.0", "v1.1.0")
-    mcs_update.REPO = str(repo)
-    tag, sha = update_discovery.detect_latest(checkout=mcs_update.REPO, environment=mcs_update.os.environ)
+    tag, sha = update_discovery.detect_latest(checkout=str(repo), environment=os.environ)
     assert tag == "v1.1.0"
-    assert len(sha) == 40
+    assert _git(bare, "symbolic-ref", "HEAD").stdout.strip() == "refs/heads/main"
+    assert _git(repo, "branch", "--show-current").stdout.strip() == "main"
+    assert sha == _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert sha == _git(repo, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
+    assert (repo / "f.txt").read_text() == "two"
 
 
 def test_malformed_approval_cannot_break_queue_or_veto_valid_apply(updater, tmp_path):

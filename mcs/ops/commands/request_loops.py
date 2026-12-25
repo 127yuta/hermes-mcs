@@ -154,7 +154,7 @@ def _link_items(db, pid, request_id, loop_id, loop_ids=None):
           THEN json_extract(a.content,'$.loop_artifact_id') END=?)
         AND (? IS NULL OR CASE WHEN json_valid(a.content)
           THEN json_extract(a.content,'$.loop_artifact_id') END IN (SELECT value FROM json_each(?)))
-      ORDER BY a.artifact_id DESC
+      ORDER BY +a.artifact_id DESC
     """, (pid, request_id, request_id, loop_id, loop_id, *(
         (None, None) if loop_ids is None else (json.dumps(sorted(loop_ids)),) * 2)))
     for row in rows:
@@ -238,7 +238,7 @@ def _effective_loop_state(db, r, state, policy, relation_limit,
             "json_extract(content,'$.loop_artifact_id')=? OR "
             "(json_extract(content,'$.loop_artifact_id') IS NULL AND "
             "json_extract(content,'$.loop_origin_id')=?) ELSE 0 END "
-            "ORDER BY artifact_id DESC",
+            "ORDER BY +artifact_id DESC",
             (pid, r["artifact_id"], r["message_id"]))
     for e in event_rows:
         try:
@@ -360,7 +360,19 @@ def effective_loop_states(db, candidate_rows, *, policy=None, bundles=None,
     """Evaluate candidates with one history query per project, sharing source guards."""
     policy = latest_policy(db) if policy is None else policy
     bundles = {} if bundles is None else bundles
+    candidate_rows = list(candidate_rows)     # callers may pass a cursor; it is read more than once
     states, sources, projects = {}, {}, {}
+    mids = list(dict.fromkeys(
+        r["message_id"] for r in candidate_rows if r["message_id"] is not None))
+    for off in range(0, len(mids), 400):
+        chunk = mids[off:off + 400]
+        marks = ",".join("?" for _ in chunk)
+        for row in db.execute(
+                "SELECT project_id,message_id,content_hash,COALESCE(parent_id,message_id) root "
+                f"FROM messages WHERE project_id IS NOT NULL AND message_id IN ({marks})", chunk):
+            sources[(row["project_id"], row["message_id"])] = row
+    for row in candidate_rows:
+        sources.setdefault((row["project_id"], row["message_id"]), None)
     for row in candidate_rows:
         state = _loop_source_state(db, row, policy, bundles, sources)
         if state is None or (eligible_only and not state[0]["adoption_eligible"]):
@@ -387,7 +399,7 @@ def effective_loop_states(db, candidate_rows, *, policy=None, bundles=None,
                 "json_extract(content,'$.loop_artifact_id') IN (SELECT value FROM json_each(?)) OR "
                 "(kind='loop_event' AND json_extract(content,'$.loop_artifact_id') IS NULL AND "
                 "json_extract(content,'$.loop_origin_id') IN (SELECT value FROM json_each(?))) ELSE 0 END "
-                "ORDER BY artifact_id DESC", (pid, json.dumps(sorted(ids)), json.dumps(list(origins)))):
+                "ORDER BY +artifact_id DESC", (pid, json.dumps(sorted(ids)), json.dumps(list(origins)))):
             targets = ([record["loop_id"]] if record["loop_id"] in ids else
                        origins.get(record["origin_id"], []) if record["loop_id"] is None else [])
             collection = events if record["kind"] == "loop_event" else rejections

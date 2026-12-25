@@ -1,4 +1,4 @@
-"""ケアボードの巡回確認操作（preview・confirm）を認証済み職員だけに提供する。"""
+"""まちそいの巡回確認操作（preview・confirm）を認証済み職員だけに提供する。"""
 import json
 import math
 from pathlib import Path

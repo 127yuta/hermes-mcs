@@ -78,7 +78,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
   仕様とコード（`mcs/llm/admission/llm_slot_schedule.py`・`mcs/core/scheduled_jobs.py`・`mcs/extract/`・`mcs/semantic/`）で確かめる。
 - flat import を維持する。`mcs/` 直下の import モジュールは `_mcs_path.py` だけ。同名モジュールの重複は `_mcs_path` が起動時に止めるが、直下の旧ファイルはこの検査の対象外なので配備時に残さない。
 - `ci/gates.py` の docstring_summary・no_eval_import・repo_layout が docstring・eval の import・ディレクトリ構成を検査する。第一層ディレクトリを足すときは `deployment/` のパス表記も更新する。
-- 標準の画面はケアボード。推奨の構成は、このMacで動くケアボードを使う MCS 単独（standalone）で、Hermes 連携は新規導入では推奨しない（導入済みの利用者が続ける選択肢として残す）。README はケアボードの実画面を先頭にし、外部通知の画面例はサービスごとに折りたたむ。外部通知を使う場合は Slack を推奨し、Discord・LINE WORKS は非推奨とする（既存利用は対応する選択肢として残す）。
+- 標準の画面はまちそい。推奨の構成は、このMacで動くまちそいを使う MCS 単独（standalone）で、Hermes 連携は新規導入では推奨しない（導入済みの利用者が続ける選択肢として残す）。README はまちそいの実画面を先頭にし、外部通知の画面例はサービスごとに折りたたむ。外部通知を使う場合は Slack を推奨し、Discord・LINE WORKS は非推奨とする（既存利用は対応する選択肢として残す）。
 
 ## 生成物・変更記録・リリース
 

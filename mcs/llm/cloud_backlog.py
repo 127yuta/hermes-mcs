@@ -17,8 +17,8 @@ if __name__ == "__main__":
 
 import cloud_backlog_pool
 from cloud_backlog_codes import (
-    _DEFER_REASONS, _FALLBACK_CODES, _PASS_MS_LIMIT, _REFILL_STOP_CODES, _WAIT_CODES, _context_pass_observation,
-    _context_retry_delay, _exception_observation, _pass_timing_observation)
+    _DEFER_REASONS, _FALLBACK_CODES, _PASS_MS_LIMIT, _REFILL_STOP_CODES, _WAIT_CODES, _context_empty_scan_delay,
+    _context_pass_observation, _exception_observation, _pass_timing_observation)
 from cloud_backlog_locks import _lock, _open_lock_file
 import cloud_send_admission
 
@@ -581,33 +581,69 @@ def _context_worker(ledger, initial, index):
     capacity_checked = float("-inf")
     waiting = {"code": None, "at": 0.0}
     provider_seen = {"provider": None}
+    empty_streak = 0
+    last_cfg_sig = None
     role = None   # this child's ROLE_CLOUD hold; local lanes see the cloud lane served through it
+
+    def _check_continue():
+        """Shared guard for loop head and sleep slices: returns (continue, cfg_sig, unreadable)."""
+        nonlocal capacity_checked
+        if not (owner_alive() and writer_lock.updater_state() == initial and not initial[0]):
+            return False, None, False
+        try:
+            cfg = load_config()
+        except ProviderSettingsUnreadable:
+            _defer(waiting, "provider_settings_unreadable")
+            return True, None, True
+        waiting["code"] = None
+        settings = cloud_inference.resolve_cloud_settings(cfg)
+        _note_provider(provider_seen, settings)
+        # Patient context switched off frees this child's place in the shared target.
+        if (settings["mode"] != "on" or index is not None and index >= settings["max_concurrency"]
+                or not patient_context_refresh.options(cfg)["enabled"]
+                or not extract_llm_resident._context_memory_available()):
+            return False, None, False
+        if index is not None and time.monotonic() - capacity_checked >= 60:
+            capacity_checked = time.monotonic()
+            # Past the share a stored-message window that opened after this child started
+            # leaves it (checked only for a child it can retire).
+            limit = settings["max_concurrency"]
+            if (cloud_backlog_pool.capacity_reduced(index, limit)
+                    or index >= cloud_backlog_pool.context_workers(limit, True)
+                    and cloud_backlog_pool._backlog_open(HOME, cfg, settings, ledger)):
+                _event("cloud_worker_retired", reason="capacity_reduced")
+                return False, None, False
+        sig = (settings["mode"], settings["max_concurrency"], settings.get("provider"),
+               bool(patient_context_refresh.options(cfg)["enabled"]))
+        return True, sig, False
+
+    def _sleep_checked(seconds, cfg_sig):
+        """Sleep in <=10s slices while re-checking exit, memory, capacity and config changes."""
+        until = time.monotonic() + max(0.0, float(seconds))
+        while True:
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                return True
+            time.sleep(min(10.0, remaining))
+            if until - time.monotonic() <= 0:
+                return True
+            keep, new_sig, unreadable = _check_continue()
+            if not keep:
+                return False
+            if not unreadable and cfg_sig is not None and new_sig != cfg_sig:
+                return True
+
     try:
         with local_llm.scheduling_scope(os.path.join(HOME, "data")):
-            while owner_alive() and writer_lock.updater_state() == initial and not initial[0]:
-                try:
-                    cfg = load_config()
-                except ProviderSettingsUnreadable:
-                    # A settings commit in progress: wait here instead of exiting the child.
-                    _defer(waiting, "provider_settings_unreadable")
-                    continue
-                waiting["code"] = None
-                settings = cloud_inference.resolve_cloud_settings(cfg)
-                _note_provider(provider_seen, settings)
-                # Patient context switched off frees this child's place in the shared target.
-                if (settings["mode"] != "on" or index is not None and index >= settings["max_concurrency"]
-                        or not patient_context_refresh.options(cfg)["enabled"]
-                        or not extract_llm_resident._context_memory_available()):
+            while True:
+                keep, cfg_sig, unreadable = _check_continue()
+                if not keep:
                     return
-                if index is not None and time.monotonic() - capacity_checked >= 60:
-                    capacity_checked = time.monotonic()
-                    # Past the share a stored-message window that opened after this child started
-                    # leaves it (checked only for a child it can retire).
-                    limit = settings["max_concurrency"]
-                    if (cloud_backlog_pool.capacity_reduced(index, limit)
-                            or index >= cloud_backlog_pool.context_workers(limit, True) and cloud_backlog_pool._backlog_open(HOME, cfg, settings, ledger)):
-                        _event("cloud_worker_retired", reason="capacity_reduced")
-                        return
+                if unreadable:
+                    continue
+                if last_cfg_sig is not None and cfg_sig != last_cfg_sig:
+                    empty_streak = 0
+                last_cfg_sig = cfg_sig
                 if role is None:
                     # A hold that failed is retried on every pass, so a live child never stays hidden.
                     role = hold_role(HOME, ROLE_CLOUD)
@@ -616,15 +652,21 @@ def _context_worker(ledger, initial, index):
                     result = extract_llm_resident._background_context_refresh(
                         ledger, initial, cloud_worker=True,
                         record_status_enabled=index in (None, 0))
+                pass_s = max(0.0, time.monotonic() - pass_started)
                 record = _context_pass_observation(result)
                 # The whole pass as this child saw it, the time outside the unit included.
-                record["pass_ms"] = min(_PASS_MS_LIMIT, int((time.monotonic() - pass_started) * 1000))
+                record["pass_ms"] = min(_PASS_MS_LIMIT, int(pass_s * 1000))
                 if diagnostic["writer_reason"] != "writer_refusal_unclassified":
                     record.update(writer_reason=diagnostic["writer_reason"], writer_stage=diagnostic["writer_stage"])
                 _event("patient_context_pass", **record)
                 if result.get("run_lock_lost") == "updated":
                     return
-                time.sleep(_context_retry_delay(result))
+                delay, empty_streak = _context_empty_scan_delay(
+                    result, pass_s,
+                    has_completed=getattr(ledger, "__dict__", {}).get("_patient_context_completed") is not None,
+                    consecutive_empty=empty_streak)
+                if not _sleep_checked(delay, cfg_sig):
+                    return
     finally:
         if role is not None:
             os.close(role)

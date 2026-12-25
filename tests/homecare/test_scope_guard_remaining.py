@@ -10,7 +10,6 @@ import homecare_api
 import homecare_catalog
 import homecare_links as links
 import homecare_records as records
-import homecare_store
 import homecare_visits as visits
 import pharmacy_cooperation as cooperation
 import pharmacy_coverages as coverages
@@ -30,8 +29,7 @@ MISSING = 999999  # どの表にもない id
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     inside = records.create(db, "patient", {"name": "合成 中", "kana": "ゴウセイ ナカ", "phone": "0"},
@@ -42,8 +40,7 @@ def world(tmp_path):
                               actor=actor, registry=REGISTRY)["patient_id"]
     links.link(db, inside, 11, actor=actor)
     links.link(db, outside, 12, actor=actor)
-    yield db, actor, inside, outside, unlinked
-    db.close()
+    return db, actor, inside, outside, unlinked
 
 
 def _write(db, op, body, allowed):

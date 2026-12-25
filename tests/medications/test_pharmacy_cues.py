@@ -3,7 +3,8 @@ from time import perf_counter
 
 import pytest
 
-from pharmacy_cues import CUE_CLASSES
+import pharmacy_cues
+from pharmacy_cues import CUE_CLASSES, match_all
 from semantic_facts import MANDATORY_CATEGORIES
 
 
@@ -199,3 +200,23 @@ def test_ascii_lab_abbreviations_do_not_match_inside_other_words(body):
                                   "CrCl45です。", "クレアチニンは合成値です。"])
 def test_standalone_ascii_lab_abbreviations_still_match(body):
     assert CUE_CLASSES["renal_hepatic"].matches(body)
+
+
+def test_match_all_matches_individual_cue_classes_across_boundaries():
+    bodies = [
+        "", "　", None, 123,
+        "残薬は家族のものです。本人の服薬はありません。残薬が3錠あります。不要なのは一包化です。",
+        "昨日は不眠でした。昨日から不眠が続いています。家族が服薬を介助しています。",
+        "家族の残薬を確認しました。本人は一包化でお願いします。Cr 1.2です。create the record.",
+        "本人は飲み込めない状態です。体重を測定します。転倒はありません。副作用が疑われます。",
+    ]
+    for _code, first, second, negative in CASES:
+        bodies.extend((first, second, negative))
+    for body in bodies:
+        expected = {code: spans for code, cue in CUE_CLASSES.items() if (spans := cue.matches(body))}
+        assert list(match_all(body).items()) == list(expected.items())
+
+
+def test_match_all_shares_only_guards_every_class_uses():
+    defaults = {(cue.negation_guard, cue.family_guard, cue.past_guard) for cue in CUE_CLASSES.values()}
+    assert defaults == {(pharmacy_cues._NEGATION, pharmacy_cues._FAMILY, pharmacy_cues._PAST)}

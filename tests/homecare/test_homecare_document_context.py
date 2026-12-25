@@ -43,14 +43,12 @@ CONTRACT = document_contract()
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     pid = records.create(db, "patient", {"name": "合成 花子", "kana": "ゴウセイ ハナコ", "phone": "000-0000-0000"},
                          actor=actor, registry=REGISTRY)["patient_id"]
-    yield db, actor, pid
-    db.close()
+    return db, actor, pid
 
 
 def reject(fn, code):

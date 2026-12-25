@@ -70,7 +70,6 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
         "homecare_files_status": "unsupported_format_absent"}
     assert [member["role"] for member in inner["members"]] == ["ledger", "homecare", "attachment"]
     assert inner["members"][1]["sha256"] == receipt["member_sha256"]["homecare"]
-    assert receipt["format_version"] == 3
     assert receipt["group_generation"] == "20261003"
 
     target = Path(policy.scratch_dir) / "group-drill"

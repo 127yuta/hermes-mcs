@@ -1,4 +1,4 @@
-"""ケアボードの通知への人の操作: 送信結果不明の運用通知の取り下げと、MCS投稿の通知の理由付き却下・誤りの報告。"""
+"""まちそいの通知への人の操作: 送信結果不明の運用通知の取り下げと、MCS投稿の通知の理由付き却下・誤りの報告。"""
 import json
 from pathlib import Path
 import sqlite3
@@ -577,7 +577,7 @@ def _auto_archive_alerts(live_db):
             "dedupe_key": f"sysalert:frontier_auto_archived:{pid}:{at}",
             "title": "【システム】一覧にない部屋をアーカイブしました",
             "summary": (f"長期間MCSの一覧に戻らなかった部屋をアーカイブしました。{guidance}"
-                        "蓄積済みのデータは残っており、対象の利用者はケアボードで「アーカイブ」として表示されています。"
+                        "蓄積済みのデータは残っており、対象の利用者はまちそいで「アーカイブ」として表示されています。"
                         "部屋が一覧に復帰すれば自動的にアーカイブは解除され、収集が再開します。"),
         })
     return alerts
@@ -638,7 +638,7 @@ def collect_system_alerts(server, *, now=None):
                     "code": "tls_renew_failed",
                     "severity": "important",
                     "title": "【システム】HTTPS 証明書の更新に失敗しています",
-                    "summary": "ケアボードの TLS 証明書更新でエラーが続いています。Tailscale と証明書の状態を確認してください。",
+                    "summary": "まちそいの TLS 証明書更新でエラーが続いています。Tailscale と証明書の状態を確認してください。",
                 })
 
     import local_chat_homecare

@@ -491,9 +491,9 @@ def test_aggregate_export_and_read_only_single_source_scan(db, monkeypatch):
     artifact(db, 1, kind="extract_feedback_v1", content={"field": "合成秘密ラベル"})
     original = audit.iter_audit_rows
     calls = []
-    def counted(*args):
+    def counted(*args, **kwargs):
         calls.append(1)
-        yield from original(*args)
+        yield from original(*args, **kwargs)
     monkeypatch.setattr(audit, "iter_audit_rows", counted)
     db.execute("PRAGMA query_only=ON")
     result = stats(db)
@@ -553,6 +553,10 @@ def test_rule_display_context_cannot_hide_a_raw_llm_omission_or_change_its_diges
     after = next(audit.iter_audit_rows(db, scope))
     assert before["classes"] == after["classes"] == {"storage": False}
     assert before["output_digest"] == after["output_digest"]
+    assert before["output_digest"] is not None
+    no_digest = next(audit.iter_audit_rows(db, scope, include_digest=False))
+    assert no_digest["output_digest"] is None
+    assert no_digest["classes"] == before["classes"]
     assert "patient_context" not in after["_document"]
 
 

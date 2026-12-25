@@ -28,13 +28,6 @@ TODAY = date(2026, 12, 20)
 SEEDED = 28  # 0025's 22 and 0030's 6
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 @pytest.fixture(autouse=True)
 def _site_today(monkeypatch):
     """The routes read the site's calendar day: fixed to TODAY, so the synthetic issue dates never age out of the window."""

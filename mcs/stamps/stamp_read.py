@@ -15,20 +15,21 @@ def reaction_actor_targets(db, limit=4, *, now=None):
     """Watched posts whose captured reactions changed since the last
         complete actor fetch, or whose complete set expired; failures back off."""
     now = time.time() if now is None else now
-    # w: roots and replies of threads active in the last 7 days in
-    # active rooms (第2層 watch set) — stamps are pressed on both.
+    # active: threads of active rooms with a post in the last 7 days; their roots
+    # and replies are the 第2層 watch set — stamps are pressed on both.
+    # CROSS JOIN pins the order (recent posts, their threads, metadata), so the
+    # whole history is not scanned whether or not ANALYZE statistics exist.
     return db.execute(f"""
-          SELECT m.message_id,m.project_id FROM messages m
-          JOIN (SELECT m.message_id FROM messages m
-            JOIN patients p ON p.project_id=m.project_id
-            WHERE p.is_archived=0 AND m.body_state IS NOT 'deleted'
-              AND m.posted_at_ts<=?
-              AND (SELECT MAX(x.posted_at_ts) FROM messages x
-                   WHERE x.project_id=m.project_id
-                     AND x.body_state IS NOT 'deleted' AND x.posted_at_ts<=?
-                     AND COALESCE(x.parent_id,x.message_id)=COALESCE(m.parent_id,m.message_id))>=?
-          ) w ON w.message_id=m.message_id
-          JOIN message_metadata md ON md.message_id=m.message_id AND md.source=(
+          WITH active AS MATERIALIZED (
+            SELECT DISTINCT x.project_id,COALESCE(x.parent_id,x.message_id) AS root
+            FROM messages x CROSS JOIN patients p ON p.project_id=x.project_id
+            WHERE p.is_archived=0 AND x.body_state IS NOT 'deleted'
+              AND x.posted_at_ts>=? AND x.posted_at_ts<=?)
+          SELECT m.message_id,m.project_id FROM active
+          CROSS JOIN messages m ON m.project_id=active.project_id
+            AND COALESCE(m.parent_id,m.message_id)=active.root
+            AND m.body_state IS NOT 'deleted' AND m.posted_at_ts<=?
+          CROSS JOIN message_metadata md ON md.message_id=m.message_id AND md.source=(
             SELECT source FROM message_metadata latest
             WHERE latest.message_id=m.message_id AND {only_field_errors_sql("latest.last_error")}
               AND json_valid(latest.content)
@@ -51,7 +52,7 @@ def reaction_actor_targets(db, limit=4, *, now=None):
                            OR json_extract(md.content,'$.reactions.observed_at')>f.complete_at
                         THEN json_extract(md.content,'$.reactions.observed_at') END DESC,
                    f.complete_at,m.message_id DESC LIMIT ?
-        """, (now, now, now - 7*86400, now - METADATA_SHADOW_BACKOFF_S,
+        """, (now - 7*86400, now, now, now - METADATA_SHADOW_BACKOFF_S,
           now - REACTION_ACTORS_TTL_S, limit)).fetchall()
 
 

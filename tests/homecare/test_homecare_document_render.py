@@ -69,7 +69,9 @@ def test_present_values_are_not_missing():
 # ---- 下書きの透かしと状態 ----
 
 def test_draft_carries_the_watermark_and_status():
-    out = sample(draft=True)
+    assert pharmacy_document.document is render.document
+    out = pharmacy_document.document("題", [("項目", "値"), ("空欄", "")], draft=True)
+    assert out["fields"] == [("項目", "値"), ("空欄", "未登録")]
     assert out["watermark"] == "下書き"
     assert '<div class="watermark">下書き</div>' in out["html"]
     assert "（下書き）" in out["html"]
@@ -130,14 +132,3 @@ def test_the_return_shape_is_stable():
     out = sample()
     assert set(out) == {"title", "fields", "watermark", "html"}
     assert out["title"] == "合成の書面"
-
-
-# ---- 互換経路 ----
-
-def test_the_pharmacy_compat_path_is_the_same_function():
-    assert pharmacy_document.document is render.document
-
-
-def test_the_compat_path_renders_identically():
-    fields = [("項目", "値"), ("空欄", "")]
-    assert pharmacy_document.document("題", fields, draft=True)["html"] == render.document("題", fields, draft=True)["html"]

@@ -3,16 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="application-name" content="ケアボード">
-<meta name="apple-mobile-web-app-title" content="ケアボード">
-<title>職員認証 | ケアボード</title>
+<meta name="application-name" content="まちそい">
+<meta name="apple-mobile-web-app-title" content="まちそい">
+<title>職員認証 | まちそい</title>
 <style>
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif; line-height: 1.55; color: #112d3a; background: #f2f7f8; }
 body { margin: 0; overflow-wrap: anywhere; font-size: .9375rem; }
 header { display: flex; align-items: center; gap: .65rem; background: #10313d; color: #fff; padding: .625rem clamp(.875rem,4vw,2rem); font-size: 1rem; font-weight: 700; }
-header svg { width: 1.625rem; height: 1.625rem; }
+header svg { flex: none; width: 1.625rem; height: 1.625rem; }
+header .tagline { font-size: .75rem; font-weight: 400; opacity: .82; }
 main { width: min(29rem,100% - 1.5rem); margin: clamp(.75rem,4vh,2.5rem) auto; padding: clamp(.875rem,4vw,1.5rem); border: 1px solid #cadcdf; background: #fff; border-radius: 14px; }
 h1 { margin: 0 0 .375rem; font-size: 1.25rem; line-height: 1.4; }
 p { margin: 0; color: #415c6c; font-size: .875rem; }
@@ -39,8 +40,19 @@ details p+p { margin-top: .7rem; }
 </head>
 <body>
 <header>
-  <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="white" d="M3 4h7v9h5v6h-5v9H3zM29 4h-7v9h-5v6h5v9h7z"/><path fill="#65e3be" d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z"/></svg>
-  <span>ケアボード</span>
+  <svg viewBox="0 0 256 256" aria-hidden="true">
+    <rect width="256" height="256" rx="52" fill="white"/>
+    <path d="M48 109 L110 51 Q128 34 146 51 L208 109"
+          fill="none" stroke="#102F3C" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M48 142 C48 177 72 199 104 208 Q116 211 128 211
+             Q140 211 152 208 C184 199 208 177 208 142"
+          fill="none" stroke="#006D63" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="128" cy="115" r="16" fill="#102F3C"/>
+    <path d="M97 147 Q128 131 159 147 Q167 151 161 160
+             Q147 180 128 196 Q109 180 95 160 Q89 151 97 147Z"
+          fill="#006D63"/>
+  </svg>
+  <div><span>まちそい</span><br><span class="tagline">一人の暮らしに、まちで寄り添う。</span></div>
 </header>
 <main>
   <h1 id="heading">このブラウザを登録</h1>
@@ -208,7 +220,7 @@ async function resumeSession(said = "", manual = false, retry = true) {
     byId("device-advice").hidden = true;
     byId("heading").textContent = "ログイン済みです";
     intro.textContent = "";
-    passkey.textContent = "ケアボードを開く";
+    passkey.textContent = "まちそいを開く";
     passkey.onclick = () => resumeSession(said, true);
     return;
   }
@@ -461,7 +473,7 @@ async function prepareSetup() {
     intro.textContent = "ログイン状態を確認できません。Tailscaleの接続を確認してください。";
   }
   alternate.hidden = false;
-  alternate.textContent = "ケアボードに戻る";
+  alternate.textContent = "まちそいに戻る";
   alternate.onclick = openWorkspace;
 }
 

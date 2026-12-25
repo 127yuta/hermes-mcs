@@ -83,8 +83,8 @@ function stampHelp(restriction) {
 }
 
 function stampRestriction() {
-  if (!hc.resident) return {cause: "端末用画面", message: "端末用の画面では送信できません。書き込みが有効なケアボードに職員としてログインしてください。"};
-  if (hc.readOnly) return {cause: "閲覧専用", message: "閲覧専用のため、スタンプは書き込み可能なケアボードで送信してください。"};
+  if (!hc.resident) return {cause: "端末用画面", message: "端末用の画面では送信できません。書き込みが有効なまちそいに職員としてログインしてください。"};
+  if (hc.readOnly) return {cause: "閲覧専用", message: "閲覧専用のため、スタンプは書き込み可能なまちそいで送信してください。"};
   if (!hc.user) return {cause: "ログインが必要", message: "スタンプ送信には職員のログインが必要です。"};
   if (hc.stamps === true) return null;
   if (hc.stamps === "config_unreadable") return {cause: "設定を読めません", message: canManageStampOperators() ?
@@ -299,7 +299,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
   const prior = stampByEmoji.get(previous)?.label || "スタンプ";
   const action = !kind ? `「${prior}」を取り消し` :
     previous ? `「${prior}」から「${label}」に変更` : `「${label}」を送信`;
-  const reason = `ケアボードのスタンプ操作：${action}`;
+  const reason = `まちそいのスタンプ操作：${action}`;
   const sameSession = () => hc.user === user && hc.resident && !closingSession;
   const observation = {generation: row.generation_id, expected: kind ? stampKinds[kind][1] : "", at: row.stamps.observed_at};
   const update = (status, message, pending = false, recheck = null, error = null) => {

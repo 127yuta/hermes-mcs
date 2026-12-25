@@ -1030,6 +1030,6 @@ def test_label_events_never_retry_and_ci_completions_are_not_displaced():
     # A CI completion or its dispatch is alone in its group; reviews share the group of their head.
     assert ("group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci'"
             " && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha"
-            " || 'signal' }}") in text
+            " || inputs.sha || 'signal' }}") in text
     retry = next(line for line in text.splitlines() if "ALLOW_INFRA_RETRY:" in line)
     assert "pull_request_target" not in retry

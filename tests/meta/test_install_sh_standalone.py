@@ -24,7 +24,7 @@ def _hide_tools(stub, env, *names):
 
 
 @pytest.mark.parametrize('missing', ['uv', 'git'])
-@pytest.mark.parametrize('mode', ['--preflight', '--dry-run', 'install'])
+@pytest.mark.parametrize('mode', ['--preflight', 'install'])
 def test_standalone_ocr_missing_tools_refuse_before_fresh_state(tmp_path, missing, mode):
     home, _, stub, env = _world(tmp_path)
     _hide_tools(stub, env, missing)

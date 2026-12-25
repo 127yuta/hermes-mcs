@@ -36,7 +36,13 @@ async function readManifest(url) {
   return found;
 }
 
-const unpacked = packed => new Response(packed).body.pipeThrough(new DecompressionStream("gzip"));
+// A Response would first copy the whole download. The stream reads the verified bytes in place.
+const unpacked = packed => new ReadableStream({
+  start(controller) {
+    controller.enqueue(new Uint8Array(packed));
+    controller.close();
+  },
+}).pipeThrough(new DecompressionStream("gzip"));
 
 // Unpack into one buffer of the declared size, which the Pyodide filesystem adopts without a copy.
 async function inflate(packed, size) {
@@ -102,8 +108,9 @@ function mapLoader(py, asset, region) {
   async function load() {
     postMessage({type: "map", state: "loading"});
     try {
-      const packed = await assets.kept(asset);
-      py.FS.writeFile("/demo/map.sqlite", await inflate(packed, region.bytes), {canOwn: true});
+      // Nothing keeps the download once it is unpacked, before Python opens the map.
+      const bytes = await inflate(await assets.kept(asset), region.bytes);
+      py.FS.writeFile("/demo/map.sqlite", bytes, {canOwn: true});
       install(JSON.stringify(region));
       state = "ready";
       postMessage({type: "map", state});
@@ -128,6 +135,7 @@ function serve(py, loadMap) {
   const request = py.runPython("browser.request");
   let waiting = 0;
   return async ({data}) => {
+    if (data?.type === "ping") return void postMessage({type: "pong"});
     if (data?.type === "map") return void loadMap(true);
     if (data?.type !== "request") return;
     const checked = gate.check(data, waiting);

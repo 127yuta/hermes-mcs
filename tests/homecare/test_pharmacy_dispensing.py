@@ -483,6 +483,8 @@ def test_removal_links_only_live_records_of_order_patient(world):
 
 def test_started_matches_across_board_visits_and_detail(world):
     db, actor, _, _, rx = world
+    rx = pharmacy_prescriptions.update(db, rx["prescription_id"], {"institution": "合成診療所", "department": "内科"},
+                                       expected_version=rx["version"], actor=actor)
     visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": rx["patient_id"], "staff_id": actor,
                                    "kind": "pharmacy.home_visit", "visit_date": "2026-11-20"}, actor=actor)
     episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
@@ -493,6 +495,12 @@ def test_started_matches_across_board_visits_and_detail(world):
         visit_row, = pharmacy_api.read(db, "dispensing.by-visits",
                                        {"visit_ids": str(visit["visit_id"])})["visits"][str(visit["visit_id"])]
         detail_row = pharmacy_api.read(db, "dispensing.order", {"id": order["order_id"]})["record"]
+        for row in (board_row, visit_row, detail_row):
+            assert (row["institution"], row["department"]) == ("合成診療所", "内科")
+            assert row["visit_created_at"] == visit["created_at"]
+            assert row["visit_date"] == visit["visit_date"]
+            assert row["visit_status"] == visit["status"]
+            assert row["staff_id"] == visit["staff_id"]
         return [(row["started"], row["assignee"]) for row in (board_row, visit_row, detail_row)]
 
     assert seen() == [(False, None)] * 3

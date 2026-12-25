@@ -250,6 +250,8 @@ function sheetOverview(data, current) {
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
+  const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
+  if (flow) grid.append(flow);
   // Jump within the checked patient sheet without starting any more reads.
   const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
   const jump = (label, target) => {
@@ -295,7 +297,10 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   const missing = [!data.next_visits.length && "予定", !data.recent_visits.length && "実施記録"].filter(Boolean);
   const visitCard = card("訪問", visits, {actions: [
     ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
-    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
+    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => {
+      const work = current.workTarget;
+      return openPatientTab(patient.patient_id, "visits", "", work ? {...work, section: ""} : null);
+    }}),
   ]});
   overview.append(visitCard);
   const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))

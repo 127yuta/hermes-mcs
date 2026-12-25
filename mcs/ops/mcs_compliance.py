@@ -219,7 +219,7 @@ def main(argv=None) -> int:
     outputs.add_argument("action", choices=("verify",))
     outputs.add_argument("--checkpoint", help="前回の点検記録に書いた 件数:head（末尾の削除・記録全体の消去の検出）")
     outputs.add_argument("--homecare-db", type=Path,
-                         help="ケアボードを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
+                         help="まちそいを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
     log.add_argument("--max-patients", type=int, default=20,
                      help="review: この人数を超えて閲覧した利用者に印を付ける")
     reviews = sub.add_parser("log-review", help="閲覧記録と出力記録を点検したことを記録する・表示する")
@@ -232,7 +232,7 @@ def main(argv=None) -> int:
     done.add_argument("--restart", action="append", default=[], choices=log_review.LOGS,
                       help="台帳の復元など、照合できない理由が分かっている記録を今の値から数え直す（理由は --reason に書く）")
     done.add_argument("--homecare-db", type=Path,
-                      help="ケアボードを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
+                      help="まちそいを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
     done.add_argument("--confirm-human", action="store_true", required=True)
     done.add_argument("--command-id", help="同じ点検を再実行するときは、前回表示された command_id（UUID）を指定")
     past = actions.add_parser("show", help="これまでの点検の記録を新しい順に表示する")

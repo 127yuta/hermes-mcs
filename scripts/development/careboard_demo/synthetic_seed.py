@@ -18,6 +18,7 @@ _POPULATED = frozenset("""
     ledger_relation_guards ledger_relation_recount cloud_usage_guard notification_outbox_idempotency_scan
     sqlite_schema sqlite_sequence
 """.split())
+_OPTIONAL_SEARCH_TABLES = frozenset({"search_text_index"})
 
 
 def _check_fixture(db):
@@ -25,12 +26,26 @@ def _check_fixture(db):
     if (db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
             or db.execute("PRAGMA foreign_key_check").fetchone()):
         raise ValueError("invalid_seed_integrity")
+    optional = {}
     for _, name, kind, *_ in db.execute("PRAGMA main.table_list"):
+        if name in _OPTIONAL_SEARCH_TABLES:
+            optional[name] = kind
+            continue
         if kind == "virtual" and name != "messages_fts":
             raise ValueError("unexpected_seed_table")
         if kind == "table" and name not in _POPULATED:
             if not name.isidentifier() or db.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
                 raise ValueError("unexpected_seed_table")
+    if optional:
+        if set(optional) != _OPTIONAL_SEARCH_TABLES or optional["search_text_index"] != "table":
+            raise ValueError("unexpected_seed_table")
+        rows = db.execute("SELECT singleton,generation_id,format,fold,state,elapsed_s "
+                          "FROM search_text_index").fetchall()
+        generation = db.execute("SELECT generation_id FROM snapshot_meta").fetchone()
+        if (len(rows) != 1 or generation is None or rows[0][0] != 1 or rows[0][1] != generation[0]
+                or rows[0][2] != 0 or rows[0][3] != "" or rows[0][4] != "skipped_small"
+                or type(rows[0][5]) not in (int, float) or rows[0][5] < 0):
+            raise ValueError("unexpected_seed_table")
 
     def expect(query, rows):
         if db.execute(query).fetchall() != rows:
@@ -162,6 +177,10 @@ def verify_public_seed(payload: bytes) -> None:
         _check_generation(db, latest)
 
 
+def _drop_optional_search_index(db):
+    db.execute("DROP TABLE IF EXISTS search_text_index")
+
+
 def seed_bytes(snapshot: Path) -> bytes:
     """Read the generator's published fixture, never opening the original file through SQLite."""
     if (snapshot.parts[-3:] != ("fixture", "public", "ledger-snapshot.db")
@@ -170,7 +189,10 @@ def seed_bytes(snapshot: Path) -> bytes:
         raise ValueError("unexpected_seed_path")
     with _open_seed(snapshot.read_bytes()) as (source, latest), _memory_db() as db:
         source.backup(db)
+        _drop_optional_search_index(db)
         _freeze(db, latest)
-        payload = db.serialize()
+        with _memory_db() as packed:
+            db.backup(packed)
+            payload = packed.serialize()
     validate_seed(payload)
     return payload

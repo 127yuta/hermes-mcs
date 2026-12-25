@@ -226,6 +226,54 @@ def _local_deferral(ledger, source, cfg, generation, result, meta, deadline, wri
     return 'save_deferred' if isinstance(result, dict) else attachment_inference_deferral.UNCLASSIFIED
 
 
+def _lane_keys(lane):
+    """The cursor keys that hold a lane's position and the last page started there."""
+    return {'priority': ('offset', 'priority_page'), 'history': ('after', 'page'),
+            'arrival': ('recent', 'recent_page')}[lane]
+
+
+def _load_cursor(db, path, *, arrivals):
+    """Read the lane positions. An unusable arrival position restarts after the newest OCR result
+    on record, so results that were already waiting then stay with the other two lanes."""
+    from safe_io import read_json_nofollow
+    keys = ('after', 'page', 'offset', 'priority_page', 'turn')
+    try:
+        saved = read_json_nofollow(path, 1024)
+    except (OSError, ValueError):
+        saved = None
+    saved = saved if isinstance(saved, dict) else {}
+    cursor = {key: saved.get(key, 0) for key in keys}
+    if any(type(item) is not int or item < 0 for item in cursor.values()):
+        cursor = dict.fromkeys(keys, 0)
+    if arrivals:
+        recent = [saved.get(key) for key in _lane_keys('arrival')]
+        if any(type(item) is not int or not 0 <= item < 2**63 for item in recent):
+            recent = db.execute('SELECT COALESCE(MAX(artifact_id),0)+1,0 FROM artifacts WHERE kind=?',
+                                (attachment_ocr.KIND,)).fetchone()
+        cursor['recent'], cursor['recent_page'] = recent
+    return cursor
+
+
+def _lane_rows(db, cursor, lane):
+    """One bounded page of a lane. Only the priority and history lanes wrap around at the end."""
+    at, at_page = _lane_keys(lane)
+    if lane == 'priority':
+        rows = db.execute("SELECT a.artifact_id,a.project_id,CASE WHEN typeof(a.meta)='text' AND length(a.meta)<=32768 "
+            "AND json_valid(a.meta) THEN json_extract(a.meta,'$.attachment_id') END AS attachment_id FROM artifacts a "
+            'JOIN messages m ON m.message_id=a.message_id LEFT JOIN patients p ON p.project_id=m.project_id '
+            'WHERE a.kind=? ORDER BY COALESCE(p.is_archived,0), '
+            + patient_priority.activity_order_sql('m.project_id')
+            + ', m.posted_at_ts DESC, a.artifact_id DESC LIMIT 64 OFFSET ?',
+            (attachment_ocr.KIND, cursor[at])).fetchall()
+    else:
+        rows = db.execute("SELECT artifact_id,project_id,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
+            "AND json_valid(meta) THEN json_extract(meta,'$.attachment_id') END AS attachment_id FROM artifacts WHERE kind=? "
+            'AND artifact_id>=? ORDER BY artifact_id LIMIT 64', (attachment_ocr.KIND, cursor[at])).fetchall()
+    if not rows and lane != 'arrival':
+        cursor[at], cursor[at_page] = 0, 0
+    return rows
+
+
 def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_failed_before=None,
                 write_deadline=None):
     """Process bounded OCR pages through the existing admission and paid-response recovery.
@@ -275,50 +323,45 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
     if fd is None:
         return _defer_result(counts, 'inference_lock_busy' if stage == 'local' else None)
     try:
-        # Alternate recent active patients with a keyset history lane.
-        from safe_io import atomic_write, read_json_nofollow
+        from safe_io import atomic_write
         cursor_path = str(root / ('attachment_inference_' + stage + '_cursor.json'))
-        try:
-            cursor = read_json_nofollow(cursor_path, 1024)
-            cursor = {key: cursor.get(key, 0) for key in ('after', 'page', 'offset', 'priority_page', 'turn')}
-            if any(type(item) is not int or item < 0 for item in cursor.values()):
-                raise ValueError('cursor')
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            cursor = dict.fromkeys(('after', 'page', 'offset', 'priority_page', 'turn'), 0)
-        priority = cursor['turn'] % 2 == 0
-        after = cursor['offset'] if priority else cursor['after']
-        after_page = cursor['priority_page'] if priority else cursor['page']
-        if priority:
-            rows = ledger.db.execute("SELECT a.artifact_id,a.project_id,CASE WHEN typeof(a.meta)='text' AND length(a.meta)<=32768 "
-                "AND json_valid(a.meta) THEN json_extract(a.meta,'$.attachment_id') END AS attachment_id FROM artifacts a "
-                'JOIN messages m ON m.message_id=a.message_id LEFT JOIN patients p ON p.project_id=m.project_id '
-                'WHERE a.kind=? ORDER BY COALESCE(p.is_archived,0), '
-                + patient_priority.activity_order_sql('m.project_id')
-                + ', m.posted_at_ts DESC, a.artifact_id DESC LIMIT 64 OFFSET ?',
-                (attachment_ocr.KIND, after)).fetchall()
-        else:
-            rows = ledger.db.execute("SELECT artifact_id,project_id,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
-                "AND json_valid(meta) THEN json_extract(meta,'$.attachment_id') END AS attachment_id FROM artifacts WHERE kind=? "
-                'AND artifact_id>=? ORDER BY artifact_id LIMIT 64', (attachment_ocr.KIND, after)).fetchall()
-        if not rows:
-            after, after_page = 0, 0
+        cursor = _load_cursor(ledger.db, cursor_path, arrivals=stage == 'local')
         used = 0
+
+        def candidates():
+            # Alternate recent active patients with a keyset history lane. The local stage adds
+            # newly saved OCR results: before the patient lane, but after history, so a steady
+            # flow of new results cannot stop history. The second lane runs only when the first
+            # one started nothing.
+            for lane in ('arrival', 'priority') if cursor['turn'] % 2 == 0 else ('history', 'arrival'):
+                if lane == 'arrival' and stage != 'local':
+                    continue
+                for row in _lane_rows(ledger.db, cursor, lane):
+                    yield lane, row
+                if used:
+                    return
+
+        checked = set()
         defer_reasons = {}
-        for row in rows:
-            position = after if priority else row['artifact_id']
+        for lane, row in candidates():
+            at, at_page = _lane_keys(lane)
+            position = cursor[at] if lane == 'priority' else row['artifact_id']
             if time.monotonic() >= deadline or used >= limit:
                 break
             doc = attachment_ocr.current(ledger.db, row['attachment_id'], project_id=row['project_id'])
             if doc is None or doc['artifact_id'] != row['artifact_id']:
-                after, after_page = position + 1, 0
+                cursor[at], cursor[at_page] = position + 1, 0
                 continue
             finished = True
             for page in doc['pages']:
-                if position == after and page['page'] <= after_page:
+                if position == cursor[at] and page['page'] <= cursor[at_page]:
                     continue
                 if not page['text'].strip():
                     continue
                 key = f"attachment_ocr:{row['artifact_id']}:{page['page']}"
+                if key in checked:
+                    continue  # the first lane of this run already judged and counted it
+                checked.add(key)
                 source = original_source_keys.source(ledger.db, row['project_id'], key)
                 if source is None or _stored(ledger.db, row['project_id'], key, stage, cfg) is not None:
                     continue
@@ -352,7 +395,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                     counts['deferred'] += 1
                     continue
                 used += 1
-                after, after_page = position, page['page']
+                cursor[at], cursor[at_page] = position, page['page']
                 unit = None
                 try:
                     if stage == 'cloud':
@@ -403,11 +446,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                         code = getattr(err, 'defer_reason', attachment_inference_deferral.UNCLASSIFIED)
                         defer_reasons[code] = defer_reasons.get(code, 0) + 1
             if finished:
-                after, after_page = position + 1, 0
-        if priority:
-            cursor.update(offset=after, priority_page=after_page)
-        else:
-            cursor.update(after=after, page=after_page)
+                cursor[at], cursor[at_page] = position + 1, 0
         cursor['turn'] += 1
         atomic_write(cursor_path, lambda stream: json.dump(cursor, stream), mode=0o600)
         if stage == 'local' and counts['deferred'] > 0:

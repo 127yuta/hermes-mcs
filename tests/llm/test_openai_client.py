@@ -74,8 +74,9 @@ def test_sol_client_answer_uses_selected_model_and_rejects_other_model():
     instance = client.OpenAIClient('synthetic', model=client.SOL_MODEL, effort='medium')
     meta = {'usage': None}
     assert instance.answer(response(model=client.SOL_MODEL), meta)['model'] == client.SOL_MODEL
-    with pytest.raises(AnthropicError, match='model_mismatch'):
+    with pytest.raises(cloud_client.CloudError, match='model_mismatch') as caught:
         instance.answer(response(model=client.MODEL), {'usage': None})
+    assert type(caught.value) is AnthropicError is client.AnthropicError is cloud_client.CloudError
 
 
 @pytest.mark.parametrize('model,effort', [('gpt-6.1-sol', 'low'), ('unknown', 'high'),
@@ -338,11 +339,6 @@ def test_12h_cache_write_keeps_attempt_reserved_and_not_retried(tmp_path, monkey
         report = cloud_usage_tally.usage_report(ledger)
         assert calls == [True] and report["unresolved_requests"] == 1
         assert Decimal(report["max_reserved_cost_usd"]) > 0
-
-
-def test_openai_uses_the_neutral_base_and_shared_error_identity():
-    assert client.OpenAIClient.__bases__ == (cloud_client.CloudClient,)
-    assert anthropic_client.AnthropicError is client.AnthropicError is cloud_client.CloudError
 
 
 @pytest.mark.parametrize("module,key", [

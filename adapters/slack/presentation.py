@@ -353,11 +353,11 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
 def _link_context(text):
     """A footer line carrying 「MCSで開く https://…」 (the urgent notice) as
     a mrkdwn context with a real link; None keeps the plain_text form."""
-    found = re.search(r"(MCSで開く|ケアボードで開く|画面で開く):? (https://[^\s<>|]+)", text)
+    found = re.search(r"(MCSで開く|まちそいで開く|ケアボードで開く|画面で開く):? (https://[^\s<>|]+)", text)
     if not found or not safe_url(found[2]):
         return None
-    # Older queued notices used the generic screen label for this same destination.
-    label = "ケアボードで開く" if found[1] == "画面で開く" else found[1]
+    # Older queued notices used an earlier screen label for this same destination.
+    label = found[1] if found[1] == "MCSで開く" else "まちそいで開く"
     link = f"<{escape_mrkdwn(found[2])}|{label}>"
     mrkdwn = (escape_mrkdwn(text[:found.start()]) + link
               + escape_mrkdwn(text[found.end():]))

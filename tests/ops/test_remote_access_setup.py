@@ -28,7 +28,7 @@ def test_remote_help_names_the_workspace_and_access_boundary(capsys):
         parser.parse_args(["remote", "--help"])
     assert result.value.code == 0
     help_text = "".join(capsys.readouterr().out.split())
-    assert "ケアボード" in help_text and "同じtailnet" in help_text
+    assert "まちそい" in help_text and "同じtailnet" in help_text
     assert "利用を推奨" not in help_text
 
 

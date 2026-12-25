@@ -9,7 +9,6 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_api
 from homecare_records import InvalidFields
 from homecare_store import Conflict
@@ -18,13 +17,6 @@ from medications_testkit import _source_document
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 PRODUCTS = [("900000501", "見本錠J 5mg"), ("900000502", "見本錠J OD 5mg"), ("900000503", "見本錠R 5mg"),
             ("900000504", "見本錠R 10mg"), ("900000505", "見本軟膏L 0.1%")]
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 @pytest.fixture

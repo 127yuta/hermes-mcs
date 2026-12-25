@@ -69,10 +69,8 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield World(db)
-    db.close()
+def world(db):
+    return World(db)
 
 
 PATHS = {"planned": (), "departed": ("departed",), "onsite": ("departed", "onsite"),

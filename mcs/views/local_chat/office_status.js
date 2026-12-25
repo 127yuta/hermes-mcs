@@ -53,7 +53,7 @@ async function showClosingHistory() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("締めの履歴", "日ごとの集計と、締め直す前の記録を確認する");
   if (!opsAvailable()) {
-    hcMain(officePage("closing", el("p", "締めの履歴は、記録操作が有効なケアボードで職員としてログインすると確認できます。", "state-note")));
+    hcMain(officePage("closing", el("p", "締めの履歴は、記録操作が有効なまちそいで職員としてログインすると確認できます。", "state-note")));
     return;
   }
   const today = siteToday();
@@ -257,7 +257,7 @@ function systemDetails(data) {
       ["収集台帳の日次の写し", local[operation.backup?.local?.state] || "未確認"],
       ["外部バックアップ", external[operation.backup?.offsite_state] || "未確認"], ...fileRows(files)]),
       el("p", "日付と検証記録は台帳の写しに関する情報です。ファイル一覧だけでは添付ファイルの保存完了は確認できません。", "hc-quiet")]),
-    card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
+    card("この画面で使える機能", [kv([["まちそいの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
       ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
       ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ROUTE_STATES[hc.routeState] || "状態を確認できません"]])]),

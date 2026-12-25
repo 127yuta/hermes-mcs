@@ -64,15 +64,12 @@ def test_main_scan_excludes_only_root_hidden_directories(tmp_path, monkeypatch):
     assert _main_files() == {'new_package/__main__.py', 'new_package/.venv/__main__.py'}
 
 
-def test_managed_entries_present():
-    # hermes_plugin は plugin 形式で __init__.py が入口(__main__.py ではない)
-    missing = {rel for rel in _MANAGED if not (ROOT / rel).is_file()}
-    assert not missing, f'managed entrypoint missing: {sorted(missing)}'
-
-
 def test_managed_entries_acquire_q():
+    # Hermes uses __init__.py as its plugin entry point.
     for rel, marker in _MANAGED.items():
-        text = (ROOT / rel).read_text()
+        entry = ROOT / rel
+        assert entry.is_file(), f'managed entrypoint missing: {rel}'
+        text = entry.read_text()
         assert marker in text, f'{rel}: {marker} not found'
 
 

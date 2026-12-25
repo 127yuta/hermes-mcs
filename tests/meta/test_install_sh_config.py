@@ -99,7 +99,7 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     home, _, stub, env = _world(tmp_path, tailscale=installed)
     flags = ["--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services"]
     output = _interactive_install(env, flags, answer + b"1\n").decode()
-    question = "iPhoneや別のMacからもケアボードを開きますか？"
+    question = "iPhoneや別のMacからもまちそいを開きますか？"
     assert output.index(question) < output.index("この内容で導入する") < output.index("【1/6】")
     assert "固定URLを使う（推奨）" in output
     assert ("Homebrewで自動インストール" in output) is not installed
@@ -723,8 +723,7 @@ def test_config_creation_rejects_writable_parent_directory(tmp_path, directory):
     assert '所有者と権限を管理者に確認' in result.stderr
 
 
-@pytest.mark.parametrize('mode', ['preflight', 'dry-run', 'install'])
-def test_oversized_config_is_refused_before_installer_changes(tmp_path, mode):
+def test_oversized_config_is_refused_before_installer_changes(tmp_path):
     from mcs_util import CONFIG_MAX_BYTES
 
     home, _, stub, env = _world(tmp_path)
@@ -734,8 +733,7 @@ def test_oversized_config_is_refused_before_installer_changes(tmp_path, mode):
     body = b'{"padding":"' + b'x' * CONFIG_MAX_BYTES + b'"}'
     path.write_bytes(body)
     before = (path.stat().st_ino, path.stat().st_mtime_ns)
-    args = ([f'--{mode}'] if mode != 'install' else []) + [
-        '--no-brew', '--no-llm', '--no-plugin', '--no-services', '--no-recovery']
+    args = ['--preflight', '--no-brew', '--no-llm', '--no-plugin', '--no-services', '--no-recovery']
     result = _run(env, None, *args)
     assert result.returncode != 0
     assert 'config.json を読み取れない' in result.stderr

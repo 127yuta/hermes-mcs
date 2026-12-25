@@ -12,8 +12,7 @@ DAY = "2026-11-24"
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
 
@@ -30,8 +29,7 @@ def world(tmp_path):
             links.link(db, pid, project, actor=actor)
         write("residency.start", values={"facility_id": facility, "patient_id": pid, "started_on": "2026-01-01"})
         ids.append(pid)
-    yield db, write, {"facility_id": facility, "round_date": DAY, "staff_id": actor, "kind": "pharmacy.home_visit"}, ids
-    db.close()
+    return db, write, {"facility_id": facility, "round_date": DAY, "staff_id": actor, "kind": "pharmacy.home_visit"}, ids
 
 
 def test_default_round_filters_after_full_roster_review(world):

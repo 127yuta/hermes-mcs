@@ -7,7 +7,6 @@ import homecare_api
 import homecare_catalog
 import homecare_links as links
 import homecare_records as records
-import homecare_store
 import homecare_visits as visits
 from homecare_store import Conflict
 
@@ -15,8 +14,7 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
     inside = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
                             registry=REGISTRY)["patient_id"]
@@ -24,8 +22,7 @@ def world(tmp_path):
                              registry=REGISTRY)["patient_id"]
     links.link(db, inside, 11, actor=actor)
     links.link(db, outside, 12, actor=actor)
-    yield db, actor, inside, outside
-    db.close()
+    return db, actor, inside, outside
 
 
 def _today(days=0):

@@ -1,46 +1,41 @@
 """The demo favicon as a dependency-free raster of demo.svg, so a tab opened on a plain file
 (NOTICE.txt, the print preview) still finishes its fallback request for /favicon.ico.
 
-The mark is a rounded square in deep teal, two white brackets and a mint plus — every shape is
-axis-aligned, so coverage is exact subpixel arithmetic rather than a drawing library. The ICO
-container holds uncompressed 32-bit bitmaps (the original, universally read form).
+The ICO uses a simplified symmetric outline of the 256-unit mark for 16 and 32 px.
 """
 import struct
 
-# The shapes of demo.svg in its 40x40 viewBox, as axis-aligned rectangles (x0, y0, x1, y1).
-_TEAL = (0x10, 0x2F, 0x3C)
-_MINT = (0x65, 0xE3, 0xBE)
-_BRACKETS = [(7, 8, 14, 32), (14, 17, 19, 23), (26, 8, 33, 32), (21, 17, 26, 23)]
-_PLUS = [(17, 12, 23, 28), (12, 17, 28, 23)]
-_RADIUS = 10
+_NAVY = (0x10, 0x2F, 0x3C, 255)
+_TEAL = (0, 0x6D, 0x63, 255)
 
 
-def _inside_rounded(px, py):
-    if not (0 <= px < 40 and 0 <= py < 40):
-        return False
-    cx = min(max(px, _RADIUS), 40 - _RADIUS)
-    cy = min(max(py, _RADIUS), 40 - _RADIUS)
-    return (px - cx) ** 2 + (py - cy) ** 2 <= _RADIUS ** 2
+def _color(x, y):
+    """Sample one half of the roof, person and supporting arms, mirrored at x=128."""
+    x = abs(x - 128)
+    if max(x - 76, 0) ** 2 + max(abs(y - 128) - 76, 0) ** 2 > 52 ** 2:
+        return (0, 0, 0, 0)
+    if x ** 2 + (y - 115) ** 2 <= 16 ** 2:
+        return _NAVY
+    # Rounded segment from the peak to the eave.
+    t = min(1, max(0, (80 * x + 65 * (y - 44)) / (80 ** 2 + 65 ** 2)))
+    if (x - 80 * t) ** 2 + (y - 44 - 65 * t) ** 2 <= 11.5 ** 2:
+        return _NAVY
+    if x <= 34 and 139 + x ** 2 / 120 <= y <= 196 - x - x ** 2 / 100:
+        return _TEAL
+    if y >= 142:
+        radius = (x / 80) ** 2 + ((y - 142) / 69) ** 2
+        if 0.72 <= radius <= 1.33:
+            return _TEAL
+    elif (x - 80) ** 2 + (y - 142) ** 2 <= 11.5 ** 2:
+        return _TEAL
+    return (255, 255, 255, 255)
 
 
 def _cover(x, y, size):
-    """The RGBA of one output pixel, mixing 4x4 subpixels in the 40x40 vector space."""
-    acc = [0, 0, 0, 0]
-    for sy in range(4):
-        for sx in range(4):
-            px = (x + (sx + 0.5) / 4) * 40 / size
-            py = (y + (sy + 0.5) / 4) * 40 / size
-            if not _inside_rounded(px, py):
-                continue
-            if any(x0 <= px < x1 and y0 <= py < y1 for x0, y0, x1, y1 in _PLUS):
-                color = (*_MINT, 255)
-            elif any(x0 <= px < x1 and y0 <= py < y1 for x0, y0, x1, y1 in _BRACKETS):
-                color = (255, 255, 255, 255)
-            else:
-                color = (*_TEAL, 255)
-            for channel in range(4):
-                acc[channel] += color[channel]
-    return bytes(value // 16 for value in acc)
+    """Average 4x4 samples per pixel."""
+    samples = [_color((x + (sx + 0.5) / 4) * 256 / size, (y + (sy + 0.5) / 4) * 256 / size)
+               for sy in range(4) for sx in range(4)]
+    return bytes(sum(channel) // 16 for channel in zip(*samples))
 
 
 def _bitmap(size):

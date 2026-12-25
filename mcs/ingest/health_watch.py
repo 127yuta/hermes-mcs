@@ -673,10 +673,18 @@ def _apply_local_chat(obs: dict, home: str, now: float, cfg: dict = None) -> Non
     heartbeat = data.get("heartbeat_at")
     fresh = (finite_number(heartbeat) and heartbeat <= now + STANDALONE_CLOCK_SKEW_S
              and now - heartbeat < LOCAL_CHAT_HEARTBEAT_STALE_S)
+    refusal = None
     if not fresh:
         import mcs_config
         if mcs_config.remote_access(cfg) is not None:
             detected.append("local_chat_heartbeat_stale")
+            # launchd starts the resident again every 30 s, so only a recent refusal says why it is down now.
+            refused = data.get("startup_refused")
+            at = refused.get("at") if isinstance(refused, dict) else None
+            if (finite_number(at) and _is_code(refused.get("reason"))
+                    and 0 <= now - at + STANDALONE_CLOCK_SKEW_S
+                    and now - at < LOCAL_CHAT_HEARTBEAT_STALE_S):
+                refusal = refused["reason"]
     else:
         if tls_state == "renewal_failed":
             detected.append("local_chat_tls_renewal_failed")
@@ -694,6 +702,7 @@ def _apply_local_chat(obs: dict, home: str, now: float, cfg: dict = None) -> Non
         "tls_state": tls_state if _is_code(tls_state) else None,
         "patient_import_state": imp_state if _is_code(imp_state) else None,
         "heartbeat_age_s": round(now - heartbeat) if finite_number(heartbeat) else None,
+        "startup_refused": refusal,
         "reasons": list(detected),
     }
     reasons = list(obs.get("state_reasons") or [])

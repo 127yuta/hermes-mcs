@@ -1056,6 +1056,34 @@ async function checkPrescriptionPatientReview() {
     h.answers["hc/patient"] = {patient: fresh};
     await submit(cancel);
     assert.equal(reloads, 1);
+    // A confirmed cancellation leaves the visit available, even when the subsequent read fails.
+    for (const prescription of [7, 8]) {
+      const current = () => true;
+      current.workTarget = {patient: 1, visit: 41, prescription, order: 9, orderKind: "regular", current};
+      let first = true;
+      const history = h.run("rxHistory")(1, current, null, async () => {
+        if (!first) throw new Error("合成の履歴エラー");
+        first = false;
+        return {items: [source]};
+      });
+      document.body.append(history);
+      await history.registerReady;
+      const entry = history.querySelector(".rx-record");
+      entry.open = true;
+      entry.ontoggle();
+      await button(entry, "取り消す").onclick();
+      const reason = entry.querySelector(".rx-reason");
+      reason.querySelector("select").value = "entry_error";
+      await submit(reason);
+      assert.equal(button(entry, "内容"), null);
+      const menu = history.querySelector(".pharmacy-flow");
+      assert.match(content(menu), /訪問ID 41/);
+      if (prescription === 7) {
+        assert.doesNotMatch(content(menu), /処方ID|指図/);
+        assert.ok(!current.workTarget.orderKind);
+      } else assert.match(content(menu), /処方ID 8\s+指図 9/);
+      history.remove();
+    }
     const restore = h.run("rxRestore")(voided, reload);
     h.review(() => "合成の理由");
     h.writes["pharmacy/prescription.restore"] = () => ({ok: true, data: {record: restored}});

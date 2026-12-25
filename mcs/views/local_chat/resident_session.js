@@ -33,7 +33,7 @@ function closeResidentScreen(reason = "expired") {
   if (typeof checkCareSearchScope === "function") checkCareSearchScope();
   if (typeof collabState !== "undefined") collabState.pendingReplies.clear();
   hideConnectionWait();
-  document.title = "職員認証 | ケアボード";
+  document.title = "職員認証 | まちそい";
   // Read before the address is cleared below. A sign-out or a change of staff starts from the first screen,
   // and so does an expired one whose position cannot be read.
   let ended = reason === "signed-out" ? "./enroll#signed-out" : "";
@@ -353,10 +353,10 @@ async function verifySharedScreen() {
       releaseSharedBrowser();
       clearSharedWarn();
       document.body.replaceChildren();
-      if (!waitingTitle) {waitingTitle = document.title; document.title = "画面をロックしました | ケアボード";}
+      if (!waitingTitle) {waitingTitle = document.title; document.title = "画面をロックしました | まちそい";}
       showConnectionWait(true);
     } else {
-      if (!waitingTitle) {waitingTitle = document.title; document.title = "接続を待っています | ケアボード";}
+      if (!waitingTitle) {waitingTitle = document.title; document.title = "接続を待っています | まちそい";}
       showConnectionWait();
     }
     clearTimeout(idleTimer);

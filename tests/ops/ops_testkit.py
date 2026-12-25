@@ -18,10 +18,12 @@ import update_preflight
 import update_recovery
 import update_restore
 import restore_evidence
+import atexit
 import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -29,7 +31,9 @@ import time
 import uuid
 from types import ModuleType
 from contextlib import suppress
+from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import extract
 import ledger
@@ -132,12 +136,23 @@ def _git(repo, *args, check=True):
     return r
 
 
-def _make_repo(tmp_path):
-    """A repo with v1.0.0 (lightweight) and v1.1.0 (annotated) tags."""
-    bare = tmp_path / "remote.git"
-    work = tmp_path / "remote-work"
+@cache
+def _tagged_remotes():
+    """Build the two synthetic releases once per worker, without a checkout pointing back here."""
+    template = TemporaryDirectory()
+    atexit.register(template.cleanup)
+    root = Path(template.name)
+    bare = root / "remote.git"
+    work = root / "remote-work"
     work.mkdir()
+    # Detached Git maintenance would leave lock files coming and going while
+    # _make_repo copies this template; keep it off in both repositories.
+    quiet = ("maintenance.auto=false", "gc.auto=0", "receive.autogc=false")
     _git(work, "init", "-q", "-b", "main")
+    _git(work, "init", "-q", "--bare", "-b", "main", str(bare))
+    for repo in (work, bare):
+        for setting in quiet:
+            _git(repo, "config", *setting.split("=", 1))
     _git(work, "config", "user.email", "t@t")
     _git(work, "config", "user.name", "t")
     (work / "f.txt").write_text("one")
@@ -147,19 +162,22 @@ def _make_repo(tmp_path):
     (work / "f.txt").write_text("two")
     _git(work, "commit", "-qam", "c2")
     _git(work, "tag", "-a", "v1.1.0", "-m", "release")   # annotated
-    _git(work, "init", "-q", "--bare", "-b", "main", str(bare))
     _git(work, "push", "-q", str(bare), "main",
          "v1.0.0", "v1.1.0")
 
+    return root
+
+
+def _make_repo(tmp_path):
+    """Give each update a private publisher, bare remote and clone with its own origin."""
+    template = _tagged_remotes()
+    bare = tmp_path / "remote.git"
+    shutil.copytree(template / "remote.git", bare)
+    shutil.copytree(template / "remote-work", tmp_path / "remote-work")
     repo = tmp_path / "repo"
-    subprocess.run(["git", "clone", "-q", str(bare), str(repo)],
-                   check=True)
-    _git(repo, "config", "user.email", "t@t")
-    _git(repo, "config", "user.name", "t")
-    # A fetch starts git's own maintenance, detached on newer git: its lock file under
-    # .git/objects comes and goes while a test compares the tree before and after a command.
-    _git(repo, "config", "maintenance.auto", "false")
-    _git(repo, "config", "gc.auto", "0")
+    # Background Git maintenance can race tests comparing files across a fetch.
+    _git(tmp_path, "clone", "-q", "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "maintenance.auto=false", "-c", "gc.auto=0", str(bare), str(repo))
     return repo, bare
 
 

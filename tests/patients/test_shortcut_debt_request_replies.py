@@ -337,7 +337,8 @@ def test_request_matching_batches_only_current_requested_candidates(tmp_path, mo
         assert len(evaluated) == len(wanted_ids)
         assert set(evaluated) == set(wanted_ids)
         assert sum("FROM artifacts" in sql and "'loop_event'" in sql for sql in trace) == 1
-        assert sum("FROM messages WHERE project_id=" in sql and "content_hash" in sql
+        # One source read for all candidates, whether batched or per candidate.
+        assert sum("FROM messages WHERE" in sql and "content_hash" in sql
                    and " root " in sql for sql in trace) == 1
     finally:
         db.close()

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>更新の管理 | ケアボード</title>
+<title>更新の管理 | まちそい</title>
 <link rel="stylesheet" href="developer.css">
 <script src="developer-ui.js" defer></script>
 <script src="developer-news.js" defer></script>
@@ -11,8 +11,19 @@
 </head>
 <body>
 <header>
-  <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="white" d="M3 4h7v9h5v6h-5v9H3zM29 4h-7v9h-5v6h5v9h7z"/><path fill="#65e3be" d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z"/></svg>
-  <span>ケアボード 更新の管理</span>
+  <svg viewBox="0 0 256 256" aria-hidden="true">
+    <rect width="256" height="256" rx="52" fill="white"/>
+    <path d="M48 109 L110 51 Q128 34 146 51 L208 109"
+          fill="none" stroke="#102F3C" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M48 142 C48 177 72 199 104 208 Q116 211 128 211
+             Q140 211 152 208 C184 199 208 177 208 142"
+          fill="none" stroke="#006D63" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="128" cy="115" r="16" fill="#102F3C"/>
+    <path d="M97 147 Q128 131 159 147 Q167 151 161 160
+             Q147 180 128 196 Q109 180 95 160 Q89 151 97 147Z"
+          fill="#006D63"/>
+  </svg>
+  <span>まちそい 更新の管理</span>
 </header>
 <main>
   <p id="notice" role="status" tabindex="-1">登録を確認しています…</p>
@@ -38,7 +49,7 @@
       <fieldset>
         <legend>更新する時刻</legend>
         <label class="choice"><input type="radio" name="start" value="morning" checked> <span>次の朝5時10分ごろ<small>7時までに始められなければ、更新しません。</small></span></label>
-        <label class="choice"><input type="radio" name="start" value="now"> <span>今すぐ<small>ケアボードが数分間使えなくなります。</small></span></label>
+        <label class="choice"><input type="radio" name="start" value="now"> <span>今すぐ<small>まちそいが数分間使えなくなります。</small></span></label>
       </fieldset>
       <label for="agreed-with">了承した方（導入先の担当者）</label>
       <input id="agreed-with" required maxlength="60" autocomplete="off">
@@ -52,7 +63,7 @@
       <p id="undo-lead"></p>
       <form id="undo-form" autocomplete="off">
         <ul>
-          <li>戻すあいだ、ケアボードと収集が数分間止まります。<span id="undo-kept">入力済みの記録は消えません。</span></li>
+          <li>戻すあいだ、まちそいと収集が数分間止まります。<span id="undo-kept">入力済みの記録は消えません。</span></li>
           <li id="undo-loss">在宅台帳を更新前のコピーに戻すため、更新後に入力した記録は失われます。対象は、<strong id="undo-loss-count"></strong>です。始まるまでに入力した分も含みます。戻す直前の台帳はMacに残るので、必要な記録は後から確かめて入力し直せます。</li>
           <li>MCSへ送った投稿・スタンプと、送信済みの通知は取り消せません。</li>
           <li id="undo-gate">戻した先の版には、この画面と開発者の登録がありません。その後の更新は、Macの端末で行ってください。</li>

@@ -911,19 +911,21 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
         chat.main(["--help"])
     assert result.value.code == 0
     help_text = "".join(capsys.readouterr().out.split())
-    assert "ケアボード" in help_text and "--project" in help_text and "--all-patients" in help_text
+    assert "まちそい" in help_text and "--project" in help_text and "--all-patients" in help_text
     assert "全患者の閲覧を許可" in help_text and "共用PC" in help_text and "職員認証" in help_text
     assert "利用を推奨" not in help_text
     site = Path(chat.__file__).resolve().parents[1] / "views" / "local_chat"
     page = (site / "index.html").read_text()
     login = (site / "enroll.html").read_text()
-    assert "<title>ケアボード</title>" in page and "利用を推奨" not in page
-    assert "<title>職員認証 | ケアボード</title>" in login
-    assert 'document.title = "職員認証 | ケアボード"' in (site / "resident_session.js").read_text()
+    assert "<title>まちそい</title>" in page and "利用を推奨" not in page
+    assert "<title>職員認証 | まちそい</title>" in login
+    assert 'document.title = "職員認証 | まちそい"' in (site / "resident_session.js").read_text()
     for document in (page, login):
-        assert '<meta name="application-name" content="ケアボード">' in document
-        assert '<meta name="apple-mobile-web-app-title" content="ケアボード">' in document
-        assert '<span>ケアボード</span>' in document
+        assert '<meta name="application-name" content="まちそい">' in document
+        assert '<meta name="apple-mobile-web-app-title" content="まちそい">' in document
+        assert '<span>まちそい</span>' in document
+        assert '一人の暮らしに、まちで寄り添う。' in document
+        assert 'viewBox="0 0 256 256"' in document
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
@@ -1525,16 +1527,6 @@ def test_account_menu_actions_restore_keyboard_focus():
     resident = (root / "mcs/views/local_chat/resident_session.js").read_text(encoding="utf-8")
     assert "function openMenuScreen" in homecare and '$("patient-name").focus({preventScroll: true});' in homecare
     assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
-
-
-def test_stale_patient_sheet_layout_hooks_are_removed():
-    root = Path(__file__).resolve().parents[2]
-    sources = "".join((root / name).read_text(encoding="utf-8") for name in (
-        "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/patient_sheet.js",
-        "mcs/views/local_chat/patient_register.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/style.css"))
-    assert "usesPatientSheet" not in sources
-    assert "patientSheet" not in sources
-    assert "#viewer-tools { display: grid" not in sources
 
 
 def test_shared_post_styles_preserve_body_lines_and_summary_links():

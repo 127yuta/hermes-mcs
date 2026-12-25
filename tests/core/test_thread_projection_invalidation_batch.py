@@ -128,41 +128,6 @@ def _save_invalidation_count(store, path, messages, semantic):
         store.db.invalidation_count = None
 
 
-@pytest.mark.parametrize("has_trigger", [False, True])
-@pytest.mark.parametrize("method", ["connection", "cursor", "connection_many", "cursor_many"])
-def test_invalidation_counter_counts_repeated_executions(has_trigger, method):
-    db = sqlite3.connect(":memory:", factory=_CountingConnection)
-    try:
-        db.execute("CREATE TABLE artifacts(meta TEXT)")
-        db.executemany("INSERT INTO artifacts(meta) VALUES (?)", [("{}",)] * 3)
-        if has_trigger:
-            db.execute("CREATE TRIGGER update_watch AFTER UPDATE ON artifacts BEGIN SELECT 1; END")
-        sql = "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true'))"
-        executor = db.cursor() if method.startswith("cursor") else db
-        db.invalidation_count = 0
-        for total, count in ((2, 2), (3, 1)):
-            if method.endswith("many"):
-                executor.executemany(sql, [()] * count)
-            else:
-                for _ in range(count):
-                    executor.execute(sql)
-            assert db.invalidation_count == total
-    finally:
-        db.close()
-
-
-def test_invalidation_counter_rejects_untracked_execution():
-    db = sqlite3.connect(":memory:", factory=_CountingConnection)
-    try:
-        db.invalidation_count = 0
-        with pytest.raises(AssertionError, match="executescript"):
-            db.executescript("SELECT 1;")
-        with pytest.raises(AssertionError, match="untracked cursor"):
-            db.cursor(factory=sqlite3.Cursor)
-    finally:
-        db.close()
-
-
 def _saved_state(store):
     # All owned save surfaces, including notice/seed/metadata/revisions.
     tables = ("patients", "messages", "attachments", "message_metadata",

@@ -50,10 +50,12 @@ def _enter(path, *at):
         db.executemany("INSERT INTO audit_events(at,kind,entity_id) VALUES(?,'synthetic.note',1)", [(one,) for one in at])
 
 
-@pytest.fixture
-def world(updater, tmp_path, monkeypatch, request):
-    """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
-    repo, data = _make_repo(tmp_path)[0], tmp_path / "data"
+@pytest.fixture(scope="module")
+def _restore_inputs(tmp_path_factory):
+    """Prepare the two local revisions and an empty ledger from the earlier revision."""
+    root = tmp_path_factory.mktemp("homecare-history")
+    repo, _ = _make_repo(root)
+    _git(repo, "remote", "remove", "origin")
     for module in NEW:
         shutil.copytree(module.migrations, repo / "mcs/homecare" / module.name / "migrations")
     core = repo / "mcs/homecare/core/migrations"
@@ -63,13 +65,22 @@ def world(updater, tmp_path, monkeypatch, request):
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "before")
     prev = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    older = tmp_path / "older"
-    shutil.copytree(core, older)
+    ledger = root / "previous.db"
+    homecare_store.connect(ledger, [replace(module, migrations=core) if module.name == "core" else module
+                                    for module in NEW]).close()
     added.write_bytes(body)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "after")
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    return repo, ledger, prev, head
 
+
+@pytest.fixture
+def world(updater, tmp_path, monkeypatch, request, _restore_inputs):
+    """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
+    source, previous, prev, head = _restore_inputs
+    repo = shutil.copytree(source, tmp_path / "repo")
+    data = tmp_path / "data"
     ledger = data / "homecare.db"
     for name, value in (("HOME", tmp_path), ("BACKUP_DIR", data / "backups"), ("HOMECARE_DB", ledger),
                         ("HOMECARE_FILES_DIR", data / "homecare_files"),
@@ -77,8 +88,7 @@ def world(updater, tmp_path, monkeypatch, request):
         monkeypatch.setattr(local_backup, name, str(value))
     usage = shutil.disk_usage(tmp_path)
     monkeypatch.setattr(local_backup.shutil, "disk_usage", lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
-    homecare_store.connect(ledger, [replace(module, migrations=older) if module.name == "core" else module
-                                    for module in NEW]).close()
+    shutil.copy2(previous, ledger)
     _enter(ledger, 100.0)
     if getattr(request, "param", None) == "recording":
         with closing(sqlite3.connect(ledger)) as db, db:
@@ -253,7 +263,7 @@ def test_an_older_recovery_tool_refuses_before_anything_stops(world, updater, mo
 def test_a_care_board_that_does_not_start_is_told_but_is_no_failed_rollback(world, updater, monkeypatch):
     patch_updater(monkeypatch, "restart_agents", lambda **_k: ["bootstrap_failed:ai.mcs.local-chat"])
     assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
-    assert world.state()["executed"]["rb-1"]["result"] == "rolled_back" and "ケアボードを起動できませんでした" in world.notices[-1]
+    assert world.state()["executed"]["rb-1"]["result"] == "rolled_back" and "まちそいを起動できませんでした" in world.notices[-1]
 
 
 class Died(BaseException):
@@ -352,7 +362,7 @@ def test_recovery_returns_the_records_of_the_program_that_stayed(interrupted):
 def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_return(interrupted, monkeypatch):
     import mcs_local_chat
     assert update_homecare.return_unfinished()
-    with pytest.raises(SystemExit, match="ケアボードを起動していません"):
+    with pytest.raises(SystemExit, match="まちそいを起動していません"):
         mcs_local_chat.main(["--resident"])
     homecare_store.connect(interrupted.ledger, NEW).close()         # a start before this version held itself
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
@@ -390,7 +400,7 @@ def test_a_care_board_started_by_hand_waits_for_the_return_but_a_copy_elsewhere_
                                  "--homecare-db", str(ledger), "--homecare-module", "pharmacy"])
         return str(stopped.value)
     for ledger in (interrupted.ledger, alias):
-        assert "ケアボードを起動していません" in start(ledger)
+        assert "まちそいを起動していません" in start(ledger)
     assert opened == [] and _core(interrupted.ledger) < NEWEST          # neither opened nor migrated
     start(kept)
     assert opened == [kept]
@@ -515,7 +525,7 @@ def test_a_care_board_that_does_not_start_never_keeps_a_recovery_unfinished(worl
     patch_updater(monkeypatch, "start_care_board", lambda: ["bootstrap_failed:ai.mcs.local-chat"])
     assert updater.recover_interrupted() == 0
     assert world.state()["applying"] is None and world.state()["stages"] == []
-    assert "ケアボードを起動できませんでした" in world.notices[-1]
+    assert "まちそいを起動できませんでした" in world.notices[-1]
 
 
 @pytest.fixture
@@ -542,7 +552,7 @@ def board_down(updater, world, monkeypatch):
 def test_services_that_fail_only_for_the_care_board_do_not_fail_the_rollback(world, updater, board_down):
     assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
     assert board_down == [False, True] and world.at() == world.prev and _count(world.ledger) == 1
-    assert world.state()["applying"] is None and "ケアボードを起動できませんでした" in world.notices[-1]
+    assert world.state()["applying"] is None and "まちそいを起動できませんでした" in world.notices[-1]
 
 
 def test_services_that_fail_for_something_else_still_fail(world, monkeypatch, board_down):
@@ -561,7 +571,7 @@ def test_a_resumed_update_is_finished_while_the_care_board_stays_down(world, upd
         [] if os.environ.get(service_contract.CARE_BOARD_HOLD_ENV) else ["new_env_error: ai.mcs.local-chat"]))
     updater.recover_interrupted()
     assert board_down == [False, True] and world.state()["applying"] is None
-    assert any("ケアボードを起動できませんでした" in text for text in world.notices)
+    assert any("まちそいを起動できませんでした" in text for text in world.notices)
 
 
 def _access(path):

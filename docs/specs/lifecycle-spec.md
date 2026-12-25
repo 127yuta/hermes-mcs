@@ -51,7 +51,7 @@ mcs_setup.py check → 検証ゲート
                                      │
 ~/.mcs/data/                         [runtime・gitignore]
   ledger.db            収集した投稿と通知状態を保存するSQLite原本
-  homecare.db          ケアボードの専用DB（作成済みの場合）
+  homecare.db          まちそいの専用DB（作成済みの場合）
   backups/             ledger-YYYYMMDD.db・homecare-YYYYMMDD.db（各3世代）と更新前コピー
   snapshots/           読取専用 snapshot（plugin が読む）
   run.lock / update.lock           flock 排他
@@ -168,7 +168,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `preupdate-*` backup+manifest 退避 → update.lock→run.lock（両保持・
   lock 下で clean+state+base_sha 再検証）→ `applying` 記録 →
   **quiesce**（`update_in_progress.marker`→drainer bootout+停止検証+
-  stray sweep→ケアボード停止）→ 在宅台帳のコピー → `merge --ff-only` → **post-merge は新コードの
+  stray sweep→まちそい停止）→ 在宅台帳のコピー → `merge --ff-only` → **post-merge は新コードの
   subprocess で実行**（services reconcile・drainer 再起動+稼働版確認・
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
@@ -188,7 +188,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `mcs_requests.validate()` は `update_apply`/`update_rollback` の
   preview/confirm・検証済みコマンドに対応済み。任意の `cmd` や
   人承認情報のない要求を受理するものではない。
-- **ケアボードからの承認**（#1309）: `ops.update_schedule` と `ops.update_cancel`。`ops.update_apply` に
+- **まちそいからの承認**（#1309）: `ops.update_schedule` と `ops.update_cancel`。`ops.update_apply` に
   時刻を足さないのは、旧版が未知の項目を無視し、ロールバック後に予約をすぐ実行するため。
   未知の命令なら旧版は何もしない。承認は `{tag,target_sha,base_sha,start,not_before,not_after}` を
   確認画面を作るときに固定する。`start=now` はその時点から1時間、`start=morning` は次の5:00〜7:00（JST）だけ実行対象になる。
@@ -202,11 +202,11 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   職員と結び付けた登録は、在宅台帳を読めない間、新たな承認には使えない。
   受付済みの承認の一覧を読むときに、`config.json` や提供元の設定、職員の台帳を読めず承認者の登録を確かめられなければ、承認は保留する。
   実行直前に登録を確かめられない場合は `developer_unverified`、`update.mode` が `off` なら `update_disabled` で止める。
-  どちらの場合もケアボードの承認はそこで終わり、チャットの承認は次の確認まで残る。`off` でも取消しは受け付ける。
+  どちらの場合もまちそいの承認はそこで終わり、チャットの承認は次の確認まで残る。`off` でも取消しは受け付ける。
   更新・ロールバックの開始前に、提供元設定の保存が終わっていない、または読取り中に設定が変わったと分かった場合も、
   チャットの承認を残す。設定ファイルの欠損だけでは保存中と判断しない。設定の移行を始めた後の失敗や、
   巻戻し先が現在の設定に対応していない場合は、この扱いの対象外とする。
-- **ケアボードからのロールバック**（#1310）: `ops.update_undo`。`ops.update_rollback` と分けるのは、
+- **まちそいからのロールバック**（#1310）: `ops.update_undo`。`ops.update_rollback` と分けるのは、
   残った承認を旧版が実行して2つ前の版へ戻るのを防ぐため。項目は `ops.update_schedule` と同じで、
   `base_sha` は使用中の版、`target_sha` は `applied` の最後の `prev_sha`、`start` は `now` だけ。
   受付時と run.lock 取得後の両方で固定値を照合し、最後に完了した操作がロールバックなら受け付けない。
@@ -218,8 +218,8 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   保存済みの `update.mode=auto` を `notify` に書き換える。書き換えられなければ戻さない
 - **在宅台帳の退避と復元**（#1311）: quiesce は最後に `ai.mcs.local-chat` を止める。その後、merge の前に
   `homecare-preupdate-*.db` を作って `applying.homecare_backup` に path・SHA-256・移行番号を記録し、`applied` に
-  引き継ぐ。ケアボードの起動は `applied` の記録後で、それまで `MCS_UPDATE_HOLDS_CARE_BOARD` が services 段階の
-  起動も止める。原本DBの復元承認待ちなどで収集を保留する場合も、ケアボードは起動する。
+  引き継ぐ。まちそいの起動は `applied` の記録後で、それまで `MCS_UPDATE_HOLDS_CARE_BOARD` が services 段階の
+  起動も止める。原本DBの復元承認待ちなどで収集を保留する場合も、まちそいは起動する。
   コピーの記録を持たない旧版の更新処理から移るときは、post-merge が停止とコピーを行う。
   `rollback()` は戻り先が今の台帳を開けないときだけコピーを使い、失われる操作の件数を示して了承
   （`--accept-homecare-loss` か `ops.update_undo` の `homecare_loss=true`）を求める。了承がない・コピーが使えないときは
@@ -228,9 +228,9 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   HEAD が新版のまま終わったときは、その場の処理か次の復旧（独立復旧ツールを含む）が別名の台帳を戻す。
   使用済みかどうかは、台帳の最後の操作記録（`audit_events`）が復元したコピーと同じかで決める（起動時の移行だけなら未使用）。
   未使用なら、更新後の操作が0件でも別名の台帳を戻す（端末の承認や開発者のセッションは操作記録に残らないため）。
-  使用済みなら置き換えずに場所を知らせる。戻しが済むまで、ケアボードは起動時に自分で止まり、launchd が30秒ごとに起動し直す。
+  使用済みなら置き換えずに場所を知らせる。戻しが済むまで、まちそいは起動時に自分で止まり、launchd が30秒ごとに起動し直す。
   端末から標準の台帳を指定した起動も拒否する。別の場所へ復元したコピーは開ける。
-  了承は、戻し始めるまでに入力した分をすべて含む。台帳を戻すのは、失われる操作が、ケアボードを止めた直後に数え直した件数（`homecare_loss`。人の了承がなければ0）以下のときだけ。
+  了承は、戻し始めるまでに入力した分をすべて含む。台帳を戻すのは、失われる操作が、まちそいを止めた直後に数え直した件数（`homecare_loss`。人の了承がなければ0）以下のときだけ。
   台帳を戻すロールバックは、導入済みの独立復旧ツールが配布版と違うと `recovery_tool_outdated` で停止前に拒否する。
   自動巻戻しと中断復旧では、台帳を戻せないことを理由にプログラムの復旧を止めない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
@@ -258,7 +258,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
 |---|---|---|---|
 | ledger.db（日次） | `daily_backup`: sqlite `.backup`→tmp→`valid_mcs_db` 検証→atomic rename | 3件（`BACKUP_KEEP`） | ✅ |
 | homecare.db（日次、ファイルがあれば） | 専用DBを検証して `homecare-YYYYMMDD.db` を保存 | 3件 | ✅ |
-| homecare.db（更新前） | 常駐のケアボードと抽出処理を止めてから `homecare-preupdate-<ts>.db` に保存。path・SHA-256・移行番号を `applying`→`applied` に記録 | 新しい3件＋直前の更新が参照する1件 | ✅ |
+| homecare.db（更新前） | 常駐のまちそいと抽出処理を止めてから `homecare-preupdate-<ts>.db` に保存。path・SHA-256・移行番号を `applying`→`applied` に記録 | 新しい3件＋直前の更新が参照する1件 | ✅ |
 | homecare.db（巻戻しで置き換える直前） | `homecare-rollback-<ts>.db` に検証して保存 | 自動削除なし | ✅ |
 | ledger.db（暗号化 offsite） | `mcs_backup.py offsite`: 静的日次 DB→gzip→固定 OS OpenSSL→encrypt-then-MAC→復号検証→公開・SHA照合 | 承認済み `max_snapshots` の容量上限。自動 prune なし | 有効化には保存先と定期実行の明示指定が必要（[ガイド](../guides/BACKUP.md#9-定期登録の実装と実機での確認)） |
 | ledger.db（更新前） | `preupdate-<ts>.db` 同パターン・別 prefix で日次ローテーションと分離 | **参照ベース**（actionable rollback 点が参照する限り保持） | ✅ |

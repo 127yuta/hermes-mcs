@@ -51,25 +51,18 @@ class IconPicture(unittest.TestCase):
     def test_mark_matches_the_demo_svg_shapes(self):
         sized = dict(images(favicon.icon_bytes()))
         pixels = sized[32]
-        teal, mint = (0x10, 0x2F, 0x3C, 255), (0x65, 0xE3, 0xBE, 255)
-        # The center of the plus is mint, the corners are transparent and the fill is deep teal.
-        self.assertEqual(pixels[16, 16], mint)
+        navy, teal = (0x10, 0x2F, 0x3C, 255), (0, 0x6D, 0x63, 255)
         self.assertEqual(pixels[0, 0][3], 0)
-        self.assertEqual(pixels[16, 3], teal)
-        # The left bracket's vertical bar is white at the vector point (10, 24).
-        self.assertEqual(pixels[8, 19], (255, 255, 255, 255))
-        # Mint stays inside the plus: the vector point (24, 14) next to it is plain teal.
-        self.assertEqual(pixels[19, 11], teal)
+        self.assertEqual(pixels[16, 5], navy)  # roof
+        self.assertEqual(pixels[16, 14], navy)  # head
+        self.assertEqual(pixels[16, 20], teal)  # body
+        self.assertEqual(pixels[6, 18], teal)  # arm
+        self.assertEqual(pixels[16, 10], (255, 255, 255, 255))
 
-    def test_plus_is_symmetric_and_brackets_mirror_each_other(self):
-        pixels = dict(images(favicon.icon_bytes()))[32]
-        scale = 32 / 40
-        def at(vx, vy):
-            return pixels[int(vx * scale), int(vy * scale)]
-        for vx, vy in ((14, 20), (26, 20), (20, 14), (20, 26)):
-            self.assertEqual(at(vx, vy), (0x65, 0xE3, 0xBE, 255))
-        for vx, vy in ((10, 12), (10, 28)):
-            self.assertEqual(at(vx, vy), at(40 - vx, vy), "brackets must mirror")
+    def test_mark_is_symmetric_at_both_sizes(self):
+        for size, pixels in images(favicon.icon_bytes()):
+            for (x, y), color in pixels.items():
+                self.assertEqual(color, pixels[size - 1 - x, y])
 
 
 if __name__ == "__main__":

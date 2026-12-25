@@ -16,7 +16,6 @@ import homecare_catalog
 import homecare_files
 import homecare_links as links
 import homecare_records as records
-import homecare_store
 import homecare_transcription
 import homecare_visits as visits
 from homecare_store import Conflict, transaction
@@ -32,8 +31,7 @@ def transcription_ready(monkeypatch):
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     other = records.create(db, "staff", {"name": "合成 二郎", "qualifications": ["pharmacy.pharmacist"]},
@@ -44,8 +42,7 @@ def world(tmp_path):
     visit = visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": visits.site_today(), "start_time": "09:00",
                                          "status": "planned"}, actor=actor)["visit_id"]
-    yield db, actor, other, patient, visit
-    db.close()
+    return db, actor, other, patient, visit
 
 
 def enable(db, actor, value="true"):

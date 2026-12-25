@@ -24,8 +24,7 @@ FILLED = {"adherence": "朝の飲み忘れが2回", "leftover": "合成の錠剤
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     pharmacist = homecare_records.create(db, "staff", {"name": "合成 一郎", "qualifications": ["pharmacy.pharmacist"]},
                                          actor=None, registry=REGISTRY)["staff_id"]
     pid = homecare_records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=pharmacist,
@@ -36,8 +35,7 @@ def world(tmp_path):
     with homecare_store.transaction(db):
         record = records_reports.create_tx(db, {"visit_id": visit["visit_id"], "patient_id": pid, **FILLED,
                                                 "leftover_none": True}, actor=pharmacist)
-    yield db, pharmacist, pid, record
-    db.close()
+    return db, pharmacist, pid, record
 
 
 def confirm(db, actor, record):

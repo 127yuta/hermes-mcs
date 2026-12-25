@@ -4,8 +4,8 @@ import extract_llm_source_contract
 from contextlib import closing
 import functools
 import os
-import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -112,39 +112,47 @@ def test_a_callers_window_measures_each_unlocked_call(locked, monkeypatch):
 def test_lock_reacquire_can_outlive_the_inference_budget(locked, monkeypatch):
     ledger, fd, path, _ = locked
     monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 2.0)
-    timers = []
+    competing = []
 
-    def request(_endpoint, _method, _body, _timeout, _deadline):
+    def request(_endpoint, _method, _body, _timeout, deadline):
         other = _acquire_within(path)
         assert other is not None, "the borrowed lock is released for transport"
-        timer = threading.Timer(0.5, os.close, args=(other,))
-        timer.start()
-        timers.append(timer)
-        time.sleep(0.12)
+        competing.append(other)
+        # Cross the inference deadline on the first poll. Keep the real
+        # competing lock until the writer has decided to wait past it.
+        now = deadline - writer_lock.RUN_LOCK_POLL_S / 2
+
+        def poll(seconds):
+            nonlocal now
+            assert seconds > 0
+            if now > deadline:
+                os.close(competing.pop())
+            now += seconds
+
+        clock = SimpleNamespace(monotonic=lambda: now, time=time.time, sleep=poll)
+        monkeypatch.setattr(writer_lock, "time", clock)
+        monkeypatch.setattr(extract_llm_runner, "time", clock)
         return 200, {}, b"{}"
 
     def infer(_body, **kw):
         extract_llm._opener_request("http://localhost", "POST", {}, 1, kw["deadline"])
+        assert extract_llm_runner.time.monotonic() > kw["deadline"]
         return {"summary": "完全合成の経過記録。"}
 
     monkeypatch.setattr(extract_llm.local_llm, "bounded_request", request)
     monkeypatch.setattr(extract_llm, "llm_extract", infer)
     monkeypatch.setattr(extract_llm_runner, 'llm_extract', extract_llm.llm_extract)
     try:
-        # budget must outlast unit startup yet expire during the reacquire
-        # wait: the borrowed fd stays held for 0.5s and reacquire polls at
-        # 0.2s granularity, so the write never lands before ~0.5s. 0.3s sits
-        # in that window with slack on both sides; 0.05s raced unit startup
-        # itself and flaked with defer_reasons={'deadline': 1}.
         outcome = extract_llm.run_pending(
-            ledger, limit=1, budget_s=0.3, admitted_ids={1}, allow_cloud=False,
-            run_lock_fd=fd, lock_deadline=time.monotonic() + 2.0)
+            ledger, limit=1, budget_s=60, admitted_ids={1}, allow_cloud=False,
+            run_lock_fd=fd, lock_deadline=time.monotonic() + 120)
+        assert not competing
         assert outcome["done"] == 1
         assert ledger.artifacts(extract_llm.KIND, message_id=1)
         assert writer_lock.acquire_run_lock(path) is None
     finally:
-        for timer in timers:
-            timer.cancel()
+        for other in competing:
+            os.close(other)
 
 
 @pytest.mark.parametrize("updated", [False, True])

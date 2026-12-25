@@ -1,6 +1,6 @@
 # インストールガイド
 
-初めてのMacでは、このMacで動くケアボードを使う[Path B（MCS単独）](#b-1-導入設定)を推奨します。専用ChromeでMCSにログインしたら、Tailscale内の固定URLを有効にし、テナント管理者のパスキーを登録します。外部チャットへの通知は任意で、使う場合の推奨はSlackです。DiscordとLINE WORKSは非推奨ですが、既存の接続はそのまま使えます。Hermesと連携するPath Aは、新規導入では推奨していません。
+初めてのMacでは、このMacで動くまちそいを使う[Path B（MCS単独）](#b-1-導入設定)を推奨します。専用ChromeでMCSにログインしたら、Tailscale内の固定URLを有効にし、テナント管理者のパスキーを登録します。外部チャットへの通知は任意で、使う場合の推奨はSlackです。DiscordとLINE WORKSは非推奨ですが、既存の接続はそのまま使えます。Hermesと連携するPath Aは、新規導入では推奨していません。
 
 Hermes経由の導入・更新にはuvが必要です。Hermesのディレクトリで依存を解決し、安全性のための依存設定を適用します。uvがない場合は変更前に停止し、pipへ切り替えません。`--no-brew`を使う場合はuvを事前に導入してください。
 
@@ -10,10 +10,10 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 
 | 目的 | 手順 |
 | --- | --- |
-| macOSで新たに導入し、事業所のケアボードを開く | [独立実行ガイド](STANDALONE.md)と[テナント管理者の初回登録](EASY_SETUP.md#アカウント初期設定の分岐)に進みます。Hermesは不要です。 |
+| macOSで新たに導入し、事業所のまちそいを開く | [独立実行ガイド](STANDALONE.md)と[テナント管理者の初回登録](EASY_SETUP.md#アカウント初期設定の分岐)に進みます。Hermesは不要です。 |
 | 導入済みのHermesとの連携を続ける | [Path Aの最短手順](#最短手順path-ahermes連携を続ける方向け)に進みます。 |
 | 通知先やロック画面の表示を確認する | [設定ウィザード](#setup-wizard)で保存前の確認まで進みます。 |
-| iPhoneやほかのMacで患者画面を使う | [ケアボードと固定URL](LOCAL_CHAT.md#スマホから使う常駐モード)で接続方法を選びます。同じ職員でも[端末ごとに登録](LOCAL_CHAT.md#同じ職員で端末を追加する)します。 |
+| iPhoneやほかのMacで患者画面を使う | [まちそいと固定URL](LOCAL_CHAT.md#スマホから使う常駐モード)で接続方法を選びます。同じ職員でも[端末ごとに登録](LOCAL_CHAT.md#同じ職員で端末を追加する)します。 |
 | 更新や中断からの復旧を進める | [更新手順](UPGRADE_AGENT.md)で現在の状態を確認します。 |
 
 <a id="現在のローカル入口"></a>
@@ -31,7 +31,7 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 | 問題のある箇所を調べる | `mcs doctor` で「要修正」と「注意あり」の項目を確認する |
 | 通知の保留や収集の内訳を調べる | `mcs doctor --probe data` |
 | 解析の進み具合を調べる | `mcs doctor pipelines` |
-| ケアボードのアドレスを表示する | 設定した配信元のMacで `mcs setup remote --url`。登録コードは含みません。 |
+| まちそいのアドレスを表示する | 設定した配信元のMacで `mcs setup remote --url`。登録コードは含みません。 |
 
 新規導入では外部AIの設定も施設の `config.json` に保存します。既存環境の設定は[更新手順](UPGRADE_AGENT.md)で移行します。
 `mcs update` は更新計画を表示して実行するかどうかを確認します。`mcs recover` は中断した更新の状態を調べ、復旧するかどうかを確認します。個別のサブコマンドと自動監視の動作は変わりません。`install.sh`、`mcs_setup.py init/check/doctor`、更新用のbootstrapも使えます。
@@ -171,11 +171,11 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 |---|---|
 | OS・CPU・メモリ | 新規導入の推奨はmacOS・Apple silicon。資源条件は次節 |
 | 実行方式と定期実行 | 新規導入の推奨・既定はstandalone。既存設定の方式は保持し、Hermes連携は明示選択（新規導入では非推奨） |
-| ケアボード | 新規のMacではTailscaleの固定URLと職員認証を設定。外部通知は不要 |
+| まちそい | 新規のMacではTailscaleの固定URLと職員認証を設定。外部通知は不要 |
 | Slack・Discord・LINE WORKS | 任意。利用する場合に通知先・許可範囲・資格情報を設定。外部通知の推奨はSlack。Discord・LINE WORKSは非推奨（既存の接続は維持） |
 | 収集・保存・全履歴・検索 | 定期収集は10分間隔。Chrome/CDPとMCSセッションが必要。既読化は取得完了とsnapshot timestampの条件を維持 |
 | 通知・カード・タスク・シグナル | Slackは設定にかかわらず元投稿のスレッドに返信カードを配送。Discordは`card_thread=true`かつ`reply_cards`省略または`true`で有効（`card_thread`はinit既定ON、`reply_cards`は省略時ON、LINE WORKS対象外）。Discordの旧カードは形式を保持。シグナル通知は`signals.notify`既定OFF |
-| MCSスタンプ | MCS本人ID（`mcs_account_user_id`）・明示設定した操作者（`stamps.operators`、移行期は `stamps.operator` 1人も可）・対話通知（または書き込み可能なケアボード）が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
+| MCSスタンプ | MCS本人ID（`mcs_account_user_id`）・明示設定した操作者（`stamps.operators`、移行期は `stamps.operator` 1人も可）・対話通知（または書き込み可能なまちそい）が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
 | ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。有効にした直後は受付が閉じており、AIサーバーが30分以上たってから再起動されるまでローカルAIの処理は待機する。その間は`mcs_setup.py check`がエラーになる（[受付の開閉](../development/LLM_RUNTIME.md#admissionの一生)） |
 | 患者コンテキスト・原記録の閲覧 | `patient_context`の生成・限定閲覧は省略時ON。不正設定は停止。新着抽出への`patient_state_context`は別設定で既定OFF。登録薬剤・検査GETの`clinical_metadata`も既定OFF |
 | Jev形式の追加解析・canonical | mode未指定ならローカルでassist。外部Jevキーは品質確認を追加する任意設定で、外部Jevは1日10000要求、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
@@ -184,7 +184,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | CSDCの接続監視 | `sdc.enabled` を省略すると、状態報告・指示の確認を行う専用ジョブが有効。接続先の登録と定期報告は別の手順です。登録時の送信項目を確認し、状態報告を送る場合は別途同意します。[導入方式ごとの配置と停止](SDC_SELF_MONITORING.md) |
 | 診断の自動送信 | 診断イベントの自動送信には監視とは別の同意が必要です。ローカルの `doctor --share` は手動で共有するための表示です。 |
 | 遠隔支援・限定再起動 | 定型診断や限定再起動には対象案件、顧客の同意、署名、期限付きの権限が必要です。顧客向けの接続条件は[状態監視の手順](SDC_SELF_MONITORING.md)を確認してください。 |
-| バックアップ・端末復元 | ローカル静的DBは日次・3世代（ケアボードの台帳も同じ）。暗号化offsiteの`backup.enabled`は既定OFF、鍵・独立receipt・保持等を明示設定 |
+| バックアップ・端末復元 | ローカル静的DBは日次・3世代（まちそいの台帳も同じ）。暗号化offsiteの`backup.enabled`は既定OFF、鍵・独立receipt・保持等を明示設定 |
 | 更新・中断復旧・rollback | 既存の計画・確認・lock・互換判定を使用。DB復元等の権限を追加しない |
 
 ## 1. 共通の前提条件
@@ -366,7 +366,7 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
 **コースを選ぶ**
 
-- 「必要な項目だけ設定する」では、MCSのログインと通常使う機能を確認します。新規導入の既定は「ケアボードだけで使う」です。外部チャットの通知を選ぶと、送り先や操作できる範囲、スレッドや返信のまとめ方も設定できます。
+- 「必要な項目だけ設定する」では、MCSのログインと通常使う機能を確認します。新規導入の既定は「まちそいだけで使う」です。外部チャットの通知を選ぶと、送り先や操作できる範囲、スレッドや返信のまとめ方も設定できます。
 - 「すべての設定を一つずつ確認する」では、通知プレビューなどの詳細も設定します。ロック画面に患者名や本文を出したくない場合はこちらを選び、カードを使う設定で `notify.preview_privacy` を確認してください。未設定時は `full` です。
 
 どちらのコースでも、使わない機能の質問は省かれます。質問されない項目は既存の値を保ち、未設定ならそのバージョンの既定値を使います。進み具合を示す数字には、この後の任意機能の選択、保存前の確認、辞書・接続の設定や診断を含みません。
@@ -527,9 +527,9 @@ CDPは同じMacの別ユーザーからも到達できるため、他にログ�
 
 2. 開いた専用Chromeで、本人がMCSへログインします。ID・パスワード・Cookie・トークンを端末やチャットへ入力・貼付けしません。コマンドはログイン欄を自動入力しません。
 3. ログインできたら端末でEnterを押します。コマンドは既存アダプターで1回だけ読取りのセッション確認を行い、「ログインした状態を確認しました」と表示したら完了です。確認できたトークンは定期収集と同じ本人専用のキャッシュへ保存し、トークン・患者情報は表示しません。まだ確認できなければ、ログインを済ませて再度Enterを押します（`q`で中止）。ログイン済みなのに確認できない場合は、少し待ってからもう一度Enterを押します。続く場合は、このMacからMCS（www.medical-care.net）へプロキシを通さずに接続できるかを管理担当者に確認してください。`q`で中止しても、専用ChromeでMCSにログイン済みなら、定期収集（添付の取得と既読化を含む）は自動で始まります。
-   アカウントのプロフィールを読めない場合は警告だけを表示して進みます。この場合は登録の確認も表示されず、`mcs_account_user_id` は保存されません（収集は始まりますが、スタンプ送信やケアボード固定URL・職員登録は薬局共有アカウントを確認できるまで進めません）。
-   確認できると、ログイン中のアカウントの表示名と施設を示します。まだアカウントを束縛していない導入では「このアカウントは薬局共有のMCSアカウントですか？」と尋ね、肯定（`y` / `はい` / `1`）で答えた場合だけユーザーID（`mcs_account_user_id`）を設定へ保存します。個人アカウントや不明なときはEnterで進みます（保存しません。ただしケアボード固定URL・職員登録 `mcs setup accounts` / `postinstall` とスタンプ送信には、薬局共有アカウントの確認 `mcs_account_user_id` が必要です）。設定済みのIDと異なるアカウントでログインしている場合は「停止:」と対処を示して進みません。薬局共有アカウントでログインし直してからもう一度実行してください。
-4. `停止:`と表示された場合は、続く`対処:`に従います。他にログインできるOSアカウントがあると`manual_required:multi_user_host`と同じ理由でChromeを開かずに止まります。標準の対話設定（`mcs setup`）では、MCSアカウントの確認後にケアボードの固定URLを設定し、テナント管理者の個人端末とパスキーを登録します。中断した場合は `mcs setup accounts` で続けます。固定URLを使わない場合は職員登録を省略します。
+   アカウントのプロフィールを読めない場合は警告だけを表示して進みます。この場合は登録の確認も表示されず、`mcs_account_user_id` は保存されません（収集は始まりますが、スタンプ送信やまちそい固定URL・職員登録は薬局共有アカウントを確認できるまで進めません）。
+   確認できると、ログイン中のアカウントの表示名と施設を示します。まだアカウントを束縛していない導入では「このアカウントは薬局共有のMCSアカウントですか？」と尋ね、肯定（`y` / `はい` / `1`）で答えた場合だけユーザーID（`mcs_account_user_id`）を設定へ保存します。個人アカウントや不明なときはEnterで進みます（保存しません。ただしまちそい固定URL・職員登録 `mcs setup accounts` / `postinstall` とスタンプ送信には、薬局共有アカウントの確認 `mcs_account_user_id` が必要です）。設定済みのIDと異なるアカウントでログインしている場合は「停止:」と対処を示して進みません。薬局共有アカウントでログインし直してからもう一度実行してください。
+4. `停止:`と表示された場合は、続く`対処:`に従います。他にログインできるOSアカウントがあると`manual_required:multi_user_host`と同じ理由でChromeを開かずに止まります。標準の対話設定（`mcs setup`）では、MCSアカウントの確認後にまちそいの固定URLを設定し、テナント管理者の個人端末とパスキーを登録します。中断した場合は `mcs setup accounts` で続けます。固定URLを使わない場合は職員登録を省略します。
 
 5. セッションを確認したら、承認した範囲の初回収集を確かめます。通知を追加した場合は到着も確認します。未実施・失敗なら、その段階を未確認として残します。standaloneは[独立モード](STANDALONE.md)のPythonを使います。
 
@@ -674,7 +674,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 
 ## 4. config.json 設定リファレンス
 
-`~/.mcs/config.json`（0600）に保存します。`init` の詳細コースでは、選んだ機能に応じた項目を順に確認できます。`--set KEY=JSON` で指定することもできます。新規にケアボードだけを使う場合、MCSのログインIDを入力すると、通知先には `off` が入ります。
+`~/.mcs/config.json`（0600）に保存します。`init` の詳細コースでは、選んだ機能に応じた項目を順に確認できます。`--set KEY=JSON` で指定することもできます。新規にまちそいだけを使う場合、MCSのログインIDを入力すると、通知先には `off` が入ります。
 
 | キー | 型 | 既定 | 説明 |
 |---|---|---|---|
@@ -691,7 +691,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.operator` | str | なし | 運用者の Discord ユーザーID |
 | `notify.card_thread` | bool | `true`（ウィザードの初期値。設定ファイルで省略するとオフ） | Discordなどでカードに付くスレッドに本文や添付を送る。Slackの投稿カードは、オフでも元投稿のスレッドに本文・添付や返信カードを送る |
 | `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
-| `notify.card_local_link` | bool | `false` | [ケアボード](LOCAL_CHAT.md#スマホから使う常駐モード)をTailscaleで設定し、対象が1件に決まる場合に「ケアボードで開く」を追加。直接接続のURLには `:8443` が付きます。URLには確認項目の識別子だけを加え、患者名・患者ID・部屋ID・投稿IDや登録コードは入れません。閲覧には端末の登録と対象患者への権限が必要です。 |
+| `notify.card_local_link` | bool | `false` | [まちそい](LOCAL_CHAT.md#スマホから使う常駐モード)をTailscaleで設定し、対象が1件に決まる場合に「まちそいで開く」を追加。直接接続のURLには `:8443` が付きます。URLには確認項目の識別子だけを加え、患者名・患者ID・部屋ID・投稿IDや登録コードは入れません。閲覧には端末の登録と対象患者への権限が必要です。 |
 | `notify.card_thread_archive_min` | int | `10080` | 時間を分単位で保存。値を設定しても自動ではアーカイブしません。 |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | 通知プレビュー、Discordのスレッド名、LINE WORKSの通知文、まとめ配信に出す情報を選択。患者ごとのカード本文は変わりません。[各設定で表示する内容](#preview-privacy)を確認してください。 |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
@@ -721,7 +721,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
 | `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
-| `stamps.enabled` | bool | `true`（版の既定に従う） | ケアボードと通知カードからのスタンプ送信をまとめて切り替える。送信にはMCSアカウント（`mcs_account_user_id`）と操作する人の登録（`stamps.operators`）が必要。ウィザードはカード通知と操作者を設定した場合に質問する。通知カードを使わない場合も、書き込み可能なケアボードに職員の操作者（`homecare:<職員ID>`）を登録すると質問が出る。MCSアカウントが未設定の間はオフか既定のままを選べる。[スタンプの仕様](../specs/stamp-management.md) |
+| `stamps.enabled` | bool | `true`（版の既定に従う） | まちそいと通知カードからのスタンプ送信をまとめて切り替える。送信にはMCSアカウント（`mcs_account_user_id`）と操作する人の登録（`stamps.operators`）が必要。ウィザードはカード通知と操作者を設定した場合に質問する。通知カードを使わない場合も、書き込み可能なまちそいに職員の操作者（`homecare:<職員ID>`）を登録すると質問が出る。MCSアカウントが未設定の間はオフか既定のままを選べる。[スタンプの仕様](../specs/stamp-management.md) |
 | `attachment_ocr.enabled` | bool | `false`（未設定は `false` と同じ） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
 | `extract.patient_context.enabled` / `publication` | bool | `true` / `true`（版の既定に従う） | 患者コンテキストの作成 / 作成結果の限定閲覧。以前の名前 `extract.patient_context_nightly` だけがある設定では、ウィザードもその名前のまま読み書きする |
 | `extract.patient_state_context` | bool | `false`（版の既定に従う） | 同じ患者の以前の報告を新着の抽出の参考に渡す（効果は確認中） |
@@ -733,7 +733,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.self_professions` | list[str] | 自動検出 | 自職種（同上） |
 | `signals.request_targets` | list[str] | なし | 依頼先として数える宛名 |
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
-| `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知し、ケアボードでも開いていない職員へ緊急の通知を再通知する。有効化は確認者・通知先の運用合意後 |
+| `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知し、まちそいでも開いていない職員へ緊急の通知を再通知する。有効化は確認者・通知先の運用合意後 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
 | `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 緊急の初回表示から再確認までの分 / 再通知の間隔・分 / 自事業所宛ての依頼に確認の記録がないまま再通知するまでの分 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
@@ -864,7 +864,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | Pythonが見つからないか、実行できません | 定期ジョブが起動できない — `./install.sh` を再実行（stage 2 が venv を作り直す）→ `~/.local/bin/mcs setup services`。`services` もこの状態では何も描画せず止まる（独立モードでは専用venvを診断する） |
 | この操作環境ではHermesを使えますが、常駐処理の検索先では見つからず、定期処理から通知できません | 手元の shell では見えるが定期ジョブから見えない — 表示の `ln -s <hermes> ~/.local/bin/hermes`、または `init --set hermes_bin='"<パス>"'` |
 | 設定ファイルを読み取れないか、形式が不正です | `~/.mcs/config.json` を確認して直す。本人所有で内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクは、対応環境で `~/.local/bin/mcs setup init --yes` により `config.json.corrupt-<日時>` へ退避できる。通常ファイルに複数のハードリンクがある場合や、親フォルダーの権限が退避に適さない場合は停止する。退避を完了できない場合は停止し、表示に従って現在の設定と退避先を確認する |
-| 必須の設定項目がありません（mcs_login_id、notify_target） | `mcs setup` で不足分を設定。外部通知が不要なら「ケアボードだけで使う」を選択 |
+| 必須の設定項目がありません（mcs_login_id、notify_target） | `mcs setup` で不足分を設定。外部通知が不要なら「まちそいだけで使う」を選択 |
 | キーチェーンに'mcs-adapter'が見つかりません | パスワード未登録 — `init` で登録（`.env` `MCS_PASSWORD` があれば警告に格下げ） |
 | キーチェーンに'mcs-adapter'はありますが、読み取れません | login keychain がロック中 — `security unlock-keychain` か GUI ログイン。再起動後も収集が必要な場合は `init` の `.env` フォールバック設定を確認 |
 | Chromeが見つかりません | Chrome が `/Applications` に無い — `brew install --cask google-chrome`。Homebrew が導入済みと表示して戻らない場合は `brew reinstall --cask google-chrome` |

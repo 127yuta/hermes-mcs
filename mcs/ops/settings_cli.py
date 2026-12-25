@@ -300,7 +300,7 @@ def _screen_mode(remote):
 def _print_screen(cfg, local):
     """Describe the saved policy. Only the remote command actually probes the workspace."""
     remote = remote_access(cfg)
-    _tell("ケアボード")
+    _tell("まちそい")
     if remote:
         method = "Tailscale専用IPのHTTPS" if remote.get("https_identity") else "Tailscale Serve"
         _tell(f"  利用設定: {_screen_mode(remote)}")
@@ -574,18 +574,18 @@ def _capability_notes(cfg, changes):
 
 def _screen_note(cfg, changes, enable):
     if not enable:
-        return "このMacのケアボードを停止すると、登録済みの全端末で固定URLが使えなくなります。"
+        return "このMacのまちそいを停止すると、登録済みの全端末で固定URLが使えなくなります。"
     import settings_ops
     # Publication runs after the approved settings are saved. Reflect a viewer
     # change from the same command using the ledger's ordering and deletion rules.
     try:
         trial = settings_ops.edit_copy(cfg, changes)
     except (TypeError, ValueError, RecursionError):
-        return "ケアボードの利用範囲を確認できません。設定内容を確認してください。"
+        return "まちそいの利用範囲を確認できません。設定内容を確認してください。"
     remote = remote_access(trial)
     if trial.get("remote_access") and not remote:
-        return "ケアボードの設定に誤りがあります。利用範囲を確認できません。"
-    return f"ケアボードを有効にする設定: {_screen_mode(remote or {})}。固定URLの確認だけなら mcs setup remote --url を使います。"
+        return "まちそいの設定に誤りがあります。利用範囲を確認できません。"
+    return f"まちそいを有効にする設定: {_screen_mode(remote or {})}。固定URLの確認だけなら mcs setup remote --url を使います。"
 
 
 def _settings_snapshot():
@@ -834,7 +834,7 @@ def apply_settings(args):
         import mcs_setup
         rc = mcs_setup.main(["remote"] + (["--off"] if not local_screen else []))
         if rc:
-            _tell("ケアボードの切替は完了していません。表示された対処を確認してください。")
+            _tell("まちそいの切替は完了していません。表示された対処を確認してください。")
             return rc
     if effect_changes:
         rc = sync_services()
@@ -870,7 +870,7 @@ def doctor(args):
     if card == "lineworks" and not current["credentials_present"]["lineworks"]:
         warnings.append("lineworks: 認証情報ファイルを確認できません。adapter initが必要な場合があります")
     if current["local_screen"]["enabled"] and current["local_screen"]["tailscale_capability"] != "selected":
-        problems.append("local_screen: ケアボードの設定がありますが、導入時にTailscaleが選択されていません。mcs setup remote --url で接続先を確認してください")
+        problems.append("local_screen: まちそいの設定がありますが、導入時にTailscaleが選択されていません。mcs setup remote --url で接続先を確認してください")
     if current["ocr"]["enabled"] and current["ocr"]["engine_capability"] != "selected":
         warnings.append("ocr: OCRが有効ですが、導入時にYomitokuが選択されていません")
     report = {"ok": not problems, "problems": problems, "warnings": warnings,
@@ -898,7 +898,7 @@ def edit(args):
 
 
 def _add_change_args(p):
-    notice = p.add_argument_group("通知とケアボード")
+    notice = p.add_argument_group("通知とまちそい")
     notice.add_argument("--notify-card", choices=CARD_CHOICES, help="操作ボタン付きのカードを送るサービス")
     target = "slack:ID、discord:ID、lineworks:ID、local、off、none（設定を削除）"
     notice.add_argument("--notify-text", metavar="TARGET", help="患者通知の送信先。" + target)
@@ -908,7 +908,7 @@ def _add_change_args(p):
                              "minimal は患者名と本文を省略。カード本文は変わりません")
     notice.add_argument("--card-thread", choices=("on", "off"), help="詳細のスレッド表示を設定。Slackの投稿への返信は常にスレッドに表示")
     notice.add_argument("--local-screen", choices=("on", "off"),
-                        help="ケアボードを有効化または停止。初回の on は職員の権限に応じて編集可能。"
+                        help="まちそいを有効化または停止。初回の on は職員の権限に応じて編集可能。"
                              "固定URLの確認だけなら mcs setup remote --url")
     from setup_wizard import FEATURES
     daily = p.add_argument_group("朝の配信")

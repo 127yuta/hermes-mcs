@@ -6,7 +6,8 @@ async function pharmacyVisitRun(row, current, stop) {
   const read = () => api("hc/pharmacy/visit-run", params);
   const matches = (data, version = row.version, status = "planned") => data?.visit?.visit_id === row.visit_id &&
     data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
-    (data.visit.patient_id == null || data.visit.patient_id === row.patient_id);
+    (data.visit.patient_id == null || data.visit.patient_id === row.patient_id) &&
+    (row.created_at == null || data.visit.created_at === row.created_at);
   let run = await read();
   if (!matches(run) || typeof run.supported !== "boolean") throw new Error();
   if (!run.supported) return null;
@@ -40,22 +41,23 @@ async function pharmacyVisitRun(row, current, stop) {
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
     // A report ID can refer to either form. The visit record identifies the right visit in both cases.
     const history = run.followup.find(item => item.kind === "drug_history");
-    const records = pharmacyPatientOpen(row.patient_id, "records");
+    const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careRangeGuard()};
+    const register = section => pharmacyOpenRegister(workTarget, section);
     const record = documents => {
-      if (history?.ids?.length !== 1) return records();
+      if (history?.ids?.length !== 1) return register("records");
       return openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: history.ids[0]}, "records",
-        {caption: "この訪問の記録", documentsForVisit: documents ? row.visit_id : null});
+        {caption: "この訪問の記録", documentsForVisit: documents ? row.visit_id : null, workTarget});
     };
     const orders = run.followup.find(item => item.kind === "dispensing")?.ids;
-    const open = {entry: pharmacyPatientOpen(row.patient_id, "prescriptions"),
-      dispensing: () => setScreen("pharmacy.dispensing", {patient: row.patient_id, visit: row.visit_id,
+    const open = {entry: () => register("prescriptions"),
+      dispensing: () => setScreen("pharmacy.dispensing", {...params, workTarget,
         order: orders?.length === 1 ? orders[0] : null}),
       delivery: () => openVisitTasks(row),
       drug_history: () => record(false), report: () => {
         const kind = "pharmacy.visit_report";
         const existing = run.followup.some(item => item.kind === "report" && item.ids.length);
         if (documentOpener(kind) || (existing && hc.meta?.documents?.[kind])) return record(true);
-        return pharmacyPatientOpen(row.patient_id, "reports")();
+        return register("reports");
       }};
     follow.replaceChildren();
     for (const item of run.followup) {

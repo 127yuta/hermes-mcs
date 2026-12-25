@@ -452,7 +452,8 @@ def test_snapshot_copy_completes_under_concurrent_writes(tmp_path, monkeypatch):
     out = snapshots.publish_snapshot(path, str(tmp_path / "snap"), deadline=real() + 120)
     assert out is not None
     timing = snapshots.last_timing()        # the margin is visible on success too
-    assert set(timing) == {"copy_s", "verify_s", "budget_s", "publication_s", "total_s"}
+    assert set(timing) == {"copy_s", "verify_s", "budget_s", "publication_s", "total_s",
+                           "search_index_state", "search_index_s"}
     assert 0 <= timing["verify_s"] <= timing["budget_s"]
     # a later refused publish leaves no stale success timing behind
     monkeypatch.setattr(snapshots, "monotonic", real)

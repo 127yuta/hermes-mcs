@@ -6,29 +6,16 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_modules
-import homecare_records
 import homecare_stats
-import homecare_store
+import homecare_testkit
 import homecare_visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
-@pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
-                                    actor=None, registry=REGISTRY)["staff_id"]
-    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
-    yield db, actor, pid
-    db.close()
+def world(db):
+    return db, *homecare_testkit.staff_and_patient(db)
 
 
 def _read(db, day="2026-01-12"):

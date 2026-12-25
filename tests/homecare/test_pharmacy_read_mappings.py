@@ -5,7 +5,6 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_api
 import pharmacy_read_mappings as mappings
 import pharmacy_usage_master as master
@@ -16,13 +15,6 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 TWICE = "1012040400000000"  # １日２回朝夕食後　服用
 THRICE = "1013044400000000"  # １日３回朝昼夕食後　服用
 TEXT = "【分２ 朝夕食後服用】"
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 @pytest.fixture

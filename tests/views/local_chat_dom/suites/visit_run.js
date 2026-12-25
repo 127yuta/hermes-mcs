@@ -397,11 +397,22 @@ async function checkRunAccess() {
     assert.equal(host.querySelector("form"), null);
     assert.equal(host.querySelector("input"), null);
     assert.deepEqual(requests, ["hc/pharmacy/visit-records", "hc/pharmacy/previsit-sheet"]);
+    visit.created_at = 120;
+    record.visit_created_at = 121;
+    await draw();
+    assert.match(content(host), /予定が変わりました/);
+    assert.doesNotMatch(content(host), /合成の記録/);
+    record.visit_created_at = visit.created_at;
     record.visit_version++;
     await draw();
     assert.match(content(host), /予定が変わりました/);
     assert.doesNotMatch(content(host), /合成の記録/);
     hc.meta.write_level = "clinical_draft";
+    sandbox.api = async route => route.endsWith("visit-records") ? {records: []} :
+      {patient_id: 3, visit_id: 7, visit_version: 4, visit_created_at: 121, record_version: null};
+    await draw();
+    assert.match(content(host), /予定が変わりました/);
+    assert.equal(host.querySelector("form"), null);
     const draft = sandbox.pharmacyConfirmation(record, () => {});
     assert.match(content(draft), /合成の記録.*ログイン/s);
     assert.equal(button(draft, "記録を確定する"), null);
@@ -568,6 +579,7 @@ async function checkPharmacyRun() {
         missing: body.receipt === "no" ? [] : run.missing};
       assert.ok(verify({run, record}));
       assert.ok(!verify({run: {...run, visit: {...run.visit, visit_id: 42}}, record}));
+      assert.ok(!verify({run: {...run, visit: {...run.visit, created_at: row.created_at + 1}}, record}));
       return {run, record};
     };
     await open();
@@ -580,7 +592,11 @@ async function checkPharmacyRun() {
     const actions = [];
     sandbox.setScreen = (screen, options) => actions.push([screen, {...options}]);
     await step("調剤・監査").onclick();
-    assert.deepEqual(actions.pop(), ["pharmacy.dispensing", {patient: 7, visit: 41, order: 12}]);
+    const [screen, {workTarget, ...selection}] = actions.pop();
+    assert.deepEqual([screen, selection], ["pharmacy.dispensing", {patient: 7, visit: 41, order: 12}]);
+    assert.equal(workTarget.date, row.visit_date);
+    assert.equal(workTarget.created, sample.visit.created_at);
+    assert.ok(workTarget.current());
     sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section]);
     sandbox.openRegisterSearchHit = (item, section, context) =>
       actions.push([item.source, item.patient_id, item.record_id, section, context?.documentsForVisit]);

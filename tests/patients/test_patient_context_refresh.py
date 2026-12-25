@@ -1632,8 +1632,8 @@ def test_a_repair_that_stops_at_the_budget_is_replanned_too(runtime, monkeypatch
     assert scan_wire_testkit.scan_text(scans[2]) == context_plan.scan_chunks(PROSE, 1)[0]
 
 
-@pytest.mark.parametrize('repaired, failed', [(False, True), (True, False)])
-def test_a_repair_must_keep_what_the_first_answer_grounded(runtime, monkeypatch, repaired, failed):
+@pytest.mark.parametrize('repaired', [False, True])
+def test_a_repair_must_keep_what_the_first_answer_grounded(runtime, monkeypatch, repaired):
     led, _, _ = runtime
     first = '合成の訪問で、ご本人は落ち着いていました。'
     seed(led, body=first + '合成の家族は同居しています。')

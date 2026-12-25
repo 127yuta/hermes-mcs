@@ -95,7 +95,7 @@ def private_previsit_notice(cfg):
 def show_notification_scope(cfg):
     """Use the same delivery explanation before saving and in local diagnostics."""
     if workspace_only(cfg):
-        _tell("  新着はケアボードで確認します。通常の患者通知と運用通知はオフです。")
+        _tell("  新着はまちそいで確認します。通常の患者通知と運用通知はオフです。")
     if notice := private_previsit_notice(cfg):
         _tell(f"  {notice}")
 
@@ -171,7 +171,7 @@ WIZARD = [
     ]),
     ("外部チャットへの通知（任意）", [
         ("notify.interactive", "choice:off,slack,discord,lineworks", "off",
-         "ケアボードに加えて、外部チャットにも通知しますか？", None),
+         "まちそいに加えて、外部チャットにも通知しますか？", None),
     ]),
     ("通知の送り先", [
         ("notify_target", "opt", None,
@@ -287,7 +287,7 @@ WIZARD = [
          "要対応も新着もない静かな朝は、日次サマリーを送らず省略しますか？（いいえ=毎朝送信）",
          _digest_on),
     ]),
-    ("MCSの操作（ケアボード・通知カード共通）", [
+    ("MCSの操作（まちそい・通知カード共通）", [
         ("stamps.enabled", "bool", True,
          "登録した操作者がMCSへスタンプを送れるようにしますか？",
          _stamp_operators_set),
@@ -441,7 +441,7 @@ FEATURES = {
         "（以前の「自動」（auto）の設定も、知らせるだけになります）。"
         "画面とチャットから更新を実行できるのは、mcs update developers で登録した人だけです。"),
     "stamps.enabled": ("MCSへのスタンプ送信",
-        "書き込み可能なケアボードと通知カードに共通の設定です。送信のたびに操作者本人の操作と承認の記録が必要です。"),
+        "書き込み可能なまちそいと通知カードに共通の設定です。送信のたびに操作者本人の操作と承認の記録が必要です。"),
     "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
         "添付された画像やPDFの文字をこのMacの中で読み取り、原資料として保存します。"),
     "extract.patient_context.enabled": ("患者コンテキストの作成",
@@ -675,7 +675,7 @@ _CHOICE_LABELS = {
     "notify.preview_privacy=initial": "患者名の各部分の先頭だけを残し、発信者名を省略（initial）。"
                                       "所属・要約や原文の一部は表示。本文中の氏名は伏せません",
     "notify.preview_privacy=minimal": "患者名と本文を省略。緊急度・依頼の有無・確認候補の件数などは表示（minimal）",
-    "notify.interactive=local": "ケアボードだけで使う — 外部チャットへの通知なし",
+    "notify.interactive=local": "まちそいだけで使う — 外部チャットへの通知なし",
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
@@ -901,7 +901,7 @@ def wizard(cfg: dict):
         if key == "notify.interactive" and (notice := private_previsit_notice(cfg)):
             _tell(f"  {notice}")
             desc = "通常の通知方法を選んでください。訪問前の個別通知の設定は変わりません。"
-            ask_options["choice_labels"] = {"local": "ケアボードで確認する（訪問前の個別通知は継続）"}
+            ask_options["choice_labels"] = {"local": "まちそいで確認する（訪問前の個別通知は継続）"}
         while True:
             answer = ask(stored, kind, default, desc, current, present, **ask_options)
             if answer is BACK:
@@ -1060,9 +1060,9 @@ def _stamp_summary(cfg):
 
     stamps = cfg.get("stamps", {})
     if stamp_contract.config_error(stamps):
-        return "  MCSスタンプ送信: ケアボード・通知カード共通の stamps 設定を確認してください。"
+        return "  MCSスタンプ送信: まちそい・通知カード共通の stamps 設定を確認してください。"
     if stamps.get("enabled") is False:
-        return "  MCSスタンプ送信: 現在の設定では無効（ケアボード・通知カード共通）。"
+        return "  MCSスタンプ送信: 現在の設定では無効（まちそい・通知カード共通）。"
 
     ready = "設定上は利用可能。操作者の個別操作と承認記録が必要です。"
     account = mcs_account.account_user_id(cfg)
@@ -1083,9 +1083,9 @@ def _stamp_summary(cfg):
     else:
         cards = ready if stamp_write.enabled(cfg) else "今の通知先の操作者が未登録です。"
     return ("  MCSスタンプ送信"
-            f"\n    ケアボード: {board}"
+            f"\n    まちそい: {board}"
             f"\n    通知カード: {cards}"
-            "\n    ケアボードで送信を許可する職員は、共有MCSアカウントを確認した後、"
+            "\n    まちそいで送信を許可する職員は、共有MCSアカウントを確認した後、"
             "stamps.operators に homecare:<職員ID> の形式で登録します。管理者にも登録が必要です。")
 
 

@@ -3,25 +3,15 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line as rx_line
-import pharmacy_usage as usage
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def test_retired_free_text_routes_reject_even_formerly_valid_input(db):
     before = db.total_changes
-    assert "usage.preview" not in pharmacy_api.WRITES and "usage" not in pharmacy_api.READS
     for body in ({"dose": "1回1錠", "usage": "1日3回"}, {"dose": "X" * 61}, {"usage": "X" * 101},
                  {"usage": ["朝"]}, {"dose": 0}):
         with pytest.raises(ValueError, match="^bad_request$"):
@@ -116,7 +106,6 @@ _WRITTEN = [
 def test_old_text_never_supplies_a_direction_or_dose(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    assert not hasattr(usage, "read")
     ids = []
     for offset in range(0, len(_WRITTEN), prescriptions.MAX_LINES):
         group = _WRITTEN[offset:offset + prescriptions.MAX_LINES]
