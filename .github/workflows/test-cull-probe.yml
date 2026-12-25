@@ -1,0 +1,152 @@
+# 使い捨て: テストの所要時間と不安定さを測るための専用ワークフロー（計測後にブランチごと消す）
+name: test cull sample and evidence
+run-name: test-probe ${{ github.ref_name }}
+on:
+  push:
+    branches: ['probe/test-cull-fill-one']
+permissions:
+  contents: read
+env:
+  TARGET_SHA: 8a217408a39f20d8a8792cc19f7a80abe9098a78
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        rep: [1]
+        slice: [1, 2]
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: full
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+          cache-python: true
+          cache-dependency-glob: |
+            Makefile
+            deployment/requirements-standalone.txt
+      - name: pytest
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 ci/run_pytest_groups.py macos --slice "${{ matrix.slice }}/2" --per-slice 4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: probe-macos-r${{ matrix.rep }}-s${{ matrix.slice }}
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 14
+          if-no-files-found: warn
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Check fixture equivalence and regression detection
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess,xml.etree.ElementTree as ET,os
+          def mutate(items):
+              for f,old,new,name in items:
+                  p=Path(f)
+                  original=p.read_text()
+                  assert original.count(old)==1, f
+                  p.write_text(original.replace(old,new))
+          mutants=[('mcs/semantic/semantic_candidate.py', 'if key.isupper() and key not in _RUNTIME_STATE.get(name, ())})', 'if key.isupper() and key != "EXTRACTION_KINDS" and key not in _RUNTIME_STATE.get(name, ())})', 'tests/core/test_current_message_read_scope.py::test_extraction_kinds_change_the_loaded_candidate_contract'), ('scripts/evaluation/local_backend_results.py', 'if report["critical"] or verdict == "critical":', 'if verdict == "critical":', 'tests/llm/test_local_backend_results.py::test_one_critical_mistake_removes_the_fastest_model_from_every_task'), ('mcs/core/ledger/ledger_semantic_sources.py', 'if invalidated_roots is None or key not in invalidated_roots:', 'if True:', 'tests/core/test_thread_projection_invalidation_batch.py::test_each_save_invalidates_each_changed_thread_once')]
+          targets=[v[3]for v in mutants]
+          def run(nodes, tag, code):
+              xml=Path(os.environ['RUNNER_TEMP'])/(tag+'.xml')
+              p=subprocess.run(['sh','scripts/run_tests.sh',*nodes,'--tb=short','-o','junit_family=xunit1','--junitxml='+str(xml)])
+              assert p.returncode==code,(p.returncode,code)
+              return list(ET.parse(xml).iter('testcase'))
+          normal=run(['tests/adapters/discord/test_mcs_discord_delivery.py::test_crash_after_second_part_resumes_without_dupes', 'tests/adapters/discord/test_mcs_discord_supervisor.py::test_supervisor_registers_and_stops', 'tests/adapters/standalone/test_standalone_runtime.py::test_nonregular_private_input_is_rejected_without_waiting_for_a_writer', 'tests/llm/test_local_backend_results.py']+[targets[0],targets[2]],'normal',0)
+          assert sum(c.find('skipped') is None for c in normal)>120
+          mutate(mutants)
+          cases=run(targets,'mutations',1)
+          changed={c.get('file')+'::'+c.get('name').split('[')[0]for c in cases if c.find('failure') is not None}
+          assert changed==set(targets) and not any(c.find('error') is not None for c in cases),changed
+          print('PASS',len(normal),'normal, failures on',len(changed),'mutations')
+          PY
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: [1]
+        lane: [hermes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: hermes-mcs
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: matrix.lane == 'hermes'
+        with:
+          repository: 127yuta/hermes-agent
+          ref: 2c08ca7ade8f867d07e4bff6581be54405b0c9d0
+          path: hermes-agent
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+      - name: standalone
+        if: matrix.lane == 'standalone'
+        working-directory: hermes-mcs
+        run: |
+          uv pip install --python "$(command -v python)" "pytest==9.2.0" -r deployment/requirements-standalone.txt
+          MCS_TEST_PYTHON="$(command -v python)" sh scripts/development/check_pinned_sdks.sh standalone
+      - name: hermes
+        if: matrix.lane == 'hermes'
+        env:
+          MCS_TEST_PYTHON: ${{ github.workspace }}/hermes-agent/.venv/bin/python
+          MCS_HERMES_SOURCE: ${{ github.workspace }}/hermes-agent
+          MCS_HERMES_REFERENCE: ${{ github.workspace }}/hermes-agent
+        run: |
+          uv venv --python python hermes-agent/.venv
+          (cd hermes-agent && uv pip install --python .venv/bin/python -e '.[messaging]' && uv pip install --python .venv/bin/python --group dev)
+          cd hermes-mcs && sh scripts/development/check_pinned_sdks.sh hermes
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess,xml.etree.ElementTree as ET,os
+          def mutate(items):
+              for f,old,new,name in items:
+                  p=Path(f)
+                  original=p.read_text()
+                  assert original.count(old)==1, f
+                  p.write_text(original.replace(old,new))
+          changes=[('adapters/discord/delivery.py', 'if m.id in ctx["consumed"]:', 'if False:', 'test_delivery_matches_an_sdk_message_once_and_keeps_its_remote_id'), ('adapters/discord/actions.py', 'custom_id[len(ACTION_PREFIX):])', 'custom_id[:len(ACTION_PREFIX)])', 'test_native_parser_routes_a_rendered_button_to_the_mcs_listener')]
+          mutate(changes)
+          p=subprocess.run(['sh','scripts/development/check_pinned_sdks.sh','hermes'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+          assert p.returncode==1,(p.returncode,p.stdout[-1200:])
+          failures=[line for line in p.stdout.splitlines()if line.startswith('FAILED ')]
+          assert len(failures)==2 and all(any(node in line for line in failures)for f,o,n,node in changes),failures
+          print('PASS',len(failures),'mutations in Hermes pinned SDK')
+          PY
