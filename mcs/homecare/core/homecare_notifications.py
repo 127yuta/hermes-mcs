@@ -144,6 +144,15 @@ def same_thread_scope_sql(message, root):
             f"AND {message}.channel={root}.channel")
 
 
+def active_replies_sql(root):
+    """FROM and WHERE for the replies ``r`` shown under one ``root`` row, for use inside EXISTS or COUNT.
+
+    The index is named because SQLite otherwise reads every message of the root's channel again
+    for each root; the exact unhinted plan depends on the SQLite version and statistics."""
+    return ("FROM tenant_messages r INDEXED BY tenant_messages_parent "
+            f"WHERE r.parent_id={root}.message_id AND r.archived_at IS NULL AND {same_thread_scope_sql('r', root)}")
+
+
 def notification_scope_sql(db, actor, allowed_projects, *, alias="staff_notifications", require_thread=False):
     """Check the launch scope and the source of a message preview before paging, counting or restoring it."""
     scope, args = project_scope_sql(db, f"{alias}.project_id", allowed_projects)
@@ -2059,8 +2068,7 @@ def _brief_messages(db, where, args, *, actor, limit, handover=False):
         f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
         f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
         f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
-        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL "
-        f"AND {same_thread_scope_sql('r', 'm')}) AS reply_count "
+        f"(SELECT COUNT(*) {active_replies_sql('m')}) AS reply_count "
         f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id {join}"
         f"WHERE {where} "
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
