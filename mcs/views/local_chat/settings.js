@@ -501,14 +501,26 @@ function stampOperatorSettings(current) {
                 command_id, reason: reason.trim(), confirm_human: true,
               });
               const result = await pendingStampSave;
-              if (result.outcome !== "applied" || result.command_id !== command_id) throw new Error();
-              message = title + "を" + action + "しました。";
+              if ((result.outcome !== "queued" && result.outcome !== "unknown") || result.command_id !== command_id
+                  || typeof result.payload_hash !== "string" || !result.payload_hash) throw new Error();
+              status.textContent = "受理されました。保存結果を確認しています。";
+              const final = await awaitOpsReceipt({command_id, payload_hash: result.payload_hash});
+              if (final.outcome === "applied") {
+                message = title + "を" + action + "しました。";
+              } else {
+                const rejected = new Map([
+                  ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
+                  ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
+                ]);
+                message = (final.outcome === "rejected" && rejected.get(final.error))
+                  || "保存結果を確認できません。最新の一覧を確認してください。";
+              }
             } catch (error) {
               const reasons = new Map([
                 ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
                 ["stamp_operator_limit", limit],
                 ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
-                ["busy", "ほかの処理が実行中です。少し待ってからもう一度操作してください。"],
+                ["enqueue_failed", "保存を受け付けられませんでした。最新の一覧を確認してください。"],
                 ["forbidden", "変更できません。管理者としてログインしているか確認してください。"],
               ]);
               message = reasons.get(error?.message) || "保存結果を確認できません。最新の一覧を確認してください。";

@@ -358,7 +358,7 @@ def test_context_child_captures_only_this_pass_validated_writer_refusal(monkeypa
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
     monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: 0.0))
     def refresh(*args, **kwargs):
-        assert kwargs == {"cloud_worker": True}
+        assert kwargs == {"cloud_worker": True, "record_status_enabled": True}   # index 0 records the status
         if not events:
             writer_lock.record_writer_refusal("source_generation_changed", "generation_fence")
         else:
@@ -566,8 +566,8 @@ def test_context_child_holds_the_cloud_role_and_retries_a_failed_hold(monkeypatc
     monkeypatch.setattr(cloud_backlog, "hold_role", hold)
     seen = []
 
-    def context_pass(ledger, state, *, cloud_worker):
-        assert cloud_worker and state == initial
+    def context_pass(ledger, state, *, cloud_worker, record_status_enabled):
+        assert cloud_worker and record_status_enabled and state == initial   # index 0 records the status
         seen.append(cloud_backlog.role_alive(tmp_path, cloud_backlog.ROLE_CLOUD))
         return {"status": "deferred", "done": 0}
 

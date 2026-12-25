@@ -402,3 +402,21 @@ def test_discovery_repairs_archived_without_work(tmp_path):
     assert db.job_pending("history_head", 4) is None
     assert json.loads(db.job_pending("history", 4)["payload"])["page"] == 2
     db.close()
+
+
+def test_archive_project_archives_without_an_identity_observation(tmp_path):
+    """Local archival (frontier auto-archive) keeps identity fields and last_seen as they are:
+    nothing was read from the room. The final-sync reservation lands in the same commit."""
+    db = _ledger(tmp_path)
+    db.upsert_patient_info(_unread_patient(64), is_archived=False)
+    before = db.db.execute("SELECT * FROM patients WHERE project_id=64").fetchone()
+    assert db.archive_project(64) is True
+    row = db.db.execute("SELECT * FROM patients WHERE project_id=64").fetchone()
+    assert row["is_archived"] == 1
+    for field in ("patient_name", "disease", "station_name", "url", "karte_id", "last_seen", "created_at"):
+        assert row[field] == before[field]
+    assert db.job_state("history_head", 64) == "pending"
+    assert db.archive_project(64) is False     # already archived: no second reservation
+    assert db.archive_project(64000) is False  # unknown project
+    assert [r["project_id"] for r in db.frontier_patients()] == []
+    db.close()

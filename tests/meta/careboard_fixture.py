@@ -95,7 +95,7 @@ def site_parts():
     road = gzip.compress(raw, mtime=0)
     return site_layout.Parts(
         page=ui_assets.render(PAGE, version="v1.5.1", demo="<p>案内</p>", policy="default-src 'none'").encode(),
-        top={"NOTICE.txt": b"synthetic notice", "mcs-reactions.png": b"synthetic image"},
+        top={"NOTICE.txt": b"synthetic notice", "mcs-reactions.png": b"synthetic image", "favicon.ico": b"synthetic icon"},
         folders={
             "ui": {"workspace.js": b'img.src = "mcs-reactions.png";', "workspace.css": b'@import "parts/print.css";',
                    "parts/print.css": b"body {background: url(icon.webp)}", "parts/icon.webp": b"synthetic icon"},

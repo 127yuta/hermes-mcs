@@ -286,22 +286,7 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
         prev = bool(row and row["is_archived"])
         self._write_patient_tx(p, row, now, archive_flag=flag)
         if flag == 1 and not prev:
-            # live -> archived transition: the final head-sync
-            # reservation must be durable in the SAME commit —
-            # a separate job_add could be lost to a crash, leaving a
-            # floored patient that nothing re-visits (Oracle R1).
-            # 'history_head' is a distinct job kind so a pending
-            # deep-walk never absorbs it (R2). A pending head from a
-            # PREVIOUS archive cycle must still restart at page 1 —
-            # new posts arrived during reactivation (F02) — and keep
-            # the deeper (smaller) since of the two reservations.
-            since = self.archive_head_since(p.project_id)
-            old = self.job_payload("history_head", p.project_id)
-            if old and type(old.get("since")) is int:
-                since = min(since, old["since"])
-            self.job_add_tx("history_head", p.project_id, payload={
-                "since": since, "page": 1, "trickle": True},
-                reset_pending=True)
+            self._reserve_archive_head_tx(p.project_id)
         if notify_new and flag == 0 and row is None:
             self._start_initial_import_tx(p.project_id, observation_ts, now,
                                           observation_source=observation_source)
@@ -312,6 +297,36 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
                 "notify": True, "notify_source": "discovery"},
                 reset_pending=prev)
         return (row is None, bool(flag) and not prev)
+
+    def _reserve_archive_head_tx(self, project_id) -> None:
+        """The final head-sync reservation of a live -> archived transition, durable in the
+        caller's commit — a separate job_add could be lost to a crash, leaving a floored
+        patient that nothing re-visits (Oracle R1). 'history_head' is a distinct job kind
+        so a pending deep-walk never absorbs it (R2). A pending head from a PREVIOUS
+        archive cycle must still restart at page 1 — new posts arrived during reactivation
+        (F02) — and keep the deeper (smaller) since of the two reservations."""
+        since = self.archive_head_since(project_id)
+        old = self.job_payload("history_head", project_id)
+        if old and type(old.get("since")) is int:
+            since = min(since, old["since"])
+        self.job_add_tx("history_head", project_id, payload={
+            "since": since, "page": 1, "trickle": True},
+            reset_pending=True)
+
+    def archive_project(self, project_id) -> bool:
+        """Archive one project on a local decision, without an identity observation:
+        nothing was read from the room, so identity fields and last_seen stay as they
+        are. The final-sync reservation and the inference epoch move exactly as in the
+        listing-driven transition. False when the project is unknown or already archived."""
+        with self.db:
+            row = self.db.execute(
+                "SELECT is_archived FROM patients WHERE project_id=?", (project_id,)).fetchone()
+            if row is None or row["is_archived"]:
+                return False
+            self.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=?", (project_id,))
+            self._reserve_archive_head_tx(project_id)
+            self.bump_inference_source_epoch_tx()
+            return True
 
     def _start_initial_import_tx(self, project_id, observation_ts, now, *, observation_source="server"):
         initial_import_state.start_tx(

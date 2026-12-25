@@ -69,8 +69,16 @@ def open_model_lock(path, directory):
     try:
         if not os.path.samestat(directory, os.fstat(parent)):
             raise ValueError("llm_operation_unverifiable")
-        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     0o600, dir_fd=parent)
+        for attempt in range(4):
+            try:
+                fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o600, dir_fd=parent)
+                break
+            except FileNotFoundError:
+                # On macOS a concurrent first creation of the same leaf can answer ENOENT
+                # although O_CREAT is set; the leaf is there by the next attempt.
+                if attempt == 3:
+                    raise
     finally:
         os.close(parent)
     try:

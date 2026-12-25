@@ -53,6 +53,18 @@ def receipts(flow):
             "SELECT command_id, receipt_json FROM command_receipts")}
 
 
+def drain(flow):
+    import command_drain
+    import ledger
+    store = ledger.Ledger(str(flow.live))
+    try:
+        result = {"errors": []}
+        command_drain.drain_commands(store, result, str(flow.inbox))
+        assert not result["errors"]
+    finally:
+        store.close()
+
+
 def test_grant_reload_replay_and_revoke(flow):
     body = approval(flow)
     actor = f"homecare:{body['staff_id']}"
@@ -60,7 +72,12 @@ def test_grant_reload_replay_and_revoke(flow):
         body = dict(body, allowed=allowed, command_id=str(uuid.uuid4()))
         status, raw = submit(flow, body)
         assert status == 200, raw
-        assert json.loads(raw) == {"outcome": "applied", "command_id": body["command_id"]}
+        answer = json.loads(raw)
+        assert answer["outcome"] == "queued"
+        assert answer["command_id"] == body["command_id"]
+        assert answer["payload_hash"]
+        assert body["command_id"] not in receipts(flow)
+        drain(flow)
         saved = receipts(flow)[body["command_id"]]
         assert saved["cmd"] == "ops.settings_apply"
         assert saved["actor"] == actor

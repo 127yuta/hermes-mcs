@@ -34,10 +34,9 @@ class StampOperators(unittest.TestCase):
         self.stub(api.settings_ops, "read_current", ({}, self.cfg, None))
         self.stub(api.settings_ops, "approval_hash", "a" * 64)
         self.session = self.stub(api.homecare_sessions, "resolve", self.user)
-        self.lock = self.stub(api.locked_command, "run_locked", None)
-        self.lock.side_effect = lambda work, wait_s: work(None)
-        self.apply = self.stub(api.mcs_requests, "apply_command", {"private": "receipt"})
-        self.completed = self.stub(api.settings_ops, "completed_receipt", True)
+        self.h.server.command_inbox = "inbox"
+        self.enqueue = self.stub(api.mcs_requests, "enqueue",
+                                 {"outcome": "queued", "command_id": "id", "payload_hash": "h"})
         api.read(self.h, "")
         self.view = self.h._json.call_args.args[1]
         self.h.reset_mock()
@@ -60,8 +59,9 @@ class StampOperators(unittest.TestCase):
                                    (3, False, ["discord:private"])]:
             body = dict(self.body, staff_id=sid, allowed=allow, command_id=str(uuid.uuid4()))
             api.change(self.h, "", body)
-            self.h._json.assert_called_with(200, {"outcome": "applied", "command_id": body["command_id"]})
-            req = self.apply.call_args.args[1]
+            self.h._json.assert_called_with(200, {"outcome": "queued", "command_id": body["command_id"],
+                                                  "payload_hash": "h"})
+            req = self.enqueue.call_args.args[0]
             self.assertEqual(req["actor"], "homecare:1")
             self.assertEqual(req["changes"], {"stamps.operators": actors})
             self.assertEqual(req["expected_config_hash"], "a" * 64)
@@ -76,9 +76,9 @@ class StampOperators(unittest.TestCase):
         self.assertNotIn("discord:", str(view))
         api.change(self.h, "", dict(self.body, version=view["version"]))
         self.h._error.assert_called_with(400, "stamp_operator_limit")
-        self.apply.assert_not_called()
+        self.enqueue.assert_not_called()
         api.change(self.h, "", dict(self.body, version=view["version"], staff_id=3, allowed=False))
-        self.apply.assert_called_once()
+        self.enqueue.assert_called_once()
 
     def test_scope_and_fields(self):
         for obj, field, value in [(self.h.server, "allowed", {1}), (self.h.server, "read_only", True),
@@ -100,26 +100,30 @@ class StampOperators(unittest.TestCase):
         self.h._audit.return_value = False
         api.change(self.h, "", self.body)
         self.h._error.assert_called_with(503, "access_log_unavailable")
-        self.lock.assert_not_called()
+        self.enqueue.assert_not_called()
         self.h._json.assert_not_called()
 
-    def test_recheck_and_busy(self):
+    def test_recheck(self):
         for extra in ({"version": "b" * 64}, {"staff_id": 4}, {"staff_id": 3}, {"allowed": False}):
             api.change(self.h, "", dict(self.body, **extra))
             self.h._error.assert_called_with(409, "settings_changed")
         self.session.return_value = None
         api.change(self.h, "", self.body)
         self.h._error.assert_called_with(403, "forbidden")
-        self.lock.side_effect = None
-        api.change(self.h, "", self.body)
-        self.h._error.assert_called_with(503, "busy")
-        self.apply.assert_not_called()
+        self.enqueue.assert_not_called()
 
-    def test_unconfirmed_publication(self):
-        self.completed.return_value = False
+    def test_enqueue_failure(self):
+        self.enqueue.side_effect = OSError("disk")
+        api.change(self.h, "", self.body)
+        self.h._error.assert_called_with(503, "enqueue_failed")
+        self.h._json.assert_not_called()
+        self.h._audit.assert_any_call("stamp", "stamp_operators", outcome="enqueue_failed")
+
+    def test_missing_inbox(self):
+        self.h.server.command_inbox = None
         api.change(self.h, "", self.body)
         self.h._error.assert_called_with(503, "settings_unavailable")
-        self.h._json.assert_not_called()
+        self.enqueue.assert_not_called()
 
     def test_foreign_staff_database(self):
         self.h.server.homecare = self.h.server.homecare.with_name("other.db")
@@ -127,22 +131,18 @@ class StampOperators(unittest.TestCase):
         self.h._error.assert_called_once_with(403, "forbidden")
         api.change(self.h, "", self.body)
         self.h._error.assert_called_with(403, "forbidden")
-        self.lock.assert_not_called()
+        self.enqueue.assert_not_called()
 
-    def test_staff_locked_from_session_refresh_through_save(self):
+    def test_staff_locked_from_session_refresh_through_validation(self):
         def refresh(db, *args, **kwargs):
             self.assertTrue(db.in_transaction)
             db.execute("UPDATE staff SET updated_at=2 WHERE staff_id=1")
-            return self.user
-
-        def save(*args):
             with closing(sqlite3.connect(self.h.server.homecare, timeout=0)) as other:
                 for sql in ("UPDATE staff SET admin=0 WHERE staff_id=1", "UPDATE staff SET active=0 WHERE staff_id=2"):
                     with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                         other.execute(sql)
-            return {}
+            return self.user
 
         self.session.side_effect = refresh
-        self.apply.side_effect = save
         api.change(self.h, "", self.body)
         self.h._json.assert_called_once()
