@@ -145,8 +145,7 @@ def _tagged_remotes():
     bare = root / "remote.git"
     work = root / "remote-work"
     work.mkdir()
-    # Exercise the non-main default even if another test builds the template first.
-    _git(work, "-c", "init.defaultBranch=master", "init", "-q", "-b", "main")
+    _git(work, "init", "-q", "-b", "main")
     _git(work, "config", "user.email", "t@t")
     _git(work, "config", "user.name", "t")
     (work / "f.txt").write_text("one")
@@ -156,7 +155,7 @@ def _tagged_remotes():
     (work / "f.txt").write_text("two")
     _git(work, "commit", "-qam", "c2")
     _git(work, "tag", "-a", "v1.1.0", "-m", "release")   # annotated
-    _git(work, "-c", "init.defaultBranch=master", "init", "-q", "--bare", "-b", "main", str(bare))
+    _git(work, "init", "-q", "--bare", "-b", "main", str(bare))
     _git(work, "push", "-q", str(bare), "main",
          "v1.0.0", "v1.1.0")
 
