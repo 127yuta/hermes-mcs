@@ -844,14 +844,25 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
         if query or cursor or message_id is not None:
             raise ValueError("bad_arguments")
         from mcs_util import load_config
+        import mcs_view
         import patient_context_view as pcv
 
         projects = patient_channels.view_projects(view, allowed, project)
-        cfg = load_config()
+        view_read = getattr(type(view), "read", None)
+        direct_background = (
+            "read" not in getattr(view, "__dict__", {})
+            and view_read is mcs_view.View.read
+            and getattr(view_read, "__module__", None) == mcs_view.__name__
+            and getattr(view_read, "__qualname__", None) == "View.read"
+        )
+        cfg = load_config() if direct_background else None
         records, statuses = [], {}
         for pid in projects:
-            ev = pcv.evidence(view.db, pid, cfg=cfg)
-            background = pcv.role_order(pcv.background(ev, care=None), None)
+            if direct_background:
+                ev = pcv.evidence(view.db, pid, cfg=cfg)
+                background = pcv.role_order(pcv.background(ev, care=None), None)
+            else:
+                background = view.read("patient_context", project=pid, view="background")
             records.append(_context(view, pid, background))
             if side:
                 statuses[pid] = {key: background[key] for key in ("coverage", "as_of")}
