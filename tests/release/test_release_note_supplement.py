@@ -180,6 +180,40 @@ class SupplementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "移動"):
             notes.require_fragment(self.root, base)
 
+    def test_exact_technical_details_may_be_written_before_archiving(self):
+        git, commit = self.repository()
+        detail = "\n".join(notes._item_details(self.items[1])) + "\n\n</details>"
+        for path in (self.copy, self.log):
+            path.write_text(path.read_text().replace("</details>", detail))
+        pending = self.root / "changes/1.json"
+        pending.write_text(json.dumps(self.items[1]))
+        commit("base")
+        base = git("rev-parse", "HEAD")
+        pending.rename(self.archive / "1.json")
+        self.extra.write_text(notes.render_supplement(self.items, "1.2.3"))
+        commit("move")
+        notes.require_fragment(self.root, base)
+        for path in (self.copy, self.log):
+            path.write_text(path.read_text().replace("追加の詳細", "編集済み"))
+        commit("edit detail")
+        with self.assertRaises(ValueError):
+            notes.require_fragment(self.root, base)
+
+    def test_differing_technical_details_written_before_archiving_are_rejected(self):
+        git, commit = self.repository()
+        stale = "#### 追加\n\n- 別の詳細\n- 根拠: #1\n\n</details>"
+        for path in (self.copy, self.log):
+            path.write_text(path.read_text().replace("</details>", stale))
+        pending = self.root / "changes/1.json"
+        pending.write_text(json.dumps(self.items[1]))
+        commit("base")
+        base = git("rev-parse", "HEAD")
+        pending.rename(self.archive / "1.json")
+        self.extra.write_text(notes.render_supplement(self.items, "1.2.3"))
+        commit("move")
+        with self.assertRaisesRegex(ValueError, "不正"):
+            notes.require_fragment(self.root, base)
+
     def test_candidate_uses_only_head(self):
         git, commit = self.repository()
         commit("base")
