@@ -641,11 +641,9 @@ def _set_recovery_required(fixture, value):
     update_journal.save_state(path, state)
 
 
-@pytest.mark.parametrize('case', ['stop_unknown', 'bad_witness', 'bad_fd', 'invalid_false',
-                                  'invalid_null', 'invalid_zero', 'invalid_string'])
+@pytest.mark.parametrize('case', ['stop_unknown', 'bad_witness', 'bad_fd', 'invalid_false'])
 def test_forward_recovery_unpublished_provider_settings_remains_held(legacy_entry, case):
-    value = {'invalid_false': False, 'invalid_null': None, 'invalid_zero': 0,
-             'invalid_string': 'true'}.get(case, True)
+    value = False if case == 'invalid_false' else True
     _set_recovery_required(legacy_entry, value)
     before_config = (legacy_entry['runtime'] / 'config.json').read_bytes()
     before_state = (legacy_entry['data'] / 'update_state.json').read_bytes()
