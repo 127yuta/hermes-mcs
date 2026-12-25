@@ -559,3 +559,79 @@ def test_a_room_listed_again_before_the_grace_is_never_archived(db, missing_walk
     for _ in range(3):
         missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S, self_posts=False)
     assert not db.is_archived(1)
+
+
+def _archive_events(db):
+    rows = db.db.execute(
+        "SELECT project_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id",
+        (frontier_retry.ARCHIVE_KIND,)).fetchall()
+    import json
+    return [(row["project_id"], json.loads(row["content"])) for row in rows]
+
+
+def test_a_withdrawn_rooms_review_hold_records_the_forbidden_kind(db, missing_walk):
+    """The paired 403 stays on the record, so the board can tell a removal apart from a deletion."""
+    _reach_review(missing_walk, probe="forbidden", history="forbidden")
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, probe="forbidden", history="forbidden")
+    assert result["frontier_review"] == [1]
+    assert result["frontier_review_reasons"] == {1: "forbidden"}
+    verdict = health_report.collection(result)
+    assert verdict["frontier_review_reasons"] == {1: "forbidden"}
+    # the persisted entry carries the kind as its third element
+    import json
+    row = db.db.execute(
+        "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (frontier_retry.KIND,)).fetchone()
+    assert json.loads(row["content"])["1"][2] == "forbidden"
+
+
+def test_a_deleted_rooms_review_hold_records_the_http_error_kind(db, missing_walk):
+    _reach_review(missing_walk)
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S)
+    assert result["frontier_review"] == [1]
+    assert result["frontier_review_reasons"] == {1: "http_error"}
+
+
+def test_the_archive_event_records_the_paired_failure_kind(db, missing_walk):
+    """Each auto-archive leaves one artifact with the room, the tick time and the 403/404 evidence."""
+    _reach_review(missing_walk, probe="forbidden", history="forbidden")
+    assert _archive_events(db) == []
+    missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S, self_posts=False,
+                 probe="forbidden", history="forbidden")
+    assert db.is_archived(1)
+    events = _archive_events(db)
+    assert len(events) == 1
+    pid, event = events[0]
+    assert pid == 1 and event["project_id"] == 1
+    assert event["reason"] == "forbidden" and event["at"] > 1800000000
+    # a second archive cycle of the same room is a second event, announced separately
+
+def test_the_tick_that_archives_drops_the_room_from_the_review_report(db, missing_walk):
+    _reach_review(missing_walk)
+    seen, result = missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S, self_posts=False)
+    assert result["frontier_auto_archived"] == [1]
+    # finish() ran before the archive: the report must not keep warning about the room
+    assert result.get("frontier_review", []) == []
+    assert result.get("frontier_review_reasons", {}) == {}
+    verdict = health_report.collection(result)
+    assert verdict["frontier_review"] == [] and verdict["frontier_review_reasons"] == {}
+
+
+def test_a_record_without_a_kind_stays_valid_and_archives_without_a_reason(db, missing_walk):
+    """Records written before the kind was kept (count and date only) still reach the archive."""
+    import json
+    _reach_review(missing_walk)
+    row = db.db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (frontier_retry.KIND,)).fetchone()
+    entries = json.loads(row["content"])
+    entries["1"] = entries["1"][:2]     # the pre-kind shape
+    with db.db:
+        db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                      (json.dumps(entries), row["artifact_id"]))
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    assert result["frontier_review"] == [1] and "frontier_review_reasons" not in result
+    seen, result = missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S, self_posts=False)
+    assert result["frontier_auto_archived"] == [1]
+    events = _archive_events(db)
+    assert len(events) == 1 and events[0][1]["reason"] is None
