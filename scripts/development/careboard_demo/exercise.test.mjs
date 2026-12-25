@@ -69,7 +69,7 @@ test("refused answers and lost connections are noted, cancelled or blocked or th
   }
 });
 
-test("pageshow with persisted true shows the stopped screen when the worker is gone", () => {
+function demoPage() {
   const element = () => ({
     hidden: false, disabled: false, open: false, textContent: "", returnValue: "",
     dataset: {},
@@ -85,16 +85,19 @@ test("pageshow with persisted true shows the stopped screen when the worker is g
   const ids = Object.fromEntries(["demo-welcome", "demo-status", "demo-start", "demo-confirm", "demo-help", "demo-reset",
     "demo-retry", "demo-open", "demo-close", "demo-notice", "demo-notice-action", "demo-notice-close", "demo-map"]
     .map(id => [id, element()]));
-  const listeners = new Map();
-  let reloads = 0, terminated = 0;
+  const listeners = new Map(), sent = [], counts = {reloads: 0, terminated: 0}, clock = {now: 0, tick: null};
+  let worker;
   class FakeWorker {
-    postMessage() {}
-    terminate() { terminated++; }
+    constructor() { worker = this; }
+    postMessage(message) { sent.push(message); }
+    terminate() { counts.terminated++; }
   }
   const sandbox = {
     URL, Headers, Response, Uint8Array, atob, setTimeout: () => 1, clearTimeout() {},
+    setInterval: fn => { clock.tick = fn; return 1; }, clearInterval() { clock.tick = null; },
+    performance: {now: () => clock.now}, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     Worker: FakeWorker,
-    location: {href: "https://demo.invalid/hermes-mcs/", hash: "", search: "", reload() { reloads++; }},
+    location: {href: "https://demo.invalid/hermes-mcs/", hash: "", search: "", reload() { counts.reloads++; }},
     history: {replaceState() {}},
     addEventListener(type, fn) { (listeners.get(type) ?? listeners.set(type, []).get(type)).push(fn); },
     document: {
@@ -106,7 +109,14 @@ test("pageshow with persisted true shows the stopped screen when the worker is g
     },
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(readFileSync(new URL("./demo.js", import.meta.url), "utf8"), sandbox);
+  const context = vm.createContext(sandbox);
+  vm.runInContext(readFileSync(new URL("./demo.js", import.meta.url), "utf8"), context);
+  const at = ms => { clock.now = ms; clock.tick?.(); };
+  return {ids, listeners, sent, counts, clock, at, worker, fetch: vm.runInContext("fetch", context)};
+}
+
+test("pageshow with persisted true shows the stopped screen when the worker is gone", () => {
+  const {ids, listeners, counts} = demoPage();
   const pageshow = event => { for (const fn of listeners.get("pageshow") ?? []) fn(event); };
 
   ids["demo-welcome"].close();
@@ -118,7 +128,7 @@ test("pageshow with persisted true shows the stopped screen when the worker is g
 
   ids["demo-confirm"].returnValue = "reset";
   ids["demo-confirm"].onclose();
-  assert.deepEqual([terminated, reloads], [1, 1]);
+  assert.deepEqual([counts.terminated, counts.reloads], [1, 1]);
 
   pageshow({persisted: false});
   assert.equal(ids["demo-welcome"].open, false);
@@ -129,6 +139,39 @@ test("pageshow with persisted true shows the stopped screen when the worker is g
   assert.match(ids["demo-status"].textContent, /体験版が止まりました/);
   assert.equal(ids["demo-retry"].hidden, false);
   assert.equal(ids["demo-open"].hidden, true);
+});
+
+test("a worker that stops answering ends the wait instead of hanging the page", async () => {
+  const {ids, sent, clock, at, worker, fetch} = demoPage();
+  ids["demo-welcome"].close();
+  worker.onmessage({data: {type: "ready", actor: "synthetic"}});
+  const settled = request => request.then(response => response.status, error => error.message);
+
+  const first = settled(fetch("api/today"));
+  await new Promise(setImmediate);
+  assert.equal(sent.at(-1).type, "request");
+  at(10000);
+  assert.equal(sent.at(-1).type, "ping");
+  worker.onmessage({data: {type: "pong"}});
+  worker.onmessage({data: {type: "response", id: sent.at(-2).id, result: {status: 200, headers: {}, body: "{}"}}});
+  assert.equal(await first, 200);
+  at(20000);
+  assert.equal(clock.tick, null);
+
+  const second = settled(fetch("api/today"));
+  await new Promise(setImmediate);
+  at(30000);
+  assert.equal(sent.at(-1).type, "ping");
+  // A throttled background tab ticks late. The worker gets another chance once the page runs again.
+  at(200000);
+  assert.equal(ids["demo-welcome"].open, false);
+  for (let ms = 210000; ms <= 260000; ms += 10000) at(ms);
+  assert.equal(ids["demo-welcome"].open, false);
+  at(270000);
+  assert.equal(ids["demo-welcome"].open, true);
+  assert.match(ids["demo-status"].textContent, /体験版が止まりました/);
+  assert.equal(await second, "demo_stopped");
+  assert.equal(clock.tick, null);
 });
 
 test("a failure names the action and numbers, but not addresses or typed text", () => {
