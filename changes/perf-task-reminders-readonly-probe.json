@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "期限リマインドの定期確認で不要な書き込みロック取得を回避",
+  "summary": "毎回の定期実行で動くタスク期限リマインド確認（task_reminders）について、初回基準（baseline）登録済みの環境やリマインド対象が0件のときに SQLite の書き込みロック（BEGIN IMMEDIATE）を取得しないようにしました。通知内容・通知時間帯・重複防止などの利用者向け動作は変わりません。",
+  "upgrade": "追加操作は不要です。既定値・通知時間帯・取得範囲・既読化・承認条件は変わりません。",
+  "details": [
+    "notification_task_reminders の baseline 行は一度記録されると削除されないため、トランザクション外の read-only SELECT で存在確認してから不在時のみ BEGIN IMMEDIATE 内で再確認・登録する double-checked locking に変更した。",
+    "通知時間帯内のリマインド対象検索も、トランザクション外の read-only SELECT 1 ... LIMIT 1 で対象0件なら即座に 0 を返し、対象があるときだけ BEGIN IMMEDIATE 内で対象取得と outbox 登録を行うようにした。",
+    "合成一時台帳での実測では、baseline 済み・夜間の BEGIN IMMEDIATE 回数が 1 回から 0 回（SQL 3 文→1 文）、baseline 済み・日中・対象 0 件が 2 回から 0 回（SQL 6 文→2 文）、baseline 済み・日中・対象 2 件が 2 回から 1 回（SQL 12 文→11 文）に減少した。"
+  ],
+  "refs": [
+    "mcs/notify/notify_card_maintenance.py",
+    "tests/notify/test_task_reminders_readonly_probe.py"
+  ]
+}
