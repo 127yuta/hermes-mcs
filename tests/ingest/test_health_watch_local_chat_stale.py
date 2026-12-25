@@ -112,3 +112,46 @@ def test_the_observe_path_passes_the_config_through(tmp_path, monkeypatch):
     _status_file(tmp_path, _failing_import(NOW - 86400))
     obs = health_watch._observe(str(tmp_path), NOW, CONFIGURED, 300)
     assert "local_chat_heartbeat_stale" in obs["state_reasons"]
+
+
+def test_a_recent_startup_refusal_says_why_the_board_is_down(tmp_path):
+    import health_alert_text
+    import mcs_local_chat
+    _status_file(tmp_path, {"heartbeat_at": NOW - 7200, "tls": {"state": "active"}})
+    mcs_local_chat.record_startup_refusal(tmp_path / "data", "tailscale_unconfirmed", now=NOW - 20)
+    kept = json.loads((tmp_path / "data" / "local_chat_status.json").read_text())
+    assert kept["heartbeat_at"] == NOW - 7200 and kept["tls"] == {"state": "active"}
+    obs = {"status": "ok", "state_reasons": []}
+    health_watch._apply_local_chat(obs, str(tmp_path), NOW, CONFIGURED)
+    assert obs["state_reasons"] == ["local_chat_heartbeat_stale"]
+    assert obs["local_chat"]["startup_refused"] == "tailscale_unconfirmed"
+    text = "\n".join(health_alert_text._alert_lines(
+        {**obs, "alert": True, "disk_alert": False, "run_status": "ok", "health_at": NOW, "last_ok_at": NOW - 7200}))
+    assert "Tailscaleのアカウントを確認できません" in text and "自動で起動します" in text
+    assert "ケアボードに遅れや不具合があります" in text
+    assert "原因未分類" not in text and "unknown" not in text
+
+
+def test_an_old_or_malformed_refusal_is_not_the_current_reason(tmp_path):
+    for refused in ({"reason": "tailscale_unconfirmed", "at": NOW - health_watch.LOCAL_CHAT_HEARTBEAT_STALE_S - 1},
+                    {"reason": "Not A Code", "at": NOW - 20}, {"reason": "tailscale_unconfirmed"}, "tailscale"):
+        obs = _observe(tmp_path, {"heartbeat_at": NOW - 7200, "startup_refused": refused}, CONFIGURED)
+        assert obs["state_reasons"] == ["local_chat_heartbeat_stale"]
+        assert obs["local_chat"]["startup_refused"] is None
+
+
+def test_a_refusal_is_written_even_before_the_first_status(tmp_path):
+    import mcs_local_chat
+    (tmp_path / "data").mkdir()
+    mcs_local_chat.record_startup_refusal(tmp_path / "data", "homecare_ledger_unavailable", now=NOW - 5)
+    obs = {"status": "ok", "state_reasons": []}
+    health_watch._apply_local_chat(obs, str(tmp_path), NOW, CONFIGURED)
+    assert obs["local_chat"]["startup_refused"] == "homecare_ledger_unavailable"
+    mcs_local_chat.record_startup_refusal(None, "tailscale_unconfirmed")
+
+
+def test_every_local_chat_reason_has_staff_wording():
+    import health_alert_text
+    for code in ("local_chat_heartbeat_stale", "local_chat_tls_renewal_failed", "local_chat_patient_import_failed"):
+        meaning, action = health_alert_text._REASON_JA[code]
+        assert "ケアボード" in meaning and action
