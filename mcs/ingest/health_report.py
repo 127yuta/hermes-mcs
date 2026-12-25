@@ -322,6 +322,10 @@ def collection(result: dict, status: str = "ok") -> dict:
         "coverage_stalled": stalled or prev.get("coverage_stalled") or [],
         "frontier_waiting": result.get("frontier_waiting", prev.get("frontier_waiting", 0)),
         "frontier_review": result.get("frontier_review", prev.get("frontier_review") or []),
+        # pid → the paired failure kind ("forbidden"/"http_error") the hold recorded;
+        # lets the board tell a removal from the room apart from the room's deletion.
+        "frontier_review_reasons": result.get("frontier_review_reasons",
+                                              prev.get("frontier_review_reasons") or {}),
     }
 
 

@@ -560,12 +560,25 @@ def _collector_health(allowed=None):
     if (allowed is not None and collection == "incomplete" and rechecking and missing == frozenset()
             and incomplete and all(valid_id(pid) for pid in incomplete) and not health.get("coverage_stalled")):
         collection = "ok"
+    reasons = health.get("frontier_review_reasons")
+    review_reasons = {}
+    if isinstance(reasons, dict):
+        for key, kind in reasons.items():
+            try:
+                pid = int(key)
+            except (TypeError, ValueError):
+                continue
+            if kind in ("forbidden", "http_error") and valid_id(pid) and (allowed is None or pid in allowed):
+                review_reasons[pid] = kind
     return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
             "run_at": _finite_time(health.get("at")),
             "collection": collection if collection in ("ok", "incomplete") else None,
             # Room ids inside the scope: the status line shows only how many there are.
             # These rooms are no longer retried, even with an otherwise healthy collection.
             "review_rooms": rooms(health.get("frontier_review")) or frozenset(),
+            # The paired failure each review hold last observed: a removal from the room
+            # (forbidden) asks for a re-invitation, the room's deletion (http_error) does not.
+            "review_reasons": review_reasons,
             # Every unread room is one being re-checked when the collector says so; its waiting
             # count (frontier_waiting) misses a room whose re-check is due but not read this run.
             "missing_rechecking": missing if rechecking else None}
@@ -578,6 +591,12 @@ def _health_is_current(health, snapshot_run_at):
 
 # Shown inside the brackets of the fetch-state chip.
 _REVIEW_LABEL = "MCSの一覧になし・参加状況の確認が必要"
+_REVIEW_LABELS = {
+    # forbidden (403): the session is valid, so the account was removed from this room.
+    "forbidden": "MCSが部屋から外された可能性・再招待の確認を",
+    # http_error (404): the room itself no longer exists.
+    "http_error": "部屋が削除された可能性・参加状況の確認を",
+}
 _RECHECK_LABEL = "MCSの一覧から外れ、再確認中"
 
 
@@ -592,8 +611,9 @@ def _unlisted_rooms(view, allowed):
             return {}
     except sqlite3.Error:
         return {}
+    reasons = health.get("review_reasons") or {}
     return {**dict.fromkeys(health["missing_rechecking"] or (), _RECHECK_LABEL),
-            **dict.fromkeys(health["review_rooms"], _REVIEW_LABEL)}
+            **{pid: _REVIEW_LABELS.get(reasons.get(pid), _REVIEW_LABEL) for pid in health["review_rooms"]}}
 
 
 # The kept snapshot parts are bounded by the first item of their key, so both sides use this one name.

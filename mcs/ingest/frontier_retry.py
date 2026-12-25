@@ -3,7 +3,9 @@
 A room still missing after REVIEW_STRIKES paired observations is set aside for a
 person to check: the paired walk no longer reads it or counts it as unfinished. It
 is reported as unread under ``frontier_review`` until it is listed again or its
-patient is archived. Nothing here archives a room or deletes its posts.
+patient is archived. A review hold that still stands after ARCHIVE_GRACE_S is
+archived by ``archive_expired`` — access withdrawn that long is a decision, not an
+accident, and a re-listing un-archives it again. Nothing here deletes its posts.
 
 Only a paired GONE answer advances a room's count, and only a listing or a successful
 read clears it. A tick that does not observe the room (the walk's deadline, an outage
@@ -27,6 +29,9 @@ WAIT_S = 2 * 3600
 # every ceil(rooms / WALK_TICK_CAP) ticks, so a recheck comes at the first visit after
 # WAIT_S: at least a day of them, longer when a walk cycle exceeds WAIT_S.
 REVIEW_STRIKES = STRIKES + 12
+# A review hold this old is archived automatically: the warning has been on the
+# board for days and re-invitation restores everything, so waiting longer only
+# keeps a room nobody can read in the active lists.
 # What a room the listing no longer names may answer on both its latest-post probe and
 # its first history page to advance the count. 404: the room is gone. "forbidden" 403:
 # the adapter re-checked the session and it is valid, so access to this room was
@@ -34,6 +39,7 @@ REVIEW_STRIKES = STRIKES + 12
 # 429 and 5xx are transient and keep the count. A 403 whose session check fails is
 # raised as SessionExpired and replays the stage after a re-login, so it is never seen here.
 GONE = frozenset({("http_error", 404), ("forbidden", 403)})
+ARCHIVE_GRACE_S = 3 * 86400
 
 
 def _listed_ids(snapshot):
@@ -48,24 +54,39 @@ def listed_rooms(snapshot):
     return set()
 
 
+# The paired failure kinds a record can carry as its third element. "forbidden" means
+# the adapter re-checked the session and access to this room was withdrawn (403: the
+# account was removed from the room); "http_error" is the room's 404 (the room itself
+# is gone). Records written before the kind was kept have only count and date.
+GONE_KINDS = frozenset(kind for kind, _ in GONE)
+
+
 def _previous(row, listed):
-    """Valid records of rooms the listing does not name."""
+    """Valid records of rooms the listing does not name, as ``{pid: (count, at, kind)}``."""
     previous = {}
     stored = loads_dict(row["content"]) if row else None
     for pid, entry in (stored or {}).items():
         if not (pid.isascii() and pid.isdecimal() and len(pid) <= 19
                 and valid_id(int(pid)) and str(int(pid)) == pid
-                and isinstance(entry, list) and len(entry) == 2):
+                and isinstance(entry, list) and len(entry) in (2, 3)):
             continue
-        count, at = entry
+        count, at = entry[0], entry[1]
+        kind = entry[2] if len(entry) == 3 else None
         if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
+                and (kind is None or kind in GONE_KINDS)
                 and int(pid) not in listed):
-            previous[int(pid)] = (count, at)
+            previous[int(pid)] = (count, at, kind)
     return previous
 
 
 def _review(previous):
-    return sorted(pid for pid, (count, _) in previous.items() if count == REVIEW_STRIKES)
+    return sorted(pid for pid, (count, _, _kind) in previous.items() if count == REVIEW_STRIKES)
+
+
+def _review_reasons(previous):
+    """``{pid: kind}`` of the review holds whose paired failure kind is known."""
+    return {pid: kind for pid, (count, _at, kind) in previous.items()
+            if count == REVIEW_STRIKES and kind is not None}
 
 
 def held_rooms(ledger):
@@ -74,7 +95,62 @@ def held_rooms(ledger):
     row = ledger.db.execute(
         "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
         (KIND,)).fetchone()
-    return {pid for pid, (count, _) in _previous(row, set()).items() if count >= STRIKES}
+    return {pid for pid, (count, _, _kind) in _previous(row, set()).items() if count >= STRIKES}
+
+
+# One row per auto-archive: the careboard turns these into a staff notification each,
+# so a room archived, restored and archived again is announced every time.
+ARCHIVE_KIND = "frontier_auto_archive_v1"
+
+
+def archive_expired(ledger, now, result=None) -> list:
+    """Archive every room whose review hold is at least ARCHIVE_GRACE_S old, and drop its
+    record: an archived room needs none (the walk no longer visits it). ``now`` is the
+    collecting tick's snapshot time, the same clock the strikes were counted on.
+    A room re-listed afterwards is un-archived by discovery, so nothing here is a
+    one-way door. Rooms that error out keep their record for the next tick.
+    Each archived room leaves one ARCHIVE_KIND artifact with the paired failure kind
+    its hold recorded, so the notification can tell a removal (403) from a deletion (404)."""
+    row = ledger.db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND,)).fetchone()
+    previous = _previous(row, set())
+    expired = sorted(pid for pid, (count, at, _kind) in previous.items()
+                     if count == REVIEW_STRIKES and now - at >= ARCHIVE_GRACE_S)
+    if not expired:
+        return []
+    entries = loads_dict(row["content"]) or {}
+    archived = []
+    for pid in expired:
+        try:
+            ledger.archive_project(pid)
+        except Exception as error:
+            if result is not None:
+                result["errors"].append(f"archive {pid}: {type(error).__name__}")
+            continue
+        # already archived or unknown needs no record either
+        entries.pop(str(pid), None)
+        archived.append(pid)
+    if archived:
+        value = json.dumps(entries, separators=(",", ":"))
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
+            for pid in archived:
+                event = {"project_id": pid, "at": now, "reason": previous[pid][2]}
+                ledger.artifact_add_tx(ARCHIVE_KIND, json.dumps(event, separators=(",", ":")),
+                                       project_id=pid)
+        if result is not None:
+            result["frontier_auto_archived"] = archived
+            # finish() already counted these rooms as review holds this tick; the board
+            # must not keep warning about rooms that no longer need a person's check.
+            review = result.get("frontier_review")
+            if review:
+                result["frontier_review"] = [pid for pid in review if pid not in archived]
+            reasons = result.get("frontier_review_reasons")
+            if reasons:
+                result["frontier_review_reasons"] = {pid: kind for pid, kind in reasons.items()
+                                                     if pid not in archived}
+    return archived
 
 
 def clear_listed(ledger, listed, result=None):
@@ -114,6 +190,9 @@ def for_snapshot(ledger, snapshot, *, enabled=True, result=None):
         review = _review(kept)
         if review and result is not None:
             result["frontier_review"] = review
+            reasons = _review_reasons(kept)
+            if reasons:
+                result["frontier_review_reasons"] = reasons
         value = json.dumps(kept, sort_keys=True, separators=(",", ":"))
         if row["content"] != value:
             with ledger.db:
@@ -138,13 +217,14 @@ class FrontierRetry:
         self.due = set()
         # A tick walks only a slice of the active rooms. A cooldown outside that slice still
         # means collection is incomplete, just as a review hold stays visible across slices.
-        self.waiting = {pid for pid, (count, at) in self.previous.items()
+        self.waiting = {pid for pid, (count, at, _kind) in self.previous.items()
                         if STRIKES <= count < REVIEW_STRIKES and self.at - at < WAIT_S}
-        self.review = {pid for pid, (count, _) in self.previous.items() if count == REVIEW_STRIKES}
+        self.review = {pid for pid, (count, _, _kind) in self.previous.items() if count == REVIEW_STRIKES}
         self.probes = set()
         self.history = set()
         self.read = set()
         self.walked = set()
+        self.kinds = {}
 
     def window(self, order):
         # A session replay starts a fresh attempt, never a second strike.
@@ -165,10 +245,14 @@ class FrontierRetry:
         """Discard observations from an aborted session before replay."""
         self.history.clear()
         self.walked.clear()
+        self.kinds.clear()
 
     def history_failed(self, pid, error):
         if pid in self.probes and _gone(error):
             self.history.add(pid)
+            # The confirming answer's kind is the record's evidence: "forbidden" the account
+            # was removed from the room, "http_error" the room itself is gone.
+            self.kinds[pid] = getattr(error, "kind", None)
 
     def history_read(self, pid):
         """A history walk of the room returned without error: it is reachable."""
@@ -181,18 +265,18 @@ class FrontierRetry:
         # A patient the walk no longer visits (archived) needs no record.
         active = {row["project_id"] for row in self.ledger.frontier_patients()}
         # A strike needs a later snapshot than the last one; review holds survive clock changes.
-        struck = {pid for pid in self.history & self.due if self.previous.get(pid, (0, 0))[1] < self.at}
+        struck = {pid for pid in self.history & self.due if self.previous.get(pid, (0, 0, None))[1] < self.at}
         cleared = ((self.read | self.walked) & self.due) - self.history
         counts = {pid: value for pid, value in self.previous.items()
                   if pid not in cleared and pid in active}
         for pid in struck:
-            count = self.previous.get(pid, (0, 0))[0]
-            counts[pid] = (min(REVIEW_STRIKES, count + 1), self.at)
+            count = self.previous.get(pid, (0, 0, None))[0]
+            counts[pid] = (min(REVIEW_STRIKES, count + 1), self.at, self.kinds.get(pid))
         waiting = self.waiting & active
         if waiting:
             result["frontier_waiting"] = len(waiting)
         # Expiry permits a retry. Only a walk of this room resolves the outstanding gap.
-        pending = {pid for pid, (count, _) in counts.items()
+        pending = {pid for pid, (count, _at, _kind) in counts.items()
                    if STRIKES <= count < REVIEW_STRIKES and pid not in struck}
         if pending:
             result["incomplete"].extend(sorted(pending.difference(result["incomplete"])))
@@ -202,6 +286,9 @@ class FrontierRetry:
         review = _review(counts)
         if review:
             result["frontier_review"] = review
+            reasons = _review_reasons(counts)
+            if reasons:
+                result["frontier_review_reasons"] = reasons
         if not counts and not self._row:
             return
         value = json.dumps(counts, sort_keys=True, separators=(",", ":"))

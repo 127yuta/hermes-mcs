@@ -532,3 +532,49 @@ def test_kept_snapshot_parts_stay_bounded_within_one_generation(tmp_path):
             assert 1 <= sum(name.startswith(group) for name in kept) <= 4
     finally:
         view.close()
+
+
+def test_unlisted_room_labels_distinguish_a_removal_from_a_deletion(tmp_path):
+    """The health record's per-room failure kind picks the chip's guidance: a re-invitation
+    for a room the account was removed from (403), a deletion note for a room that is gone (404),
+    and the generic label for a record written before the kind was kept."""
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build, live=True)
+    view = mcs_view.View(snapshot)
+    try:
+        record = {"run_status": "partial", "collection": "incomplete", "at": 1700000700.0,
+                  "incomplete_projects": [], "coverage_stalled": [],
+                  "frontier_review": [11, 12, 13],
+                  "frontier_review_reasons": {"11": "forbidden", "12": "http_error",
+                                              "13": "nonsense", "99": "forbidden"}}
+        _health(tmp_path, record, stamp=1_700_000_700_000_000_000)
+        labels = local_chat_view._unlisted_rooms(view, None)
+        assert labels[11] == local_chat_view._REVIEW_LABELS["forbidden"]
+        assert labels[12] == local_chat_view._REVIEW_LABELS["http_error"]
+        # an unknown or missing kind falls back to the generic review label
+        assert labels[13] == local_chat_view._REVIEW_LABEL
+        assert "再招待" in labels[11] and "削除" in labels[12]
+        # a reason for a room that is not in review never surfaces
+        assert 99 not in labels
+        # scoping hides out-of-scope rooms and their reasons alike
+        scoped = local_chat_view._unlisted_rooms(view, {11})
+        assert sorted(scoped) == [11]
+    finally:
+        view.close()
+
+
+def test_unlisted_room_labels_without_reasons_keep_the_generic_label(tmp_path):
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build, live=True)
+    view = mcs_view.View(snapshot)
+    try:
+        _health(tmp_path, {"run_status": "partial", "collection": "incomplete", "at": 1700000700.0,
+                           "incomplete_projects": [], "coverage_stalled": [], "frontier_review": [11]},
+                stamp=1_700_000_700_000_000_000)
+        assert local_chat_view._unlisted_rooms(view, None) == {11: local_chat_view._REVIEW_LABEL}
+    finally:
+        view.close()

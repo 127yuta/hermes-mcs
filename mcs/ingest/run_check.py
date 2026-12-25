@@ -400,6 +400,7 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
         _require_closed_transaction(ledger, result)
         if retry:
             retry.finish(result)
+            frontier_retry.archive_expired(ledger, snapshot.timestamp, result)
     if outage_since is not None:
         collection_stages.seed_outage_catchup(ledger, result, outage_since)
 
