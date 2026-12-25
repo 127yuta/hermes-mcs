@@ -849,9 +849,10 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
 
     def rows():
         # One decode per row; rows stream into the digest instead of being held (digest input is unchanged).
+        # The unary + keeps SQLite on idx_artifacts_lookup instead of walking every artifact of the patient in id order.
         for row in db.execute(
                 "SELECT message_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? AND "
-                + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id", (SCAN, CHUNK, pid)):
+                + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY +artifact_id", (SCAN, CHUNK, pid)):
             row = tuple(row)
             if selected is not None or contract is not None:
                 meta = loads_dict(row[2])
@@ -866,7 +867,7 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
         for key in sorted(keys):
             for row in db.execute("SELECT message_id,content,meta FROM artifacts WHERE kind=? "
                     "AND project_id=? AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_input_key') END=? "
-                    "ORDER BY artifact_id", (SOURCE_REPAIR_CANDIDATE, pid, key)):
+                    "ORDER BY +artifact_id", (SOURCE_REPAIR_CANDIDATE, pid, key)):
                 yield tuple(row)
     return _digest_iter(rows())
 

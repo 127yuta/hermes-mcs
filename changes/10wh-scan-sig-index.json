@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "患者の走査記録の署名計算で、患者の全記録を走査しないよう修正",
+  "summary": "記録の多い患者でも、患者コンテキストの走査記録と修復候補だけを既存の索引で読むようになり、署名の計算にかかる時間が短くなります。署名の値、読み取る内容と順序、モデル、取得範囲、通知、既読化、承認条件、既定値は変わりません。",
+  "upgrade": "追加操作は不要です。スキーマ・索引・候補指紋・保存済み結果の識別値は変わらないため、再解析や承認のやり直しは起きません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "patient_context_refresh_state._scan_sig の2つのクエリ（走査記録、修復候補）で ORDER BY の artifact_id に単項 + を付け、idx_artifacts_project ではなく idx_artifacts_lookup が選ばれるようにした。",
+    "ANALYZE の有無と走査記録0件・1件・7件の組合せで、使う索引と、署名が artifact_id 順の内容と一致することを確かめるテストを追加した。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_state.py",
+    "tests/patients/test_context_scan_sig_value.py"
+  ]
+}
