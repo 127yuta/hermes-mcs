@@ -131,7 +131,10 @@ export function board(page, version, release = version.tag) {
     await page.locator("[data-path=visit]").click();
     await page.getByRole("button", {name: /09:30/}).first().click();
     await visible("訪問・業務").click();
-    await page.getByRole("button", {name: /09:30/}).first().click();
+    // Newer screens carry the selected visit into the tab and already expand its memo.
+    const visit = page.locator("button.hc-toggle:visible").filter({hasText: "09:30"}).first();
+    await visit.waitFor();
+    if (await visit.getAttribute("aria-expanded") !== "true") await visit.click();
     await memo.waitFor();
     assert((await memo.inputValue()) === expected, "the visit memo is not the expected one");
   }
