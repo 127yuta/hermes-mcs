@@ -318,13 +318,77 @@ def test_thread_activity_index_is_added_on_reopen_without_changing_targets(db):
         reopened.db.set_trace_callback(None)
         assert after == before
         assert len(after) == 4
-        query = next(sql for sql in statements
-                     if "SELECT m.message_id,m.project_id FROM messages m" in sql)
+        query = next(sql for sql in statements if "WITH active AS MATERIALIZED" in sql)
         plan = [r[3] for r in reopened.db.execute("EXPLAIN QUERY PLAN " + query)]
-        assert any("SEARCH x USING INDEX idx_messages_thread_time" in step
+        assert any("SEARCH m USING INDEX idx_messages_thread_time" in step
                    and "<expr>=?" in step and "posted_at_ts<?" in step for step in plan)
     finally:
         reopened.close()
+
+
+def _watch_rows(db, now, posts):
+    """Store (message_id, project_id, parent_id, posted_at_ts, body_state) posts with one reaction each."""
+    content = json.dumps({"reactions": {"value": reactions(viewed=1), "observed_at": now - 60}})
+    with db.db:
+        db.db.executemany("INSERT INTO messages(message_id,project_id,parent_id,posted_at_ts,body_state) "
+                          "VALUES(?,?,?,?,?)", posts)
+        db.db.executemany("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+                          "VALUES(?,'capture',?,?)", [(p[0], content, now - 60) for p in posts])
+
+
+def test_actor_watch_set_follows_thread_activity_at_its_boundaries(db):
+    now, week = 1_800_000_000, 7 * 86400
+    old = now - 2 * week
+    for pid in (1, 2, 3):
+        db.ensure_patient(pid)
+    with db.db:
+        db.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
+    _watch_rows(db, now, [
+        (10, 1, None, old, "full"), (11, 1, 10, old, "full"),
+        (12, 1, 10, None, "full"), (13, 1, 10, now + 1, "full"),       # undated and future replies wait
+        (14, 1, 10, now, None), (15, 1, 10, old, "deleted"),
+        (20, 1, None, now - week - 1, "full"),                         # one second too old
+        (30, 1, None, old, "full"), (31, 1, 30, now, "deleted"),       # only a deleted recent reply
+        (40, 1, None, old, "full"), (41, 2, 40, now, "full"),          # same root id, another room
+        (50, 1, 999, now, "full"),                                     # the parent was never captured
+        (60, 3, None, now, "full"),                                    # archived room
+        (80, 1, None, old, "full"), (81, 1, 80, now - week, "full"),   # the 7-day edge keeps the root
+        (70, 9, None, now, "full"), (71, None, None, now, "full"),     # unknown room
+    ])
+    rows = [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, limit=-1, now=now)]
+    assert rows == [81, 80, 50, 41, 14, 11, 10]
+    assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, limit=2, now=now)] == [81, 80]
+
+
+@pytest.mark.parametrize("analyze", [False, True])
+def test_actor_target_scan_cost_ignores_inactive_history(db, analyze):
+    now = 1_800_000_000
+    for pid in range(1, 11):
+        db.ensure_patient(pid)
+
+    def history(first, threads):
+        _watch_rows(db, now, [(first + i, 1 + i // 5 % 10, None if i % 5 == 0 else first + i - i % 5,
+                               now - 30 * 86400 - i, "full") for i in range(threads * 5)])
+
+    def cost():
+        if analyze:
+            db.db.execute("ANALYZE")
+        steps = []
+        db.db.set_progress_handler(lambda: steps.append(1) and 0, 100)
+        try:
+            rows = stamp_read.reaction_actor_targets(db.db, limit=-1, now=now)
+        finally:
+            db.db.set_progress_handler(None, 0)
+        return [r["message_id"] for r in rows], len(steps)
+
+    _watch_rows(db, now, [(i, i, None, now - 60, "full") for i in range(1, 11)])
+    history(1000, 100)
+    before_rows, before = cost()
+    history(10000, 700)
+    after_rows, after = cost()
+    assert before_rows == after_rows == list(range(10, 0, -1))
+    assert after <= before * 1.5   # eight times the inactive posts
+
 
 def test_actor_history_keeps_names_and_marks_cancellations(db):
     """#22-D2/D3 (2026-10-03): names are kept and shown; nothing is
