@@ -147,8 +147,8 @@ def same_thread_scope_sql(message, root):
 def active_replies_sql(root):
     """FROM and WHERE for the replies ``r`` shown under one ``root`` row, for use inside EXISTS or COUNT.
 
-    The index is named because SQLite otherwise reads every message of the root's channel, or the
-    whole table once statistics exist, again for each root."""
+    The index is named because SQLite otherwise reads every message of the root's channel again
+    for each root; the exact unhinted plan depends on the SQLite version and statistics."""
     return ("FROM tenant_messages r INDEXED BY tenant_messages_parent "
             f"WHERE r.parent_id={root}.message_id AND r.archived_at IS NULL AND {same_thread_scope_sql('r', root)}")
 

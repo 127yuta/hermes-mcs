@@ -5,7 +5,7 @@
   "upgrade": "追加操作は不要です。DBの形式・索引・既定値は変わりません。",
   "details": [
     "検索は連絡1件ごとに同じ種類（channel）の連絡をすべて読み直し、処理量が件数の二乗で増えていた。返信数の集計も同じ種類の連絡をすべて読んでいた。どちらも既存の索引 tenant_messages_parent を指定し、その連絡の返信だけを読む。",
-    "SQLiteの統計情報（ANALYZE）の有無で読み方が変わらないことを、処理量の回帰テストで確かめる。"
+    "新しいSQLがSQLiteの統計情報（ANALYZE）の有無で同じ索引を使うことを、処理量の回帰テストで確かめる。統計情報がある場合の旧SQLへの退行検出はSQLiteの版に依存する。"
   ],
   "refs": [
     "mcs/homecare/core/homecare_notifications.py",
