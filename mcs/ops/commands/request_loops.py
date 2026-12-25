@@ -369,7 +369,7 @@ def effective_loop_states(db, candidate_rows, *, policy=None, bundles=None,
         marks = ",".join("?" for _ in chunk)
         for row in db.execute(
                 "SELECT project_id,message_id,content_hash,COALESCE(parent_id,message_id) root "
-                f"FROM messages WHERE message_id IN ({marks})", chunk):
+                f"FROM messages WHERE project_id IS NOT NULL AND message_id IN ({marks})", chunk):
             sources[(row["project_id"], row["message_id"])] = row
     for row in candidate_rows:
         sources.setdefault((row["project_id"], row["message_id"]), None)
