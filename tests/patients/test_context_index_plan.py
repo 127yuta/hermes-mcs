@@ -9,7 +9,7 @@ import patient_context_refresh_sources as refresh_sources
 import patient_context_refresh_state as refresh_state
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger
-from mcs_models import Message, Patient
+from mcs_contract import Message, UnreadPatient
 
 
 class _PlanCaptureDB:
@@ -31,21 +31,25 @@ class _PlanCaptureDB:
 
 
 def _seed_ledger(tmp_path):
-    led = Ledger(tmp_path / "ledger.db")
-    led.save_patients([Patient(project_id=1, patient_name="合成 患者A", project_type="patient", karte_id=101)])
+    led = Ledger(str(tmp_path / "ledger.db"))
+    led.save_patient(UnreadPatient(
+        project_id=1, project_type="patient", patient_name="合成 患者A",
+        disease="", station_name="", url="https://example.invalid/projects/1",
+        karte_id=101,
+    ))
     led.save_messages([
         Message(message_id=1, project_id=1, parent_id=None, sender_id=1, sender_name="合成 看護",
                 sender_type="nurse", profession="看護師", organization="合成訪問看護",
-                posted_at="2026-09-19T00:00:00+09:00", posted_at_ts=1789743600,
-                body_text="合成の親投稿", body_state="full", content_hash="h1"),
+                posted_at="2026-09-19T00:00:00+09:00", body_html="合成の親投稿",
+                body_state="full", is_unread=False, reply_count=2),
         Message(message_id=2, project_id=1, parent_id=1, sender_id=2, sender_name="合成 医師",
                 sender_type="doctor", profession="医師", organization="合成診療所",
-                posted_at="2026-09-19T01:00:00+09:00", posted_at_ts=1789747200,
-                body_text="合成の返信1", body_state="full", content_hash="h2"),
+                posted_at="2026-09-19T01:00:00+09:00", body_html="合成の返信1",
+                body_state="full", is_unread=False, reply_count=0),
         Message(message_id=3, project_id=1, parent_id=1, sender_id=1, sender_name="合成 看護",
                 sender_type="nurse", profession="看護師", organization="合成訪問看護",
-                posted_at="2026-09-19T02:00:00+09:00", posted_at_ts=1789750800,
-                body_text="合成の返信2", body_state="full", content_hash="h3"),
+                posted_at="2026-09-19T02:00:00+09:00", body_html="合成の返信2",
+                body_state="full", is_unread=False, reply_count=0),
     ])
     # Populate unrelated artifact kinds for the same project so idx_artifacts_project
     # would scan many rows if misselected.
@@ -158,6 +162,7 @@ def test_artifacts_queries_select_lookup_index_and_match_cardinality(tmp_path):
                 "source_key": context_plan.source_key(src0),
                 "source_sig": refresh_state._source_sig(src0),
                 "contract": route["contract"],
+                "model": "synthetic-local",
                 "provenance": {"backend": "local", "model": "synthetic-local", "profile": None},
             },
         )
