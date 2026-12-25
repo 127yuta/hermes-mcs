@@ -70,7 +70,7 @@ def _followup(db, ctx, patient, visit, episode_id, receipts):
 
 def _run(db, visit, ctx):
     vid, patient = visit["visit_id"], visit["patient_id"]
-    result = {"visit": {k: visit[k] for k in ("visit_id", "version", "status", "kind")},
+    result = {"visit": {k: visit[k] for k in ("visit_id", "patient_id", "created_at", "version", "status", "kind")},
               "supported": visit["kind"] in episodes.EPISODE_KINDS}
     if not result["supported"]:
         return result

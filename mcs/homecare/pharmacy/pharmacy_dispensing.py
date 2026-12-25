@@ -15,13 +15,15 @@ from pharmacy_staff import require_pharmacist
 
 STEPS = ("input", "packaging", "audit", "stapling", "set")
 CHECKS = ("prescription", "drug", "packaging", "label", "patient")
-_SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
+_SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on, r.institution, r.department,
+  v.created_at AS visit_created_at, v.visit_date, v.start_time, v.staff_id, v.status AS visit_status,
   (SELECT CASE WHEN x.action='start' THEN x.actor_staff_id END FROM pharmacy_dispensing_events x
    WHERE x.order_id=o.order_id ORDER BY x.order_version DESC LIMIT 1) AS assignee,
   r.voided_at IS NOT NULL AS voided
   FROM pharmacy_dispensing_orders o JOIN patients p USING(patient_id)
   JOIN pharmacy_prescriptions r ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
-  LEFT JOIN pharmacy_visit_episodes e ON e.episode_id=o.episode_id"""
+  LEFT JOIN pharmacy_visit_episodes e ON e.episode_id=o.episode_id AND e.patient_id=o.patient_id
+  LEFT JOIN visits v ON v.visit_id=e.visit_id AND v.patient_id=o.patient_id"""
 _BOARD_ORDER = " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id"
 
 

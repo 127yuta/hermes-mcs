@@ -1023,10 +1023,21 @@ function invalidatePatient() {
   open.type = "button"; open.onclick = () => shell.openList(true, open);
   hcMain(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"), open);
 }
-function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null) {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
+function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null, workTarget = null) {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown, null, workTarget));
   const current = hcScreen();
+  // Keep the selection within this patient's tabs, outside the URL and other charts.
+  if (workTarget?.patient === patientId && workTarget.current()) current.workTarget = workTarget;
   if (patientId !== hc.patient) hc.chartOrigin = null;
+  if (tab === "visits" && !section) {
+    const origin = patientChartOrigin(patientId);
+    const target = current.workTarget;
+    if (target?.visit) {
+      section = {visit: target.visit, date: target.back?.date || target.date, created: target.back?.created ?? target.created};
+    } else if (!target && origin?.workVisit) {
+      section = {visit: origin.visitId, date: origin.date, created: origin.created};
+    }
+  }
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     return invalidatePatient();
@@ -1045,6 +1056,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const listed = ledgerPatients().find(row => row.patient_id === patientId);
   const strip = $("heading-actions").firstElementChild;
   const keep = strip?.selectPatientTab?.(patientId, tab);
+  if (keep) strip.patientTurn = current;
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
@@ -1055,7 +1067,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
     if (!hc.patientIdentity) shell.heading(listed?.name || "患者", "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
-      () => current() && openPatientTab(patientId, tab, section)));
+      () => current() && openPatientTab(patientId, tab, section, current.workTarget)));
   }).then(() => {
     if (follow && !follow() || !current() || hc.patient !== patientId) return;
     if (tab === "edit" && section) focusRegisterSection(hc.page?.querySelector(`[data-register-section="${section}"]`));
@@ -1071,8 +1083,8 @@ function modulePatientTabs() {
     .map(tab => [tab.key, tab.label, tab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
-function openPatientTab(patientId, tab, section = "") {
-  return showHcPatient(patientId, tab, section, focusPatientTab);
+function openPatientTab(patientId, tab, section = "", workTarget = null) {
+  return showHcPatient(patientId, tab, section, focusPatientTab, null, workTarget);
 }
 function focusPatientTab(tab) {
   const active = $("heading-actions").querySelector(".tab[aria-selected=true]");
@@ -1100,7 +1112,10 @@ function patientTabs(patientId, tab, projectId = null) {
   const existing = $("heading-actions").firstElementChild;
   if (existing?.selectPatientTab?.(patientId, tab, items)) return existing;
   const strip = tabs(items, tab, key => {
-    if (key !== tab) return openPatientTab(patientId, key);
+    if (key === tab) return;
+    const turn = strip.patientTurn;
+    const work = turn?.() && turn.workTarget;
+    return openPatientTab(patientId, key, "", work ? {...work, section: ""} : null);
   }, {label: "患者情報の切り替え"});
   const {mode, scopeResolved, user, actor} = hc, generation = state.generation;
   strip.selectPatientTab = (id, next, choices) => {
@@ -1244,11 +1259,13 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
   if (tab === "profile" && !profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, room?.project_id);
+  const strip = $("heading-actions").firstElementChild;
+  if (strip?.selectPatientTab) strip.patientTurn = current;
   if (tab === "timeline") return showPatientTimeline(patientId, room, current, data.timeline);
   if (tab === "sheet") return drawSheet(data, current, pending, fullSheet);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "profile" ? patientEditor(data.patient, schema, current, section)
-       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register), section).card
+       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register), section, true).card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);
@@ -2544,7 +2561,7 @@ async function showPatientsScreen(options = {}) {
   if (hc.patientSection === "board") return showPatientBoard();
   if (hc.patientSection === "links") return showLinkReview();
   if (options.newPatient) return showHcPatient(null);
-  if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section, options.onShown);
+  if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section, options.onShown, null, options.workTarget);
   showDirectory();
 }
 function preparePatientScreen(options) {

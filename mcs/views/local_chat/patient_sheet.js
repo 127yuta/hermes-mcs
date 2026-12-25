@@ -250,6 +250,8 @@ function sheetOverview(data, current) {
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
+  const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
+  if (flow) grid.append(flow);
   // Jump within the checked patient sheet without starting any more reads.
   const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
   const jump = (label, target) => {

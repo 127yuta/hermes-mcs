@@ -20,11 +20,13 @@ Object.assign(HC_ERRORS, {
 });
 function pharmacyFollowup(patientId, current, changed, readPart = api) {
   const readRecords = () => readPart("hc/pharmacy/visit-records", {patient_id: patientId});
-  const reports = pharmacyReports(patientId, current, readRecords, readPart);
+  const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
   });
+  pharmacyRegisterFlow(visitRecords, patientId, current, documentOpener("pharmacy.visit_report") ? "reports" : "");
+  pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
 }
 const EPISODE_TAB = {
@@ -131,7 +133,6 @@ function officeDayInput(value, label) {
 // The holiday period chosen last on this screen. The screen's own options (start/end) win, so a return with them
 // reopens the same period; otherwise the last read period stays until the page is reloaded.
 let pharmacyHolidayPeriod = null;
-const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 function holidayPeriod(options = {}) {
   if (isDayValue(options.start) && isDayValue(options.end) && options.start <= options.end) return {start: options.start, end: options.end};
   return pharmacyHolidayPeriod || {start: siteToday(), end: shiftDay(siteToday(), 15)};

@@ -346,6 +346,14 @@ function checkRegisterNavigation() {
   assert.equal(document.activeElement, summary);
   menu.onkeydown({key: "Escape", preventDefault() {}, stopPropagation() {}});
   assert.equal(menu.open, false);
+  const basic = sandbox.card("基本情報"), prescriptions = sandbox.card("処方");
+  prescriptions.dataset.registerSection = "prescriptions";
+  const work = sandbox.registerIndex([["本人", [basic, prescriptions]]], "prescriptions");
+  assert.equal(basic.parentNode.hidden, true);
+  assert.equal(prescriptions.parentNode.hidden, false);
+  work.querySelector(".ledger-link").click();
+  assert.equal(basic.parentNode.hidden, false);
+  assert.equal(document.activeElement.textContent, "基本情報");
 }
 
 async function checkRecordProblems() {

@@ -191,8 +191,19 @@ function focusRegisterSection(section, target = section?.querySelector("h3")) {
   target.addEventListener("blur", stop, options);
   observer?.observe(register);
 }
-function registerIndex(groups) {
+function registerIndex(groups, workSection = "") {
   const page = el("div", null, "hc-register");
+  const focused = workSection && groups.flatMap(([, entries]) => entries)
+    .find(section => section.dataset.registerSection === workSection);
+  const others = [];
+  const revealAll = () => {
+    for (const entry of others) entry.hidden = false;
+    expand.remove();
+  };
+  const expand = el("button", "すべての登録内容を表示", "button", {type: "button", onclick: () => {
+    revealAll();
+    focusRegisterSection(focused);
+  }});
   const menu = el("details", null, "ledger-index");
   const rows = el("nav", null, "ledger-links", {"aria-label": "登録内容の目次"});
   const toggle = el("summary", null, "", icon("list"), el("span", "登録内容の目次"));
@@ -219,6 +230,7 @@ function registerIndex(groups) {
       const button = el("button", label, "ledger-link", {type: "button"});
       button.onclick = () => {
         menu.open = false;
+        if (focused && section !== focused) revealAll();
         focusRegisterSection(section);
       };
       links.append(button);
@@ -226,11 +238,16 @@ function registerIndex(groups) {
         icon("list"), el("span", "目次"));
       back.onclick = returnToIndex;
       const entry = el("div", null, "ledger-section", section, size ? back : null);
+      if (focused && section !== focused) {
+        entry.hidden = true;
+        others.push(entry);
+      }
       page.append(entry); size++;
     }
     rows.append(links);
   }
   toggle.append(el("span", `${size}項目`, "ledger-size"), icon("chevron"));
+  if (focused) page.append(expand);
   return page;
 }
 // Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
@@ -377,5 +394,5 @@ function registerView(patientId, data, current) {
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,
-  ]);
+  ], current.workTarget?.section);
 }

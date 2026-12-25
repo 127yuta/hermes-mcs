@@ -46,6 +46,7 @@ def test_confirmed_selection_is_patient_specific_and_not_report_content(world):
             if vid == first:
                 original = confirmed
     assert read(first)["previous"] is None
+    assert read(first)["visit_created_at"] == homecare_visits.visit(db, first)["created_at"]
     assert read(first)["choices"] == choices
     assert read(today)["previous"] == {"visit_date": "2026-12-01", "record_id": original["record_id"],
                                         "choices": {"support": ["family"]}}

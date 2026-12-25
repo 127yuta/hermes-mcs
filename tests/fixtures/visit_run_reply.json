@@ -1,6 +1,6 @@
 {
   "supported": true,
-  "visit": {"visit_id": 41, "version": 3, "status": "planned", "kind": "pharmacy.home_visit"},
+  "visit": {"visit_id": 41, "patient_id": 7, "created_at": 1781053000.0, "version": 3, "status": "planned", "kind": "pharmacy.home_visit"},
   "episode": {"episode_id": 7, "version": 4, "phase": "onsite", "departed_at": 1781053200.0, "onsite_at": 1781055000.0, "visit_finished_at": null, "blocked_reason": null},
   "accompany": {"state": "yes", "external_id": 5, "organization_id": 2, "organization": "合成 医院", "doctor": "合成 一郎", "house_call_time": "13:30", "joined_time": "13:35", "left_time": "", "absence": "", "absence_note": ""},
   "planned_calls": [{"external_id": 5, "organization_id": 2, "organization": "合成 医院", "start_time": "13:30", "end_time": "14:00", "note": ""}],

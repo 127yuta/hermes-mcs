@@ -638,6 +638,12 @@ async function checkElementAttributes() {
       const live = {visit_id: 31, version: 4, visit_date: "2026-11-14", status: "done", start_time: "23:30",
         actual_start_time: "23:40", actual_end_time: "00:20", actual_end_next_day: 1};
       const reviewed = {...reportDoc(draft, reportName), visit: live};
+      const listed = {...draft, visit_id: live.visit_id, visit_created_at: 123};
+      sandbox.api = async () => ({document: {...reviewed, visit: {...live, created_at: 123}}});
+      assert.equal((await sandbox.readReportDocument(listed)).visit.visit_id, live.visit_id);
+      for (const changed of [{visit_id: 32}, {visit_created_at: 124}]) {
+        await assert.rejects(() => sandbox.readReportDocument({...listed, ...changed}), {code: "version_conflict"});
+      }
       const invalid = {...reviewed, visit: {...live, version: 0}};
       sandbox.api = async () => ({document: invalid});
       await assert.rejects(() => sandbox.readReportDocument(draft), /対象の報告/);
@@ -684,6 +690,15 @@ async function checkElementAttributes() {
       confirmedEntry.open = false;
       finish({document: loaded}); await preview;
       assert.equal(printed.includes("report"), false, "a delayed preview does not open on top of a different report");
+      confirmedEntry.open = true;
+      const moved = button(confirmedEntry, "書面を確認").onclick();
+      const model = run("hc"), revision = model.assignmentRevision;
+      try {
+        model.assignmentRevision = (revision || 0) + 1;
+        finish({document: loaded});
+        await moved;
+        assert.equal(printed.includes("report"), false, "a reassignment must invalidate the preview");
+      } finally {model.assignmentRevision = revision;}
       sandbox.api = async () => ({document: {...loaded, visit: stopped}});
       const stale = sandbox.reportDetails(confirmed, reportData, {...loaded, visit: live}, () => {});
       await button(stale, "書面を確認").onclick();

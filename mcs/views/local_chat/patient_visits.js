@@ -5,9 +5,33 @@ function patientVisitTarget(target) {
 }
 // target ({visit, date}) opens one visit on that day. A work-item search shows its
 // current details first, leaving the visit editor closed until the reader opens it.
-function patientVisitSection(patient, current, title, readPart = api, target = null) {
+function patientVisitSection(patient, current, title, readPart = api, target = null, standalone = false) {
   const aim = patientVisitTarget(target);
+  const work = visitWork();
+  let flow = standalone && work?.patientFlow?.(patient.patient_id, current, "schedule");
+  function refreshFlow() {
+    if (!flow) return;
+    const updated = work.patientFlow(patient.patient_id, current, "schedule");
+    flow.after(updated);
+    flow.remove();
+    flow = updated;
+  }
   let generation = 0, read, date = aim?.date || "", pending = aim, missing = false;
+  // A new appointment is a navigation target only after it is found on its saved day.
+  const followCreated = record => {
+    const source = current.workTarget;
+    if (!flow?.isConnected || !current() || !source?.current() || source.visit ||
+        record?.patient_id !== patient.patient_id || record.created_at == null || !work.supportsFlow(record)) return;
+    const next = patientVisitTarget({visit: record.visit_id, date: record.visit_date, created: record.created_at});
+    if (!next) return;
+    date = next.date;
+    missing = false;
+    pending = {...next, onFound: row => {
+      if (!source.current() || !work.supportsFlow(row)) return;
+      current.workTarget = {...source, ...next, time: row.start_time, sourceOnly: Boolean(source.prescription)};
+      refreshFlow();
+    }};
+  };
   const filter = (body, selected, onlyMissing = missing) => leaveEditors(body, () => {
     // Another day chosen by hand drops the target: coming back to its day later opens nothing by itself.
     if (pending && selected !== pending.date) pending = null;
@@ -16,7 +40,17 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
     body.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     return read();
   });
-  const reload = async () => {
+  const reload = async record => {
+    if (record?.patient_id === patient.patient_id && current() && scopeAllowsPatient(patient.patient_id)) {
+      const next = patientVisitTarget({visit: record.visit_id, date: record.visit_date, created: record.created_at});
+      if (next && work?.updatedVisit?.(record, current)) {
+        refreshFlow();
+        if (date && date !== next.date) {
+          date = next.date;
+          pending = next;
+        }
+      }
+    }
     await read();
     if (current()) await loadHcPatients();
   };
@@ -25,12 +59,19 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
     const turn = ++generation;
     const visit = pending;
     // The visit stays the target until a drawing of its day lands (a failed read keeps it for the retry).
-    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart, visit, missing)
+    const active = () => current() && turn === generation;
+    active.chart = current;
+    return patientVisits(box, patient, reload, active, first, date, filter, readPart, visit, missing)
       .then(drawn => {if (drawn && pending === visit) pending = null;});
-  }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async () => {
+  }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async record => {
+    followCreated(record);
     await added();
     if (current()) await loadHcPatients();
   }, date)});
+  if (flow) section.firstElementChild.after(flow);
+  if (!standalone) current.refreshVisitFlows = () => {
+    for (const editor of section.querySelectorAll(".visit-edit")) editor.refreshFlow?.();
+  };
   return {card: section, reload};
 }
 
@@ -549,10 +590,22 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         }
         const run = visitRunButton(visit, reload, patient);
         if (run) editor.prepend(run);
+        const visitFlow = visitWork()?.visitFlow;
+        if (visitFlow) {
+          let flow;
+          editor.refreshFlow = () => {
+            flow?.remove();
+            flow = visitFlow(visit, current);
+            if (flow) editor.prepend(flow);
+          };
+          editor.refreshFlow();
+        }
         return editor;
       }, columns.length);
-    // The visit is found by its ID only, never by its day or time.
-    if (target && !landing && visit.visit_id === target.visit) landing = {open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
+    if (target && !landing && visit.visit_id === target.visit && visit.patient_id === patientId && visit.visit_date === date &&
+        (target.created == null || target.created === visit.created_at)) {
+      landing = {visit, open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
+    }
     return pair;
   };
   if (!data.items.length) body.append(emptyRow(missing ? "印が欠けている訪問はありません。" :
@@ -590,6 +643,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       return true;
     }
     if (landing?.toggle) {
+      target.onFound?.(landing.visit);
       openVisit();
       return true;
     }

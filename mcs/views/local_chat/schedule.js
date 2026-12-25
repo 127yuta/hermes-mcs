@@ -360,27 +360,43 @@ function matchDayVisit(rows, date, next) {
     visit.patient_id === next.patient_id && visit.start_time === next.start_time &&
     visit.created_at === next.created_at && visit.version === next.version ? visit : null;
 }
-// Keep only identifiers for this trip to the chart. Returning always reads the current schedule.
-function dayChartLink(button, {visit_id, meeting_id, patient_id, created_at}) {
+function sameDayRecord(record, target) {
+  return record && record.patientId === target.patientId && record.visitId === target.visitId &&
+    record.meetingId === target.meetingId && record.created === target.created;
+}
+// Keep only the selected appointment's context for this trip. Returning reads the current schedule.
+function dayChartTarget(button, day) {
+  const back = {screen: "visits", ...button.dayRecord, date: hc.day, staff: day.selectedStaff?.(), gridKey: button.gridKey};
+  const saved = day.returnWork;
+  if (back.workVisit && saved?.current() && saved.date === back.date && sameDayRecord(back, saved)) back.work = saved.work;
+  if (button.gridKey) back.compact = day.querySelector(".time-grid-filter").querySelector("input").checked;
+  return back;
+}
+function dayChartLink(button, row) {
+  const {visit_id, meeting_id, patient_id, created_at} = row;
   button.classList.add("day-chart-link");
   button.dayRecord = {visitId: visit_id, meetingId: meeting_id, patientId: patient_id, created: created_at};
+  if (visit_id && visitWork()?.supportsFlow?.(row)) {
+    button.dayRecord.workVisit = true;
+    button.dayRecord.time = row.start_time;
+  }
   button.onclick = () => {
     const day = button.closest(".day-visits");
     if (!day?.isConnected || hc.mode !== "visits") return;
-    const back = {screen: "visits", ...button.dayRecord, date: hc.day, staff: day.selectedStaff?.(), gridKey: button.gridKey};
-    if (button.gridKey) back.compact = day.querySelector(".time-grid-filter").querySelector("input").checked;
-    return openPatient(patient_id, {back});
+    return openPatient(patient_id, {back: dayChartTarget(button, day)});
   };
   return button;
 }
 function focusDayChartPlace(board, target) {
   const entries = board.querySelector(".day-entries");
-  const matches = [...board.querySelectorAll("button")].filter(button => {
-    const record = button.dayRecord;
-    return record && button.gridKey === target.gridKey && record.patientId === target.patientId &&
-      record.visitId === target.visitId && record.meetingId === target.meetingId && record.created === target.created;
-  });
+  const matches = [...board.querySelectorAll("button")].filter(button =>
+    button.gridKey === target.gridKey && sameDayRecord(button.dayRecord, target));
   const link = matches.length === 1 ? matches[0] : null;
+  // The grid and list can both be rebuilt while this day stays on screen.
+  if (link?.dayRecord.workVisit && target.work && target.current() && target.date === hc.day) {
+    link.closest(".day-visits").returnWork = target;
+    if (link.dayFlow) link.dayFlow.open = true;
+  }
   if (!link || !target.gridKey) return focusScheduleEntry(entries, link, target.meetingId ? "元の会議" : "元の訪問");
   board.querySelector(".day-filters").querySelector(".board-options").open = true;
   const grid = link.closest(".day-grid");
@@ -713,7 +729,7 @@ function roundCard(round, date = round.round_date) {
     const appointment = {...visit, visit_date: visit.visit_date || round.round_date};
     const tasks = visitWork()?.control(appointment, () => changeScheduleDay(round.round_date));
     if (tasks) item.append(tasks);
-    appendVisitShortcuts(item, appointment);
+    appendVisitShortcuts(item, appointment, link);
     rows.append(item);
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
@@ -1109,18 +1125,24 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
-function appendVisitShortcuts(parent, visit, start = null) {
+function appendVisitShortcuts(parent, visit, link, start = null) {
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
-  if (!start && !task && !chat) return;
+  const flow = visitWork()?.dayFlow?.(visit, () => dayChartTarget(link, link.closest(".day-visits")));
+  if (!start && !task && !chat && !flow) return;
   const tools = el("div", null, "visit-shortcuts");
   parent.append(tools);
   if (start) tools.append(start);
   // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
   if (task) tools.append(visitQuickTaskButton(visit));
   if (chat) tools.append(chatOpenButton(visit.patient_id, visit.patient_name, parent));
+  if (flow) {
+    link.dayFlow = flow;
+    tools.append(flow);
+  }
 }
 function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
-  const wrap = el("div", null, "visit-wrap", visitCard(visit));
+  const link = visitCard(visit);
+  const wrap = el("div", null, "visit-wrap", link);
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
   const movable = allowMove && visit.status === "planned" && !hc.readOnly;
@@ -1132,7 +1154,7 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
     button.onclick = () => changeVisit(visit, button, status, reload);
     wrap.append(button, status);
   }
-  appendVisitShortcuts(wrap, visit, visitRunButton(visit, reload));
+  appendVisitShortcuts(wrap, visit, link, visitRunButton(visit, reload));
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.

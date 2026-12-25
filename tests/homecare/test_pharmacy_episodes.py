@@ -277,6 +277,7 @@ def test_episode_and_work_item_reads_page_and_filter(db, actor, patient):
     second_visit = make_visit(db, actor, patient)
     second = episodes.create_episode(db, {"visit_id": second_visit["visit_id"]}, actor=actor["staff_id"])
     listed = episodes.episodes_of_patient(db, patient["patient_id"])
+    assert listed[0]["visit_created_at"] == second_visit["created_at"]
     assert [row["episode_id"] for row in listed] == [second["episode_id"], first["episode_id"]]
     assert episodes.episode_of_visit(db, first["visit_id"])["episode_id"] == first["episode_id"]
     assert episodes.episode_of_visit(db, 9999) is None
