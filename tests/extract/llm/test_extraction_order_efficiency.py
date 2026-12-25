@@ -86,14 +86,16 @@ class ExtractionOrderEfficiency(unittest.TestCase):
         self.ledger.db.execute("DELETE FROM messages")
         self.ledger.db.execute("DELETE FROM patients")
         self.ledger.db.execute("INSERT INTO patients(project_id, patient_name, is_archived) VALUES (1, 'A', 0), (2, 'B', 0), (3, 'C', 1)")
+        # Ids stay clear of setUp's 1..64: the message_acquisition insert trigger keeps
+        # its row past this hard delete, so reusing one of those ids violates its UNIQUE constraint.
         rows_data = [
-            (10, 1, now - 100),   # active, newest patient (max=now-100)
-            (11, 1, now - 200),
-            (12, 1, None),        # undated post on active patient
-            (20, 2, now - 500),   # active, second patient
-            (21, 2, now - 40 * 86400),  # older than 30 days
-            (30, 3, now - 50),    # archived patient with recent post
-            (40, None, now - 10),  # NULL project_id with recent post
+            (110, 1, now - 100),  # active, newest patient (max=now-100)
+            (111, 1, now - 200),
+            (112, 1, None),       # undated post on active patient
+            (120, 2, now - 500),  # active, second patient
+            (121, 2, now - 40 * 86400),  # older than 30 days
+            (130, 3, now - 50),   # archived patient with recent post
+            (140, None, now - 10),  # NULL project_id with recent post
         ]
         for mid, pid, ts in rows_data:
             self.ledger.db.execute(
@@ -105,7 +107,7 @@ class ExtractionOrderEfficiency(unittest.TestCase):
         # Leading patient has enough recent work for limit=1: should not fall back to full sorted scan.
         with patch.object(selection, "_selection_sql", wraps=selection._selection_sql) as build:
             top1 = selection._select_pending(self.ledger, 1, None, None, False, prioritize_patients=True)[0]
-            self.assertEqual([r["message_id"] for r in top1], [10])
+            self.assertEqual([r["message_id"] for r in top1], [110])
             # Only the per-patient recent query (prioritize_patients=False) ran.
             self.assertEqual(build.call_count, 1)
             self.assertFalse(build.call_args.kwargs.get("prioritize_patients", False))
@@ -115,9 +117,9 @@ class ExtractionOrderEfficiency(unittest.TestCase):
         all_ids = [r["message_id"] for r in all_rows]
         self.assertEqual(len(all_ids), len(rows_data))
         self.assertEqual(len(set(all_ids)), len(rows_data))
-        self.assertEqual(all_ids[:3], [10, 11, 20])
-        self.assertEqual(all_ids[-1], 30)
+        self.assertEqual(all_ids[:3], [110, 111, 120])
+        self.assertEqual(all_ids[-1], 130)
         # exclude_ids skips already-selected leading row cleanly.
         excluded = selection._select_pending(
-            self.ledger, 2, None, None, False, prioritize_patients=True, exclude_ids={10})[0]
-        self.assertEqual([r["message_id"] for r in excluded], [11, 20])
+            self.ledger, 2, None, None, False, prioritize_patients=True, exclude_ids={110})[0]
+        self.assertEqual([r["message_id"] for r in excluded], [111, 120])

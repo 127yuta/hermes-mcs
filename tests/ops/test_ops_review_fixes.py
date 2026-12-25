@@ -67,6 +67,10 @@ def _server_units(snapshot):
     server._handler_errors = 0
     server._service_errors = 0
     server.snapshot = snapshot
+    # The service loop's idle-exit check reads these on every pass.
+    server.tailnet_host = None
+    server._on_idle_exit = None
+    server._idle_exit_triggered = False
     return server
 
 
