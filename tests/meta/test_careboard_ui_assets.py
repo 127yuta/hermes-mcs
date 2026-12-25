@@ -85,6 +85,10 @@ class ResidentAssets(unittest.TestCase):
         page, moved, top = ui.collect(self.assets)
         self.assertEqual((set(moved), set(top)), ({"workspace.js", "workspace.css", "w.js", "part.js"}, {"a.png"}))
         page = ui.render(page, version="v1.5.1", demo="", policy="default-src 'none'").encode()
+        # The finished page declares the favicon as a fallback icon, so the file must ship.
+        with self.assertRaises(ValueError):
+            ui.check_references(page, moved, top)
+        top["favicon.ico"] = b"icon"
         ui.check_references(page, moved, top)
         for files, others in (({**moved, "extra.js": b"1"}, top), (moved, {**top, "part.js": b"1"}), (moved, {}),
                               ({k: v for k, v in moved.items() if k != "part.js"}, top)):
@@ -218,7 +222,7 @@ class ResidentAssets(unittest.TestCase):
         self.assertLess(output.index("Content-Security-Policy"), output.index("demo.js"))
         self.assertLess(output.index("demo.js"), output.index(PLACED_WORKSPACE))
         self.assertEqual(ui.references("index.html", output.encode()),
-                         {UI + "workspace.css", UI + "workspace.js",
+                         {UI + "workspace.css", UI + "workspace.js", "favicon.ico",
                           *(ui.SHELL + name for name in ("demo.svg", "demo.css", "demo.js"))})
         self.assertIn(f'data-worker="{ui.WORKER}worker.js" data-manifest="{ui.MANIFEST}"></script>', output)
 

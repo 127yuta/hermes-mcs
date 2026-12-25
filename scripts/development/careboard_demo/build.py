@@ -27,7 +27,7 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
 try:
     from scripts.development.careboard_demo import (
-        bundle_contract, inspect_artifact, map_cache, map_input, operations, python_assets, site_layout, smoke_map,
+        bundle_contract, favicon, inspect_artifact, map_cache, map_input, operations, python_assets, site_layout, smoke_map,
         synthetic_seed, ui_assets,
     )
 finally:
@@ -304,7 +304,7 @@ def pack(root, cache, timing=None, *, small=False, maps=None):
             contents[name] = tz.read(name)
     page, ui, top = ui_assets.collect(local_chat_assets)
     return site_layout.Parts(
-        page=page.encode(), top={**top, "NOTICE.txt": b"\n\n".join(notices)},
+        page=page.encode(), top={**top, "NOTICE.txt": b"\n\n".join(notices), "favicon.ico": favicon.icon_bytes()},
         folders={"ui": ui, "runtime": runtime,
                  "shell": {name: (HERE / name).read_bytes() for name in site_layout.FOLDERS["shell"]},
                  "worker": {**{name: (HERE / name).read_bytes()
