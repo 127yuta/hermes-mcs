@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "訪問ルート順序と昼休み候補の評価を厳密同値のまま高速化",
+  "summary": "訪問ルート試算（順序最適化と昼休み候補の評価）の出力・除外判定・例外を一切変えずに計算を高速化しました。合成ベンチマーク（N=25〜40）では昼休み調整を伴うシナリオで 8.5x〜13.5x 短縮されます。",
+  "upgrade": "追加操作は不要です。既定値・スキーマ・外部依存・タイムアウト（route_timeout）契約は変わりません。",
+  "details": [
+    "homecare_local_route.py: 移動時間行列の整数インデックス化・事前展開タプル・利用不可区間の事前マージにより、順序探索内の経路評価での辞書引きと一時オブジェクト生成を削減した。",
+    "homecare_route_order.py: 挿入探索（_insert）と区間反転（2-opt）で評価器がプレフィックス再利用に対応している場合に order[:i] の計算済み状態を共有する。",
+    "homecare_local_route.py: 昼休み候補の評価で二分探索による午後のみ再計算、lunch_fallback=near_stop 時の未完走枝刈り、同一分岐点の単調失敗キャッシュと suffix_min による O(1) 下界判定を導入した（shift_return 時は事務所帰着による距離短縮を考慮して厳密評価を維持し、worked スパン付きなどの条件は既存の _itinerary/_with_lunch 経路へフォールバックする）。",
+    "tests/homecare/test_homecare_route_order_fast_eval.py: 100シードのランダムファズおよび MAX_STOPS=40・shift_return 境界・非単調帰着時刻・worked フォールバック・route_timeout での厳密同値回帰テストを追加した。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_local_route.py",
+    "mcs/homecare/core/homecare_route_order.py"
+  ]
+}
