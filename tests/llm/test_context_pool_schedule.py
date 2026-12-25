@@ -400,7 +400,7 @@ def test_context_pass_accepts_scan_stats_at_real_bounds(key, value):
 
 
 def test_context_child_captures_only_this_pass_validated_writer_refusal(monkeypatch, tmp_path):
-    events = []
+    events, clock = [], SimpleNamespace(now=0.0)
     initial = (False, "synthetic-current")
     monkeypatch.setattr(writer_lock, "updater_state", lambda: initial)
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
@@ -409,7 +409,11 @@ def test_context_child_captures_only_this_pass_validated_writer_refusal(monkeypa
     monkeypatch.setattr(resident, "_context_memory_available", lambda: True)
     monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: len(events) < 2)
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
-    monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: 0.0))
+
+    def sleep(seconds):
+        clock.now += seconds   # the worker waits until the clock reaches its deadline
+    monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: clock.now))
+
     def refresh(*args, **kwargs):
         assert kwargs == {"cloud_worker": True, "record_status_enabled": True}   # index 0 records the status
         if not events:
@@ -607,7 +611,9 @@ def test_context_child_holds_the_cloud_role_and_retries_a_failed_hold(monkeypatc
     initial = (False, 1)
     monkeypatch.setattr(writer_lock, "updater_state", lambda: initial)
     monkeypatch.setattr(cloud_backlog, "_event", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None))
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(
+        sleep=lambda seconds: setattr(clock, "now", clock.now + seconds), monotonic=lambda: clock.now))
     holds = []
     real_hold = cloud_backlog.hold_role
 
