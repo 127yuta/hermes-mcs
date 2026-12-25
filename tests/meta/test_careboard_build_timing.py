@@ -25,6 +25,9 @@ SPEC.loader.exec_module(build)
 fixture_spec = importlib.util.spec_from_file_location("careboard_fixture", Path(__file__).with_name("careboard_fixture.py"))
 fixture = importlib.util.module_from_spec(fixture_spec)
 fixture_spec.loader.exec_module(fixture)
+favicon_spec = importlib.util.spec_from_file_location("careboard_favicon", SCRIPT.parent / "favicon.py")
+favicon = importlib.util.module_from_spec(favicon_spec)
+favicon_spec.loader.exec_module(favicon)
 
 
 class BundledLicenses(unittest.TestCase):
@@ -143,6 +146,7 @@ class BuildTiming(unittest.TestCase):
                                                 "absent": result["operations"]["absent"]})
         self.assertNotIn("GET api/chats", result["operations"]["absent"])
         self.assertEqual((self.output / "NOTICE.txt").read_bytes(), b"stub\n\ntest")
+        self.assertEqual((self.output / "favicon.ico").read_bytes(), favicon.icon_bytes())
         second = self.root / "head.json"
         build.main(["--tag", "HEAD", "--output", str(self.root / "head"), "--timings", str(second)] + cache)
         head = json.loads(second.read_text())

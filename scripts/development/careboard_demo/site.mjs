@@ -11,7 +11,7 @@ const media = {
   ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".zip": "application/zip",
   ".gz": "application/gzip", ".png": "image/png", ".svg": "image/svg+xml", ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
-  ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
+  ".ico": "image/vnd.microsoft.icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
 };
 const hash = /^[0-9a-f]{64}$/;
 const segment = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
