@@ -666,13 +666,12 @@ class WatchTest(DeliveryTest):
         self.assertIn("`failed`", fallback["body"])
 
     def test_rollback_hold_is_persisted_even_when_confirmation_is_undecided(self):
-        world = World(OLD)
-        world.deliver(NEW)
-        world.node = lambda script, *args: delivery.UNDECIDED if script == "smoke.mjs" else 0
-        result = self.rollback(world)
+        world = World(OLD, NEW)
+        world.checks = {("smoke.mjs", "v1.5.1"): delivery.UNDECIDED}
+        result = self.run_command(world, "rollback")
         self.assertEnd(result, "unknown", "check_undecided")
         self.assertEqual(result["notice"]["action"], "create")
-        world.apply(result["notice"])
+        world.issues = [{"number": 5, "body": result["notice"]["body"], "user": {"login": "github-actions[bot]"}}]
         self.assertEnd(self.plan(world), "held", "hold")
 
 
