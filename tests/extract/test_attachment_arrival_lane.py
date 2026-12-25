@@ -163,6 +163,15 @@ def test_steady_arrivals_do_not_stop_history(case):
     assert [aid for aid in case.read[1:] if aid >= 100] == [100, 101, 102, 103]
 
 
+def test_worked_arrival_lane_does_not_fall_through_ocr(case):
+    case.attach(1, BASE)
+    case.path('ocr').write_text(json.dumps(
+        {'after': 0, 'offset': 0, 'turn': 0, 'recent_at': BASE, 'recent_id': 1}))
+    case.attach(2, BASE + 1)
+    assert ocr.run_pending(case.ledger, case.cfg, limit=2)['complete'] == 1
+    assert case.read == [2]
+
+
 def test_steady_new_ocr_results_do_not_stop_inference_history(case):
     for aid in range(1, 11):
         case.attach(aid, BASE)
@@ -178,6 +187,20 @@ def test_steady_new_ocr_results_do_not_stop_inference_history(case):
             assert case.cursor('inference_local')['after'] > before
     assert [key for key in case.asked[1:] if key in old] == old[:4]
     assert [key for key in case.asked[1:] if key in fresh] == fresh[:4]
+
+
+def test_worked_arrival_lane_does_not_fall_through_inference(case):
+    case.attach(1, BASE)
+    old_key = case.text(1)
+    old_artifact = int(old_key.split(':')[1])
+    case.path('inference_local').write_text(json.dumps(
+        {'after': 0, 'page': 0, 'offset': 0, 'priority_page': 0, 'turn': 0,
+         'recent': old_artifact + 1, 'recent_page': 0}))
+    case.attach(2, BASE + 1)
+    new_key = case.text(2)
+    result = inference.run_pending(case.ledger, case.cfg, stage='local',
+                                   deadline=time.monotonic() + 300, limit=2)
+    assert result['done'] == 1 and case.asked == [new_key]
 
 
 def test_unbound_arrival_is_counted_once(case):
