@@ -29,6 +29,11 @@ def _paths(raw):
     return names if all(names) else None
 
 
+def _commit_parents(repo, commit: bytes) -> list[bytes]:
+    header = _git(repo, "cat-file", "commit", commit).partition(b"\n\n")[0]
+    return [line[7:] for line in header.split(b"\n") if line.startswith(b"parent ")]
+
+
 def changed_paths(repo: Path, sha: str, *, base: str | None, head: str | None = None) -> list[str] | None:
     """Reject the wrong checkout or PR merge. Missing comparison evidence requests broad checks."""
     target, start = _sha(sha), _sha(base)
@@ -47,10 +52,16 @@ def changed_paths(repo: Path, sha: str, *, base: str | None, head: str | None = 
                 raise ValueError("invalid PR parent identifiers")
             # rev-list hides parents at shallow boundaries. Check the recorded
             # parent list first, then require both parents to be reachable.
-            header = _git(repo, "cat-file", "commit", target).partition(b"\n\n")[0]
-            parents = [line[7:] for line in header.split(b"\n") if line.startswith(b"parent ")]
-            if parents != [start.encode("ascii"), branch.encode("ascii")]:
+            parents = _commit_parents(repo, target)
+            if len(parents) != 2 or parents[1] != branch.encode("ascii"):
                 raise ValueError("candidate is not the expected PR merge")
+            # A stacked PR can merge into the lower PR's virtual merge rather than its branch tip.
+            # That first parent is available at fetch depth 2 and names the base as its own head parent.
+            first = parents[0]
+            if first != start.encode("ascii"):
+                lower = _commit_parents(repo, first)
+                if len(lower) != 2 or lower[1] != start.encode("ascii"):
+                    raise ValueError("candidate is not the expected PR merge")
             _git(repo, "merge-base", "--is-ancestor", branch, target)
         elif not start:
             return None

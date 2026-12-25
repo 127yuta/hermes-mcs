@@ -100,7 +100,7 @@ class ChangedPathsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             diff.changed_paths(self.repo / "missing", last, base=first)
 
-    def test_only_the_exact_two_pr_parents_are_accepted(self):
+    def test_only_a_two_parent_merge_with_the_pr_head_second_is_accepted(self):
         base = self.snapshot(["README.md"])
         branch = self.snapshot(["example.md"], base)
         candidate = self.snapshot([], base, branch)
@@ -112,6 +112,14 @@ class ChangedPathsTest(unittest.TestCase):
             other = self.snapshot(["other.md"], *parents)
             with self.subTest(count=len(parents)), self.assertRaises(ValueError):
                 diff.changed_paths(self.repo, other, base=base, head=branch)
+
+    def test_stacked_pr_virtual_merge_of_the_lower_pr_is_accepted(self):
+        trunk = self.snapshot(["mcs/core/trunk.py"])
+        base = self.snapshot(["mcs/core/trunk.py", "README.md"], trunk)
+        virtual_base = self.snapshot(["mcs/core/trunk.py", "README.md"], trunk, base)
+        branch = self.snapshot(["mcs/core/trunk.py", "README.md", "docs/guide.md"], base)
+        candidate = self.snapshot(["mcs/core/trunk.py", "README.md", "docs/guide.md"], virtual_base, branch)
+        self.assertEqual(["docs/guide.md"], diff.changed_paths(self.repo, candidate, base=base, head=branch))
 
     def test_malformed_or_failed_diff_cannot_be_read_as_an_empty_diff(self):
         sha = "a" * 40
