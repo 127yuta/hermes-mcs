@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "ロールアップ署名計算で32KB以下の列をSQL内インライン取得に最適化",
+  "summary": "ロールアップの入力・公開状態の照合値や検証結果を変えずに、32,768バイト以下のTEXT/BLOB列をSQL内で直接取得するようにし、列ごとのblobopen呼び出しを大幅に削減しました。",
+  "upgrade": "追加操作は不要です。既定値・照合値・保存済み結果の扱いは変わりません。",
+  "details": [
+    "_extraction_source_signature・_publication_source_signature・_body_source_fingerprintで32,768バイト以下の列はCAST(col AS BLOB)でインライン取得し、長さ検証と厳格UTF-8検証を共通補助関数で行う。",
+    "32,768バイトを超える列は従来どおりblobopenで分割読み込みし、blobopen未対応接続でのfail-closed契約を維持する。",
+    "_extraction_source_signatureをartifact_id先並べ＋バッチ引きの2段構成にし、ORDER BYの一時B-treeに本文を載せないようにした。"
+  ],
+  "refs": [
+    "mcs/patients/rollup_source_signature.py"
+  ],
+  "meaning_contract": "unchanged"
+}
