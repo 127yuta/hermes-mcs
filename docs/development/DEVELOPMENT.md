@@ -1608,7 +1608,7 @@ macOS では毎回、`tests/extract/` の OCR サンドボックスのテスト2
 
 テストを分けて実行する1プロセスを shard、1台の runner で同時に動かす shard の組を slice と呼びます。
 CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4、
-`pytest-macos`は2 slice×4 shard＝8 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
+`pytest-macos`は3 slice×3 shard＝9 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
 全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と分割計画の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
@@ -1630,7 +1630,7 @@ pytest が実際に見つけたファイルが計画と違うときは、その 
 
 ```bash
 MCS_CI_TEST_SCOPE=macos-pr MCS_CI_SKIP_PERF=1 \
-  python3 ci/run_pytest_groups.py macos --slice 2/2 --per-slice 4
+  python3 ci/run_pytest_groups.py macos --slice 2/3 --per-slice 3
 ```
 
 1つの shard だけを再現するには、同じ指定のまま `--slice I/N --per-slice 1` で元の shard 番号 I と総数 N を指定します。
@@ -1691,7 +1691,7 @@ slice・試行ごとの artifact として7日間保持します。全体を再�
 `ci.yml` の12定義のうち11個を、対象 SHA の変更のない複製で順に実行します。GitHub 専用の `merge-gate-request` は未実行と記録します。
 呼び出し元に `origin/main` があれば複製先でも同じ参照を使い、`hygiene` で生成文書・変更記録・意味契約・保存済みの推論結果の識別値を共通祖先と比較します。
 実行範囲は常に full 相当です。`MCS_CI_SKIP_PERF` と `MCS_CI_TEST_SCOPE` を解除し、通常の PR で Linux だけが担当する検査も macOS で実行します。
-`pytest-linux` と `pytest-macos` は CI と同じ分割で、1 slice ずつ4プロセスを同時に実行します。
+`pytest-linux` は CI と同じ分割で1 slice ずつ4プロセス、`pytest-macos`は1 slice ずつ3プロセスを同時に実行します。
 Linux の全 slice が終わったら `perf` を直列で実行します。失敗は `pipefail` で検出します。
 `lint-test`・`macos`はその shard 報告を CI と同じ`--verify-reports`で照合します。CI の gate が判定する needs の結果の代わりに、
 この runner の job ごとの結果を使います（`scope`・`lint-test`・`macos`の行は「判定のみ」）。pytest job が実行されていなければ gate は実行不能です。
