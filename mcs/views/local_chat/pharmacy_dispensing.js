@@ -30,6 +30,8 @@ function showDispensingBoard(options = {}) {
   const byVisit = options.visit != null;
   let target = options.workTarget || (byVisit ? {patient: options.patient, visit: options.visit} : null);
   const visitFilter = byVisit ? target : null;
+  // Only the visit this screen was opened from is a source. One learned from another order must not follow the reader.
+  const arrivedVisit = target?.visit;
   const clear = () => setScreen("pharmacy.dispensing");
   if (target && (!Number.isSafeInteger(target.patient) || target.patient < 1 || target.patient !== options.patient ||
       !scopeAllowsPatient(target.patient) || (options.workTarget && !options.workTarget.current()) ||
@@ -55,7 +57,8 @@ function showDispensingBoard(options = {}) {
     const visit = row.visit_id && row.visit_status !== "cancelled" ? row.visit_id : null;
     const sameVisit = row.visit_id && target && pharmacyMatchesVisit(target, row);
     if (sameVisit && row.visit_created_at != null) pharmacyUpdateReturn(target.back, row, Boolean(visit));
-    const source = target?.patient === patient && (!row.visit_id || (visit && sameVisit)) ? target : null;
+    const carried = !target?.visit || target.visit === arrivedVisit;
+    const source = target?.patient === patient && (row.visit_id ? visit && sameVisit : carried) ? target : null;
     const context = visit ? {visit, date: row.visit_date, time: row.start_time, created: row.visit_created_at} : {};
     const order = row.status !== "cancelled" && row.visit_status !== "cancelled" && row.order_id;
     // A voided prescription still has an order history and can require removal.
@@ -150,6 +153,8 @@ function showDispensingBoard(options = {}) {
   function stopCancelledVisit(rows) {
     if (!byVisit || !rows.length || !rows.every(row => row.visit_status === "cancelled" &&
         row.visit_created_at != null && pharmacyMatchesVisit(visitFilter, row))) return false;
+    const active = document.activeElement;
+    const inside = [toolbar, list, detail].some(node => node.contains(active));
     // A late list or detail must not reopen this visit or offer a new order for it.
     ++generation;
     ++selection;
@@ -162,6 +167,9 @@ function showDispensingBoard(options = {}) {
     else detail.replaceChildren();
     toolbar.replaceChildren(releaseVisit);
     status.textContent = "訪問取消済みです。絞り込みを解除して他の指図を確認できます。";
+    // A narrow screen hides these two beside an open detail. This notice and its way out must stay visible.
+    for (const node of [toolbar, status]) node.classList.add("dispensing-ended");
+    if (inside && (active === releaseVisit || !detail.contains(active))) releaseVisit.focus();
     return true;
   }
   async function readOrders(params) {
@@ -207,7 +215,11 @@ function showDispensingBoard(options = {}) {
         return;
       }
       if (byVisit && !data.items.every(linked)) {
-        if (stopCancelledVisit(data.items)) return;
+        if (stopCancelledVisit(data.items)) {
+          // Emptying the list before this read already dropped the focus of its entry.
+          if (back != null && (!document.activeElement || document.activeElement === document.body)) releaseVisit.focus();
+          return;
+        }
         throw new Error("visit_mismatch");
       }
       const rows = data.items.filter(row => (!target || row.patient_id === target.patient) && scopeAllowsPatient(row.patient_id));
@@ -515,7 +527,7 @@ function showDispensingBoard(options = {}) {
 
   function render(data, audit = null) {
     const row = data.record, id = row.order_id;
-    const sameScope = careScopeGuard();
+    const sameScope = careRangeGuard();
     const writable = () => current() && sameScope() && (!byVisit || target.visit) &&
       scopeAllowsPatient(row.patient_id) && canWriteNonclinical();
     const needsPharmacist = row.step === "audit" || (row.changed && ["stapling", "set"].includes(row.step));

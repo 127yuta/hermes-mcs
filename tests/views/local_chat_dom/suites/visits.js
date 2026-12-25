@@ -1376,7 +1376,7 @@ async function checkRecordFromSchedule() {
       }
       if (mismatch || created !== second.created_at) {
         assert.equal(turn.workTarget.visit, 41);
-        assert.match(content(notes), /記録を照合できませんでした/);
+        assert.match(content(notes), mismatch?.visit_status ? /記録を保存しました。この訪問は取消済みです/ : /記録を照合できませんでした/);
         assert.ok(!notes.querySelector(".pharmacy-entry").open);
         continue;
       }
@@ -1433,8 +1433,13 @@ async function checkRecordFromSchedule() {
     }
     let finish;
     sandbox.api = () => new Promise(resolve => {finish = resolve;});
-    const pending = await open();
+    const chosen = await open();
     model.actor++;
+    finish({items: [visit]});
+    await settle();
+    assert.equal(chosen.disabled, false, "choosing an operator keeps the visit choices of the same range");
+    const pending = await open();
+    model.scope = "mine";
     finish({items: [visit]});
     await settle();
     assert.equal(pending.disabled, true);

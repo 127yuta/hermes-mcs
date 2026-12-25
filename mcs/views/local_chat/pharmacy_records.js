@@ -48,7 +48,7 @@ function chooseRecordVisit(patientId, data, reload, target = null) {
   const filter = el("div", null, "note-picker", rxPatientHeading(patientId), tools, area);
   root.append(filter);
   const visits = new Map(), done = new Set(data.records.map(record => record.visit_id));
-  const current = careScopeGuard();
+  const current = careRangeGuard();
   const allowed = () => current() && scopeAllowsPatient(patientId);
   let day = target?.back?.date || target?.date || "", turn = 0, seen = 0;
   date.value = day;
@@ -453,7 +453,7 @@ function pharmacyRecordEntry(record, limits, reload) {
 
 function pharmacyVisitRecords(patientId, current, read, changed) {
   const title = "訪問の記録";
-  const scope = careScopeGuard();
+  const scope = careRangeGuard();
   let pending = null;
   const allowed = () => current() && scope() && scopeAllowsPatient(patientId);
   const part = pharmacyPart(title, allowed, read, (data, reload) => {
@@ -501,6 +501,8 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
       lead = el("div", null, "pharmacy-selected", el("strong", label), entry);
     } else if (direct) {
       lead = el("div", null, "pharmacy-selected", el("strong", "報告書の作成には訪問記録の確定が必要です。"), choose());
+    } else if (saved && matched) {
+      lead = el("p", `訪問ID ${target.visit} の記録を保存しました。この訪問は取消済みです。`, "state-note");
     } else if (target.visit) {
       const message = saved ? `訪問ID ${target.visit} の記録を照合できませんでした。履歴を確認してください。` :
         !matches.length ? "選んだ訪問の記録が見つかりません。報告書の作成には確定した訪問記録が必要です。" :

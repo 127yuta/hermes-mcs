@@ -544,7 +544,7 @@ function rxVisitCandidates(rx, reload) {
 
 function rxEntry(rx, reload, initial = "read", invalidate = null, current = null) {
   const item = el("details", null, "rx-record");
-  const scope = careScopeGuard();
+  const scope = careRangeGuard();
   function clearVoidedSelection() {
     if (!current?.() || !scope() || !scopeAllowsPatient(rx.patient_id)) return;
     const target = pharmacyTarget(rx.patient_id, current);
@@ -660,7 +660,7 @@ function rxSourceManagement(readPart = api) {
 }
 
 function rxHistory(patientId, current, refreshBrief, readPart = api, historyChanged = null) {
-  const scope = careScopeGuard();
+  const scope = careRangeGuard();
   const writable = canWriteNonclinical();
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
   let redraw = null;

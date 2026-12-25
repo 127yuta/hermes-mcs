@@ -15,7 +15,7 @@ function reportVisitCheck(doc) {
   return doc.visit ? {expected_visit_version: doc.visit.version} : {};
 }
 function reportScope(patientId) {
-  const current = careScopeGuard();
+  const current = careRangeGuard();
   return () => current() && scopeAllowsPatient(patientId);
 }
 function reportOverview(report, data, doc) {
@@ -99,7 +99,7 @@ function reportDraft(patientId, data, records, reload, target = null) {
   return form;
 }
 function reportRecordButton(target, turn = null) {
-  const current = careScopeGuard();
+  const current = careRangeGuard();
   return el("button", "訪問記録を開く", "text-button", {type: "button",
     onclick: () => current() && scopeAllowsPatient(target.patient) && (!turn || turn()) &&
       pharmacyOpenRegister(turn ? pharmacyTarget(target.patient, turn) : target, "records")});

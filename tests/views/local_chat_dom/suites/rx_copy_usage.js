@@ -947,6 +947,39 @@ async function checkReportDraftCount() {
   } finally {sandbox.hcPost = before; h.restore();}
 }
 
+// An ordinary launch starts without an operator. Choosing one must not strand the typed report.
+async function checkReportOperatorChosen() {
+  const h = rxWorkspaceHarness(), before = sandbox.hcPost, model = h.run("hc"), sent = [];
+  try {
+    Object.assign(model, {actor: null, resident: false});
+    sandbox.hcPost = async (op, body) => {sent.push([op, body]); return {record: {report_id: 4}};};
+    const record = {patient_id: 1, visit_id: 2, record_id: 7, version: 3, visit_version: 2, visit_date: "2026-12-10",
+      visit_kind: "pharmacy.home_visit", visit_status: "done"};
+    const data = {reports: [], kinds: {physician: "医師"}, recipient_limit: 100};
+    const draft = () => {
+      const form = h.run("reportDraft")(1, data, [record], () => {});
+      document.body.append(form);
+      h.type(form, "7", form.querySelector('[name="record_id"]'));
+      h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
+      return form;
+    };
+    const submit = form => form.onsubmit({preventDefault() {}});
+    const form = draft();
+    await submit(form);
+    assert.equal(sent.length, 0);
+    model.actor = 1;
+    await submit(form);
+    assert.equal(sent.length, 1, content(form));
+    form.remove();
+    const moved = draft();
+    model.scope = "mine";
+    await submit(moved);
+    assert.equal(sent.length, 1, "a changed viewing range still stops the write");
+    assert.match(content(moved), /表示する患者や範囲が変わった/);
+    moved.remove();
+  } finally {sandbox.hcPost = before; h.restore();}
+}
+
 async function checkSavedReport() {
   const h = rxWorkspaceHarness({pharmacist: true}), post = sandbox.hcPost;
   const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, version: 3, visit_version: 2,
@@ -1123,5 +1156,6 @@ module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionOldData", checkPrescriptionOldData)),
   whenPharmacy(collected("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport)),
   whenPharmacy(collected("checkReportDraftCount", checkReportDraftCount)),
+  whenPharmacy(collected("checkReportOperatorChosen", checkReportOperatorChosen)),
   whenPharmacy(collected("checkSavedReport", checkSavedReport)),
 ];

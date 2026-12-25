@@ -818,6 +818,9 @@ async function checkPharmacyWorkflow() {
       sandbox.setScreen = screen => calls.push(screen);
       model.actor++;
       button(flow, "報告書").click();
+      assert.equal(calls.pop(), "patients", "the chart stays on screen, so its menu works for the next operator");
+      model.scope = "mine";
+      button(flow, "報告書").click();
       assert.equal(calls.length, 0);
     } finally {Object.assign(sandbox, saved);}
   });
@@ -1024,6 +1027,18 @@ async function checkResumeOrder() {
       sandbox.showDispensingBoard({patient: 17, visit: 41, workTarget});
       await settle();
       assertVisitClosed();
+      linked = [first];
+      sandbox.showDispensingBoard({patient: 17, visit: 41, workTarget});
+      await settle();
+      linked = [cancelledVisit];
+      const refresh = button(root, "一覧を更新");
+      refresh.focus();
+      await refresh.onclick();
+      await settle();
+      assertVisitClosed();
+      const release = button(root, "絞り込み解除");
+      assert.equal(document.activeElement, release, "the pressed button is gone, so focus moves to the way out");
+      assert.ok(release.parentNode.classList.contains("dispensing-ended"), "a narrow screen keeps the way out visible");
       linked = [{...cancelledVisit, visit_created_at: 126}];
       sandbox.showDispensingBoard({patient: 17, visit: 41, workTarget});
       await settle();
@@ -1185,6 +1200,37 @@ async function checkSelectedVisit() {
     assert.equal(button(schedule, label), null);
     assert.equal(schedule.querySelector("select").value, "");
   });
+}
+
+async function checkOtherOrderVisit() {
+  const visitFields = {visit_id: 41, visit_created_at: 125, visit_date: "2026-11-24", start_time: "14:30"};
+  for (const visit of [null, 41]) {
+    await withDispensingDraft(async ({root, row, rx}) => {
+      const linked = {...row, ...visitFields}, plain = {...row, order_id: 9, prescription_id: 24};
+      const episode = {episode_id: 52, patient_id: 17, phase: "planned", visit_status: "planned", ...visitFields};
+      sandbox.api = async (route, params) => {
+        if (route.endsWith(".board")) return {items: [linked, plain]};
+        if (route.endsWith("/episodes")) return {items: [episode]};
+        const record = params.id === 9 ? plain : linked;
+        return {record, prescription: rx(record.prescription_id), allow_exception: false};
+      };
+      const workTarget = {patient: 17, ...(visit ? {visit, created: 125} : {}), current: sandbox.careScopeGuard()};
+      sandbox.showDispensingBoard({patient: 17, workTarget});
+      await settle();
+      const open = id => root.querySelectorAll(".dispensing-entry").find(node => content(node).includes("指図 " + id)).onclick();
+      await open(8);
+      assert.match(content(root.querySelector(".pharmacy-flow")), /訪問ID 41/);
+      await button(root, "一覧に戻る").onclick();
+      await open(9);
+      for (const menu of root.querySelectorAll(".pharmacy-flow")) {
+        assert.match(content(menu), /処方ID 24\s+指図 9/);
+        if (visit) assert.match(content(menu), /移動元の訪問ID 41/);
+        else assert.doesNotMatch(content(menu), /訪問ID|14:30/, "another order's visit is not where the reader came from");
+      }
+      const schedule = await openSchedule(root);
+      assert.equal(Boolean(button(schedule, "訪問ID 41 を関連訪問に選ぶ")), Boolean(visit));
+    });
+  }
 }
 
 async function checkSavedOrder() {
@@ -1371,6 +1417,6 @@ async function checkDispensingPageChanges() {
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkPharmacyWorkflow, checkSelectedVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
+  ...[checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
     checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges]
     .map(check => whenPharmacy(collected(check.name, check)))];

@@ -22,7 +22,7 @@ function pharmacyTarget(patient, current) {
 
 function pharmacyDispensingTarget(target) {
   const {patient, prescription, visit} = target;
-  const options = {patient, workTarget: {...target, current: careScopeGuard()}};
+  const options = {patient, workTarget: {...target, current: careRangeGuard()}};
   if (prescription) options.prescription = prescription;
   else if (visit) options.visit = visit;
   return setScreen("pharmacy.dispensing", options);
@@ -30,7 +30,7 @@ function pharmacyDispensingTarget(target) {
 
 function pharmacyOpenRegister(target, section) {
   const {patient, prescription} = target;
-  const workTarget = {...target, section, current: careScopeGuard()};
+  const workTarget = {...target, section, current: careRangeGuard()};
   if (section === "prescriptions" && prescription) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
       section, {caption: "選んだ処方", workTarget});
@@ -71,8 +71,10 @@ function pharmacySelectWork(current, target) {
   for (const [card, step] of current.pharmacyMenus || []) {
     const receipt = card.querySelector(".rx-saved-next");
     if (receipt && receipt.dataset.prescription !== String(target.prescription)) receipt.replaceChildren();
-    card.querySelector(".pharmacy-flow")?.remove();
-    card.firstElementChild.after(pharmacyPatientFlow(target.patient, current, step));
+    // Replace the menu where it stands: the QR entry can sit above it.
+    const previous = card.querySelector(".pharmacy-flow");
+    (previous || card.firstElementChild).after(pharmacyPatientFlow(target.patient, current, step));
+    previous?.remove();
   }
 }
 
@@ -95,7 +97,7 @@ function pharmacySelectVisit(row, current, created, active, section) {
   if (!active && !pharmacyMatchesVisit(previous, row, created)) return false;
   const next = active ? pharmacyVisitTarget(row, current, created) : {patient, prescription: previous.prescription};
   pharmacyUpdateReturn(active ? next.back : previous.back, row, active);
-  pharmacySelectWork(current, {...next, section: section ?? next.section, current: careScopeGuard()});
+  pharmacySelectWork(current, {...next, section: section ?? next.section, current: careRangeGuard()});
   return true;
 }
 
@@ -137,7 +139,7 @@ function pharmacyVisitFlow(row, current) {
 
 function pharmacyDayFlow(row, origin) {
   if (!pharmacyWorkVisit(row)) return null;
-  const current = careScopeGuard();
+  const current = careRangeGuard();
   const details = el("details", null, "pharmacy-day-flow",
     el("summary", "薬局業務", "", {"aria-label": visitActionLabel("薬局業務", row)}));
   details.ontoggle = () => {
@@ -152,7 +154,7 @@ function pharmacyDayFlow(row, origin) {
 
 function pharmacyFlow(active, target, current) {
   const {patient, visit, prescription, back} = target;
-  const scope = careScopeGuard();
+  const scope = careRangeGuard();
   const nav = el("nav", null, "pharmacy-flow", {"aria-label": "この患者の薬局業務"});
   const valid = () => nav.isConnected && current() && scope() && scopeAllowsPatient(patient);
   const note = el("span", "", "pharmacy-flow-note", {role: "status"});
