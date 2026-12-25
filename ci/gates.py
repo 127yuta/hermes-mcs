@@ -9,12 +9,14 @@ human-readable violations; empty means pass. Run: ``python3 ci/gates.py``
 from __future__ import annotations
 
 import ast
-from concurrent.futures import ProcessPoolExecutor
+import gc
 import json
+from concurrent.futures import ProcessPoolExecutor
 import os
 import re
 import runpy
 import sys
+from collections import ChainMap, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,6 +76,67 @@ _SDK_MEMBERS = {
 }
 
 
+class _Source:
+    """One file's text and, on first use, its tree and node index.
+
+    ``by_type`` lists the nodes of each class in ``ast.walk`` order, so a gate
+    that reads one class reports in the order a full walk would. Nodes without
+    fields (contexts, operators, ``pass``) are shared or carry nothing: left out.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.text = path.read_text(encoding="utf-8")
+        self._tree = self._by_type = self._parents = None
+
+    @property
+    def tree(self) -> ast.Module:
+        if self._tree is None:
+            self._tree = ast.parse(self.text)
+        return self._tree
+
+    def _index(self) -> None:
+        by_type, parents, nodes = defaultdict(list), {}, [self.tree]
+        for node in nodes:  # grows while iterating: breadth first, like ast.walk
+            kind = node.__class__
+            by_type[ast.Import if kind is ast.ImportFrom else kind].append(node)
+            if kind is ast.Name or kind is ast.Constant:
+                continue
+            for field in kind._fields:
+                value = getattr(node, field, None)
+                for child in value if value.__class__ is list else (value,):
+                    if isinstance(child, ast.AST) and child._fields:
+                        parents[child] = node
+                        nodes.append(child)
+        self._by_type, self._parents = by_type, parents
+
+    def nodes(self, kind: type) -> list:
+        """Nodes of one class; ``ast.Import`` also covers ``ast.ImportFrom``."""
+        if self._by_type is None:
+            self._index()
+        return self._by_type.get(kind, [])
+
+    @property
+    def parents(self) -> dict:
+        if self._parents is None:
+            self._index()
+        return self._parents
+
+
+# Filled only while main() or one of its pool workers runs, so gates share one
+# read and one parse per file. A gate called on its own always reads the file
+# again. Only success is kept: a file that cannot be read or parsed fails again
+# in every gate.
+_run_sources: dict[Path, _Source] | None = None
+
+
+def _source(path: Path) -> _Source:
+    if _run_sources is None:
+        return _Source(path)
+    if path not in _run_sources:
+        _run_sources[path] = _Source(path)
+    return _run_sources[path]
+
+
 def _plugin_path(path: Path) -> str:
     if path.is_relative_to(PLUGIN):
         return path.relative_to(PLUGIN).as_posix()
@@ -107,16 +170,15 @@ def _lazy_sdk_import(path, node, parents) -> bool:
     return False
 
 
-def _module_surface(tree, module: str, permitted: set[str]) -> list[str]:
+def _module_surface(source: _Source, module: str, permitted: set[str]) -> list[str]:
     """Check imported module aliases without granting dynamic API access."""
-    parents = {child: parent for parent in ast.walk(tree)
-               for child in ast.iter_child_nodes(parent)}
-    aliases = {alias.asname or module for node in ast.walk(tree)
+    tree, parents, imported = source.tree, source.parents, source.nodes(ast.Import)
+    aliases = {alias.asname or module for node in imported
                if isinstance(node, ast.Import) for alias in node.names
                if alias.name == module}
     bad = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Name) or node.id not in aliases:
+    for node in source.nodes(ast.Name) if aliases else ():
+        if node.id not in aliases:
             continue
         member, current = [], node
         while isinstance(parents.get(current), ast.Attribute) \
@@ -128,7 +190,7 @@ def _module_surface(tree, module: str, permitted: set[str]) -> list[str]:
     # ``from module[.sub] import name`` binds a member path, not the module;
     # check it within the import's own function so unrelated locals reusing
     # the name elsewhere in the file are not mistaken for the SDK.
-    for node in ast.walk(tree):
+    for node in imported:
         if not (isinstance(node, ast.ImportFrom) and not node.level and node.module
                 and (node.module == module or node.module.startswith(module + "."))):
             continue
@@ -165,27 +227,32 @@ def _py_files(*dirs: Path) -> list[Path]:
     return out
 
 
+def _matching_lines(pattern: re.Pattern, text: str) -> list[int]:
+    """Numbers of the lines that match. Every pattern used here matches inside
+    one line, so a text without a match has no such line and is not split."""
+    if not pattern.search(text):
+        return []
+    return [i for i, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
+
+
 def gate_stdlib_only() -> list[str]:
     """Stdlib/local only, with deferred SDK imports limited to declared connector boundaries."""
     bad = []
     stdlib = sys.stdlib_module_names
     for path in _py_files(MCS, PLUGIN, ADAPTERS, STANDALONE):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            source = _source(path)
+            imported = source.nodes(ast.Import)
         except SyntaxError as e:
             bad.append(f"{path.name}: unparseable ({e})")
             continue
-        parents = {child: parent for parent in ast.walk(tree)
-                   for child in ast.iter_child_nodes(parent)}
-        for node in ast.walk(tree):
+        for node in imported:
             if isinstance(node, ast.Import):
                 mods = [a.name.split(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                mods = [] if node.level else [node.module.split(".")[0]]
             else:
-                continue
+                mods = [] if node.level else [node.module.split(".")[0]]
             for m in mods:
-                if _lazy_sdk_import(path, node, parents):
+                if _lazy_sdk_import(path, node, source.parents):
                     continue
                 if m not in stdlib and m not in _LOCAL_MODULES:
                     bad.append(f"{path.name}:{node.lineno} imports {m}")
@@ -194,7 +261,7 @@ def gate_stdlib_only() -> list[str]:
                    if native and _plugin_path(path) in _STANDALONE_SDK else _SDK_MEMBERS)
         if _plugin_path(path) == "mcs_discord/cards.py":
             members = members | {"Embed", "ui.Thumbnail"}
-        bad.extend(f"{path.name}:{v}" for v in _module_surface(tree, "discord", members))
+        bad.extend(f"{path.name}:{v}" for v in _module_surface(source, "discord", members))
     return bad
 
 
@@ -211,8 +278,8 @@ def gate_no_direct_platform_api() -> list[str]:
     code in mcs/ is the removed pre-standard implementation — forbid it."""
     bad = []
     for path in _py_files(MCS):
-        text = path.read_text(encoding="utf-8")
-        tree = ast.parse(text)
+        source = _source(path)
+        text, tree = source.text, source.tree
         # Setup provisions the serving Hermes profile via its public CLI, and the
         # standalone .env; it does not own a platform transport. Keep token names
         # limited to those exact definitions, while still checking every platform URL.
@@ -229,16 +296,14 @@ def gate_no_direct_platform_api() -> list[str]:
                 if (isinstance(node, ast.Assign) and len(node.targets) == 1
                         and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "TOKENS"):
                     provisioning.update(range(node.lineno, node.end_lineno + 1))
-        for i, line in enumerate(text.splitlines(), 1):
-            if _PLATFORM_URLS.search(line):
-                bad.append(f"{path.name}:{i} direct platform API URL")
-        docstrings = {id(node.value) for node in ast.walk(tree)
-                      if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+        for i in _matching_lines(_PLATFORM_URLS, text):
+            bad.append(f"{path.name}:{i} direct platform API URL")
+        docstrings = {id(node.value) for node in source.nodes(ast.Expr)
+                      if isinstance(node.value, ast.Constant)}
         bad += [
             f"{path.name}:{node.lineno} platform token env read"
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
+            for node in source.nodes(ast.Constant)
+            if isinstance(node.value, str)
             and id(node) not in docstrings
             and node.lineno not in provisioning
             and _PLATFORM_TOKENS.search(node.value)]
@@ -275,9 +340,10 @@ def gate_plugin_sandbox() -> list[str]:
     only the host's client plus sleep/to_thread/cancellation primitives."""
     bad = []
     for path in _py_files(PLUGIN, ADAPTERS):
-        text = path.read_text(encoding="utf-8")
+        source = _source(path)
+        text = source.text
         try:
-            tree = ast.parse(text)
+            tree = source.tree
         except SyntaxError:
             bad.append(f"{path.name}: unparseable")
             continue
@@ -293,8 +359,8 @@ def gate_plugin_sandbox() -> list[str]:
             guard = ast.dump(ast.parse(
                 'if "SLACK_CLIENT_ID" in os.environ and "SLACK_CLIENT_SECRET" in os.environ:\n'
                 '    raise ValueError("slack_ambient_oauth_not_allowed")').body[0])
-            environment_lines.update(node.lineno for node in ast.walk(tree)
-                                     if isinstance(node, ast.If) and ast.dump(node) == guard)
+            environment_lines.update(node.lineno for node in source.nodes(ast.If)
+                                     if ast.dump(node) == guard)
         if identity == "lineworks/client.py":
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name == "_runtime_environment":
@@ -303,10 +369,10 @@ def gate_plugin_sandbox() -> list[str]:
                                 if isinstance(n, ast.Constant) and isinstance(n.value, str)}
                     if literals == allowed_keys:
                         environment_lines.update(range(node.lineno, node.end_lineno + 1))
-        for node in ast.walk(tree):
+        for node in source.nodes(ast.Import):
             if isinstance(node, ast.Import):
                 mods = [a.name.split(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
+            else:
                 if node.module == "urllib.parse":
                     continue  # Pure URI encoding, no network transport.
                 if (path == ADAPTERS / "lineworks" / "server.py"
@@ -316,8 +382,6 @@ def gate_plugin_sandbox() -> list[str]:
                         and node.names[0].asname is None):
                     continue  # Only closing an already-owned callback connection.
                 mods = [] if node.level else [node.module.split(".")[0]]
-            else:
-                continue
             for m in mods:
                 if m in permitted:
                     continue
@@ -344,7 +408,7 @@ def gate_plugin_sandbox() -> list[str]:
             # Hold scope ownership until the real delivery pass settles.
             async_members |= {"create_task", "shield"}
         bad.extend(f"{path.name}:{v}" for v in
-                   _module_surface(tree, "asyncio", async_members))
+                   _module_surface(source, "asyncio", async_members))
         for i, line in enumerate(text.splitlines(), 1):
             if _PLUGIN_FORBIDDEN_TEXT.search(line) and i not in environment_lines:
                 bad.append(f"{path.name}:{i} forbidden surface: "
@@ -402,11 +466,12 @@ def gate_snapshot_readonly() -> list[str]:
     contract — mcs_view/brain_export/plugin read published snapshots)."""
     bad = []
     for path in _py_files(MCS, PLUGIN, ADAPTERS):
-        text = path.read_text(encoding="utf-8")
+        source = _source(path)
+        text = source.text
         if path.is_relative_to(MCS) \
                 and path.name in LEDGER_WRITERS | {"ledger.py"}:
             continue
-        tree = ast.parse(text)
+        tree = source.tree
         ledger_write_lines = {
             node.lineno for fn in tree.body
             if isinstance(fn, ast.FunctionDef) and (
@@ -432,9 +497,8 @@ def gate_snapshot_readonly() -> list[str]:
                            for node in ast.walk(fn)}
         operator_writes.update(child for owner in _writer_scope_nodes(path, tree, _SPLIT_SQLITE_WRITERS)
                                for child in ast.walk(owner))
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
+        for node in source.nodes(ast.Call):
+            if not (isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id == "sqlite3" and node.func.attr == "connect"):
                 continue
@@ -470,10 +534,13 @@ def gate_snapshot_readonly() -> list[str]:
 
 def gate_writer_lock() -> list[str]:
     """Require a lock on every statically resolved caller path, including explicit module aliases."""
-    trees = {path: ast.parse(path.read_text(encoding="utf-8"))
-             for path in _py_files(MCS) if path.name != "ledger.py"}
+    sources = {}
+    for path in _py_files(MCS):
+        if path.name != "ledger.py":
+            sources[path] = _source(path)
+            sources[path].tree  # an unparseable file stops here, before the next is read
     modules = {}
-    for path in trees:
+    for path in sources:
         modules.setdefault(path.stem, []).append(path)
     modules = {name: paths[0] for name, paths in modules.items() if len(paths) == 1}
     functions, bindings, calls, locks, sites = {}, {}, {}, set(), []
@@ -486,9 +553,9 @@ def gate_writer_lock() -> list[str]:
             for alias in node.names:
                 table[alias.asname or alias.name] = ('member', node.module, alias.name)
 
-    for path, tree in trees.items():
+    for path, source in sources.items():
         table = {}
-        for node in tree.body:
+        for node in source.tree.body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 identity = (path, node.name)
                 functions[identity], calls[identity] = node, set()
@@ -518,26 +585,30 @@ def gate_writer_lock() -> list[str]:
             return member(binding[1], binding[2], seen)
         return binding
 
-    for path, tree in trees.items():
-        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-        local = {}
-        for identity, fn in functions.items():
-            if identity[0] != path:
-                continue
-            table = dict(bindings[path])
-            for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs,
-                        *([fn.args.vararg] if fn.args.vararg else []),
-                        *([fn.args.kwarg] if fn.args.kwarg else [])):
-                table[arg.arg] = None
-            for node in ast.walk(fn):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                    table[node.id] = None
-            for node in ast.walk(fn):
+    def arguments(fn):
+        args = fn.args
+        return [*args.posonlyargs, *args.args, *args.kwonlyargs, *filter(None, (args.vararg, args.kwarg))]
+
+    for path, source in sources.items():
+        tree, parents = source.tree, source.parents
+        # Each top-level function sees the module bindings under its own: arguments
+        # and assigned names hide them, then its imports (nested ones too) bind.
+        local = {fn: ChainMap(dict.fromkeys(arg.arg for arg in arguments(fn)), bindings[path])
+                 for fn in tree.body if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)}
+
+        def enclosing(node, tree=tree, parents=parents, local=local):
+            """The table of the top-level function holding ``node``, if any."""
+            while (parent := parents[node]) is not tree:
+                node = parent
+            return local.get(node)
+
+        for node in source.nodes(ast.Name):
+            if isinstance(node.ctx, ast.Store) and (table := enclosing(node)) is not None:
+                table[node.id] = None
+        for node in source.nodes(ast.Import):
+            if (table := enclosing(node)) is not None:
                 imports(node, table)
-            local[identity] = table
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
+        for node in source.nodes(ast.Call):
             owner = parents.get(node)
             while owner is not None and not isinstance(owner, ast.FunctionDef | ast.AsyncFunctionDef):
                 owner = parents.get(owner)
@@ -550,7 +621,7 @@ def gate_writer_lock() -> list[str]:
                 sites.append((path, identity, node.lineno))
             if identity is None:
                 continue
-            table = local[identity]
+            table = local[owner]
             target = None
             if isinstance(node.func, ast.Name):
                 name = node.func.id
@@ -625,18 +696,17 @@ def gate_notify_fail_closed() -> list[str]:
     for path in _py_files(MCS, PLUGIN, ADAPTERS, STANDALONE, ROOT / "lineworks_adapter"):
         if "test" in path.name:
             continue
-        text = path.read_text(encoding="utf-8")
-        for i, line in enumerate(text.splitlines(), 1):
-            if _CHANNEL_LITERAL.search(line):
-                bad.append(f"{path.name}:{i} hardcoded channel/chat id")
+        source = _source(path)
+        for i in _matching_lines(_CHANNEL_LITERAL, source.text):
+            bad.append(f"{path.name}:{i} hardcoded channel/chat id")
         try:
-            tree = ast.parse(text)
+            constants = source.nodes(ast.Constant)
         except SyntaxError as e:
             bad.append(f"{path.name}: unparseable ({e})")
             continue
         bad += [f"{path.name}:{node.lineno} hardcoded Slack destination"
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                for node in constants
+                if isinstance(node.value, str)
                 and _SLACK_TARGET.fullmatch(node.value)]
     return bad
 
@@ -690,7 +760,7 @@ def gate_ext_contract_offline() -> list[str]:
     for path in _py_files(MCS):
         if not _is_ext_module(path.stem):
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in _source(path).nodes(ast.Import):
             if isinstance(node, ast.Import):
                 mods = [a.name.split(".")[0] for a in node.names]
             elif isinstance(node, ast.ImportFrom) and not node.level:
@@ -814,7 +884,7 @@ def gate_docstring_summary() -> list[str]:
         if rel.as_posix() in _DOCSTRING_BASELINE:
             continue
         try:
-            doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8")))
+            doc = ast.get_docstring(_source(path).tree)
         except (SyntaxError, UnicodeDecodeError) as e:
             bad.append(f"{rel}: unparseable ({e.__class__.__name__})")
             continue
@@ -854,10 +924,10 @@ def gate_no_eval_import() -> list[str]:
                     or _EVAL_IMPORT_OPERATOR_DIR in path.parents):
                 continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
+                imported = _source(path).nodes(ast.Import)
             except (SyntaxError, UnicodeDecodeError):
                 continue
-            for node in ast.walk(tree):
+            for node in imported:
                 if isinstance(node, ast.Import):
                     hit = [a.name for a in node.names if a.name.split(".")[0] in names]
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
@@ -886,19 +956,45 @@ GATES = {
 }
 
 
+def _start_source_cache() -> bool:
+    """Start sharing file reads and trees; return whether GC was on."""
+    global _run_sources
+    _run_sources = {}
+    # The kept trees hold no garbage; collecting would only rescan them.
+    collecting = gc.isenabled()
+    gc.disable()
+    return collecting
+
+
+def _worker_source_cache() -> None:
+    """Keep one source cache per pool worker for the worker's lifetime."""
+    _start_source_cache()
+
+
 def _gate_results():
     """Run independent checks on the four CI cores, keeping registry order and propagating errors."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         for name, check in GATES.items():
             yield name, check()
         return
-    with ProcessPoolExecutor(max_workers=4) as pool:
+    with ProcessPoolExecutor(max_workers=4, initializer=_worker_source_cache) as pool:
         pending = {name: pool.submit(check) for name, check in GATES.items()}
         for name, future in pending.items():
             yield name, future.result()
 
 
 def main() -> int:
+    global _run_sources
+    collecting = _start_source_cache()
+    try:
+        return _run_gates()
+    finally:
+        _run_sources = None
+        if collecting:
+            gc.enable()
+
+
+def _run_gates() -> int:
     failed = 0
     for name, violations in _gate_results():
         if violations:
