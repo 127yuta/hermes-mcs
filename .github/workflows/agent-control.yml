@@ -59,7 +59,7 @@ jobs:
       # queued label/review/PR wake; those only re-evaluate and may replace one another.
       # Reviews replace one another only on the same head: a displaced run ends cancelled, and
       # agent-review.yml follows a successful run of the head it names.
-      group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci' && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha || 'signal' }}
+      group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci' && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha || inputs.sha || 'signal' }}
       cancel-in-progress: false
     permissions:
       contents: write

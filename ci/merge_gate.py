@@ -61,9 +61,9 @@ def publish_gates(api, repo, default_branch, *, automation_enabled, event="",
     candidates = {}
     for listed in pulls:
         number = listed.get("number")
-        if run_sha and listed["head"]["sha"] != run_sha:
-            continue
         try:
+            if run_sha and listed["head"]["sha"] != run_sha:
+                continue
             pr = api.get(_repo_path(repo, f"pulls/{number}"))
             if not default_branch_pr(pr, repo, default_branch):
                 continue

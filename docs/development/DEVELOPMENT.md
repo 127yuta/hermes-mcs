@@ -1516,8 +1516,8 @@ setup/teardownの失敗時に領域が残る保証はなく、runner終了時に
 
 ### CIの構成と実行範囲
 
-`ci.yml` の job 定義は12個です。macOS 対象 ownership を変更した通常の full モードの PR では Linux と macOS のテストを分割し、計19個の job を実行します。
-macOS に固有の ownership を含まない full モードの PR では `pytest-macos` の2個の matrix job を省き、計17個です。
+`ci.yml` の job 定義は12個です。macOS 対象 ownership を変更した通常の full モードの PR では Linux と macOS のテストを分割し、計20個の job を実行します。
+macOS に固有の ownership を含まない full モードの PR では `pytest-macos` の3個の matrix job を省き、計17個です。
 「全6ジョブ」は必須チェックとリリース受入に使う `lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration` を指します。
 main へのマージには別のワークフローによる `merge-gate` の判定も必要です。
 

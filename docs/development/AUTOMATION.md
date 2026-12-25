@@ -73,6 +73,7 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 
 `agent-control.yml` の `gate` job が CI 完了のたびに、PR の現在の head に `merge-gate` の commit status を出します。
 CI・レビュー通知の完了と `workflow_dispatch` では、その head の PR だけを判定します。PR の作成・push・ラベルなどのイベントでは、main 向けの開いた PR をすべて判定し直し、取りこぼした判定もここで補います。
+`gate` が API エラーなどで失敗した head の `merge-gate` は、次に PR のイベントが起きるまで前の結果のままです。急ぐときは `workflow_dispatch` にその head を指定して判定し直します。
 古い CI の整理に失敗しても判定と自動再実行は続け、失敗は最後の手順で job の失敗として残します。
 判定は `ci/agent_control.py` が行い、main 側の定義だけを使います。
 
