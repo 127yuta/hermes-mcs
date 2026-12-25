@@ -55,13 +55,15 @@ gh variable set CAREBOARD_PUBLIC --body on --repo $R
 
 戻しても、利用者の端末に残った合成データと地図は消しません。内容が同じファイルは、そのまま再利用されます。
 
-GitHubが使えないときは、手元の `wrangler` のログインを使って戻せます。このときは保留が記録されないので、先に `frozen` にしてください。
+GitHubが使えないときは、手元の `wrangler` のログインを使って戻せます。GitHub API を参照しないよう、Cloudflare の配備履歴から戻す版の ID を確認して `--version` で明示します。このときは保留が記録されないので、復旧後に `frozen` にしてください。
 
 ```bash
 demo=scripts/development/careboard_demo
 (cd "$demo" && npm ci --ignore-scripts --no-audit --no-fund)
 (cd "$demo/cloudflare" && npm ci --ignore-scripts --no-audit --no-fund)
-GH_REPO=127yuta/hermes-mcs python3 -IB "$demo/cloudflare/deploy.py" rollback --evidence "$(mktemp -d)/rollback.json"
+(cd "$demo/cloudflare" && npx --no-install wrangler deployments list)
+GH_REPO=127yuta/hermes-mcs python3 -IB "$demo/cloudflare/deploy.py" rollback \
+  --version "<戻す版のUUID>" --evidence "$(mktemp -d)/rollback.json"
 ```
 
 **復旧訓練（一般公開前に1回実施）**: `frozen` 状態で1つ前の検査済み版への `rollback` と現行版への戻しを行い、`version.json` と画面操作が切り替わること、および端末の地図・合成データが再転送されないことを確認します。

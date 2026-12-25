@@ -151,7 +151,7 @@ def _wrangler(folder, *arguments, dry_run=False):
 def _node(script, *arguments):
     # Without any credentials: this runs the public page in a browser. Its errors are about synthetic screens only.
     code, _ = _run(("node", DEMO / script, *arguments), cwd=DEMO, env=_environment(), timeout=600, errors=None)
-    return 1 if code is None else code
+    return UNDECIDED if code is None else code
 
 
 def _inspect(site):
@@ -694,10 +694,11 @@ def notice(state, reason, env, api, *, tag=None, hold=None, current=False):
     if state in ("deployed", "noop", "healthy"):
         return {"action": "close", "number": issue["number"],
                 "body": f"公開中の版が最新の正式版と一致し、確認に合格したため閉じます。[実行結果]({link})"} if issue else nothing
-    if reason == "hold" or reason in TRANSIENT and (issue or not _failed_before(repo, run_id, api)):
-        return nothing
     holds = issue["hold"] if issue else []
-    if hold and hold not in holds:
+    new_hold = bool(hold and hold not in holds)
+    if not new_hold and (reason == "hold" or reason in TRANSIENT and (issue or not _failed_before(repo, run_id, api))):
+        return nothing
+    if new_hold:
         holds = [*holds, hold]
     if issue and (issue["state"], issue["reason"], issue["hold"]) == (state, reason, holds):
         return nothing

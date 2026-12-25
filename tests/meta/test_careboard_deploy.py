@@ -665,8 +665,21 @@ class WatchTest(DeliveryTest):
         self.assertEqual(fallback["action"], "create")
         self.assertIn("`failed`", fallback["body"])
 
+    def test_rollback_hold_is_persisted_even_when_confirmation_is_undecided(self):
+        world = World(OLD)
+        world.deliver(NEW)
+        world.node = lambda script, *args: delivery.UNDECIDED if script == "smoke.mjs" else 0
+        result = self.rollback(world)
+        self.assertEnd(result, "unknown", "check_undecided")
+        self.assertEqual(result["notice"]["action"], "create")
+        world.apply(result["notice"])
+        self.assertEnd(self.plan(world), "held", "hold")
+
 
 class CredentialTest(unittest.TestCase):
+    def test_watchdog_timeout_in_public_check_is_undecided(self):
+        with patch.object(delivery, "_run", lambda *args, **kwargs: (None, b"")):
+            self.assertEqual(delivery._node("smoke.mjs", "--url", URL), delivery.UNDECIDED)
     def test_only_a_real_wrangler_command_receives_the_credentials(self):
         secret = {"CLOUDFLARE_API_TOKEN": PRIVATE[0], "CLOUDFLARE_ACCOUNT_ID": PRIVATE[1], "GH_TOKEN": PRIVATE[0],
                   "WRANGLER_API_ENVIRONMENT": "staging"}

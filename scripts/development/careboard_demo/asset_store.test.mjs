@@ -58,7 +58,12 @@ function setup(answers, options = {}) {
       return answer;
     },
     caches, locks: options.locks, subtle: webcrypto.subtle, pause: async ms => { pauses.push(ms); },
-    expires: ms => { waits.push(ms); return AbortSignal.timeout(1); },
+    expires: ms => {
+      waits.push(ms);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), 1);
+      return controller.signal;
+    },
   });
   return {store, caches, calls, pauses, waits};
 }
