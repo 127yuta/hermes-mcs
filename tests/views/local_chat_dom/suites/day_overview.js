@@ -594,6 +594,8 @@ function checkScheduleChartReturn() {
     assert.ok(!run("awaitingChartReturn")(origin), "keep focus on the selected control");
     document.getElementById("timeline-panel").focus();
     assert.ok(run("awaitingChartReturn")(origin), "Safari leaves focus on the main panel after tapping a link");
+    assert.ok(!run("canFocusCareTarget")(), "panel focus is accepted only for returning to an earlier screen");
+    assert.ok(!run("awaitingChartReturn")({...origin, current: () => false}), "ignore a stale visit after scope changes");
     area.scrollTop = 120;
     assert.ok(!run("awaitingChartReturn")(origin), "do not move a reader already scrolling");
     const restore = run("focusDayChartPlace");
