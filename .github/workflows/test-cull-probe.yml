@@ -1,0 +1,62 @@
+name: test cull matrix proof
+on:
+  push:
+    branches: ['probe/test-cull-matrix']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Check fixture equivalence and regression detection
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,sys,subprocess,xml.etree.ElementTree as ET
+          main=['tests/extract/clinical/test_lab_names_gen12.py::test_abbreviation_collisions_do_not_become_supported_labs[\\u30ab\\u30ea\\u30a6\\u30e0-4.1-None-\\u5869\\u5316\\u30ab\\u30ea\\u30a6\\u30e04.1]', 'tests/extract/clinical/test_lab_names_gen12.py::test_salts_and_katakana_drug_names_stay_candidates[\\u30ab\\u30ea\\u30a6\\u30e0-4.1-None-\\u5869\\u5316\\u30ab\\u30ea\\u30a6\\u30e04.1]', 'tests/extract/clinical/test_lab_names_gen12.py::test_absolute_date_is_unchanged[2024-02-29-2024-02-29]', 'tests/semantic/test_source_value_contract.py::test_original_absolute_date_contract_is_conservative[2024-02-29-2024-02-29]', 'tests/extract/clinical/test_lab_names_gen12.py::test_absolute_date_is_unchanged[2026-02-31-None]', 'tests/semantic/test_source_value_contract.py::test_original_absolute_date_contract_is_conservative[2026-02-31-None]', 'tests/extract/clinical/test_lab_names_gen12.py::test_absolute_date_is_unchanged[1999-12-31-None]', 'tests/semantic/test_source_value_contract.py::test_original_absolute_date_contract_is_conservative[1999-12-31-None]', 'tests/extract/clinical/test_lab_names_gen12.py::test_a_nursing_word_with_a_specimen_word_does_not_hide_the_blood_item[\\u767a\\u71b1\\u3042\\u308a\\u3001\\u5c3f\\u691c\\u67fb\\uff1a\\u86cb\\u767d(1+)\\nWBC 5200/\\u03bcL]', 'tests/extract/clinical/test_lab_names_gen12.py::test_a_blood_result_after_a_specimen_section_stays_confirmable[\\u767a\\u71b1\\u3042\\u308a\\u3001\\u5c3f\\u691c\\u67fb\\uff1a\\u86cb\\u767d(1+)\\nWBC 5200/\\u03bcL]', 'tests/patients/test_rule30_heading_subject.py::test_heading_subject_follows_the_rule_table[\\u672c\\u4eba\\u306e\\u610f\\u5411-\\u81ea\\u5b85\\u3067\\u6700\\u671f\\u3092\\u8fce\\u3048\\u305f\\u3044-patient]', 'tests/patients/test_rule30_heading_subject.py::test_writer_relative_objectless_and_demonstrative_policy[\\u672c\\u4eba\\u306e\\u610f\\u5411-\\u81ea\\u5b85\\u3067\\u6700\\u671f\\u3092\\u8fce\\u3048\\u305f\\u3044-patient]', 'tests/patients/test_rule30_heading_subject.py::test_bare_kin_stay_unspecified_and_an_explicit_other_holder_remains[\\u5e0c\\u671b\\uff1a\\u59bb\\u306f\\u65bd\\u8a2d\\u5165\\u6240\\u3092\\u5e0c\\u671b-unspecified]', 'tests/patients/test_rule30_heading_subject.py::test_the_same_shape_without_the_excluded_word_keeps_its_holder[\\u5e0c\\u671b\\uff1a\\u59bb\\u306f\\u65bd\\u8a2d\\u5165\\u6240\\u3092\\u5e0c\\u671b-unspecified]', 'tests/patients/test_rule30_heading_subject.py::test_bare_kin_stay_unspecified_and_an_explicit_other_holder_remains[\\u5e0c\\u671b\\uff1a\\u5a18\\u306f\\u540c\\u5c45\\u3092\\u5e0c\\u671b\\u3057\\u3066\\u3044\\u307e\\u3059-unspecified]', 'tests/patients/test_rule30_heading_subject.py::test_the_same_shape_without_the_excluded_word_keeps_its_holder[\\u5e0c\\u671b\\uff1a\\u5a18\\u306f\\u540c\\u5c45\\u3092\\u5e0c\\u671b\\u3057\\u3066\\u3044\\u307e\\u3059-unspecified]', 'tests/patients/test_rule30_heading_subject.py::test_bare_kin_stay_unspecified_and_an_explicit_other_holder_remains[\\u526f\\u4f5c\\u7528\\uff1a\\u4ed6\\u306e\\u5229\\u7528\\u8005\\u306f\\u5408\\u6210\\u85acB\\u3067\\u7720\\u6c17-other]', 'tests/patients/test_rule30_heading_subject.py::test_the_same_shape_without_the_excluded_word_keeps_its_holder[\\u526f\\u4f5c\\u7528\\uff1a\\u4ed6\\u306e\\u5229\\u7528\\u8005\\u306f\\u5408\\u6210\\u85acB\\u3067\\u7720\\u6c17-other]', 'tests/patients/test_rule30_heading_subject.py::test_the_same_shape_without_the_excluded_word_keeps_its_holder[\\u5bb6\\u65cf\\u306e\\u5e0c\\u671b\\uff1a\\u9577\\u7537\\u3055\\u3093\\u306f\\u5728\\u5b85\\u3092\\u5e0c\\u671b-unspecified]', 'tests/patients/test_rule30_heading_subject.py::test_a_subject_heading_decides_when_the_value_does_not[\\u5bb6\\u65cf\\u306e\\u5e0c\\u671b\\uff1a\\u9577\\u7537\\u3055\\u3093\\u306f\\u5728\\u5b85\\u3092\\u5e0c\\u671b-unspecified]', 'tests/ops/test_mcs_backup_homecare.py::test_grouped_roundtrip_drill_restores_same_generation_homecare']
+          stop='tests/extract/llm/test_anthropic_runtime_checkpoints.py::test_run_pending_split_ack_wait_releases_on_deadline_or_owner_stop'
+          lock='tests/extract/llm/test_extract_transport_lock.py::test_lock_reacquire_can_outlive_the_inference_budget'
+          mutations=[('mcs/extract/clinical/clinical_dates.py', '    m = _DATE.match(text.lstrip())', '    return "2000-01-01"\n    m = _DATE.match(text.lstrip())'), ('mcs/extract/llm/extract_field_validator.py', '            if item["normalized"]["confirmation"] == "unverified":', '            item["normalized"]["confirmation"] = "unchecked"\n            if item["normalized"]["confirmation"] == "unverified":'), ('mcs/patients/patient_context.py', 'def heading_subject(label, value) -> str:', 'def heading_subject(label, value) -> str:\n    return "unknown"'), ('mcs/ops/mcs_backup.py', 'receipt["format_version"] = 3', 'receipt["format_version"] = 2')]
+          def run(nodes,name,rc=0):
+              xml=Path(os.environ['RUNNER_TEMP'])/(name+'.xml')
+              cmd=['sh','scripts/run_tests.sh',*nodes,'--tb=short','-o','junit_family=xunit1','--junitxml='+str(xml)]
+              p=subprocess.run(cmd)
+              assert p.returncode==rc,(p.returncode,rc)
+              cases=list(ET.parse(xml).iter('testcase'))
+              assert not any(c.find('skipped') is not None or c.find('error') is not None for c in cases)
+              if rc:
+                  assert all(c.find('failure')is not None for c in cases)
+              return [c.get('file')+'::'+c.get('name')for c in cases]
+          before=run(main,'pairs')
+          assert sorted(before)==sorted(main)
+          for n in range(10):
+              assert len(run([stop,lock],'threads'+str(n)))==3
+          print('PASS 10x deadline/owner/lock')
+          for f,old,new in mutations:
+              path=Path(f)
+              text=path.read_text()
+              assert text.count(old)==1
+              path.write_text(text.replace(old,new))
+          after=run(main,'broken',1)
+          assert sorted(before)==sorted(after)
+          print('PASS both copies',len(main),'red')
+          p,header=['mcs/extract/llm/extract_llm_runner.py', '    def _queue_checkpoint(self, index, chunk, value, split=False, replay=False):']
+          path=Path(p)
+          text=path.read_text()
+          path.write_text(text.replace(header,header+'\n        if split: return True'))
+          assert len(run([stop],'ignored_checkpoints',1))==2
+          print('PASS regression caught by both stop tests')
+          PY
