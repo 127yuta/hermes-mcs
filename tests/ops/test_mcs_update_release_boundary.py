@@ -321,6 +321,16 @@ def test_ignore_transition_uses_target_rules_when_no_local_file_exists(updater, 
     assert errors == []
 
 
+def test_target_ignore_rules_do_not_include_user_global_excludes(updater, tmp_path, monkeypatch):
+    _repo, target = _ignore_transition_target(tmp_path, monkeypatch, '# no target ignore rules\n')
+    fake_home = tmp_path / 'home'
+    (fake_home / '.config/git').mkdir(parents=True)
+    (fake_home / '.config/git/ignore').write_text('.claude/\n')
+    monkeypatch.setenv('HOME', str(fake_home))
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
 def test_ignore_transition_existing_private_file_stays_a_collision(updater, tmp_path, monkeypatch):
     repo, target = _ignore_transition_target(
         tmp_path, monkeypatch,

@@ -475,7 +475,8 @@ def _check_ignore_matches(checkout: str, paths: list[str], *, deadline=None) -> 
     """Return paths ignored in checkout, or None when Git cannot decide."""
     try:
         r = _run_with_lifetime(
-            ["/usr/bin/git", "-C", checkout, "check-ignore", "-z", "--stdin",
+            ["/usr/bin/git", "-c", "core.excludesFile=/dev/null",
+             "-C", checkout, "check-ignore", "-z", "--stdin",
              "--no-index"],
             input="\0".join(paths), capture_output=True, text=True,
             timeout=update_discovery.LOCAL_TIMEOUT_S,
