@@ -37,6 +37,10 @@ def test_base_changes_recalculate_labels_without_title_only_runs():
     text = WORKFLOW.read_text()
     assert 'ready_for_review, edited]' in text
     assert "if: github.event.action != 'edited' || github.event.changes.base" in text
+    group_line = next(line for line in text.splitlines() if line.strip().startswith('group:'))
+    assert "github.event.action == 'edited' && !github.event.changes.base" in group_line
+    assert "format('pr-labels-skip-{0}', github.run_id)" in group_line
+    assert "format('pr-labels-{0}', github.event.pull_request.number)" in group_line
 
 
 def test_all_auto_and_form_labels_exist_and_are_unique():

@@ -9,7 +9,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: pr-labels-${{ github.event.pull_request.number }}
+  # Keep title/body-only edits out of the PR's concurrency group so they never cancel an active labeling run.
+  group: ${{ github.event.action == 'edited' && !github.event.changes.base && format('pr-labels-skip-{0}', github.run_id) || format('pr-labels-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
 jobs:
