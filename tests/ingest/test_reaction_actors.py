@@ -320,8 +320,16 @@ def test_thread_activity_index_is_added_on_reopen_without_changing_targets(db):
         assert len(after) == 4
         query = next(sql for sql in statements if "WITH active AS MATERIALIZED" in sql)
         plan = [r[3] for r in reopened.db.execute("EXPLAIN QUERY PLAN " + query)]
-        assert any("SEARCH m USING INDEX idx_messages_thread_time" in step
-                   and "<expr>=?" in step and "posted_at_ts<?" in step for step in plan)
+        assert any("SEARCH x USING INDEX idx_messages_posted_ts" in step
+                   and "posted_at_ts>?" in step and "posted_at_ts<?" in step for step in plan)
+        scan_active = next((index for index, step in enumerate(plan) if step == "SCAN active"), None)
+        scan_m = next((index for index, step in enumerate(plan)
+                       if "SEARCH m USING INDEX idx_messages_thread_time" in step
+                       and "<expr>=?" in step and "posted_at_ts<?" in step), None)
+        scan_md = next((index for index, step in enumerate(plan)
+                        if "SEARCH md USING INDEX" in step and "message_id=?" in step), None)
+        assert scan_active is not None and scan_m is not None and scan_md is not None
+        assert scan_active < scan_m < scan_md
     finally:
         reopened.close()
 
@@ -374,7 +382,7 @@ def test_actor_target_scan_cost_ignores_inactive_history(db, analyze):
         if analyze:
             db.db.execute("ANALYZE")
         steps = []
-        db.db.set_progress_handler(lambda: steps.append(1) and 0, 100)
+        db.db.set_progress_handler(lambda: steps.append(1) and 0, 10)
         try:
             rows = stamp_read.reaction_actor_targets(db.db, limit=-1, now=now)
         finally:
