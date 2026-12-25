@@ -19,20 +19,27 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
         cfg = load_config()
     except BaseException:
         cfg = None
-    digest = patient_list_stats.settings_digest(cfg) if isinstance(cfg, dict) else None
     try:
         with dst:
             dst.execute("DROP TABLE IF EXISTS patient_reply_counts")
             dst.execute("CREATE TABLE patient_reply_counts("
                         "project_id INTEGER PRIMARY KEY,requests INTEGER NOT NULL,"
                         "not_found INTEGER NOT NULL,unknown INTEGER NOT NULL,valid_until REAL NOT NULL)")
-            if digest is not None:
-                ids = [row[0] for row in dst.execute("SELECT project_id FROM patient_list_stats")]
-                rows = patient_list_stats.current_reply_rows(dst, ids, digest)
-                dst.executemany(
-                    "INSERT INTO patient_reply_counts(project_id,requests,not_found,unknown,valid_until) "
-                    "VALUES(?,?,?,?,?)",
-                    [(pid, row["requests"], row["not_found"], row["unknown"], row["valid_until"])
-                     for pid, row in rows.items()])
+            if not isinstance(cfg, dict):
+                return
+            ids = [row[0] for row in dst.execute("SELECT project_id FROM patient_list_stats")]
+            # Keep the empty table, but don't load the rollup engine in a
+            # fresh snapshot process when there are no rows to validate.
+            if not ids:
+                return
+            digest = patient_list_stats.settings_digest(cfg)
+            if digest is None:
+                return
+            rows = patient_list_stats.current_reply_rows(dst, ids, digest)
+            dst.executemany(
+                "INSERT INTO patient_reply_counts(project_id,requests,not_found,unknown,valid_until) "
+                "VALUES(?,?,?,?,?)",
+                [(pid, row["requests"], row["not_found"], row["unknown"], row["valid_until"])
+                 for pid, row in rows.items()])
     except sqlite3.Error:
         return

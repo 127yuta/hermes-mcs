@@ -110,6 +110,26 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         store.close()
 
 
+def test_empty_snapshot_clears_old_reply_counts_without_loading_rollup(monkeypatch):
+    import mcs_util
+    import snapshot_read_model
+    from ledger_table_ddl import PATIENT_LIST_STATS_SCHEMA
+
+    def unexpected_digest(cfg):
+        raise AssertionError("an empty stats table needs no settings digest")
+
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(patient_list_stats, "settings_digest", unexpected_digest)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(PATIENT_LIST_STATS_SCHEMA)
+        db.execute("CREATE TABLE patient_reply_counts(project_id INTEGER PRIMARY KEY, requests INTEGER)")
+        db.execute("INSERT INTO patient_reply_counts VALUES(1, 9)")
+        snapshot_read_model.materialize_read_model(db, None)
+        assert db.execute(
+            "SELECT project_id,requests,not_found,unknown,valid_until FROM patient_reply_counts"
+        ).fetchall() == []
+
+
 def test_patient_list_reads_proof_bound_message_and_reply_counts(tmp_path, monkeypatch):
     import ledger
     import local_chat_view
