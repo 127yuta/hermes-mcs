@@ -1597,3 +1597,46 @@ def test_stamp_actions_use_same_own_observation_as_admission(tmp_path):
             else:
                 assert error is None
                 assert stamps["own_state"] == own["state"] == ("observed" if mid == 2 else "unknown")
+
+
+def test_loopback_server_idle_exits_after_snapshot_missing_and_resets_when_restored(tmp_path, monkeypatch):
+    snap = tmp_path / "missing.db"
+    clock = [1000.0]
+    monkeypatch.setattr(chat.time, "monotonic", lambda: clock[0])
+    server = chat.ChatServer(snap, None, port=0)
+    exits = []
+    server._on_idle_exit = exits.append
+    try:
+        # First check records missing start; before 1800s does not exit.
+        clock[0] += 10.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is False
+        assert exits == []
+        # Non-ENOENT errors (e.g. PermissionError) do not advance exit.
+        monkeypatch.setattr(chat.os, "stat", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
+        clock[0] += 2000.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is False
+        monkeypatch.undo()
+        monkeypatch.setattr(chat.time, "monotonic", lambda: clock[0])
+        # Restoring snapshot resets the missing timer.
+        snap.write_bytes(b"")
+        clock[0] += 10.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is False
+        assert server._snapshot_missing_since is None
+        # Removing again and waiting 1800s without activity triggers one snapshot_missing exit.
+        snap.unlink()
+        clock[0] += 10.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is False
+        # Active request blocks exit even after 1800s.
+        server._active_requests = 1
+        clock[0] += 1900.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is False
+        server._active_requests = 0
+        clock[0] += 10.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is True
+        assert exits == ["snapshot_missing"]
+        # Does not fire twice.
+        clock[0] += 10.0
+        assert server.check_idle_exit(missing_after_s=1800.0) is False
+        assert exits == ["snapshot_missing"]
+    finally:
+        server.server_close()
