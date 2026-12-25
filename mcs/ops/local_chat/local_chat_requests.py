@@ -389,12 +389,19 @@ def receipt(handler, query):
     project = None
     if "project_id" in result:
         # A stored receipt belongs to one patient's room: the same scope as every other
-        # patient-scoped answer, and a receipt without a room is not a request's.
+        # patient-scoped answer.
         project = result.pop("project_id")
-        error = project_error(handler.server, project)
-        if error is not None:
-            handler._error(400, error)
-            return
+        if project is None:
+            # A projectless command (a settings change, the daily closing) is an office-wide
+            # operation: only the office-wide admin who may launch one reads its outcome.
+            if handler.server.allowed is not None or not handler.user.get("admin"):
+                handler._error(403, "forbidden")
+                return
+        else:
+            error = project_error(handler.server, project)
+            if error is not None:
+                handler._error(400, error)
+                return
     # A result query is a view under the compliance contract: it is answered only
     # once the access log has it, and never when the log cannot be written.
     if not handler._audit("view", "ops_receipt", project_id=project,
