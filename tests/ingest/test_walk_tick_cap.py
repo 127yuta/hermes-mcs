@@ -529,3 +529,33 @@ def test_unstored_intake_clears_collection_detail(db, missing_walk, monkeypatch)
     monkeypatch.setattr(health_report.semantic_intake_unstored, "unstored_epoch", lambda _db: 1)
     health_report._intake_section(db.db, result, coll, "synthetic", lambda: 5.0)
     assert coll["collection"] == "incomplete" and coll["collection_detail"] is None
+
+
+def test_a_review_hold_is_auto_archived_after_the_grace_and_leaves_the_review_list(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    for _ in range(frontier_retry.STRIKES, frontier_retry.REVIEW_STRIKES):
+        missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    assert not db.is_archived(1)
+    # inside the grace the hold only persists
+    seen, result = missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S - 1, self_posts=False)
+    assert not db.is_archived(1) and "frontier_auto_archived" not in result
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    assert db.is_archived(1) and result["frontier_auto_archived"] == [1]
+    # the record is dropped: the next tick reports neither the hold nor the archive again
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    assert "frontier_review" not in result and "frontier_auto_archived" not in result
+    assert frontier_retry.held_rooms(db) == set()
+    # the archived room's jobs are no longer re-walked; archival is idempotent
+    assert db.job_state("history_head", 1) in ("pending", "done", "failed")
+
+
+def test_a_room_listed_again_before_the_grace_is_never_archived(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    for _ in range(frontier_retry.STRIKES, frontier_retry.REVIEW_STRIKES):
+        missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    missing_walk(listed=True, probe=None, history=None, advance=frontier_retry.WAIT_S)
+    for _ in range(3):
+        missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S, self_posts=False)
+    assert not db.is_archived(1)

@@ -3,7 +3,9 @@
 A room still missing after REVIEW_STRIKES paired observations is set aside for a
 person to check: the paired walk no longer reads it or counts it as unfinished. It
 is reported as unread under ``frontier_review`` until it is listed again or its
-patient is archived. Nothing here archives a room or deletes its posts.
+patient is archived. A review hold that still stands after ARCHIVE_GRACE_S is
+archived by ``archive_expired`` — access withdrawn that long is a decision, not an
+accident, and a re-listing un-archives it again. Nothing here deletes its posts.
 
 Only a paired GONE answer advances a room's count, and only a listing or a successful
 read clears it. A tick that does not observe the room (the walk's deadline, an outage
@@ -27,6 +29,9 @@ WAIT_S = 2 * 3600
 # every ceil(rooms / WALK_TICK_CAP) ticks, so a recheck comes at the first visit after
 # WAIT_S: at least a day of them, longer when a walk cycle exceeds WAIT_S.
 REVIEW_STRIKES = STRIKES + 12
+# A review hold this old is archived automatically: the warning has been on the
+# board for days and re-invitation restores everything, so waiting longer only
+# keeps a room nobody can read in the active lists.
 # What a room the listing no longer names may answer on both its latest-post probe and
 # its first history page to advance the count. 404: the room is gone. "forbidden" 403:
 # the adapter re-checked the session and it is valid, so access to this room was
@@ -34,6 +39,7 @@ REVIEW_STRIKES = STRIKES + 12
 # 429 and 5xx are transient and keep the count. A 403 whose session check fails is
 # raised as SessionExpired and replays the stage after a re-login, so it is never seen here.
 GONE = frozenset({("http_error", 404), ("forbidden", 403)})
+ARCHIVE_GRACE_S = 3 * 86400
 
 
 def _listed_ids(snapshot):
@@ -75,6 +81,40 @@ def held_rooms(ledger):
         "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
         (KIND,)).fetchone()
     return {pid for pid, (count, _) in _previous(row, set()).items() if count >= STRIKES}
+
+
+def archive_expired(ledger, now, result=None) -> list:
+    """Archive every room whose review hold is at least ARCHIVE_GRACE_S old, and drop its
+    record: an archived room needs none (the walk no longer visits it). ``now`` is the
+    collecting tick's snapshot time, the same clock the strikes were counted on.
+    A room re-listed afterwards is un-archived by discovery, so nothing here is a
+    one-way door. Rooms that error out keep their record for the next tick."""
+    row = ledger.db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND,)).fetchone()
+    expired = sorted(pid for pid, (count, at) in _previous(row, set()).items()
+                     if count == REVIEW_STRIKES and now - at >= ARCHIVE_GRACE_S)
+    if not expired:
+        return []
+    entries = loads_dict(row["content"]) or {}
+    archived = []
+    for pid in expired:
+        try:
+            ledger.archive_project(pid)
+        except Exception as error:
+            if result is not None:
+                result["errors"].append(f"archive {pid}: {type(error).__name__}")
+            continue
+        # already archived or unknown needs no record either
+        entries.pop(str(pid), None)
+        archived.append(pid)
+    if archived:
+        value = json.dumps(entries, separators=(",", ":"))
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
+        if result is not None:
+            result["frontier_auto_archived"] = archived
+    return archived
 
 
 def clear_listed(ledger, listed, result=None):
