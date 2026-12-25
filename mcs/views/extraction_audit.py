@@ -15,7 +15,7 @@ import inference_version as inference
 from mcs_queries import JST
 from extraction_predicates import ELIGIBLE_MESSAGE, FACT_KINDS_SQL, current_fact_pred
 from mcs_util import loads_dict, strict_json, valid_hash
-from pharmacy_cues import CUE_CLASSES
+from pharmacy_cues import CUE_CLASSES, match_all
 from semantic_facts import KIND_CATEGORY
 from stats_math import wilson_interval
 import stats_contract
@@ -183,7 +183,8 @@ def _newer_artifact_unverified(rows, selected, message, inference_target):
 
 
 def iter_audit_rows(db, scope: dict, *, target_version=None,
-                    inference_target=inference.CURRENT_VERSION, hold_mode='current'):
+                    inference_target=inference.CURRENT_VERSION, hold_mode='current',
+                    include_digest=True):
     """Yield private source identities and lexical coverage; never serialize body or documents."""
     target_version = _target_version(target_version)
     _audit_mode(inference_target, hold_mode)
@@ -274,12 +275,11 @@ def iter_audit_rows(db, scope: dict, *, target_version=None,
             if artifact and (held_prior or hold_unknown or newer_unknown):
                 quality = "attention"
             classes = {}
-            for code, cue in CUE_CLASSES.items():
-                spans = cue.matches(body)
-                if spans:
-                    classes[code] = (False if reader == "no_output" else
-                        _projection_captured(cue, document, body, spans) if reader == "reader_projection" else
-                        any(cue.captured(document, body, span) for span in spans))
+            for code, spans in match_all(body).items():
+                cue = CUE_CLASSES[code]
+                classes[code] = (False if reader == "no_output" else
+                    _projection_captured(cue, document, body, spans) if reader == "reader_projection" else
+                    any(cue.captured(document, body, span) for span in spans))
             version = meta.get("extract_version")
             yield {
                 "message_id": mid, "project_id": message["project_id"],
@@ -288,8 +288,9 @@ def iter_audit_rows(db, scope: dict, *, target_version=None,
                 "classes": classes, "quality": quality, "held_prior": held_prior,
                 "hold_unknown": hold_unknown,
                 "newer_artifact_unknown": newer_unknown,
-                "output_digest": hashlib.sha256(json.dumps(document, sort_keys=True,
-                    ensure_ascii=False, separators=(",", ":")).encode()).hexdigest() if artifact else None,
+                "output_digest": (hashlib.sha256(json.dumps(document, sort_keys=True,
+                    ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+                    if include_digest and artifact else None),
                 "profession": _profession(message["profession"] or message["sender_type"]),
                 "length": "len_s" if len(body) < 200 else "len_m" if len(body) < 1000 else "len_l",
                 "month": _month(message["posted_at_ts"]),
@@ -363,7 +364,7 @@ def collect(db, scope):
             loop_rows[row["message_id"]].append(row)
     cue_posts = all_posts = unknown_validation = hold_unknown = newer_unknown = 0
     loop_work = []
-    for row in iter_audit_rows(db, scope):
+    for row in iter_audit_rows(db, scope, include_digest=False):
         all_posts += 1
         hold_unknown += int(row.get('hold_unknown') is True)
         newer_unknown += int(row.get('newer_artifact_unknown') is True)
@@ -400,11 +401,14 @@ def collect(db, scope):
         codes = [code for code in row["classes"] if code in PHARMACY_CODES]
         if codes:
             loop_work.extend((candidate, codes) for candidate in loop_rows[row["message_id"]])
-    # Bound batch retention while avoiding one full history scan per candidate.
+    # Bound batch retention while keeping candidates of the same project together
+    # and skipping link/event history reads for ineligible candidates (counted as stale).
+    loop_work.sort(key=lambda item: item[0]["project_id"])
     for offset in range(0, len(loop_work), _BATCH):
         batch = loop_work[offset:offset + _BATCH]
         values = {value["artifact_id"]: value for value in effective_loop_states(
-            db, [candidate for candidate, _codes in batch], policy=policy, bundles=bundles)}
+            db, [candidate for candidate, _codes in batch], policy=policy, bundles=bundles,
+            eligible_only=True)}
         for candidate, codes in batch:
             value = values.get(candidate["artifact_id"])
             for code in codes:

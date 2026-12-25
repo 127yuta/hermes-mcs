@@ -37,6 +37,45 @@ def _field_texts(value) -> list[str]:
     return []
 
 
+def _scan(body, cues, negation, family_guard, past, prefilter) -> dict[str, list[tuple[int, int]]]:
+    """Spans per cue code, in ``cues`` order; every cue shares these guards, read once per clause.
+
+    ``prefilter`` matches wherever any of the cues does, so clauses without a cue skip the guards.
+    """
+    if not isinstance(body, str) or not body:
+        return {}
+    found: dict[str, list[tuple[int, int]]] = {cue.code: [] for cue in cues}
+    for clause in _CLAUSE.finditer(body):
+        text = clause[0]
+        if not prefilter.search(text):
+            continue
+        if past.search(text) and not _CURRENT.search(text):
+            continue
+        family = list(family_guard.finditer(text))
+        patient = list(_PATIENT.finditer(text))
+        if family:
+            owned = any(
+                owner[0].endswith("の")
+                and text.startswith(("もの", "分", "薬", "残薬", "服薬"), owner.end())
+                for owner in family)
+            family_subject = not patient or family[-1].start() > patient[-1].start()
+            support = not family[-1][0].endswith("の") and _SUPPORT.search(text)
+            if owned or (family_subject and not support):
+                continue
+        # Scan each clause once; cue checks use offsets without copying its tails.
+        negated_starts = {mark.start() for mark in negation.finditer(text)}
+        negated_ends = {mark.end() for mark in _PREFIX_NEGATION.finditer(text)}
+        for cue in cues:
+            for match in cue.positive.finditer(text):
+                tail_start = match.end()
+                while tail_start < len(text) and text[tail_start].isspace():
+                    tail_start += 1
+                if tail_start in negated_starts or match.start() in negated_ends:
+                    continue
+                found[cue.code].append((clause.start() + match.start(), clause.start() + match.end()))
+    return {code: spans for code, spans in found.items() if spans}
+
+
 @dataclass(frozen=True, slots=True)
 class CueClass:
     """Bind a lexical cue to extraction paths and canonical semantic categories."""
@@ -51,35 +90,8 @@ class CueClass:
 
     def matches(self, body: str) -> list[tuple[int, int]]:
         """Return original-body cue spans with guards confined to each clause."""
-        if not isinstance(body, str) or not body:
-            return []
-        spans = []
-        for clause in _CLAUSE.finditer(body):
-            text = clause[0]
-            if self.past_guard.search(text) and not _CURRENT.search(text):
-                continue
-            family = list(self.family_guard.finditer(text))
-            patient = list(_PATIENT.finditer(text))
-            if family:
-                owned = any(
-                    owner[0].endswith("の")
-                    and text.startswith(("もの", "分", "薬", "残薬", "服薬"), owner.end())
-                    for owner in family)
-                family_subject = not patient or family[-1].start() > patient[-1].start()
-                support = not family[-1][0].endswith("の") and _SUPPORT.search(text)
-                if owned or (family_subject and not support):
-                    continue
-            # Scan each clause once; cue checks use offsets without copying its tails.
-            negated_starts = {mark.start() for mark in self.negation_guard.finditer(text)}
-            negated_ends = {mark.end() for mark in _PREFIX_NEGATION.finditer(text)}
-            for cue in self.positive.finditer(text):
-                tail_start = cue.end()
-                while tail_start < len(text) and text[tail_start].isspace():
-                    tail_start += 1
-                if tail_start in negated_starts or cue.start() in negated_ends:
-                    continue
-                spans.append((clause.start() + cue.start(), clause.start() + cue.end()))
-        return spans
+        return _scan(body, (self,), self.negation_guard, self.family_guard,
+                     self.past_guard, self.positive).get(self.code, [])
 
     def captured(self, extraction: dict[str, JsonValue], body: str, span: tuple[int, int]) -> bool:
         """Check only mapped field text or evidence for the source cue or its NFKC form.
@@ -175,3 +187,9 @@ CUE_CLASSES: dict[str, CueClass] = {
     code: CueClass(code, paths, re.compile(pattern, re.I), categories)
     for code, pattern, paths, categories in _DEFINITIONS
 }
+_ANY_CUE = re.compile("|".join(f"(?:{pattern})" for _, pattern, _, _ in _DEFINITIONS), re.I)
+
+
+def match_all(body: str) -> dict[str, list[tuple[int, int]]]:
+    """Every CUE_CLASSES entry with spans in ``body``; same spans and order as calling matches() on each."""
+    return _scan(body, tuple(CUE_CLASSES.values()), _NEGATION, _FAMILY, _PAST, _ANY_CUE)
