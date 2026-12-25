@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "クラウド抽出の候補選択で費用集計を毎回作り直さないように変更",
+  "summary": "クラウド抽出の候補選択時に一時的な読取り専用接続で月次・期間の費用集計を毎回再構築する処理を止め、不要なディスク読込みと処理時間を削減します。送信の可否・予算上限・停止判定・取得範囲は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "extract_llm_selection._select_pending_impl の resolve_runtime_profile 呼出しから一時 ledger を外し、契約の組立てだけを行うようにした。",
+    "予算・停止・回路の判定は既存の backlog_turn・_prepare_jobs・送信直前の判定で引き続き行う。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_selection.py"
+  ],
+  "meaning_contract": "unchanged"
+}
