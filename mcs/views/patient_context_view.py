@@ -7,12 +7,10 @@ current clinical state, a formal completion or which of two records is
 right; authorization stays with the caller and ``role_order`` only
 reorders sections.
 """
-import copy
 from datetime import timedelta
 import hashlib
 import json
 import math
-import os
 import re
 import sqlite3
 import time
@@ -183,73 +181,24 @@ def _historical_karte_items(db, project_id, context):
 # A published snapshot's evidence is reused by the views one patient screen opens together. The
 # inference coverage also reads the clock (retry times, the work day) and the judge's availability,
 # so a kept result is read again after this many seconds even within one generation.
-EVIDENCE_REUSE_S = 60
-_EVIDENCE_KEPT = 16
+EVIDENCE_REUSE_S = generation_store.PROJECTION_REUSE_S
+_EVIDENCE_KEPT = generation_store.PROJECTION_KEPT
+projection_generation = generation_store.projection_generation
 
 
 def evidence(db, project_id, *, cfg=None) -> dict:
     """Read source evidence, published context and coverage in one borrowed snapshot."""
-    key = _evidence_key(db, project_id, cfg)
-    if key is not None:
-        kept = generation_store.get(key[0], key)
-        if kept is not None and time.monotonic() < kept[0]:
-            return copy.deepcopy(kept[1])
-    with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
-        result = _evidence(db, project_id, cfg=cfg)
-    if key is not None:
-        try:
-            copied = copy.deepcopy(result)
-        except (TypeError, copy.Error, RecursionError):
-            return result      # not kept: a value that cannot be copied could be changed by a caller
-        now = time.monotonic()
+    def _load():
+        with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
+            return _evidence(db, project_id, cfg=cfg)
 
-        def _store_evidence(bucket):
-            # At most _EVIDENCE_KEPT patients are kept, expired ones are dropped, and updating an
-            # existing key never counts it twice toward eviction.
-            live = []
-            expired = []
-            for name, entry in list(bucket.items()):
-                if type(name) is tuple and name[1:2] == ("patient_context_evidence",):
-                    if entry[0] <= now:
-                        expired.append(name)
-                    elif name != key:
-                        live.append((entry[0], name))
-            for name in expired:
-                bucket.pop(name, None)
-            live.sort(key=lambda item: item[0])
-            for _, name in live[:max(0, len(live) + 1 - _EVIDENCE_KEPT)]:
-                bucket.pop(name, None)
-            bucket[key] = (now + EVIDENCE_REUSE_S, copied)
-
-        generation_store.update(key[0], _store_evidence)
-    return result
+    return generation_store.reuse_projection(
+        db, "patient_context_evidence", project_id, cfg, _load,
+        ttl_s=EVIDENCE_REUSE_S, limit=_EVIDENCE_KEPT, now=lambda: time.monotonic())
 
 
 def _evidence_key(db, project_id, cfg):
-    generation = projection_generation(db, cfg)
-    if generation is not None:
-        return (generation[0], "patient_context_evidence", project_id, *generation[1:])
-
-
-def projection_generation(db, cfg):
-    """The shared reuse boundary for published projections. Never reuse a live or witnessed read."""
-    if getattr(db, "read_witness", None) is not None:
-        return None
-    meta = snapshot_meta(db)
-    if meta.get("published") is not True or db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
-        return None
-    # A published file is never written again; its identity keeps a reused result from outliving
-    # any change to the file a caller reads.
-    path = db.execute("PRAGMA database_list").fetchone()[2]
-    try:
-        stat = os.stat(path) if path else None
-        settings = "none" if cfg is None else hashlib.sha256(json.dumps(
-            cfg, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
-    except (OSError, TypeError, ValueError, RecursionError):
-        return None
-    if stat is None:
-        return None
-    return (meta["generation_id"], settings, path, stat.st_mtime_ns, stat.st_size)
+    return generation_store.projection_key(db, "patient_context_evidence", project_id, cfg)
 
 
 def _revision_state(fact):
