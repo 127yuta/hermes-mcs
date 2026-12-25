@@ -2729,6 +2729,7 @@
      "shell"
     ],
     "ops.js": [
+     "awaitOpsReceipt",
      "canManageStampOperators",
      "opsPost",
      "syncStampControls"
