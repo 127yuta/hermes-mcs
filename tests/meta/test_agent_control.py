@@ -119,7 +119,7 @@ def test_scope_skipped_lanes_count_for_every_ci_docs_set_file(path):
 
 
 def test_removed_or_renamed_docs_set_files_do_not_count_skips():
-    skipped = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    skipped = _green() + [_run("pytest-linux"), _run("standalone-sdk", "skipped")]
     removed = [_file("changes/fix.json", status="removed", patch=None)]
     assert ac.decide_gate(_pr(), skipped, removed, 0, True)["state"] == "failure"
     renamed = [_file("docs/guides/x.md", status="renamed")]
@@ -127,7 +127,7 @@ def test_removed_or_renamed_docs_set_files_do_not_count_skips():
 
 
 def test_data_files_under_docs_do_not_count_skips():
-    skipped = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    skipped = _green() + [_run("pytest-linux"), _run("standalone-sdk", "skipped")]
     for path in ("docs/development/readme-review.json", "docs/tools/helper.py",
                  "adapters/sdc/contracts/mcs-auto/v3/contracts/FIELD_CATALOG.md",
                  "mcs/extract/v2/README.md", "deployment/README.md"):
@@ -168,6 +168,26 @@ def test_specs_riding_along_code_keep_the_normal_automation_path():
     files = [_file("docs/specs/patient-context.md"), _file("mcs/core/ledger.py")]
     plan = ac.decide_gate(pr, _green(), files, 0, True)
     assert plan["state"] == "success" and not plan["human_reasons"]
+
+
+# ci/ci_scope.py also skips pytest-macos for a full-mode PR that touches no
+# macOS-owned path; the merge gate accepts exactly that verdict, nothing wider.
+@pytest.mark.parametrize("files, accepted", [
+    ([_file("mcs/views/confirmation_view.py")], True),
+    ([_file("changes/fix.json", status="removed", patch=None)], True),
+    ([_file("mcs/views/a.py", status="renamed") | {"previous_filename": "mcs/ops/mcs_update.py"}], False),
+    ([_file("mcs/views/a.py"), _file("mcs/core/ledger.py")], False),
+    ([_file("deployment/README.md")], False),
+    ([_file("tests/ops/test_c1_cli.py")], False),
+    ([_file("brand-new-root/x.py")], False),
+])
+def test_macos_scope_skip_counts_only_where_ci_scope_skips(files, accepted):
+    skipped_mac = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    state = ac.decide_gate(_pr(), skipped_mac, files, 0, True)["state"]
+    assert state == ("success" if accepted else "failure")
+    assert ac.decide_gate(_pr(labels=("full-ci",)), skipped_mac, files, 0, True)["state"] == "failure"
+    skipped_sdk = _green() + [_run("pytest-linux"), _run("standalone-sdk", "skipped")]
+    assert ac.decide_gate(_pr(), skipped_sdk, files, 0, True)["state"] == "failure"
 
 
 def test_full_ci_matrix_legs_replace_a_stale_bare_macos_skip():
