@@ -385,7 +385,7 @@ jobs:
     # script(1) and /usr/bin/perl timeouts are only exercised here (their
     # tests skip on Linux). meta/ and ops/ hold the installer, updater,
     # setup and service tests. Two explicit native OCR sandbox tests must
-    # pass across the matrix, even if they skip on Linux. 2 slices x 4 shards = 8
+    # pass across the matrix, even if they skip on Linux. 4 slices x 4 shards = 16
     # (subprocesses share a runner within each slice), full mode only.
     needs: scope
     if: needs.scope.outputs.mode == 'full'
@@ -394,10 +394,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2]
+        slice: [1, 2, 3, 4]
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: "2"
+      MCS_CI_SLICES: "4"
       MCS_CI_PER_SLICE: "4"
       MCS_CI_TEST_SCOPE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'macos-pr' || 'full' }}
       MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
@@ -470,7 +470,7 @@ jobs:
         if: steps.gate.outputs.tests == 'ran'
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: "2"
+          MCS_CI_SLICES: "4"
           MCS_CI_PER_SLICE: "4"
         run: python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       - name: gate evidence

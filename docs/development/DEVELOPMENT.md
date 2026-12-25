@@ -1599,7 +1599,7 @@ macOS では毎回、`tests/extract/` の OCR サンドボックスのテスト2
 
 テストを分けて実行する1プロセスを shard、1台の runner で同時に動かす shard の組を slice と呼びます。
 CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4、
-`pytest-macos`は2 slice×4 shard＝8 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
+`pytest-macos`は4 slice×4 shard＝16 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
 全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と分割計画の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
@@ -1621,7 +1621,7 @@ pytest が実際に見つけたファイルが計画と違うときは、その 
 
 ```bash
 MCS_CI_TEST_SCOPE=macos-pr MCS_CI_SKIP_PERF=1 \
-  python3 ci/run_pytest_groups.py macos --slice 2/2 --per-slice 4
+  python3 ci/run_pytest_groups.py macos --slice 2/4 --per-slice 4
 ```
 
 1つの shard だけを再現するには、同じ指定のまま `--slice I/N --per-slice 1` で元の shard 番号 I と総数 N を指定します。
