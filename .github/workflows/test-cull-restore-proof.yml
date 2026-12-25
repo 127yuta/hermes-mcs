@@ -3,7 +3,7 @@ name: test cull restore proof
 run-name: test-probe test-cull-restore-proof
 on:
   push:
-    branches: ['probe/test-cull-restore-proof']
+    branches: ['probe/test-cull-restore-proof-v2']
 permissions:
   contents: read
 jobs:
