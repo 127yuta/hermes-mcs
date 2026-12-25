@@ -3,13 +3,220 @@ from collections import defaultdict
 from functools import lru_cache
 from heapq import heappop, heappush
 import math
+import threading
 import time
+from typing import NamedTuple
 
 from homecare_map_builder import CELL, SCALE, cell
 import homecare_roads as roads
 
 ATTRIBUTION = "© OpenStreetMap contributors · ODbL · Geofabrik"
 MAX_LINES = 12_000
+_DEFAULT_METRE_BITS = 32
+_DEADLINE_CHECK_MASK = 511
+_MAX_SETTLED_STATES = 750_000
+
+
+class _ContractedBase(NamedTuple):
+    turns: dict
+    c_adj: dict
+    node_endpoints: dict
+    metre_bits: int
+    metre_mask: int
+
+
+_BASE_CACHE_LOCK = threading.Lock()
+_BASE_CACHE = None  # None or (digest, _ContractedBase)
+
+
+def clear_base_cache():
+    """テストおよび検証用にプロセス内の事前縮約キャッシュを空にする。"""
+    global _BASE_CACHE
+    with _BASE_CACHE_LOCK:
+        _BASE_CACHE = None
+
+
+def _build_and_contract_base(db):
+    """不変地図 DB から arcs・turns を2クエリで一括読込し、無規制な次数2鎖を事前縮約する。"""
+    adj = defaultdict(list)
+    in_neighbors = defaultdict(set)
+    metre_bits = _DEFAULT_METRE_BITS
+    total_metres = 0
+    for a, b, way, sec, met in db.execute("SELECT a,b,way,seconds,metres FROM arcs"):
+        total_metres += met
+        adj[a].append((b, way, (sec << metre_bits) | met))
+        in_neighbors[b].add(a)
+
+    # 極めて大きな距離を含む合成データでも距離ビットが秒側へ桁上がりしない幅を選ぶ。
+    if total_metres + 64 >= (1 << metre_bits):
+        old_mask = (1 << metre_bits) - 1
+        new_bits = (total_metres + 64).bit_length() + 1
+        for edges in adj.values():
+            for i, (nb, way, packed) in enumerate(edges):
+                edges[i] = (nb, way, ((packed >> metre_bits) << new_bits) | (packed & old_mask))
+        metre_bits = new_bits
+    metre_mask = (1 << metre_bits) - 1
+
+    turns = defaultdict(list)
+    for via, src, dest, rule in db.execute("SELECT via,source,dest,rule FROM turns"):
+        turns[via].append((src, dest, rule))
+    turns = dict(turns)
+
+    contractible = set()
+    for v, edges in adj.items():
+        if v in turns:
+            continue
+        inc = in_neighbors.get(v)
+        if not inc:
+            continue
+        if len(edges) == 1 and len(inc) == 1:
+            u = next(iter(inc))
+            w = edges[0][0]
+            if u != w and u != v and w != v:
+                contractible.add(v)
+        elif len(edges) == 2 and len(inc) == 2:
+            w0, w1 = edges[0][0], edges[1][0]
+            if w0 != w1 and w0 != v and w1 != v and inc == {w0, w1}:
+                contractible.add(v)
+
+    c_adj = {}
+    node_endpoints = {}
+    for u, edges in adj.items():
+        if u in contractible:
+            continue
+        out = []
+        for v, depart_way, cost in edges:
+            if v not in contractible:
+                out.append((v, depart_way, depart_way, cost, u, ()))
+                continue
+            prev = u
+            cur = v
+            arrive_way = depart_way
+            total_cost = cost
+            via = [v]
+            valid = True
+            while cur in contractible:
+                nxt_edge = None
+                for nb, nway, ncost in adj[cur]:
+                    if nb != prev:
+                        nxt_edge = (nb, nway, ncost)
+                        break
+                if nxt_edge is None or nxt_edge[0] == u:
+                    valid = False
+                    break
+                nb, nway, ncost = nxt_edge
+                total_cost += ncost
+                prev = cur
+                cur = nb
+                arrive_way = nway
+                if cur in contractible:
+                    via.append(cur)
+            if valid:
+                via_t = tuple(via)
+                out.append((cur, depart_way, arrive_way, total_cost, prev, via_t))
+                if via_t[0] not in node_endpoints:
+                    ep_pair = (u, cur)
+                    for vn in via_t:
+                        node_endpoints[vn] = ep_pair
+            else:
+                out.append((v, depart_way, depart_way, cost, u, ()))
+        c_adj[u] = out
+
+    # 純粋な次数2閉路や u -> ... -> u の折返し閉路は縮約せず原辺のまま保持する。
+    for v in contractible:
+        if v not in node_endpoints:
+            c_adj[v] = [(nb, w, w, cost, v, ()) for nb, w, cost in adj[v]]
+
+    return _ContractedBase(turns, c_adj, node_endpoints, metre_bits, metre_mask)
+
+
+def _splice_targets(db, base, keep_nodes, splits):
+    """検索対象・合成コネクタが触れた鎖だけを原辺へ一時展開し、未縮約の隣接表を常駐させない。"""
+    base_c_adj = base.c_adj
+    node_endpoints = base.node_endpoints
+
+    must_keep = set(keep_nodes)
+    for src, replacements in splits.items():
+        must_keep.add(src)
+        for dest, _way, _sec, _met in replacements.values():
+            must_keep.add(dest)
+        for orig_dest, _way in replacements:
+            must_keep.add(orig_dest)
+
+    dirty_endpoints = set()
+    for node in must_keep:
+        eps = node_endpoints.get(node)
+        if eps is not None:
+            dirty_endpoints.update(eps)
+        elif node in splits:
+            dirty_endpoints.add(node)
+
+    if not dirty_endpoints and not splits:
+        return base_c_adj
+
+    uncontracted_interior = set()
+    affected_endpoints = set()
+    for ep in list(dirty_endpoints):
+        edges = base_c_adj.get(ep)
+        if not edges:
+            if ep in splits:
+                affected_endpoints.add(ep)
+            continue
+        ep_dirty = ep in splits
+        for nb, _dw, _aw, _ec, _epr, via in edges:
+            if via and not must_keep.isdisjoint(via):
+                uncontracted_interior.update(via)
+                ep_dirty = True
+                if nb in base_c_adj:
+                    affected_endpoints.add(nb)
+        if ep_dirty:
+            affected_endpoints.add(ep)
+
+    if not uncontracted_interior and not affected_endpoints and not splits:
+        return base_c_adj
+
+    split_nodes = set(splits)
+    need_raw = [n for n in (uncontracted_interior | affected_endpoints | split_nodes) if n >= 0]
+    raw_by_node = defaultdict(list)
+    metre_bits = base.metre_bits
+    for i in range(0, len(need_raw), 900):
+        chunk = need_raw[i:i + 900]
+        placeholders = ",".join("?" * len(chunk))
+        for a, b, way, sec, met in db.execute(
+            f"SELECT a,b,way,seconds,metres FROM arcs WHERE a IN ({placeholders})", chunk
+        ):
+            raw_by_node[a].append((b, way, (sec << metre_bits) | met))
+
+    def raw_edges(node):
+        edges = raw_by_node.get(node, ())
+        rep = splits.get(node)
+        if rep:
+            packed_rep = [(dest, way, (sec << metre_bits) | met) for dest, way, sec, met in rep.values()]
+            edges = [e for e in edges if (e[0], e[1]) not in rep] + packed_rep
+        return [(nb, w, w, ec, node, ()) for nb, w, ec in edges]
+
+    c_adj = dict(base_c_adj)
+    for node in (uncontracted_interior | split_nodes) - affected_endpoints:
+        c_adj[node] = raw_edges(node)
+
+    for ep in affected_endpoints:
+        old_edges = base_c_adj.get(ep, ())
+        rep = splits.get(ep)
+        kept_contracted = {
+            (e[5][0], e[1]): e
+            for e in old_edges
+            if e[5] and e[5][0] not in uncontracted_interior
+        }
+        rebuilt = []
+        for nb, dw, _aw, ec, _epr, _via in raw_edges(ep):
+            kept = kept_contracted.get((nb, dw))
+            if kept is not None and (not rep or (nb, dw) not in rep):
+                rebuilt.append(kept)
+            else:
+                rebuilt.append((nb, dw, dw, ec, ep, ()))
+        c_adj[ep] = rebuilt
+
+    return c_adj
 
 
 def _point(x, y):
@@ -73,7 +280,27 @@ class Graph:
         self.turns = None
         self.targets = None
         self.splits = {}
+        self._base = None
+        self._active_adj = None
+        self._prepared_key = None
         self.edges = lru_cache(maxsize=150_000)(self._edges)
+
+    def _ensure_base(self):
+        global _BASE_CACHE
+        if self._base is not None:
+            return self._base
+        with _BASE_CACHE_LOCK:
+            cached = _BASE_CACHE
+            if cached is not None and cached[0] == self.digest:
+                self._base = cached[1]
+                self.turns = self._base.turns
+                return self._base
+        base = _build_and_contract_base(self.db)
+        with _BASE_CACHE_LOCK:
+            _BASE_CACHE = (self.digest, base)
+        self._base = base
+        self.turns = base.turns
+        return base
 
     def _edges(self, node):
         edges = self.db.execute("SELECT b,way,seconds,metres FROM arcs WHERE a=?", (node,)).fetchall()
@@ -133,65 +360,263 @@ class Graph:
 
         return roads.nearest(nearby, links)
 
-    def _allowed(self, state, next_node, way):
-        node, source, prior = state
-        only = False
-        permit = False
-        for start, dest, rule in self.turns.get(node, ()):
-            if source != start:
+    def _prepare(self, origin, targets):
+        base = self._ensure_base()
+        target_set = frozenset(targets)
+        extra_origin = origin if origin not in target_set and origin in base.node_endpoints else None
+        key = (target_set, extra_origin)
+        if self._prepared_key == key:
+            return base
+        if self.targets != target_set:
+            self.targets = target_set
+            self.splits.clear()
+            self.edges.cache_clear()
+            self._connect(target_set)
+        keep_nodes = target_set if extra_origin is None else (target_set | {extra_origin})
+        self._active_adj = _splice_targets(self.db, base, keep_nodes, self.splits)
+        self._prepared_key = key
+        return base
+
+    def _paths_no_turns(self, origin, goals, adj, metre_bits, metre_mask, deadline):
+        monotonic = time.monotonic
+        if monotonic() > deadline:
+            raise ValueError("route_timeout")
+        goal_count = len(goals)
+        costs = {origin: 0}
+        prev_raw = {}
+        result = {}
+        heap = [(0, origin)]
+        pops = 0
+        while heap and len(result) < goal_count:
+            cost, node = heappop(heap)
+            if costs[node] != cost:
                 continue
-            if rule == 1:
-                only = True
-                permit |= way == dest
-            elif way == dest and (rule == 0 or next_node == prior):
-                return False
-        return not only or permit
+            pops += 1
+            if (pops & _DEADLINE_CHECK_MASK) == 0 and monotonic() > deadline:
+                raise ValueError("route_timeout")
+            if len(costs) > _MAX_SETTLED_STATES:
+                raise ValueError("route_failed")
+            if node in goals and node not in result:
+                result[node] = (cost >> metre_bits, cost & metre_mask)
+            edges = adj.get(node)
+            if not edges:
+                continue
+            for nb, _dw, _aw, ecost, _ep, via in edges:
+                nc = cost + ecost
+                old = costs.get(nb)
+                if old is None or nc < old:
+                    costs[nb] = nc
+                    prev_raw[nb] = (node, via)
+                    heappush(heap, (nc, nb))
+        previous = {}
+        for g in result:
+            cur = g
+            while cur != origin and cur not in previous:
+                par, via = prev_raw[cur]
+                p = par
+                for vn in via:
+                    previous[vn] = p
+                    p = vn
+                previous[cur] = p
+                cur = par
+        return result, previous
+
+    def _paths_with_turns(self, origin, goals, adj, turns, metre_bits, metre_mask, deadline):
+        monotonic = time.monotonic
+        if monotonic() > deadline:
+            raise ValueError("route_timeout")
+        goal_count = len(goals)
+        result = {}
+        if origin in goals:
+            result[origin] = (0, 0)
+            if len(result) >= goal_count:
+                return result, {}
+
+        def allowed(node, source, prior, next_node, way):
+            only = False
+            permit = False
+            for start, dest, rule in turns[node]:
+                if source != start:
+                    continue
+                if rule == 1:
+                    only = True
+                    if way == dest:
+                        permit = True
+                elif way == dest and (rule == 0 or next_node == prior):
+                    return False
+            return not only or permit
+
+        goal_state = {}
+        first_prior = {}
+        second_done = set()
+        r_costs = {}
+        u_c1 = {}
+        u_p1 = {}
+        u_c2 = {}
+        u_p2 = {}
+        prev_state = {}
+        heap = []
+
+        def relax(nb, away, eprior, nc, st, via):
+            if nb == origin:
+                return
+            if nb in turns:
+                nst = (nb, away, eprior)
+                old = r_costs.get(nst)
+                if old is None or nc < old:
+                    r_costs[nst] = nc
+                    prev_state[nst] = (st, via)
+                    heappush(heap, (nc, nb, eprior, away))
+                return
+            if nb in second_done:
+                return
+            nfp = first_prior.get(nb)
+            if nfp is not None:
+                if eprior == nfp:
+                    return
+                old2 = u_c2.get(nb)
+                if old2 is None or nc < old2:
+                    u_c2[nb] = nc
+                    u_p2[nb] = eprior
+                    prev_state[(nb, eprior)] = (st, via)
+                    heappush(heap, (nc, nb, eprior, 0))
+                return
+            old1 = u_c1.get(nb)
+            if old1 is None:
+                u_c1[nb] = nc
+                u_p1[nb] = eprior
+                prev_state[(nb, eprior)] = (st, via)
+                heappush(heap, (nc, nb, eprior, 0))
+                return
+            p1 = u_p1[nb]
+            if eprior == p1:
+                if nc < old1:
+                    u_c1[nb] = nc
+                    prev_state[(nb, eprior)] = (st, via)
+                    heappush(heap, (nc, nb, eprior, 0))
+            elif nc < old1:
+                u_c2[nb] = old1
+                u_p2[nb] = p1
+                u_c1[nb] = nc
+                u_p1[nb] = eprior
+                prev_state[(nb, eprior)] = (st, via)
+                heappush(heap, (nc, nb, eprior, 0))
+            else:
+                old2 = u_c2.get(nb)
+                if old2 is None or nc < old2:
+                    u_c2[nb] = nc
+                    u_p2[nb] = eprior
+                    prev_state[(nb, eprior)] = (st, via)
+                    heappush(heap, (nc, nb, eprior, 0))
+
+        for nb, _dway, away, ecost, eprior, via in adj.get(origin, ()):
+            relax(nb, away, eprior, ecost, origin, via)
+
+        pops = 0
+        settled_states = 1
+        while heap and len(result) < goal_count:
+            cost, node, prior, way = heappop(heap)
+            pops += 1
+            if (pops & _DEADLINE_CHECK_MASK) == 0 and monotonic() > deadline:
+                raise ValueError("route_timeout")
+
+            if node in turns:
+                st = (node, way, prior)
+                if r_costs.get(st) != cost:
+                    continue
+                settled_states += 1
+                if settled_states > _MAX_SETTLED_STATES:
+                    raise ValueError("route_failed")
+                if node in goals and node not in result:
+                    result[node] = (cost >> metre_bits, cost & metre_mask)
+                    goal_state[node] = st
+                edges = adj.get(node)
+                if not edges:
+                    continue
+                for nb, dway, away, ecost, eprior, via in edges:
+                    first_hop = via[0] if via else nb
+                    if first_hop == prior:
+                        continue
+                    if not allowed(node, way, prior, first_hop, dway):
+                        continue
+                    relax(nb, away, eprior, cost + ecost, st, via)
+            else:
+                if node in second_done:
+                    continue
+                fp = first_prior.get(node)
+                if fp is None:
+                    c1 = u_c1.get(node)
+                    p1 = u_p1.get(node)
+                    if cost == c1 and prior == p1:
+                        first_prior[node] = prior
+                        mode_only = None
+                        skip_hop = prior
+                    elif cost == u_c2.get(node) and prior == u_p2.get(node):
+                        u_c1[node], u_p1[node], u_c2[node], u_p2[node] = cost, prior, c1, p1
+                        first_prior[node] = prior
+                        mode_only = None
+                        skip_hop = prior
+                    else:
+                        continue
+                else:
+                    if prior == fp or u_c2.get(node) != cost or u_p2.get(node) != prior:
+                        continue
+                    second_done.add(node)
+                    mode_only = fp
+                    skip_hop = None
+
+                settled_states += 1
+                if settled_states > _MAX_SETTLED_STATES:
+                    raise ValueError("route_failed")
+                st = (node, prior)
+                if node in goals and node not in result:
+                    result[node] = (cost >> metre_bits, cost & metre_mask)
+                    goal_state[node] = st
+                edges = adj.get(node)
+                if not edges:
+                    continue
+                for nb, _dway, away, ecost, eprior, via in edges:
+                    first_hop = via[0] if via else nb
+                    if mode_only is not None:
+                        if first_hop != mode_only:
+                            continue
+                    elif first_hop == skip_hop:
+                        continue
+                    relax(nb, away, eprior, cost + ecost, st, via)
+
+        previous = {}
+        for g, gst in goal_state.items():
+            cur_key = g
+            cur_st = gst
+            step_idx = 0
+            while cur_st != origin:
+                par_st, via = prev_state[cur_st]
+                if via:
+                    prev_k = cur_key
+                    for vn in reversed(via):
+                        step_idx += 1
+                        vk = (vn, -1, g, step_idx)
+                        previous[prev_k] = vk
+                        prev_k = vk
+                    previous[prev_k] = par_st
+                else:
+                    previous[cur_key] = par_st
+                cur_key = par_st
+                cur_st = par_st
+                if cur_key in previous:
+                    break
+        return result, previous
 
     def paths(self, origin, targets, deadline, *, goals=None):
         """``targets`` fix how the roads are split. ``goals`` only decide when the search can end."""
         goals = targets if goals is None else goals
-        if self.targets != targets:
-            self.targets = frozenset(targets)
-            self.splits.clear()
-            self.edges.cache_clear()
-            self._connect(targets)
-        if self.turns is None:
-            self.turns = defaultdict(list)
-            for via, src, dest, rule in self.db.execute("SELECT via,source,dest,rule FROM turns"):
-                self.turns[via].append((src, dest, rule))
-        # On a graph with turns, even an unrestricted node can be the way back from a
-        # detour. A cheaper arrival there may forbid the needed exit as an immediate U-turn.
-        # Keep the incoming neighbour; only a restricted node also needs the road identifier.
-        costs = {origin: (0, 0)}
-        previous, result = {}, {}
-        heap = [(0, 0, origin, origin)]
-        while heap and len(result) < len(goals):
-            seconds, metres, node, state = heappop(heap)
-            if costs[state] != (seconds, metres):
-                continue
-            if time.monotonic() > deadline:
-                raise ValueError("route_timeout")
-            if len(costs) > 750000:
-                raise ValueError("route_failed")
-            if node in goals and node not in result:
-                result[node] = costs[state]
-                if state != node:
-                    previous[node] = previous[state]
-            approach = previous.get(state)
-            prior = approach[0] if isinstance(approach, tuple) else approach
-            for neighbour, way, duration, distance in self.edges(node):
-                # Do not manufacture a U-turn one sample beyond a prohibited turn.
-                if neighbour == prior:
-                    continue
-                if state != node and node in self.turns and not self._allowed(state, neighbour, way):
-                    continue
-                nxt = (neighbour, way if neighbour in self.turns else None, node) if self.turns else neighbour
-                cost = seconds + duration, metres + distance
-                if nxt not in costs or cost < costs[nxt]:
-                    costs[nxt] = cost
-                    previous[nxt] = state
-                    heappush(heap, (*cost, neighbour, nxt))
-        return result, previous
+        if time.monotonic() > deadline:
+            raise ValueError("route_timeout")
+        base = self._prepare(origin, targets)
+        adj = self._active_adj
+        if not base.turns:
+            return self._paths_no_turns(origin, goals, adj, base.metre_bits, base.metre_mask, deadline)
+        return self._paths_with_turns(origin, goals, adj, base.turns, base.metre_bits, base.metre_mask, deadline)
 
     def drawing(self, points):
         # The canvas queries this generation again for its actual viewport.
