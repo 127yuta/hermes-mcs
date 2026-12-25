@@ -726,3 +726,85 @@ def test_uncounted_rooms_ignore_a_record_that_does_not_describe_the_copy(unliste
     assert list(_uncounted(live, None)) == [2]
     health(frontier_review="malformed", collection_detail="missing_rooms_rechecking", incomplete_projects=None)
     assert list(_uncounted(live, None)) == [2]
+
+
+def test_sync_loop_candidates_bounds_read_and_skips_thread_bundle_for_ineligible(tmp_path, monkeypatch):
+    """followup_items.sync bounds loop_candidate reads to the newest 500 ids and skips thread_bundle for stale rows."""
+    import semantic_store
+
+    store = _source(tmp_path)
+    try:
+        source = store.db.execute("SELECT content_hash,body_text FROM messages WHERE message_id=1").fetchone()
+        body, quote = source["body_text"], "確認お願いします"
+        start = body.index(quote)
+        policy_cur, policy_old = "a" * 64, "b" * 64
+        bundle = semantic_store.thread_bundle(store.db, 1, 1)
+        fp = bundle["source_fingerprint"]
+
+        def _cand(rev):
+            return json.dumps({
+                "state": "PROPOSED", "kind": "confirm", "project_id": 1, "root_id": 1,
+                "description": "確認依頼を合成患者へ送る",
+                "origin": {
+                    "message_id": 1, "revision": rev, "evidence_refs": ["ev-loop"],
+                    "evidence": {"evidence_id": "ev-loop", "message_id": 1,
+                                 "revision_id": rev, "quote": quote,
+                                 "start_codepoint": start, "end_codepoint": start + len(quote)},
+                },
+            }, ensure_ascii=False)
+
+        with store.db:
+            store.artifact_add_tx("semantic_policy", policy_cur, meta={})
+            # Older eligible candidate outside the newest 500 window.
+            older_eligible = store.artifact_add_tx(
+                "loop_candidate", _cand(source["content_hash"]), project_id=1, message_id=1,
+                meta={"source_fingerprint": fp, "policy_fingerprint": policy_cur})
+            # 496 ineligible rows to push older_eligible outside LIMIT 500.
+            for idx in range(496):
+                if idx % 3 == 0:
+                    content, meta = _cand(source["content_hash"]), {
+                        "source_fingerprint": fp, "policy_fingerprint": policy_cur, "invalidated": True}
+                elif idx % 3 == 1:
+                    content, meta = _cand(source["content_hash"]), {
+                        "source_fingerprint": fp, "policy_fingerprint": policy_old}
+                else:
+                    content, meta = _cand("f" * 64), {
+                        "source_fingerprint": fp, "policy_fingerprint": policy_cur}
+                store.artifact_add_tx("loop_candidate", content, project_id=1, message_id=1, meta=meta)
+            # Malformed candidate and one current eligible candidate inside the newest 500.
+            store.artifact_add_tx("loop_candidate", "{broken", project_id=1, message_id=1,
+                                  meta={"source_fingerprint": fp, "policy_fingerprint": policy_cur})
+            # Three additional ineligible rows so total after older_eligible is 500.
+            for _ in range(2):
+                store.artifact_add_tx("loop_candidate", _cand(source["content_hash"]), project_id=1, message_id=1,
+                                      meta={"source_fingerprint": fp, "policy_fingerprint": policy_old})
+            newest_eligible = store.artifact_add_tx(
+                "loop_candidate", _cand(source["content_hash"]), project_id=1, message_id=1,
+                meta={"source_fingerprint": fp, "policy_fingerprint": policy_cur})
+
+        bundle_calls = []
+        orig_bundle = semantic_store.thread_bundle
+
+        def _counting_bundle(db, pid, root, *args, **kwargs):
+            bundle_calls.append((pid, root))
+            return orig_bundle(db, pid, root, *args, **kwargs)
+
+        monkeypatch.setattr(semantic_store, "thread_bundle", _counting_bundle)
+        statements = []
+        store.db.set_trace_callback(statements.append)
+        try:
+            followup_items.sync(store.db, {}, now=10_000)
+        finally:
+            store.db.set_trace_callback(None)
+
+        loop_rows = [r[0] for r in store.db.execute(
+            "SELECT source_key FROM followup_items WHERE kind='loop' AND closed_at IS NULL")]
+        assert loop_rows == [f"loop:{newest_eligible}"]
+        assert f"loop:{older_eligible}" not in loop_rows
+        assert bundle_calls == [(1, 1)]
+        loop_sqls = [sql for sql in statements if "loop_candidate" in sql]
+        assert len(loop_sqls) == 1
+        assert "WHERE artifact_id IN (SELECT artifact_id FROM artifacts WHERE kind='loop_candidate'" in loop_sqls[0]
+        assert loop_sqls[0].rstrip().endswith("ORDER BY artifact_id DESC")
+    finally:
+        store.close()

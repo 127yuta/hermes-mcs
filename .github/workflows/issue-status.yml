@@ -11,8 +11,6 @@ on:
   workflow_run:
     workflows: [ci, Agent Claude, Agent Claude repair, Agent control]
     types: [requested, completed]
-  pull_request_review:
-    types: [submitted]
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
@@ -20,15 +18,17 @@ on:
 permissions: {}
 
 concurrency:
-  group: issue-status
+  # Keep no-op runs (skipped completions and Agent control requested) out of the serialized queue
+  # so they never displace a real update waiting in issue-status.
+  group: ${{ (github.event.workflow_run.conclusion == 'skipped' || (github.event.workflow.name == 'Agent control' && github.event.action == 'requested')) && format('issue-status-skip-{0}', github.run_id) || 'issue-status' }}
   cancel-in-progress: false
 
 jobs:
   status:
-    # A fork's review gets a read-only token; the schedule picks it up. A skipped run changes no stage.
+    # A skipped run or an Agent control start changes no stage (ci/issue_status.py does not read Agent control runs).
     if: >-
-      (github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      github.event.workflow_run.conclusion != 'skipped'
+      github.event.workflow_run.conclusion != 'skipped' &&
+      !(github.event.workflow.name == 'Agent control' && github.event.action == 'requested')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -44,7 +44,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'
-      # pull_request_review runs on the PR merge ref: take ci/ from the default branch, never from the PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # The full ref, so a tag named like the branch is never taken; a schedule run has no repository payload.
@@ -61,7 +60,6 @@ jobs:
           DOTS: ${{ vars.DOTS_ACTOR }}
           # Hints narrow an event run to the issues it concerns; schedule and dispatch refresh every target.
           ISSUE: ${{ github.event.issue.number }}
-          REVIEW_PR: ${{ github.event.pull_request.number }}
           RUN_TITLE: ${{ github.event.workflow_run.display_title }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_PRS: ${{ join(github.event.workflow_run.pull_requests.*.number, ' ') }}
@@ -70,7 +68,6 @@ jobs:
           work=$(mktemp -d)
           hints=""
           [[ -n "$ISSUE" ]] && hints="#$ISSUE"
-          [[ -n "$REVIEW_PR" ]] && hints="#$REVIEW_PR"
           [[ -n "$RUN_SHA" ]] && hints="$RUN_TITLE $RUN_SHA"
           for n in $RUN_PRS; do hints+=" #$n"; done
           default=${DEFAULT_BRANCH:-$(gh api "repos/$GH_REPO" --jq .default_branch)}

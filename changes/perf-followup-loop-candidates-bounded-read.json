@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "受信箱同期でのLoop候補の読み込み範囲と不要なスレッド再構築を削減",
+  "summary": "受信箱（followup_items）の同期でLoop候補を取得する際、最新500件のartifact_idをインデックスだけで絞ってから本文を読み込むようにし、無効化済み・旧方針・旧リビジョンの候補ではスレッド再構築を省くようにしました。同期結果や表示内容・並び順は変わりません。",
+  "upgrade": "追加操作は不要です。既存の台帳・設定のまま次回同期から適用されます。",
+  "details": [
+    "followup_items._desired の loop_candidate 取得を、内側で artifact_id のみ最新500件に絞り外側で ORDER BY artifact_id DESC を指定するクエリへ変更し、500件を超える古い候補の content/meta 読み出しと一時B-treeソートを避けるようにした。",
+    "request_loops._loop_source_state で invalidated・policy_fingerprint・origin.revision を先に判定し、現行でないと確定した候補では semantic_store.thread_bundle の呼び出しを省略するようにした。",
+    "合成台帳（loop_candidate 6,000件、最新500件に無効化・旧方針・旧リビジョン等を混在）での followup_items.sync 実測では、SQLite ステップ数が 1,048,400→510,900（-51.3%）、SQL回数が 7,082→5,182（-26.8%）、thread_bundle 呼出し回数が 495→95（-80.8%）に減少した。"
+  ],
+  "refs": [
+    "mcs/views/followup_items.py",
+    "mcs/ops/commands/request_loops.py"
+  ]
+}

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections import defaultdict
+from collections import Counter
+import contextlib
+import gc
 import json
 from pathlib import Path
 import re
@@ -73,10 +75,35 @@ def _decorator_name(node):
     return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
 
 
+def walk(tree):
+    """Every node of ``tree`` like ast.walk, in unspecified order and without its per-node generators."""
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        for value in node.__dict__.values():
+            if isinstance(value, ast.AST):
+                stack.append(value)
+            elif isinstance(value, list):
+                stack.extend([item for item in value if isinstance(item, ast.AST)])
+
+
+@contextlib.contextmanager
+def gc_paused():
+    """Pause the cyclic collector: syntax trees hold no cycles, and traversing them is most of its cost."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
 def _decorated(tree):
     """Names registered through a decorator are reached by the registry, not by name."""
     names = set()
-    for node in ast.walk(tree):
+    for node in walk(tree):
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                 and any(_decorator_name(d) not in _PLAIN_DECORATORS for d in node.decorator_list)):
             names.add(node.name)
@@ -85,33 +112,38 @@ def _decorated(tree):
 
 def _python_words(tree):
     """Every identifier and identifier-like string used by a module, minus its own def names."""
-    words = defaultdict(int)
-    for node in ast.walk(tree):
+    words = []
+    for node in walk(tree):
         if isinstance(node, ast.Name):
-            words[node.id] += 1
+            words.append(node.id)
         elif isinstance(node, ast.Attribute):
-            words[node.attr] += 1
+            words.append(node.attr)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                for part in alias.name.split("."):
-                    words[part] += 1
+                words.extend(alias.name.split("."))
             if isinstance(node, ast.ImportFrom) and node.module:
-                for part in node.module.split("."):
-                    words[part] += 1
+                words.extend(node.module.split("."))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 4096:
-            for word in _WORD.findall(node.value):
-                words[word] += 1
+            words.extend(_WORD.findall(node.value))
         elif isinstance(node, ast.keyword) and node.arg:
-            words[node.arg] += 1
-    return words
+            words.append(node.arg)
+    return Counter(words)
 
 
-def scan(roots=None):
+def scan(roots=None, observe=None):
+    """Removal candidates. ``observe(path, tree)`` sees every parsed module once (tree None: unreadable),
+    so a caller that needs the same trees does not parse the files again."""
+    with gc_paused():
+        return _scan(roots, observe)
+
+
+def _scan(roots, observe):
     files = [p for p in working_tree_files() if p.is_file() and _area(p)
              and p.relative_to(ROOT).as_posix() not in INVENTORIES]
-    modules = {}            # path -> (tree, area)
-    usage = {"production": defaultdict(int), "test": defaultdict(int)}
-    self_refs = {}          # path -> words used inside that module
+    # production path -> what the report needs from its tree; keeping the trees themselves alive would
+    # hold every syntax tree of the repository in memory at once
+    modules = {}
+    usage = {"production": Counter(), "test": Counter()}
     for path in files:
         area = _area(path)
         counted = "production" if path.relative_to(ROOT).as_posix() in HARNESS else area
@@ -119,28 +151,28 @@ def scan(roots=None):
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             except (SyntaxError, UnicodeDecodeError):
+                if observe:
+                    observe(path, None)
                 continue
-            modules[path] = (tree, area)
+            if observe:
+                observe(path, tree)
             words = _python_words(tree)
-            self_refs[path] = words
-            for word, count in words.items():
-                usage[counted][word] += count
+            usage[counted].update(words)
+            rel = path.relative_to(ROOT).as_posix()
+            if area == "production" and (not roots or any(rel.startswith(r) for r in roots)):
+                modules[path] = (words, _decorated(tree), _dunder_all(tree), _definitions(tree), _is_entry_point(tree))
         elif path.suffix in TEXT_SUFFIXES or path.name in TEXT_NAMES:
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
-            for word in _WORD.findall(text):
-                usage[counted][word] += 1
+            usage[counted].update(_WORD.findall(text))
     candidates = []
-    for path, (tree, area) in sorted(modules.items()):
+    for path, (local, decorated, exported, definitions, entry_point) in sorted(modules.items()):
         rel = path.relative_to(ROOT).as_posix()
-        if area != "production" or (roots and not any(rel.startswith(r) for r in roots)):
+        if roots and not any(rel.startswith(r) for r in roots):
             continue
-        decorated = _decorated(tree)
-        local = self_refs[path]
-        exported = _dunder_all(tree)
-        for name, line, kind in _definitions(tree):
+        for name, line, kind in definitions:
             leaf = name.rsplit(".", 1)[-1]
             if leaf in IMPLICIT or leaf in decorated or leaf in exported or leaf.startswith("test_"):
                 continue
@@ -154,7 +186,7 @@ def scan(roots=None):
         if path.name != "__init__.py" and path.stem not in IMPLICIT:
             stem = path.stem
             outside = usage["production"][stem] - local.get(stem, 0)
-            if outside <= 0 and not _is_entry_point(tree):
+            if outside <= 0 and not entry_point:
                 candidates.append({"path": rel, "line": 1, "name": stem, "kind": "module",
                                    "test_references": usage["test"][stem]})
     return candidates

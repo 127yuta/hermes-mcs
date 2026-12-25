@@ -131,7 +131,10 @@ def _desired(db, now, cfg=None):
         from request_loops import effective_loop_states
         candidates = db.execute(
             "SELECT artifact_id,project_id,message_id,content,meta,created_at FROM artifacts "
-            "WHERE kind='loop_candidate' ORDER BY artifact_id DESC LIMIT 500").fetchall()
+            "WHERE artifact_id IN ("
+            "SELECT artifact_id FROM artifacts WHERE kind='loop_candidate' "
+            "ORDER BY artifact_id DESC LIMIT 500"
+            ") ORDER BY artifact_id DESC").fetchall()
         for candidate in effective_loop_states(db, candidates, eligible_only=True):
             if known(candidate["project_id"]) and candidate["artifact_id"] not in external_loops:
                 rows[f"loop:{candidate['artifact_id']}"] = dict(

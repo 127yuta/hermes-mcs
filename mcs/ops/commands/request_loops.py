@@ -183,24 +183,26 @@ def _loop_source_state(db, candidate_row, policy, bundles, sources):
     if not isinstance(origin, dict):
         origin = {}
     candidate_meta = loads_dict(r["meta"] or "{}") or {}
+    if (not policy or candidate_meta.get("invalidated")
+            or candidate_meta.get("policy_fingerprint") != policy):
+        cand["adoption_eligible"] = False
+        return cand, origin, False, None, {}
     key = (pid, r["message_id"])
     if key not in sources:
         sources[key] = db.execute(
             "SELECT content_hash,COALESCE(parent_id,message_id) root "
             "FROM messages WHERE project_id=? AND message_id=?", key).fetchone()
     source = sources[key]
-    root = source["root"] if source else None
+    if not source or origin.get("revision") != source["content_hash"]:
+        cand["adoption_eligible"] = False
+        return cand, origin, False, None, {}
+    root = source["root"]
     if root not in bundles:
         bundles[root] = semantic_store.thread_bundle(db, pid, root) if root else None
     bundle = bundles[root]
     candidate_fp = candidate_meta.get(
         "source_fingerprint", candidate_meta.get("fingerprint"))
-    current = bool(
-        source and bundle and not candidate_meta.get("invalidated")
-        and origin.get("revision") == source["content_hash"]
-        and candidate_fp == bundle["source_fingerprint"]
-        and policy
-        and candidate_meta.get("policy_fingerprint") == policy)
+    current = bool(bundle and candidate_fp == bundle["source_fingerprint"])
     members = {m["message_id"]: m for m in bundle["members"]} if current else {}
     cand["adoption_eligible"] = current and valid_origin_evidence(
         origin, members.get(r["message_id"]))

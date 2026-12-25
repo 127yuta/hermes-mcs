@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import functools
 import json
 from pathlib import Path
 import re
@@ -126,9 +127,15 @@ def load_fragments(directory):
             for p in sorted(directory.glob("*.json"))]
 
 
+@functools.lru_cache(maxsize=4)
+def _version_headings(text):
+    """版の見出しの一覧。4 MB を超える CHANGELOG を版ごとに走査し直さない。"""
+    return tuple(re.finditer(r"^## \[([^\]]+)\](.*)$", text, re.M))
+
+
 def section(text, release_version):
     version(release_version)
-    headings = list(re.finditer(r"^## \[([^\]]+)\].*$", text, re.M))
+    headings = _version_headings(text)
     matches = [(i, h) for i, h in enumerate(headings)
                if h.group(1) == release_version]
     if len(matches) != 1:
@@ -230,7 +237,7 @@ def release_body(text, release_version):
 
 
 def check_changelog(text):
-    headers = list(re.finditer(r"^## \[([^\]]+)\](.*)$", text, re.M))
+    headers = _version_headings(text)
     names = [h.group(1) for h in headers]
     if not names or names[0] != "Unreleased" or len(names) != len(set(names)):
         raise ValueError("Unreleasedが先頭に1個必要で、versionは重複できません")

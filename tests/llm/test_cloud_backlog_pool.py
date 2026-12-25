@@ -640,3 +640,58 @@ def test_no_backlog_worker_spawns_while_the_window_is_open_but_the_route_is_not(
         assert spawned == [True, True]            # patient-context children only
     finally:
         owner.close()
+
+
+def test_stored_message_pool_grows_by_trailing_min_while_context_pool_refills_immediately(tmp_path, monkeypatch):
+    import extract_llm
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(extract_llm.cloud_policy, "api_key", lambda *a: "synthetic-key")
+    monkeypatch.setattr(cloud_backlog_pool, "_backlog_open", lambda *a, **kw: True)
+    clock = [100.0]
+    mem = [8]
+    monkeypatch.setattr(cloud_backlog_pool.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(mem[0], limit))
+    spawned = []
+
+    class Child:
+        def __init__(self, command, **kw):
+            self.context = "--context-only" in command
+            self.alive = True
+            spawned.append(self.context)
+
+        def poll(self):
+            return None if self.alive else 0
+
+        def terminate(self):
+            self.alive = False
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    monkeypatch.setattr(cloud_backlog_pool.CloudBacklogPool, "_admits", lambda *a, **kw: True)
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 8,
+                         "routes": ["patient_context", "reextract"]},
+           "extract": {"patient_context": {"enabled": True}}}
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
+    try:
+        # Initial sample 8: context spawns 2 (hits SPAWN_PER_DECISION=2).
+        owner.sync(cfg)
+        assert spawned == [True, True]
+        # Dip to 0 and retire context children; recover to 8 within 300s.
+        clock[0] += 15.0
+        mem[0] = 0
+        for child in owner.children:
+            child.alive = False
+        owner.sync(cfg)
+        clock[0] += 15.0
+        mem[0] = 8
+        owner.sync(cfg)
+        # Context pool refills immediately on recovery, while stored-message pool stays at trailing min 0.
+        assert spawned == [True, True, True, True]
+        # After >300s past the 0 sample, stored-message pool grows again.
+        clock[0] += 305.0
+        owner.sync(cfg)
+        assert False in spawned
+    finally:
+        owner.close()

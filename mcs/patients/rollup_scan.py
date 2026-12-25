@@ -79,7 +79,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
             with rollup_source_pages._freshness_snapshot(db):
                 if (_dirty_project_snapshot(db, project_id, check_now, shared=shared,
                                             **({"deadline": deadline} if deadline is not None else {}))
-                        or (isinstance(cfg, dict) and not _config_current(db, project_id, cfg))):
+                        or (isinstance(cfg, dict) and not _config_current(db, project_id, cfg, shared=shared))):
                     dirty.add(project_id)
         except sqlite3.OperationalError as error:
             if not rollup_builder._invalid_sqlite_text(error):
@@ -265,22 +265,35 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
     return scan
 
 
-def _config_current(db, project_id, cfg):
+def _config_current(db, project_id, cfg, *, shared=None):
     rows = db.execute('SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND '
                       + inference.current_meta_pred('meta'), (rollup_builder.KIND, project_id)).fetchall()
     if len(rows) != 1:
         return False
     try:
-        content, meta = (strict_json(rows[0][key]) for key in ('content', 'meta'))
-        generated = content.get('generated_at')
+        meta = strict_json(rows[0]['meta'])
+        if not isinstance(meta, dict):
+            return False
         stamp = meta.get('generated_at')
-        return (isinstance(content, dict) and isinstance(meta, dict)
-                and inference.is_current(content)
-                and meta.get('config_generation') == config_generation(cfg)
-                and type(stamp) in (int, float) and math.isfinite(stamp)
+        if (type(stamp) not in (int, float) or not math.isfinite(stamp)
+                or not isinstance(meta.get('content_fingerprint'), str)):
+            return False
+        if shared is None:
+            expected_config = config_generation(cfg)
+        elif 'config_generation' not in shared:
+            expected_config = shared['config_generation'] = config_generation(cfg)
+        else:
+            expected_config = shared['config_generation']
+        if meta.get('config_generation') != expected_config:
+            return False
+        content = strict_json(rows[0]['content'])
+        if not isinstance(content, dict):
+            return False
+        generated = content.get('generated_at')
+        return (inference.is_current(content)
                 and type(generated) in (int, float) and 0 <= generated <= stamp
                 and meta.get('next_med_period_check') == content.get('_next_med_period_check')
-                and meta.get('content_fingerprint') == content_fingerprint(content))
+                and meta.get('content_fingerprint') == content_fingerprint(content, parsed=True))
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         return False
 

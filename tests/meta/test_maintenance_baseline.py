@@ -132,8 +132,9 @@ def test_collect_shape_flows_through_text_and_json(monkeypatch):
     """The assembled collect() report must survive both renderers."""
     import contextlib
     monkeypatch.setattr(baseline, "_test_files", lambda: [])
-    monkeypatch.setattr(baseline, "unused_candidates", lambda: {"total": 3, "unreferenced": 1, "test_only": 2})
-    monkeypatch.setattr(baseline, "test_inventory", lambda files=None: {
+    monkeypatch.setattr(baseline, "unused_candidates", lambda observe=None: {
+        "total": 3, "unreferenced": 1, "test_only": 2})
+    monkeypatch.setattr(baseline, "test_inventory", lambda files=None, inventory=None: {
         "files": 2, "items": 9, "unreadable": 0, "skip_marks": 0, "skipif_marks": 1, "xfail_marks": 0,
         "module_marked_files": 1, "importorskip_calls": 2, "runtime_skip_calls": 2, "runtime_xfail_calls": 0})
     monkeypatch.setattr(baseline, "durations", lambda top, test_files=None: {

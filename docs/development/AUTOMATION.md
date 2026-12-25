@@ -356,10 +356,9 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - レビューの次に「マージ可（merge-ready）」の段階を出します。表示するのは、選んだ PR の現在の head にある `merge-ready/<PR番号>` の結果です。
 - main へのマージでは、GitHub が `Fixes #番号` によって Issue を閉じて完了になります。`group/*` へのマージでは Issue が閉じないので、「グループへ統合済み」と表示します。
   このワークフローは Issue を閉じず、ラベルも付けません。
-- Issue・CI・AI の実行・レビューのイベントで起動し、そのイベントに関わる Issue だけを作り直します。GITHUB_TOKEN が起こしたイベントでは起動しないため、
+- Issue・CI・AI の実行・`Agent control` の完了（レビュー後は `PR review signal` → `Agent control` の完了経由）で起動し、そのイベントに関わる Issue だけを作り直します。`skipped` で終わった実行や `Agent control` の開始（`requested`）は空振りのため実行せず、待機列にも入りません。GITHUB_TOKEN が起こしたイベントでは起動しないため、
   10分おきの定期実行がすべての対象を作り直し、取りこぼしを補います。表示が最大10分ほど遅れることがあります。
-- 権限は Issue のコメントの書き込みだけです。PR のコードは取り出さず、main 側の `ci/` だけを使います。
-  ただしレビューで起動したときは、GitHub の仕様で PR 側の workflow 定義が動きます。PR がこの workflow を書き換えると、その定義が Issue のコメントの書き込み権限で動くので、`.github/` を含む PR は人が差分を見てマージします。
+- 権限は Issue のコメントの書き込みだけです。PR のコードは取り出さず、既定ブランチ側の定義と `ci/` だけを使います。
   表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## 停止スイッチ

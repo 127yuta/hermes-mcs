@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "意味解析パイプラインの artifacts 参照クエリで既存索引 idx_artifacts_lookup を確実に使うよう修正",
+  "summary": "ANALYZE（sqlite_stat1）未実行の台帳でも、意味解析の入力保持ダイジェスト・バンドル入力世代検索・進捗確認・患者ソース品質PASS取得の4クエリが患者全体の artifacts を走査せず既存の idx_artifacts_lookup 索引を使うようになり、大規模患者での処理遅延を抑えます。返却値・並び順・判定条件・スキーマ・候補指紋は一切変わりません。",
+  "upgrade": "追加操作は不要です。スキーマ・索引・候補指紋・保存済み結果の識別値は変更されないため、再解析や承認更新は発生しません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "semantic_due_selection._input_hold_digest、semantic_store._stored_bundle_input_generation、semantic_extraction.progress_for_message、semantic_usage_receipts.patient_source_pass_descriptor の4箇所で ORDER BY artifact_id を ORDER BY +artifact_id に変更し、SQLite クエリプランナによる idx_artifacts_project 誤選択を防いだ。",
+    "ANALYZE 未実行・実行済みの両条件で idx_artifacts_lookup が選択されることと、0件・1件・大量行で旧クエリと結果・順序が一致する契約テストを追加した。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_due_selection.py",
+    "mcs/semantic/semantic_store.py",
+    "mcs/semantic/semantic_extraction.py",
+    "mcs/semantic/semantic_usage_receipts.py",
+    "tests/semantic/test_semantic_index_plan.py"
+  ]
+}

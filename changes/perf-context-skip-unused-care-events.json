@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "ケアボードの患者コンテキスト表示で未使用のケア出来事集計を省略",
+  "summary": "ケアボードで患者を開いたときのコンテキスト読取り（context / context?side=1）で、表示に使われない care_events の組み立てを省略し、表示内容・順序・権限確認を変えずに応答負荷を下げます。合成の一時台帳（1患者・解析済み投稿80件）での実測では、SQL回数が 352回→152回（-56.8%、side=1 は 367回→167回・-54.5%）、SQLite 進捗ステップ数（100ステップ単位）が 1,376→578（-58.0%、side=1 は 1,592→794・-50.1%）に減少しました。",
+  "upgrade": "追加操作は不要です。既存の画面表示・権限範囲・返却JSONは変わりません。",
+  "details": [
+    "local_chat_view.read の context 分岐で、require_project と patient_channels.view_projects による権限確認後に load_config() を取得し、patient_context_view.evidence → background(ev, care=None) → role_order(..., None) を直接組み立てるよう変更。",
+    "care_events を呼ばずに allergies 先頭・固定カテゴリ順および返却JSON全フィールドの完全一致を検証するテストを追加。"
+  ],
+  "refs": [
+    "mcs/views/local_chat_view.py",
+    "tests/views/test_local_chat_context_no_care_events.py"
+  ]
+}

@@ -53,8 +53,8 @@ def pinned_ruff():
     return match.group(1)
 
 
-def unused_candidates():
-    found = find_unused_code.scan()
+def unused_candidates(observe=None):
+    found = find_unused_code.scan(observe=observe)
     unreferenced = [c for c in found if not c["test_references"]]
     test_only = [c for c in found if c["test_references"]]
     return {"total": len(found), "unreferenced": len(unreferenced), "test_only": len(test_only)}
@@ -67,51 +67,51 @@ def _test_files():
             if p.suffix == ".py" and p.is_file()]
 
 
-def test_inventory(files=None):
+def _mark_name(deco):
+    node = deco.func if isinstance(deco, ast.Call) else deco
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    parts.reverse()
+    return ".".join(parts)
+
+
+class TestInventory:
     """Static counts of the test suite: items, files and skip/xfail markers.
 
     Test items are counted by name in the AST (parametrized cases count once);
     the number is a stable baseline for comparisons, not a pytest collection.
     """
-    if files is None:
-        files = _test_files()
-    items = 0
-    unreadable = 0
-    markers = {"skip": 0, "skipif": 0, "xfail": 0}
+    __test__ = False
 
-    def mark_name(deco):
-        node = deco.func if isinstance(deco, ast.Call) else deco
-        parts = []
-        while isinstance(node, ast.Attribute):
-            parts.append(node.attr)
-            node = node.value
-        if isinstance(node, ast.Name):
-            parts.append(node.id)
-        parts.reverse()
-        return ".".join(parts)
+    def __init__(self):
+        self.seen = set()
+        self.items = self.unreadable = self.importorskip = self.module_marked = 0
+        self.markers = {"skip": 0, "skipif": 0, "xfail": 0}
+        self.runtime = {"skip": 0, "xfail": 0}
 
-    runtime = {"skip": 0, "xfail": 0}
-    importorskip = 0
-    module_marked = 0
-    for path in files:
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        except (SyntaxError, UnicodeDecodeError):
-            unreadable += 1
-            continue
+    def add(self, path, tree):
+        self.seen.add(path)
+        if tree is None:
+            self.unreadable += 1
+            return
+        markers, runtime = self.markers, self.runtime
         for stmt in tree.body:
             if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark"
                                                     for t in stmt.targets):
-                names = {mark_name(d) for d in ast.walk(stmt.value)
+                names = {_mark_name(d) for d in ast.walk(stmt.value)
                          if isinstance(d, (ast.Attribute, ast.Call, ast.Name))}
                 if any(name.rsplit(".", 1)[-1] in markers for name in names):
-                    module_marked += 1
-        for node in ast.walk(tree):
+                    self.module_marked += 1
+        for node in find_unused_code.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                items += 1
+                self.items += 1
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 for deco in node.decorator_list:
-                    name = mark_name(deco)
+                    name = _mark_name(deco)
                     leaf = name.rsplit(".", 1)[-1]
                     if leaf in markers and ("pytest" in name or name.startswith("mark")):
                         markers[leaf] += 1
@@ -131,17 +131,37 @@ def test_inventory(files=None):
                 if leaf in runtime and isinstance(func, ast.Attribute) and not marked:
                     runtime[leaf] += 1
                 if leaf == "importorskip" and isinstance(func, ast.Attribute):
-                    importorskip += 1
-    return {"files": sum(1 for p in files if p.name.startswith("test_")), "items": items,
-            "unreadable": unreadable,
-            # decorator marks declare a permanently or conditionally skipped test — the
-            # maintenance procedure's target; pytest.skip()/xfail() calls inside a test
-            # body are runtime guards and are reported apart. Module-level skips — a
-            # pytestmark assignment mentioning a skip/xfail mark and pytest.importorskip —
-            # skip the file as a whole, so they count toward the permanent-skip review.
-            "skip_marks": markers["skip"], "skipif_marks": markers["skipif"], "xfail_marks": markers["xfail"],
-            "module_marked_files": module_marked, "importorskip_calls": importorskip,
-            "runtime_skip_calls": runtime["skip"], "runtime_xfail_calls": runtime["xfail"]}
+                    self.importorskip += 1
+
+    def report(self, files):
+        for path in files:
+            if path not in self.seen:
+                self.add(path, _parse(path))
+        return {"files": sum(1 for p in files if p.name.startswith("test_")), "items": self.items,
+                "unreadable": self.unreadable,
+                # decorator marks declare a permanently or conditionally skipped test — the
+                # maintenance procedure's target; pytest.skip()/xfail() calls inside a test
+                # body are runtime guards and are reported apart. Module-level skips — a
+                # pytestmark assignment mentioning a skip/xfail mark and pytest.importorskip —
+                # skip the file as a whole, so they count toward the permanent-skip review.
+                "skip_marks": self.markers["skip"], "skipif_marks": self.markers["skipif"], "xfail_marks": self.markers["xfail"],
+                "module_marked_files": self.module_marked, "importorskip_calls": self.importorskip,
+                "runtime_skip_calls": self.runtime["skip"], "runtime_xfail_calls": self.runtime["xfail"]}
+
+
+def _parse(path):
+    try:
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (SyntaxError, UnicodeDecodeError):
+        return None
+
+
+def test_inventory(files=None, inventory=None):
+    """Counts for ``files``; an ``inventory`` already filled by the unused-code scan is not parsed again."""
+    if files is None:
+        files = _test_files()
+    with find_unused_code.gc_paused():
+        return (inventory or TestInventory()).report(files)
 
 
 def durations(top, test_files=None):
@@ -282,14 +302,28 @@ def checks():
 
 
 def collect(top, with_checks):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # The lanes are separate processes; start them first so the scan runs while they do.
+        lanes = pool.submit(checks) if with_checks else None
+        report = _static_report(top)
+        if lanes:
+            report["checks"] = lanes.result()
+    return report
+
+
+def _static_report(top):
     files = _test_files()
-    report = {"unused_candidates": unused_candidates(),
-              "tests": test_inventory(files),
+    wanted, inventory = set(files), TestInventory()
+
+    def observe(path, tree):
+        if path in wanted:
+            inventory.add(path, tree)
+
+    report = {"unused_candidates": unused_candidates(observe),
+              "tests": test_inventory(files, inventory),
               "durations": durations(top, files),
               "largest_files": largest_files(top),
               "test_hotspots": test_hotspots(top, files)}
-    if with_checks:
-        report["checks"] = checks()
     return report
 
 

@@ -336,6 +336,38 @@ def test_mine_gates_requires_test_definitions_instead_of_text(monkeypatch, tmp_p
     assert mg.test_names() == {"test_synthetic_real", "test_synthetic_method"}
 
 
+def test_mine_gates_wanted_filters_without_false_positives(monkeypatch, tmp_path):
+    mg = _load("ci_mine_wanted", "ci/mine_gates.py")
+    (tmp_path / "test_decoy.py").write_text(
+        '# def test_only_comment(): pass\n'
+        'msg = "test_only_string"\n')
+    (tmp_path / "test_real.py").write_text(
+        "async def test_async_hit(): pass\n"
+        "class TestBox:\n"
+        "    def test_method_hit(self): pass\n")
+    monkeypatch.setattr(mg, "TESTS", tmp_path)
+    assert mg.test_names(set()) == set()
+    wanted = {"test_only_comment", "test_only_string", "test_async_hit", "test_method_hit", "test_absent"}
+    assert mg.test_names(wanted) == {"test_async_hit", "test_method_hit"}
+
+
+def test_mine_gates_handles_null_manifest_entry(monkeypatch, tmp_path):
+    mg = _load("ci_mine_null_entry", "ci/mine_gates.py")
+    rec = tmp_path / "records"
+    rec.mkdir()
+    (rec / "rec.md").write_text("FIX-NULL1")
+    manifest = tmp_path / "gates-coverage.json"
+    manifest.write_text('{"incidents": {"FIX-NULL1": null}}')
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    monkeypatch.setattr(mg, "RECORDS", rec)
+    monkeypatch.setattr(mg, "MANIFEST", manifest)
+    monkeypatch.setattr(mg, "TESTS", tests_dir)
+    monkeypatch.setattr(mg, "gate_registry", lambda: set())
+    monkeypatch.setattr(mg.sys, "argv", ["mine_gates.py", "--check"])
+    assert mg.main() == 1
+
+
 @pytest.mark.parametrize(("relative", "source", "allowed"), [
     ("mcs_discord/cards.py", "def make():\n import discord\n return discord.ui.View()\n", True),
     ("mcs_discord/cards.py", "def make():\n import discord\n return discord.Embed(description='synthetic')\n", True),
@@ -621,3 +653,17 @@ def test_split_provisioning_permission_stays_inside_three_moved_functions(monkey
     with path.open('a') as out:
         out.write('def unrelated():\n return "SLACK_BOT_TOKEN"\n')
     assert gates.gate_no_direct_platform_api()
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ('# comment\n"""First sentence. Second."""\nx = 1\n', "First sentence. Second."),
+    ("'''Single-quoted doc.'''\nx = 1\n", "Single-quoted doc."),
+    ('"""Part A """ "Part B."\nx = 1\n', "Part A Part B."),
+    ('"""Inline.""" ; x = 1\n', "Inline."),
+    ('x = 1\n"""Not a docstring."""\n', ""),
+])
+def test_update_readme_mod_docline_fast_path_matches_ast(tmp_path, source, expected):
+    ur = _load("dev_update_readme_docline", "scripts/development/update_readme.py")
+    path = tmp_path / "sample.py"
+    path.write_text(source, encoding="utf-8")
+    assert ur._mod_docline(path) == expected

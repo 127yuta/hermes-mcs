@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "患者ロールアップのページ抽出読取りを1回のクエリに統合",
+  "summary": "患者ロールアップ構築時の出力や動作を変えずに、各ページで抽出本文と artifact ID を1回の SQL クエリでまとめて取得するようにしました。合成台帳での計測では、投稿128件で SQLite ステップ数が 6,002 から 3,977（SQL 回数 36→34）、投稿512件で 46,655 から 15,001（SQL 回数 54→46）に減少しました。",
+  "upgrade": "追加操作は不要です。既定値・出力形式・意味解析の解釈は変わりません。",
+  "details": [
+    "ページ内の重複を除いた message_id 集合から messages・artifacts へ順に結合して抽出本文と artifact_id を一度に取得する内部関数を追加した。",
+    "_rollup_source_pages の通常経路で同一スナップショット上の2重クエリを廃止した。既存の _current_extraction_page と _clinical_artifact_refs の引数・戻り値は維持している。"
+  ],
+  "refs": [
+    "mcs/patients/rollup_source_pages.py"
+  ],
+  "meaning_contract": "unchanged"
+}
