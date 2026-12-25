@@ -50,25 +50,23 @@ def changed_paths(repo: Path, sha: str, *, base: str | None, head: str | None = 
             branch = _sha(head)
             if not branch or not start:
                 raise ValueError("invalid PR parent identifiers")
-            # rev-list hides parents at shallow boundaries. Check the recorded
-            # parent list first, then require both parents to be reachable.
+            # rev-list hides parents at shallow boundaries. Check the recorded parent list first,
+            # then require the PR head as the second parent. The event's base.sha can be stale when
+            # the base branch moved, while the first parent is the base commit in this exact merge.
+            # Compare with that parent, whether it is the current base or a stacked PR's virtual merge.
             parents = _commit_parents(repo, target)
             if len(parents) != 2 or parents[1] != branch.encode("ascii"):
                 raise ValueError("candidate is not the expected PR merge")
-            # A stacked PR can merge into the lower PR's virtual merge rather than its branch tip.
-            # That first parent is available at fetch depth 2 and names the base as its own head parent.
-            first = parents[0]
-            if first != start.encode("ascii"):
-                lower = _commit_parents(repo, first)
-                if len(lower) != 2 or lower[1] != start.encode("ascii"):
-                    raise ValueError("candidate is not the expected PR merge")
+            comparison = parents[0].decode("ascii")
             _git(repo, "merge-base", "--is-ancestor", branch, target)
-        elif not start:
-            return None
-        # A newer run can supersede intermediate pushes. Never substitute HEAD^
-        # for a missing or unrelated last successful base.
-        _git(repo, "merge-base", "--is-ancestor", start, target)
+        else:
+            if not start:
+                return None
+            comparison = start
+            # A newer run can supersede intermediate pushes. Never substitute HEAD^
+            # for a missing or unrelated last successful base.
+            _git(repo, "merge-base", "--is-ancestor", start, target)
         return _paths(_git(repo, "diff", "--no-renames", "--name-only", "-z", "--no-ext-diff",
-                           "--no-textconv", "--ignore-submodules=none", start, target, "--"))
+                           "--no-textconv", "--ignore-submodules=none", comparison, target, "--"))
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None

@@ -105,7 +105,7 @@ class ChangedPathsTest(unittest.TestCase):
         branch = self.snapshot(["example.md"], base)
         candidate = self.snapshot([], base, branch)
         for first, second in ((branch, base), ("HEAD", branch), (base, ""), (None, branch),
-                              (base, "b" * 40), ("a" * 40, branch)):
+                              (base, "b" * 40)):
             with self.subTest(base=first, head=second), self.assertRaises(ValueError):
                 diff.changed_paths(self.repo, candidate, base=first, head=second)
         for parents in ((), (base,), (base, branch, candidate)):
@@ -120,6 +120,17 @@ class ChangedPathsTest(unittest.TestCase):
         branch = self.snapshot(["mcs/core/trunk.py", "README.md", "docs/guide.md"], base)
         candidate = self.snapshot(["mcs/core/trunk.py", "README.md", "docs/guide.md"], virtual_base, branch)
         self.assertEqual(["docs/guide.md"], diff.changed_paths(self.repo, candidate, base=base, head=branch))
+
+    def test_pr_uses_the_merge_first_parent_when_the_event_base_is_stale(self):
+        trunk = self.snapshot(["mcs/core/trunk.py"])
+        stale = self.snapshot(["mcs/core/trunk.py", "README.md"], trunk)
+        moved = self.snapshot(["mcs/core/trunk.py", "mcs/core/next.py", "README.md"], stale)
+        branch = self.snapshot(["mcs/core/trunk.py", "README.md", "docs/guide.md"], stale)
+        candidate = self.snapshot(["mcs/core/trunk.py", "mcs/core/next.py", "README.md", "docs/guide.md"],
+                                  moved, branch)
+        shallow = self.repo / ".git/shallow"
+        shallow.write_text(f"{moved}\n{branch}\n")
+        self.assertEqual(["docs/guide.md"], diff.changed_paths(self.repo, candidate, base=stale, head=branch))
 
     def test_malformed_or_failed_diff_cannot_be_read_as_an_empty_diff(self):
         sha = "a" * 40
