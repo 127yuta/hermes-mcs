@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "期間予定チェックのデータベース読取りを一括化",
+  "summary": "期間をまとめて確かめる予定チェック（homecare_checks.run）の判定結果や表示内容を変えずに、職員予定・会議・患者不在・稼働目安・患者希望・定期系列の読取りを一括取得へまとめ、SQL実行回数を大幅に削減しました。",
+  "upgrade": "追加操作は不要です。既定値や出力形式は変わりません。",
+  "details": [
+    "深夜跨ぎ予定の翌日照合を維持するため、職員予定と会議は対象期間に翌日1日を加えた範囲（[start, end + 1日]）を一括取得する。",
+    "日別訪問件数（planned_count）は対象患者フィルタ前の全予定訪問からメモリ上で集計し、フィルタ指定時も職員の全予定件数を維持する。",
+    "定期系列の未生成日判定（pending_dates）は例外日・cancelled を含む既存訪問・移動済み訪問（version が 2 以上の visit.create 監査記録）を一括取得し、従来の単発判定と厳密に一致させる。",
+    "合成1ヶ月データ（職員10名・患者40名・訪問200件規模）で、homecare_checks.run の SQL 実行回数が全体で 1,451回→43回（-97.0%）、SQLite ステップ数が 48,012→20,073（-58.2%）に減少した。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_checks.py",
+    "mcs/homecare/core/homecare_availability.py",
+    "mcs/homecare/core/homecare_preferences.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/homecare/core/homecare_series.py"
+  ]
+}

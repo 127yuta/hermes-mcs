@@ -178,7 +178,7 @@ def _blocks(event, begin, end):
     return begin < finish and start < end
 
 
-def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):
+def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None, *, events_by_staff_day=None):
     """Blocking staff events that overlap a planned visit; untimed visits conflict with any blocking event that day."""
     if staff_id is None:
         return []
@@ -186,8 +186,11 @@ def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):
     finish = start + (minutes or DEFAULT_VISIT_MINUTES) if start_time else 1440
     conflicts = []
     for date, begin, end in _daily_spans(day, start, finish):
-        rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
-                          (staff_id, date))
+        if events_by_staff_day is None:
+            rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
+                              (staff_id, date))
+        else:
+            rows = events_by_staff_day.get((staff_id, date), ())
         conflicts.extend(dict(row) for row in rows if row["kind"] in registry.unavailable_events and _blocks(row, begin, end))
     return conflicts
 
@@ -411,13 +414,15 @@ def _meeting_span(meeting):
             _minutes_of(meeting["end_time"]) + meeting["travel_after"])
 
 
-def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUTES):
+def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUTES, *, meetings_by_staff_day=None):
     """Meetings that block this slot, with the same provisional duration as the availability search."""
     import homecare_meetings as meetings
     start = _minutes_of(start_time)
     conflicts = []
     for date, left, right in _daily_spans(day, start, start + minutes):
-        for meeting in meetings.staff_busy_rows(db, staff_id, date):
+        rows = (meetings.staff_busy_rows(db, staff_id, date)
+                if meetings_by_staff_day is None else meetings_by_staff_day.get((staff_id, date), ()))
+        for meeting in rows:
             begin, end = _meeting_span(meeting)
             if left < end and begin < right:
                 conflicts.append(meeting)
