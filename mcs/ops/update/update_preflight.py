@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -470,6 +471,85 @@ def _provider_rollback_preflight(target: str | object) -> bool | None:
                                          changing=mcs_util.provider_read_interrupted(error)) from error
 
 
+def _check_ignore_matches(checkout: str, paths: list[str], *, deadline=None) -> set[str] | None:
+    """Return paths ignored in checkout, or None when Git cannot decide."""
+    try:
+        r = _run_with_lifetime(
+            ["/usr/bin/git", "-C", checkout, "check-ignore", "-z", "--stdin",
+             "--no-index"],
+            input="\0".join(paths), capture_output=True, text=True,
+            timeout=update_discovery.LOCAL_TIMEOUT_S,
+            env=_release_git_environment(),
+            **({} if deadline is None else {"deadline": deadline}))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode == 0:
+        return {name for name in r.stdout.split("\0") if name}
+    if r.returncode == 1:
+        return set()
+    return None
+
+
+def _target_ignore_matches(entries: list, paths: list[str], *, deadline=None) -> set[str] | None:
+    """Evaluate the target tree's tracked .gitignore files without checking out the candidate."""
+    ignore_entries = [(bsha, path) for mode, otype, bsha, path in entries
+                      if otype == "blob" and mode in ("100644", "100755")
+                      and path.rsplit("/", 1)[-1] == ".gitignore" and _safe_relpath(path)]
+    if not ignore_entries:
+        return set()
+    tmp = tempfile.mkdtemp(prefix="mcs_target_ignore_")
+    try:
+        init = _run_with_lifetime(
+            ["/usr/bin/git", "-C", tmp, "init", "-q"],
+            capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
+            env=_release_git_environment(),
+            **({} if deadline is None else {"deadline": deadline}))
+        if init.returncode != 0:
+            return None
+        for bsha, path in ignore_entries:
+            if deadline is not None:
+                _bounded_timeout(None, deadline)
+            blob = _run_with_lifetime(
+                ["/usr/bin/git", "-C", REPO, "cat-file", "blob", bsha],
+                capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
+                env=_release_git_environment(),
+                **({} if deadline is None else {"deadline": deadline}))
+            if blob.returncode != 0:
+                return None
+            dst = os.path.join(tmp, *path.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as f:
+                f.write(blob.stdout)
+        return _check_ignore_matches(tmp, paths, **({} if deadline is None else {"deadline": deadline}))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _ignored_transition_collision(path: str) -> bool:
+    """True when a newly tracked ignored path or an unsafe ancestor already exists."""
+    current = REPO
+    parts = path.split("/")
+    for part in parts[:-1]:
+        current = os.path.join(current, part)
+        try:
+            mode = os.lstat(current).st_mode
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+            return True
+    try:
+        os.lstat(os.path.join(current, parts[-1]))
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installed_schema=None, expected_target_schema=None) -> tuple[list[str], list]:
     """Inspect fixed target objects without importing any candidate code."""
     errors: list[str] = []
@@ -495,30 +575,34 @@ def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installe
                for p in norm_protected):
             errors.append(f"protected_path: {path}")
     # Rule-based ignored-path check (S16): the tag must not track
-    # anything the repo's own ignore rules would cover.
+    # anything the target tree's own ignore rules would cover.  A path
+    # ignored only by the old checkout may become tracked when the target
+    # deliberately unignores it, but only when no private file would be
+    # overwritten in this checkout.
+    current_ignored = set()
+    target_ignored = set()
     if paths:
-        try:
-            r = _run_with_lifetime(
-                ["/usr/bin/git", "-C", REPO, "check-ignore", "-z", "--stdin",
-                 "--no-index"],
-                input="\0".join(paths), capture_output=True, text=True,
-                timeout=update_discovery.LOCAL_TIMEOUT_S,
-                env=_release_git_environment(),
-                **({} if deadline is None else {"deadline": deadline}))
-        except (OSError, subprocess.TimeoutExpired):
+        current_ignored = _check_ignore_matches(REPO, paths, **({} if deadline is None else {"deadline": deadline}))
+        target_ignored = _target_ignore_matches(entries, paths, **({} if deadline is None else {"deadline": deadline}))
+        if current_ignored is None or target_ignored is None:
             errors.append("check_ignore_failed")
-        else:
-            if r.returncode == 0:
-                errors.extend(f"ignored_path_tracked: {name}"
-                              for name in r.stdout.split("\0") if name)
-            elif r.returncode > 1:
-                errors.append("check_ignore_failed")
-    # untracked collision: merge would refuse, but name the files first
+        errors.extend(f"ignored_path_tracked: {name}"
+                      for name in sorted(target_ignored or ()))
+    # untracked collision: merge would refuse, but name the files first.
+    # Ignored paths are absent from ls-files --exclude-standard, so exact
+    # ignored-to-tracked transitions need a filesystem existence check.
     untracked = set(_git_out(
         ["ls-files", "--others", "--exclude-standard", "-z"], **({} if deadline is None else {"deadline": deadline})).split("\0"))
     diff = set(_git_out(
         ["diff", "--name-only", "-z", "HEAD", tag], **({} if deadline is None else {"deadline": deadline})).split("\0"))
-    clash = (untracked & diff) - {""}
+    hidden_clash = set()
+    transition_candidates = (current_ignored or set()) & diff
+    if transition_candidates:
+        tracked = set(_git_out(["ls-files", "-z"], **({} if deadline is None else {"deadline": deadline})).split("\0"))
+        for path in transition_candidates - tracked:
+            if _safe_relpath(path) and _ignored_transition_collision(path):
+                hidden_clash.add(path)
+    clash = ((untracked | hidden_clash) & diff) - {""}
     if clash:
         errors.append("untracked_collision: " + ",".join(sorted(clash)[:10]))
     # fast-forward feasibility + ancestry must be provable BEFORE the
