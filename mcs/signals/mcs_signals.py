@@ -403,6 +403,31 @@ def _parse_derive_fingerprint(data_fingerprint):
     }
 
 
+def _read_epochs(db) -> list:
+    """Read [source_epoch, analysis_epoch, source_invalid, analysis_invalid] from semantic_sched."""
+    epochs = [0, 0, False, False]
+    row = db.execute(
+        "SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
+        "AND project_id=0 AND message_id=0").fetchone()
+    if row is not None:
+        payload = loads_dict(row[0])
+        if isinstance(payload, dict):
+            epochs = [
+                payload.get("source_epoch") if type(payload.get("source_epoch")) is int else 0,
+                payload.get("analysis_epoch") if type(payload.get("analysis_epoch")) is int else 0,
+                payload.get("source_epoch_invalid") is True,
+                payload.get("analysis_epoch_invalid") is True,
+            ]
+    return epochs
+
+
+def _valid_epochs(value) -> bool:
+    return (isinstance(value, list) and len(value) == 4
+            and type(value[0]) is int and type(value[1]) is int
+            and type(value[2]) is bool and type(value[3]) is bool
+            and value[0] >= 0 and value[1] >= 0)
+
+
 def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
     """Capture conservative input watermarks for patient-scoped incremental evaluation."""
     parsed = _parse_derive_fingerprint(data_fingerprint)
@@ -440,13 +465,7 @@ def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
             "SELECT COUNT(*), COALESCE(MAX(request_id), 0), COALESCE(SUM(revision), 0), "
             "COALESCE(MAX(updated_at), 0) FROM requests").fetchone()
         requests_fp = [req_row[0], req_row[1], req_row[2] or 0, req_row[3]]
-
-        epochs = None
-        erow = db.execute(
-            "SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
-            "AND project_id=0 AND message_id=0").fetchone()
-        if erow is not None:
-            epochs = erow[0]
+        epochs = _read_epochs(db)
 
     p_hash = hashlib.sha256()
     patient_count = 0
@@ -465,6 +484,10 @@ def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
         fetch_job_kinds.SOURCE_GAP_JOB_KINDS).fetchone()
     gap_jobs = [gap_row[0], gap_row[1], gap_row[2]]
 
+    rollup_max_id = db.execute(
+        "SELECT COALESCE(MAX(artifact_id), 0) FROM artifacts WHERE kind='patient_rollup'"
+    ).fetchone()[0]
+
     return {
         "v": 1,
         "msg": msg_pair,
@@ -474,6 +497,7 @@ def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
         "requests": requests_fp,
         "patients": [patient_count, p_hash.hexdigest()],
         "epochs": epochs,
+        "rollup_max_id": rollup_max_id,
         "gap_jobs": gap_jobs,
         "settings": settings_digest,
         "thresholds": hashlib.sha256(
@@ -492,13 +516,27 @@ def _incremental_scope(db, prev_wm, curr_wm):
     """Return sorted changed project_ids if incremental evaluation is provably safe, else None."""
     if not isinstance(prev_wm, dict) or prev_wm.get("v") != 1:
         return None
-    for key in ("global_arts", "requests", "patients", "epochs", "gap_jobs",
+    for key in ("global_arts", "requests", "patients", "gap_jobs",
                 "settings", "thresholds"):
         if prev_wm.get(key) != curr_wm.get(key):
             return None
     for key in ("msg", "rev", "fact"):
         if not _valid_pair(prev_wm.get(key)) or not _valid_pair(curr_wm.get(key)):
             return None
+    prev_epochs = prev_wm.get("epochs")
+    curr_epochs = curr_wm.get("epochs")
+    if not _valid_epochs(prev_epochs) or not _valid_epochs(curr_epochs):
+        return None
+    # source_epoch or any epoch-invalid flag change may have rewritten or
+    # invalidated existing artifacts in place -> fall back to full evaluation.
+    if (prev_epochs[0] != curr_epochs[0]
+            or prev_epochs[2] != curr_epochs[2]
+            or prev_epochs[3] != curr_epochs[3]
+            or curr_epochs[2] or curr_epochs[3]):
+        return None
+    delta_ae = curr_epochs[1] - prev_epochs[1]
+    if delta_ae < 0:
+        return None
 
     changed = set()
 
@@ -538,6 +576,7 @@ def _incremental_scope(db, prev_wm, curr_wm):
                 return None
             changed.add(pid)
 
+    added_fact_units = set()
     old_c, old_max = prev_wm["fact"]
     new_c, new_max = curr_wm["fact"]
     if new_c < old_c or new_max < old_max:
@@ -548,19 +587,44 @@ def _incremental_scope(db, prev_wm, curr_wm):
     else:
         p_marks = ",".join("?" * len(_PATIENT_ARTIFACT_KINDS))
         rows = db.execute(
-            f"SELECT a.project_id, m.project_id FROM artifacts a "
-            f"LEFT JOIN messages m ON m.message_id=a.message_id "
+            f"SELECT a.artifact_id, a.kind, a.project_id, m.project_id, a.message_id "
+            f"FROM artifacts a LEFT JOIN messages m ON m.message_id=a.message_id "
             f"WHERE a.artifact_id > ? AND a.kind IN ({p_marks})",
             (old_max, *_PATIENT_ARTIFACT_KINDS)).fetchall()
         if old_c + len(rows) != new_c:
             return None
-        for apid, mpid in rows:
+        for aid, kind, apid, mpid, mid in rows:
             if apid is None and mpid is None:
                 return None
             if type(apid) is int:
                 changed.add(apid)
             if type(mpid) is int:
                 changed.add(mpid)
+            group = ("semantic" if kind in ("semantic_facts_v4", "canonical_projection")
+                     else kind)
+            added_fact_units.add((group, mid if mid is not None else ("art", aid)))
+
+    # analysis_epoch is bumped by routine append-only extraction/publication
+    # (1 per message extraction/publication) and patient_rollup rebuilds, as well
+    # as by unsafe in-place rewrites/invalidations (e.g. intervention reconcile).
+    # Accept analysis_epoch increments only when at least one new patient fact
+    # artifact was appended and every increment is accounted for by newly
+    # appended fact units + newly appended patient_rollups.
+    if delta_ae > 0:
+        if not added_fact_units:
+            return None
+        prev_rmax = prev_wm.get("rollup_max_id")
+        curr_rmax = curr_wm.get("rollup_max_id")
+        if type(prev_rmax) is not int or type(curr_rmax) is not int or prev_rmax < 0 or curr_rmax < 0:
+            return None
+        if curr_rmax > prev_rmax:
+            added_rollups = db.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE artifact_id > ? AND kind='patient_rollup'",
+                (prev_rmax,)).fetchone()[0]
+        else:
+            added_rollups = 0
+        if delta_ae > len(added_fact_units) + added_rollups:
+            return None
 
     patient_count = curr_wm["patients"][0]
     if not changed or patient_count <= 1:

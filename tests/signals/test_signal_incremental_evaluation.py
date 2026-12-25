@@ -240,3 +240,113 @@ def test_short_deadline_mid_incremental_recovers_via_full_on_next_tick(led):
     assert "scoped_projects" not in recovered
     assert set(recovered["detectors_ran"]) == ALL
     assert _states(led.db)["rx_request_visibility:2:50"] == "open"
+
+
+def _init_semantic_sched(db, now):
+    db.execute(
+        "INSERT OR REPLACE INTO fetch_jobs"
+        "(kind, project_id, message_id, payload, state, next_try, created_at, updated_at) "
+        "VALUES('semantic_sched', 0, 0, ?, 'done', 0, ?, ?)",
+        (json.dumps({"source_epoch": 0, "analysis_epoch": 0}), now, now),
+    )
+    db.commit()
+
+
+def test_extract_run_pending_with_initialized_semantic_sched_uses_incremental_and_matches_full(
+    led, tmp_path
+):
+    import extract
+    from ledger import Ledger
+
+    t0 = _jst(2026, 9, 21, 12, 0)
+    t1 = _jst(2026, 9, 21, 12, 5)
+    full_led = Ledger(str(tmp_path / "full_sched.db"))
+    try:
+        for lg in (led, full_led):
+            _seed_patients(lg.db, count=5)
+            _init_semantic_sched(lg.db, t0)
+            _msg(lg.db, 10, pid=1, ts=t0 - 5 * DAY, chash="h10", body="経過観察中です。")
+            _extract_doc(lg.db, 10, "h10", requests=[_req_item("医師", "フロセミド処方")])
+            lg.db.commit()
+            extract.run_pending(lg)
+            _scheduled(lg, t0)
+
+        # Add one new message for patient 3 and run the real rule extractor
+        for lg in (led, full_led):
+            _msg(
+                lg.db, 30, pid=3, ts=t1 - 60, chash="h30",
+                body="処方期間は9/1-9/25の予定です。飲み忘れがあります。",
+            )
+            lg.db.commit()
+            out = extract.run_pending(lg)
+            assert out["done"] == 1
+            assert out["pids"] == [3]
+
+        # Confirm analysis_epoch was actually incremented by extract.run_pending()
+        sched = json.loads(led.db.execute(
+            "SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
+            "AND project_id=0 AND message_id=0"
+        ).fetchone()[0])
+        assert sched["analysis_epoch"] >= 1
+
+        inc_res = _scheduled(led, t1)
+        full_res = mcs_signals.evaluate(full_led, {}, now=t1)
+
+        assert inc_res["input_changed"] is True
+        assert inc_res["scoped_projects"] == 1
+        assert set(inc_res["detectors_ran"]) == ALL
+        assert inc_res["open"] == full_res["open"]
+        assert _normalized_states(led.db) == _normalized_states(full_led.db)
+        assert signal_list_stats.current_open_counts(
+            led.db, {}, mcs_signals.complete_eval_at(led.db)
+        ) == signal_list_stats.current_open_counts(
+            full_led.db, {}, mcs_signals.complete_eval_at(full_led.db)
+        )
+    finally:
+        full_led.close()
+
+
+def test_inplace_rewrite_and_unaccounted_epoch_bumps_fall_back_to_full(led):
+    import extract
+
+    t0 = _jst(2026, 9, 21, 12, 0)
+    _seed_patients(led.db, count=5)
+    _init_semantic_sched(led.db, t0)
+    _msg(led.db, 10, pid=1, ts=t0 - DAY, chash="h10", body="処方は9/1-9/25です。")
+    led.db.commit()
+    extract.run_pending(led)
+    _scheduled(led, t0)
+
+    # 1. Pure in-place rewrite of an existing extract_v1 row + analysis_epoch bump -> full fallback
+    with led.db:
+        led.db.execute(
+            "UPDATE artifacts SET content=json_set(content,'$.med_periods',json('[]')) "
+            "WHERE kind='extract_v1' AND message_id=10"
+        )
+        led.bump_inference_analysis_epoch_tx(1)
+    r1 = _scheduled(led, t0 + 60)
+    assert r1["input_changed"] is True
+    assert "scoped_projects" not in r1
+
+    # 2. Normal append + an extra unaccounted analysis_epoch bump in same tick -> full fallback
+    _msg(led.db, 20, pid=2, ts=t0 + 90, chash="h20", body="経過良好です。")
+    led.db.commit()
+    extract.run_pending(led)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        led.bump_inference_analysis_epoch_tx(1)
+    r2 = _scheduled(led, t0 + 120)
+    assert r2["input_changed"] is True
+    assert "scoped_projects" not in r2
+
+    # 3. source_epoch bump -> full fallback
+    _msg(led.db, 40, pid=4, ts=t0 + 210, chash="h40", body="経過良好です。")
+    led.db.commit()
+    extract.run_pending(led)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        led.bump_inference_source_epoch_tx()
+    r3 = _scheduled(led, t0 + 240)
+    assert r3["input_changed"] is True
+    assert "scoped_projects" not in r3
+
