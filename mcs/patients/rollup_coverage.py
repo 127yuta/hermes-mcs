@@ -76,16 +76,22 @@ def _completion_valid_until(db, project_id, now, content):
     return min(bounds)
 
 
-def _content_identity(content):
-    normalized = strict_json(json.dumps(content, ensure_ascii=False, allow_nan=False))
-    normalized.pop('generated_at', None)
+def _content_identity(content, *, parsed=False):
+    if parsed:
+        if not isinstance(content, dict):
+            raise TypeError('rollup_content_not_dict')
+        normalized = ({k: v for k, v in content.items() if k != 'generated_at'}
+                      if 'generated_at' in content else content)
+    else:
+        normalized = strict_json(json.dumps(content, ensure_ascii=False, allow_nan=False))
+        normalized.pop('generated_at', None)
     # JSON strings distinguish boolean/integer/float values and reject NaN.
     return json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
-def content_fingerprint(content):
+def content_fingerprint(content, *, parsed=False):
     """The stored ``content_fingerprint``: SHA-256 of the content identity."""
-    return hashlib.sha256(_content_identity(content).encode()).hexdigest()
+    return hashlib.sha256(_content_identity(content, parsed=parsed).encode()).hexdigest()
 
 
 def completion_coverage(db, project_id: int, cfg) -> dict:
@@ -132,7 +138,7 @@ def _completion_coverage_snapshot(db, project_id, cfg, config):
     expected = build_rollup(db, project_id, cfg=cfg)
     valid_until = _completion_valid_until(db, project_id, started, expected)
     if (meta.get('next_med_period_check') != expected.get('_next_med_period_check')
-            or _content_identity(saved) != _content_identity(expected)):
+            or _content_identity(saved, parsed=True) != _content_identity(expected)):
         return {**result, 'status': 'stale'}
     ended = rollup_source_pages.time.time()
     after = _inference_coverage_snapshot(db, project_id, now=ended)
