@@ -15,12 +15,14 @@ WORKFLOW = ROOT / ".github/workflows/ci.yml"
 # full), hygiene_base.py resolves GitHub PRs (offline uses origin/main),
 # and ci_gate.py judges the needed jobs' results, for which the local
 # runner's own pass/fail per job is the verdict, and the merge-gate request
-# (GitHub-only: it dispatches agent-control.yml for the head under test)
+# (GitHub-only: it dispatches agent-control.yml for the head under test).
+# Only a disposable macOS runner may set up a RAM volume.
 SETUP = re.compile(
     r"^(pip install|python3? -m pip install|python -m pip install|uv |cd hermes-agent$|#"
     r"|python3 ci/ci_scope\.py$|python3 ci/ci_gate\.py (lint-test|macos)$"
     r'|python3 ci/hygiene_base\.py >> "\$GITHUB_OUTPUT"$'
     r'|python3 ci/published_release\.py >> "\$GITHUB_OUTPUT"$'
+    r"|bash scripts/development/macos_ram_disk\.sh$"
     r"|gh workflow run agent-control\.yml )")
 
 
@@ -79,6 +81,16 @@ def test_runner_contains_every_ci_run_line():
         for line in lines:
             if line and not SETUP.match(line):
                 assert _norm(line) in _norm(body), f"{job}: ci.yml line missing: {line}"
+
+
+def test_disposable_ram_volume_is_only_set_up_before_hosted_macos_tests():
+    setup = "bash scripts/development/macos_ram_disk.sh"
+    jobs = _ci_jobs()
+    assert [job for job, lines in jobs.items() for line in lines if line == setup] == ["pytest-macos"]
+    lines = jobs["pytest-macos"]
+    assert lines.index(setup) < next(i for i, line in enumerate(lines)
+                                     if line.startswith("python3 ci/run_pytest_groups.py macos "))
+    assert "macos_ram_disk.sh" not in RUNNER.read_text()
 
 
 def test_runner_reads_pins_from_workflow_and_never_claims_ci_passed():
