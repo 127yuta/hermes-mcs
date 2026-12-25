@@ -158,7 +158,8 @@ def _scan(roots, observe):
                 observe(path, tree)
             words = _python_words(tree)
             usage[counted].update(words)
-            if area == "production":
+            rel = path.relative_to(ROOT).as_posix()
+            if area == "production" and (not roots or any(rel.startswith(r) for r in roots)):
                 modules[path] = (words, _decorated(tree), _dunder_all(tree), _definitions(tree), _is_entry_point(tree))
         elif path.suffix in TEXT_SUFFIXES or path.name in TEXT_NAMES:
             try:
