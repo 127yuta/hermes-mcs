@@ -1591,9 +1591,10 @@ full mode で skip を認めるのは、PR の変更が portable ownership だ�
 ### CIの並列実行と診断
 
 full モードの `pytest-linux` は `tests/`・`integration/`、`pytest-macos` は `tests/meta/`・`tests/ops/` を対象とします。
-`pytest-macos` が動く通常の PR では、`ci/run_pytest_groups.py` の `LINUX_ONLY_ON_PR` に明示した OS 共通の20ファイルを Linux だけで実行します。
+`pytest-macos` が動く通常の PR では、`ci/run_pytest_groups.py` の `LINUX_ONLY_ON_PR` に明示した OS 共通の41ファイルを Linux だけで実行します。
 導入・更新、プロセスやファイル操作のテストは macOS に残します。`tests/meta/` と `tests/ops/` に加えたテストは既定で両 OS の対象です。
-`full-ci` 付きの PR、タグ、週次、手動実行では macOS でも20ファイルを実行します。
+ops の portable 重複は閉じた許可リストにだけ含め、実バイナリ・shell・flock・process group・platform 分岐を使うファイルは残します。
+`full-ci` 付きの PR、タグ、週次、手動実行では macOS でも41ファイルを実行します。
 
 macOS では毎回、`tests/extract/` の OCR サンドボックスのテスト2件も個別に指定します。
 別名を経由した Python の起動とファイルの読み取り制限、日本語を含むパスからの読み取りを合成ファイルで検証します。
@@ -1654,7 +1655,7 @@ runner が警告します。そのファイルを `split` に加えると、複�
 連続しても偏りにくいように、テストの識別子（node id）を並べ替え、担当の shard に1件ずつ順に振り分けます。
 各 shard の所要時間は、そのプロセスの起動から終了を検知するまでを個別に計測します。
 
-時間表の更新には同じ OS で成功した全範囲の実行を使います。macOS では20ファイルも含む実行を選びます。
+時間表の更新には同じ OS で成功した全範囲の実行を使います。macOS では41ファイルも含む実行を選びます。
 各回の「pytest diagnostics」（`pytest-<lane>-<slice>-<attempt>`）から全 slice 分の `shard-*.xml` をそろえてください。
 直列実行の `perf.xml` と root 権限での計測は含めません。失敗を含む計測は既定で拒否します。
 `--also-run` に別の成功回を指定すると、主となる回の表にあるファイルについて、利用できる回の秒数を平均します。

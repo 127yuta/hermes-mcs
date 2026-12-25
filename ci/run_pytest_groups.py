@@ -61,7 +61,32 @@ LINUX_ONLY_ON_PR = (
     "tests/meta/test_pr_branch_sync.py",
     "tests/meta/test_published_release.py",
     "tests/meta/test_release_source_inventory_gate.py",
+    "tests/meta/test_release_publish.py",
     "tests/meta/test_sdk_ci_lanes.py",
+    # tests/ops entries are admitted only after a file-level audit shows that
+    # Linux already covers the same portable contract and no launchd, shell,
+    # real-binary, flock or process-group behaviour is being exercised. Keep
+    # this list closed: tests/meta/test_ci_pytest_groups.py names the same set.
+    "tests/ops/test_c1_cli.py",
+    "tests/ops/test_cloud_cli.py",
+    "tests/ops/test_cloud_cli_local_rebuild_budget.py",
+    "tests/ops/test_cloud_doctor.py",
+    "tests/ops/test_cloud_observation.py",
+    "tests/ops/test_extraction_audit_refstats.py",
+    "tests/ops/test_job_diagnostics.py",
+    "tests/ops/test_job_retry_cli.py",
+    "tests/ops/test_mcs_compliance.py",
+    "tests/ops/test_mcs_features.py",
+    "tests/ops/test_mcs_operations.py",
+    "tests/ops/test_notification_retire.py",
+    "tests/ops/test_ocr_failure_ack.py",
+    "tests/ops/test_operational_progress.py",
+    "tests/ops/test_ops_packet5_regressions.py",
+    "tests/ops/test_patient_context_observation.py",
+    "tests/ops/test_pipeline_doctor.py",
+    "tests/ops/test_release_auto_wiring.py",
+    "tests/ops/test_release_origin_tick.py",
+    "tests/ops/test_signal_pharmacist_inquiry.py",
 )
 MAX_SHARDS = 64
 TAIL_LINES = 20
