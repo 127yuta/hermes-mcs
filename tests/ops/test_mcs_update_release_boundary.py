@@ -280,6 +280,153 @@ def test_static_release_target_checks_keep_tree_and_runtime_refusals_without_run
     assert not marker.exists()
 
 
+def _ignore_transition_target(tmp_path, monkeypatch, target_rules, *, nested_ignored=False):
+    """Build a descendant target whose .claude file crosses the ignore boundary."""
+    repo, bare = _make_repo(tmp_path)
+    (repo / '.gitignore').write_text('.claude/\n')
+    _git(repo, 'add', '.gitignore')
+    _git(repo, 'commit', '-qm', 'ignore claude')
+    _git(repo, 'push', '-q', 'origin', 'main')
+    work = tmp_path / 'target-work'
+    subprocess.run(['git', 'clone', '-q', str(bare), str(work)], check=True)
+    _git(work, 'config', 'user.email', 't@t')
+    _git(work, 'config', 'user.name', 't')
+    (work / '.gitignore').write_text(target_rules)
+    (work / '.claude').mkdir()
+    (work / '.claude/settings.json').write_text('{"synthetic": true}\n')
+    (work / 'mcs/core').mkdir(parents=True)
+    (work / 'mcs/core/ledger.py').write_text('SCHEMA_VERSION = 8\n')
+    if nested_ignored:
+        (work / 'generated').mkdir()
+        (work / 'generated/.gitignore').write_text('output.txt\n')
+        (work / 'generated/output.txt').write_text('synthetic\n')
+    _git(work, 'add', '.gitignore', 'mcs/core/ledger.py')
+    _git(work, 'add', '-f', '.claude/settings.json')
+    if nested_ignored:
+        _git(work, 'add', '-f', 'generated/.gitignore', 'generated/output.txt')
+    _git(work, 'commit', '-qm', 'candidate')
+    target = _git(work, 'rev-parse', 'HEAD').stdout.strip()
+    _git(work, 'push', '-q', str(bare), 'main')
+    _git(repo, 'fetch', '-q', 'origin')
+    patch_updater(monkeypatch, 'REPO', str(repo))
+    monkeypatch.setattr(update_preflight.restore_evidence, 'database_version', lambda _path: 8)
+    return repo, target
+
+
+def test_ignore_transition_uses_target_rules_when_no_local_file_exists(updater, tmp_path, monkeypatch):
+    _repo, target = _ignore_transition_target(
+        tmp_path, monkeypatch,
+        '.claude/\n!/.claude/\n/.claude/*\n!/.claude/settings.json\n')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
+def test_target_ignore_rules_do_not_include_user_global_excludes(updater, tmp_path, monkeypatch):
+    _repo, target = _ignore_transition_target(tmp_path, monkeypatch, '# no target ignore rules\n')
+    fake_home = tmp_path / 'home'
+    (fake_home / '.config/git').mkdir(parents=True)
+    (fake_home / '.config/git/ignore').write_text('.claude/\n')
+    monkeypatch.setenv('HOME', str(fake_home))
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
+def test_ignore_transition_existing_private_file_stays_a_collision(updater, tmp_path, monkeypatch):
+    repo, target = _ignore_transition_target(
+        tmp_path, monkeypatch,
+        '.claude/\n!/.claude/\n/.claude/*\n!/.claude/settings.json\n')
+    (repo / '.claude').mkdir()
+    (repo / '.claude/settings.json').write_text('{"private": true}\n')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert any(error.startswith('untracked_collision:') and '.claude/settings.json' in error
+               for error in errors)
+    assert not any(error.startswith('ignored_path_tracked:') for error in errors)
+
+
+def test_ignore_transition_symlinked_parent_stays_a_collision(updater, tmp_path, monkeypatch):
+    repo, target = _ignore_transition_target(
+        tmp_path, monkeypatch,
+        '.claude/\n!/.claude/\n/.claude/*\n!/.claude/settings.json\n')
+    outside = tmp_path / 'outside-claude'
+    outside.mkdir()
+    (repo / '.claude').symlink_to(outside, target_is_directory=True)
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert any(error.startswith('untracked_collision:') and '.claude/settings.json' in error
+               for error in errors)
+
+
+def _file_directory_transition_target(tmp_path, monkeypatch, direction):
+    """Build a descendant target that exchanges a tracked file and directory."""
+    repo, bare = _make_repo(tmp_path)
+    if direction == 'file-to-directory':
+        (repo / 'asset').write_text('tracked\n')
+        _git(repo, 'add', 'asset')
+    else:
+        (repo / 'asset').mkdir()
+        (repo / 'asset/child').write_text('tracked\n')
+        _git(repo, 'add', 'asset/child')
+    _git(repo, 'commit', '-qm', 'asset shape')
+    _git(repo, 'push', '-q', 'origin', 'main')
+    work = tmp_path / 'target-work'
+    subprocess.run(['git', 'clone', '-q', str(bare), str(work)], check=True)
+    _git(work, 'config', 'user.email', 't@t')
+    _git(work, 'config', 'user.name', 't')
+    if direction == 'file-to-directory':
+        (work / 'asset').unlink()
+        (work / 'asset').mkdir()
+        (work / 'asset/child').write_text('replacement\n')
+    else:
+        (work / 'asset/child').unlink()
+        (work / 'asset').rmdir()
+        (work / 'asset').write_text('replacement\n')
+    (work / 'mcs/core').mkdir(parents=True)
+    (work / 'mcs/core/ledger.py').write_text('SCHEMA_VERSION = 8\n')
+    _git(work, 'add', '-A')
+    _git(work, 'commit', '-qm', 'candidate')
+    target = _git(work, 'rev-parse', 'HEAD').stdout.strip()
+    _git(work, 'push', '-q', str(bare), 'main')
+    _git(repo, 'fetch', '-q', 'origin')
+    patch_updater(monkeypatch, 'REPO', str(repo))
+    monkeypatch.setattr(update_preflight.restore_evidence, 'database_version', lambda _path: 8)
+    return repo, target
+
+
+def test_file_to_directory_transition_is_not_a_collision(updater, tmp_path, monkeypatch):
+    _repo, target = _file_directory_transition_target(tmp_path, monkeypatch, 'file-to-directory')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
+def test_directory_to_file_transition_is_not_a_collision(updater, tmp_path, monkeypatch):
+    _repo, target = _file_directory_transition_target(tmp_path, monkeypatch, 'directory-to-file')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
+def test_directory_to_file_transition_keeps_untracked_payload_a_collision(updater, tmp_path, monkeypatch):
+    repo, target = _file_directory_transition_target(tmp_path, monkeypatch, 'directory-to-file')
+    (repo / 'asset/untracked').write_text('private\n')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert any(error.startswith('untracked_collision:') and 'asset' in error
+               for error in errors)
+
+
+def test_target_tree_ignore_rules_still_reject_tracked_file(updater, tmp_path, monkeypatch):
+    _repo, target = _ignore_transition_target(tmp_path, monkeypatch, '.claude/\n')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert 'ignored_path_tracked: .claude/settings.json' in errors
+
+
+def test_nested_target_gitignore_rules_are_evaluated(updater, tmp_path, monkeypatch):
+    _repo, target = _ignore_transition_target(
+        tmp_path, monkeypatch,
+        '.claude/\n!/.claude/\n/.claude/*\n!/.claude/settings.json\n',
+        nested_ignored=True)
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert 'ignored_path_tracked: generated/output.txt' in errors
+    assert 'ignored_path_tracked: .claude/settings.json' not in errors
+
+
 def test_release_static_schema_must_match_the_authenticated_core(updater, tmp_path, monkeypatch):
     patch_updater(monkeypatch, '_ls_tree_paths', lambda *_a, **_k: [])
     patch_updater(monkeypatch, '_git', lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, '', ''))

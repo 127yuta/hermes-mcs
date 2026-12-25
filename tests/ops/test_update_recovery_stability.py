@@ -31,8 +31,14 @@ __all__ = ["updater"]
 @pytest.mark.parametrize("failure", [OSError("synthetic spawn failure"),
                                     subprocess.TimeoutExpired("git", 1)])
 def test_check_ignore_failure_is_reported_by_preflight(updater, tmp_path, monkeypatch, failure):
-    from ops_testkit import _make_repo
+    from ops_testkit import _git, _make_repo
     repo, _ = _make_repo(tmp_path)
+    previous = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / ".gitignore").write_text("ignored.tmp\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-qm", "target ignore rules")
+    _git(repo, "tag", "-f", "-a", "v1.1.0", "-m", "release")
+    _git(repo, "reset", "--hard", "-q", previous)
     patch_updater(monkeypatch, "REPO", str(repo))
     real = updater.subprocess.run
 
