@@ -195,7 +195,7 @@ class _SnapshotDeadline(Exception):
     pass
 
 
-def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materialize=None) -> None:
+def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializers=()) -> None:
     def check_deadline(*_):
         if deadline is not None and monotonic() >= deadline:
             raise _SnapshotDeadline
@@ -224,7 +224,7 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
                                 "SELECT project_id,count(*),max(posted_at_ts) FROM messages "
                                 "WHERE project_id IS NOT NULL GROUP BY project_id")
             check_deadline()
-            if materialize is not None:
+            for materialize in materializers:
                 if deadline is not None:
                     dst.set_progress_handler(check_deadline, 100)
                 try:
@@ -250,13 +250,12 @@ _PREPARE_CODE = (
     "    sys.path.insert(0, sys.argv[1]); import _mcs_path; import snapshots\n"
     "except BaseException: sys.exit(3)\n"
     "try:\n"
-    "    try:\n"
-    "        import snapshot_read_model\n"
-    "        materialize = snapshot_read_model.materialize_read_model\n"
-    "    except BaseException:\n"
-    "        materialize = None\n"
+    "    materializers = []\n"
+    "    for name, step in (('snapshot_read_model', 'materialize_read_model'), ('search_text_index', 'build')):\n"
+    "        try: materializers.append(getattr(__import__(name), step))\n"
+    "        except BaseException: pass\n"
     "    snapshots._prepare_snapshot(sys.argv[2], sys.argv[3], "
-    "None if sys.argv[4] == '' else float(sys.argv[4]), materialize)\n"
+    "None if sys.argv[4] == '' else float(sys.argv[4]), materializers)\n"
     "except snapshots._SnapshotDeadline: sys.exit(5)\n"
     "except BaseException: sys.exit(4)\n"
 )

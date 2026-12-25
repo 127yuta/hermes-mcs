@@ -37,7 +37,7 @@ def _excerpt_span(text, terms, *, exact=False):
     chunks, offsets, keys = [], [], []
     size = 0
     for start, block in fold_blocks(text, _BLOCK_SIZE):
-        key = fold_map(block, casefold=True)[0] if exact else _body_key(block)
+        key = fold_map(block, casefold=True)[0] if exact else body_key(block)
         if key:
             chunks.append(slice(start, start + len(block)))
             offsets.append(size)
@@ -112,7 +112,8 @@ _WIDE_ASCII = re.compile("[\u3000\uff01-\uff5e]")
 _ASCII_MAP = {0x3000: 0x20, **{cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)}}
 
 
-def _body_key(text):
+def body_key(text):
+    """The comparison key of a post or OCR page. The optional snapshot index is built from the same key."""
     if not isinstance(text, str):
         return ""
     if _WIDE_ASCII.search(text):
@@ -122,7 +123,7 @@ def _body_key(text):
 
 def contains_terms(text, terms):
     """The original MCS text and OCR match, without name-specific kana folding."""
-    folded = _body_key(text)
+    folded = body_key(text)
     return all(term in folded for term in terms)
 
 
@@ -187,7 +188,7 @@ class Query:
         head_terms = self.kana if identity else self.terms
         if heading and all(term in heading for term in head_terms):
             return 84, "title"
-        body = _body_key(text)
+        body = body_key(text)
         if self.phrase == body:
             return 80, "exact"
         if body.startswith(self.phrase):
