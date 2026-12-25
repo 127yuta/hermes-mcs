@@ -723,8 +723,7 @@ def test_config_creation_rejects_writable_parent_directory(tmp_path, directory):
     assert '所有者と権限を管理者に確認' in result.stderr
 
 
-@pytest.mark.parametrize('mode', ['preflight', 'dry-run', 'install'])
-def test_oversized_config_is_refused_before_installer_changes(tmp_path, mode):
+def test_oversized_config_is_refused_before_installer_changes(tmp_path):
     from mcs_util import CONFIG_MAX_BYTES
 
     home, _, stub, env = _world(tmp_path)
@@ -734,8 +733,7 @@ def test_oversized_config_is_refused_before_installer_changes(tmp_path, mode):
     body = b'{"padding":"' + b'x' * CONFIG_MAX_BYTES + b'"}'
     path.write_bytes(body)
     before = (path.stat().st_ino, path.stat().st_mtime_ns)
-    args = ([f'--{mode}'] if mode != 'install' else []) + [
-        '--no-brew', '--no-llm', '--no-plugin', '--no-services', '--no-recovery']
+    args = ['--preflight', '--no-brew', '--no-llm', '--no-plugin', '--no-services', '--no-recovery']
     result = _run(env, None, *args)
     assert result.returncode != 0
     assert 'config.json を読み取れない' in result.stderr

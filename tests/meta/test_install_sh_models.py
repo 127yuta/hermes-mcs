@@ -100,14 +100,13 @@ def test_expected_model_among_multiple_listed_models_is_accepted(tmp_path):
 
 
 @pytest.mark.parametrize(("mem_gib", "chip", "filename", "model_name"), [
-    (16, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
-    (24, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
+    # 16/24 GiB take the same 0|* fallback as 31; 96 GiB Ultra takes the same
+    # 64|* row as 64 GiB Max. Chip-specific 128/512 rows have their own tests.
     (31, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
     (32, "Apple M4", "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-IQ4_XS"),
     (36, "Apple M4 Max", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_XL"),
     (48, "Apple M4 Pro", "Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q6_K"),
     (64, "Apple M4 Max", "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q8_K_XL"),
-    (96, "Apple M3 Ultra", "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q8_K_XL"),
 ])
 def test_mac_memory_and_chip_select_qwen_model(tmp_path, mem_gib, chip, filename, model_name):
     home, hermes_home, stub_root, env = _world(tmp_path)

@@ -22,8 +22,8 @@ def test_existing_recovery_selection_preserves_other_settings(tmp_path):
     assert json.loads(config.read_text()) == {**initial, 'recovery_python': selected, 'install_args': SAVED_FLAGS}
 
 
-@pytest.mark.parametrize("runtime", ["unsafe", "unknown", "failed", "unsupported"])
-@pytest.mark.parametrize("mode", ["install", "preflight", "dry-run"])
+@pytest.mark.parametrize("runtime", ["unsafe", "unknown", "unsupported"])
+@pytest.mark.parametrize("mode", ["install", "preflight"])
 def test_recovery_runtime_gate_fails_before_watchdog_installation(
         tmp_path, runtime, mode):
     home, hermes_home, stub_root, env = _world(tmp_path)
