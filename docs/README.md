@@ -28,7 +28,7 @@
 | 目的 | 読む文書 |
 |---|---|
 | コードの場所と検証方法を知る | [責務・依存・移植範囲](development/REPOSITORY_STRUCTURE.md) · [リポジトリ構成と開発リファレンス](development/DEVELOPMENT.md#構成) · [安全上の制約](../SECURITY.md) |
-| ケアボードのUI/UXを設計・改善し、検証する | [DESIGN.md](../DESIGN.md) · [UX設計契約と自己改善手順](specs/ux-contract.md) |
+| ケアボードのUI/UXを設計・改善し、検証する | [DESIGN.md](../DESIGN.md) · [UX設計契約と自己改善手順](specs/ux-contract.md) · [デザイン体系選定](specs/design-system-basis.md) · [フロントエンド設計Skill](development/frontend-design/SKILL.md) |
 | 画面・通知・操作案内を設計し、合成データで試す | [ケアボードと外部通知の設計方針](specs/interaction-model.md) |
 | 患者情報の整理と表示を確認する | [患者背景の構造化契約](specs/patient-context.md) · [在宅薬局で扱う情報](specs/pharmacy-visit-information.md) · [介護・医療介入イベントの記録契約](specs/care-intervention-events.md) · [ローカル管理画面の語と状態](specs/local-chat-vocabulary.md) |
 | MCSスタンプの操作と安全条件を確認する | [スタンプ管理の設定・責務・送信契約](specs/stamp-management.md) |

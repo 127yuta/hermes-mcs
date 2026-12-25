@@ -438,3 +438,7 @@ DESIGN.mdを入口、本書を詳細の正本とする。初回PRは文書導入
 - エージェントのデザイン文書：[Impeccable](https://github.com/pbakaus/impeccable)、[Google design.md specification](https://github.com/google-labs-code/design.md/blob/main/docs/spec.md)。DESIGN.md は既存スタイルの事実を記載し、本契約は将来の設計規則を記載する。
 
 以上の外部資料は設計根拠・評価方法の参考であり、対象製品で検証済みであることを示さない。患者安全や現行の仕様を含む個別の要件に適用できるかを、各PRで確認する。
+
+## 15. フロントエンドの寸法・実画面検証契約
+
+[DESIGN.md](../../DESIGN.md) の共通トークンと [体系選定](design-system-basis.md) を正本とし、[フロントエンド設計Skill](../development/frontend-design/SKILL.md) を全UI変更に適用する。事前に変更対象と代表幅・状態を決め、合成データで変更前後を実際に表示する。見た目とDOM・操作を分けて検証し、範囲内の不具合を修正して再撮影する。ブラウザーが利用できない場合、静的検査のみで視覚検証済みとはしない。画面の安全規則と既存の人承認・通信・データ境界は変更しない。
