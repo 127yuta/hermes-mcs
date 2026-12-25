@@ -45,7 +45,7 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 - 投稿と添付は、保存済みの結果を残して通常の処理枠で順に解析し直します。手動で一括再処理する必要はありません。投稿の旧結果は、原文と閲覧条件を確認できる間は読めます。添付の旧結果は再解析が終わるまで現行の結果として表示しません。
 - 意味解析に `fact_source=canonical` を使う場合は、v1.5.1からの更新でも、[新しい候補の再評価と人による承認](../specs/SEALED_CANDIDATE_EVALUATION.md)が済むまで意味解析が止まります。以前の承認を流用しないでください。`shadow` の場合も、以前の結果や品質確認の合格記録を新しい判定条件のものとして扱いません。
-- v1.5.1 以前から v1.5.2 への更新は、これまでと同じ方法（§2〜§6）で行います。ケアボードと `/developer` からの更新は、v1.5.2 を適用した後の、次の版への更新から使えます。
+- v1.5.1 以前から v1.5.2 への更新は、これまでと同じ方法（§2〜§6）で行います。standalone でも §2 の起動役を使い、`plan` と `apply` の前に `--target-standalone` を付けます。v1.5.1 以前に導入済みの `mcs update`（§1-A）は、v1.5.2 を対象にすると `ignored_path_tracked: .claude/…` を出して止まります。v1.5.2 が `.claude/` の一部を追跡対象にしたためで、移行先タグの異常ではありません。ケアボードと `/developer` からの更新は、v1.5.2 を適用した後の、次の版への更新から使えます。
 - 新しい版の確認は、`update.mode` を書いていない導入先でも「知らせる」（`notify`）になります。毎朝 GitHub へ接続して公開済みの版を確かめ、新しい版があれば知らせます。知らせるだけで、自動では適用しません。
 - `update.mode` に `off` と書いてある導入先は、これまでどおり確認しません。v1.5.1 以前の初回設定で「新しい版を確認しない」を選んだ導入先は、その選択が `config.json` に残っていないため、更新後は確認するようになります。確認を止めておきたい場合は、`mcs settings apply --set 'update.mode="off"' --confirm-human --reason "新しい版の確認を止める"` で `off` を設定に残してください。
 - `update.mode=auto` による自動の適用はなくなりました。設定が残っていても、知らせるだけになります。
@@ -215,7 +215,7 @@ release owner を使わない通常更新で、提供元別設定に未移行の
 | `validate_config_failed` / `preflight_failed: …` | 現在 / 移行先コードで設定検証が実行できない。出力を報告 |
 | `standalone_runtime_missing_in_target` | 移行先が独立モード非対応。対象タグを見直す |
 | `plan_failed: …` | 計画中の検査が失敗した。内容を報告し再試行の可否をユーザーと決める |
-| その他（`protected_path`・`unsafe_path`・`ignored_path_tracked` 等） | 移行先タグの異常。適用せず報告 |
+| その他（`protected_path`・`unsafe_path`・`ignored_path_tracked` 等） | 移行先タグの異常。適用せず報告。v1.5.1 以前の `mcs update` で v1.5.2 を対象にしたときの `ignored_path_tracked: .claude/…` は例外で、§2 の起動役で計画し直す（[v1.5.2 へ更新するとき](#v152-へ更新するとき)） |
 
 ### 3-A. 提供元設定の保存形式が変わるときの復旧監視
 
