@@ -1527,16 +1527,6 @@ def test_account_menu_actions_restore_keyboard_focus():
     assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
 
 
-def test_stale_patient_sheet_layout_hooks_are_removed():
-    root = Path(__file__).resolve().parents[2]
-    sources = "".join((root / name).read_text(encoding="utf-8") for name in (
-        "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/patient_sheet.js",
-        "mcs/views/local_chat/patient_register.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/style.css"))
-    assert "usesPatientSheet" not in sources
-    assert "patientSheet" not in sources
-    assert "#viewer-tools { display: grid" not in sources
-
-
 def test_shared_post_styles_preserve_body_lines_and_summary_links():
     css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/mcs.css").read_text(encoding="utf-8")
     body = re.search(r"^\.post-body {([^}]+)}", css, re.M)

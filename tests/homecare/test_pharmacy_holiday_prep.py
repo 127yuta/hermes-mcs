@@ -3,7 +3,6 @@ import pytest
 
 import homecare_catalog
 import homecare_records
-import homecare_store
 import pharmacy_holiday_prep as prep
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line
@@ -12,14 +11,12 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                                     actor=None, registry=REGISTRY)["staff_id"]
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     other = homecare_records.create(db, "patient", {"name": "別の 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
-    yield db, actor, pid, other
-    db.close()
+    return db, actor, pid, other
 
 
 def _prescription(db, actor, pid, issued_on, days):

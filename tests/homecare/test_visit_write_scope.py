@@ -13,8 +13,7 @@ DAY = "2026-06-10"
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     patients = {}
@@ -22,8 +21,7 @@ def world(tmp_path):
         patients[key] = records.create(db, "patient", {"name": f"合成 {key}", "phone": "000", "address": "合成市1-1"},
                                        actor=actor, registry=REGISTRY)["patient_id"]
         links.link(db, patients[key], project, actor=actor)
-    yield db, actor, patients
-    db.close()
+    return db, actor, patients
 
 
 def _write(world, op, body, allowed={11}):

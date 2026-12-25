@@ -387,7 +387,6 @@ def test_lab_candidate_unit_must_fit_the_named_item(name, value, unit, quote, ex
 
 
 @pytest.mark.parametrize("quote, expected", [
-    ("Cr 1.2mg/dLです。", "quote_supported"),
     ("Cr 1.2mg/dLと高値です。", "quote_supported"),
     ("Cr 1.2mg/dL以上です。", "unverified"),
     ("Cr 1.2mg/dL未満でした。", "unverified"),

@@ -29,8 +29,7 @@ def transcription_ready(monkeypatch):
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db, tmp_path):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
@@ -39,8 +38,7 @@ def world(tmp_path):
     db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
                " VALUES('core.audio.recording_enabled','core','true',?,1,1)", (actor,))
     agree(db, actor, patient)
-    yield db, actor, patient, tmp_path
-    db.close()
+    return db, actor, patient, tmp_path
 
 
 def agree(db, actor, patient, expected=0, **values):

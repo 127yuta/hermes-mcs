@@ -3,7 +3,6 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_api
 from rx_testkit import line as rx_line
 import pharmacy_copy as copying
@@ -11,13 +10,6 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _staff(db):

@@ -15,7 +15,6 @@ import homecare_tasks
 import homecare_visits
 import local_chat_homecare as hc
 from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient
-from homecare_notification_testkit import db as db  # noqa: F401
 
 
 def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):

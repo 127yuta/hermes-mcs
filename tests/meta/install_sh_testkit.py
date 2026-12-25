@@ -341,6 +341,30 @@ def _pin():
     return m.group(1)
 
 
+# These children only parse synthetic data. Unlike the pytest process they
+# need no loopback server, worker, service management or external executable.
+# Install the same process-wide guard before importing any product module.
+_OFFLINE_CHILD = """\
+import os, subprocess, sys
+from pathlib import Path
+
+def blocked(*args, **kwargs):
+    raise AssertionError('non-fixture operation denied')
+
+def offline(event, args):
+    if event.startswith(('socket.', 'subprocess.')) or event in (
+            'os.exec', 'os.fork', 'os.forkpty', 'os.posix_spawn', 'os.system', 'os.kill', 'os.killpg'):
+        blocked()
+
+sys.addaudithook(offline)
+subprocess.Popen = blocked
+if (os.environ.get('MCS_TEST_SANDBOX') != '1'
+        or Path.home() != Path(os.environ['STUB_ROOT']).parent / 'home'):
+    blocked()
+os.environ.pop('MCS_UPDATE_REPO', None)
+"""
+
+
 def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=False, tailscale=True):
     home = tmp_path / "home"
     hermes_home = home / ".hermes"
@@ -376,12 +400,9 @@ def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=
         (stub_root / name).chmod(0o755)
     # Run the real pin reader/checker with only distribution metadata replaced.
     (stub_root / "sdk-check.py").write_text(f"""\
-import importlib.metadata, os, runpy, sys
-from pathlib import Path
-fixture_home = os.environ['HOME']
-runpy.run_path({str(ROOT / 'tests/conftest.py')!r})
-os.environ['HOME'] = fixture_home
-os.environ['MCS_ROOT'] = str(Path(fixture_home) / '.mcs')
+{_OFFLINE_CHILD}
+import importlib.metadata
+os.environ['MCS_ROOT'] = str(Path.home() / '.mcs')
 sys.path.insert(0, {str(ROOT)!r})
 from mcs_standalone.__main__ import _pinned
 pins = _pinned()
@@ -404,18 +425,9 @@ exec(compile(code, '<installer-sdk-check>', 'exec'))
     # spawned: worker and cron listings are synthetic, while the real cron
     # parser and fresh-install checks still consume their output.
     (stub_root / "install-options-runner.py").write_text(f"""\
-import os, socket, subprocess, sys
-from pathlib import Path
+{_OFFLINE_CHILD}
 root = Path({str(ROOT)!r})
 sys.path.insert(0, str(root / 'mcs'))
-def blocked(*args, **kwargs):
-    raise AssertionError('non-fixture operation denied')
-socket.create_connection = blocked
-socket.getaddrinfo = blocked
-socket.socket.connect = blocked
-socket.socket.connect_ex = blocked
-socket.socket.sendto = blocked
-subprocess.Popen = blocked
 
 def synthetic_run(command, *args, **kwargs):
     if args or not isinstance(command, list) or kwargs.get('shell'):
@@ -468,14 +480,16 @@ if sys.argv[1:] == ['--fixture-self-check']:
     for command in (['/bin/ps', '-axo', 'pid=,args='], ['/bin/launchctl', 'list'],
                     ['/usr/bin/systemctl', '--user', 'list-units', '--all', '--plain', '--no-legend']):
         assert subprocess.run(command, capture_output=True, text=True).returncode == 0
+    import socket
     for call in (lambda: subprocess.run(['/bin/echo', 'unsafe']),
-                 lambda: subprocess.Popen(['/bin/echo', 'unsafe'])):
+                 lambda: subprocess.Popen(['/bin/echo', 'unsafe']),
+                 lambda: socket.socket()):
         try:
             call()
         except AssertionError:
             pass
         else:
-            raise AssertionError('unexpected process allowed')
+            raise AssertionError('unexpected process or socket allowed')
     raise SystemExit(0)
 import _mcs_path
 import install_options
@@ -491,15 +505,9 @@ raise SystemExit(install_options.main(sys.argv[index + 1:]))
     # Run the production template parser and metadata validator, replacing
     # only the target interpreter's process result with synthetic facts.
     (stub_root / "runtime-check.py").write_text(f"""
-import json, os, runpy, subprocess, sys
-fixture_home = os.environ['HOME']
-fixture_root = os.environ.get('MCS_ROOT', os.path.join(fixture_home, '.mcs'))
-runpy.run_path({str(ROOT / 'tests/conftest.py')!r})
-os.environ['HOME'] = fixture_home
-os.environ['MCS_ROOT'] = fixture_root
-import mcs_util
-mcs_util.HOME = os.environ['MCS_ROOT']
-mcs_util.CONF_PATH = os.path.join(mcs_util.HOME, 'config.json')
+{_OFFLINE_CHILD}
+import json
+os.environ.setdefault('MCS_ROOT', str(Path.home() / '.mcs'))
 sys.path.insert(0, {str(ROOT / 'mcs')!r})
 import _mcs_path
 import runtime_inspection

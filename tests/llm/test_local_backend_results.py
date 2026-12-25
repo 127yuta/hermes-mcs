@@ -74,6 +74,9 @@ def test_one_critical_mistake_removes_the_fastest_model_from_every_task():
     report = conclude(Model("a"), Model("b", 1.0, change=at("lm-dose", kit.critical, 3)), Model("c", 9.0))
     for task in ("extraction", "summary", "structured_output"):
         assert decision(report, task) == ("recommend", "faster_with_quality", [2])
+    # This suite has no request examples, but the same critical error still disqualifies the model.
+    assert decision(report, "tasks_deadlines") == ("none", "no_eligible_model", [])
+    for task in kit.absolute.TASKS:
         assert reasons(report, 1, task) == ("ineligible", ["critical_mistake"])
     assert report["models"][1]["critical"] >= 1
 

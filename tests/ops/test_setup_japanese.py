@@ -8,15 +8,20 @@ import semantic_policy
 
 
 @pytest.mark.parametrize("raw, expected", [("はい", True), ("いいえ", False),
-                                           ("y", True), ("n", False)])
+                                           ("y", True), ("n", False), ("2", False)])
 def test_japanese_yes_no_keeps_boolean_storage(raw, expected):
     assert setup_wizard.parse_answer("bool", raw) == (True, expected)
 
 
-@pytest.mark.parametrize("raw, expected", [("1", "hermes"), ("2", "standalone"),
-                                           ("hermes", "hermes"), ("standalone", "standalone")])
-def test_numbered_choices_keep_existing_config_values(raw, expected):
-    assert setup_wizard.parse_answer("choice:hermes,standalone", raw) == (True, expected)
+@pytest.mark.parametrize("kind, raw, expected", [
+    ("choice:hermes,standalone", "1", "hermes"),
+    ("choice:hermes,standalone", "2", "standalone"),
+    ("choice:hermes,standalone", "hermes", "hermes"),
+    ("choice:hermes,standalone", "standalone", "standalone"),
+    ("choice:off,slack,discord,lineworks", "2", "slack"),
+])
+def test_numbered_choices_keep_existing_config_values(kind, raw, expected):
+    assert setup_wizard.parse_answer(kind, raw) == (True, expected)
 
 
 def test_invalid_choice_reprompts_and_enter_keeps_existing_value(monkeypatch, capsys):

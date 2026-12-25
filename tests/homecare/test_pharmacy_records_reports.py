@@ -14,8 +14,7 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     pharmacist = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                                          actor=None, registry=REGISTRY)["staff_id"]
     clerical = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": []},
@@ -24,8 +23,7 @@ def world(tmp_path):
     visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": pharmacist, "kind": "pharmacy.home_visit",
                                                   "visit_date": "2026-12-10", "start_time": "10:00", "status": "done"},
                                    actor=pharmacist)
-    yield db, pharmacist, clerical, pid, visit["visit_id"]
-    db.close()
+    return db, pharmacist, clerical, pid, visit["visit_id"]
 
 
 def test_draft_confirm_requires_patient_specific_and_pharmacist(world):

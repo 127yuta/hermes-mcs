@@ -6,8 +6,8 @@ import pytest
 
 import homecare_absences as absences
 import homecare_catalog
-import homecare_records
 import homecare_store
+import homecare_testkit
 import homecare_visits as visits
 import pharmacy_api
 import pharmacy_change_causes as change_causes
@@ -27,14 +27,8 @@ CODE_A, CODE_B = "690000011", "690000012"
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
-                                    actor=None, registry=REGISTRY)["staff_id"]
-    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor,
-                                  registry=REGISTRY)["patient_id"]
-    yield db, actor, pid
-    db.close()
+def world(db):
+    return db, *homecare_testkit.staff_and_patient(db)
 
 
 def _rx(db, actor, pid, issued_on, *lines, institution="合成医院", kind="", **extra):

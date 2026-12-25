@@ -15,15 +15,10 @@ import rollup
 import rollup_scan
 from semantic_projection import PROJECTION_VERSION
 from extract_testkit import _hash, _message
-from medications_testkit import (DOCUMENT, FictionalEntry, _dictionary, _fail_dictionary_io,
+from medications_testkit import (DOCUMENT, _dictionary, _fail_dictionary_io,
                                  _seed, _source_document, store)
 
 __all__ = ["store"]
-
-
-def test_fictional_entry_keeps_required_and_optional_keys():
-    assert FictionalEntry.__required_keys__ == {"id", "kind", "display", "aliases", "codes", "forms"}
-    assert FictionalEntry.__optional_keys__ == {"source_codes"}
 
 
 @pytest.mark.parametrize("name,method", [

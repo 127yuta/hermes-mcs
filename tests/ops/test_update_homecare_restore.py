@@ -50,10 +50,12 @@ def _enter(path, *at):
         db.executemany("INSERT INTO audit_events(at,kind,entity_id) VALUES(?,'synthetic.note',1)", [(one,) for one in at])
 
 
-@pytest.fixture
-def world(updater, tmp_path, monkeypatch, request):
-    """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
-    repo, data = _make_repo(tmp_path)[0], tmp_path / "data"
+@pytest.fixture(scope="module")
+def _restore_inputs(tmp_path_factory):
+    """Prepare the two local revisions and an empty ledger from the earlier revision."""
+    root = tmp_path_factory.mktemp("homecare-history")
+    repo, _ = _make_repo(root)
+    _git(repo, "remote", "remove", "origin")
     for module in NEW:
         shutil.copytree(module.migrations, repo / "mcs/homecare" / module.name / "migrations")
     core = repo / "mcs/homecare/core/migrations"
@@ -63,13 +65,22 @@ def world(updater, tmp_path, monkeypatch, request):
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "before")
     prev = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    older = tmp_path / "older"
-    shutil.copytree(core, older)
+    ledger = root / "previous.db"
+    homecare_store.connect(ledger, [replace(module, migrations=core) if module.name == "core" else module
+                                    for module in NEW]).close()
     added.write_bytes(body)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "after")
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    return repo, ledger, prev, head
 
+
+@pytest.fixture
+def world(updater, tmp_path, monkeypatch, request, _restore_inputs):
+    """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
+    source, previous, prev, head = _restore_inputs
+    repo = shutil.copytree(source, tmp_path / "repo")
+    data = tmp_path / "data"
     ledger = data / "homecare.db"
     for name, value in (("HOME", tmp_path), ("BACKUP_DIR", data / "backups"), ("HOMECARE_DB", ledger),
                         ("HOMECARE_FILES_DIR", data / "homecare_files"),
@@ -77,8 +88,7 @@ def world(updater, tmp_path, monkeypatch, request):
         monkeypatch.setattr(local_backup, name, str(value))
     usage = shutil.disk_usage(tmp_path)
     monkeypatch.setattr(local_backup.shutil, "disk_usage", lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
-    homecare_store.connect(ledger, [replace(module, migrations=older) if module.name == "core" else module
-                                    for module in NEW]).close()
+    shutil.copy2(previous, ledger)
     _enter(ledger, 100.0)
     if getattr(request, "param", None) == "recording":
         with closing(sqlite3.connect(ledger)) as db, db:

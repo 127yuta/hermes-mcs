@@ -19,13 +19,6 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def db(tmp_path):
-    conn = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield conn
-    conn.close()
-
-
-@pytest.fixture
 def staff(db):
     admin = homecare_records.create(db, "staff", {"name": "管理者", "admin": True}, actor=None, registry=REGISTRY)["staff_id"]
     plain = homecare_records.create(db, "staff", {"name": "一般"}, actor=admin, registry=REGISTRY)["staff_id"]

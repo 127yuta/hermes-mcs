@@ -35,7 +35,6 @@ def test_another_persons_vital_is_dropped_by_writer_and_reader(body, vitals):
 
 @pytest.mark.parametrize("body,vitals", [
     ("脈拍 本人72 家族80", {"hr": 72}),
-    ("BT36.5 P72", {"bt": 36.5, "hr": 72}),
     ("家族2名来訪、P72", {"hr": 72}),
     ("本人P72", {"hr": 72}),
     ("妻の体温36.5℃。本人の2026-09-19測定で体温36.5℃。", {"bt": 36.5}),

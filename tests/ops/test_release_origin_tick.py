@@ -15,6 +15,7 @@ import mcs_adapter
 import mcs_view
 import notify_flush
 import run_check
+import run_derive
 from run_check_stage_testkit import _patch_run_check
 import run_log
 import health_report
@@ -117,6 +118,9 @@ def test_origin_migration_tick_extract_snapshot_view(tmp_path, monkeypatch, caps
     monkeypatch.setattr(notify_flush, "flush", lambda *args, **kwargs:
                         pytest.fail("external notification forbidden"))
     monkeypatch.setenv("MCS_DISK_GUARD_MB", "0")
+    # No rival writer is scheduled in this fixture. Still release and
+    # reacquire the real lock at every derive boundary on both ticks.
+    monkeypatch.setattr(run_derive, "lock_yield_s", 0)
     # Historical seed timestamps are 100..200; tick before their retention expires.
     monkeypatch.setattr(run_check.time, "time", lambda: 170)
     monkeypatch.setattr(sys, "argv", ["run_check", "--no-notify", "--no-backfill"])

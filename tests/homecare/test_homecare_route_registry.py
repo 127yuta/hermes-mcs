@@ -13,13 +13,6 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def db(tmp_path):
-    conn = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield conn
-    conn.close()
-
-
-@pytest.fixture
 def actor(db):
     return homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
 

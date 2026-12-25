@@ -20,13 +20,6 @@ ROOMS = [{"project_id": 11, "patient_name": "合成 花子", "project_type": "pa
          {"project_id": 14, "patient_name": "合成 花子", "project_type": "group"}]
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _staff(db):
     return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                           actor=None, registry=REGISTRY)["staff_id"]

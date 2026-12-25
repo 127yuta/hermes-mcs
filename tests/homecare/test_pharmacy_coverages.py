@@ -3,17 +3,9 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_coverages as coverages
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _setup(db):

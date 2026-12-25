@@ -6,7 +6,6 @@ import homecare_files
 import homecare_links as links
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import homecare_visits as visits
 from rx_testkit import historical
 
@@ -21,13 +20,6 @@ def _jpeg():
     out += b"\xff\xda" + (len(sos) + 2).to_bytes(2, "big") + sos
     out += b"\x11\x22\x33\xff\x00\x44\xff\xd9"
     return bytes(out)
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _staff(db):

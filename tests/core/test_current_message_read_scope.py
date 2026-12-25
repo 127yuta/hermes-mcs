@@ -13,11 +13,13 @@ from test_inference_currentness import _add, db
 __all__ = ["db"]
 
 
-def test_read_scope_remains_part_of_the_loaded_candidate_contract(monkeypatch):
+def test_extraction_kinds_change_the_loaded_candidate_contract(monkeypatch):
     import semantic_candidate
-    monkeypatch.setattr(semantic_candidate, '_LOADED_SOURCES', None)
-    contract = semantic_candidate.loaded_source_contract()
-    assert contract == semantic_candidate.loaded_source_contract()
+    monkeypatch.setattr(semantic_candidate, "_LOADED_SOURCES", None)
+    before = semantic_candidate.loaded_source_contract()["mcs_queries"]
+    monkeypatch.setattr(queries, "EXTRACTION_KINDS", (*queries.EXTRACTION_KINDS, "synthetic_kind"))
+    monkeypatch.setattr(semantic_candidate, "_LOADED_SOURCES", None)
+    assert semantic_candidate.loaded_source_contract()["mcs_queries"] != before
 
 
 def _count_reads(monkeypatch):

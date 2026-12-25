@@ -18,9 +18,19 @@ def small_suite():
     suite = absolute.load_suite()
     rules = copy.deepcopy(suite.rules)
     rules["tasks"]["structured_output"]["min_cases"] = 25
-    return replace(suite, rules=rules, cases={
+    cases = {
         key: case for key, case in suite.cases.items()
-        if key[0] == suite.new_corpus and not any(fact["kind"] == "request" for fact in case["judge"]["facts"])})
+        if key[0] == suite.new_corpus and not any(fact["kind"] == "request" for fact in case["judge"]["facts"])}
+    # Ranking needs both lengths and all 75 attempts. Keep the ends and every event
+    # in order, leaving the full-length input to the extraction benchmarks.
+    for case in cases.values():
+        if case["judge"]["length"] == "long":
+            lines = case["body"].splitlines()
+            events = case["judge"]["timeline"]
+            case["body"] = "\n".join(
+                line for i, line in enumerate(lines)
+                if i in (0, len(lines) - 1) or any(event["quote"] in line for event in events))
+    return replace(suite, rules=rules, cases=cases)
 
 
 SUITE = small_suite()

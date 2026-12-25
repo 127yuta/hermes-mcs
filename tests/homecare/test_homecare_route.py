@@ -11,7 +11,6 @@ import homecare_api
 import homecare_catalog
 import homecare_records as records
 import homecare_route as route
-import homecare_store
 
 SETTINGS = {"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1", "depart_time": "09:00"}
 
@@ -102,13 +101,6 @@ def test_route_transport_opens_https_to_the_fixed_hosts(monkeypatch, url):
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-06-15"
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _actor(db, name="合成 薬剤師", by=None):

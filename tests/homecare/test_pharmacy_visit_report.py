@@ -117,12 +117,10 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(db, monkeypatch):
     monkeypatch.setattr(copying, "generic_resolver", lambda: None)
     monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield World(db)
-    db.close()
+    return World(db)
 
 
 def drafted(world, relation="physician", **values):

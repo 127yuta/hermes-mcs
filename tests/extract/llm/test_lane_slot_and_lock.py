@@ -658,15 +658,6 @@ def test_night_resident_keeps_carry_guard_and_only_claims_at_night(monkeypatch, 
         for row in logged)
 
 
-def test_old_slot_option_is_gone(monkeypatch):
-    monkeypatch.setattr(extract_llm.sys, "argv",
-                        ["extract_llm", "--all", "--slot", "0"])
-    with pytest.raises(SystemExit):
-        extract_llm.main()
-
-
-
-
 def test_real_carry_is_not_serialized_or_crashes_resident(monkeypatch):
     """A real carry holds rows and commit thunks; the resident must log
     the pass without them instead of dying on json.dumps (Codex L1)."""

@@ -3,21 +3,15 @@ import datetime
 
 import pytest
 
-import homecare_catalog
 import homecare_preferences as preferences
 import homecare_records
 import homecare_store
-
-REGISTRY = homecare_catalog.registry(["pharmacy"])
+import homecare_testkit
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": []}, actor=None, registry=REGISTRY)["staff_id"]
-    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
-    yield db, actor, pid
-    db.close()
+def world(db):
+    return db, *homecare_testkit.staff_and_patient(db, name="合成 職員", qualifications=())
 
 
 def test_set_and_warnings(world):

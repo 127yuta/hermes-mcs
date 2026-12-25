@@ -11,13 +11,6 @@ from rx_testkit import historical, line
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
 def _staff(db, qualifications=("pharmacy.pharmacist",), name="合成 薬剤師"):
     return records.create(db, "staff", {"name": name, "qualifications": list(qualifications)},
                           actor=None, registry=REGISTRY)["staff_id"]

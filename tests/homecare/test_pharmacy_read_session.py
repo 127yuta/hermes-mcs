@@ -38,8 +38,7 @@ class Clock:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db, tmp_path, monkeypatch):
     admin = records.create(db, "staff", {"name": "合成 管理者"}, actor=None, registry=REGISTRY)["staff_id"]
     clerk = records.create(db, "staff", {"name": "合成 事務", "qualifications": ["core.clerk"]},
                            actor=admin, registry=REGISTRY)["staff_id"]
@@ -52,9 +51,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(products, "_lookup", lambda codes: {code: ITEM for code in codes if code == "690000001"})
     monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
     clock = Clock()
-    yield {"db": db, "admin": admin, "clerk": clerk, "patient": patient, "other": other, "path": tmp_path,
-           "store": read_session.Store(clock=clock), "clock": clock}
-    db.close()
+    return {"db": db, "admin": admin, "clerk": clerk, "patient": patient, "other": other, "path": tmp_path,
+            "store": read_session.Store(clock=clock), "clock": clock}
 
 
 def _held(usages):

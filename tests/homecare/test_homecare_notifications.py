@@ -20,7 +20,6 @@ import homecare_team
 from homecare_visits import SITE_TIME
 import local_chat_homecare as hc
 from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient
-from homecare_notification_testkit import db as db  # noqa: F401
 
 
 @pytest.mark.parametrize("actor", [True, 1.0, "1", [], {}, 2**63])

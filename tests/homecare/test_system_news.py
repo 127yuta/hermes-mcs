@@ -17,7 +17,6 @@ import update_journal
 import update_offer
 import update_reservation
 from homecare_notification_testkit import _setup_tenant
-from homecare_notification_testkit import db as db  # noqa: F401
 
 NOW = 1_800_000_000.0
 HEAD = "a" * 40

@@ -11,7 +11,6 @@ import pytest
 
 import homecare_catalog
 import homecare_records as records
-import homecare_store
 import pharmacy_api
 import pharmacy_recent
 import pharmacy_prescriptions as prescriptions
@@ -28,13 +27,6 @@ PRODUCTS = [(f"9000006{n:02d}", f"見本錠{chr(97 + n // 26)}{chr(97 + n % 26)}
 
 def _code(n):
     return f"9000006{n:02d}"
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 @pytest.fixture

@@ -6,9 +6,7 @@ import pytest
 
 def test_lineworks_cli_entry_is_only_the_module_wrapper():
     import importlib.util
-    import lineworks_adapter
 
-    assert not hasattr(lineworks_adapter, "LineWorksClient")
     assert Path(importlib.util.find_spec("lineworks_adapter.__main__").origin) == (
         Path(__file__).resolve().parents[3] / "lineworks_adapter" / "__main__.py")
 

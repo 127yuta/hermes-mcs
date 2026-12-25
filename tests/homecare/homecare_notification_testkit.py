@@ -1,8 +1,6 @@
 """Synthetic tenant, snapshot and SQL-work helpers shared by the care-board collaboration tests."""
 from __future__ import annotations
 
-import pytest
-
 import homecare_store
 
 import homecare_testkit
@@ -11,13 +9,6 @@ REGISTRY = homecare_testkit.REGISTRY
 first_staff = homecare_testkit.first_staff
 staff = homecare_testkit.staff
 patient = homecare_testkit.patient
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 def _saved(operation, db, *args, **kwargs):

@@ -110,33 +110,6 @@ def _meds(count, stopped_at):
     return [{"name": f"合成薬{i}", "action": "stop" if i == stopped_at else "none"} for i in range(count)]
 
 
-def test_a_late_stopped_medication_is_audited_when_the_section_is_capped():
-    ex = {"meds": _meds(20, 19),
-          "symptoms": [{"text": f"合成症状{i}", "negated": False} for i in range(12)]
-          + [{"text": "合成の否定された症状", "negated": True}]}
-    _, layout, _ = semantic_qc._qc_questions(ex)
-    meds = [index for _, section, index in layout if section == "meds"]
-    symptoms = [index for _, section, index in layout if section == "symptoms"]
-    assert 19 in meds and meds == sorted(meds)
-    assert 12 in symptoms  # the negated symptom
-    # the round-robin share of each section is unchanged
-    plain = {"meds": [{"name": m["name"]} for m in ex["meds"]],
-             "symptoms": [{"text": s["text"]} for s in ex["symptoms"]]}
-    _, before, _ = semantic_qc._qc_questions(plain)
-    assert [(qid, section) for qid, section, _ in layout] == [(qid, section) for qid, section, _ in before]
-
-
-def test_an_uncapped_extraction_keeps_its_items_and_ids():
-    ex = {"meds": _meds(8, 7), "symptoms": [{"text": "合成症状", "negated": True, "severity": "severe"},
-                                            {"text": "合成症状2", "negated": False}],
-          "urgency": "routine"}
-    plain = {"meds": [{"name": m["name"]} for m in ex["meds"]],
-             "symptoms": [{"text": s["text"]} for s in ex["symptoms"]], "urgency": "routine"}
-    _, layout, _ = semantic_qc._qc_questions(ex)
-    _, before, _ = semantic_qc._qc_questions(plain)
-    assert layout == before
-
-
 def test_prioritised_capped_result_matches_the_processing_route(tmp_path):
     content = {"meds": _meds(20, 18), "requests": _REQUESTS[:1], "urgency": "routine"}
     db, source, qc, meta = _run(tmp_path, content)

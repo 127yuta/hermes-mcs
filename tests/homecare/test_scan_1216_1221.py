@@ -13,7 +13,6 @@ import homecare_catalog
 import homecare_links as links
 import homecare_mcs_import
 import homecare_statistics
-import homecare_store
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -21,13 +20,6 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 def room(project_id, kind="medical", chart=90, name="合成 花子", **kw):
     return {"project_id": project_id, "project_type": kind, "karte_id": chart,
             "patient_name": name, "is_archived": 0, **kw}
-
-
-@pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
 
 
 @pytest.fixture

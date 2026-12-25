@@ -27,13 +27,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-def db(tmp_path):
-    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
-    yield connection
-    connection.close()
-
-
-@pytest.fixture
 def nursing(monkeypatch):
     """A second, synthetic module so the order of a multi-module list can be seen."""
     monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", homecare_modules.Module("nursing", "合成職種"))

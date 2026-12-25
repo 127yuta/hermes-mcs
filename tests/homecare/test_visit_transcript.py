@@ -15,7 +15,6 @@ import homecare_audio_retention as retention
 import homecare_catalog
 import homecare_links as links
 import homecare_records as records
-import homecare_store
 import homecare_transcription
 import homecare_visits as visits
 from homecare_store import Conflict, transaction
@@ -35,8 +34,7 @@ def session(actor):
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                            actor=None, registry=REGISTRY)["staff_id"]
     patients = []
@@ -51,8 +49,7 @@ def world(tmp_path):
             "actor": actor, "patient": patient, "expected_version": 0,
             "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"}},
             registry=REGISTRY, allowed=None)
-    yield db, actor, patients
-    db.close()
+    return db, actor, patients
 
 
 def new_visit(db, actor, patient):

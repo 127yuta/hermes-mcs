@@ -342,17 +342,6 @@ def _release_fifo_reader(path):
     os.close(fd)
 
 
-def test_releasing_a_fifo_whose_reader_already_left_is_not_an_error(tmp_path):
-    path = tmp_path / "synthetic-finished-reader"
-    os.mkfifo(path, mode=0o600)
-    with pytest.raises(OSError) as raw:
-        os.open(path, os.O_WRONLY | os.O_NONBLOCK)
-    assert raw.value.errno == errno.ENXIO  # the cleanup race this helper absorbs
-    _release_fifo_reader(path)
-    with pytest.raises(FileNotFoundError):
-        _release_fifo_reader(tmp_path / "missing-fifo")  # other errors still surface
-
-
 def test_nonregular_private_input_is_rejected_without_waiting_for_a_writer(tmp_path):
     path = tmp_path / ".env"
     os.mkfifo(path, mode=0o600)

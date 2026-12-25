@@ -14,13 +14,11 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
 @pytest.fixture
-def world(tmp_path):
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+def world(db):
     pharmacist = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                                          actor=None, registry=REGISTRY)["staff_id"]
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=pharmacist, registry=REGISTRY)["patient_id"]
-    yield db, pharmacist, pid
-    db.close()
+    return db, pharmacist, pid
 
 
 def test_draft_watermarked_confirmed_clean(world):
