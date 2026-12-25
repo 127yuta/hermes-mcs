@@ -177,8 +177,7 @@ def test_slack_signal_body_matches_discord_card_and_thread(led, kind):
     assert result["outcome"] == "rejected"
 
 
-@pytest.mark.parametrize("kind", ["signal"])
-def test_slack_flag_off_keeps_ephemeral_body_gate(led, kind):
+def test_slack_flag_off_keeps_ephemeral_body_gate(led):
     # card_thread off — the legacy click-to-view contract stays intact
     # as the escape hatch (body button + ephemeral answer only)
     _seed_thread(led)

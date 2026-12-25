@@ -892,12 +892,11 @@ def test_dryrun_does_not_count_deferred_or_audit_and_stops_after_completion(runt
     assert len(led.artifacts("cloud_usage_dryrun")) == estimates
 
 
-@pytest.mark.parametrize("provider,model,version", [
-    ("anthropic", worker.cloud_policy.MODEL, worker.cloud_policy.PRICE_VERSION),
-    ("openai", worker.cloud_policy.openai_client.MODEL, worker.cloud_policy.OPENAI_PRICE_VERSION),
+@pytest.mark.parametrize("provider,model", [
+    ("anthropic", worker.cloud_policy.MODEL),
+    ("openai", worker.cloud_policy.openai_client.MODEL),
 ])
-def test_dryrun_context_records_selected_provider_model_and_price(runtime, cloud, monkeypatch,
-                                                                provider, model, version):
+def test_dryrun_context_records_selected_provider_model_and_price(runtime, cloud, monkeypatch, provider, model):
     led, _, local_calls = runtime
     seed(led)
     cloud[1][0] = "dry_run"

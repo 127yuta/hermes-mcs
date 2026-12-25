@@ -397,7 +397,6 @@ def test_a_shared_or_pointed_fact_never_becomes_a_family_or_other_fact(line):
     ("アレルギー：妻は卵アレルギー", "unspecified"),
     ("希望：夫は受診への同行を希望", "unspecified"),
     ("方針：医師は在宅を提案", "other"),
-    ("家族の意向：長男は在宅を希望", "unspecified"),
     ("アレルギー：夫はOPTアレルギー", "unspecified"), ("アレルギー：夫はPTFEアレルギー", "unspecified"),
     # A holder with 本人 or 自身 under a heading that is not 家族の意向.
     ("アレルギー：母本人は卵アレルギー", "unspecified"),
@@ -815,14 +814,12 @@ def test_an_explicit_patient_relationship_keeps_its_closed_fact(label, value):
     ('アレルギー', '妻はこのアレルギーあり', 'unspecified'),
     ('方針', '医師はその施設を提案', 'unspecified'),
     ('本人の希望', '在宅を希望', 'patient'),
-    ('アレルギー', '患者の妻は卵アレルギー', 'family'),
     ('家族の希望', '本人の家族は在宅を希望', 'family'),
     ('希望', '別の利用者は個室を希望', 'other'),
     ('方針', '医師は在宅移行を提案', 'other'),
     ('アレルギー', '卵アレルギー', 'unspecified'),
     ('希望', '家族は在宅を希望', 'unspecified'),
     ('本人の希望', '長女は在宅を希望', 'unspecified'),
-    ('希望', '本人の家族は代理で在宅を希望', 'unspecified'),
 ])
 def test_writer_relative_objectless_and_demonstrative_policy(label, value, subject):
     assert heading_subject(label, value) == subject

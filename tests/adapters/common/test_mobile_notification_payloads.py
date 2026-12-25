@@ -2,8 +2,6 @@
 import copy
 import json
 
-import pytest
-
 from adapters.common.text import notification_preview
 from adapters.slack import cards as slack
 from adapters.discord import cards as discord
@@ -64,8 +62,7 @@ def test_lineworks_flex_alttext_preserves_full_face_tokens_and_uri():
     assert "<m " not in json.dumps(_silent_content(mentions), ensure_ascii=False)
 
 
-@pytest.mark.parametrize("transport", ["slack", "discord", "lineworks"])
-def test_older_specs_fall_back_to_public_content_only(transport):
+def test_older_specs_fall_back_to_public_content_only():
     parts = _spec("既存の公開要約")["parts"]
     assert "既存の公開要約" in notification_preview(parts)
     assert "非公開の合成本体" not in notification_preview(parts)
