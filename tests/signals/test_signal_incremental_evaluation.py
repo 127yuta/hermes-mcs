@@ -8,7 +8,7 @@ import signal_list_stats
 import signal_policy
 import signal_store
 from ops_testkit import DAY, _extract_v1, _msg
-from signal_detector_testkit import _extract_doc, _req_item, _states, led as led  # noqa: F401
+from signal_detector_testkit import _extract_doc, _projection, _req_item, _states, led as led  # noqa: F401
 
 
 JST = timezone(timedelta(hours=9))
@@ -349,4 +349,66 @@ def test_inplace_rewrite_and_unaccounted_epoch_bumps_fall_back_to_full(led):
     r3 = _scheduled(led, t0 + 240)
     assert r3["input_changed"] is True
     assert "scoped_projects" not in r3
+
+
+def test_error_artifact_cannot_absorb_other_patients_projection_invalidation(led, tmp_path):
+    """extract_llm_errors._fail_tx() does not bump analysis_epoch, so it must never
+    provide epoch allowance that masks another patient's projection invalidation."""
+    import extract_llm_errors
+    import semantic_publication
+    from ledger import Ledger
+
+    t0 = _jst(2026, 9, 21, 12, 0)
+    t1 = _jst(2026, 9, 21, 12, 5)
+    full_led = Ledger(str(tmp_path / "full_err_inv.db"))
+    try:
+        proj_ids = {}
+        for name, lg in (("inc", led), ("full", full_led)):
+            _seed_patients(lg.db, count=5)
+            _init_semantic_sched(lg.db, t0)
+            # Patient 1: message that will fail extract_llm
+            _msg(lg.db, 10, pid=1, ts=t0 - DAY, chash="h10", body="経過観察中です。")
+            # Patient 2: canonical_projection that produces an open signal
+            _msg(lg.db, 20, pid=2, ts=t0 - DAY, chash="h20", body="フロセミド処方をお願いします。")
+            _projection(
+                lg.db, 20, "h20",
+                {"meds": [], "symptoms": [], "events": [],
+                 "requests": [_req_item("医師", "フロセミド処方")]},
+                pid=2,
+            )
+            proj_ids[name] = lg.db.execute(
+                "SELECT MAX(artifact_id) FROM artifacts WHERE kind='canonical_projection' AND message_id=20"
+            ).fetchone()[0]
+            lg.db.commit()
+            _scheduled(lg, t0)
+            assert _states(lg.db)["rx_request_visibility:2:20"] == "open"
+
+        # Coinciding in one tick:
+        # - Patient 1 gets an extract_llm error artifact via real _fail_tx() (no epoch bump)
+        # - Patient 2's canonical_projection is invalidated via real _write_projection_transitions() (+1 epoch)
+        for name, lg in (("inc", led), ("full", full_led)):
+            with lg.db:
+                extract_llm_errors._fail_tx(
+                    lg, {"message_id": 10, "project_id": 1, "content_hash": "h10"}, attempts=0
+                )
+            semantic_publication._write_projection_transitions(
+                lg.db,
+                expiring_rows=[(2, 20, proj_ids[name])],
+                expired=[("expired_test", proj_ids[name])],
+                revived=[],
+                adopted_projects={2},
+            )
+
+        inc_res = _scheduled(led, t1)
+        full_res = mcs_signals.evaluate(full_led, {}, now=t1)
+
+        # Must fall back to full evaluation and resolve Patient 2's signal!
+        assert inc_res["input_changed"] is True
+        assert "scoped_projects" not in inc_res
+        assert _states(led.db)["rx_request_visibility:2:20"] == "resolved"
+        assert _normalized_states(led.db) == _normalized_states(full_led.db)
+        assert inc_res["open"] == full_res["open"]
+    finally:
+        full_led.close()
+
 

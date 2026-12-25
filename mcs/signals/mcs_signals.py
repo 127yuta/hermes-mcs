@@ -487,6 +487,10 @@ def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
     rollup_max_id = db.execute(
         "SELECT COALESCE(MAX(artifact_id), 0) FROM artifacts WHERE kind='patient_rollup'"
     ).fetchone()[0]
+    dep_loss = list(db.execute(
+        "SELECT COUNT(*), COALESCE(MAX(artifact_id), 0) FROM artifacts "
+        "WHERE kind='inference_dependency_loss'"
+    ).fetchone())
 
     return {
         "v": 1,
@@ -498,12 +502,28 @@ def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
         "patients": [patient_count, p_hash.hexdigest()],
         "epochs": epochs,
         "rollup_max_id": rollup_max_id,
+        "dep_loss": dep_loss,
         "gap_jobs": gap_jobs,
         "settings": settings_digest,
         "thresholds": hashlib.sha256(
             json.dumps(th, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
     }
+
+
+def _is_epoch_producing_fact(meta_raw, content_raw) -> bool:
+    """Whether a newly appended patient fact artifact can account for an analysis_epoch bump.
+
+    Excludes error rows (e.g. extract_llm_errors._fail_tx), invalidated rows,
+    and unreadable documents, which never bump analysis_epoch.
+    """
+    meta = loads_dict(meta_raw)
+    if meta is None or meta.get("error") or meta.get("invalidated"):
+        return False
+    content = loads_dict(content_raw)
+    if content is None or content.get("_error"):
+        return False
+    return True
 
 
 def _valid_pair(value) -> bool:
@@ -516,7 +536,7 @@ def _incremental_scope(db, prev_wm, curr_wm):
     """Return sorted changed project_ids if incremental evaluation is provably safe, else None."""
     if not isinstance(prev_wm, dict) or prev_wm.get("v") != 1:
         return None
-    for key in ("global_arts", "requests", "patients", "gap_jobs",
+    for key in ("global_arts", "requests", "patients", "dep_loss", "gap_jobs",
                 "settings", "thresholds"):
         if prev_wm.get(key) != curr_wm.get(key):
             return None
@@ -587,22 +607,24 @@ def _incremental_scope(db, prev_wm, curr_wm):
     else:
         p_marks = ",".join("?" * len(_PATIENT_ARTIFACT_KINDS))
         rows = db.execute(
-            f"SELECT a.artifact_id, a.kind, a.project_id, m.project_id, a.message_id "
+            f"SELECT a.artifact_id, a.kind, a.project_id, m.project_id, "
+            f"a.message_id, a.meta, a.content "
             f"FROM artifacts a LEFT JOIN messages m ON m.message_id=a.message_id "
             f"WHERE a.artifact_id > ? AND a.kind IN ({p_marks})",
             (old_max, *_PATIENT_ARTIFACT_KINDS)).fetchall()
         if old_c + len(rows) != new_c:
             return None
-        for aid, kind, apid, mpid, mid in rows:
+        for aid, kind, apid, mpid, mid, meta_raw, content_raw in rows:
             if apid is None and mpid is None:
                 return None
             if type(apid) is int:
                 changed.add(apid)
             if type(mpid) is int:
                 changed.add(mpid)
-            group = ("semantic" if kind in ("semantic_facts_v4", "canonical_projection")
-                     else kind)
-            added_fact_units.add((group, mid if mid is not None else ("art", aid)))
+            if _is_epoch_producing_fact(meta_raw, content_raw):
+                group = ("semantic" if kind in ("semantic_facts_v4", "canonical_projection")
+                         else kind)
+                added_fact_units.add((group, mid if mid is not None else ("art", aid)))
 
     # analysis_epoch is bumped by routine append-only extraction/publication
     # (1 per message extraction/publication) and patient_rollup rebuilds, as well
