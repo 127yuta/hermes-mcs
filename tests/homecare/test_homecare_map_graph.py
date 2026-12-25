@@ -5,8 +5,10 @@ from pathlib import Path
 import random
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import patch
 
 import homecare_map_builder as builder
 import homecare_map_graph as map_graph
@@ -113,6 +115,86 @@ def _trace_nodes(origin, goal, previous):
         cur = previous[cur]
         path.append(cur[0] if isinstance(cur, tuple) else cur)
     return path[::-1]
+
+
+def _verify_legal_path_cost(db, targets, path, expected_cost):
+    """復元されたノード列が分割後グラフの連続辺であり、Uターン・右左折規制を満たし総コストが一致することを検証する。"""
+    if len(path) == 1:
+        return expected_cost == (0, 0)
+    splits = {}
+    samples = defaultdict(list)
+    for node in targets:
+        if node < 0:
+            a, b, way, fraction = db.execute(
+                "SELECT source,target,way,fraction FROM nodes WHERE id=?", (node,)).fetchone()
+            samples[a, b, way].append((fraction, node))
+    for (a, b, way), stops in samples.items():
+        pts = [(0.0, a), *sorted(stops), (1.0, b)]
+        for start, end, seq in ((a, b, pts), (b, a, pts[::-1])):
+            row = db.execute("SELECT seconds,metres FROM arcs WHERE a=? AND b=? AND way=?",
+                             (start, end, way)).fetchone()
+            if not row:
+                continue
+            for (u, src), (v, dst) in zip(seq, seq[1:]):
+                sec, met = (max(1, abs(round(v * cost) - round(u * cost))) for cost in row)
+                splits.setdefault(src, {})[end, way] = (dst, way, sec, met)
+
+    turns = defaultdict(list)
+    for via, src, dest, rule in db.execute("SELECT via,source,dest,rule FROM turns"):
+        turns[via].append((src, dest, rule))
+
+    def edges_of(node):
+        rows = db.execute("SELECT b,way,seconds,metres FROM arcs WHERE a=?", (node,)).fetchall()
+        if node not in splits:
+            return rows
+        rep = splits[node]
+        return [e for e in rows if e[:2] not in rep] + list(rep.values())
+
+    def turn_ok(node, in_way, prior, nxt, out_way):
+        if node not in turns:
+            return True
+        only = False
+        permit = False
+        for start, dest, rule in turns[node]:
+            if in_way != start:
+                continue
+            if rule == 1:
+                only = True
+                permit |= out_way == dest
+            elif out_way == dest and (rule == 0 or nxt == prior):
+                return False
+        return not only or permit
+
+    # 多重辺がある場合に備え、到達可能な (incoming_way -> min_cost) を経路に沿って伝播させる
+    step_edges = [e for e in edges_of(path[0]) if e[0] == path[1]]
+    if not step_edges:
+        return False
+    frontier = {}
+    for _nb, way, sec, met in step_edges:
+        c = (sec, met)
+        if way not in frontier or c < frontier[way]:
+            frontier[way] = c
+
+    for i in range(1, len(path) - 1):
+        prior, node, nxt = path[i - 1], path[i], path[i + 1]
+        if nxt == prior:
+            return False
+        cands = [e for e in edges_of(node) if e[0] == nxt]
+        if not cands:
+            return False
+        next_frontier = {}
+        for in_way, (s0, m0) in frontier.items():
+            for _nb, out_way, ds, dm in cands:
+                if not turn_ok(node, in_way, prior, nxt, out_way):
+                    continue
+                c = (s0 + ds, m0 + dm)
+                if out_way not in next_frontier or c < next_frontier[out_way]:
+                    next_frontier[out_way] = c
+        if not next_frontier:
+            return False
+        frontier = next_frontier
+
+    return min(frontier.values()) == expected_cost
 
 
 class MapGraphContractionTest(unittest.TestCase):
@@ -445,3 +527,191 @@ class MapGraphContractionTest(unittest.TestCase):
                     self.assertEqual(geom[0], ref_geom[0])
                     self.assertEqual(geom[-1], ref_geom[-1])
                     self.assertEqual(len(geom), len(ref_geom))
+
+    def test_adversarial_random_fuzz_80_graphs_exact_cost_and_valid_paths(self):
+        # 80 パターンの意地悪ランダムグラフ（右左折規制 only_*/no_*/no_u_turn、一方通行、自己ループ、
+        # 多重辺、純粋閉路、折返し閉路、同一辺上複数負IDコネクタ、ゼロコスト辺、非連結）で
+        # 参照実装と全ペアの (seconds, metres) および復元経路の妥当性が 100% 一致することを検証する。
+        rng = random.Random(2026122501)
+        total_pairs = 0
+        for case in range(80):
+            n_core = rng.randint(5, 9)
+            nodes = [(i, 135.0 + i * 0.001, 34.0 + (i % 4) * 0.001) for i in range(1, n_core + 1)]
+            next_id = n_core + 1
+            synth_id = 0
+            arc_map = {}  # (a, b, way) -> (sec, met)
+            way_id = 1
+            connector_ids = []
+
+            def put_arc(a, b, w, sec, met):
+                arc_map[(a, b, w)] = (sec, met)
+
+            # コア間を次数2鎖・一方通行・多重辺・ゼロコスト辺を混ぜて接続
+            for _ in range(rng.randint(n_core, n_core * 2)):
+                u = rng.randint(1, n_core)
+                v = rng.randint(1, n_core)
+                w = way_id
+                way_id += 1
+                oneway = rng.random() < 0.35
+                zero_cost = rng.random() < 0.12
+                chain_len = rng.choice((0, 0, 1, 2, 3)) if u != v else 0
+                if u == v:
+                    # 自己ループ または 折返し閉路 u -> v1 -> v2 -> u
+                    if rng.random() < 0.5:
+                        sec, met = (0, 0) if zero_cost else (rng.randint(1, 5), rng.randint(10, 50))
+                        put_arc(u, u, w, sec, met)
+                    else:
+                        v1, v2 = next_id, next_id + 1
+                        next_id += 2
+                        nodes.append((v1, 135.01 + v1 * 0.0001, 34.01))
+                        nodes.append((v2, 135.01 + v2 * 0.0001, 34.01))
+                        for a, b in ((u, v1), (v1, v2), (v2, u)):
+                            sec, met = (0, 0) if zero_cost else (rng.randint(1, 6), rng.randint(10, 60))
+                            put_arc(a, b, w, sec, met)
+                            if not oneway:
+                                put_arc(b, a, w, sec, met)
+                    continue
+
+                prev = u
+                for k in range(chain_len):
+                    mid = next_id
+                    next_id += 1
+                    nodes.append((mid, 135.02 + mid * 0.0001, 34.02))
+                    sec, met = (0, 0) if zero_cost else (rng.randint(1, 8), rng.randint(10, 80))
+                    put_arc(prev, mid, w, sec, met)
+                    if not oneway:
+                        put_arc(mid, prev, w, sec, met)
+                    if k == 0 and not zero_cost and rng.random() < 0.35:
+                        # 同一辺上に 1〜2 個の負IDコネクタ
+                        for frac in ((0.3, 0.7) if rng.random() < 0.5 else (0.5,)):
+                            synth_id -= 1
+                            nodes.append((synth_id, 135.02 + mid * 0.0001, 34.025, prev, mid, w, frac))
+                            connector_ids.append(synth_id)
+                    prev = mid
+                sec, met = (0, 0) if zero_cost else (rng.randint(1, 8), rng.randint(10, 80))
+                put_arc(prev, v, w, sec, met)
+                if not oneway:
+                    put_arc(v, prev, w, sec, met)
+                if chain_len == 0 and rng.random() < 0.25:
+                    # 平行多重辺
+                    w2 = way_id
+                    way_id += 1
+                    put_arc(u, v, w2, rng.randint(1, 8), rng.randint(10, 80))
+
+            # 純粋な次数2閉路と非連結成分を毎回混ぜる
+            c1, c2, c3 = next_id, next_id + 1, next_id + 2
+            d1, d2 = next_id + 3, next_id + 4
+            next_id += 5
+            for nid in (c1, c2, c3, d1, d2):
+                nodes.append((nid, 135.05 + nid * 0.0001, 34.05))
+            cw = way_id
+            way_id += 1
+            for a, b in ((c1, c2), (c2, c3), (c3, c1)):
+                put_arc(a, b, cw, 3, 30)
+                put_arc(b, a, cw, 3, 30)
+            put_arc(d1, d2, way_id, 4, 40)
+
+            arcs = [(a, b, w, sec, met) for (a, b, w), (sec, met) in arc_map.items()]
+            # 右左折規制（only_* / no_* / no_u_turn）をランダムに付与
+            in_ways = defaultdict(set)
+            out_ways = defaultdict(set)
+            for a, b, w, _s, _m in arcs:
+                in_ways[b].add(w)
+                out_ways[a].add(w)
+            turns_set = set()
+            for via in range(1, n_core + 1):
+                if in_ways[via] and out_ways[via] and rng.random() < 0.45:
+                    src_w = rng.choice(sorted(in_ways[via]))
+                    dst_w = rng.choice(sorted(out_ways[via]))
+                    rule = rng.choice((0, 1, 2))
+                    turns_set.add((via, src_w, dst_w, rule))
+
+            db, graph = self._make_graph(f"fuzz-{case}", nodes, arcs, sorted(turns_set))
+            pos_ids = [n[0] for n in nodes if n[0] > 0]
+            chosen = set(rng.sample(pos_ids, min(5, len(pos_ids))))
+            chosen.add(c1)
+            chosen.add(d1)
+            if connector_ids:
+                chosen.update(rng.sample(connector_ids, min(3, len(connector_ids))))
+
+            for origin in sorted(chosen):
+                ref_costs, _ = _reference_paths(db, origin, chosen)
+                got_costs, got_prev = graph.paths(origin, chosen, float("inf"))
+                self.assertEqual(got_costs, ref_costs, f"fuzz case={case} origin={origin}")
+                for g, expected_cost in ref_costs.items():
+                    total_pairs += 1
+                    path = _trace_nodes(origin, g, got_prev)
+                    self.assertTrue(
+                        _verify_legal_path_cost(db, chosen, path, expected_cost),
+                        f"illegal path in fuzz case={case} origin={origin} goal={g} path={path} cost={expected_cost}",
+                    )
+        self.assertGreater(total_pairs, 500)
+
+    def test_base_cache_thread_safety_under_concurrent_requests(self):
+        nodes = [(i, 135.0 + i * 0.001, 34.0) for i in range(1, 7)]
+        arcs_a = [(1, 2, 10, 2, 20), (2, 3, 10, 3, 30), (3, 4, 10, 4, 40), (4, 5, 10, 5, 50), (5, 6, 10, 6, 60)]
+        arcs_b = [(a, b, w, s * 2, m * 2) for a, b, w, s, m in arcs_a]
+        path_a = self.dir / "ts-a.sqlite"
+        path_b = self.dir / "ts-b.sqlite"
+        _create_db(path_a, nodes, arcs_a).close()
+        _create_db(path_b, nodes, arcs_b).close()
+        uri_a = path_a.as_uri() + "?mode=ro&immutable=1"
+        uri_b = path_b.as_uri() + "?mode=ro&immutable=1"
+
+        errors = []
+        barrier = threading.Barrier(8)
+
+        def worker(idx):
+            try:
+                barrier.wait(timeout=5)
+                for step in range(20):
+                    use_a = (idx + step) % 2 == 0
+                    uri = uri_a if use_a else uri_b
+                    digest = "ts-digest-a" if use_a else "ts-digest-b"
+                    expected = (20, 200) if use_a else (40, 400)
+                    db = sqlite3.connect(uri, uri=True)
+                    try:
+                        g = map_graph.Graph(db, {"edition": "ts", "digest": digest, "arcs": len(arcs_a)})
+                        g.solutions = roads.Solutions()
+                        costs, _ = g.paths(1, {6}, float("inf"))
+                        if costs.get(6) != expected:
+                            errors.append(f"mismatch idx={idx} step={step}: {costs.get(6)} != {expected}")
+                    finally:
+                        db.close()
+                    if step % 7 == 0:
+                        map_graph.clear_base_cache()
+            except BaseException as exc:
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+
+    def test_huge_map_arc_cap_falls_back_without_caching(self):
+        nodes = [
+            (1, 135.000, 34.000),
+            (2, 135.001, 34.000),
+            (3, 135.002, 34.000),
+            (4, 135.001, 34.001),
+            (-1, 135.0005, 34.000, 1, 2, 10, 0.5),
+        ]
+        arcs = [
+            (1, 2, 10, 6, 60), (2, 1, 10, 6, 60),
+            (2, 3, 11, 5, 50), (3, 2, 11, 5, 50),
+            (2, 4, 12, 4, 40), (4, 2, 12, 4, 40),
+            (4, 3, 13, 4, 40), (3, 4, 13, 4, 40),
+        ]
+        turns = [(2, 10, 11, 0)]
+        db, _ = self._make_graph("huge-cap", nodes, arcs, turns)
+        map_graph.clear_base_cache()
+        with patch.object(map_graph, "_MAX_CONTRACT_ARCS", 4):
+            g = map_graph.Graph(db, {"edition": "syn", "digest": "digest-huge-cap", "arcs": len(arcs)})
+            g.solutions = roads.Solutions()
+            targets = {-1, 1, 3, 4}
+            self._assert_matches_reference(db, g, [-1, 1, 4], targets)
+            self.assertIsNone(map_graph._BASE_CACHE)
+            self.assertIsNone(g._base)

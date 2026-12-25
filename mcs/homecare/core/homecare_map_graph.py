@@ -18,6 +18,9 @@ _DEADLINE_CHECK_MASK = 511
 _PREP_CHECK_MASK = 1023
 _PREP_FETCH_SIZE = 1024
 _MAX_SETTLED_STATES = 750_000
+# 想定外に極大な地図でプロセス内キャッシュのメモリ使用量が肥大するのを防ぐ上限。
+# 上限超過時は事前縮約キャッシュを使わず従来のオンデマンド探索へフォールバックする。
+_MAX_CONTRACT_ARCS = 1_500_000
 
 
 class _ContractedBase(NamedTuple):
@@ -49,10 +52,14 @@ def _build_and_contract_base(db, deadline=float("inf")):
     in_neighbors = defaultdict(set)
     metre_bits = _DEFAULT_METRE_BITS
     total_metres = 0
+    arc_count = 0
     with closing(db.execute("SELECT a,b,way,seconds,metres FROM arcs")) as cursor:
         while rows := cursor.fetchmany(_PREP_FETCH_SIZE):
             if monotonic() > deadline:
                 raise ValueError("route_timeout")
+            arc_count += len(rows)
+            if arc_count > _MAX_CONTRACT_ARCS:
+                return None
             for a, b, way, sec, met in rows:
                 total_metres += met
                 adj[a].append((b, way, (sec << metre_bits) | met))
@@ -333,12 +340,15 @@ class Graph:
         self.targets = None
         self.splits = {}
         self._base = None
+        self._skip_contract = bool(self.segments and self.segments > _MAX_CONTRACT_ARCS)
         self._active_adj = None
         self._prepared_key = None
         self.edges = lru_cache(maxsize=150_000)(self._edges)
 
     def _ensure_base(self, deadline=float("inf")):
         global _BASE_CACHE
+        if self._skip_contract:
+            return None
         if self._base is not None:
             return self._base
         with _BASE_CACHE_LOCK:
@@ -348,6 +358,9 @@ class Graph:
                 self.turns = self._base.turns
                 return self._base
         base = _build_and_contract_base(self.db, deadline)
+        if base is None:
+            self._skip_contract = True
+            return None
         with _BASE_CACHE_LOCK:
             _BASE_CACHE = (self.digest, base)
         self._base = base
@@ -414,6 +427,8 @@ class Graph:
 
     def _prepare(self, origin, targets, deadline):
         base = self._ensure_base(deadline)
+        if base is None:
+            return None
         target_set = frozenset(targets)
         extra_origin = origin if origin not in target_set and origin in base.node_endpoints else None
         key = (target_set, extra_origin)
@@ -428,6 +443,70 @@ class Graph:
         self._active_adj = _splice_targets(self.db, base, keep_nodes, self.splits, deadline)
         self._prepared_key = key
         return base
+
+    def _allowed_fallback(self, state, next_node, way):
+        node, source, prior = state
+        only = False
+        permit = False
+        for start, dest, rule in self.turns.get(node, ()):
+            if source != start:
+                continue
+            if rule == 1:
+                only = True
+                permit |= way == dest
+            elif way == dest and (rule == 0 or next_node == prior):
+                return False
+        return not only or permit
+
+    def _paths_fallback(self, origin, targets, goals, deadline):
+        """極大地図で縮約上限を超えた場合のみ、キャッシュなしでオンデマンド探索へフォールバックする。"""
+        monotonic = time.monotonic
+        target_set = frozenset(targets)
+        if self.targets != target_set:
+            self.targets = target_set
+            self.splits.clear()
+            self.edges.cache_clear()
+            self._connect(target_set)
+        if self.turns is None:
+            turns = defaultdict(list)
+            with closing(self.db.execute("SELECT via,source,dest,rule FROM turns")) as cursor:
+                while rows := cursor.fetchmany(_PREP_FETCH_SIZE):
+                    if monotonic() > deadline:
+                        raise ValueError("route_timeout")
+                    for via, src, dest, rule in rows:
+                        turns[via].append((src, dest, rule))
+            self.turns = dict(turns)
+        costs = {origin: (0, 0)}
+        previous, result = {}, {}
+        heap = [(0, 0, origin, origin)]
+        pops = 0
+        while heap and len(result) < len(goals):
+            seconds, metres, node, state = heappop(heap)
+            if costs[state] != (seconds, metres):
+                continue
+            pops += 1
+            if (pops & _DEADLINE_CHECK_MASK) == 0 and monotonic() > deadline:
+                raise ValueError("route_timeout")
+            if len(costs) > _MAX_SETTLED_STATES:
+                raise ValueError("route_failed")
+            if node in goals and node not in result:
+                result[node] = costs[state]
+                if state != node:
+                    previous[node] = previous[state]
+            approach = previous.get(state)
+            prior = approach[0] if isinstance(approach, tuple) else approach
+            for neighbour, way, duration, distance in self.edges(node):
+                if neighbour == prior:
+                    continue
+                if state != node and node in self.turns and not self._allowed_fallback(state, neighbour, way):
+                    continue
+                nxt = (neighbour, way if neighbour in self.turns else None, node) if self.turns else neighbour
+                cost = seconds + duration, metres + distance
+                if nxt not in costs or cost < costs[nxt]:
+                    costs[nxt] = cost
+                    previous[nxt] = state
+                    heappush(heap, (*cost, neighbour, nxt))
+        return result, previous
 
     def _paths_no_turns(self, origin, goals, adj, metre_bits, metre_mask, deadline):
         monotonic = time.monotonic
@@ -665,6 +744,8 @@ class Graph:
         if time.monotonic() > deadline:
             raise ValueError("route_timeout")
         base = self._prepare(origin, targets, deadline)
+        if base is None:
+            return self._paths_fallback(origin, targets, goals, deadline)
         adj = self._active_adj
         if not base.turns:
             return self._paths_no_turns(origin, goals, adj, base.metre_bits, base.metre_mask, deadline)
