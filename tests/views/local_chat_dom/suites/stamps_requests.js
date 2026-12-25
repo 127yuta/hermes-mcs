@@ -17,7 +17,7 @@ async function checkStampOperatorSettings() {
     {staff_id: 2, name: "合成 乙", active: false, allowed: true},
     {staff_id: 3, name: "合成 丙", active: false, allowed: false},
   ];
-  const reads = [], posts = [], checks = [], reviews = [];
+  const reads = [], posts = [], checks = [], reviews = [], queued = [];
   const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
   let answer = null, hold, fail = false, whileSaving = null;
   const panel = () => run("stampOperatorSettings")(() => true);
@@ -28,18 +28,23 @@ async function checkStampOperatorSettings() {
     // Keep the real request path, including the allowed write destinations and CSRF headers.
     sandbox.fetch = async (route, options) => {
       const reply = (status, result) => ({ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(result))});
-      assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
-      if (options.method !== "POST") {
+      if (!options.method || options.method === "GET") {
+        if (route.startsWith("api/ops/receipt")) {
+          const applied = queued.shift() || {};
+          people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
+          view.version = "revision-2";
+          return reply(200, {receipt: {outcome: "applied"}});
+        }
         reads.push(route);
         return reply(200, view);
       }
+      assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
       const data = JSON.parse(options.body);
       posts.push([route, data]);
       if (fail) return reply(409, {error: "settings_changed"});
       await new Promise(resolve => {hold = resolve;});
-      people.find(person => person.staff_id === data.staff_id).allowed = data.allowed;
-      view.version = "revision-2";
-      return reply(200, {outcome: "applied", command_id: data.command_id});
+      queued.push(data);
+      return reply(200, {outcome: "queued", command_id: data.command_id, payload_hash: "payload-1"});
     };
     sandbox.checkResidentSession = async opts => {checks.push(opts.fresh); whileSaving?.(); return true;};
     sandbox.newRequestKey = () => "request-key";
