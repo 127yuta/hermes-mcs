@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "朝ブリーフ集計のメタデータ読取りをバッチ化",
+  "summary": "朝ブリーフのスナップショット集計で投稿ごとのメタデータ読取りを900件単位の一括取得にまとめ、DBクエリ数を削減しました。返却内容・判定条件・表示結果は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "notify_morning_brief.snapshot で非アーカイブ投稿のリアクション状態取得を get_message_metadata の1件ずつ読取りから followup_queue._capture_metadata（900件チャンク分割）による一括取得へ置き換えた。",
+    "message_metadata テーブル不在時のフォールバック挙動とスナップショット返却形式を維持した。"
+  ],
+  "refs": [
+    "mcs/notify/notify_morning_brief.py",
+    "tests/notify/test_morning_brief_batch_metadata.py"
+  ]
+}

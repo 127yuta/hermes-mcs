@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
 import {existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -11,7 +10,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, {force: true, recursive: true}));
   const site = join(dir, "site"), root = join(dir, "fresh"), report = join(dir, "measurement.json");
   mkdirSync(site);
-  const server = {home: "http://127.0.0.1:31234/hermes-mcs/", files: [{path: "sample", sha256: "a", bytes: 4}]};
+  const server = {home: "http://127.0.0.1:31234/hermes-mcs/", site: {files: new Map([["version.json", "original"]])}};
   return {dir, site, root, report, server};
 }
 
@@ -60,7 +59,7 @@ test("resume requires the next JST date, original bytes, host port and a private
   assert.equal(prior.port, 31234);
   const next = settings(site, {measure: report, "next-day": root});
   assert.equal(trialProfile(next, server, prior).chrome, initial.chrome);
-  assert.throws(() => trialProfile(next, {...server, files: []}, prior));
+  assert.throws(() => trialProfile(next, {...server, site: {files: new Map([["version.json", "other"]])}}, prior));
   const alias = join(dir, "alias");
   symlinkSync(root, alias, "dir");
   assert.throws(() => resumeInfo(alias, followingDay));
@@ -82,8 +81,5 @@ test("resume binds the exact measurement URL as well as the staged bytes", t => 
     for (const home of [origin + other, "http://127.0.0.1:31235" + path, "http://localhost:31234" + path]) {
       assert.throws(() => trialProfile(next, {...server, home}, prior), /exact same site/);
     }
-    const legacy = {...prior, schema: 1, fingerprint: createHash("sha256").update(JSON.stringify(server.files)).digest("hex")};
-    if (path === "/hermes-mcs/") assert.equal(trialProfile(next, server, legacy).chrome, initial.chrome);
-    else assert.throws(() => trialProfile(next, server, legacy), /exact same site/);
   }
 });

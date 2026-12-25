@@ -31,6 +31,8 @@ Keep module/function docstrings' first line a one-line summary — it is
 published.
 """
 import argparse
+import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -70,10 +72,18 @@ def _first_sentence(doc: str) -> str:
     return (word if len(word) >= 59 else out[:118].rstrip()) + "…"
 
 
+# Leading comments, one triple-quoted literal, then the end of that line. Anything
+# else (no docstring, other quotes, `;`, concatenation) takes the full parse.
+_DOC_PREFIX = re.compile(
+    r'(?:[ \t]*(?:#[^\n]*)?\n)*[rRuU]?"""(?:[^\\"]|\\.|"(?!""))*"""[ \t]*(?:#[^\n]*)?(?:\n|\Z)',
+    re.S)
+
+
 def _mod_docline(path: Path) -> str:
-    import ast
     try:
-        doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8")))
+        source = path.read_text(encoding="utf-8")
+        prefix = _DOC_PREFIX.match(source)
+        doc = ast.get_docstring(ast.parse(prefix[0] if prefix else source))
     except (SyntaxError, UnicodeDecodeError):
         return ""
     return _first_sentence(doc or "")

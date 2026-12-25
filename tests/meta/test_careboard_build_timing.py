@@ -65,13 +65,17 @@ class BuildTiming(unittest.TestCase):
                 BUNDLES={"workspace.js": "text/javascript", "workspace.css": "text/css"},
                 FILES={"mcs-reactions.png": ("mcs-reactions.png", "image/png")}),
         }))
-        for filename in (*build.ENTRY, "demo.js", "demo.html", "demo.css", "demo.svg", "worker.js", "NOTICE.txt", "mcs-reactions.png"):
+        self.enterContext(patch.object(build.operations, "declared", return_value={"GET api/chats", "GET api/hc/new-route"}))
+        for filename in (*build.ENTRY, "demo.html", *build.site_layout.FOLDERS["shell"],
+                         *build.site_layout.FOLDERS["worker"] - {"operations.js"}, "NOTICE.txt", "mcs-reactions.png"):
             (self.root / filename).write_bytes(b"stub")
         (self.root / "kitakyushu.tsv").write_text("role\tlon\tlat\noffice\t130\t33\n")
         package, timezone = BytesIO(), BytesIO()
         with tarfile.open(fileobj=package, mode="w") as tar:
-            for name in build.ENGINE_FILES:
-                tar.addfile(tarfile.TarInfo("package/" + name))
+            for name, data in fixture.engine_files().items():
+                entry = tarfile.TarInfo("package/" + name)
+                entry.size = len(data)
+                tar.addfile(entry, BytesIO(data))
         with zipfile.ZipFile(timezone, "w") as files:
             for name in build.bundle_contract.TZ_FILES:
                 files.writestr(name, b"synthetic")
@@ -84,6 +88,8 @@ class BuildTiming(unittest.TestCase):
                                          LICENSES=[(self.license.name, hashlib.sha256(b"test").hexdigest())]))
 
     def git(self, command, **kwargs):
+        if command[1] == "ls-tree":
+            return b"100644 blob " + b"c" * 40 + b"\tscripts/development/careboard_demo/build.py\0"
         if command[1] == "rev-parse":
             self.now += 1
             return {"refs/tags/v1.2.3^{commit}": "b" * 40, "HEAD^{commit}": "a" * 40}[command[-1]]
@@ -132,6 +138,10 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual(result["map_input"], "download")
         self.assertEqual(result["pbf_bytes"], 5)
         self.assertEqual(result["cache"], {"persistent": True, "hits": 0, "misses": 2})
+        self.assertEqual(result["operations"], {"read": 1, "write": 0, "simulate": 0, "replay": 0, "deny": 0,
+                                                "unclassified": ["GET api/hc/new-route"],
+                                                "absent": result["operations"]["absent"]})
+        self.assertNotIn("GET api/chats", result["operations"]["absent"])
         self.assertEqual((self.output / "NOTICE.txt").read_bytes(), b"stub\n\ntest")
         second = self.root / "head.json"
         build.main(["--tag", "HEAD", "--output", str(self.root / "head"), "--timings", str(second)] + cache)
@@ -142,12 +152,14 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual(head["cache"], {"persistent": True, "hits": 2, "misses": 0})
         self.assertEqual(head["seconds"]["dependencies"], 0)
         self.assertEqual(head["commit"], head["generator_commit"])
-        self.assertEqual((self.output / "office.zip").read_bytes(), (self.root / "head/office.zip").read_bytes())
-        first_map = (self.output / "kitakyushu.sqlite.gz").read_bytes()
+        # A new release label alone must not make a returning visitor download anything but the page.
+        first, second = self.files(self.output), self.files(self.root / "head")
+        self.assertEqual({name for name in first if first[name] != second.get(name)}, {"index.html", "version.json"})
+        self.assertEqual(set(first), set(second))
+        first_map = next(data for name, data in first.items() if name.startswith("assets/map/"))
         self.assertEqual(first_map[4:8], bytes(4), "gzip MTIME must be fixed")
         self.assertFalse(first_map[3] & 8, "do not include the source filename")
         self.assertEqual(gzip.decompress(first_map), b"synthetic roads")
-        self.assertEqual((self.root / "head/kitakyushu.sqlite.gz").read_bytes(), first_map)
         region = json.loads((self.output / "version.json").read_text())["map"]
         self.assertEqual(region["format"], "gzip")
         self.assertEqual(region["compressed_bytes"], len(first_map))
@@ -157,14 +169,24 @@ class BuildTiming(unittest.TestCase):
         renamed.write_bytes(b"synthetic roads")
         with patch("time.time", return_value=1_234_567_890):
             archive = self.root / "renamed.gz"
-            build.compress_map(renamed, archive)
+            build.map_cache.compress(renamed, archive)
         self.assertEqual(archive.read_bytes(), first_map)
 
         plain = self.root / "plain"
-        build.main(["--tag", "v1.2.3", "--output", str(plain)] + cache)
-        self.assertEqual(sorted(p.name for p in plain.iterdir()), sorted(p.name for p in self.output.iterdir()))
-        for name in ("version.json", "index.html", "workspace.js", "worker.js"):
-            self.assertEqual((plain / name).read_bytes(), (self.output / name).read_bytes())
+        with patch("time.time", return_value=1_234_567_890):
+            build.main(["--tag", "v1.2.3", "--output", str(plain)] + cache)
+        self.assertEqual(self.files(plain), first)
+
+    @staticmethod
+    def files(site):
+        return {p.relative_to(site).as_posix(): p.read_bytes() for p in site.rglob("*") if p.is_file()}
+
+    def test_a_site_that_fails_its_own_inspection_is_not_delivered(self):
+        (self.root / "browser.py").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "invalid site: invalid:office"):
+            build.main(self.args)
+        self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "pack")
+        self.assertFalse(self.output.exists())
 
     def test_unreadable_optional_input_cache_and_failed_save_still_yield_verified_extract(self):
         cache = self.root / "slow"

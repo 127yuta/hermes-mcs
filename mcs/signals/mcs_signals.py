@@ -21,11 +21,13 @@ Honesty rules carried from the spec:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
 from datetime import datetime
 
+import fetch_job_kinds
 from mcs_queries import DAY_S, JST
 
 from mcs_util import loads_dict
@@ -51,11 +53,24 @@ from signal_detectors import (
     concentration_threshold, _profession_expansion)
 from signal_notices import _notify_opened
 from signal_store import (ARTIFACT_KIND, _insert, _signal_tier,
-                          latest_signal_states, signal_message_ids)
+                          iter_latest_signal_states, latest_signal_states,
+                          signal_message_ids)
 
 FEEDBACK_KIND = "signal_feedback_v1"
 EVAL_KIND = "signal_eval_v1"
 FEEDBACK_OBSERVATION_LIMIT = 4096
+
+_PATIENT_ARTIFACT_KINDS = (
+    "semantic_facts_v4",
+    "canonical_projection",
+    "extract_llm",
+    "extract_v1",
+)
+_GLOBAL_ARTIFACT_KINDS = (
+    "self_profile_v1",
+    "station_staff_v1",
+    "signal_policy_v1",
+)
 
 
 DETECTORS = (("request_overdue", _request_overdue),
@@ -288,29 +303,42 @@ def complete_eval_at(db):
 
 
 def _save_eval_state(db, eval_id, state, next_start, ran_types,
-                     deferred_types, errors, now, input_fingerprint=None):
+                     deferred_types, errors, now, input_fingerprint=None,
+                     *, watermark=None, update_ran_at=True):
     """Save the per-detector run times and the inputs the detectors reflect.
 
     ``input_fingerprint`` names the inputs this run evaluated (None for an unscheduled
     run, which keeps the stored one). A complete run stores it. A partial run (deferred
     or failed detectors) keeps the stored one when it evaluated the same inputs and
     drops it otherwise: the detectors that did run no longer reflect the stored inputs,
-    so the next scheduled run evaluates every detector."""
+    so the next scheduled run evaluates every detector.
+
+    An incremental (patient-scoped) run passes ``update_ran_at=False`` so untouched
+    patients keep their last full-evaluation timestamps and the periodic full timer
+    (SCHEDULED_INTERVAL_S / JST date change) still fires on schedule."""
     names = {name for name, _ in DETECTORS}
     ran_at = {name: t for name, t in state["ran_at"].items() if name in names}
-    ran_at.update((name, now) for name in ran_types)
+    if update_ran_at:
+        ran_at.update((name, now) for name in ran_types)
     previous = state.get("input_fingerprint")
+    prev_wm = state.get("watermark")
     if input_fingerprint is None:
         fingerprint = previous
+        stored_wm = prev_wm
     elif deferred_types or errors:
-        fingerprint = previous if input_fingerprint == previous else None
+        keep = update_ran_at and input_fingerprint == previous
+        fingerprint = previous if keep else None
+        stored_wm = prev_wm if keep else None
     else:
         fingerprint = input_fingerprint
+        stored_wm = watermark
     content = {"v": 1, "at": now, "ran_at": ran_at,
                "next_start": next_start,
                "deferred": deferred_types, "errors": errors}
     if fingerprint is not None:
         content["input_fingerprint"] = fingerprint
+    if stored_wm is not None:
+        content["watermark"] = stored_wm
     content = json.dumps(content)
     if eval_id is None:
         db.execute("INSERT INTO artifacts(kind,content,meta,created_at) "
@@ -320,13 +348,312 @@ def _save_eval_state(db, eval_id, state, next_start, ran_types,
                    (content, eval_id))
 
 
-def _scheduled_input_fingerprint(db, cfg, data_fingerprint, thresholds):
-    import hashlib
+def _scheduled_input_fingerprint(settings_digest, data_fingerprint, thresholds):
     raw = json.dumps({"data": data_fingerprint,
-                      "settings": signal_list_stats.settings_digest(db, cfg),
+                      "settings": settings_digest,
                       "thresholds": thresholds},
                      sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _parse_derive_fingerprint(data_fingerprint):
+    """Extract reusable counts/max-ids from a derive_inputs.fingerprint() v1 JSON string."""
+    if not isinstance(data_fingerprint, str):
+        return None
+    try:
+        doc = json.loads(data_fingerprint)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or doc.get("v") != 1:
+        return None
+    arts = doc.get("artifacts")
+    msgs = doc.get("messages")
+    rev = doc.get("message_revisions")
+    reqs = doc.get("requests")
+    epochs = doc.get("epochs")
+    if not (isinstance(arts, list) and _valid_pair(msgs)
+            and type(rev) is int and rev >= 0
+            and isinstance(reqs, list) and len(reqs) == 4
+            and isinstance(epochs, list)):
+        return None
+    p_kinds = set(_PATIENT_ARTIFACT_KINDS)
+    g_kinds = set(_GLOBAL_ARTIFACT_KINDS)
+    fact_count = 0
+    fact_max_id = 0
+    global_arts = []
+    for row in arts:
+        if not (isinstance(row, list) and len(row) == 3
+                and isinstance(row[0], str)
+                and type(row[1]) is int and type(row[2]) is int):
+            return None
+        if row[0] in p_kinds:
+            fact_count += row[1]
+            if row[2] > fact_max_id:
+                fact_max_id = row[2]
+        elif row[0] in g_kinds:
+            global_arts.append([row[0], row[1], row[2]])
+    global_arts.sort(key=lambda r: r[0])
+    return {
+        "msg": msgs,
+        "rev_max_rowid": rev,
+        "fact": [fact_count, fact_max_id],
+        "global_arts": global_arts,
+        "requests": reqs,
+        "epochs": epochs,
+    }
+
+
+def _read_epochs(db) -> list:
+    """Read [source_epoch, analysis_epoch, source_invalid, analysis_invalid] from semantic_sched."""
+    epochs = [0, 0, False, False]
+    row = db.execute(
+        "SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
+        "AND project_id=0 AND message_id=0").fetchone()
+    if row is not None:
+        payload = loads_dict(row[0])
+        if isinstance(payload, dict):
+            epochs = [
+                payload.get("source_epoch") if type(payload.get("source_epoch")) is int else 0,
+                payload.get("analysis_epoch") if type(payload.get("analysis_epoch")) is int else 0,
+                payload.get("source_epoch_invalid") is True,
+                payload.get("analysis_epoch_invalid") is True,
+            ]
+    return epochs
+
+
+def _valid_epochs(value) -> bool:
+    return (isinstance(value, list) and len(value) == 4
+            and type(value[0]) is int and type(value[1]) is int
+            and type(value[2]) is bool and type(value[3]) is bool
+            and value[0] >= 0 and value[1] >= 0)
+
+
+def _capture_watermark(db, settings_digest, th, data_fingerprint=None) -> dict:
+    """Capture conservative input watermarks for patient-scoped incremental evaluation."""
+    parsed = _parse_derive_fingerprint(data_fingerprint)
+    if parsed is not None:
+        msg_pair = parsed["msg"]
+        rev_count = db.execute("SELECT COUNT(*) FROM message_revisions").fetchone()[0]
+        rev_pair = [rev_count, parsed["rev_max_rowid"]]
+        fact_pair = parsed["fact"]
+        global_arts = parsed["global_arts"]
+        requests_fp = parsed["requests"]
+        epochs = parsed["epochs"]
+    else:
+        msg_count, msg_max_id = db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(message_id), 0) FROM messages").fetchone()
+        msg_pair = [msg_count, msg_max_id]
+        rev_count, rev_max_rowid = db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM message_revisions").fetchone()
+        rev_pair = [rev_count, rev_max_rowid]
+
+        p_marks = ",".join("?" * len(_PATIENT_ARTIFACT_KINDS))
+        fact_count, fact_max_id = db.execute(
+            f"SELECT COUNT(*), COALESCE(MAX(artifact_id), 0) FROM artifacts WHERE kind IN ({p_marks})",
+            _PATIENT_ARTIFACT_KINDS).fetchone()
+        fact_pair = [fact_count, fact_max_id]
+
+        g_marks = ",".join("?" * len(_GLOBAL_ARTIFACT_KINDS))
+        global_arts = [
+            [r[0], r[1], r[2]] for r in db.execute(
+                f"SELECT kind, COUNT(*), COALESCE(MAX(artifact_id), 0) FROM artifacts "
+                f"WHERE kind IN ({g_marks}) GROUP BY kind ORDER BY kind",
+                _GLOBAL_ARTIFACT_KINDS)
+        ]
+
+        req_row = db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(request_id), 0), COALESCE(SUM(revision), 0), "
+            "COALESCE(MAX(updated_at), 0) FROM requests").fetchone()
+        requests_fp = [req_row[0], req_row[1], req_row[2] or 0, req_row[3]]
+        epochs = _read_epochs(db)
+
+    p_hash = hashlib.sha256()
+    patient_count = 0
+    for pid, archived, fstate, hfloor, pname in db.execute(
+            "SELECT project_id, COALESCE(is_archived,0), COALESCE(fetch_state,''), "
+            "COALESCE(history_floor,0), COALESCE(patient_name,'') "
+            "FROM patients ORDER BY project_id"):
+        patient_count += 1
+        p_hash.update(f"{pid}:{int(bool(archived))}:{fstate}:{hfloor}:{pname}\0".encode("utf-8"))
+
+    job_marks = ",".join("?" * len(fetch_job_kinds.SOURCE_GAP_JOB_KINDS))
+    gap_row = db.execute(
+        f"SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(MAX(updated_at), 0) "
+        f"FROM fetch_jobs WHERE (kind IN ({job_marks}) AND state IN ('pending','failed')) "
+        "OR (kind='history_head' AND state IN ('pending','failed'))",
+        fetch_job_kinds.SOURCE_GAP_JOB_KINDS).fetchone()
+    gap_jobs = [gap_row[0], gap_row[1], gap_row[2]]
+
+    rollup_max_id = db.execute(
+        "SELECT COALESCE(MAX(artifact_id), 0) FROM artifacts WHERE kind='patient_rollup'"
+    ).fetchone()[0]
+    dep_loss = list(db.execute(
+        "SELECT COUNT(*), COALESCE(MAX(artifact_id), 0) FROM artifacts "
+        "WHERE kind='inference_dependency_loss'"
+    ).fetchone())
+
+    return {
+        "v": 1,
+        "msg": msg_pair,
+        "rev": rev_pair,
+        "fact": fact_pair,
+        "global_arts": global_arts,
+        "requests": requests_fp,
+        "patients": [patient_count, p_hash.hexdigest()],
+        "epochs": epochs,
+        "rollup_max_id": rollup_max_id,
+        "dep_loss": dep_loss,
+        "gap_jobs": gap_jobs,
+        "settings": settings_digest,
+        "thresholds": hashlib.sha256(
+            json.dumps(th, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+    }
+
+
+def _is_epoch_producing_fact(meta_raw, content_raw) -> bool:
+    """Whether a newly appended patient fact artifact can account for an analysis_epoch bump.
+
+    Excludes error rows (e.g. extract_llm_errors._fail_tx), invalidated rows,
+    and unreadable documents, which never bump analysis_epoch.
+    """
+    meta = loads_dict(meta_raw)
+    if meta is None or meta.get("error") or meta.get("invalidated"):
+        return False
+    content = loads_dict(content_raw)
+    if content is None or content.get("_error"):
+        return False
+    return True
+
+
+def _valid_pair(value) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and type(value[0]) is int and type(value[1]) is int
+            and value[0] >= 0 and value[1] >= 0)
+
+
+def _incremental_scope(db, prev_wm, curr_wm):
+    """Return sorted changed project_ids if incremental evaluation is provably safe, else None."""
+    if not isinstance(prev_wm, dict) or prev_wm.get("v") != 1:
+        return None
+    for key in ("global_arts", "requests", "patients", "dep_loss", "gap_jobs",
+                "settings", "thresholds"):
+        if prev_wm.get(key) != curr_wm.get(key):
+            return None
+    for key in ("msg", "rev", "fact"):
+        if not _valid_pair(prev_wm.get(key)) or not _valid_pair(curr_wm.get(key)):
+            return None
+    prev_epochs = prev_wm.get("epochs")
+    curr_epochs = curr_wm.get("epochs")
+    if not _valid_epochs(prev_epochs) or not _valid_epochs(curr_epochs):
+        return None
+    # source_epoch or any epoch-invalid flag change may have rewritten or
+    # invalidated existing artifacts in place -> fall back to full evaluation.
+    if (prev_epochs[0] != curr_epochs[0]
+            or prev_epochs[2] != curr_epochs[2]
+            or prev_epochs[3] != curr_epochs[3]
+            or curr_epochs[2] or curr_epochs[3]):
+        return None
+    delta_ae = curr_epochs[1] - prev_epochs[1]
+    if delta_ae < 0:
+        return None
+
+    changed = set()
+
+    old_c, old_max = prev_wm["msg"]
+    new_c, new_max = curr_wm["msg"]
+    if new_c < old_c or new_max < old_max:
+        return None
+    if new_max == old_max:
+        if new_c != old_c:
+            return None
+    else:
+        rows = db.execute(
+            "SELECT project_id FROM messages WHERE message_id > ?", (old_max,)).fetchall()
+        if old_c + len(rows) != new_c:
+            return None
+        for (pid,) in rows:
+            if type(pid) is not int:
+                return None
+            changed.add(pid)
+
+    old_c, old_max = prev_wm["rev"]
+    new_c, new_max = curr_wm["rev"]
+    if new_c < old_c or new_max < old_max:
+        return None
+    if new_max == old_max:
+        if new_c != old_c:
+            return None
+    else:
+        rows = db.execute(
+            "SELECT m.project_id FROM message_revisions r "
+            "LEFT JOIN messages m ON m.message_id=r.message_id WHERE r.rowid > ?",
+            (old_max,)).fetchall()
+        if old_c + len(rows) != new_c:
+            return None
+        for (pid,) in rows:
+            if type(pid) is not int:
+                return None
+            changed.add(pid)
+
+    added_fact_units = set()
+    old_c, old_max = prev_wm["fact"]
+    new_c, new_max = curr_wm["fact"]
+    if new_c < old_c or new_max < old_max:
+        return None
+    if new_max == old_max:
+        if new_c != old_c:
+            return None
+    else:
+        p_marks = ",".join("?" * len(_PATIENT_ARTIFACT_KINDS))
+        rows = db.execute(
+            f"SELECT a.artifact_id, a.kind, a.project_id, m.project_id, "
+            f"a.message_id, a.meta, a.content "
+            f"FROM artifacts a LEFT JOIN messages m ON m.message_id=a.message_id "
+            f"WHERE a.artifact_id > ? AND a.kind IN ({p_marks})",
+            (old_max, *_PATIENT_ARTIFACT_KINDS)).fetchall()
+        if old_c + len(rows) != new_c:
+            return None
+        for aid, kind, apid, mpid, mid, meta_raw, content_raw in rows:
+            if apid is None and mpid is None:
+                return None
+            if type(apid) is int:
+                changed.add(apid)
+            if type(mpid) is int:
+                changed.add(mpid)
+            if _is_epoch_producing_fact(meta_raw, content_raw):
+                group = ("semantic" if kind in ("semantic_facts_v4", "canonical_projection")
+                         else kind)
+                added_fact_units.add((group, mid if mid is not None else ("art", aid)))
+
+    # analysis_epoch is bumped by routine append-only extraction/publication
+    # (1 per message extraction/publication) and patient_rollup rebuilds, as well
+    # as by unsafe in-place rewrites/invalidations (e.g. intervention reconcile).
+    # Accept analysis_epoch increments only when at least one new patient fact
+    # artifact was appended and every increment is accounted for by newly
+    # appended fact units + newly appended patient_rollups.
+    if delta_ae > 0:
+        if not added_fact_units:
+            return None
+        prev_rmax = prev_wm.get("rollup_max_id")
+        curr_rmax = curr_wm.get("rollup_max_id")
+        if type(prev_rmax) is not int or type(curr_rmax) is not int or prev_rmax < 0 or curr_rmax < 0:
+            return None
+        if curr_rmax > prev_rmax:
+            added_rollups = db.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE artifact_id > ? AND kind='patient_rollup'",
+                (prev_rmax,)).fetchone()[0]
+        else:
+            added_rollups = 0
+        if delta_ae > len(added_fact_units) + added_rollups:
+            return None
+
+    patient_count = curr_wm["patients"][0]
+    if not changed or patient_count <= 1:
+        return None
+    if len(changed) >= patient_count or len(changed) > max(1, patient_count // 2):
+        return None
+    return tuple(sorted(changed))
 
 
 def _due_detectors(state, now):
@@ -355,20 +682,26 @@ def _evaluate_scheduled(ledger, cfg: dict, now: float | None = None,
     fingerprint does not keep a result valid: each detector still runs at the
     first scheduled tick SCHEDULED_INTERVAL_S after its last run (about 40
     minutes at most with a 10-minute tick) and after a JST date change.
+
+    When inputs changed within SCHEDULED_INTERVAL_S on the same JST date and
+    only a subset of patients received new messages/revisions/fact artifacts,
+    evaluate only those patients while preserving the full-evaluation timer.
     """
     now = now if now is not None else time.time()
     if input_fingerprint is None:
         import derive_inputs
         input_fingerprint = derive_inputs.fingerprint(ledger.db)
     th, policy_warnings = resolved_policy(ledger.db)
-    fingerprint = _scheduled_input_fingerprint(ledger.db, cfg, input_fingerprint, th)
+    settings_digest = signal_list_stats.settings_digest(ledger.db, cfg)
+    fingerprint = _scheduled_input_fingerprint(settings_digest, input_fingerprint, th)
     _eval_id, state = _eval_state(ledger.db)
     previous = state.get("input_fingerprint")
     input_changed = previous != fingerprint
+    due = _due_detectors(state, now)
     if input_changed:
         selected = [name for name, _ in DETECTORS]
     else:
-        selected = _due_detectors(state, now)
+        selected = due
     if not selected:
         latest = latest_signal_states(ledger.db)
         return {"open": sum(1 for sig in latest.values()
@@ -383,11 +716,19 @@ def _evaluate_scheduled(ledger, cfg: dict, now: float | None = None,
                 "detector_s": {}, "apply_s": 0.0,
                 "warnings": policy_warnings,
                 "input_changed": False, "skipped": "unchanged"}
+    curr_wm = _capture_watermark(ledger.db, settings_digest, th, input_fingerprint)
+    scope_project_ids = (
+        _incremental_scope(ledger.db, state.get("watermark"), curr_wm)
+        if input_changed and not due else None
+    )
     result = evaluate(ledger, cfg, now=now, deadline=deadline,
-                      detector_names=selected, input_fingerprint=fingerprint)
+                      detector_names=selected, input_fingerprint=fingerprint,
+                      _scope_project_ids=scope_project_ids, _watermark=curr_wm)
     result["input_changed"] = input_changed
     result["detectors_skipped"] = sorted(
         {name for name, _ in DETECTORS} - set(selected))
+    if scope_project_ids is not None:
+        result["scoped_projects"] = len(scope_project_ids)
     return result
 
 
@@ -472,7 +813,8 @@ def _record_suppression_feedback(db, suppression, now):
 def evaluate(ledger, cfg: dict, now: float | None = None,
              deadline: float | None = None, *,
              detector_names=None, input_fingerprint=None,
-             scheduled: bool = False) -> dict:
+             scheduled: bool = False,
+             _scope_project_ids=None, _watermark=None) -> dict:
     """Recompute candidates; append lifecycle transitions; enqueue
     notify intents for newly opened signals only when
     signals.notify===true. Returns counts and timings for the run log."""
@@ -483,6 +825,8 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
     th, policy_warnings = resolved_policy(ledger.db)
     sig_cfg = cfg.get("signals")
     notify = isinstance(sig_cfg, dict) and sig_cfg.get("notify") is True
+    scoped = (frozenset(_scope_project_ids)
+              if _scope_project_ids is not None else None)
 
     found_by = {}
     errors = []
@@ -496,7 +840,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
         order = [item for item in order if item[0] in selected]
     remaining = set()
     detector_s = {}
-    reads = SharedReads(ledger.db, now, th)
+    reads = SharedReads(ledger.db, now, th, project_ids=_scope_project_ids)
     for index, (stype, det) in enumerate(order):
         started = time.monotonic()
         if deadline is not None and started >= deadline:
@@ -520,7 +864,8 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
     deferred_types = [name for name, _ in DETECTORS if name in remaining]
     apply_started = time.monotonic()
 
-    existing = latest_signal_states(ledger.db)
+    existing = (dict(iter_latest_signal_states(ledger.db, project_ids=scoped))
+                if scoped is not None else latest_signal_states(ledger.db))
     if any(value is None for value in existing.values()):
         errors.append("signal_state_corrupt")
 
@@ -528,8 +873,11 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
     newly = []
     suppression = {}
     state_after = dict(existing)
+    total_open = None
     with ledger.db:
         for key, sig in current.items():
+            if scoped is not None and sig.get("project_id") not in scoped:
+                continue
             if key in existing and existing[key] is None:
                 continue  # unknown latest state: never reopen/notify from history
             old = existing.get(key)
@@ -577,7 +925,8 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
             # silence every later recurrence in the room for good
             if (old is not None and key not in current
                     and old["state"] in ("open", "dismissed")
-                    and old.get("type") in ran_types):
+                    and old.get("type") in ran_types
+                    and (scoped is None or old.get("project_id") in scoped)):
                 row = dict(old, state="resolved", resolved_at=now,
                            lifecycle={"event": "resolved", "at": now},
                            resolution=_resolution(ledger.db, old, now, th, sig_cfg))
@@ -593,12 +942,33 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                            and _signal_tier(sig_cfg, name) != "immediate"), None)
         _save_eval_state(
             ledger.db, eval_id, eval_state, next_start,
-            ran_types, deferred_types, errors, now, input_fingerprint=input_fingerprint)
+            ran_types, deferred_types, errors, now,
+            input_fingerprint=input_fingerprint,
+            watermark=_watermark,
+            update_ran_at=scoped is None)
         if not deferred_types and not errors:
-            signal_list_stats.write_open_counts_tx(
-                ledger.db, cfg, complete_eval_at(ledger.db), now, latest=state_after)
+            if scoped is None:
+                signal_list_stats.write_open_counts_tx(
+                    ledger.db, cfg, complete_eval_at(ledger.db), now, latest=state_after)
+            else:
+                total_open = signal_list_stats.update_open_counts_tx(
+                    ledger.db, cfg, complete_eval_at(ledger.db),
+                    scoped, state_after, now)
+                if total_open is None:
+                    full_latest = latest_signal_states(ledger.db)
+                    signal_list_stats.write_open_counts_tx(
+                        ledger.db, cfg, complete_eval_at(ledger.db), now, latest=full_latest)
+                    total_open = sum(1 for s in full_latest.values()
+                                     if s is not None and s.get("state") == "open")
         _record_suppression_feedback(ledger.db, suppression, now)
-    return {"open": len(current), "opened": opened,
+    if total_open is None:
+        if scoped is None:
+            total_open = len(current)
+        else:
+            full_latest = latest_signal_states(ledger.db)
+            total_open = sum(1 for s in full_latest.values()
+                             if s is not None and s.get("state") == "open")
+    return {"open": total_open, "opened": opened,
             "superseded": superseded, "resolved": resolved,
             "notify_enqueued": enqueued,
             "notify_digest_merged": dig_merged,

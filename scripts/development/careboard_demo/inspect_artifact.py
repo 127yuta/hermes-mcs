@@ -1,38 +1,28 @@
-"""Inspect a static care-board build and optionally require Cloudflare delivery eligibility."""
+"""Check a finished static care-board site: exact files, addresses, contents and per-file size."""
 import argparse
 from datetime import date
-import gzip
-import hashlib
+from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
-import re
 import sys
 import zipfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 try:
-    from scripts.development.careboard_demo import bundle_contract
+    from scripts.development.careboard_demo import bundle_contract, operations, site_layout, synthetic_seed, ui_assets
 finally:
     sys.path.pop(0)
 
-REQUIRED = bundle_contract.LEGACY
-MIME_BY_SUFFIX = {Path(name).suffix: mime for name, mime in REQUIRED.items()}
-WARNING_BYTES = 20 * 1024 * 1024
-LIMIT_BYTES = 25 * 1024 * 1024
-MAP_FILE = "kitakyushu.sqlite.gz"
-LEGACY_MAP_KEYS = {"edition", "center", "radius", "digest", "bytes", "lines", "arcs"}
-
-
-def _measure(stream, *, limit=None):
-    digest = hashlib.sha256()
-    size = 0
-    while chunk := stream.read(1024 * 1024):
-        size += len(chunk)
-        if limit is not None and size > limit:
-            raise ValueError("map_too_large")
-        digest.update(chunk)
-    return size, digest.hexdigest()
+WARNING_BYTES, LIMIT_BYTES = site_layout.WARNING_BYTES, site_layout.LIMIT_BYTES
+MAX_FILES = 100_000
+_MAX_SEED = 16 * 1024 * 1024
+_MAX_MAP_EXPANDED = 2 * 1024**3
+_REGION_KEYS = {"edition", "center", "radius", "digest", "bytes", "lines", "arcs",
+                "format", "compressed_bytes", "compressed_sha256"}
+# Never copy a payload or an arbitrary error message to the report.
+_INVALID = (ValueError, KeyError, TypeError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error)
 
 
 def _files(site, errors):
@@ -40,29 +30,32 @@ def _files(site, errors):
         errors.append("invalid_site")
         return []
     rows = []
-    for directory, _, names in site.walk(on_error=lambda _: errors.append("unreadable_directory")):
-        for name in names:
+    for directory, folders, names in site.walk(on_error=lambda _: errors.append("unreadable_directory")):
+        for name in (*names, *(folder for folder in folders if (directory / folder).is_symlink())):
             path = directory / name
             relative = path.relative_to(site).as_posix()
             if path.is_symlink() or not path.is_file():
                 errors.append("not_regular:" + relative)
                 continue
+            if len(rows) >= MAX_FILES:
+                errors.append("too_many_files")
+                return sorted(rows, key=lambda row: row["path"])
             try:
-                with path.open("rb") as stream:
-                    size, digest = _measure(stream)
+                data = path.read_bytes()
             except OSError:
                 errors.append("unreadable:" + relative)
                 continue
-            if not size:
+            if not data:
                 errors.append("empty:" + relative)
-            status = "too_large" if size > LIMIT_BYTES else "warning" if size >= WARNING_BYTES else "ok"
-            mime = REQUIRED.get(relative) or MIME_BY_SUFFIX.get(path.suffix.lower(), "application/octet-stream")
-            rows.append({"path": relative, "bytes": size, "mime": mime, "sha256": digest, "cloudflare": status})
+            if len(data) > LIMIT_BYTES:
+                errors.append("too_large:" + relative)
+            state = "too_large" if len(data) > LIMIT_BYTES else "warning" if len(data) >= WARNING_BYTES else "ok"
+            rows.append({"path": relative, "bytes": len(data), "sha256": sha256(data).hexdigest(), "size": state})
     return sorted(rows, key=lambda row: row["path"])
 
 
 def _metadata(stream):
-    # Only small build manifests are JSON. Never copy a payload, a URL or an arbitrary error message to the report.
+    # The converted-road cache keeps its record in a small JSON file.
     data = stream.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024:
         raise ValueError("metadata_size")
@@ -72,21 +65,9 @@ def _metadata(stream):
     return manifest
 
 
-def _version(path):
-    with path.open("rb") as stream:
-        version = _metadata(stream)
-    tag, commit = version.get("tag"), version.get("commit")
-    if not isinstance(tag, str) or not re.fullmatch(r"HEAD|v[0-9]+\.[0-9]+\.[0-9]+", tag):
-        raise ValueError("tag")
-    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("commit")
-    _check_region(version.get("map"))
-    return version
-
-
 def _check_region(region):
-    # Registration needs all of these fields even if the two manifests agree.
-    if not isinstance(region, dict) or not LEGACY_MAP_KEYS.issubset(region):
+    # Registration in the demo's ledger needs all of these fields.
+    if not isinstance(region, dict) or region.keys() != _REGION_KEYS:
         raise ValueError("map_fields")
     edition = region["edition"]
     if not isinstance(edition, str) or date.fromisoformat(edition).isoformat() != edition:
@@ -96,123 +77,115 @@ def _check_region(region):
             any(type(value) not in (int, float) or not -limit <= value <= limit
                 for value, limit in zip(center, (180, 90)))):
         raise ValueError("map_center")
-    if any(type(region[key]) is not int or region[key] <= 0 for key in ("radius", "bytes", "lines", "arcs")):
+    if any(type(region[key]) is not int or region[key] <= 0
+           for key in ("radius", "bytes", "lines", "arcs", "compressed_bytes")):
         raise ValueError("map_size")
-    if "compressed_bytes" in region and type(region["compressed_bytes"]) is not int:
-        raise ValueError("compressed_map_size")
 
 
-def _archive(path, size, *, legacy):
-    with zipfile.ZipFile(path) as archive:
-        if path.name != "office.zip":
-            bundle_contract.check_stdlib(archive)
-            return None, None, {}
-        members = bundle_contract.office_members(archive, legacy=legacy)
-        with archive.open("map.json") as stream:
-            region = _metadata(stream)
-        _check_region(region)
-        return {"compressed_bytes": size, "expanded_bytes": sum(entry.file_size for entry in archive.infolist()),
-                "entries": len(members)}, region, members
+def _single_gzip(region, asset):
+    return (region["format"] == "gzip" and region["compressed_bytes"] == asset["bytes"]
+            and region["compressed_sha256"] == asset["sha256"])
 
 
-def _distribution(site, files, version, members, errors):
-    """Keep diagnostics for the old single-file inventory while enforcing declared, reachable assets."""
-    expected = REQUIRED
-    bundle = version.get("bundle")
-    if "bundle" in version:
-        try:
-            if (not isinstance(bundle, dict) or bundle.keys() != {"format", "ui", "hashes"}
-                    or bundle["format"] != bundle_contract.FORMAT):
-                raise ValueError("unsupported_format")
-            expected = bundle_contract.public_types(bundle["ui"])
-        except (KeyError, ValueError, TypeError):
-            errors.append("invalid:bundle")
-    actual = {file["path"]: file["sha256"] for file in files}
-    unlisted = sorted(actual.keys() - expected.keys())
+def _expand(data, limit):
+    """Browsers unpack exactly one gzip member. Never expand beyond the declared size."""
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    size = 0
+    while not decoder.eof:
+        block = decoder.decompress(data, 1024 * 1024)
+        data = decoder.unconsumed_tail
+        size += len(block)
+        if size > limit or not block and not data and not decoder.eof:
+            raise ValueError("expanded_size")
+        yield block
+    if decoder.unused_data:
+        raise ValueError("trailing_data")
+
+
+def _check_map(parts):
+    region, packed = parts.region, parts.files["map"]
+    _check_region(region)
+    if region["bytes"] > _MAX_MAP_EXPANDED:
+        raise ValueError("map_size")
+    if not _single_gzip(region, {"bytes": len(packed), "sha256": sha256(packed).hexdigest()}):
+        raise ValueError("map_archive")
+    size, digest = 0, sha256()
+    for block in _expand(packed, region["bytes"]):
+        size += len(block)
+        digest.update(block)
+    if size != region["bytes"] or digest.hexdigest() != region["digest"]:
+        raise ValueError("map_content")
+
+
+def _check_office(parts):
+    with zipfile.ZipFile(BytesIO(parts.files["office"])) as archive:
+        members = bundle_contract.office_members(archive)
+        table = archive.read("operations.json")
+    # A finished site may only allow routes this generator's table has reviewed.
+    shipped, _ = operations.select(set(json.loads(table)["allow"]), operations.load())
+    if site_layout.canonical(shipped) != table or parts.folders["worker"]["operations.js"] != operations.script(table):
+        raise ValueError("unreviewed_operations")
+    return members
+
+
+def _check_stdlib(parts):
+    with zipfile.ZipFile(BytesIO(parts.folders["runtime"]["python_stdlib.zip"])) as archive:
+        bundle_contract.check_stdlib(archive)
+
+
+CHECKS = {
+    "office": _check_office, "stdlib": _check_stdlib, "map": _check_map,
+    "seed": lambda parts: synthetic_seed.verify_public_seed(b"".join(_expand(parts.files["seed"], _MAX_SEED))),
+    "ui_references": lambda parts: ui_assets.check_references(
+        parts.page, parts.folders["ui"], {name: data for name, data in parts.top.items() if name != "NOTICE.txt"}),
+}
+
+
+def _compare(files, expected, errors):
+    actual = {row["path"]: row["sha256"] for row in files}
     errors.extend("missing:" + name for name in expected.keys() - actual.keys())
-    errors.extend("unapproved:" + name for name in unlisted)
-    for file in files:
-        if file["path"] in expected:
-            file["mime"] = expected[file["path"]]
-    if not errors and bundle is not None:
-        try:
-            bundle_contract.check_references(site, bundle["ui"])
-        except (OSError, ValueError, RecursionError):
-            errors.append("invalid:ui_references")
-        if bundle["hashes"] != bundle_contract.fingerprints(actual, members, bundle["ui"]):
-            errors.append("bundle_content_mismatch")
-    return unlisted
-
-
-def _single_gzip(manifest, asset):
-    # Earlier builds named only the expanded database. Reject partial upgrades
-    # and unknown layouts rather than verifying a leftover single file as a new map.
-    archive = {k: v for k, v in manifest.items() if k not in LEGACY_MAP_KEYS}
-    if not archive:
-        return True
-    return archive == {
-        "format": "gzip", "compressed_bytes": asset["bytes"], "compressed_sha256": asset["sha256"]}
+    errors.extend("unexpected:" + name for name in actual.keys() - expected.keys())
+    errors.extend("mismatch:" + name for name in expected.keys() & actual.keys()
+                  if sha256(expected[name]).hexdigest() != actual[name])
 
 
 def inspect_artifact(site: Path) -> dict:
-    """Return a path-independent inventory. An oversized asset affects Cloudflare eligibility only."""
+    """Rebuild every address and record from the site's own parts and require the same bytes."""
     site = Path(site)
     errors = []
     files = _files(site, errors)
-    sizes = {row["path"]: row["bytes"] for row in files}
-    members = {}
-    version = {}
-    office = embedded = region = None
-    for name in ("version.json", "office.zip", "python_stdlib.zip", MAP_FILE):
-        if not sizes.get(name):
-            continue
+    parts = members = None
+    if "invalid_site" not in errors and "too_many_files" not in errors:
         try:
-            if name == "version.json":
-                version = _version(site / name)
-            elif name == MAP_FILE:
-                metadata = embedded if embedded is not None else version.get("map")
-                with gzip.open(site / name, "rb") as stream:
-                    if metadata is None:
-                        # Neither manifest is valid. Diagnose a broken header without expanding the file.
-                        if not stream.read(1):
-                            raise ValueError("empty_map")
-                        continue
-                    size, digest = _measure(stream, limit=metadata["bytes"])
-                if not size:
-                    raise ValueError("empty_map")
-                region = {"compressed_bytes": sizes[name], "expanded_bytes": size, "sha256": digest}
-            else:
-                archive, manifest, entries = _archive(site / name, sizes[name], legacy=bool(version) and "bundle" not in version)
-                if name == "office.zip":
-                    office, embedded, members = archive, manifest, entries
-        except (OSError, ValueError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
-            errors.append("invalid:" + name)
-    agreed = version.get("map") == embedded and embedded is not None
-    if version and embedded is not None and not agreed:
-        errors.append("map_manifest_mismatch")
-    elif agreed and region:
-        region["edition"] = embedded["edition"]
-    map_format = None
-    if region and embedded is not None:
-        if not _single_gzip(embedded, next(row for row in files if row["path"] == MAP_FILE)):
-            errors.append("map_archive_mismatch")
-        elif agreed:
-            map_format = "gzip"
-        if embedded.get("bytes") != region["expanded_bytes"] or embedded.get("digest") != region["sha256"]:
-            errors.append("map_content_mismatch")
-    unlisted = _distribution(site, files, version, members, errors)
+            parts = site_layout.read(site)
+            _compare(files, site_layout.render(parts), errors)
+        except site_layout.LayoutError as error:
+            errors.append(f"layout:{error}")
+        except OSError:
+            errors.append("layout:unreadable")
+    if parts:
+        for name, check in CHECKS.items():
+            try:
+                found = check(parts)
+            except _INVALID:
+                errors.append("invalid:" + name)
+                continue
+            if name == "office":
+                members = found
+    valid = not errors
+    version = json.loads((site / "version.json").read_bytes()) if valid else {}
+    sizes = {row["path"]: row["bytes"] for row in files}
     largest = max(sizes, key=sizes.get, default=None)
-    warnings = [row["path"] for row in files if row["cloudflare"] == "warning"]
-    oversized = [row["path"] for row in files if row["cloudflare"] == "too_large"]
     return {
-        "schema": 1, "tag": version.get("tag"), "commit": version.get("commit"),
-        "valid": not errors, "errors": sorted(errors), "files": files, "total_bytes": sum(sizes.values()),
+        "schema": 1, "format": site_layout.FORMAT, "tag": version.get("tag"), "commit": version.get("commit"),
+        "ci_only": version.get("ci_only"), "manifest": version.get("manifest"),
+        "site_digest": site_layout.site_digest(version) if valid else None,
+        "valid": valid, "publishable": valid and "ci_only" not in version,
+        "errors": sorted(set(errors)), "files": files, "total_bytes": sum(sizes.values()),
         "largest_file": {"path": largest, "bytes": sizes[largest]} if largest else None,
-        "unlisted_files": unlisted, "office": office, "map": region,
-        "office_members": dict(sorted(members.items())),
-        "cloudflare": {"eligible": not errors and not oversized, "warning_bytes": WARNING_BYTES,
-                       "map_format": map_format, "map_split_required": MAP_FILE in oversized,
-                       "limit_bytes": LIMIT_BYTES, "warning_files": warnings, "oversized_files": oversized},
+        "map": version.get("map"), "office_members": dict(sorted((members or {}).items())),
+        "warning_bytes": WARNING_BYTES, "limit_bytes": LIMIT_BYTES,
+        "warning_files": [row["path"] for row in files if row["size"] == "warning"],
     }
 
 
@@ -220,8 +193,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="New JSON report outside the site")
-    parser.add_argument("--require-cloudflare", action="store_true",
-                        help="Also fail if a file exceeds the per-asset limit. Never deploys.")
+    parser.add_argument("--publishable", action="store_true", help="Also refuse a site built only for tests")
     args = parser.parse_args(argv)
     try:
         if args.output.resolve().is_relative_to(args.site.resolve()):
@@ -233,13 +205,13 @@ def main(argv=None):
     except OSError:
         print("Cannot inspect site or create a new report.", file=sys.stderr)
         return 2
-    cloud = report["cloudflare"]
-    if cloud["oversized_files"]:
-        print(f"Cloudflare delivery on hold: {len(cloud['oversized_files'])} oversized asset(s).", file=sys.stderr)
-    elif cloud["warning_files"]:
-        print(f"Cloudflare size warning: {len(cloud['warning_files'])} asset(s) at or above 20 MiB.", file=sys.stderr)
-    accepted = cloud["eligible"] if args.require_cloudflare else report["valid"]
-    return 0 if accepted else 1
+    for error in report["errors"]:
+        print("Rejected:", error, file=sys.stderr)
+    if args.publishable and report["valid"] and not report["publishable"]:
+        print(f"Rejected: ci_only:{report['ci_only']}", file=sys.stderr)
+    if report["warning_files"]:
+        print(f"Size warning: {len(report['warning_files'])} asset(s) at or above 20 MiB.", file=sys.stderr)
+    return 0 if report["publishable" if args.publishable else "valid"] else 1
 
 
 if __name__ == "__main__":

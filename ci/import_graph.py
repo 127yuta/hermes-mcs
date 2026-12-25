@@ -26,6 +26,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+_BLOCKS = ("body", "handlers", "orelse", "finalbody", "cases")
 KINDS = ("top_level", "deferred", "type_checking")
 
 
@@ -61,8 +62,11 @@ def iter_imports(node: ast.AST, kind: str = "top_level"):
     else:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and kind == "top_level":
             kind = "deferred"
-        for child in ast.iter_child_nodes(node):
-            yield from iter_imports(child, kind)
+        # Statements only sit in these lists (match cases and except handlers
+        # included), so expressions are never walked.
+        for field in _BLOCKS:
+            for child in getattr(node, field, ()):
+                yield from iter_imports(child, kind)
 
 
 def _resolve(name: str, modules: dict[str, Path], packages: set[str]) -> str | None:

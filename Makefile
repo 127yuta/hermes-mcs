@@ -31,7 +31,17 @@ check:          ## lint + readme drift check (PR-gate equivalent)
 	$(RUFF) check $(LINT_PATHS) && python3 scripts/development/update_readme.py --check && python3 scripts/development/readme_release.py --check && python3 scripts/development/check_drug_master_bundle.py
 
 gates:          ## incident-derived static gates + dev-record coverage
-	python3 ci/gates.py && python3 ci/mine_gates.py --check && python3 ci/local_chat_script_manifest.py && python3 ci/import_graph.py --check-cycles >/dev/null
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT INT TERM; \
+	python3 ci/gates.py >"$$tmp/1" 2>&1 & p1=$$!; \
+	python3 ci/mine_gates.py --check >"$$tmp/2" 2>&1 & p2=$$!; \
+	python3 ci/local_chat_script_manifest.py >"$$tmp/3" 2>&1 & p3=$$!; \
+	python3 ci/import_graph.py --check-cycles >/dev/null 2>"$$tmp/4" & p4=$$!; \
+	rc=0; \
+	wait $$p1 || rc=$$?; cat "$$tmp/1"; \
+	wait $$p2 || rc=$$?; cat "$$tmp/2"; \
+	wait $$p3 || rc=$$?; cat "$$tmp/3"; \
+	wait $$p4 || rc=$$?; cat "$$tmp/4" >&2; \
+	exit $$rc
 
 setup-check:    ## verify the live machine's required conditions
 	python3 mcs/ops/mcs_setup.py check

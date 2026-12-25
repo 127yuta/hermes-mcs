@@ -193,6 +193,10 @@ class CloudBacklogPool:
         self.spawned = 0
         self.share = CONTEXT_WORKERS_MAX
         self.reserved = 0
+        # Stored-message workers grow using the trailing 300s minimum memory sample
+        # to absorb transient pressure spikes; context children stay immediate.
+        self._grow_samples = []
+        self._grow_limit = None
         # The context pool's owner also keeps the stored-message workers of a
         # bounded reopening: they spawn only while that window is open.
         self.backlog = CloudBacklogPool(root) if context_only else None
@@ -257,7 +261,16 @@ class CloudBacklogPool:
         memory = memory_workers(settings["max_concurrency"])
         reserved = reserve(memory) if reserve is not None else 0
         freed, self.reserved = reserved < self.reserved, reserved
-        target = max(0, memory - reserved)
+        grow_memory = memory
+        if not self.context_only:
+            limit_val = settings["max_concurrency"]
+            if self._grow_limit != limit_val:
+                self._grow_samples.clear()
+                self._grow_limit = limit_val
+            self._grow_samples = [(ts, val) for ts, val in self._grow_samples if now - ts <= 300]
+            self._grow_samples.append((now, memory))
+            grow_memory = min(val for _, val in self._grow_samples)
+        target = max(0, grow_memory - reserved)
         if self.context_only:
             # A fixed cap whose share the stored-message workers already leave free:
             # no hysteresis, or a pool down to one child of two would never refill.
@@ -269,7 +282,7 @@ class CloudBacklogPool:
                 # is still full. Those children keep their places until they settle and exit.
                 target = min(target, max(0, memory - _live_children(self.backlog)))
         elif (self.children and target > 0 and abs(target - len(self.children)) <= 1 and not ramping
-              and not freed and memory < settings["max_concurrency"]):
+              and not freed and grow_memory < settings["max_concurrency"]):
             # Keep one worker of hysteresis: its resident memory changes the sample. Only the
             # memory sample is noisy: a target capped by max_concurrency, or raised by a share
             # another pool just freed, is exact. A pool still ramping up was cut short by the

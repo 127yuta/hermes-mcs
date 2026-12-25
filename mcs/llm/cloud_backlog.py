@@ -309,11 +309,13 @@ def worker(parent, *, index=None, context_only=False):
     import writer_lock
     from writer_lock import acquire_run_lock
     from ledger import Ledger
-    from mcs_util import DB, CONF_PATH, HOME, ProviderSettingsUnreadable, load_config
+    from mcs_util import DB, CONF_PATH, HOME, ProviderSettingsUnreadable, load_config, payload_hash
     initial = writer_lock.updater_state()
     semantic_first = False
     ocr_turn = True
-    _event("cloud_worker_started", parent=parent, source_digests=extract_llm._LOADED_SOURCE_DIGESTS)
+    digests = extract_llm._LOADED_SOURCE_DIGESTS
+    _event("cloud_worker_started", parent=parent,
+           source_digest=payload_hash(digests), source_count=len(digests))
     while os.getppid() == parent and writer_lock.updater_state() == initial and not initial[0]:
         if not extract_llm._context_memory_available():
             return
@@ -612,7 +614,8 @@ def _context_worker(ledger, initial, index):
                 pass_started = time.monotonic()
                 with writer_lock.capture_writer_refusal() as diagnostic:
                     result = extract_llm_resident._background_context_refresh(
-                        ledger, initial, cloud_worker=True)
+                        ledger, initial, cloud_worker=True,
+                        record_status_enabled=index in (None, 0))
                 record = _context_pass_observation(result)
                 # The whole pass as this child saw it, the time outside the unit included.
                 record["pass_ms"] = min(_PASS_MS_LIMIT, int((time.monotonic() - pass_started) * 1000))

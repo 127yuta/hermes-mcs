@@ -4,7 +4,7 @@ A route is one entry in a plain dict: reads map their route name to a ``read`` e
 their op name to a ``write`` entry. Adding a route means adding one entry and its handler; the
 dispatcher in ``homecare_api`` / the module api never grows a branch. The metadata mirrors the
 current actor requirement and transaction shape of each route, plus what each write asks of a launch
-without a sign-in (#452, #457). Roles and audit of reads are not modelled here (v1.12.0's #940).
+without a sign-in (#452, #457). Roles and audit of reads are not modelled here (tracked in #457).
 """
 from __future__ import annotations
 

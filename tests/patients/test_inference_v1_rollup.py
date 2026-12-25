@@ -121,7 +121,11 @@ def test_extraction_signature_invalid_utf8_or_interruption_never_certifies_sourc
         with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_encoding_unverified'):
             rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
-        db.execute("UPDATE artifacts SET content='合成' WHERE message_id=1")
+        db.execute("UPDATE artifacts SET content=CAST(zeroblob(32768) || x'80' AS TEXT) WHERE message_id=1")
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_encoding_unverified'):
+            rollup_source_signature._extraction_source_signature(db, 1)
+        assert db.in_transaction
+        db.execute("UPDATE artifacts SET content=? WHERE message_id=1", ('合成' * 17000,))
         closed = []
 
         class BrokenBlob:
@@ -162,8 +166,59 @@ def test_extraction_signature_without_blob_api_fails_closed(tmp_path):
 
         with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_blob_unavailable'):
             rollup_source_signature._extraction_source_signature(LegacyReader(), 1)
+        ledger.db.execute("UPDATE artifacts SET content=? WHERE message_id=1", ('合成' * 17000,))
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_blob_unavailable'):
+            rollup_source_signature._extraction_source_signature(LegacyReader(), 1)
         assert ledger.db.in_transaction
         ledger.db.rollback()
+
+
+@pytest.mark.parametrize('factory', [str, bytes])
+def test_inline_blob_threshold_and_nul_match_legacy_and_fail_closed_on_truncation(tmp_path, factory):
+    with closing(_seed(tmp_path)) as ledger:
+        db = ledger.db
+        db.execute("UPDATE messages SET body_text=? WHERE message_id=1", ('a' * 32768,))
+        db.execute("INSERT INTO messages(message_id,project_id,body_text,content_hash,body_state,posted_at_ts) "
+                   "VALUES(2,1,?,'s2','full',2)", ('b' * 32769,))
+        db.execute("INSERT INTO messages(message_id,project_id,body_text,content_hash,body_state,posted_at_ts) "
+                   "VALUES(3,1,CAST(x'610062' AS TEXT),'s3','full',3)")
+        for mid, kind, content, model, meta in [
+            (1, 'extract_v1', 'a' * 32768, sqlite3.Binary(b'\x00' * 32768), ''),
+            (2, 'extract_llm', 'b' * 32769, sqlite3.Binary(b'\x00' * 32769), 'x' * 32765 + '界'),
+            (3, 'extract_llm', 'x' * 32766 + '界', None, None),
+        ]:
+            db.execute("INSERT INTO artifacts(message_id,project_id,kind,content,model,meta,created_at) "
+                       "VALUES(?,?,?,?,?,?,1)", (mid, 1, kind, content, model, meta))
+        db.execute("INSERT INTO artifacts(message_id,project_id,kind,content,created_at) "
+                   "VALUES(3,1,'extract_v1',CAST(x'610062' AS TEXT),1)")
+        db.text_factory = factory
+        expected = _legacy_extraction_signature(db, 1)
+        opened = []
+
+        class CountingReader:
+            text_factory = factory
+
+            def execute(self, *args):
+                return db.execute(*args)
+
+            def blobopen(self, table, field, rowid, **kwargs):
+                opened.append((table, field, rowid))
+                return db.blobopen(table, field, rowid, **kwargs)
+
+        assert rollup_source_signature._extraction_source_signature(CountingReader(), 1) == expected
+        # Only the three >32768B columns use blobopen: row2.content, row2.model, row3.content.
+        assert len(opened) == 3
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_blob_truncated'):
+            rollup_source_signature._hash_sqlite_bytes(
+                db, 'artifacts', 'content', 1, 10, b'short', hashlib.sha256(),
+                verify_utf8=True,
+                encoding_error='rollup_artifact_encoding_unverified',
+                truncated_error='rollup_artifact_blob_truncated',
+                unavailable_error='rollup_artifact_blob_unavailable',
+            )
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_body_blob_truncated'):
+            rollup_source_signature._body_source_fingerprint(db, 1, 'text', size=10, inline=b'short')
+        db.rollback()
 
 
 def test_extraction_signature_rejects_non_utf8_database_on_borrowed_transaction():

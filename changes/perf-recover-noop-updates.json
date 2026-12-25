@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "通知スプール復旧点検で正常行への不要な更新を省略",
+  "summary": "通知の定期復旧点検で、すでにファイルが存在し公開済みの正常な行に対して仕様本文の読取りや書込みトランザクションを行わないようにしました。動作や復旧の条件は変わりません。",
+  "upgrade": "追加操作は不要です。既定値や対象範囲の変更はありません。",
+  "details": [
+    "notify_spool.recover の初期クエリを delivery_id・transport・state・spec_published に絞り、spec_json はファイルが欠損している行だけ状態条件付きで後から読み取るようにした。",
+    "ファイルが存在し spec_published=1 の行は更新対象から外し、更新対象が空のときは BEGIN IMMEDIATE による書込みトランザクション自体を省略する。"
+  ],
+  "refs": [
+    "mcs/notify/notify_spool.py",
+    "tests/notify/test_spool_recover_cadence.py"
+  ]
+}

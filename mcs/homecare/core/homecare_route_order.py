@@ -20,9 +20,12 @@ class Estimates:
 
 
 def _insert(jobs, evaluate):
+    prepare = getattr(evaluate, "prepare_base", None)
     order = []
     cost = None
     for job in jobs:
+        if prepare is not None:
+            prepare(order)
         # A new stop may go in any gap. Exact appointments can only be inserted chronologically.
         best = None
         for i in range(len(order) + 1):
@@ -30,7 +33,7 @@ def _insert(jobs, evaluate):
                                      for j, other in enumerate(order)):
                 continue
             trial = order[:i] + [job] + order[i:]
-            score = evaluate(trial)
+            score = evaluate(trial, reuse_len=i) if prepare is not None else evaluate(trial)
             # Prefer the established order on a tie, e.g. two residents at one entrance.
             if score is not None and (best is None or score <= best[0]):
                 best = score, trial
@@ -46,6 +49,8 @@ def arrange(jobs, evaluate):
     walks, reserves and unavailable intervals. A route that misses a fixed booking can never be applied.
     A missed booking keeps its slot, so an untimed visit never gains anything by displacing one.
     """
+    prepare = getattr(evaluate, "prepare_base", None)
+
     def priority(job):
         return not job["locked"], not job["urgent"], job["new"], not job["start_time"], not job["preferred"]
 
@@ -67,12 +72,16 @@ def arrange(jobs, evaluate):
                 order, cost = other, other_cost
     # A bounded reversal pass also tests the asymmetric legs. Never infer a reverse cost.
     for span in range(2, len(order) + 1):
+        if prepare is not None:
+            prepare(order)
         for i in range(len(order) - span + 1):
             segment = order[i:i + span]
             if sum(j["locked"] for j in segment) > 1:
                 continue
             trial = order[:i] + segment[::-1] + order[i + span:]
-            score = evaluate(trial)
+            score = evaluate(trial, reuse_len=i) if prepare is not None else evaluate(trial)
             if score is not None and score < cost:
                 order, cost = trial, score
+                if prepare is not None:
+                    prepare(order)
     return order

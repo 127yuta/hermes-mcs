@@ -311,3 +311,56 @@ def test_cloud_fair_oldest_turn_takes_an_older_contract_hold_after_rows_that_can
             **({'deadline': time.monotonic() + 120} if walk else {}))
     # oldest first, except that the oldest row's released hold waits behind the rest
     assert [r['message_id'] for r in rows] == [*range(2, 65), 1]
+
+
+def test_cloud_priority_selection_does_not_rebuild_usage_tally(cloud_candidates, monkeypatch):
+    import cloud_usage_tally
+    led, *_ = cloud_candidates
+    created = []
+    real_tally = cloud_usage_tally._Tally
+
+    def tracking_tally(*args, **kwargs):
+        created.append(True)
+        return real_tally(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_usage_tally, '_Tally', tracking_tally)
+    first = _select(led, 'extract', deadline=time.monotonic() + 120)
+    second = _select(led, 'extract', deadline=time.monotonic() + 120)
+    assert len(first) == 64 and len(second) == 64
+    assert created == []
+
+
+def test_cloud_priority_selection_keeps_order_under_auto_cap_invalid_and_stopped(
+        cloud_candidates, monkeypatch):
+    import cloud_profile_contract
+    import cloud_usage_tally
+    led, cfg, *_ = cloud_candidates
+    baseline = [r['message_id'] for r in _select(led, 'extract', deadline=time.monotonic() + 120)]
+    assert len(baseline) == 64
+
+    # provider=auto with the primary provider over its monthly cap still selects the same order
+    # without constructing a fresh _Tally on the ephemeral read-only connection.
+    cfg['cloud_llm']['provider'] = 'auto'
+    cfg['cloud_llm']['provider_order'] = ['anthropic', 'openai']
+    cfg['cloud_llm']['monthly_cost_limit_usd'] = 1
+    created = []
+    real_tally = cloud_usage_tally._Tally
+    monkeypatch.setattr(cloud_usage_tally, '_Tally',
+                        lambda *a, **kw: (created.append(True), real_tally(*a, **kw))[1])
+    budget_calls = []
+    monkeypatch.setattr(cloud_policy, 'budget_block_reason',
+                        lambda *a, **kw: (budget_calls.append(True), 'provider_monthly_cap')[1])
+    auto_rows = [r['message_id'] for r in _select(led, 'extract', deadline=time.monotonic() + 120)]
+    assert auto_rows == baseline and created == [] and budget_calls == []
+
+    # Operator stop still allows selection to complete in the same order (send path enforces stop).
+    stop_calls = []
+    monkeypatch.setattr(cloud_policy, 'global_block_reason',
+                        lambda *a, **kw: (stop_calls.append(True), 'paused')[1])
+    stopped_rows = [r['message_id'] for r in _select(led, 'extract', deadline=time.monotonic() + 120)]
+    assert stopped_rows == baseline and created == [] and stop_calls == []
+
+    # Invalid profile / missing contract still yields zero rows.
+    monkeypatch.setattr(cloud_profile_contract, 'resolve_runtime_profile',
+                        lambda *a, **kw: (None, ['invalid_profile']))
+    assert _select(led, 'extract', deadline=time.monotonic() + 120) == []

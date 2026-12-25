@@ -2,9 +2,14 @@
 from datetime import datetime
 import hashlib
 import math
+import time
 
+import generation_store
 from mcs_util import html_to_text
 from patient_read_scope import read_snapshot
+
+_CARE_EVENTS_REUSE_S = generation_store.PROJECTION_REUSE_S
+_CARE_EVENTS_KEPT = generation_store.PROJECTION_KEPT
 
 _EVENT_KEYS = ("measured_on", "observed_on", "onset", "last_confirmed_on")
 _TIMELINE_CONTEXT = frozenset(("living", "adl", "care_level", "care_services", "services_provided",
@@ -77,85 +82,94 @@ def timeline(ev, categories=None, *, documents=None, pumps=None, care=None) -> d
 
 def care_events(db, project_id, *, cfg=None) -> dict:
     """Read source-bound care-event references and quotes on one borrowed snapshot."""
+    def _load():
+        with read_snapshot(db, "care_event_view", "patient_context_read_changed"):
+            return _care_events(db, project_id, cfg=cfg)
+
+    return generation_store.reuse_projection(
+        db, "patient_context_care_events", project_id, cfg, _load,
+        ttl_s=_CARE_EVENTS_REUSE_S, limit=_CARE_EVENTS_KEPT, now=lambda: time.monotonic())
+
+
+def _care_events(db, project_id, *, cfg=None) -> dict:
+    """Project source-bound care-event references and quotes inside a borrowed snapshot."""
     from care_event_sources import collect
     from project_metadata_view import care_team_speaker
     from clinical_care_detail import care_detail_service
     from care_event_timeline import intervention_states
 
-    with read_snapshot(db, "care_event_view", "patient_context_read_changed"):
-        projected = collect(db, project_id, cfg=cfg)
-        items = []
-        speaker_links = {}
+    projected = collect(db, project_id, cfg=cfg)
+    items = []
+    speaker_links = {}
 
-        def speaker_at(sender_id, sender_type, at):
-            # Reuse only inside this borrowed snapshot and patient scope.
-            key = sender_id, sender_type, at
-            if key not in speaker_links:
-                speaker_links[key] = care_team_speaker(db, project_id, sender_id, sender_type, at)
-            return speaker_links[key]
+    def speaker_at(sender_id, sender_type, at):
+        # Reuse only inside this borrowed snapshot and patient scope.
+        key = sender_id, sender_type, at
+        if key not in speaker_links:
+            speaker_links[key] = care_team_speaker(db, project_id, sender_id, sender_type, at)
+        return speaker_links[key]
 
-        for event in projected["events"]:
-            row = db.execute(
-                "SELECT body_text,body_html,content_hash,sender_id,sender_type FROM messages "
-                "WHERE project_id=? AND message_id=? AND body_state='full'",
-                (project_id, event["message_id"])).fetchone()
-            span = event.get("span")
-            valid = (row is not None and isinstance(row[0], str) and isinstance(row[1], str)
-                     and row[2] == event["content_hash"]
-                     and hashlib.sha256(row[1].encode()).hexdigest() == row[2]
-                     and html_to_text(row[1]) == row[0]
-                     and isinstance(span, list) and len(span) == 2
-                     and all(type(value) is int for value in span)
-                     and 0 <= span[0] < span[1] <= len(row[0])
-                     and event.get("unverified") is False)
-            if not valid and event.get("unverified") is False:
-                projected["coverage"]["source_complete"] = False
-                projected["coverage"]["invalid_source"] += 1
-            item = {**event, "source": "chat",
-                    "quote": row[0][span[0]:span[1]] if valid else None,
-                    "text": None if valid else "出来事に関する記載あり（内容未確認）"}
-            if valid:
-                item["speaker"] = speaker_at(row[3], row[4], event.get("posted_at_ts"))
-                detail = item.get("care_detail") or {}
-                item["service"] = care_detail_service(detail, item["quote"])
-                actor = detail.get("service_actor")
-                speaker = item["speaker"]
-                if (event.get("event_day") and not event.get("date_uncertain")
-                        and event.get("posted_at_ts") is not None):
-                    from mcs_queries import JST
-                    cutoff = min(event["posted_at_ts"], datetime.fromisoformat(
-                        event["event_day"]).replace(tzinfo=JST).timestamp())
-                    # A retrospective report cannot borrow the poster's
-                    # later affiliation as the provider at the event date.
-                    speaker = speaker_at(row[3], row[4], cutoff)
-                member = speaker.get("member") or {}
-                self_reference = actor in ("当院", "当薬局", "当事業所", "当ステーション")
-                same_facility = (actor not in (None, "unknown", "")
-                                 and actor == member.get("facility"))
-                posting = item["speaker"]
-                self_link = (self_reference and posting["state"] == "matched"
-                             and (posting.get("member") or {}).get("facility")
-                             == member.get("facility"))
-                matched = (speaker["state"] == "matched" and not event.get("date_uncertain")
-                           and (self_link or same_facility))
-                item["service_provider"] = {
-                    "state": "observation_link_only" if matched and member.get("facility") else "unknown",
-                    "label": member.get("facility") if matched else
-                    actor if actor not in (None, "unknown", "") and not self_reference else None,
-                    "professions": None,
-                    "basis": "speaker_roster" if matched else "source_text" if actor
-                    and actor != "unknown" and not self_reference else "unconfirmed",
-                    "roster_artifact_id": speaker["artifact_id"] if matched else None,
-                    "roster_row_hash": speaker["row_hash"] if matched else None}
-            if not valid:
-                item.update(subject="unknown", status="unknown", negated=None,
-                            event_day=None, date_uncertain=True, unverified=True)
-            items.append(item)
-        items.sort(key=lambda item: (not item.get("event_day") or item.get("date_uncertain"),
-                                     (item.get("event_day") or "") if not item.get("date_uncertain") else "",
-                                     item.get("posted_at_ts") is None, item.get("posted_at_ts") or 0,
-                                     item["message_id"], item["record_index"]))
-        result = {"view": "care_events", "items": items, "coverage": projected["coverage"],
-                  "order_basis": "event_day_then_posting_time",
-                  "intervention_states": intervention_states(items, projected["coverage"])}
-    return result
+    for event in projected["events"]:
+        row = db.execute(
+            "SELECT body_text,body_html,content_hash,sender_id,sender_type FROM messages "
+            "WHERE project_id=? AND message_id=? AND body_state='full'",
+            (project_id, event["message_id"])).fetchone()
+        span = event.get("span")
+        valid = (row is not None and isinstance(row[0], str) and isinstance(row[1], str)
+                 and row[2] == event["content_hash"]
+                 and hashlib.sha256(row[1].encode()).hexdigest() == row[2]
+                 and html_to_text(row[1]) == row[0]
+                 and isinstance(span, list) and len(span) == 2
+                 and all(type(value) is int for value in span)
+                 and 0 <= span[0] < span[1] <= len(row[0])
+                 and event.get("unverified") is False)
+        if not valid and event.get("unverified") is False:
+            projected["coverage"]["source_complete"] = False
+            projected["coverage"]["invalid_source"] += 1
+        item = {**event, "source": "chat",
+                "quote": row[0][span[0]:span[1]] if valid else None,
+                "text": None if valid else "出来事に関する記載あり（内容未確認）"}
+        if valid:
+            item["speaker"] = speaker_at(row[3], row[4], event.get("posted_at_ts"))
+            detail = item.get("care_detail") or {}
+            item["service"] = care_detail_service(detail, item["quote"])
+            actor = detail.get("service_actor")
+            speaker = item["speaker"]
+            if (event.get("event_day") and not event.get("date_uncertain")
+                    and event.get("posted_at_ts") is not None):
+                from mcs_queries import JST
+                cutoff = min(event["posted_at_ts"], datetime.fromisoformat(
+                    event["event_day"]).replace(tzinfo=JST).timestamp())
+                # A retrospective report cannot borrow the poster's
+                # later affiliation as the provider at the event date.
+                speaker = speaker_at(row[3], row[4], cutoff)
+            member = speaker.get("member") or {}
+            self_reference = actor in ("当院", "当薬局", "当事業所", "当ステーション")
+            same_facility = (actor not in (None, "unknown", "")
+                             and actor == member.get("facility"))
+            posting = item["speaker"]
+            self_link = (self_reference and posting["state"] == "matched"
+                         and (posting.get("member") or {}).get("facility")
+                         == member.get("facility"))
+            matched = (speaker["state"] == "matched" and not event.get("date_uncertain")
+                       and (self_link or same_facility))
+            item["service_provider"] = {
+                "state": "observation_link_only" if matched and member.get("facility") else "unknown",
+                "label": member.get("facility") if matched else
+                actor if actor not in (None, "unknown", "") and not self_reference else None,
+                "professions": None,
+                "basis": "speaker_roster" if matched else "source_text" if actor
+                and actor != "unknown" and not self_reference else "unconfirmed",
+                "roster_artifact_id": speaker["artifact_id"] if matched else None,
+                "roster_row_hash": speaker["row_hash"] if matched else None}
+        if not valid:
+            item.update(subject="unknown", status="unknown", negated=None,
+                        event_day=None, date_uncertain=True, unverified=True)
+        items.append(item)
+    items.sort(key=lambda item: (not item.get("event_day") or item.get("date_uncertain"),
+                                 (item.get("event_day") or "") if not item.get("date_uncertain") else "",
+                                 item.get("posted_at_ts") is None, item.get("posted_at_ts") or 0,
+                                 item["message_id"], item["record_index"]))
+    return {"view": "care_events", "items": items, "coverage": projected["coverage"],
+            "order_basis": "event_day_then_posting_time",
+            "intervention_states": intervention_states(items, projected["coverage"])}

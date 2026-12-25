@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "対応待ち集計のメタデータ読取りをバッチ化",
+  "summary": "日次ダイジェスト・朝ブリーフ・対応待ち一覧で使う投稿メタデータと本人リアクションの読取りを一括取得にまとめ、DBクエリ数を削減しました。返却内容・判定条件・表示結果は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "followup_queue.own_unreacted_rows と addressed_unanswered_rows で message_observations.capture_page を900件単位でバッチ呼出しするよう変更した。",
+    "followup_queue.response_state で取得済みメタデータと解決済み self_id を message_observations.response_observation へ直接渡せるようにし、重複読取りを省いた。",
+    "followup_queue.self_reaction_counts の初回クエリに content・checked_at・last_error を含め、ループ内の再クエリを廃止して decode_metadata を直接呼ぶようにした。"
+  ],
+  "refs": [
+    "mcs/views/followup_queue.py",
+    "tests/views/test_followup_queue.py"
+  ]
+}

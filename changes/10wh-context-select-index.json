@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "患者コンテキスト選定・抽出コンテキスト参照時の SQLite 索引選択を修正",
+  "summary": "患者コンテキストの選定やスレッドコンテキスト参照時の SQLite クエリが複合索引を使うように修正し、処理負荷とディスク読込みを抑えます。抽出・要約・表示の結果や意味の解釈は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "artifacts テーブルの kind + project_id 検索で ORDER BY +artifact_id / MAX(+artifact_id) を使い、idx_artifacts_project ではなく idx_artifacts_lookup が選ばれるようにした。",
+    "extract_llm_context._thread_context に COALESCE(parent_id, message_id)=? 条件を追加し、idx_messages_thread_time を使えるようにした。"
+  ],
+  "refs": [
+    "mcs/core/karte_summary_queries.py",
+    "mcs/core/mcs_queries.py",
+    "mcs/extract/llm/extract_llm_context.py",
+    "mcs/patients/patient_context_refresh_sources.py",
+    "mcs/patients/patient_context_refresh_state.py"
+  ]
+}

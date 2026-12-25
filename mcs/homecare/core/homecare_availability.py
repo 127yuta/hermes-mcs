@@ -77,13 +77,13 @@ def planned_count(db, staff_id, day, *, excluding=None):
         (staff_id, day, excluding)).fetchone()["n"]
 
 
-def warnings_for_visit(db, visit, *, preview_separate=False):
+def warnings_for_visit(db, visit, *, preview_separate=False, staff_availability=None, day_planned_count=None):
     """Availability warnings for one planned visit: outside the member's working days or hours, or the day
     already carries more than the member's target. Never refuses a write; unassigned visits have none."""
     staff_id = visit.get("staff_id")
     if staff_id is None or visit.get("status") != "planned":
         return []
-    availability = of_staff(db, staff_id)
+    availability = of_staff(db, staff_id) if staff_availability is None else staff_availability
     day = datetime.date.fromisoformat(visit["visit_date"])
     out = []
     days = {int(d) for d in availability["weekdays"].split(",") if d != ""}
@@ -94,9 +94,12 @@ def warnings_for_visit(db, visit, *, preview_separate=False):
         out.append({"code": "outside_working_hours", "label": "稼働の時間帯の外です"})
     # A detached visit may have been its last member. Exclude it before counting the
     # remaining rounds and add it back exactly once at its proposed destination.
-    count = planned_count(db, staff_id, visit["visit_date"], excluding=visit["visit_id"] if preview_separate else None)
-    if preview_separate:
-        count += 1
+    if day_planned_count is None or preview_separate:
+        count = planned_count(db, staff_id, visit["visit_date"], excluding=visit["visit_id"] if preview_separate else None)
+        if preview_separate:
+            count += 1
+    else:
+        count = day_planned_count
     if count > availability["daily_target"]:
         out.append({"code": "over_daily_target", "label": "1日の目安の件数を超えています", "count": count,
                     "target": availability["daily_target"]})

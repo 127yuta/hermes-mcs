@@ -935,8 +935,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     if cloud_only:
         raw_cfg = load_config()
         cfg = cloud_inference.resolve_cloud_settings(raw_cfg)
+        # Selection only checks whether a contract can be built; budget/stop checks
+        # already run on the real ledger in backlog_turn and before send.
         selection, _errors = cloud_profile_contract.resolve_runtime_profile(
-            raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+            raw_cfg, route="reextract", purpose="backlog", root=HOME)
         if selection is not None:
             required_contract = cloud_inference.cloud_provider_contract(selection=selection)
         if (cfg["mode"] != "on" or "reextract" not in cfg["routes"]
@@ -1232,7 +1234,44 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # archive fairness turn reverses those classes. Each class keeps its
     # usual fresh/re-extraction order, and on every turn its update-released
     # holds follow the rest of that class.
+    # For local patient-priority passes with recent_first (newest first, no
+    # admitted_ids restriction), probe patients that have recent posts in
+    # activity order via idx_messages_project_time before falling back to the
+    # full-table sorted scan when recent posts do not fill the limit.
+    local_recent_walk = (not cloud_only and prioritize_patients and not oldest_first
+                         and admitted_ids is None and recent_first and recent_since is not None)
+
+    def _select_recent_for_patient(archived, rehold, pid, need, seen_ids):
+        extra = " AND m.project_id=? AND m.posted_at_ts>=?"
+        extra_params = [pid, recent_since]
+        if seen_ids:
+            extra += " AND m.message_id NOT IN (SELECT value FROM json_each(?))"
+            extra_params.append(json.dumps(sorted(seen_ids)))
+        sql = _selection_sql(ledger.db, order, adm_sql + extra, None, archived, rehold,
+                             bounded=True, prioritize_patients=False, cloud_followup=False,
+                             terminal_cloud_loss=terminal_cloud_loss, include_projection=True,
+                             include_protected_holds=True, recent_first=False)
+        return ledger.db.execute(sql, (
+            *adm_params, *extra_params,
+            *_shard_params(shard),
+            now,
+            now, need)).fetchall()
+
+    def _recent_patients_ordered(archived):
+        arch_clause = ("EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
+                       " AND COALESCE(p.is_archived,0)!=0)" if archived else
+                       "NOT EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
+                       " AND COALESCE(p.is_archived,0)!=0)")
+        return [r[0] for r in ledger.db.execute(
+            "SELECT m.project_id FROM messages m "
+            f"WHERE m.project_id IS NOT NULL AND {arch_clause} "
+            "GROUP BY m.project_id HAVING MAX(m.posted_at_ts) >= ? "
+            "ORDER BY MAX(m.posted_at_ts) DESC, m.project_id ASC",
+            (recent_since,)).fetchall()]
+
+    seen_ids = {r["message_id"] for r in rows}
     for archived in ((True, False) if archived_first else (False, True)):
+        recent_pids = _recent_patients_ordered(archived) if local_recent_walk else None
         for fresh in ((None,) if oldest_first or prioritize_patients else (True, False)):
             if fresh is False and not archived:
                 # the patients nearest completion re-extract first, one by one;
@@ -1242,17 +1281,40 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 for pid in focus:
                     if len(rows) >= limit:
                         return rows, fresh_selected
-                    rows += _select(False, limit - len(rows), False, False,
-                                    scope=" AND m.project_id=?", scope_params=(pid,))
+                    selected = _select(False, limit - len(rows), False, False,
+                                       scope=" AND m.project_id=?", scope_params=(pid,))
+                    rows += selected
+                    seen_ids.update(r["message_id"] for r in selected)
             # a never-extracted body has no hold, so fresh needs no split
             for rehold in ((None,) if fresh else (False, True)):
                 if len(rows) >= limit:
                     return rows, fresh_selected
+                if local_recent_walk and fresh is None:
+                    misses = 0
+                    for pid in recent_pids:
+                        if len(rows) >= limit or misses >= 8:
+                            break
+                        selected = _select_recent_for_patient(
+                            archived, rehold, pid, limit - len(rows), seen_ids)
+                        if selected:
+                            rows += selected
+                            seen_ids.update(r["message_id"] for r in selected)
+                            misses = 0
+                        else:
+                            misses += 1
+                    if len(rows) >= limit:
+                        return rows, fresh_selected
                 scoped = fresh is False and not archived and rehold is False and focus
+                fallback_scope = rest if scoped else ""
+                fallback_params = tuple(focus) if scoped else ()
+                if seen_ids:
+                    fallback_scope += " AND m.message_id NOT IN (SELECT value FROM json_each(?))"
+                    fallback_params = (*fallback_params, json.dumps(sorted(seen_ids)))
                 selected = _select(fresh, limit - len(rows), archived, rehold,
-                                   scope=rest if scoped else "",
-                                   scope_params=focus if scoped else ())
+                                   scope=fallback_scope,
+                                   scope_params=fallback_params)
                 rows += selected
+                seen_ids.update(r["message_id"] for r in selected)
                 if fresh_selected is not None and fresh:
                     fresh_selected += len(selected)
     if approved_fill and len(rows) < limit:

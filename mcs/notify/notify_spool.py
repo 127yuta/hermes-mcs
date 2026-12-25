@@ -299,7 +299,7 @@ def recover(ledger, cfg, result) -> dict:
     # that updates only rows still in the state that was read.
     marks = []
     for r in db.execute(
-            "SELECT delivery_id,spec_json,transport,state FROM notification_renders r "
+            "SELECT delivery_id,transport,state,spec_published FROM notification_renders r "
             "WHERE (state IN ('queued','held') OR (state='delivered' "
             "AND r.delivery_id IN (SELECT delivery_id FROM notification_render_parts "
             "WHERE state='pending'))) "
@@ -311,27 +311,34 @@ def recover(ledger, cfg, result) -> dict:
         path = os.path.join(dirs[r["transport"] + "_render"],
                             r["delivery_id"] + ".json")
         if os.path.isfile(path):
-            marks.append((r, False))
-        elif r["spec_json"]:
-            publish_file(dirs[r["transport"] + "_render"],
-                         r["delivery_id"] + ".json",
-                         r["spec_json"].encode("utf-8"))
-            marks.append((r, True))
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        for r, republished in marks:
-            if republished:
-                n = db.execute(
-                    "UPDATE notification_renders SET spec_published=1,"
-                    "first_published_at=COALESCE(first_published_at,?),"
-                    "updated_at=? WHERE delivery_id=? AND state=?",
-                    (now, now, r["delivery_id"], r["state"])).rowcount
-                fixed["republished"] += n
-            else:
-                db.execute(
-                    "UPDATE notification_renders SET spec_published=1 "
-                    "WHERE delivery_id=? AND state=?",
-                    (r["delivery_id"], r["state"]))
+            if r["spec_published"] != 1:
+                marks.append((r, False))
+        else:
+            row = db.execute(
+                "SELECT spec_json FROM notification_renders "
+                "WHERE delivery_id=? AND state=?",
+                (r["delivery_id"], r["state"])).fetchone()
+            if row and row["spec_json"]:
+                publish_file(dirs[r["transport"] + "_render"],
+                             r["delivery_id"] + ".json",
+                             row["spec_json"].encode("utf-8"))
+                marks.append((r, True))
+    if marks:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            for r, republished in marks:
+                if republished:
+                    n = db.execute(
+                        "UPDATE notification_renders SET spec_published=1,"
+                        "first_published_at=COALESCE(first_published_at,?),"
+                        "updated_at=? WHERE delivery_id=? AND state=?",
+                        (now, now, r["delivery_id"], r["state"])).rowcount
+                    fixed["republished"] += n
+                else:
+                    db.execute(
+                        "UPDATE notification_renders SET spec_published=1 "
+                        "WHERE delivery_id=? AND state=?",
+                        (r["delivery_id"], r["state"]))
     retired = notify_scope.retired_transports(cfg)
     stale = {"live": 0, "retired": 0}
     for t in notify_scope.SUPPORTED_TRANSPORTS:

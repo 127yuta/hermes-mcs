@@ -1174,3 +1174,18 @@ def test_pass_record_reports_only_fixed_send_stop_codes():
         {'send_stops': {'monthly_cap': 2, 'synthetic-private-detail': 1}, 'cloud_held': 0},
         extract=True, exit_settle=True)
     assert record['send_stops'] == {'monthly_cap': 2} and 'cloud_held' not in record
+
+
+def test_worker_started_emits_short_source_digest_instead_of_full_dict(carry_worker, monkeypatch):
+    import extract_llm
+    state, _ = carry_worker
+    state.alive = False
+    events = []
+    monkeypatch.setattr(backlog, "_event", lambda name, **fields: events.append((name, fields)))
+    monkeypatch.setattr(extract_llm, "_LOADED_SOURCE_DIGESTS", {"a.py": "1" * 64, "b.py": "2" * 64})
+    backlog.worker(991)
+    started = [fields for name, fields in events if name == "cloud_worker_started"]
+    assert len(started) == 1
+    assert "source_digests" not in started[0]
+    assert len(started[0]["source_digest"]) == 64
+    assert started[0]["source_count"] == 2

@@ -1,4 +1,5 @@
 """職員1人の当日の訪問を、端末内の道路または手入力の移動時間だけで試算する。"""
+import bisect
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date
@@ -26,6 +27,7 @@ _FIELDS = {"mode", "order", "version", "travel_minutes", "depart_time", "return_
 REVIEW_SECONDS = 300
 _NOON = 12 * 3600
 _LUNCH_SECONDS = 3600
+_SENTINEL = (86400, 86400)
 _LOCATION_REASONS = {"missing_address", "missing", "stale", "unconnected"}
 
 
@@ -351,22 +353,766 @@ def _conflict(data, job, taken):
     return None
 
 
+def _intervals_tuple(busy):
+    if not busy:
+        return ()
+    if len(busy) == 1:
+        return (busy[0],)
+    merged = []
+    for a, b in sorted(busy):
+        if merged and a <= merged[-1][1]:
+            if b > merged[-1][1]:
+                merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    return tuple(merged)
+
+
+def _merge_interval(sorted_busy, interval):
+    if not sorted_busy:
+        return (interval,)
+    a, b = interval
+    out = []
+    inserted = False
+    for x, y in sorted_busy:
+        if y < a:
+            out.append((x, y))
+        elif b < x:
+            if not inserted:
+                out.append((a, b))
+                inserted = True
+            out.append((x, y))
+        else:
+            if x < a:
+                a = x
+            if y > b:
+                b = y
+    if not inserted:
+        out.append((a, b))
+    return tuple(out)
+
+
+def _occupied_seconds(start, cursor, busy):
+    occ = 0
+    for a, b in busy:
+        lo = start if start > a else a
+        hi = cursor if cursor < b else b
+        if hi > lo:
+            occ += hi - lo
+    return occ
+
+
+def _build_cost_matrix(matrix, base, start_point, jobs):
+    if matrix is None:
+        return None, {}
+    pts = [base]
+    pt_to_idx = {base: 0}
+    if start_point not in pt_to_idx:
+        pt_to_idx[start_point] = len(pts)
+        pts.append(start_point)
+    for job in jobs:
+        pos = job["position"]
+        if pos is not None and pos not in pt_to_idx:
+            pt_to_idx[pos] = len(pts)
+            pts.append(pos)
+    m_size = len(pts)
+    cost_fn = matrix.cost
+    cost_mat = [
+        [None if (c := cost_fn(pts[a], pts[b])) is None else c[0] for b in range(m_size)]
+        for a in range(m_size)
+    ]
+    return cost_mat, pt_to_idx
+
+
+def _compile_job(job, pt_idx, home_sec):
+    has_buf = "buffer_seconds" in job
+    buf = job["buffer_seconds"] if has_buf else 0
+    min_dur = job["walk_seconds"] * 2 + job["service_seconds"] + buf
+    return (
+        job["id"],                # 0
+        pt_idx,                   # 1
+        job["walk_seconds"],      # 2
+        job["lower"],             # 3
+        job["upper"],             # 4
+        job["service_seconds"],   # 5
+        has_buf,                  # 6
+        buf,                      # 7
+        bool(job["urgent"]),      # 8
+        bool(job["start_time"]),  # 9
+        home_sec,                 # 10
+        min_dur,                  # 11
+    )
+
+
+def _run_suffix(compiled_order, start_idx, cursor, prev_idx, total_drive, urgent_at,
+                base_idx, close, cost_mat, busy, busy_s, suffix_min, *, collect_begins=False):
+    n = len(compiled_order)
+    begins = [] if collect_begins else None
+
+    for idx in range(start_idx, n):
+        if cursor + suffix_min[idx] > close:
+            return None
+        cj = compiled_order[idx]
+        pidx = cj[1]
+        travel = cost_mat[prev_idx][pidx]
+        if travel is None:
+            return None
+        walk = cj[2]
+        lower = cj[3]
+        upper = cj[4]
+        service = cj[5]
+        has_buf = cj[6]
+        buf = cj[7]
+        home_sec = cj[10]
+
+        depart = cursor
+        fitted = False
+        for s_a, s_b in busy_s:
+            if s_b <= depart:
+                continue
+            begin = depart + travel + walk
+            if lower > begin:
+                begin = lower
+            if has_buf:
+                begin = (begin + 59) // 60 * 60
+            if begin > upper:
+                break
+            depart_site = begin + service + walk + buf
+            if depart_site <= s_a:
+                lv = depart_site
+                for ba, bb in busy:
+                    if lv < bb and lv + home_sec > ba:
+                        lv = bb
+                if lv + home_sec <= close:
+                    fitted = True
+                break
+            if s_b > depart:
+                depart = s_b
+
+        if not fitted:
+            return None
+
+        total_drive += travel
+        if cj[8] and urgent_at == 0:
+            urgent_at = begin
+        if collect_begins:
+            begins.append((begin, cj))
+        prev_idx = pidx
+        cursor = depart_site
+
+    if n == 0:
+        return cursor, 0, urgent_at, begins
+    bt = cost_mat[prev_idx][base_idx]
+    if bt is None:
+        raise ValueError("route_failed")
+    lv = cursor
+    for ba, bb in busy:
+        if lv < bb and lv + bt > ba:
+            lv = bb
+    cursor = lv + bt
+    total_drive += bt
+    if cursor > close:
+        return None
+    return cursor, total_drive, urgent_at, begins
+
+
+def _eval_office_break(compiled_order, base_idx, start_pt_idx, start, close, cost_mat,
+                       base_busy, rest0, rest1, suffix_min):
+    """Exact fast evaluation of morning=True, rest=(rest0, rest1) without worked spans."""
+    busy = _merge_interval(base_busy, (rest0, rest1))
+    busy_s = busy + (_SENTINEL,)
+    cursor = start
+    prev_idx = start_pt_idx
+    morning = True
+    lunch_arrival = None
+    total_drive = 0
+    last_to_lunch = False
+    urgent_at = 0
+    stop_count = 0
+    missed = False
+
+    for idx, cj in enumerate(compiled_order):
+        pidx = cj[1]
+        walk = cj[2]
+        lower = cj[3]
+        upper = cj[4]
+        service = cj[5]
+        has_buf = cj[6]
+        buf = cj[7]
+        home_sec = cj[10]
+
+        limit = rest0 if morning else close
+        if not morning and cursor + suffix_min[idx] > close:
+            missed = True
+            break
+
+        travel = cost_mat[prev_idx][pidx]
+        fitted = False
+        if travel is not None:
+            depart = cursor
+            for s_a, s_b in busy_s:
+                if s_b <= depart:
+                    continue
+                begin = depart + travel + walk
+                if lower > begin:
+                    begin = lower
+                if has_buf:
+                    begin = (begin + 59) // 60 * 60
+                if begin > upper:
+                    break
+                depart_site = begin + service + walk + buf
+                if depart_site <= s_a:
+                    lv = depart_site
+                    for ba, bb in busy:
+                        if lv < bb and lv + home_sec > ba:
+                            lv = bb
+                    if lv + home_sec <= limit:
+                        fitted = True
+                    break
+                if s_b > depart:
+                    depart = s_b
+
+        if not fitted and morning:
+            if stop_count > 0 or prev_idx != base_idx:
+                bt = cost_mat[prev_idx][base_idx]
+                if bt is None:
+                    raise ValueError("route_failed")
+                lv = cursor
+                for ba, bb in busy:
+                    if lv < bb and lv + bt > ba:
+                        lv = bb
+                prev_idx = base_idx
+                cursor = lv + bt
+                total_drive += bt
+                last_to_lunch = True
+                if cursor > rest0:
+                    return None
+                lunch_arrival = cursor
+            morning = False
+            cursor = rest1
+            if cursor + suffix_min[idx] > close:
+                missed = True
+                break
+            travel = cost_mat[prev_idx][pidx]
+            if travel is not None:
+                depart = cursor
+                for s_a, s_b in busy_s:
+                    if s_b <= depart:
+                        continue
+                    begin = depart + travel + walk
+                    if lower > begin:
+                        begin = lower
+                    if has_buf:
+                        begin = (begin + 59) // 60 * 60
+                    if begin > upper:
+                        break
+                    depart_site = begin + service + walk + buf
+                    if depart_site <= s_a:
+                        lv = depart_site
+                        for ba, bb in busy:
+                            if lv < bb and lv + home_sec > ba:
+                                lv = bb
+                        if lv + home_sec <= close:
+                            fitted = True
+                        break
+                    if s_b > depart:
+                        depart = s_b
+
+        if not fitted:
+            missed = True
+            break
+
+        total_drive += travel
+        last_to_lunch = False
+        if cj[8] and urgent_at == 0:
+            urgent_at = begin
+        stop_count += 1
+        prev_idx = pidx
+        cursor = depart_site
+
+    if stop_count == 0:
+        cursor = start
+        total_drive = 0
+    elif last_to_lunch:
+        cursor = lunch_arrival
+    else:
+        bt = cost_mat[prev_idx][base_idx]
+        if bt is None:
+            raise ValueError("route_failed")
+        lv = cursor
+        for ba, bb in busy:
+            if lv < bb and lv + bt > ba:
+                lv = bb
+        cursor = lv + bt
+        total_drive += bt
+    if cursor > close:
+        return None
+    return missed, cursor, total_drive, urgent_at, stop_count
+
+
+class _RouteEvaluator:
+    """Exact fast evaluator for arrange() when no job carries worked spans."""
+
+    def __init__(self, data, opts, cost_mat, base_idx, start_pt_idx, compiled_by_id,
+                 base_busy, late, deadline):
+        self.cost_mat = cost_mat
+        self.base_idx = base_idx
+        self.start_pt_idx = start_pt_idx
+        self.compiled_by_id = compiled_by_id
+        self.base_busy = base_busy
+        self.base_busy_s = base_busy + (_SENTINEL,)
+        self.late = late
+        self.deadline = deadline
+        self.start = opts["start"]
+        self.close = opts["end"]
+        self.automatic = opts["automatic_break"]
+        self.rest = opts["rest"]
+        self.lunch = opts["lunch"]
+        self.work_end = _seconds(data["work"]["end_time"])
+        self.nearby = data["lunch_fallback"] == "near_stop"
+        self.noon_blocked = _leave(_NOON, _LUNCH_SECONDS, base_busy) != _NOON
+        self.morning_blocked = _leave(self.start, 1, base_busy) >= _NOON
+        if start_pt_idx != base_idx:
+            bt = cost_mat[start_pt_idx][base_idx]
+            self.start_return = None if bt is None else _leave(self.start, bt, base_busy) + bt
+            self.start_return_drive = bt
+        else:
+            self.start_return = self.start
+            self.start_return_drive = 0
+        self._cached_base_ids = None
+        self._cached_prefix = None
+
+    def _compute_direct_partial(self, c_trial, reuse_prefix=None, reuse_len=0):
+        n = len(c_trial)
+        cost_mat = self.cost_mat
+        busy = self.base_busy
+        busy_s = self.base_busy_s
+        close = self.close
+
+        suffix_min = [0] * n
+        acc = 0
+        for i in range(n - 1, -1, -1):
+            acc += c_trial[i][11]
+            suffix_min[i] = acc
+
+        if reuse_len > 0 and reuse_prefix is not None:
+            p_leaves, p_begins, p_drives, p_urgents, p_rets, p_max_rets = reuse_prefix
+            rl = min(reuse_len, len(p_leaves))
+            leaves = p_leaves[:rl]
+            begins = p_begins[:rl]
+            drives = p_drives[:rl]
+            urgents = p_urgents[:rl]
+            rets = p_rets[:rl]
+            max_rets = p_max_rets[:rl]
+            cursor = leaves[rl - 1] if rl > 0 else self.start
+            prev_idx = c_trial[rl - 1][1] if rl > 0 else self.start_pt_idx
+            total_drive = drives[rl - 1] if rl > 0 else 0
+            urgent_at = urgents[rl - 1] if rl > 0 else 0
+            max_ret = max_rets[rl - 1] if rl > 0 else 0
+            start_i = rl
+        else:
+            leaves, begins, drives, urgents, rets, max_rets = [], [], [], [], [], []
+            cursor = self.start
+            prev_idx = self.start_pt_idx
+            total_drive = 0
+            urgent_at = 0
+            max_ret = 0
+            start_i = 0
+
+        missed = False
+        for idx in range(start_i, n):
+            cj = c_trial[idx]
+            pidx = cj[1]
+            travel = cost_mat[prev_idx][pidx]
+            if travel is None:
+                missed = True
+                break
+            walk = cj[2]
+            lower = cj[3]
+            upper = cj[4]
+            service = cj[5]
+            has_buf = cj[6]
+            buf = cj[7]
+            home_sec = cj[10]
+
+            depart = cursor
+            fitted = False
+            ret_time = 0
+            for s_a, s_b in busy_s:
+                if s_b <= depart:
+                    continue
+                begin = depart + travel + walk
+                if lower > begin:
+                    begin = lower
+                if has_buf:
+                    begin = (begin + 59) // 60 * 60
+                if begin > upper:
+                    break
+                depart_site = begin + service + walk + buf
+                if depart_site <= s_a:
+                    lv = depart_site
+                    for ba, bb in busy:
+                        if lv < bb and lv + home_sec > ba:
+                            lv = bb
+                    ret_time = lv + home_sec
+                    if ret_time <= close:
+                        fitted = True
+                    break
+                if s_b > depart:
+                    depart = s_b
+
+            if not fitted:
+                missed = True
+                break
+
+            total_drive += travel
+            if cj[8] and urgent_at == 0:
+                urgent_at = begin
+            if ret_time > max_ret:
+                max_ret = ret_time
+            leaves.append(depart_site)
+            begins.append(begin)
+            drives.append(total_drive)
+            urgents.append(urgent_at)
+            rets.append(ret_time)
+            max_rets.append(max_ret)
+            prev_idx = pidx
+            cursor = depart_site
+
+        k = len(leaves)
+        if k == 0:
+            fin = self.start
+            total_drive = 0
+        else:
+            fin = rets[k - 1]
+            total_drive += c_trial[k - 1][10]
+        if fin > close:
+            return None
+        return missed, fin, total_drive, urgent_at, leaves, begins, drives, urgents, rets, max_rets, suffix_min
+
+    def prepare_base(self, base_order):
+        if not base_order:
+            self._cached_base_ids = ()
+            self._cached_prefix = None
+            return
+        ids = tuple(j["id"] for j in base_order)
+        if ids == self._cached_base_ids:
+            return
+        c_base = [self.compiled_by_id[jid] for jid in ids]
+        res = self._compute_direct_partial(c_base)
+        if res is not None:
+            self._cached_base_ids = ids
+            self._cached_prefix = (res[4], res[5], res[6], res[7], res[8], res[9])
+        else:
+            self._cached_base_ids = None
+            self._cached_prefix = None
+
+    def __call__(self, trial, *, reuse_len=0):
+        if time.monotonic() >= self.deadline:
+            raise ValueError("route_timeout")
+        if not trial:
+            return 0, False, 0, 0, self.start
+        c_trial = [self.compiled_by_id[j["id"]] for j in trial]
+        if not self.automatic:
+            return self._eval_fixed_break(c_trial)
+        return self._eval_auto(c_trial, reuse_len=reuse_len)
+
+    def _eval_fixed_break(self, c_trial):
+        n = len(c_trial)
+        smin = [0] * n
+        acc = 0
+        for i in range(n - 1, -1, -1):
+            acc += c_trial[i][11]
+            smin[i] = acc
+        if self.rest and self.lunch:
+            res = _eval_office_break(
+                c_trial, self.base_idx, self.start_pt_idx, self.start, self.close, self.cost_mat,
+                self.base_busy, self.rest[0], self.rest[1], smin,
+            )
+            if res is None or res[0]:
+                return None
+            _, fin, drv, urg, _ = res
+            occ = _occupied_seconds(self.start, fin, _merge_interval(self.base_busy, self.rest))
+            return urg, False, fin - self.start - occ, drv, fin
+        b_use = _merge_interval(self.base_busy, self.rest) if self.rest else self.base_busy
+        b_use_s = b_use + (_SENTINEL,)
+        suf = _run_suffix(
+            c_trial, 0, self.start, self.start_pt_idx, 0, 0,
+            self.base_idx, self.close, self.cost_mat, b_use, b_use_s, smin,
+        )
+        if suf is None:
+            return None
+        fin, drv, urg, _ = suf
+        occ = _occupied_seconds(self.start, fin, b_use)
+        return urg, False, fin - self.start - occ, drv, fin
+
+    def _eval_auto(self, c_trial, *, reuse_len=0):
+        base_idx = self.base_idx
+        start_pt_idx = self.start_pt_idx
+        start = self.start
+        close = self.close
+        busy = self.base_busy
+        cost_mat = self.cost_mat
+        nearby = self.nearby
+        late = self.late
+        n = len(c_trial)
+
+        urgent = c_trial[0][8] and self.morning_blocked
+
+        best_score = None
+        best_stops = -1
+        if not self.noon_blocked:
+            smin = [0] * n
+            acc = 0
+            for i in range(n - 1, -1, -1):
+                acc += c_trial[i][11]
+                smin[i] = acc
+            b_res = _eval_office_break(
+                c_trial, base_idx, start_pt_idx, start, close, cost_mat,
+                busy, self.rest[0], self.rest[1], smin,
+            )
+            if b_res is not None:
+                b_missed, b_fin, b_drv, b_urg, b_cnt = b_res
+                best_stops = b_cnt
+                if not b_missed:
+                    occ = _occupied_seconds(start, b_fin, _merge_interval(busy, self.rest))
+                    best_score = (b_urg, False, b_fin - start - occ, b_drv, b_fin)
+                    if not urgent:
+                        return best_score
+
+        direct = self._compute_direct_partial(
+            c_trial,
+            reuse_prefix=self._cached_prefix if reuse_len > 0 else None,
+            reuse_len=reuse_len,
+        )
+        if direct is None:
+            return best_score
+
+        d_missed, d_fin, d_drv, d_urg, leaves, begins, drives, urgents, return_times, max_returns, suffix_min = direct
+        d_stops = len(leaves)
+
+        if self.noon_blocked:
+            if not d_missed and d_fin <= _NOON:
+                occ = _occupied_seconds(start, d_fin, _merge_interval(busy, self.rest))
+                best_score = (d_urg, False, d_fin - start - occ, d_drv, d_fin)
+                if not urgent:
+                    return best_score
+            elif not urgent and d_missed and not nearby and (d_stops == 0 or max_returns[d_stops - 1] <= _NOON):
+                # When noon is blocked, _with_lunch still retains `best` if it finishes <= _NOON.
+                # If the missed stop also fails at 13:00 from the office, best has len == d_stops and returns None.
+                if d_stops > 0 or start_pt_idx == base_idx or (
+                        self.start_return is not None and self.start_return <= _NOON):
+                    b_res = _eval_office_break(
+                        c_trial, base_idx, start_pt_idx, start, close, cost_mat,
+                        busy, self.rest[0], self.rest[1], suffix_min,
+                    )
+                    if b_res is not None and b_res[1] <= _NOON and d_stops <= b_res[4]:
+                        return None
+
+        if not urgent and best_stops >= 0 and d_stops <= best_stops:
+            return best_score
+
+        if nearby and d_missed:
+            return best_score
+
+        times = set()
+        for a, b in busy:
+            if a >= _NOON + _LUNCH_SECONDS:
+                break
+            if b > _NOON:
+                early = a // 60 * 60 - _LUNCH_SECONDS
+                if start <= early and _leave(early, _LUNCH_SECONDS, busy) == early:
+                    times.add(early)
+
+        for index in range(d_stops + 1):
+            if index == 0:
+                lv, pidx = start, start_pt_idx
+            else:
+                lv, pidx = leaves[index - 1], c_trial[index - 1][1]
+            if not nearby:
+                if index > 0:
+                    lv = return_times[index - 1]
+                    pidx = base_idx
+                else:
+                    if self.start_return is None:
+                        continue
+                    lv = self.start_return
+                    pidx = base_idx
+            ceil_lv = (lv + 59) // 60 * 60
+            b_cand = _leave(_NOON if _NOON > ceil_lv else ceil_lv, _LUNCH_SECONDS, busy)
+            times.add(b_cand)
+            if index == d_stops:
+                continue
+            cj = c_trial[index]
+            onward = cost_mat[pidx][cj[1]]
+            if onward is not None:
+                latest = cj[4] - cj[2] - onward
+                early = latest // 60 * 60 - _LUNCH_SECONDS
+                if lv <= early < _NOON <= early + _LUNCH_SECONDS and _leave(early, _LUNCH_SECONDS, busy) == early:
+                    times.add(early)
+        if not nearby:
+            times.discard(_NOON)
+
+        lunch_candidates = sorted(times, key=lambda t: (abs(t - _NOON), t < _NOON))
+        failed_min_begin = {}
+        work_end = self.work_end
+
+        for begin in lunch_candidates:
+            if time.monotonic() >= self.deadline:
+                raise ValueError("route_timeout")
+            end = begin + _LUNCH_SECONDS
+            if end > work_end or (end > close and nearby):
+                continue
+
+            if not nearby:
+                m = bisect.bisect_right(max_returns, begin)
+                if m == n:
+                    fin = return_times[n - 1]
+                    if _NOON < fin <= begin:
+                        ceil_fin = (fin + 59) // 60 * 60
+                        if begin != _leave(ceil_fin, _LUNCH_SECONDS, busy):
+                            continue
+                        bad = False
+                        for k in range(n):
+                            if begins[k] >= _NOON + _LUNCH_SECONDS and not (urgent and c_trial[k][8]):
+                                if not (late and c_trial[k][9]):
+                                    bad = True
+                                    break
+                        if bad:
+                            continue
+                    drv = drives[n - 1] + c_trial[n - 1][10]
+                    urg = urgents[n - 1]
+                    occ = _occupied_seconds(start, fin, _merge_interval(busy, (begin, end)))
+                    c_score = (urg, begin != _NOON, fin - start - occ, drv, fin)
+                    if not urgent:
+                        return c_score
+                    if best_score is None or c_score < best_score:
+                        best_score = c_score
+                    continue
+
+                if m == 0 and start_pt_idx != base_idx:
+                    if self.start_return is None:
+                        raise ValueError("route_failed")
+                    if self.start_return > begin:
+                        continue
+                if end + suffix_min[m] > close:
+                    continue
+                prev_fail = failed_min_begin.get(m)
+                if prev_fail is not None and begin >= prev_fail:
+                    continue
+
+                drv_p = drives[m - 1] + c_trial[m - 1][10] if m > 0 else self.start_return_drive
+                urg_p = urgents[m - 1] if m > 0 else 0
+                busy_r = _merge_interval(busy, (begin, end))
+                busy_rs = busy_r + (_SENTINEL,)
+                cand = _run_suffix(
+                    c_trial, m, end, base_idx, drv_p, urg_p,
+                    base_idx, close, cost_mat, busy_r, busy_rs, suffix_min, collect_begins=True,
+                )
+                if cand is None:
+                    if prev_fail is None or begin < prev_fail:
+                        failed_min_begin[m] = begin
+                    continue
+                fin, drv, urg, aft_begins = cand
+                if _NOON < fin <= begin:
+                    ceil_fin = (fin + 59) // 60 * 60
+                    if begin != _leave(ceil_fin, _LUNCH_SECONDS, busy):
+                        continue
+                    bad = False
+                    for k in range(m):
+                        if begins[k] >= _NOON + _LUNCH_SECONDS and not (urgent and c_trial[k][8]):
+                            if not (late and c_trial[k][9]):
+                                bad = True
+                                break
+                    if not bad:
+                        for sb, cj in aft_begins:
+                            if sb >= _NOON + _LUNCH_SECONDS and not (urgent and cj[8]):
+                                if not (late and cj[9]):
+                                    bad = True
+                                    break
+                    if bad:
+                        continue
+                occ = _occupied_seconds(start, fin, busy_r)
+                c_score = (urg, begin != _NOON, fin - start - occ, drv, fin)
+                if not urgent:
+                    return c_score
+                if best_score is None or c_score < best_score:
+                    best_score = c_score
+            else:
+                m = bisect.bisect_right(leaves, begin)
+                if m == n:
+                    busy_r = _merge_interval(busy, (begin, end))
+                    home = c_trial[n - 1][10]
+                    fin = _leave(leaves[n - 1], home, busy_r) + home
+                    if fin > close or (_NOON < fin <= begin):
+                        continue
+                    drv = drives[n - 1] + home
+                    urg = urgents[n - 1]
+                    occ = _occupied_seconds(start, fin, busy_r)
+                    c_score = (urg, True, fin - start - occ, drv, fin)
+                    if not urgent:
+                        return c_score
+                    if best_score is None or c_score < best_score:
+                        best_score = c_score
+                    continue
+
+                if end + suffix_min[m] > close:
+                    continue
+                prev_fail = failed_min_begin.get(m)
+                if prev_fail is not None and begin >= prev_fail:
+                    continue
+                busy_r = _merge_interval(busy, (begin, end))
+                busy_rs = busy_r + (_SENTINEL,)
+                if m > 0:
+                    cur_m = leaves[m - 1]
+                    prev_m = c_trial[m - 1][1]
+                    drv_m = drives[m - 1]
+                    urg_m = urgents[m - 1]
+                else:
+                    cur_m = start
+                    prev_m = start_pt_idx
+                    drv_m = 0
+                    urg_m = 0
+                suf = _run_suffix(
+                    c_trial, m, cur_m, prev_m, drv_m, urg_m,
+                    base_idx, close, cost_mat, busy_r, busy_rs, suffix_min,
+                )
+                if suf is None:
+                    if prev_fail is None or begin < prev_fail:
+                        failed_min_begin[m] = begin
+                    continue
+                fin, drv, urg, _ = suf
+                if _NOON < fin <= begin:
+                    continue
+                occ = _occupied_seconds(start, fin, busy_r)
+                c_score = (urg, True, fin - start - occ, drv, fin)
+                if not urgent:
+                    return c_score
+                if best_score is None or c_score < best_score:
+                    best_score = c_score
+
+        return best_score
+
+
 def calculate(data, settings, options, deadline):
     """Order the stops (or keep the given order), and account for every visit left out."""
     matrix = _matrix(data, settings, options["mode"], options["jobs"], deadline)
-    plan = _fit_route(data, options, matrix, deadline, late=False)
+    base = data["office"]
+    start_point = data.get("start_point") or base
+    cost_mat, pt_to_idx = _build_cost_matrix(matrix, base, start_point, options["jobs"])
+    plan = _fit_route(data, options, matrix, deadline, late=False, cost_mat=cost_mat, pt_to_idx=pt_to_idx)
     unavailable = False
     if options["automatic_break"] and (plan is None or plan.missed_booking):
         if data["lunch_fallback"] == "shift_return":
             # Compare complete plans. Restoring a dropped booking's slot can invalidate later drives.
-            other = _fit_route(data, options, matrix, deadline, late=True)
+            other = _fit_route(data, options, matrix, deadline, late=True, cost_mat=cost_mat, pt_to_idx=pt_to_idx)
             if other and (plan is None or (other.confirmed, other.booked) > (plan.confirmed, plan.booked)):
                 plan = other
         # An announced appointment must remain visible if lunch alone prevents it. Never
         # drop a break for an untimed stop or allow this diagnostic timetable to be applied.
         if (plan is None or plan.missed_confirmed) and any(job["time_confirmed"] for job in options["jobs"]):
             direct = _fit_route(data, {**options, "automatic_break": False, "rest": None, "lunch": False},
-                                matrix, deadline, late=False)
+                                matrix, deadline, late=False, cost_mat=cost_mat, pt_to_idx=pt_to_idx)
             if direct and direct.trip.finish > _NOON and direct.confirmed > (plan.confirmed if plan else 0):
                 plan, unavailable = direct, True
     if plan is None:
@@ -379,9 +1125,10 @@ def _confirmed_count(data, jobs):
     return sum(bool(data["sources"][vid]["time_confirmed"]) for job in jobs for vid in job["visit_ids"])
 
 
-def _fit_route(data, options, matrix, deadline, *, late):
+def _fit_route(data, options, matrix, deadline, *, late, cost_mat=None, pt_to_idx=None):
     """Refit a single lunch policy to completion, keeping its exclusions and reserved slots private."""
     base, manual = data["office"], options["minutes"]
+    start_point = data.get("start_point") or base
     excluded, reserved, jobs = list(data["excluded"]), [], []
 
     def drop(job, reason, conflict=None):
@@ -412,7 +1159,7 @@ def _fit_route(data, options, matrix, deadline, *, late):
         if options["mode"] == "manual":
             reason = "travel_required" if manual is None else None
         else:
-            reason = _no_access(matrix, data.get("start_point") or base, job["position"], base)
+            reason = _no_access(matrix, start_point, job["position"], base)
         if reason:
             drop(job, reason)
         else:
@@ -423,12 +1170,32 @@ def _fit_route(data, options, matrix, deadline, *, late):
     # Each repeat removes at least one stop. Manual plans are all-or-nothing.
     bookings = sum(job["visits"] for job in jobs if job["start_time"])
     promised = _confirmed_count(data, jobs)
+    base_idx = pt_to_idx.get(base, 0) if pt_to_idx else 0
+    start_pt_idx = pt_to_idx.get(start_point, 0) if pt_to_idx else 0
+    compiled_by_id = {}
+    can_fast = (cost_mat is not None and pt_to_idx is not None
+                and not any(job["worked"] for job in jobs))
+    if can_fast:
+        for job in jobs:
+            pidx = pt_to_idx[job["position"]]
+            compiled = _compile_job(job, pidx, cost_mat[pidx][base_idx])
+            if compiled[11] == 0:
+                can_fast = False
+                break
+            compiled_by_id[job["id"]] = compiled
     while True:
         busy = data["busy"] + [span for job in reserved for span in [_slot(job), *job["worked"]]]
         missed = {}
         order = jobs
         if not options["fixed"]:
-            order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy), options["start"]))
+            if can_fast:
+                evaluator = _RouteEvaluator(
+                    data, options, cost_mat, base_idx, start_pt_idx, compiled_by_id,
+                    _intervals_tuple(busy), late, deadline,
+                )
+                order = homecare_route_order.arrange(jobs, evaluator)
+            else:
+                order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy), options["start"]))
             chosen = {job["id"] for job in order}
             missed = {job["id"]: alone(job) for job in jobs if job["id"] not in chosen}
         trip = drive(order, busy)

@@ -248,7 +248,7 @@ def paused(db, project_id: int) -> bool:
     connection = getattr(db, "db", db)
     row = connection.execute(
         "SELECT content FROM artifacts WHERE kind=? AND project_id=? "
-        "ORDER BY artifact_id DESC LIMIT 1",
+        "ORDER BY +artifact_id DESC LIMIT 1",
         (SEMANTIC_CONTROL_KIND, project_id),
     ).fetchone()
     if row is None:
@@ -1682,7 +1682,7 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         return
     scope = patient_context_scope(db, pid)
     rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='karte_summary' "
-                      "AND project_id=? ORDER BY artifact_id DESC", (pid,))
+                      "AND project_id=? ORDER BY +artifact_id DESC", (pid,))
     latest = True
     for row in rows:
         meta = loads_dict(row[2]) or {}

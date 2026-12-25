@@ -27,7 +27,8 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
 try:
     from scripts.development.careboard_demo import (
-        bundle_contract, map_cache, map_input, python_assets, smoke_map, synthetic_seed, ui_assets,
+        bundle_contract, inspect_artifact, map_cache, map_input, operations, python_assets, site_layout, smoke_map,
+        synthetic_seed, ui_assets,
     )
 finally:
     sys.path.pop(0)
@@ -44,10 +45,9 @@ LICENSES = (
 TIMEZONE = ("https://files.pythonhosted.org/packages/c7/b0/003792df09decd6849a5e39c28b513c06e84436a54440380862b5aeff25d/"
             "tzdata-2025.3-py2.py3-none-any.whl",
             "06a47e5700f3081aab02b2e513160914ff0694bce9947d6b76ebd6bf57cfc5d1")
-ENGINE_FILES = bundle_contract.ENGINE_FILES
 SEED = "scripts/development/local_chat_demo.py"
 RESOURCES = ("resources/rx-usage/usage.tsv", "resources/rx-products/exclusions.json")
-ENTRY = ("browser.py", "scenarios.py")
+ENTRY = python_assets.ENTRIES
 
 
 class Timings:
@@ -60,7 +60,7 @@ class Timings:
         self.map_input = "unused"
         self.map_cache = "disabled"
         self.map_error = None
-        self.tag = None
+        self.tag = self.operations = None
         self.commit = self.generator_commit = self.failed_phase = self.pbf_bytes = None
         self.active = "other"
         self.started = self.last = perf_counter()
@@ -76,7 +76,7 @@ class Timings:
                 "compression": {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION},
                 "status": "failed" if self.failed_phase else "success", "failed_phase": self.failed_phase,
                 "cache": self.cache, "map_input": self.map_input, "map_cache": self.map_cache, "map_error": self.map_error,
-                "pbf_bytes": self.pbf_bytes, "seconds": {**self.seconds, "total": self.last - self.started}}
+                "pbf_bytes": self.pbf_bytes, "operations": self.operations, "seconds": {**self.seconds, "total": self.last - self.started}}
 
 
 @contextmanager
@@ -164,6 +164,12 @@ def runtime_files(root):
     return files
 
 
+def application(root):
+    """Return what /app holds, except the time zones and the shipped table of operations."""
+    contents = {path.relative_to(root).as_posix(): path.read_bytes() for path in runtime_files(root)}
+    return {**contents, **{name: (HERE / name).read_bytes() for name in (*ENTRY, "kitakyushu.tsv")}}
+
+
 def snapshot_for_demo(folder):
     """Keep the chat examples but use a handover instead of the failed-download exercise."""
     import local_chat_demo as sample
@@ -248,27 +254,21 @@ def map_assets(root, output, timing=None, *, small=False, maps=None, inputs=None
     if not lines or not arcs:
         raise ValueError("the map must contain drawable and routable roads")
     region = {"edition": edition, "center": center, "radius": radius, "lines": lines, "arcs": arcs,
-              **compress_map(path, output / "kitakyushu.sqlite.gz")}
+              **map_cache.compress(path, output / bundle_contract.ROAD)}
     if not small and maps is not None:
         map_cache.save(maps, identity, output, region)
     return region
 
 
-def compress_map(path, target):
-    """Write one stable gzip and identify both the download and the restored database."""
-    with path.open("rb") as raw, target.open("xb") as packed:
-        digest = hashlib.file_digest(raw, "sha256").hexdigest()
-        raw.seek(0)
-        # A UI-only rebuild must not change the road asset's identity.
-        with gzip.GzipFile(filename="", mode="wb", fileobj=packed, compresslevel=6, mtime=0) as compressed:
-            shutil.copyfileobj(raw, compressed)
-    with target.open("rb") as packed:
-        compressed_digest = hashlib.file_digest(packed, "sha256").hexdigest()
-    return {"format": "gzip", "compressed_bytes": target.stat().st_size, "compressed_sha256": compressed_digest,
-            "bytes": path.stat().st_size, "digest": digest}
+def _gzip(data):
+    """Neither the build time nor a file name may change an asset's address."""
+    packed = BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=packed, compresslevel=9, mtime=0) as stream:
+        stream.write(data)
+    return packed.getvalue()
 
 
-def pack(root, output, cache, timing=None, *, small=False, maps=None):
+def pack(root, cache, timing=None, *, small=False, maps=None):
     """Prepare synthetic data with the native publisher. Never give it an installed root."""
     dependencies = cache or root / "cache"
     dependencies.mkdir(parents=True, exist_ok=True)
@@ -285,58 +285,65 @@ def pack(root, output, cache, timing=None, *, small=False, maps=None):
         with measure(timing, "dependencies"):
             return dependency(pin, dependencies, timing)
 
+    roads = root / "roads"
+    roads.mkdir()
     with measure(timing, "map_convert"):
-        region = map_assets(root, output, timing, small=small, maps=maps, inputs=cache)
+        region = map_assets(root, roads, timing, small=small, maps=maps, inputs=cache)
     with tarfile.open(fileobj=fetch(ENGINE)) as archive:
-        for name in ENGINE_FILES:
-            (output / name).write_bytes(archive.extractfile("package/" + name).read())
+        runtime = {name: archive.extractfile("package/" + name).read() for name in site_layout.FOLDERS["runtime"]}
     with measure(timing, "dependencies"):
         notices = [(HERE / "NOTICE.txt").read_bytes()]
         notices.extend(_verified((HERE / "licenses" / pin[0]).read_bytes(), pin) for pin in LICENSES)
-    (output / "NOTICE.txt").write_bytes(b"\n\n".join(notices))
-    contents = {path.relative_to(root).as_posix(): path.read_bytes() for path in runtime_files(root)}
-    for name in (*ENTRY, "kitakyushu.tsv"):
-        contents[name] = (HERE / name).read_bytes()
-    contents["fictional.db"] = synthetic_seed.seed_bytes(Path(snapshot))
-    contents["map.json"] = json.dumps(region, sort_keys=True, separators=(",", ":")).encode()
+    table, summary = operations.select(operations.declared(root), operations.load())
+    if timing:
+        timing.operations = summary
+    table = site_layout.canonical(table)
+    contents = {**application(root), "operations.json": table}
     with zipfile.ZipFile(fetch(TIMEZONE)) as tz:
         for name in bundle_contract.TZ_FILES:
             contents[name] = tz.read(name)
-    members = bundle_contract.write_office(output / "office.zip", contents)
-    page, assets, types = ui_assets.collect(local_chat_assets, reserved=bundle_contract.FIXED)
-    for name, data in assets.items():
-        target = output / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as file:
-            file.write(data)
-    return page, region, types, members
+    page, ui, top = ui_assets.collect(local_chat_assets)
+    return site_layout.Parts(
+        page=page.encode(), top={**top, "NOTICE.txt": b"\n\n".join(notices)},
+        folders={"ui": ui, "runtime": runtime,
+                 "shell": {name: (HERE / name).read_bytes() for name in site_layout.FOLDERS["shell"]},
+                 "worker": {**{name: (HERE / name).read_bytes()
+                               for name in site_layout.FOLDERS["worker"] - {"operations.js"}},
+                            "operations.js": operations.script(table)}},
+        files={"office": bundle_contract.pack_office(contents), "map": (roads / bundle_contract.ROAD).read_bytes(),
+               "seed": _gzip(synthetic_seed.seed_bytes(Path(snapshot)))},
+        region={**region, "center": list(region["center"])},
+    )
 
 
-def render(page, output, version):
-    for name in ("worker.js", "demo.js", "demo.css", "demo.svg"):
-        shutil.copyfile(HERE / name, output / name)
+def render(page, version):
     policy = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
               "font-src 'self'; worker-src 'self'; connect-src 'none'; object-src 'none'; "
               "base-uri 'none'; form-action 'none'")
     demo = (HERE / "demo.html").read_text(encoding="utf-8").replace("{{version}}", version)
-    page = ui_assets.render(page, version=version, demo=demo, policy=policy)
-    (output / "index.html").write_text(page, encoding="utf-8")
+    demo = demo.replace('src="demo.svg"', f'src="{site_layout.SHELL}demo.svg"')
+    return ui_assets.render(page.decode(), version=version, demo=demo, policy=policy).encode()
 
 
 def build(args, output, timing=None):
+    generator = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=REPO, text=True).strip()
+    if timing:
+        timing.generator_commit = generator
     with tempfile.TemporaryDirectory(prefix="careboard-") as private:
         root = Path(private).resolve()
         sha = release(root, args.tag, timing)
         stage = root / "site"
-        stage.mkdir()
         with measure(timing, "pack"):
-            page, region, types, members = pack(root, stage, args.cache, timing, small=args.smoke_map, maps=args.map_cache)
-            render(page, stage, args.tag)
-            manifest = {"tag": args.tag, "commit": sha, "map": region,
-                        "bundle": bundle_contract.describe(stage, types, members)}
+            parts = pack(root, args.cache, timing, small=args.smoke_map, maps=args.map_cache)
+            parts.page = render(parts.page, args.tag)
+            parts.release = {"tag": args.tag, "commit": sha,
+                             "generator": {"commit": generator, "inputs": site_layout.generator_inputs(REPO, generator)}}
             if args.smoke_map:
-                manifest["ci_only"] = "synthetic_roads"
-            (stage / "version.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+                parts.release["ci_only"] = "synthetic_roads"
+            site_layout.assemble(parts, stage)
+            errors = inspect_artifact.inspect_artifact(stage)["errors"]
+            if errors:
+                raise ValueError("invalid site: " + ", ".join(errors))
             shutil.copytree(stage, output)
 
 
@@ -364,8 +371,6 @@ def main(argv=None):
     with args.timings.open("x", encoding="utf-8") as report:
         timing = Timings(args)
         try:
-            timing.generator_commit = subprocess.check_output(
-                ["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=REPO, text=True).strip()
             build(args, output, timing)
         except BaseException:
             timing.failed_phase = timing.failed_phase or "other"

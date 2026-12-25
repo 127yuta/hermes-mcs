@@ -380,7 +380,7 @@ def progress_for_message(db, row, *, model, policy_fingerprint, chunk_size=3000)
     publication_blocked = False
     for publication in db.execute(
             "SELECT content,meta,model FROM artifacts WHERE kind IN ('semantic_facts_v4','canonical_projection') "
-            "AND project_id=? AND message_id=? ORDER BY artifact_id DESC", (pid, mid)):
+            "AND project_id=? AND message_id=? ORDER BY +artifact_id DESC", (pid, mid)):
         meta = loads_dict(publication["meta"])
         if not meta and publication["model"] == model:
             publication_blocked = True

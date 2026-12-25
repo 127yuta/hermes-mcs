@@ -125,6 +125,7 @@ def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:
                   COALESCE(NULLIF(profession,''), sender_type) AS who
            FROM messages
            WHERE project_id=?
+             AND COALESCE(parent_id, message_id)=?
              AND ((message_id=? AND message_id!=?)
                   OR (parent_id=? AND (posted_at_ts < ?
                       OR (posted_at_ts = ? AND message_id < ?))))
@@ -133,7 +134,7 @@ def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:
              AND (body_state IS NULL OR body_state='full')
            ORDER BY (message_id=?) DESC,
                     COALESCE(posted_at_ts,0) DESC, message_id DESC LIMIT 4""",
-        (r["project_id"], root, r["message_id"], root, ts, ts,
+        (r["project_id"], root, root, r["message_id"], root, ts, ts,
          r["message_id"], root)).fetchall()
     thread = "\n".join(thread_context_lines(rows, root, budget - len(karte)))
     return (karte + thread) or None

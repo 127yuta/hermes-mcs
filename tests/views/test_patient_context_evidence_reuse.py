@@ -7,10 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
+import care_event_sources
 import generation_store
 import ledger
 import mcs_view
 import patient_context_view as pcv
+import patient_timeline_view as ptv
 from extract_testkit import _ledger, _message
 
 
@@ -192,3 +194,102 @@ def test_generation_store_keeps_two_generations_and_bounds_grouped_keys():
         assert kept == [2, 3, 4]
     finally:
         generation_store._CACHE.clear()
+
+
+@pytest.fixture
+def care_reads(monkeypatch):
+    generation_store._CACHE.clear()
+    calls = []
+    real = care_event_sources.collect
+
+    def counted(db, project_id, *, cfg=None):
+        calls.append((project_id, cfg))
+        return real(db, project_id, cfg=cfg)
+
+    monkeypatch.setattr(care_event_sources, "collect", counted)
+    yield calls
+    generation_store._CACHE.clear()
+
+
+def test_care_events_reuses_one_read_and_isolates_mutations(care_reads, snapshot):
+    _, path = snapshot
+    with closing(mcs_view.View(path)) as first, closing(mcs_view.View(path)) as second:
+        fresh = ptv.care_events(first.db, 1, cfg={})
+        expected_coverage = dict(fresh["coverage"])
+        fresh["items"].append({"changed": "by the caller"})
+        fresh["coverage"]["source_complete"] = "mutated"
+        again = ptv.care_events(second.db, 1, cfg={})
+        assert care_reads == [(1, {})]
+        assert again["coverage"] == expected_coverage
+        assert {"changed": "by the caller"} not in again["items"]
+        again["items"].append({"changed": "cached copy"})
+        again["coverage"]["source_complete"] = "mutated_hit"
+        third = ptv.care_events(second.db, 1, cfg={})
+        assert third["coverage"] == expected_coverage
+        assert {"changed": "cached copy"} not in third["items"]
+        assert care_reads == [(1, {})]
+        assert ptv.care_events(second.db, 2, cfg={})["view"] == "care_events"
+        assert care_reads == [(1, {}), (2, {})]
+
+
+def test_care_events_settings_generation_and_expiry_read_again(care_reads, snapshot, tmp_path, monkeypatch):
+    db, path = snapshot
+    clock = [100.0]
+    monkeypatch.setattr(ptv, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    with closing(mcs_view.View(path)) as view:
+        ptv.care_events(view.db, 1, cfg={})
+        ptv.care_events(view.db, 1, cfg={"attachment_ocr": {"enabled": True}})
+        ptv.care_events(view.db, 1, cfg=None)
+        ptv.care_events(view.db, 1, cfg={})
+        assert len(care_reads) == 3
+        clock[0] += pcv.EVIDENCE_REUSE_S
+        ptv.care_events(view.db, 1, cfg={})
+        assert len(care_reads) == 4
+    db.save_messages([_message(mid=3, body="次の世代の合成投稿")])
+    newer = _publish(tmp_path, "snap-care-next")
+    with closing(mcs_view.View(newer)) as view:
+        ptv.care_events(view.db, 1, cfg={})
+    assert len(care_reads) == 5
+
+
+def test_care_events_live_recorded_and_written_reads_are_never_reused(care_reads, snapshot):
+    db, path = snapshot
+    ptv.care_events(db.db, 1, cfg={})
+    ptv.care_events(db.db, 1, cfg={})
+    assert len(care_reads) == 2
+
+    class Recorded(sqlite3.Connection):
+        read_witness = object()
+
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, factory=Recorded)) as recorded:
+        recorded.row_factory = sqlite3.Row
+        ptv.care_events(recorded, 1, cfg={})
+        ptv.care_events(recorded, 1, cfg={})
+    assert len(care_reads) == 4
+    with closing(mcs_view.View(path)) as view:
+        ptv.care_events(view.db, 1, cfg={})
+    changed = os.stat(path)
+    os.utime(path, ns=(changed.st_atime_ns, changed.st_mtime_ns + 1_000_000_000))
+    with closing(mcs_view.View(path)) as view:
+        ptv.care_events(view.db, 1, cfg={})
+    assert len(care_reads) == 6
+
+
+def test_care_events_and_evidence_eviction_limits_do_not_interfere(reads, care_reads, snapshot, monkeypatch):
+    _, path = snapshot
+    monkeypatch.setattr(pcv, "_EVIDENCE_KEPT", 1)
+    monkeypatch.setattr(ptv, "_CARE_EVENTS_KEPT", 1)
+    with closing(mcs_view.View(path)) as view:
+        pcv.evidence(view.db, 1, cfg={})
+        ptv.care_events(view.db, 1, cfg={})
+        # Filling care_events's 1-patient bound evicts care_events(1) without evicting evidence(1).
+        ptv.care_events(view.db, 2, cfg={})
+        pcv.evidence(view.db, 1, cfg={})
+        assert [pid for pid, _ in reads] == [1]
+        assert [pid for pid, _ in care_reads] == [1, 2]
+        # Filling evidence's 1-patient bound evicts evidence(1) without evicting care_events(2).
+        pcv.evidence(view.db, 2, cfg={})
+        ptv.care_events(view.db, 2, cfg={})
+        assert [pid for pid, _ in reads] == [1, 2]
+        assert [pid for pid, _ in care_reads] == [1, 2]

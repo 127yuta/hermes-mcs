@@ -69,19 +69,25 @@ def task_reminders(ledger, cfg, now=None, limit=REMINDER_LIMIT) -> int:
                        AND t.stage=CASE WHEN r.due_date=? THEN 'due'
                                         ELSE 'overdue' END)"""
     args = (today, notify_scope.active_transport(cfg), today)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM notification_task_reminders"
-                      " WHERE stage='baseline'").fetchone() is None:
-            db.execute(
-                "INSERT INTO notification_task_reminders(request_id,"
-                "stage,due_date,event_id,created_at) SELECT r.request_id,"
-                f"'overdue',r.due_date,NULL,? {pending}"
-                " AND r.due_date<?", (now, *args, today))
-            db.execute(
-                "INSERT INTO notification_task_reminders VALUES"
-                "(0,'baseline',?,NULL,?)", (today, now))
+    baseline_exists = (
+        "SELECT 1 FROM notification_task_reminders"
+        " WHERE stage='baseline' LIMIT 1"
+    )
+    if db.execute(baseline_exists).fetchone() is None:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(baseline_exists).fetchone() is None:
+                db.execute(
+                    "INSERT INTO notification_task_reminders(request_id,"
+                    "stage,due_date,event_id,created_at) SELECT r.request_id,"
+                    f"'overdue',r.due_date,NULL,? {pending}"
+                    " AND r.due_date<?", (now, *args, today))
+                db.execute(
+                    "INSERT INTO notification_task_reminders VALUES"
+                    "(0,'baseline',?,NULL,?)", (today, now))
     if not REMINDER_HOURS[0] <= local.hour < REMINDER_HOURS[1]:
+        return 0
+    if limit == 0 or db.execute(f"SELECT 1 {pending} LIMIT 1", args).fetchone() is None:
         return 0
     sent = 0
     with db:
@@ -299,12 +305,13 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None, *, observation=None) 
                            (now, card["card_id"]))
         # watchdog: live renders whose spec never published (or whose
         # file vanished) get their stored bytes republished
+        queued = {spec["delivery_id"] for spec in specs}
         specs.extend(
             json.loads(r["spec_json"])
             for r in db.execute(
                 "SELECT delivery_id,spec_json FROM notification_renders "
                 "WHERE state='queued' AND spec_published=0").fetchall()
-            if r["spec_json"])
+            if r["spec_json"] and r["delivery_id"] not in queued)
         if specs:
             mark_snapshot_dirty(db)
     if observation is not None:

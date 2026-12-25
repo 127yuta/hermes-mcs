@@ -28,6 +28,7 @@ __SPEC_TYPE_ARGS__
     <string>-ctv</string><string>q4_0</string>
     <string>-ub</string><string>512</string>
     <string>--cache-ram</string><string>0</string>
+__LOG_VERBOSITY_ARGS__
   </array>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>

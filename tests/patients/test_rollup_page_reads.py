@@ -80,3 +80,32 @@ def test_page_read_checks_only_the_page_artifacts(tmp_path):
         # The baseline is the whole-patient read the page read replaces, not another helper.
         whole = _steps(db, lambda: mcs_queries.current_extraction_blobs(db, 1))
         assert page * 4 < whole, (page, whole)
+
+
+def test_rollup_source_pages_reads_extractions_and_refs_in_one_query(tmp_path):
+    with closing(_setup(tmp_path, 70)[0]) as ledger:
+        _artifact(ledger, 1, 1, content='{"note":"合成1-更新"}')
+        _artifact(ledger, 65, 1, content='{"note":"合成65-更新"}')
+        db = ledger.db
+        db.row_factory = sqlite3.Row
+        traced = []
+        db.set_trace_callback(traced.append)
+        try:
+            cursor = db.execute("SELECT * FROM messages WHERE project_id=1 ORDER BY message_id")
+            first = cursor.fetchmany(64)
+            pages_out = list(rollup_source_pages._rollup_source_pages(
+                db, 1, cursor, first, {}, html_available=False))
+        finally:
+            db.set_trace_callback(None)
+        extraction_queries = [sql for sql in traced if "'extract_v1'" in sql and "artifacts" in sql]
+        assert len(extraction_queries) == 2
+        assert len(pages_out) == 70
+        for row, blobs, _decoded, _kind, _bound, refs, _ref_mids, _empty in pages_out:
+            mid = row["message_id"]
+            expected_arts = rollup_source_pages._current_extraction_page(db, 1, [mid])
+            expected_refs = rollup_source_pages._clinical_artifact_refs(db, 1, expected_arts, [mid])
+            assert blobs == expected_arts.get(mid, {})
+            assert refs[(mid, "extract_v1")] == expected_refs[(mid, "extract_v1")]
+        arts_dup, refs_dup = rollup_source_pages._current_extraction_page_with_refs(db, 1, [1, 1, 2, 1])
+        arts_uniq, refs_uniq = rollup_source_pages._current_extraction_page_with_refs(db, 1, [1, 2])
+        assert arts_dup == arts_uniq and refs_dup == refs_uniq

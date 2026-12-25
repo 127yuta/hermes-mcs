@@ -1,0 +1,521 @@
+"""Run the shipped office through its own request handlers, once for each hard moment of the calendar."""
+import argparse
+from contextlib import closing
+import datetime
+import gzip
+import hashlib
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from urllib.parse import unquote, urlsplit
+import zipfile
+
+JST = datetime.timezone(datetime.timedelta(hours=9))
+CHILD_TIMEOUT = 300
+_DateTime, _Date, _time = datetime.datetime, datetime.date, time.time
+
+
+# ---------- the enclosure ----------
+
+_FORBIDDEN = frozenset("""
+    subprocess.Popen os.system os.posix_spawn os.exec os.fork os.forkpty os.spawn pty.spawn
+    _thread.start_new_thread _thread.start_joinable_thread
+""".split())
+_CHANGES = {"os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (1,),
+            **dict.fromkeys(("os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.truncate", "os.utime",
+                             "os.chflags", "os.lchflags", "os.setxattr", "os.removexattr"), (0,))}
+# A folder outside could be the base of a relative write, so it may not be opened either.
+_WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_DIRECTORY
+
+
+class Enclosure:
+    """No connection, process, thread or outside file. The board may swallow a refusal, so keep a record."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder).resolve()
+        self.broken = []
+        sys.addaudithook(self._audit)
+
+    def _outside(self, path):
+        return not isinstance(path, int) and not Path(os.path.realpath(os.fsdecode(path))).is_relative_to(self.folder)
+
+    def _refuses(self, event, args):
+        if event.startswith("socket.") or event in _FORBIDDEN:
+            return True
+        if event == "open":
+            return bool(args[2] & _WRITING) and self._outside(args[0])
+        if event in _CHANGES:
+            return any(self._outside(args[i]) for i in _CHANGES[event])
+        if event == "sqlite3.connect":  # Not even a read: the default path of a ledger is the installed one.
+            name = os.fsdecode(args[0])
+            if name.startswith("file:"):
+                name = unquote(urlsplit(name).path)
+            return name not in ("", ":memory:") and self._outside(name)
+        return False
+
+    def _audit(self, event, args):
+        if self._refuses(event, args):
+            self.broken.append(event)
+            raise RuntimeError("outside_the_enclosure: " + event)
+
+
+class _Like(type):
+    def __instancecheck__(cls, value):
+        return isinstance(value, cls.__bases__[0])
+
+
+class Clock:
+    """Hold one moment for the application, so that a slow computer cannot cross midnight by itself."""
+
+    def __init__(self, now):
+        self.now = now
+        clock = self
+
+        class DateTime(_DateTime, metaclass=_Like):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(clock.now.timestamp(), tz)
+
+            @classmethod
+            def utcnow(cls):
+                return cls.now(datetime.timezone.utc).replace(tzinfo=None)
+
+            @classmethod
+            def today(cls):
+                return cls.now()
+
+        class Date(_Date, metaclass=_Like):
+            @classmethod
+            def today(cls):
+                return DateTime.now().date()
+
+        datetime.datetime, datetime.date = DateTime, Date
+        time.time = lambda: clock.now.timestamp()
+
+
+# ---------- the office ----------
+
+class Failure(Exception):
+    """The office answered, but not as this case requires."""
+
+
+def equal(found, expected, what):
+    if found != expected:
+        raise Failure(f"{what}: {str(found)[:120]} (expected {str(expected)[:120]})")
+
+
+_COPIED = ("drug_name", "rp_no", "line_kind", "usage", "code_system", "drug_code", "days", "started_on", "ended_on",
+           "direction", "dosage")
+
+
+class Office:
+    """The shipped application in a private folder, as one visitor sees it."""
+
+    def __init__(self, folder, region, clock):
+        app = folder / "app"
+        sys.path[:0] = [str(app), str(app / "mcs")]
+        import board_gateway
+        import mcs_util
+
+        if not Path(mcs_util.HOME).resolve().is_relative_to(folder.resolve()):
+            raise RuntimeError("unexpected_application_root")
+        self.clock, self.region, self.folder = clock, region, folder
+        self.gateway = board_gateway.Gateway(folder / "demo", folder / "fictional.db",
+                                             json.loads((app / "operations.json").read_bytes()))
+        self.csrf = self.get("api/session")["csrf"]
+        self._standard = sqlite3.connect(":memory:")
+        with closing(sqlite3.connect(self.gateway.homecare)) as db:
+            db.backup(self._standard)
+
+    def restore(self, now):
+        """Every case starts from the standard office at the same moment."""
+        self.clock.now = now
+        with closing(sqlite3.connect(self.gateway.homecare)) as db:
+            self._standard.backup(db)
+
+    def _answer(self, status, method, target, headers, body=""):
+        reply = self.gateway.request(method, target, headers, body)
+        if reply["status"] != status:
+            raise Failure(f"{method} {target.partition('?')[0]}: {reply['status']} {reply['body'][:160]}")
+        return json.loads(reply["body"])
+
+    def get(self, target):
+        return self._answer(200, "GET", target, {})
+
+    def post(self, operation, status=200, **body):
+        return self._answer(status, "POST", "api/hc/" + operation,
+                            {"content-type": "application/json", "x-mcs-csrf": self.csrf},
+                            json.dumps({"actor": self.gateway.actor, **body}))
+
+    def rows(self, query):
+        with closing(sqlite3.connect(self.gateway.homecare)) as db:
+            return db.execute(query).fetchall()
+
+    def day(self, offset=0):
+        return (self.clock.now.astimezone(JST).date() + datetime.timedelta(days=offset)).isoformat()
+
+    def visits(self, patient):
+        return self.get(f"api/hc/visits?patient={patient}")["items"]
+
+    def visit(self, patient):
+        coming = [visit for visit in self.visits(patient) if visit["visit_date"] >= self.day()]
+        if not coming:
+            raise Failure(f"patient {patient} has no coming visit")
+        return coming[0]
+
+    def memo(self, patient):
+        return (self.visit(patient)["memo"] or {}).get("latest", {})
+
+    def prescriptions(self, patient):
+        return self.get(f"api/hc/pharmacy/prescriptions?patient={patient}")["items"]
+
+    def team(self, patient):
+        return self.get(f"api/hc/patient?patient={patient}")["team"]
+
+    def doubled(self, patient):
+        """Today's prescription with twice the first drug and without the second one."""
+        latest = self.prescriptions(patient)[0]
+        line = {key: latest["lines"][0][key] for key in _COPIED}
+        line.update(started_on=self.day(), ended_on=self.day(13),
+                    dosage={**line["dosage"], "amount": "2", "single": "2", "potency": "2"})
+        return {"patient_id": patient, "issued_on": self.day(), "lines": [line], "prep_groups": [], "mixes": [],
+                **{key: latest[key] for key in ("institution", "department", "prescriber", "prescription_kind")}}
+
+    def receipt(self, patient, institution):
+        return self.post("pharmacy/receipt.record", values={
+            "patient_id": patient, "channel": "fax", "received_at": self.day() + "T08:30",
+            "institution": institution, "residual_instruction": "inform"})["record"]
+
+
+def intact(office):
+    """integrity_check alone does not notice a reference to a missing row."""
+    for name in (office.gateway.homecare, office.folder / "fictional.db"):
+        with closing(sqlite3.connect(name)) as db:
+            equal(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)], "integrity_check")
+            equal(len(db.execute("PRAGMA foreign_key_check").fetchall()), 0, "foreign_key_check")
+
+
+# ---------- the cases ----------
+
+CASES = []
+REQUEST = 7  # The fictional post which asks for the leftover drugs of patient 1.
+
+
+def case(name, screen, expected, since="1.5.1"):
+    """`since` is the release that introduced the operation. Only an older release may leave the case out."""
+    def register(run):
+        CASES.append({"name": name, "screen": screen, "expected": expected, "since": since, "run": run})
+        return run
+    return register
+
+
+@case("standard", "予定・処方・患者", "患者100人、処方300件、当日から10日間の訪問が毎日10件")
+def standard(office):
+    equal(len(office.get("api/hc/patients")["items"]), 100, "patients")
+    for offset in range(10):
+        equal(len(office.get("api/hc/schedule?date=" + office.day(offset))["visits"]), 10, f"visits on day {offset}")
+    equal(len(office.get("api/hc/schedule?date=" + office.day(10))["visits"]), 0, "visits after ten days")
+    for patient in (1, 50, 100):
+        equal(len(office.prescriptions(patient)), 3, f"prescriptions of patient {patient}")
+    equal(office.rows("SELECT count(*),count(DISTINCT patient_id) FROM pharmacy_prescriptions"), [(300, 100)],
+          "prescriptions")
+    if not office.get("api/hc/tasks?actor=1")["items"]:
+        raise Failure("tasks are empty")
+
+
+@case("homes", "患者・施設", "北九州市の7区に自宅の患者が10人ずつ、3施設に10人ずつ")
+def homes(office):
+    equal(len(office.get("api/hc/facilities")["items"]), 3, "facilities")
+    residents = office.rows("SELECT count(*) FROM patient_residencies GROUP BY facility_id")
+    equal(residents, [(10,)] * 3, "residents")
+    wards = {}
+    for address, in office.rows("SELECT address FROM patients WHERE patient_id NOT IN "
+                                "(SELECT patient_id FROM patient_residencies)"):
+        ward = re.search("北九州市(.+?区)", address)
+        wards[ward and ward[1]] = wards.get(ward and ward[1], 0) + 1
+    equal(sorted(wards.values()), [10] * 7, "homes in each ward")
+
+
+@case("conversation", "会話", "架空の会話が読め、最新の投稿は開いた時刻の8分前")
+def conversation(office):
+    if not office.get("api/chats")["items"]:
+        raise Failure("chats are empty")
+    with closing(sqlite3.connect(office.folder / "fictional.db")) as db:
+        latest = db.execute("SELECT max(posted_at_ts) FROM messages").fetchone()[0]
+    equal(latest, int(office.clock.now.timestamp()) - 8 * 60, "latest post")
+
+
+@case("map", "訪問マップ・ルート", "患者の訪問先73地点と当日の訪問先10地点。道路の地図がなくても開ける")
+def visit_map(office):
+    for population, places in (("patients", 73), ("visits", 10)):
+        found = office.post("route.map", date=office.day(), population=population)
+        equal(len(found["items"]), places, population)
+
+
+@case("moved-office", "設定・訪問マップ", "薬局の位置を変えた後に道路の地図が届くと、位置が動いた扱いになる。戻すと使える")
+def moved_office(office):
+    def move(latitude, version):
+        office.post("settings.update", reason="合成の確認", changes=[
+            {"key": "core.office.lat", "value": latitude, "expected_version": version}])
+
+    def moved():
+        current = office.get("api/hc/map-status?actor=1")["current"]
+        return current["available"], current["moved"]
+
+    roads = office.folder / "roads.sqlite"
+    with closing(sqlite3.connect(roads)) as db:
+        db.executescript("CREATE TABLE fictional(road); PRAGMA user_version=1;")
+    roads.chmod(0o600)
+    data = roads.read_bytes()
+    latitude = office.region["center"][1]
+    move(latitude + 0.02, 1)
+    office.gateway.install_map({**office.region, "digest": hashlib.sha256(data).hexdigest(), "bytes": len(data)}, roads)
+    equal(moved(), (True, True), "map after the move")
+    equal(len(office.post("route.map", date=office.day(), population="patients")["items"]), 73, "places after the move")
+    move(latitude, 2)
+    equal(moved(), (True, False), "map after moving back")
+
+
+@case("switch", "患者ページ", "患者を切り替えると、その人の処方と訪問だけが出る")
+def switch(office):
+    for patient, name in ((1, "デモ 花子"), (4, "見本 あおい"), (14, "見本 みのる")):
+        equal(office.get(f"api/hc/patient?patient={patient}")["patient"]["name"], name, "patient")
+        records = office.prescriptions(patient) + office.visits(patient)
+        equal((len(records), {record["patient_id"] for record in records}), (4, {patient}), "records")
+
+
+@case("same-family", "患者検索", "同じ姓の10人が別の患者として並ぶ")
+def same_family(office):
+    found = [patient for patient in office.get("api/hc/patients")["items"] if patient["name"].startswith("見本 ")]
+    equal((len({patient["patient_id"] for patient in found}), len({patient["name"] for patient in found})), (10, 10),
+          "same family name")
+
+
+@case("empty-patient", "患者登録・処方・予定", "登録した101人目は、処方も訪問もまだない")
+def empty_patient(office):
+    patient = office.post("patient.create", values={"name": "見本 つばさ", "kana": "ミホン ツバサ",
+                                                    "phone": "000-0000-0000"})["record"]["patient_id"]
+    equal((patient, office.prescriptions(patient), office.visits(patient)), (101, [], []), "new patient")
+
+
+@case("handover", "患者ページの担当", "担当者が交代し、決まっていた訪問の担当は変わらない")
+def handover(office):
+    before = office.team(4)
+    equal([member["staff_id"] for member in before], [2], "team")
+    office.post("team.assign", patient=4, staff=1, role="pharmacy.primary_pharmacist",
+                assignments=[member["assignment_id"] for member in before])
+    equal([member["staff_id"] for member in office.team(4)], [1], "new team")
+    equal(office.visit(4)["staff_id"], 2, "staff of the arranged visit")
+
+
+@case("cancel-void", "訪問・処方履歴", "取り消した訪問にはメモを足せず、取り消した処方は履歴に残る")
+def cancel_void(office):
+    visit = office.visit(2)
+    office.post("visit.update", id=visit["visit_id"], expected_version=visit["version"], values={"status": "cancelled"})
+    refused = office.post("visit_memo.add", 400, visit=visit["visit_id"], body="合成のメモ", expected_memo_id=0)
+    equal(refused["error"], "visit_cancelled", "memo of a cancelled visit")
+    latest = office.prescriptions(3)[0]
+    office.post("pharmacy/prescription.void", id=latest["prescription_id"], expected_version=latest["version"],
+                kind="entry_error", note="", expected_patient_id=3)
+    equal([bool(item["voided_at"]) for item in office.prescriptions(3)], [True, False, False], "voided")
+
+
+@case("rx-change", "処方入力の確認", "増量と、なくなった薬の2つの差分が出て、処方が4件になる")
+def prescription_change(office):
+    values = office.doubled(1)
+    differences = office.post("pharmacy/prescription.preview", values=values)["differences"]
+    equal((len(differences), "1錠 → 2錠" in differences[0], "見本錠Ｂ" in differences[1]), (2, True, True), "differences")
+    office.post("pharmacy/prescription.create", values=values)
+    equal(len(office.prescriptions(1)), 4, "prescriptions")
+
+
+@case("memo-fix", "訪問メモ", "訂正したメモが最新になり、ほかの患者には出ない")
+def memo_fix(office):
+    visit = office.visit(6)["visit_id"]
+    first = office.post("visit_memo.add", visit=visit, body="見本の訪問メモ", expected_memo_id=0)["record"]
+    office.post("visit_memo.add", visit=visit, body="見本の訪問メモ（訂正）", expected_memo_id=first["memo_id"])
+    equal(office.memo(6)["body"], "見本の訪問メモ（訂正）", "corrected memo")
+    equal(office.memo(5), {}, "memo of another patient")
+    equal(office.rows("SELECT count(*) FROM visit_memos"), [(2,)], "kept versions")
+
+
+@case("task-source", "タスク", "依頼の投稿からその患者のタスクを作れて、別の患者には結べない")
+def task_source(office):
+    visit = office.visit(1)["visit_id"]
+    source = {"title": "残薬を確認する", "project_id": 101, "mcs_message_id": REQUEST}
+    task = office.post("task.create", values={**source, "detail": "", "patient_id": 1, "visit_id": visit,
+                                              "assignee_staff_id": 1, "due_date": office.day()})["record"]
+    equal([task[key] for key in ("project_id", "mcs_message_id", "visit_id")], [101, REQUEST, visit], "source")
+    office.post("task.create", 400, values={**source, "patient_id": 2})
+
+
+@case("midnight", "予定・訪問メモ", "開いたまま日付が変わると翌日の10人になり、書いたメモは残る")
+def midnight(office):
+    today = office.day()
+    visit = office.visit(1)["visit_id"]
+    office.post("visit_memo.add", visit=visit, body="日付が変わる前のメモ", expected_memo_id=0)
+    office.clock.now = datetime.datetime.fromisoformat(office.day(1) + "T00:00:01+09:00")
+    shown = office.get("api/hc/schedule")["visits"]
+    equal(sorted(item["patient_id"] for item in shown), list(range(11, 21)), "patients of the next day")
+    kept = next(item for item in office.visits(1) if item["visit_id"] == visit)
+    equal((kept["visit_date"], kept["memo"]["latest"]["body"]), (today, "日付が変わる前のメモ"), "memo after midnight")
+
+
+@case("pending-receipt", "処方の受付待ち", "届いた処方がその患者の未処理として並ぶ", since="1.5.2")
+def pending_receipt(office):
+    equal(office.get("api/hc/pharmacy/receipts.pending")["items"], [], "pending before")
+    office.receipt(5, "架空診療所")
+    equal([item["patient_id"] for item in office.get("api/hc/pharmacy/receipts.pending")["items"]], [5], "pending")
+
+
+@case("linked-story", "調剤ボード・残薬・訪問", "依頼の投稿、増量の処方、残薬、訪問メモが同じ訪問と患者につながる", since="1.5.2")
+def linked_story(office):
+    post = next(item for item in office.get("api/chats")["items"] if item["message_id"] == REQUEST)
+    equal((post["project_id"], "残薬の確認をお願いします" in post["body_text"]), (101, True), "request in the conversation")
+    visit = office.visit(1)
+    office.post("visit.update", id=visit["visit_id"], expected_version=visit["version"],
+                values={"cause": "core.cause.mcs_post", "cause_ref": f"mcs:101:{REQUEST}"})
+    receipt = office.receipt(1, "みほん在宅クリニック")
+    created = office.post("pharmacy/prescription.create", values=office.doubled(1))["record"]
+    office.post("pharmacy/receipt.link", id=receipt["receipt_id"], expected_version=receipt["version"],
+                prescription=created["prescription_id"])
+    previous = office.prescriptions(1)[1]["lines"][0]
+    office.post("pharmacy/residual.save", values={
+        "patient_id": 1, "visit_id": visit["visit_id"], "quantity": 5, "unit": "錠", "action": "adjust",
+        "reason": "forgot", **{key: previous[key] for key in ("drug_name", "drug_code", "code_system")}})
+    office.post("visit_memo.add", visit=visit["visit_id"], body="見本錠Ａが5錠残っている。", expected_memo_id=0)
+    found = office.visit(1)
+    equal((found["visit_id"], found["cause_ref"], found["memo"]["latest"]["body"]),
+          (visit["visit_id"], f"mcs:101:{REQUEST}", "見本錠Ａが5錠残っている。"), "visit")
+    residuals = office.get("api/hc/pharmacy/residuals?patient=1")["items"]
+    equal([(item["quantity"], item["visit_id"]) for item in residuals], [(5, visit["visit_id"])], "residuals")
+    equal(office.get("api/hc/pharmacy/receipts.pending")["items"], [], "pending")
+    equal({item["patient_id"] for item in office.get("api/hc/pharmacy/dispensing.board")["items"]}, {1}, "dispensing")
+
+
+def _version(tag):
+    found = re.fullmatch(r"v?([0-9]+)[.]([0-9]+)[.]([0-9]+)", tag)
+    if not found:
+        raise ValueError("unexpected_tag")
+    return tuple(map(int, found.groups()))
+
+
+def run_cases(office, enclosure, tag):
+    """An answer such as 400 never excuses a case. Only the version of the release does."""
+    start, results = office.clock.now, []
+    for item in CASES:
+        result = {key: item[key] for key in ("name", "screen", "expected", "since")}
+        results.append(result)
+        if tag != "HEAD" and _version(tag) < _version(item["since"]):
+            result.update(status="not_applicable", reason=f"{item['since']}で追加")
+            continue
+        try:
+            office.restore(start)
+            item["run"](office)
+            intact(office)
+            equal(enclosure.broken, [], "enclosure")
+            result.update(status="passed", reason="")
+        except Exception as error:
+            result.update(status="failed", reason=f"{type(error).__name__}: {error}"[:400])
+        enclosure.broken.clear()
+    return results
+
+
+# ---------- one process for each moment ----------
+
+def _child(folder):
+    job = json.loads((folder / "job.json").read_bytes())
+    enclosure = Enclosure(folder)
+    clock = Clock(datetime.datetime.fromisoformat(job["now"]))
+    office = Office(folder, job["map"], clock)
+    equal(enclosure.broken, [], "enclosure")
+    print(json.dumps(run_cases(office, enclosure, job["tag"])))
+
+
+def _asset(site, manifest, role):
+    (name, asset), = ((name, asset) for name, asset in manifest["assets"].items() if asset["role"] == role)
+    return _checked(site / name, asset["sha256"])
+
+
+def _checked(path, digest):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("unexpected_asset")
+    return data
+
+
+def open_site(site):
+    """What a browser would run: the application, the fictional ledger and the facts about the map."""
+    version = json.loads((site / "version.json").read_bytes())
+    manifest = json.loads(_checked(site / version["manifest"], Path(version["manifest"]).stem))
+    return version, manifest["map"], _asset(site, manifest, "office"), gzip.decompress(_asset(site, manifest, "seed"))
+
+
+def run_moment(tag, region, code, seed, now):
+    """The application chooses its ledger on import, so every moment needs its own process and folder."""
+    with TemporaryDirectory(prefix="careboard-acceptance-") as private:
+        folder = Path(private).resolve()
+        with zipfile.ZipFile(BytesIO(code)) as archive:
+            archive.extractall(folder / "app")
+        (folder / "demo").mkdir(mode=0o700)
+        (folder / "fictional.db").write_bytes(seed)
+        (folder / "fictional.db").chmod(0o600)
+        (folder / "job.json").write_text(json.dumps({"tag": tag, "map": region, "now": now.isoformat()}))
+        env = {"PATH": os.defpath, "HOME": private, "MCS_ROOT": str(folder / "demo"), "TMPDIR": private}
+        result = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--child", str(folder)],
+                                cwd=folder, env=env, stdout=subprocess.PIPE, timeout=CHILD_TIMEOUT, check=False)
+    if result.returncode:  # Its traceback, made of fictional data only, is already on stderr.
+        return [{"name": "start", "screen": "起動", "expected": "体験版の事業所が開く", "since": "1.5.1",
+                 "status": "failed", "reason": "the office did not start"}]
+    return json.loads(result.stdout)
+
+
+def default_moments():
+    now = _DateTime.now(JST).replace(microsecond=0)
+    year = now.year
+    return [now] + [_DateTime.fromisoformat(text + "+09:00") for text in (
+        f"{year + 1}-01-31T23:58:00", f"{year}-12-31T23:59:30", f"{year + 1}-01-01T00:00:01")]
+
+
+def _moment(text):
+    now = _DateTime.fromisoformat(text)
+    if now.tzinfo is None:
+        raise ValueError("a time zone is required")
+    return now
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("site", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--now", type=_moment, action="append")
+    options = parser.parse_args(argv)
+    version, *office = open_site(options.site)
+    times = [{"now": now.isoformat(), "cases": run_moment(version["tag"], *office, now)}
+             for now in options.now or default_moments()]
+    report = {"schema": 1, "tag": version["tag"], "commit": version["commit"], "times": times}
+    options.output.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    failed = 0
+    for moment in times:
+        count = {}
+        for item in moment["cases"]:
+            count[item["status"]] = count.get(item["status"], 0) + 1
+            if item["status"] == "failed":
+                failed += 1
+                print(f"{version['tag']} {moment['now']} {item['name']}: {item['reason']}", file=sys.stderr)
+        print(f"{version['tag']} {moment['now']} {count}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--child"]:
+        _child(Path(sys.argv[2]))
+    else:
+        sys.exit(main())

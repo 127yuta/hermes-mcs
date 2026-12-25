@@ -1,12 +1,5 @@
 // Keep server body counts separate from browser evidence of cache use.
-const groups = ["seed", "map", "runtime", "ui"];
-
-function groupOf(name) {
-  if (name === "office.zip") return "seed";
-  if (name === "kitakyushu.sqlite.gz") return "map";
-  if (name.startsWith("pyodide.") || name === "pyodide-lock.json" || name === "python_stdlib.zip") return "runtime";
-  return "ui";
-}
+import {roles} from "./site.mjs";
 
 function sum(rows, key) {
   if (!rows || rows.some(row => !Number.isFinite(row[key]))) return null;
@@ -27,27 +20,24 @@ function cacheState(rows, events) {
   return hit || "unobserved";
 }
 
-export function traffic(entries, cacheEvents, files) {
+export function traffic(entries, cacheEvents, site) {
   // An empty server log proves zero requests to this origin, but not a client cache hit.
   // A missing log, or an unfinished send, cannot establish a total number of bytes.
-  const inventory = new Map(files.map(file => [file.path, file.sha256]));
-  for (const entry of entries || []) {
-    if (entry.name && (!inventory.has(entry.name) || entry.sha256)) inventory.set(entry.name, entry.sha256);
-  }
-  const assets = Array.from(inventory, ([name, sha256]) => {
+  const names = [...site.files.keys()].filter(name => name !== "_headers");
+  const assets = names.map(name => {
     const rows = entries?.filter(entry => entry.name === name);
     const events = (cacheEvents || []).filter(event => event.name === name);
     return {
-      name, sha256, group: groupOf(name), requests: rows?.length ?? null,
+      name, role: site.role(name), requests: rows?.length ?? null,
       deliveries: rows?.filter(transferred).length ?? null, bodyBytes: sum(rows, "bodyBytes"),
       statuses: rows?.map(row => row.status) ?? null, cache: cacheState(rows || [], events),
     };
   });
-  const totals = Object.fromEntries(groups.map(group => {
-    const rows = entries && assets.filter(asset => asset.group === group);
-    return [group, {requests: sum(rows, "requests"), deliveries: sum(rows, "deliveries"), bodyBytes: sum(rows, "bodyBytes")}];
+  const totals = Object.fromEntries(roles.map(role => {
+    const rows = entries && assets.filter(asset => asset.role === role);
+    return [role, {requests: sum(rows, "requests"), deliveries: sum(rows, "deliveries"), bodyBytes: sum(rows, "bodyBytes")}];
   }));
-  return {assets, groups: totals, bodyBytes: sum(entries, "bodyBytes")};
+  return {assets, roles: totals, bodyBytes: sum(entries, "bodyBytes")};
 }
 
 function stats(values) {
@@ -57,8 +47,19 @@ function stats(values) {
   return {count, median, max: sorted.at(-1) ?? null};
 }
 
+/** What one visit cost, by role: bodies sent, answers of "unchanged", and files the browser did not ask for. */
+export function usage(entries, site) {
+  const {assets, roles: totals} = traffic(entries, [], site);
+  return Object.fromEntries(roles.map(role => {
+    const rows = assets.filter(asset => asset.role === role);
+    return [role, {bodyBytes: totals[role].bodyBytes, sent: totals[role].deliveries,
+      unchanged: rows.flatMap(asset => asset.statuses).filter(status => status === 304).length,
+      reused: rows.filter(asset => !asset.requests).length}];
+  }));
+}
+
 export function summarize(samples) {
-  const metrics = ["workerReadyMs", "chatsMs", "interactiveMs", "mapReadyMs", "memoryBytes"];
+  const metrics = ["workerReadyMs", "chatsMs", "interactiveMs", "mapMs", "memoryBytes"];
   return Object.fromEntries([...new Set(samples.map(sample => sample.scenario))].map(scenario => {
     const rows = samples.filter(sample => sample.scenario === scenario);
     return [scenario, {
@@ -69,7 +70,7 @@ export function summarize(samples) {
         (row.scenario !== "ui-only" || row.uiDownloaded === true)).length,
       ...Object.fromEntries(metrics.map(key => [key, stats(rows.map(row => row[key]))])),
       bodyBytes: stats(rows.map(row => row.traffic?.bodyBytes)),
-      groups: Object.fromEntries(groups.map(group => [group, stats(rows.map(row => row.traffic?.groups?.[group]?.bodyBytes))])),
+      roles: Object.fromEntries(roles.map(role => [role, stats(rows.map(row => row.traffic?.roles?.[role]?.bodyBytes))])),
     }];
   }));
 }

@@ -11,8 +11,8 @@ https://www.city.kitakyushu.lg.jp/contents/924_01394.html
 
 訪問マップ　© OpenStreetMap contributors
 Geofabrik の九州地方のデータから薬局の半径25km内の道路・鉄道・水路と経路計算用のデータを抽出しました。
-加工後のデータベース（同じフォルダーの kitakyushu.sqlite.gz）と、道路データから選んだ仮の出発点・乗降地点（office.zip 内の kitakyushu.tsv の stop_lat・stop_lon）を ODbL 1.0 で提供します。地図の版は version.json に記載しています。実際の駐車場所や入口を示すものではありません。
-道路データは1ファイルです。再結合は不要です。version.json の map にある compressed_bytes と compressed_sha256 で圧縮ファイルを確認し、gzip で展開してください。展開後のバイト数と SHA-256 は bytes と digest に照合できます。
+加工後のデータベース（assets/map フォルダーの .sqlite.gz）と、道路データから選んだ仮の出発点・乗降地点（assets/office フォルダーの .zip にある kitakyushu.tsv の stop_lat・stop_lon）を ODbL 1.0 で提供します。地図の版は version.json に記載しています。実際の駐車場所や入口を示すものではありません。
+道路データは1ファイルです。再結合は不要です。ファイル名は、version.json の map にある compressed_sha256 と同じです。compressed_bytes と compressed_sha256 で圧縮ファイルを確認し、gzip で展開してください。展開後のバイト数と SHA-256 は bytes と digest に照合できます。
 https://www.openstreetmap.org/copyright
 https://opendatacommons.org/licenses/odbl/1-0/
 https://download.geofabrik.de/asia/japan/kyushu.html
@@ -22,7 +22,7 @@ https://github.com/pyodide/pyodide/tree/314.0.8
 https://www.mozilla.org/MPL/2.0/
 CPython 3.14.2
 https://docs.python.org/3.14/license.html
-tzdata 2025.3 (Apache-2.0), licenses included in office.zip
+tzdata 2025.3 (Apache-2.0), licenses included in the assets/office archive
 https://pypi.org/project/tzdata/2025.3/
 処方の用法と薬品除外一覧の出典・加工内容は配布データに記載しています。
 医薬品の検索候補は体験専用の架空の薬品です。

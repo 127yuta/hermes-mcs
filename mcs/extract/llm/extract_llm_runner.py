@@ -135,10 +135,11 @@ from extract_llm_source_contract import (
     _writer_current,
 )
 from extract_llm_store import (
+    _WITHDRAWN_ATTEMPT_SCAN_KEY,
     _close_cloud_attempt,
     _close_cloud_attempt_tx,
     _commit_extraction_atomic,
-    _end_withdrawn_cloud_attempts,
+    _end_withdrawn_cloud_attempts_impl,
     _persist_chunks,
     _record_cloud_attempt_tx,
 )
@@ -481,11 +482,18 @@ class _ExtractPass:
             self.gc_error = 'extract_stale_gc_failed'
         # A QC second attempt whose contract is gone for good ends here, whether
         # or not any cloud worker can send; this only closes attempt records.
-        try:
-            _end_withdrawn_cloud_attempts(self.ledger, self.lock, self.per_write_lock, deadline=self.deadline)
-        except (ValueError, RuntimeError, sqlite3.Error):
-            if self.ledger.db.in_transaction:
-                raise
+        # Throttle per ledger like stale GC once a clean pass confirms nothing remains.
+        import extract_llm_selection
+        checked_at = self.ledger.__dict__.get(_WITHDRAWN_ATTEMPT_SCAN_KEY)
+        if checked_at is None or time.monotonic() - checked_at >= extract_llm_selection._STALE_GC_S:
+            try:
+                _closed, settled = _end_withdrawn_cloud_attempts_impl(
+                    self.ledger, self.lock, self.per_write_lock, deadline=self.deadline)
+                if settled:
+                    self.ledger.__dict__[_WITHDRAWN_ATTEMPT_SCAN_KEY] = time.monotonic()
+            except (ValueError, RuntimeError, sqlite3.Error):
+                if self.ledger.db.in_transaction:
+                    raise
 
     def _hold_refused_heads(self, refused, holds):
         """Give each refused head whose reason is in ``holds`` a bounded preparation claim."""

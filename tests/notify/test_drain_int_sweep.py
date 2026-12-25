@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401
 
+import notify_action_tokens
 import notify_card_maintenance
 import notify_spool
 import notify_cmds
@@ -95,3 +97,103 @@ def test_sweep_separates_writer_hold_from_wait_and_publication(led, monkeypatch)
         "errors": ["cmd_sweep:OSError"],
         "command_card_sweeps": [{"stage": "cmd_sweep", "writer_wait_s": 0.125, "writer_hold_s": 0.25}],
     }
+
+
+def _deliver_live_card(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    assert _dispatch(led, _intent(led), now=time.time())["dispatched"]
+    render = _latest_render(led)
+    assert _begin(led, render, n=7)["granted"]
+    receipt = {
+        "version": 1, "op": "transport_receipt",
+        "command_id": _uuid(2), "attempt_id": f"{7:016x}",
+        "delivery_id": render["delivery_id"], "render_rev": render["render_rev"],
+        "payload_hash": render["payload_hash"], "route_epoch": 1,
+        "correlation": render["correlation"], **SCOPE,
+        "result": "delivered", "message_id": "m-7",
+    }
+    root = tmp_path / "data"
+    notify_spool.ensure_dirs(str(root))
+    (root / "cmd_int" / "00.json").write_text(json.dumps(receipt))
+
+    def sweep(_ledger, _cfg, *, observation):
+        observation.update(writer_wait_s=0.125, writer_hold_s=0.25)
+
+    monkeypatch.setattr(notify_card_maintenance, "sweep", sweep)
+    result = {"errors": []}
+    assert notify_cmds.drain_int_commands(led, result, CFG, str(root)) == 1
+    assert "command_card_sweeps" not in result
+    return root, {**SCOPE, "message_id": "m-7"}
+
+
+def _token_req(led, action, origin, *, actor="discord:nurse-1", suffix="aa" * 8):
+    row = led.db.execute(
+        "SELECT token FROM notification_action_tokens WHERE action=? ORDER BY created_at DESC LIMIT 1",
+        (action,),
+    ).fetchone()
+    assert row is not None, f"missing token for {action}"
+    tok = row["token"]
+    return {
+        "version": 1, "op": "notification",
+        "command_id": f"{tok}:{suffix}", "actor": actor,
+        "token": tok, "origin": origin,
+    }
+
+
+def _drain_batch(led, root, reqs):
+    for i, req in enumerate(reqs):
+        (root / "cmd_int" / f"cmd_{i:02d}.json").write_text(json.dumps(req))
+    result = {"errors": []}
+    assert notify_cmds.drain_int_commands(led, result, CFG, str(root)) == len(reqs)
+    assert not result["errors"]
+    return result
+
+
+def test_view_only_and_modal_notifications_skip_sweep(led, tmp_path, monkeypatch):
+    root, origin = _deliver_live_card(led, tmp_path, monkeypatch)
+    for idx, action in enumerate(("body", "summary", "request")):
+        req = _token_req(led, action, origin, suffix=f"{idx:016x}")
+        result = _drain_batch(led, root, [req])
+        assert "command_card_sweeps" not in result
+        res_file = root / "cmd_results" / f"{req['command_id'].replace(':', '_')}.json"
+        out = json.loads(res_file.read_text())
+        assert out["outcome"] == "applied"
+
+
+def test_write_refresh_and_human_commands_still_sweep(led, tmp_path, monkeypatch):
+    root, origin = _deliver_live_card(led, tmp_path, monkeypatch)
+    expected = [{"stage": "cmd_int_sweep", "writer_wait_s": 0.125, "writer_hold_s": 0.25}]
+
+    # Applied write notification (ack) sweeps.
+    ack_res = _drain_batch(led, root, [_token_req(led, "ack", origin, suffix="11" * 8)])
+    assert ack_res["command_card_sweeps"] == expected
+
+    # Mixed view + write batch sweeps.
+    mixed_res = _drain_batch(led, root, [
+        _token_req(led, "body", origin, suffix="22" * 8),
+        _token_req(led, "assign", origin, suffix="33" * 8),
+    ])
+    assert mixed_res["command_card_sweeps"] == expected
+
+    # Refresh command sweeps.
+    refresh_res = _drain_batch(led, root, [{
+        "version": 1, "op": "refresh", "command_id": _uuid(50),
+        "actor": "discord:nurse-1", "origin": origin,
+    }])
+    assert refresh_res["command_card_sweeps"] == expected
+
+    # Human command sweeps.
+    human_res = _drain_batch(led, root, [{
+        "version": 1, "cmd": "ops.signal_dismiss", "command_id": _uuid(51),
+        "actor": "discord:nurse-1", "human_confirmed": True,
+        "reason": "確認済み", "project_id": 1, "expected_signal_artifact_id": 1,
+    }])
+    assert human_res["command_card_sweeps"] == expected
+
+
+def test_view_result_actions_exclude_write_and_page_actions():
+    assert notify_action_tokens.VIEW_RESULT_ACTIONS.isdisjoint(
+        notify_action_tokens.WRITE_ACTIONS)
+    assert "page" not in notify_action_tokens.VIEW_RESULT_ACTIONS
+    assert "prev" not in notify_action_tokens.VIEW_RESULT_ACTIONS
+    assert "next" not in notify_action_tokens.VIEW_RESULT_ACTIONS

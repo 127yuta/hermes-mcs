@@ -1274,6 +1274,40 @@ def test_a_busy_database_bounds_the_close_write_like_the_stale_gc(qc_window, mon
     assert _attempts(ledger) == [('qc', 'open'), ('qc', 'closed')] and len(cloud_calls) == 1
 
 
+def test_collect_stale_throttles_withdrawn_attempt_scan_per_ledger_only_when_settled(qc_window, monkeypatch):
+    import extract_llm_runner
+    import extract_llm_selection
+    import extract_llm_store
+    ledger, *_ = qc_window
+    calls = []
+    real_open = extract_llm_store._open_cloud_attempts
+    monkeypatch.setattr(extract_llm_store, "_open_cloud_attempts",
+                        lambda *a, **kw: (calls.append(True), real_open(*a, **kw))[1])
+    now = [1000.0]
+    monkeypatch.setattr(extract_llm_runner.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(extract_llm_store.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(extract_llm_selection, "_STALE_GC_S", 300)
+
+    # First pass scans and settles (nothing withdrawn open), then skips within 300s.
+    _local_pass(ledger)
+    first_calls = len(calls)
+    assert first_calls >= 1
+    now[0] += 60.0
+    _local_pass(ledger)
+    assert len(calls) == first_calls
+    # After 300s, scans again.
+    now[0] += 300.0
+    _local_pass(ledger)
+    assert len(calls) > first_calls
+    # If settings are unreadable, timestamp does not advance and the very next pass retries immediately.
+    after_second = len(calls)
+    ledger.__dict__.pop("_withdrawn_attempt_checked_at", None)
+    monkeypatch.setattr(extract_llm_store, "load_config_checked", lambda **kw: None)
+    _local_pass(ledger)
+    assert "_withdrawn_attempt_checked_at" not in ledger.__dict__
+    assert len(calls) == after_second
+
+
 def test_a_provider_re_approved_while_waiting_for_the_lock_keeps_its_attempt(qc_window, monkeypatch):
     import contextlib
     import functools

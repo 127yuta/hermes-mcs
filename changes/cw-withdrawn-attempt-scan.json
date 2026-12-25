@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "クラウド2回目抽出の終了確認をプロセスごとに5分間隔へ間引くように変更",
+  "summary": "抽出パスのたびに開いたままのクラウド2回目試行を全件走査するのを止め、設定を確認できて終了対象が残っていないと分かったプロセスでは5分間（300秒）再走査を省きます。新しい試行が開かれたときは次のパスで再確認します。送信可否の判定やロック待ち・設定未確認時の即時再試行は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "extract_llm_store._end_withdrawn_cloud_attempts_impl を追加し、設定確認・ロック取得・期限内完了がすべて成立したときだけ完了印を返すようにした。",
+    "extract_llm_runner._collect_stale で ledger ごとの前回確認時刻を保持し、300秒以内は再走査をスキップするようにした。",
+    "新しいクラウド試行の記録が増えたときは前回確認時刻を外し、その ledger の次のパスで終了確認を行うようにした。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_runner.py",
+    "mcs/extract/llm/extract_llm_store.py"
+  ],
+  "meaning_contract": "unchanged"
+}

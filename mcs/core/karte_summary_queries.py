@@ -10,7 +10,7 @@ def karte_summary_row(db, project_id: int):
     return db.execute(
         "SELECT artifact_id,content,meta FROM artifacts "
         "WHERE kind='karte_summary' AND project_id=? "
-        "ORDER BY artifact_id DESC LIMIT 1", (project_id,)).fetchone()
+        "ORDER BY +artifact_id DESC LIMIT 1", (project_id,)).fetchone()
 
 
 

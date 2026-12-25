@@ -101,7 +101,7 @@ def _input_hold_digest(ledger, job, scfg, policy) -> str | None:
             rows = ledger.db.execute(
                 'SELECT artifact_id,kind,meta,model FROM artifacts '
                 f'WHERE project_id=? AND message_id=? AND kind IN ({kind_ph}) '
-                'ORDER BY artifact_id',
+                'ORDER BY +artifact_id',
                 (job['project_id'], mid, *_INPUT_HOLD_KINDS))
             for row in rows:
                 feed([row['artifact_id'], row['kind'], row['meta'], row['model']])

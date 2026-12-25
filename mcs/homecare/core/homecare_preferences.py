@@ -2,7 +2,9 @@
 import datetime
 
 import homecare_records as records
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
+
+_UNSET = object()
 
 
 def of_patient(db, patient_id):
@@ -11,6 +13,16 @@ def of_patient(db, patient_id):
         return {"patient_id": patient_id, "preferred_weekdays": "", "preferred_start": "", "preferred_end": "",
                 "avoid_note": "", "version": 0}
     return dict(row)
+
+
+def for_patients(db, patient_ids):
+    """Read stored preferences for multiple patients in one query."""
+    ids = sorted(set(patient_ids))
+    if not ids:
+        return {}
+    marks, params = in_values(ids)
+    return {row["patient_id"]: dict(row)
+            for row in db.execute(f"SELECT * FROM patient_preferences WHERE patient_id IN ({marks})", params)}
 
 
 def set_tx(db, patient_id, values, *, expected_version, actor):
@@ -48,9 +60,10 @@ def set_tx(db, patient_id, values, *, expected_version, actor):
           {"preferred_weekdays": weekdays, "preferred_start": start, "preferred_end": end})
 
 
-def warnings_for_visit(db, visit):
+def warnings_for_visit(db, visit, *, preference=_UNSET):
     """Warnings when a planned visit falls outside the patient's stated preferences; never refuses."""
-    row = db.execute("SELECT * FROM patient_preferences WHERE patient_id=?", (visit.get("patient_id"),)).fetchone()
+    row = (db.execute("SELECT * FROM patient_preferences WHERE patient_id=?", (visit.get("patient_id"),)).fetchone()
+           if preference is _UNSET else preference)
     if row is None or visit.get("status") != "planned":
         return []
     out = []

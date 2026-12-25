@@ -217,7 +217,8 @@ _HISTORY_WAIT = '_patient_context_history_wait'
 HISTORY_WAIT_S = 60
 
 
-def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, role="any"):
+def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, role="any",
+            record_status_enabled=True):
     """Advance one fair idle-lane unit, freezing inputs across inference and commit.
 
     ``complete(project_id)`` gates legacy whole-patient work. Frozen source
@@ -230,8 +231,9 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
     unit = ledger.__dict__.pop("_patient_context_completed", None)
     resumed = unit is not None
     if unit is None:
-        # One bounded slice of the counts doctor reads; it never changes this unit.
-        _record_status_quietly(ledger, cfg, deadline)
+        if record_status_enabled:
+            # One bounded slice of the counts doctor reads; it never changes this unit.
+            _record_status_quietly(ledger, cfg, deadline)
         unit = _run_due(ledger, cfg, deadline=deadline, admit=admit,
                         complete=complete, local_admit=local_admit, role=role)
     try:
@@ -280,12 +282,21 @@ def record_status(ledger, cfg, *, deadline):
     count = ledger.__dict__[_STATUS_COUNT]
     if clock.monotonic() - count["since"] < STATUS_RECORD_INTERVAL_S:
         return "waiting"
+    wall_now = clock.time()
+    stored_at = patient_context_status.recorded_work_counts_stored_at(db, wall_now)
     if "started" not in count:
-        age = patient_context_status.recorded_work_counts(db, clock.time())["age_s"]
+        if stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S:
+            return "fresh"
+        age = patient_context_status.recorded_work_counts(db, wall_now)["age_s"]
         if age is not None and age < STATUS_RECORD_INTERVAL_S:
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
-        count.update(started=clock.time(), after=None, checked=0, counts=counts, archived=archived, content=None)
+        count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
+    elif stored_at is not None and (stored_at > count["started"]
+                                    or wall_now - stored_at < STATUS_RECORD_INTERVAL_S):
+        # Another worker stored a count while this worker was still counting: drop duplicate work.
+        ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
+        return "fresh"
     stop = min(deadline - patient_context_refresh_state.COMMIT_MARGIN, clock.monotonic() + STATUS_RECORD_SLICE_S)
     if stop <= clock.monotonic():
         return "busy"  # no time left in this unit
