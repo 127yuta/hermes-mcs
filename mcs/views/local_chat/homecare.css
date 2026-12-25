@@ -1926,7 +1926,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-unit { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
 .rx-product-codes { display: grid; grid-template-columns: minmax(7.2em, 2fr) minmax(0, 3fr); gap: 5px; margin-top: var(--space-4); }
 .rx-form .rx-product-codes :is(input:not([type=checkbox]), select) { font-size: var(--fs-sm); color: var(--ink-2); }
-.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) minmax(44px, .8fr) min(6.8em, 39%); gap: var(--space-4); }
+.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) minmax(var(--size-44), .8fr) min(6.8em, 39%); gap: var(--space-4); }
 .rx-amount-label { color: var(--ink-2); font-weight: 600; font-size: var(--fs-sm); }
 .rx-amount input, .rx-product-codes input, .rx-portions input { font-variant-numeric: tabular-nums; }
 .rx-amount-meta { display: flex; align-items: center; min-width: 0; }
@@ -2048,21 +2048,21 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-next .rx-jump { justify-self: center; }
 }
 @media (any-pointer: coarse), (max-width: 899px) {
-  .rx-workspace { --control: 44px; }
+  .rx-workspace { --control: var(--size-44); }
   .rx-menu-item, .rx-usage-choice, .rx-workspace :is(button, summary) { min-height: var(--size-44); min-width: var(--size-44); }
   .rx-workspace summary { padding-block: var(--space-10); }
   .rx-workspace .rx-product-codes :is(input:not([type=checkbox]), select) { font-size: var(--fs-field); }
 }
 /* Narrow chart and phone: one block per Rp in its original reading order. */
 @container rx-main (width < 48rem) {
-  .rx-grid-scroll { --control: 44px; }
+  .rx-grid-scroll { --control: var(--size-44); }
   .rx-grid, .rx-grid > tbody { display: block; min-width: 0; }
   .rx-grid > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .rx-grid > tbody > tr { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 7em var(--control); gap: 5px var(--space-6); padding: var(--space-6) var(--space-8); align-items: start; }
   .rx-grid > tbody > tr > :is(td, th) { padding: 0; border: 0; width: auto; }
   .rx-grid > tbody > .rx-drug { border-top: 1px solid var(--line); }
   .rx-grid > tbody > .rx-usage { background: var(--bg-soft); border-block: 1px solid var(--line); }
-  .rx-grid input:not([type=checkbox]), .rx-form .rx-grid select { font-size: max(var(--type-input-px), var(--fs-field)); }
+  .rx-grid input:not([type=checkbox]), .rx-form .rx-grid select { font-size: var(--type-input-px); }
   .rx-drug > .rx-c-name { grid-column: 2 / 4; grid-row: 1; }
   .rx-drug > .rx-c-op, .rx-usage > .rx-c-op { grid-column: 4; grid-row: 1; }
   .rx-drug > .rx-c-qty { grid-column: 1 / 3; grid-row: 2; }
@@ -4331,7 +4331,8 @@ main:has(.collab-form:focus-within) { scroll-padding-block-end: max(12px, var(--
   height: 80dvh; margin-inline: auto; background: var(--bg); overflow-wrap: anywhere; }
 /* Keep the current step usable when the patient details wrap on a short screen. */
 .visit-run-head, .visit-run-foot { padding: var(--space-8) var(--space-12); overflow: auto; min-height: min(60px, 20dvh); }
-.visit-run-head { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 0 var(--space-8); border-bottom: 1px solid var(--line);
+/* The details shrink first, so the buttons in the footer stay whole. */
+.visit-run-head { flex-shrink: 99; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 0 var(--space-8); border-bottom: 1px solid var(--line);
   container: visit-head / inline-size; }
 .visit-run-head button { grid-column: 2; grid-row: 1 / 3; align-self: start; }
 @container visit-head (width < 10rem) {
@@ -4359,7 +4360,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
 .visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }
 .visit-run-head details { grid-column: 1 / -1; }
-.dispensing-board { --control: 44px; container: dispensing / inline-size; overflow-wrap: anywhere; }
+.dispensing-board { --control: var(--size-44); container: dispensing / inline-size; overflow-wrap: anywhere; }
 .dispensing-layout, .dispensing-columns, .dispensing-detail:not(:empty),
 .dispensing-detail .record-actions { display: grid; gap: var(--space-12); align-items: start; grid-template-columns: minmax(0, 1fr); }
 .dispensing-layout { margin-block-start: var(--space-12); }
@@ -4392,12 +4393,12 @@ div.visit-run-work { padding-inline: var(--space-12); }
 }
 @container dispensing (width < 64rem) {
   .dispensing-layout:has(.dispensing-detail:not(:empty)) > :first-child,
-  .dispensing-board:has(.dispensing-detail:not(:empty)) > .hc-quiet { display: none; }
+  .dispensing-board:has(.dispensing-detail:not(:empty)) > .hc-quiet:not(.dispensing-ended) { display: none; }
   .dispensing-columns section:not(:has(button)) { display: none; }
 }
 @container dispensing (width < 40rem) {
   .dispensing-board > .hc-inline { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
-  .dispensing-board:has(.dispensing-detail:not(:empty)) > .hc-inline { display: none; }
+  .dispensing-board:has(.dispensing-detail:not(:empty)) > .hc-inline:not(.dispensing-ended) { display: none; }
   .dispensing-board > .hc-inline .hc-field { display: grid; }
   .dispensing-board > .hc-inline :is(input, select) { width: 100%; }
   .dispensing-board > .dispensing-visit-tools { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-6); }

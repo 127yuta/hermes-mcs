@@ -41,7 +41,7 @@ async function pharmacyVisitRun(row, current, stop) {
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
     // A report ID can refer to either form. The visit record identifies the right visit in both cases.
     const history = run.followup.find(item => item.kind === "drug_history");
-    const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careScopeGuard()};
+    const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careRangeGuard()};
     const register = section => pharmacyOpenRegister(workTarget, section);
     const record = documents => {
       if (history?.ids?.length !== 1) return register("records");

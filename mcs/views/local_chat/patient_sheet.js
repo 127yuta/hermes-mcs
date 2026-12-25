@@ -297,7 +297,10 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   const missing = [!data.next_visits.length && "予定", !data.recent_visits.length && "実施記録"].filter(Boolean);
   const visitCard = card("訪問", visits, {actions: [
     ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
-    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
+    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => {
+      const work = current.workTarget;
+      return openPatientTab(patient.patient_id, "visits", "", work ? {...work, section: ""} : null);
+    }}),
   ]});
   overview.append(visitCard);
   const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))

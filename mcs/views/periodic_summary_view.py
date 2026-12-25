@@ -1,4 +1,4 @@
-"""ケアボード「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
+"""まちそい「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
 from functools import lru_cache
 
 from mcs_queries import loads_dict

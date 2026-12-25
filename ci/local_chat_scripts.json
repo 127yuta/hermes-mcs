@@ -3576,6 +3576,7 @@
     "boardStatus",
     "canFocusCareReturn",
     "canFocusCareTarget",
+    "careRangeGuard",
     "careScopeGuard",
     "chooseOperator",
     "clipped",
@@ -4541,7 +4542,7 @@
      "visitActionLabel"
     ],
     "homecare.js": [
-     "careScopeGuard",
+     "careRangeGuard",
      "dayLabel",
      "patientChartOrigin",
      "refreshAfterWrite",
@@ -5361,7 +5362,7 @@
     "homecare.js": [
      "HC_ERRORS",
      "canFocusCareTarget",
-     "careScopeGuard",
+     "careRangeGuard",
      "copyOrSelect",
      "dayLabel",
      "dayOf",
@@ -5889,7 +5890,7 @@
      "hasEditors"
     ],
     "homecare.js": [
-     "careScopeGuard",
+     "careRangeGuard",
      "hc",
      "hcPost",
      "setScreen"
@@ -6196,7 +6197,7 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
-     "careScopeGuard",
+     "careRangeGuard",
      "hc",
      "hcPost",
      "kindLabel",
@@ -6510,7 +6511,7 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
-     "careScopeGuard",
+     "careRangeGuard",
      "hc",
      "hcPost",
      "ledgerIdentity",
@@ -6865,6 +6866,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careRangeGuard",
      "careScopeGuard",
      "dayLabel",
      "hc",

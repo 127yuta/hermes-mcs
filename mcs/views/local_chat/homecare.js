@@ -1064,7 +1064,11 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
-    if (!hc.patientIdentity) shell.heading(listed?.name || "患者", "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
+    if (!hc.patientIdentity) {
+      const retained = patientTabs(patientId, tab);
+      retained.patientTurn = current;
+      shell.heading(listed?.name || "患者", "患者情報", [], [retained], `患者ID ${patientId}`);
+    }
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section, current.workTarget)));
@@ -1951,8 +1955,14 @@ function notifEnabled() {
 }
 // A shortcut belongs to the operator and scope that produced it, even while the destination reloads.
 function careScopeGuard() {
-  const {scope, scopeResolved, actor, user, enabled, readOnly, assignmentRevision} = hc;
-  return () => !closingSession && hc.actor === actor && hc.user === user && hc.scope === scope &&
+  const {actor} = hc, range = careRangeGuard();
+  return () => hc.actor === actor && range();
+}
+// A chart stays on screen when its operator is chosen or changed, so its controls check only the viewing range.
+// recordActions still stops a write when the operator changes during its confirmation.
+function careRangeGuard() {
+  const {scope, scopeResolved, user, enabled, readOnly, assignmentRevision} = hc;
+  return () => !closingSession && hc.user === user && hc.scope === scope &&
     hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
     hc.assignmentRevision === assignmentRevision;
 }
