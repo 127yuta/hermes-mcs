@@ -30,7 +30,8 @@ def setup(tmp_path, monkeypatch):
         CREATE TABLE patients(project_id INTEGER PRIMARY KEY,is_archived INTEGER,fetch_state TEXT,fetch_reason TEXT);
         INSERT INTO patients VALUES(20,0,NULL,NULL);
         CREATE TABLE notification_meta(singleton INTEGER PRIMARY KEY,notify_dirty INTEGER);
-        CREATE TABLE attachments(attachment_id INTEGER PRIMARY KEY,message_id INTEGER,state TEXT,sha256 TEXT,bytes INTEGER,local_path TEXT);
+        CREATE TABLE attachments(attachment_id INTEGER PRIMARY KEY,message_id INTEGER,state TEXT,sha256 TEXT,bytes INTEGER,local_path TEXT,
+            downloaded_at REAL GENERATED ALWAYS AS (NULL) VIRTUAL);
         CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY,kind TEXT,project_id INTEGER,message_id INTEGER,content TEXT,model TEXT,meta TEXT,created_at REAL);
         INSERT INTO messages VALUES(10,20,'full',NULL,'chat stays separate',1);
     """)
