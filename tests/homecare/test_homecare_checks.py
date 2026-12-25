@@ -529,3 +529,93 @@ def test_an_untimed_visit_is_reported_only_against_a_whole_day_commitment(db, wo
     assert "stop_window" not in event["detail"] and "stop_window" not in meeting["detail"]
     # The visits still count as undecidable: other overlaps on the day remain unknown.
     assert set(check["undecidable"]["visits"]) == set(made.values())
+
+
+def test_overnight_stop_on_period_end_detects_next_day_event_and_meeting(db, world):
+    import homecare_meetings
+    import homecare_schedule
+
+    actor, pid = world
+    day, tomorrow = "2027-01-31", "2027-02-01"
+    late = _visit(db, actor, pid, day, "23:45")
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": tomorrow,
+                                            "all_day": True, "title": "翌日の休み"}, actor=actor)
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                                     "staff_ids": [actor], "start_time": "00:30", "end_time": "01:00",
+                                     "travel_before": 15}, actor=actor)
+    result = homecare_checks.run(db, REGISTRY, day, day)
+    found = {f["rule"]: f for f in result["findings"] if f["rule"] in ("staff_event_overlap", "staff_meeting_overlap")}
+    assert set(found) == {"staff_event_overlap", "staff_meeting_overlap"}
+    for rule in ("staff_event_overlap", "staff_meeting_overlap"):
+        assert found[rule]["visits"] == [late["visit_id"]]
+        assert found[rule]["detail"]["dates"] == [tomorrow]
+
+
+def test_series_cancelled_and_moved_occurrences_are_excluded_from_pending(db, world, monkeypatch):
+    actor, pid_cancelled = world
+    pid_moved = homecare_records.create(db, "patient", {"name": "合成 移動", "phone": "0"}, actor=actor,
+                                        registry=REGISTRY)["patient_id"]
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+
+    s_cancel = homecare_series.create(db, REGISTRY, {"patient_id": pid_cancelled, "kind": "pharmacy.home_visit",
+                                                     "staff_id": actor, "rule": "monthly", "weekday": 0,
+                                                     "start_date": "2027-01-10", "end_date": "2027-01-31"}, actor=actor)
+    v_cancel = db.execute("SELECT visit_id,version FROM visits WHERE series_id=?", (s_cancel["series_id"],)).fetchone()
+    homecare_visits.update(db, REGISTRY, v_cancel["visit_id"], {"status": "cancelled"},
+                           expected_version=v_cancel["version"], actor=actor)
+
+    s_moved = homecare_series.create(db, REGISTRY, {"patient_id": pid_moved, "kind": "pharmacy.home_visit",
+                                                    "staff_id": actor, "rule": "monthly", "weekday": 0,
+                                                    "start_date": "2027-01-12", "end_date": "2027-01-31"}, actor=actor)
+    v_moved = db.execute("SELECT visit_id,version FROM visits WHERE series_id=?", (s_moved["series_id"],)).fetchone()
+    homecare_visits.update(db, REGISTRY, v_moved["visit_id"], {"visit_date": "2026-12-28"},
+                           expected_version=v_moved["version"], actor=actor)
+
+    result = homecare_checks.run(db, REGISTRY, "2027-01-01", "2027-01-31")
+    missing = {f["detail"]["patient_id"] for f in result["findings"] if f["rule"] == "no_visits_in_period"}
+    assert {pid_cancelled, pid_moved} <= missing
+
+
+def test_daily_target_count_includes_other_patients_when_scoped(db, world):
+    import homecare_availability
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 対象外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    with homecare_store.transaction(db):
+        homecare_availability.set_tx(db, actor, {"weekdays": "0,1,2,3,4", "start_time": "09:00", "end_time": "18:00",
+                                                 "daily_target": 1}, expected_version=0, actor=actor)
+    day = "2027-01-04"
+    _visit(db, actor, pid, day, "10:00")
+    _visit(db, actor, other, day, "14:00")
+
+    scoped = homecare_checks.run(db, REGISTRY, day, day, patient_ids={pid})
+    over = [f for f in scoped["findings"] if f["rule"] == "availability_over_daily_target"]
+    assert len(over) == 1
+    assert over[0]["detail"]["count"] == 2 and over[0]["detail"]["target"] == 1
+
+
+def test_run_batch_prefetch_keeps_core_query_count_bounded(db, world):
+    actor, first = world
+    core_only = homecare_catalog.registry([])
+    patients = [first] + [
+        homecare_records.create(db, "patient", {"name": f"合成 患者{i}", "phone": "0"}, actor=actor,
+                                registry=REGISTRY)["patient_id"]
+        for i in range(1, 15)
+    ]
+    for i in range(20):
+        _visit(db, actor, patients[i % 10], f"2027-01-{1 + i % 20:02d}", "10:00")
+
+    sql_count = 0
+
+    def trace(_sql):
+        nonlocal sql_count
+        sql_count += 1
+
+    db.set_trace_callback(trace)
+    try:
+        homecare_checks.run(db, core_only, "2027-01-01", "2027-01-31")
+    finally:
+        db.set_trace_callback(None)
+    assert sql_count <= 20

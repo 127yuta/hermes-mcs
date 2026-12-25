@@ -8,7 +8,7 @@ import homecare_records as records
 import homecare_settings
 import homecare_visit_batches as batches
 import homecare_visits as visits
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 
 RULES = {"weekly": "毎週", "biweekly": "隔週", "monthly": "月1"}
@@ -112,6 +112,31 @@ def of_patient(db, patient_id):
         row["exceptions"] = [r[0] for r in db.execute(
             "SELECT exception_date FROM visit_series_exceptions WHERE series_id=? ORDER BY exception_date", (row["series_id"],))]
     return rows
+
+
+def of_patients(db, patient_ids):
+    """Read series rows (with ``staff_active`` and ``exceptions``) for multiple patients in two queries."""
+    ids = sorted(set(patient_ids))
+    if not ids:
+        return {}
+    marks, params = in_values(ids)
+    rows = [dict(row) for row in db.execute(
+        "SELECT r.*, s.active AS staff_active FROM visit_series r LEFT JOIN staff s USING(staff_id) "
+        f"WHERE r.patient_id IN ({marks}) ORDER BY r.start_date DESC", params)]
+    if not rows:
+        return {}
+    s_marks, s_params = in_values([row["series_id"] for row in rows])
+    exceptions = {}
+    for series_id, day in db.execute(
+            f"SELECT series_id, exception_date FROM visit_series_exceptions WHERE series_id IN ({s_marks}) "
+            "ORDER BY exception_date", s_params):
+        exceptions.setdefault(series_id, []).append(day)
+    by_patient = {}
+    for row in rows:
+        row["staff_active"] = row["staff_id"] is None or bool(row["staff_active"])
+        row["exceptions"] = exceptions.get(row["series_id"], [])
+        by_patient.setdefault(row["patient_id"], []).append(row)
+    return by_patient
 
 
 def create_tx(db, registry, values, *, actor):
@@ -238,26 +263,54 @@ def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days
     return pending_dates(db, rule, today, horizon_days=horizon_days, series_id=series_id)
 
 
-def pending_dates(db, rule, today, *, horizon_days, series_id):
-    """Return rule dates still available for generation in the requested window."""
-    excluded = set()
-    if series_id is not None:
-        excluded.update(r[0] for r in db.execute(
-            "SELECT exception_date FROM visit_series_exceptions WHERE series_id=?", (series_id,)))
-        # Even a cancelled visit has already been generated. Never silently recreate one.
-        excluded.update(r[0] for r in db.execute(
-            "SELECT visit_date FROM visits WHERE series_id=? AND patient_id=? AND visit_date>=?",
-            (series_id, rule["patient_id"], today)))
-        # A moved occurrence still accounts for the date on which this series created it.
-        # The new date may be in the past, and a later reassignment to another series is not a move.
-        # Keep SQLite on this series first, then look up the indexed creation event for each visit.
-        excluded.update(r[0] for r in db.execute(
-            "SELECT json_extract(a.after_json,'$.visit_date') FROM visits v CROSS JOIN audit_events a "
-            "WHERE v.series_id=? AND v.patient_id=? AND v.version>1 "
+def excluded_dates_for(db, series_rows, today):
+    """Prefetch the exact excluded-date set per series, matching ``pending_dates``."""
+    by_series = {row["series_id"]: set(row.get("exceptions") or ()) for row in series_rows}
+    if not by_series:
+        return by_series
+    owner = {row["series_id"]: row["patient_id"] for row in series_rows}
+    marks, params = in_values(sorted(by_series))
+    # Even a cancelled visit has already been generated. Never silently recreate one.
+    for series_id, patient_id, visit_date in db.execute(
+            f"SELECT series_id, patient_id, visit_date FROM visits WHERE series_id IN ({marks}) AND visit_date>=?",
+            (*params, today)):
+        if owner.get(series_id) == patient_id:
+            by_series[series_id].add(visit_date)
+    # A moved occurrence still accounts for the date on which this series created it.
+    # Keep SQLite on these series first, then look up the indexed creation event for each visit.
+    for series_id, patient_id, visit_date in db.execute(
+            "SELECT v.series_id, v.patient_id, json_extract(a.after_json,'$.visit_date') "
+            "FROM visits v CROSS JOIN audit_events a "
+            f"WHERE v.series_id IN ({marks}) AND v.version>1 "
             "AND a.kind='visit.create' AND a.entity_id=v.visit_id "
             "AND json_extract(a.after_json,'$.series_id')=v.series_id "
-            "AND json_extract(a.after_json,'$.patient_id')=v.patient_id",
-            (series_id, rule["patient_id"])))
+            "AND json_extract(a.after_json,'$.patient_id')=v.patient_id", params):
+        if owner.get(series_id) == patient_id:
+            by_series[series_id].add(visit_date)
+    return by_series
+
+
+def pending_dates(db, rule, today, *, horizon_days, series_id, excluded=None):
+    """Return rule dates still available for generation in the requested window."""
+    if excluded is None:
+        excluded = set()
+        if series_id is not None:
+            excluded.update(r[0] for r in db.execute(
+                "SELECT exception_date FROM visit_series_exceptions WHERE series_id=?", (series_id,)))
+            # Even a cancelled visit has already been generated. Never silently recreate one.
+            excluded.update(r[0] for r in db.execute(
+                "SELECT visit_date FROM visits WHERE series_id=? AND patient_id=? AND visit_date>=?",
+                (series_id, rule["patient_id"], today)))
+            # A moved occurrence still accounts for the date on which this series created it.
+            # The new date may be in the past, and a later reassignment to another series is not a move.
+            # Keep SQLite on this series first, then look up the indexed creation event for each visit.
+            excluded.update(r[0] for r in db.execute(
+                "SELECT json_extract(a.after_json,'$.visit_date') FROM visits v CROSS JOIN audit_events a "
+                "WHERE v.series_id=? AND v.patient_id=? AND v.version>1 "
+                "AND a.kind='visit.create' AND a.entity_id=v.visit_id "
+                "AND json_extract(a.after_json,'$.series_id')=v.series_id "
+                "AND json_extract(a.after_json,'$.patient_id')=v.patient_id",
+                (series_id, rule["patient_id"])))
     dates = expand(rule["rule"], rule["weekday"], rule["start_date"], rule["end_date"],
                    horizon_days=horizon_days, today=today)
     return [d for d in dates if d >= today and d not in excluded]
