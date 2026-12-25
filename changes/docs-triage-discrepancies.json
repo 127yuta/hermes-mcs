@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "在宅台帳の仕様書とdocstringの記述を現行の実装へ合わせるように変更",
+  "summary": "在宅台帳の候補状態・段階的な導入方針・参照先issueの説明を、現行コードと所有者の決定に合わせて修正します。実行時の動作、保存形式、画面、通知、既定値は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "候補の採用済み状態を現行コードと同じ adopted と表記した。",
+    "段階Bへ広げる方針と実際の移行時期の判断を分けて記述した。",
+    "homecare_registry.py のdocstringが参照するissueを現行の追跡先へ合わせた。"
+  ],
+  "refs": [
+    "docs/specs/homecare-local-inference.md",
+    "docs/specs/homecare-patient-unit.md",
+    "mcs/homecare/core/homecare_registry.py"
+  ]
+}
