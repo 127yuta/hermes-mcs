@@ -328,7 +328,8 @@ def test_mine_gates_handles_null_manifest_entry(monkeypatch, tmp_path):
     monkeypatch.setattr(mg, "MANIFEST", manifest)
     monkeypatch.setattr(mg, "TESTS", tests_dir)
     monkeypatch.setattr(mg, "gate_registry", lambda: set())
-    assert mg.main(["--check"]) == 1
+    monkeypatch.setattr(mg.sys, "argv", ["mine_gates.py", "--check"])
+    assert mg.main() == 1
 
 
 @pytest.mark.parametrize(("relative", "source", "allowed"), [
