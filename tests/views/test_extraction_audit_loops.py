@@ -197,3 +197,30 @@ def test_null_project_source_does_not_poison_thread_bundle_cache(tmp_path):
         assert [state["artifact_id"] for state in states] == [valid["artifact_id"]]
     finally:
         db.close()
+
+
+def test_batch_source_requires_the_candidate_project(tmp_path):
+    """A post from another project never validates a copied candidate in the batch path."""
+    import request_loops
+
+    db = make_ledger(tmp_path)
+    try:
+        db.save_messages([_message(1, pid=1)])
+        cfg, _ = semantic_policy.semantic_config(_cfg())
+        policy = semantic_policy.policy_fingerprint(cfg)
+        db.artifact_add("semantic_policy", policy)
+        bundle = semantic_store.thread_bundle(db.db, 1, 1, [1])
+        semantic_loops.update_loops(db, 1, bundle, {1: _pending_fact(bundle["members"][0])},
+                                    None, cfg, time.monotonic() + 30)
+        valid = db.artifacts("loop_candidate", project_id=1, message_id=1)[0]
+        copied_meta = json.loads(valid["meta"])
+        db.db.execute("UPDATE ledger_relation_guards SET mode='shadow' WHERE relation='artifacts'")
+        db.artifact_add("loop_candidate", valid["content"], project_id=2,
+                        message_id=valid["message_id"], meta=copied_meta)
+        copied = db.artifacts("loop_candidate", project_id=2, message_id=1)[0]
+
+        states = request_loops.effective_loop_states(db.db, [copied, valid], policy=policy,
+                                                     eligible_only=True)
+        assert [state["artifact_id"] for state in states] == [valid["artifact_id"]]
+    finally:
+        db.close()
