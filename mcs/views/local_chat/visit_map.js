@@ -12,6 +12,12 @@ const coordinateText = p => p ? p.map(n => n.toFixed(6)).join(", ") : "未確認
 // Request only the current viewport from the authenticated server. One request at a time;
 // dragging, changing accounts or publishing a new generation cannot mix two drawings.
 function visitBackdrop(canvas, background, repaint) {
+  const coverageHint = (coverage, canDownload) => {
+    if (!["outside", "partial"].includes(coverage)) return "";
+    const text = coverage === "outside" ? "この範囲の背景道路は保存されていません。" : "表示範囲の一部は保存範囲外です。";
+    return text +
+      (canDownload ? "設定の「訪問地図」で保存半径を広げられます。" : "必要な場合は管理者に相談してください。");
+  };
   const actor = hc.actor, user = hc.user, view = hc.view;
   const reads = sectionRuntime({turn: 0}, "turn");
   let lines = [], hint = "", desired = "", rendered = "", bounds, running = false, timer = null, closed = false;
@@ -30,7 +36,8 @@ function visitBackdrop(canvas, background, repaint) {
       if (!current() || sent !== desired) return;
       if (!Array.isArray(reply?.lines)) throw new Error();
       lines = reply.lines;
-      hint = reply.partial ? "一部省略。拡大すると詳しく表示します" : lines.length ? "" : "この表示範囲に背景の線はありません";
+      hint = coverageHint(reply.coverage, reply.can_download === true) ||
+        (reply.partial ? "一部省略。拡大すると詳しく表示します" : lines.length ? "" : "この表示範囲に背景の線はありません");
     } catch (error) {
       if (!current() || sent !== desired) return;
       lines = [];
