@@ -1438,6 +1438,8 @@ async function checkRecordFromSchedule() {
     finish({items: [visit]});
     await settle();
     assert.equal(chosen.disabled, false, "choosing an operator keeps the visit choices of the same range");
+    // The card belongs to the operator who opened it, so open the next one as that operator.
+    model.actor--;
     const pending = await open();
     model.scope = "mine";
     finish({items: [visit]});
