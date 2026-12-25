@@ -58,7 +58,8 @@ def test_refresh_fences_decision_and_marker_to_avoid_a_second_copy(tmp_path, mon
         result, failure, timing = first.result(timeout=20)
         assert result == "published" and failure == {}
         assert set(timing) == {"copy_s", "verify_s", "budget_s", "signature_s", "marker_s",
-                               "publication_s", "total_s", "marker_state"}
+                               "publication_s", "total_s", "marker_state",
+                               "search_index_state", "search_index_s"}
         assert timing["marker_state"] == "saved"
         assert snapshots.last_failure()["reason"] == "snapshot_lock_busy"
         assert snapshots.last_timing() == {}
@@ -75,10 +76,12 @@ def test_refresh_reports_signature_marker_publication_and_total_timings(tmp_path
     assert maintenance.refresh_snapshot(path, deadline=time.monotonic() + 600) == "published"
     timing = snapshots.last_timing()
     assert set(timing) == {"copy_s", "verify_s", "budget_s", "signature_s", "marker_s",
-                           "publication_s", "total_s", "marker_state"}
+                           "publication_s", "total_s", "marker_state",
+                           "search_index_state", "search_index_s"}
     assert timing["marker_state"] == "saved"
+    assert timing["search_index_state"] == "skipped_small"
     assert all(type(value) is float and value >= 0 for key, value in timing.items()
-               if key != "marker_state")
+               if key not in {"marker_state", "search_index_state"})
     for name in ("copy_s", "verify_s", "signature_s", "marker_s", "publication_s"):
         assert timing[name] <= timing["total_s"] + 0.002
     assert snapshots.last_failure() == {}

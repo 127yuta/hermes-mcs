@@ -64,6 +64,19 @@ class SyntheticSeed(unittest.TestCase):
         self.assertLess(seen[1], events[15][0])
         self.assertLess(events[-1][0], published)
 
+    def test_optional_search_index_is_not_part_of_the_seed(self):
+        first = self.freeze()
+        generation, = self.db.execute("SELECT generation_id FROM snapshot_meta").fetchone()
+        with self.db:
+            self.db.execute("CREATE TABLE search_text_index(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
+                            "format INTEGER NOT NULL,fold TEXT NOT NULL,generation_id TEXT NOT NULL,"
+                            "state TEXT NOT NULL,elapsed_s REAL)")
+            self.db.execute("INSERT INTO search_text_index VALUES(1,0,'',?,'skipped_small',0.1)",
+                            (generation,))
+        self.assertEqual(self.freeze(), first)
+        self.db.deserialize(first)
+        self.assertFalse(self.db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'search_text%'").fetchone())
+
     def test_content_changes_have_a_new_identity_and_tampering_is_detected(self):
         original = self.freeze()
         with self.db:

@@ -28,6 +28,7 @@ from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGEN
 from notify_render_ocr import original_post_text
 import patient_channels
 import patient_channel_view
+import search_text_index
 from self_identity import is_self_message, own_station_ids
 from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI, own_observation
@@ -1906,15 +1907,26 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None, ranked=None):
     # SQLite orders NULL timestamps last on a descending scan. Keep the native
     # (timestamp, rowid) order so the existing time index can stop at limit + 1.
     # Only authorized rows reach Python, and each body is folded once for all terms.
+    # The snapshot's optional index may instead name the only posts worth reading (None: read them all).
+    candidates = None
+    if ranked is None:
+        candidates = search_text_index.candidate_ids(view.db, terms)
+    elif ranked.wants("chat") and ranked.query.prepare is None:
+        candidates = search_text_index.candidate_ids(view.db, terms, names=True, name_scope=allowed)
+    source, body_params = "messages m", ()
+    if candidates is not None:
+        # CROSS JOIN keeps SQLite on the listed posts instead of walking the whole time index.
+        source = "json_each(?) c CROSS JOIN messages m ON m.message_id = c.value"
+        body_params = (json.dumps(candidates),)
     body_sql = (
         "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at, m.posted_at_ts, "
         "m.body_text, p.patient_name "
-        "FROM messages m JOIN patients p ON p.project_id = m.project_id "
-        "WHERE m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != '' "
+        f"FROM {source} JOIN patients p ON p.project_id = m.project_id "
+        f"WHERE {search_text_index.SEARCHABLE_POST_SQL} "
         f"AND {patient_sql}{chat_scope} ")
 
     def matches(order):
-        with closing(view.db.execute(body_sql + f"ORDER BY {order} DESC, m.message_id DESC")) as cursor:
+        with closing(view.db.execute(body_sql + f"ORDER BY {order} DESC, m.message_id DESC", body_params)) as cursor:
             return list(islice((row for row in cursor if _contains_search_terms(row["body_text"], terms)), limit + 1))
 
     chat_rows = []
@@ -1924,7 +1936,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None, ranked=None):
             chat_rows = matches(f"COALESCE(m.posted_at_ts, {UNKNOWN_TIME})")
     elif ranked.wants("chat"):
         # A recent substring must not hide a stronger match older than the first page.
-        with closing(view.db.execute(body_sql + "ORDER BY m.posted_at_ts DESC, m.message_id DESC")) as cursor:
+        with closing(view.db.execute(body_sql + "ORDER BY m.posted_at_ts DESC, m.message_id DESC", body_params)) as cursor:
             for row in cursor:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise sqlite3.OperationalError("interrupted")
