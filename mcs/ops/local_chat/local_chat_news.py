@@ -13,6 +13,7 @@ import local_chat_notifications
 import mcs_util
 import safe_io
 import update_developers
+import update_discovery
 import update_journal
 import update_offer
 import update_policy
@@ -100,6 +101,52 @@ def _planned(data_dir, state, now) -> list[dict]:
     return []
 
 
+
+@lru_cache(maxsize=4)
+def _contained_release(checkout, sha) -> str | None:
+    """Newest release tag whose commit the named commit contains; None when the commit or
+    the tags cannot be read, or it contains none. The sha never changes what it contains,
+    so the answer is cached forever."""
+    try:
+        names = update_discovery.git_output(["tag", "--merged", sha, "--list"],
+                                            checkout=checkout, environment=os.environ).split()
+    except update_discovery.DiscoveryError:
+        return None
+    versions = [(key, name) for name in names
+                if update_policy.release_tag(name) and (key := update_policy.version_key(name))]
+    if not versions:
+        return None
+    return max(versions)[1]
+
+
+def _candidate_release(checkout, rows, applied):
+    """The one synthesized update notice for a journal whose newest applied row is a local
+    candidate: agent-run upgrades (docs/guides/UPGRADE_AGENT.md) apply fixed candidate commits
+    instead of release tags, and without this the newest notice would stall at the last release
+    the tag lane ever applied, however many releases the running build has passed since.
+    Only the newest row matters: the window of one notice already covers every skipped version."""
+    if not rows:
+        return None
+    tag = rows[-1].get("tag")
+    if not isinstance(tag, str) or not tag.startswith("candidate:"):
+        return None
+    sha = tag[len("candidate:"):]
+    if not update_discovery.COMMIT_SHA_RE.fullmatch(sha):
+        return None
+    nearest = _contained_release(checkout, sha)
+    if nearest is None:
+        return None
+    since = applied[-1]["tag"] if applied else None
+    if since and update_policy.version_key(nearest) <= update_policy.version_key(since):
+        return None
+    item = _item("updated", nearest, rows[-1]["at"], latest=True, since=since)
+    # The candidate line moves forward with every apply, but the newest release inside it is the
+    # same event: a stable key keeps the bell from ringing again for it after each candidate apply,
+    # and lets it ring once when the line first crosses a newer release.
+    item["key"] = f"sysnotice:updated:{nearest}"
+    return item
+
+
 def _announcements(data_dir, now) -> dict:
     """``items`` for every reader and before the list is cut to its length."""
     checkout = os.path.dirname(os.path.abspath(data_dir))
@@ -115,11 +162,16 @@ def _announcements(data_dir, now) -> dict:
     if readable:
         found += _planned(data_dir, state, now)
         done = {}                       # tag -> when it was last applied
-        applied = [row for row in state["applied"] if update_policy.release_tag(row.get("tag")) and row.get("at")]
+        rows = [row for row in state["applied"] if row.get("at")]
+        applied = [row for row in rows if update_policy.release_tag(row.get("tag"))]
+        candidate = _candidate_release(checkout, rows, applied)
         for index, row in enumerate(applied):
             done[row["tag"]] = row["at"]
-            found.append(_item("updated", row["tag"], row["at"], latest=index == len(applied) - 1,
+            found.append(_item("updated", row["tag"], row["at"],
+                               latest=index == len(applied) - 1 and candidate is None,
                                since=applied[index - 1]["tag"] if index else None))
+        if candidate is not None:
+            found.append(candidate)
         for tag, attempt in state["attempts"].items():
             if not update_policy.release_tag(tag) or not isinstance(attempt, dict):
                 continue
