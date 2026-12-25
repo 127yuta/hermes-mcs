@@ -590,6 +590,10 @@ function checkScheduleChartReturn() {
     area.scrollTop = 0;
     document.getElementById("patient-name").focus();
     assert.ok(run("awaitingChartReturn")(origin));
+    board.querySelector(".day-entries").querySelector(".visit-done").focus();
+    assert.ok(!run("awaitingChartReturn")(origin), "keep focus on the selected control");
+    document.getElementById("timeline-panel").focus();
+    assert.ok(run("awaitingChartReturn")(origin), "Safari leaves focus on the main panel after tapping a link");
     area.scrollTop = 120;
     assert.ok(!run("awaitingChartReturn")(origin), "do not move a reader already scrolling");
     const restore = run("focusDayChartPlace");

@@ -22,7 +22,12 @@
     "別の訪問の記録を作成・編集・確定したときや、従来の報告を作ったときは、保存した版を照合して対象の見出しに戻ります。一覧の読み込みに失敗しても、再読込で対象を確認できます。",
     "新様式の報告書を開いた際、対象の訪問記録がまだない場合は、訪問を確認してその場で記録を始められます。",
     "同じ患者の「訪問・業務」タブに切り替えると、選んだ訪問の日付と行を開きます。調剤指図、訪問記録、訪問中の後工程、報告書を開く際は、訪問の作成時刻も使って照合します。",
-    "共通メニューから開いた登録画面では、対象の欄を先に表示します。目次からほかの欄も開けます。"
+    "共通メニューから開いた登録画面では、対象の欄を先に表示します。目次からほかの欄も開けます。",
+    "iPhoneのSafariで本文にフォーカスが残っても、報告書からスケジュールに戻ると元の訪問を表示します。読み込み中に別の操作を始めた場合は、その操作を優先します。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_dispensing.js", "mcs/views/local_chat/pharmacy_records.js"]
+  "refs": [
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_records.js"
+  ]
 }

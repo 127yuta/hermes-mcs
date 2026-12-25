@@ -1956,8 +1956,10 @@ function careScopeGuard() {
     hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
     hc.assignmentRevision === assignmentRevision;
 }
-function canFocusCareTarget() {
-  return !document.hidden && (document.activeElement === document.body || document.activeElement === $("patient-name"));
+function canFocusCareTarget({allowPanel = false} = {}) {
+  const active = document.activeElement;
+  return !document.hidden && (active === document.body || active === $("patient-name") ||
+    (allowPanel && active === $("timeline-panel")));
 }
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.projects.includes(Number(project)));
@@ -2769,7 +2771,8 @@ function awaitingChartReturn(origin) {
 }
 function canFocusCareReturn() {
   // setScreen starts at the top. A touch scroll or a text selection need not move focus.
-  return canFocusCareTarget() && scroller().scrollTop < 2 &&
+  // Mobile Safari can keep focus on the main panel itself after a navigation tap.
+  return canFocusCareTarget({allowPanel: true}) && scroller().scrollTop < 2 &&
     globalThis.getSelection?.()?.isCollapsed !== false;
 }
 // The selected screen is shown by style and exposed to assistive technology.
