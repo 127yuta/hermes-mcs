@@ -100,6 +100,8 @@ class _Objects:
             if args[1:] == ["--stage", "-v", "-z"]:
                 out = "".join(f"H 100644 {_blob_id(content)} 0\t{name}\0"
                               for name, content in sorted(self.tree("HEAD").items()))
+            elif args[1:] == ["-z"]:
+                out = "".join(name + "\0" for name in sorted(self.tree("HEAD")))
         elif command == "describe":
             out = self.source_tag if self.head == self.before else self.target
         elif command == "rev-parse":

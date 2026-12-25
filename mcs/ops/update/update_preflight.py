@@ -527,8 +527,8 @@ def _target_ignore_matches(entries: list, paths: list[str], *, deadline=None) ->
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _ignored_transition_collision(path: str) -> bool:
-    """True when a newly tracked ignored path or an unsafe ancestor already exists."""
+def _newly_tracked_collision(path: str) -> bool:
+    """True when a newly tracked path or an unsafe ancestor already exists."""
     current = REPO
     parts = path.split("/")
     for part in parts[:-1]:
@@ -577,30 +577,30 @@ def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installe
     # Rule-based ignored-path check (S16): the tag must not track
     # anything the target tree's own ignore rules would cover.  A path
     # ignored only by the old checkout may become tracked when the target
-    # deliberately unignores it, but only when no private file would be
-    # overwritten in this checkout.
-    current_ignored = set()
+    # deliberately unignores it; overwrite and symlink hazards are checked
+    # directly below, independently of the old checkout's classification.
     target_ignored = set()
     if paths:
-        current_ignored = _check_ignore_matches(REPO, paths, **({} if deadline is None else {"deadline": deadline}))
         target_ignored = _target_ignore_matches(entries, paths, **({} if deadline is None else {"deadline": deadline}))
-        if current_ignored is None or target_ignored is None:
+        if target_ignored is None:
             errors.append("check_ignore_failed")
         errors.extend(f"ignored_path_tracked: {name}"
                       for name in sorted(target_ignored or ()))
     # untracked collision: merge would refuse, but name the files first.
-    # Ignored paths are absent from ls-files --exclude-standard, so exact
-    # ignored-to-tracked transitions need a filesystem existence check.
+    # Ignored paths are absent from ls-files --exclude-standard, and a
+    # failing ignore classification must not skip symlinked-parent checks,
+    # so every newly tracked path is examined on the filesystem.
     untracked = set(_git_out(
         ["ls-files", "--others", "--exclude-standard", "-z"], **({} if deadline is None else {"deadline": deadline})).split("\0"))
     diff = set(_git_out(
         ["diff", "--name-only", "-z", "HEAD", tag], **({} if deadline is None else {"deadline": deadline})).split("\0"))
     hidden_clash = set()
-    transition_candidates = (current_ignored or set()) & diff
-    if transition_candidates:
+    if diff - {""}:
         tracked = set(_git_out(["ls-files", "-z"], **({} if deadline is None else {"deadline": deadline})).split("\0"))
-        for path in transition_candidates - tracked:
-            if _safe_relpath(path) and _ignored_transition_collision(path):
+        for path in diff - tracked - {""}:
+            if deadline is not None:
+                _bounded_timeout(None, deadline)
+            if _safe_relpath(path) and _newly_tracked_collision(path):
                 hidden_clash.add(path)
     clash = ((untracked | hidden_clash) & diff) - {""}
     if clash:
