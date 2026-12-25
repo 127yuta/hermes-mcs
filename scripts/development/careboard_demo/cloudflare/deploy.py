@@ -685,7 +685,9 @@ def notice(state, reason, env, api, *, tag=None, hold=None, current=False):
     nothing = {"action": "none"}
     if state in ("disabled", "frozen", "superseded", "needed", "checked") or state in ("noop", "healthy") and not current:
         return nothing
-    repo, run_id = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"]
+    repo, run_id = env.get("GITHUB_REPOSITORY"), env.get("GITHUB_RUN_ID")
+    if not repo or not run_id:
+        return nothing  # a run by hand has no execution to link and no one to notify
     link = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{run_id}"
     try:
         issue = read_issue(repo, api)
