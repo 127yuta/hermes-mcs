@@ -37,16 +37,17 @@ import re
 import sys
 
 if __package__:
-    from .ci_scope import is_doc_path
+    from .ci_scope import classify_macos, is_doc_path
 else:
-    from ci_scope import is_doc_path
+    from ci_scope import classify_macos, is_doc_path
 
 # The CI jobs main-protect requires. They must have run on the head and
 # succeeded: "skipped" or "neutral" also satisfy a required check on GitHub.
 REQUIRED_JOBS = ("lint-test", "hygiene", "standalone-sdk", "incident-gates",
                  "macos", "hermes-integration")
 # Jobs that carry the test evidence behind a gate job, when ci.yml has them.
-# pytest-macos may be skipped only for a change inside the CI docs set (see docs_set_only()).
+# pytest-macos may be skipped only for a change inside the CI docs set (see docs_set_only())
+# or one that ci_scope.py's macOS verdict skips (see macos_scope_skips()).
 EVIDENCE_JOBS = ("pytest-linux", "pytest-macos")
 ACTIONS_APP = "github-actions"
 # Branches written by an AI agent. claude/ is left out: project threads use it
@@ -157,6 +158,15 @@ def docs_set_only(files):
     return True
 
 
+def macos_scope_skips(files):
+    """True when ci/ci_scope.py skips pytest-macos for these changed files in a full-mode PR.
+
+    A rename counts both paths, matching the --no-renames diff ci_scope.py reads."""
+    changes = [(f.get("status"), path) for f in files
+               for path in (f["filename"], f.get("previous_filename")) if path]
+    return bool(changes) and classify_macos(changes, "full", ())[0] == "skip"
+
+
 def _patch_lines(f, sign):
     return [line[1:] for line in (f.get("patch") or "").splitlines()
             if line.startswith(sign) and not line.startswith(sign * 3)]
@@ -232,9 +242,9 @@ def evidence(check_runs, head_sha, files, *, full_ci=False):
             pending.append(name)
         elif run.get("conclusion") == "success":
             continue
-        elif (run.get("conclusion") == "skipped" and docs_set_only(files)
-              and not full_ci
-              and (job == "pytest-macos" or name in ("standalone-sdk", "hermes-integration"))):
+        elif (run.get("conclusion") == "skipped" and not full_ci
+              and (docs_set_only(files) and (job == "pytest-macos" or name in ("standalone-sdk", "hermes-integration"))
+                   or job == "pytest-macos" and macos_scope_skips(files))):
             continue
         else:
             problems.append(f"{name}: {run.get('conclusion')}")
