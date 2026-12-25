@@ -7,7 +7,6 @@ import homecare_devices
 import homecare_sessions
 import homecare_store
 import local_chat_homecare as hc
-import locked_command
 import mcs_account
 import mcs_requests
 import mcs_util
@@ -82,16 +81,13 @@ def _valid(body):
             and mcs_util.valid_text(body["reason"], settings_ops.REASON_MAX))
 
 
-def _apply(ledger, handler, body):
-    # run.lock precedes the staff write lock. Session refresh must join this transaction.
-    if not _site_db(handler.server):
-        return 403, "forbidden"
-    with closing(homecare_store.connect(handler.server.homecare, handler.server.homecare_registry.modules)) as db:
-        with homecare_store.transaction(db):
-            return _save(ledger, handler, body, db)
+def _checked_command(handler, body, db):
+    """The validated settings command of one operator change, or its fixed ``(status, code)`` error.
 
-
-def _save(ledger, handler, body, db):
+    The checks run inside the staff write transaction so a session refresh joins it. The command
+    itself is applied later by the command drain, which re-checks ``expected_config_hash`` then —
+    every other human-confirmed change of this workspace takes the same queue, so the save never
+    depends on how long the writer lock stays busy."""
     if not _current_admin(handler, db):
         return 403, "forbidden"
     cfg, approval, view = _state(db)
@@ -110,14 +106,7 @@ def _save(ledger, handler, body, db):
            "expected_config_hash": approval, "changes": changes}
     if mcs_requests.validate(req):
         return 400, "settings_invalid"
-    receipt = mcs_requests.apply_command(ledger, req)
-    if settings_ops.completed_receipt(receipt, cfg, None):
-        return 200, "applied"
-    if receipt.get("error") == "settings_changed":
-        return 409, "settings_changed"
-    if receipt.get("error") == "settings_invalid":
-        return 400, "settings_invalid"
-    return 503, "settings_unavailable"
+    return req
 
 
 def change(handler, query, body):
@@ -130,12 +119,20 @@ def change(handler, query, body):
     try:
         if not _site_db(handler.server):
             return handler._error(403, "forbidden")
-        result = locked_command.run_locked(lambda ledger: _apply(ledger, handler, body), wait_s=1)
+        with closing(homecare_store.connect(handler.server.homecare,
+                                            handler.server.homecare_registry.modules)) as db:
+            with homecare_store.transaction(db):
+                result = _checked_command(handler, body, db)
     except _UNAVAILABLE:
         return handler._error(503, "settings_unavailable")
-    if result is None:
-        return handler._error(503, "busy")
-    status, outcome = result
-    if status != 200:
-        return handler._error(status, outcome)
-    handler._json(200, {"outcome": outcome, "command_id": body["command_id"]})
+    if isinstance(result, tuple):
+        return handler._error(*result)
+    if getattr(handler.server, "command_inbox", None) is None:
+        return handler._error(503, "settings_unavailable")
+    try:
+        receipt = mcs_requests.enqueue(result, str(handler.server.command_inbox))
+    except (OSError, ValueError):
+        handler._audit("stamp", "stamp_operators", outcome="enqueue_failed")
+        return handler._error(503, "enqueue_failed")
+    handler._json(200, {"outcome": receipt["outcome"], "command_id": result["command_id"],
+                        "payload_hash": receipt["payload_hash"]})

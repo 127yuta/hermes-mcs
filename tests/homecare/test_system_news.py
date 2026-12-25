@@ -381,3 +381,85 @@ def test_changed_or_oversized_history_does_not_replace_the_offered_version(data,
         offer, past = answer["items"]
         assert status == 200 and offer["versions"][0]["summary"] == "合成の要約3。"
         assert past["versions"] == []
+
+
+def test_a_candidate_build_announces_the_newest_release_it_contains(db, data, monkeypatch):
+    """Agent-run upgrades apply fixed candidate commits instead of release tags: the newest notice
+    must not stall at the last release the tag lane applied."""
+    _admin, member, _other, _patient = _setup_tenant(db)
+    sha = "c" * 40
+    monkeypatch.setattr(local_chat_news, "_contained_release", lambda _checkout, s: "v1.5.2" if s == sha else None)
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 600}, {"tag": f"candidate:{sha}", "at": NOW - 60}])
+    assert local_chat_news.sync(db, _server(data), now=NOW) > 0
+    assert _titles(db, member) == ["v1.5.2 に更新しました"]
+    found = local_chat_news.items(data, now=NOW)["items"]
+    assert [(item["kind"], item["tag"], item.get("latest")) for item in found] == [
+        ("updated", "v1.5.2", True), ("updated", "v1.5.1", False)]
+    assert found[0]["since"] == "v1.5.1"
+    [versions, _rest] = list(local_chat_news._versions(found, data))[:2]
+    assert [version["version"] for version in versions] == ["1.5.2"]
+    assert _rest and [version["version"] for version in _rest] == ["1.5.1"]
+
+
+def test_no_notice_is_synthesized_when_the_candidate_contains_only_the_release_already_applied(db, data, monkeypatch):
+    _setup_tenant(db)
+    sha = "c" * 40
+    monkeypatch.setattr(local_chat_news, "_contained_release", lambda _checkout, s: "v1.5.1")
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 600}, {"tag": f"candidate:{sha}", "at": NOW - 60}])
+    found = local_chat_news.items(data, now=NOW)["items"]
+    assert [(item["kind"], item["tag"]) for item in found] == [("updated", "v1.5.1")]
+    assert found[0].get("latest") is True
+
+
+def test_an_unreadable_candidate_commit_synthesizes_nothing(db, data, monkeypatch):
+    _setup_tenant(db)
+    monkeypatch.setattr(local_chat_news, "_contained_release", lambda *_a: None)
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 600}, {"tag": "candidate:" + "c" * 40, "at": NOW - 60}])
+    found = local_chat_news.items(data, now=NOW)["items"]
+    assert [(item["kind"], item["tag"]) for item in found] == [("updated", "v1.5.1")]
+    assert found[0].get("latest") is True
+
+
+def test_a_release_row_newer_than_every_candidate_synthesizes_nothing(db, data, monkeypatch):
+    _setup_tenant(db)
+    monkeypatch.setattr(local_chat_news, "_contained_release", lambda *_a: "v1.5.2")
+    _journal(data, applied=[{"tag": "candidate:" + "c" * 40, "at": NOW - 600}, {"tag": "v1.5.1", "at": NOW - 60}])
+    found = local_chat_news.items(data, now=NOW)["items"]
+    assert [(item["kind"], item["tag"]) for item in found] == [("updated", "v1.5.1")]
+
+
+def test_contained_release_reads_the_newest_merged_release_tag(tmp_path):
+    """The git seam itself: synthetic tags in a throwaway repository, newest first."""
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin",
+           "GIT_AUTHOR_NAME": "s", "GIT_AUTHOR_EMAIL": "s@s", "GIT_COMMITTER_NAME": "s", "GIT_COMMITTER_EMAIL": "s@s"}
+    def git(*args):
+        subprocess.run(["/usr/bin/git", "-C", str(repo), *args], check=True, env=env,
+                       capture_output=True)
+    git("init", "-q")
+    (repo / "f").write_text("1")
+    git("add", "f")
+    git("commit", "-qm", "one")
+    git("tag", "v1.4.0")
+    git("tag", "-a", "v1.5.1", "-m", "annotated")
+    (repo / "f").write_text("2")
+    git("commit", "-qam", "two")
+    sha = subprocess.run(["/usr/bin/git", "-C", str(repo), "rev-parse", "HEAD"],
+                         check=True, env=env, capture_output=True, text=True).stdout.strip()
+    assert local_chat_news._contained_release(str(repo), sha) == "v1.5.1"
+    assert local_chat_news._contained_release(str(repo), "0" * 40) is None
+
+
+def test_the_synthesized_notice_rings_once_however_often_the_candidate_line_moves(db, data, monkeypatch):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    first, second = "c" * 40, "d" * 40
+    monkeypatch.setattr(local_chat_news, "_contained_release", lambda _checkout, _s: "v1.5.2")
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 600}, {"tag": f"candidate:{first}", "at": NOW - 60}])
+    assert local_chat_news.sync(db, _server(data), now=NOW) > 0
+    assert _titles(db, member) == ["v1.5.2 に更新しました"]
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 600}, {"tag": f"candidate:{first}", "at": NOW - 60},
+                            {"tag": f"candidate:{second}", "at": NOW - 10}])
+    assert local_chat_news.sync(db, _server(data), now=NOW) == 0
+    assert _titles(db, member) == ["v1.5.2 に更新しました"]

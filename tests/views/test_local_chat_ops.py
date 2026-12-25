@@ -358,11 +358,34 @@ def test_receipt_answer_is_scoped_to_its_project_and_logged_with_it(env):
     assert status == 400 and json.loads(raw)["error"] == "project_not_allowed"
 
 
-def test_receipt_endpoint_does_not_answer_project_less_operation_receipts(env):
+def test_projectless_operation_receipts_answer_only_an_office_wide_admin(env):
+    import homecare_sessions
+    import homecare_store
+
     path = _stored_receipt(env, "62345678-1234-4234-8234-123456789abc", {
         "outcome": "applied", "error": None, "project_id": None, "backup": "/synthetic/backup/path"})
+    # The office-wide admin who may launch a settings change or the daily closing reads its outcome,
+    # and the answer never carries the command's content beyond its outcome fields.
     status, raw = call(env.server, "GET", path, cookie=env.cookie)
-    assert status == 400 and b"synthetic/backup" not in raw
+    assert status == 200 and json.loads(raw)["receipt"]["outcome"] == "applied"
+    assert b"synthetic/backup" not in raw
+    # A non-admin staff member cannot.
+    db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
+    try:
+        db.execute("INSERT INTO staff(name,tailscale_login,admin,active,version,created_at,updated_at) "
+                   "VALUES('合成 一般職員','other@example.invalid',0,1,1,0,0)")
+        other_id = db.execute("SELECT staff_id FROM staff WHERE tailscale_login='other@example.invalid'").fetchone()[0]
+        token = homecare_sessions.issue_enrollment(db, staff_id=other_id)
+        other_cookie, _staff = homecare_sessions.redeem(
+            db, token, "other@example.invalid", registry=env.server.homecare_registry)
+    finally:
+        db.close()
+    status, raw = call(env.server, "GET", path, cookie=other_cookie, login="other@example.invalid")
+    assert status == 403 and json.loads(raw)["error"] == "forbidden" and b"synthetic/backup" not in raw
+    # A scope-restricted session cannot, even for an admin.
+    env.server.allowed = {2}
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 403 and json.loads(raw)["error"] == "forbidden"
 
 
 @pytest.mark.parametrize("body", [

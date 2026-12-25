@@ -374,7 +374,7 @@ def server(tmp_path):
     homecare_store.connect(path, REGISTRY.modules).close()
     return SimpleNamespace(server_port=8765, token="synthetic-capability", csrf="synthetic-csrf", snapshot="unused",
                            allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None,
-                           tailnet_host=None, cmd_int=None, denials=chat.DenialRecords())
+                           tailnet_host=None, cmd_int=None, denials=chat.DenialRecords(), mark_activity=lambda: None)
 
 
 def _post(server, body, op):

@@ -152,7 +152,16 @@ def read_regular_nofollow(path, limit: int, error, *,
 def open_lock_file(path, *, dir_fd: int | None = None) -> int:
     """Open an owned regular lock leaf without following links or waiting on a FIFO."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    fd = os.open(path, flags, 0o600, **({} if dir_fd is None else {"dir_fd": dir_fd}))
+    kwargs = {} if dir_fd is None else {"dir_fd": dir_fd}
+    for attempt in range(4):
+        try:
+            fd = os.open(path, flags, 0o600, **kwargs)
+            break
+        except FileNotFoundError:
+            # On macOS a concurrent first creation of the same leaf can answer ENOENT
+            # although O_CREAT is set; the leaf is there by the next attempt.
+            if attempt == 3:
+                raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "lock_file_not_regular")

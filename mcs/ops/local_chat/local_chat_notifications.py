@@ -539,6 +539,50 @@ def _data_dir(server):
     return None
 
 
+# Guidance for the room's paired failure kind, without any patient or room content:
+# notifications can be mirrored outside the machine, so the texts never name anyone.
+_AUTO_ARCHIVE_GUIDANCE = {
+    "forbidden": "MCSが部屋から外された可能性があります。引き続き支援する場合は、MCSのアカウントを部屋に再招待してください。",
+    "http_error": "部屋が削除された可能性があります。引き続き支援する場合は、部屋を再作成し利用者との紐付けをやり直してください。",
+}
+_AUTO_ARCHIVE_UNKNOWN = "参加状況を確認してください。"
+
+
+def _auto_archive_alerts(live_db):
+    """One alert per room the collector auto-archived after its review hold expired.
+
+    The event rows stay in the ledger and the per-event dedupe key announces each exactly once,
+    so a room restored and archived again is announced again while a re-read row stays silent.
+    Rows that fail to parse are skipped: a later poll tries them again."""
+    import artifact_content
+    rows = live_db.execute(
+        "SELECT content FROM artifacts WHERE kind='frontier_auto_archive_v1' "
+        "ORDER BY artifact_id DESC LIMIT 100").fetchall()
+    alerts = []
+    for row in rows:
+        try:
+            event = json.loads(artifact_content.json_text(row["content"]))
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        pid, at, reason = event.get("project_id"), event.get("at"), event.get("reason")
+        if not (type(pid) is int and pid > 0 and type(at) in (int, float) and at > 0
+                and (reason is None or reason in _AUTO_ARCHIVE_GUIDANCE)):
+            continue
+        guidance = _AUTO_ARCHIVE_GUIDANCE.get(reason, _AUTO_ARCHIVE_UNKNOWN)
+        alerts.append({
+            "code": "frontier_auto_archived",
+            "severity": "important",
+            "dedupe_key": f"sysalert:frontier_auto_archived:{pid}:{at}",
+            "title": "【システム】一覧にない部屋をアーカイブしました",
+            "summary": (f"長期間MCSの一覧に戻らなかった部屋をアーカイブしました。{guidance}"
+                        "蓄積済みのデータは残っており、対象の利用者はケアボードで「アーカイブ」として表示されています。"
+                        "部屋が一覧に復帰すれば自動的にアーカイブは解除され、収集が再開します。"),
+        })
+    return alerts
+
+
 def collect_system_alerts(server, *, now=None):
     """Inspect health.json, local_chat_status.json and notification_holds for admin operational alerts."""
     alerts = []
@@ -616,6 +660,13 @@ def collect_system_alerts(server, *, now=None):
             except (OSError, sqlite3.Error, ValueError, RecursionError):
                 held_items, more = [], False
                 holds_unreadable = True
+            # A failed read here loses only this poll's archive alerts; the events stay
+            # recorded in the ledger and the next poll announces them. It is never the
+            # holds check failing, so it must not raise the unreadable-holds alert.
+            try:
+                alerts.extend(_auto_archive_alerts(live_db))
+            except (OSError, sqlite3.Error, ValueError, RecursionError):
+                pass
             finally:
                 sql_deadline.release(live_db)
                 live_db.close()

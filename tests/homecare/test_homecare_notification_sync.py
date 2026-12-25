@@ -660,3 +660,79 @@ def test_request_repeat_emit_rechecks_recipients(db):
     reached = db.execute(
         "SELECT recipient_staff_id FROM staff_notifications WHERE notification_id=?", (created[0],)).fetchone()
     assert reached["recipient_staff_id"] == s3
+
+
+def _archive_event_ledger(tmp_path, events):
+    """A live ledger holding synthetic auto-archive event rows."""
+    import ledger
+    live = tmp_path / "data" / "ledger.db"
+    live.parent.mkdir(exist_ok=True)
+    store = ledger.Ledger(str(live))
+    for event in events:
+        store.artifact_add("frontier_auto_archive_v1", json.dumps(event, separators=(",", ":")),
+                           project_id=event["project_id"])
+    store.close()
+    return live
+
+
+def test_auto_archive_events_become_per_room_alerts_with_the_failure_guidance(db, tmp_path):
+    """A room the collector auto-archived is announced once per archive event, with guidance
+    that tells a removal (403) apart from the room's deletion (404) — and names nobody."""
+    import local_chat_notifications
+
+    s1, s2, _s3, _p1 = _setup_tenant(db)
+    data_dir = tmp_path / "data"
+    live = _archive_event_ledger(tmp_path, [
+        {"project_id": 101, "at": 1_800_000_000.0, "reason": "forbidden"},
+        {"project_id": 102, "at": 1_800_000_100.0, "reason": "http_error"},
+        {"project_id": 103, "at": 1_800_000_200.0, "reason": None},
+    ])
+    server = SimpleNamespace(live_ledger=str(live), homecare=data_dir / "homecare.db",
+                             status_path=data_dir / "local_chat_status.json")
+    alerts = local_chat_notifications.collect_system_alerts(server)
+    mine = [alert for alert in alerts if alert["code"] == "frontier_auto_archived"]
+    assert len(mine) == 3
+    by_key = {alert["dedupe_key"]: alert for alert in mine}
+    assert by_key["sysalert:frontier_auto_archived:101:1800000000.0"]["summary"].find("再招待") >= 0
+    assert by_key["sysalert:frontier_auto_archived:102:1800000100.0"]["summary"].find("再作成") >= 0
+    assert by_key["sysalert:frontier_auto_archived:103:1800000200.0"]["summary"].find("参加状況") >= 0
+    for alert in mine:
+        assert "合成" not in json.dumps(alert, ensure_ascii=False)
+    now = 1_800_001_000.0
+    assert local_chat_notifications.sync_system_alerts(db, server, now=now) == 3
+    # a poll re-reading the same rows announces nothing again; only admins are told
+    assert local_chat_notifications.sync_system_alerts(db, server, now=now + 60) == 0
+    assert len(homecare_notifications.listing(db, actor=s1, category="system_alert")["items"]) == 3
+    assert homecare_notifications.listing(db, actor=s2, category="system_alert")["items"] == []
+
+
+def test_a_restored_room_archived_again_is_announced_again(db, tmp_path):
+    """The dedupe key carries the event's tick time, so a second archive cycle of the same
+    room is a new alert, while malformed rows are skipped without breaking the rest."""
+    import local_chat_notifications
+
+    _setup_tenant(db)
+    data_dir = tmp_path / "data"
+    live = _archive_event_ledger(tmp_path, [
+        {"project_id": 101, "at": 1_800_000_000.0, "reason": "forbidden"},
+        {"project_id": 101, "at": 1_800_100_000.0, "reason": "forbidden"},
+        {"project_id": "bad", "at": 1_800_100_100.0, "reason": "forbidden"},
+    ])
+    server = SimpleNamespace(live_ledger=str(live), homecare=data_dir / "homecare.db",
+                             status_path=data_dir / "local_chat_status.json")
+    now = 1_800_200_000.0
+    assert local_chat_notifications.sync_system_alerts(db, server, now=now) == 2
+    keys = sorted(row["dedupe_key"] for row in db.execute(
+        "SELECT dedupe_key FROM staff_notifications WHERE category='system_alert'"))
+    assert keys == ["sysalert:frontier_auto_archived:101:1800000000.0",
+                    "sysalert:frontier_auto_archived:101:1800100000.0"]
+
+
+def test_no_archive_alerts_before_or_without_the_live_ledger(db, tmp_path):
+    import local_chat_notifications
+
+    _setup_tenant(db)
+    data_dir = tmp_path / "data"
+    server = SimpleNamespace(live_ledger=None, homecare=data_dir / "homecare.db",
+                             status_path=data_dir / "local_chat_status.json")
+    assert local_chat_notifications.collect_system_alerts(server) == []

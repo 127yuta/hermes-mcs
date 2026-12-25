@@ -118,8 +118,9 @@ export async function measureBrowser(values) {
           profile.close();
         }
       }
-      assert(server.entries.every(entry => entry.outcome === "completed" && entry.method === "GET" && entry.name),
-        "unexpected HTTP request or incomplete response");
+      const bad = server.entries.filter(entry => !(entry.outcome === "completed" && entry.method === "GET" && entry.name));
+      assert(bad.length === 0, "unexpected HTTP request or incomplete response: " +
+        JSON.stringify(bad.map(({name, method, status, outcome, role}) => ({name, method, status, outcome, role}))));
     } finally {
       await server.close();
     }
