@@ -180,6 +180,59 @@ def test_context_pass_rejects_any_other_quality_detail(detail):
     assert record == {"status": "source_changed", "done": 0, "quality_detail": "unclassified"}
 
 
+def test_context_empty_scan_delay_backs_off_only_after_consecutive_uninterrupted_empty_scans():
+    empty = {"done": 0, "reason": "patient_context_waiting", "covered": False, "scan_interrupts": 0}
+    # First empty scan keeps the existing retry delay.
+    assert cloud_backlog_codes._context_empty_scan_delay(empty, 90.0, consecutive_empty=0) == (5, 1)
+    # Consecutive empty scans back off up to min(120, pass_s).
+    assert cloud_backlog_codes._context_empty_scan_delay(empty, 90.0, consecutive_empty=1) == (90.0, 2)
+    assert cloud_backlog_codes._context_empty_scan_delay(empty, 250.0, consecutive_empty=2) == (120.0, 3)
+    # Suspended paid unit, done, scan_interrupts, work_ms, or cloud_capacity reset the streak.
+    assert cloud_backlog_codes._context_empty_scan_delay(
+        empty, 90.0, has_completed=True, consecutive_empty=3) == (5, 0)
+    assert cloud_backlog_codes._context_empty_scan_delay(
+        {"done": 1}, 90.0, consecutive_empty=3) == (1, 0)
+    assert cloud_backlog_codes._context_empty_scan_delay(
+        {**empty, "scan_interrupts": 1}, 90.0, consecutive_empty=3) == (60, 0)
+    assert cloud_backlog_codes._context_empty_scan_delay(
+        {**empty, "cloud_refusal": "cloud_capacity"}, 90.0, consecutive_empty=3) == (5, 0)
+    assert cloud_backlog_codes._context_empty_scan_delay(
+        {**empty, "quality_detail": "cloud_capacity"}, 90.0, consecutive_empty=3) == (5, 0)
+
+
+def test_context_worker_sleep_slices_exit_on_memory_or_mode_change(runtime, real_cloud, monkeypatch, tmp_path):
+    ledger, clock, _ = runtime
+    cfg, _ = real_cloud
+    sleeps = []
+    mem_ok = [True]
+    passes = [0]
+
+    def fake_refresh(_ledger, _initial, cloud_worker=False, record_status_enabled=True):
+        passes[0] += 1
+        clock.mono += 90.0
+        return {"status": "deferred", "done": 0, "reason": "patient_context_waiting",
+                "covered": False, "scan_interrupts": 0}
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock.mono += seconds
+        if len(sleeps) >= 3:
+            mem_ok[0] = False
+
+    monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(resident, "_background_context_refresh", fake_refresh)
+    monkeypatch.setattr(resident, "_context_memory_available", lambda: mem_ok[0])
+    monkeypatch.setattr(cloud_backlog, "_event", lambda *a, **k: None)
+    monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: True)
+    monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(monotonic=lambda: clock.mono, sleep=fake_sleep))
+    initial = writer_lock.updater_state()
+    cloud_backlog._context_worker(ledger, initial, 0)
+    assert passes[0] == 2
+    # Pass 1 slept 5s; pass 2 entered 90s backoff in 10s slices and exited early once memory dropped.
+    assert sleeps == [5, 10.0, 10.0]
+
+
 def test_context_pass_omits_an_absent_quality_detail():
     for result in ({"status": "deferred", "reason": "source_quality_pending"},
                    {"status": "deferred", "reason": "source_quality_pending", "quality_detail": None}):

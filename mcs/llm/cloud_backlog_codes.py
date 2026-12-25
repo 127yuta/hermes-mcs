@@ -424,3 +424,30 @@ def _context_retry_delay(result):
         # cloud budget, every reached patient served by the other worker role, or nothing due.
         return 60
     return 5
+
+
+def _context_empty_scan_delay(result, pass_s, *, has_completed=False, consecutive_empty=0):
+    """Pacing for the cloud context child after consecutive empty, uninterrupted scans.
+
+    Returns ``(delay_s, next_consecutive_empty)``. Keeps ``_context_retry_delay`` unchanged for
+    local lanes and single passes, while backing off up to 120s (capped at the pass duration) once
+    consecutive passes find no startable work and hold no suspended paid unit."""
+    base_delay = _context_retry_delay(result)
+    reason = result.get("reason")
+    empty_scan = (
+        not result.get("done")
+        and not has_completed
+        and reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_nothing_due")
+        and not result.get("scan_interrupts")
+        and not result.get("work_ms")
+        and not result.get("save_ms")
+        and result.get("cloud_refusal") != "cloud_capacity"
+        and result.get("quality_detail") != "cloud_capacity"
+    )
+    if not empty_scan:
+        return base_delay, 0
+    streak = consecutive_empty + 1
+    if streak < 2:
+        return base_delay, streak
+    bounded = min(120.0, max(0.0, float(pass_s)))
+    return max(base_delay, bounded), streak
