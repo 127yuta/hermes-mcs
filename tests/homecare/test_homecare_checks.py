@@ -597,7 +597,7 @@ def test_daily_target_count_includes_other_patients_when_scoped(db, world):
 
 
 def test_run_batch_prefetch_keeps_core_query_count_bounded(db, world):
-    from homecare_registry import Registry
+    from homecare_modules import Registry
 
     actor, first = world
     core_only = Registry([], bundled=homecare_catalog.AVAILABLE.values())
