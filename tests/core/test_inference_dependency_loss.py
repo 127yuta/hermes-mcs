@@ -1333,3 +1333,95 @@ def test_an_unencodable_source_value_raises_unbindable_source(store, column, une
         with pytest.raises(loss.UnbindableSource) as raised:
             read()
         assert isinstance(raised.value, TypeError) and isinstance(raised.value, ValueError)
+
+
+def _add_proofs(store, pid, count):
+    """Store loss proofs whose message order is the reverse of their artifact order, one without a message."""
+    days = []
+    for index in range(count):
+        mid, day = 900 - index, f'2026-08-{index + 1:02d}'
+        origin = {'message_id': mid, 'revision': 1, 'binding': payload_hash(['binding', index]),
+                  'content_hash': payload_hash(['content', index])}
+        entity, axis = payload_hash(['entity', index]), 'use_state'
+        store.artifact_add(
+            loss.KIND, json.dumps({'schema': loss.SCHEMA, 'project_id': pid, 'origin': origin, 'gap': False,
+                                   'entity': entity, 'axis': axis, 'day': day}),
+            project_id=pid, message_id=None if index == count // 2 else mid,
+            meta={'schema': loss.SCHEMA,
+                  'identity': loss._digest([loss.SCHEMA, pid, origin, entity, axis, False, False])})
+        days.append(day)
+    return days
+
+
+def _add_unrelated(store):
+    """Spread other kinds over several patients so ANALYZE sees selective kind and patient columns."""
+    with store.db:
+        for pid in range(1, 6):
+            store.db.executemany("INSERT INTO artifacts(kind,project_id,content,meta) VALUES(?,?,'{}','{}')",
+                                 [(f'unrelated_{index % 30}', pid) for index in range(300)])
+
+
+def _read_with_plans(store, pid):
+    """Return the read result and the plan of each query that reads the artifacts table by patient."""
+    statements = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        proof = loss.read(store.db, pid)
+    finally:
+        store.db.set_trace_callback(None)
+    plans = {sql: ' '.join(row[3] for row in store.db.execute('EXPLAIN QUERY PLAN ' + sql))
+             for sql in statements if 'FROM artifacts' in sql and 'project_id=' in sql}
+    return proof, plans
+
+
+def _reads_every_artifact(plan):
+    # "SCAN p" is the one-row patients table; a and n are the artifacts aliases.
+    return any(step in plan for step in ('idx_artifacts_project', 'SCAN artifacts', 'SCAN a', 'SCAN n'))
+
+
+@pytest.mark.parametrize('with_analyze', [False, True])
+@pytest.mark.parametrize('count', [0, 1, 7])
+def test_read_finds_proofs_by_kind_in_artifact_order(store, with_analyze, count):
+    """A patient's unrelated artifacts are not scanned, and the proof order feeding the signature is kept."""
+    for mid in range(894, 901):
+        save(store, mid, '完全合成の投稿です。')
+    _add_unrelated(store)
+    days = _add_proofs(store, 1, count)
+    _add_unrelated(store)
+    if with_analyze:
+        store.db.execute('ANALYZE')
+    assert bool(store.db.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone()) is with_analyze
+
+    proof, plans = _read_with_plans(store, 1)
+    assert any(sql.startswith('SELECT content,meta FROM artifacts') for sql in plans)
+    assert any('JOIN patients' in sql for sql in plans)
+    assert not [plan for plan in plans.values() if _reads_every_artifact(plan)]
+
+    in_order = store.db.execute('SELECT meta FROM artifacts NOT INDEXED WHERE kind=? AND project_id=1 '
+                                'ORDER BY artifact_id', (loss.KIND,)).fetchall()
+    assert [item['day'] for item in proof['losses']] == days
+    assert proof['signature'] == loss._digest([json.loads(row[0])['identity'] for row in in_order])
+    assert proof['complete'] and proof['gaps'] == 0
+
+
+@pytest.mark.parametrize('with_analyze', [False, True])
+@pytest.mark.parametrize('versions', [1, 4])
+def test_read_lists_superseded_karte_versions_in_artifact_order(store, with_analyze, versions):
+    """Every version but the newest of the current karte needs an audit; other kartes do not count."""
+    with store.db:
+        store.db.execute('UPDATE patients SET karte_id=101 WHERE project_id=1')
+    for mid in range(900, 900 + versions):
+        save(store, mid, '完全合成の投稿です。')
+    _add_unrelated(store)
+    ids = [store.artifact_add('karte_summary', json.dumps({'comment': f'合成の版{index}'}, ensure_ascii=False),
+                              project_id=1, message_id=900 + versions - 1 - index,
+                              meta={'karte_id': 101}) for index in range(versions)]
+    store.artifact_add('karte_summary', json.dumps({'comment': '別のカルテ'}, ensure_ascii=False),
+                       project_id=1, meta={'karte_id': 102})
+    if with_analyze:
+        store.db.execute('ANALYZE')
+
+    proof, plans = _read_with_plans(store, 1)
+    assert not [plan for plan in plans.values() if _reads_every_artifact(plan)]
+    assert proof['blocked_sources'] == [] and proof['gaps'] == versions - 1
+    assert proof['signature'] == loss._digest([['uncaptured_karte', identity] for identity in ids[:-1]])

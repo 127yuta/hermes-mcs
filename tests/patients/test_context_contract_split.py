@@ -80,7 +80,8 @@ REVIEWED = {
     # scan input stays unchanged (test_daily_amount_preserves_the_published_ocr_scan_input).
     # Medication action binding also runs only on clinical rows. The shared
     # state-day order and the overview selection inputs have not changed.
-    'summary': {1: '149b41cc5c5f85b11198fbd03bf4802efb6ae996b89ef15b5e466c26633725c7'},
+    # The dependency-loss read only steers SQLite to another index: same rows in artifact order.
+    'summary': {1: 'f190aabb815ac1b910972ce9b46662570568e69a61b68cd887e0f2b115a49ed8'},
 }
 
 
