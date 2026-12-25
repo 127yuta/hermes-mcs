@@ -195,7 +195,7 @@ def _add_cloud_attempt_tx(db, r, state: str, **binding):
                    (CLOUD_ATTEMPT_KIND, r["project_id"], r["message_id"], content, time.time()))
 
 
-_WITHDRAWN_ATTEMPT_SCAN_KEY = "_withdrawn_attempt_checked_at"
+_withdrawn_attempt_scan_key = "_withdrawn_attempt_checked_at"
 
 
 def _record_cloud_attempt_tx(ledger, r, reservation) -> int:
@@ -232,7 +232,7 @@ def _record_cloud_attempt_tx(ledger, r, reservation) -> int:
         raise refused
     written = db.total_changes - before
     if written:
-        ledger.__dict__.pop(_WITHDRAWN_ATTEMPT_SCAN_KEY, None)
+        ledger.__dict__.pop(_withdrawn_attempt_scan_key, None)
     return written
 
 
