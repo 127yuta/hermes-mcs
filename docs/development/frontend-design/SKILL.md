@@ -1,6 +1,6 @@
 ---
 name: hermes-frontend-design
-description: ケアボードのフロントエンドページ新規作成・変更時に、事前の現行設計確認、統一トークン、実ブラウザー比較、修正と再検証を適用する。
+description: まちそいのフロントエンドページ新規作成・変更時に、事前の現行設計確認、統一トークン、実ブラウザー比較、修正と再検証を適用する。
 ---
 
 # Frontend design and visual QA

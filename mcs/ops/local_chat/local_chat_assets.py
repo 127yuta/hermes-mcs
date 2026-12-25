@@ -1,4 +1,4 @@
-"""ケアボードの静的ファイルを認証後に少ない接続で配信する。"""
+"""まちそいの静的ファイルを認証後に少ない接続で配信する。"""
 from functools import cache
 import gzip
 import hashlib

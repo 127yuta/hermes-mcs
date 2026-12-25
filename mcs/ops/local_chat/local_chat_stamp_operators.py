@@ -1,4 +1,4 @@
-"""管理者がケアボードのスタンプ操作者だけを確認し、職員ごとに変更する。"""
+"""管理者がまちそいのスタンプ操作者だけを確認し、職員ごとに変更する。"""
 from contextlib import closing
 from pathlib import Path
 import sqlite3
