@@ -8,7 +8,12 @@ import self_identity
 import signal_store
 from addressee import addressed_to_us
 from message_metadata import mentions_own_station, mentions_self
-from message_observations import get_message_metadata
+from message_observations import (
+    capture_page,
+    decode_metadata,
+    get_message_metadata,
+    response_observation,
+)
 from snapshot_access import table_exists
 from stamp_format import others_reaction_count
 
@@ -170,10 +175,25 @@ def recent_posts(db, until, ok, where="", params=(), days=OWN_POST_DAYS):
         (until - days * DAY_S, until, *params)) if ok(r["project_id"])]
 
 
-def response_state(db, row, self_id, as_of):
+def _capture_metadata(db, message_ids) -> dict:
+    """Batch-read capture metadata in SQLite-safe chunks (<=900 IDs per query)."""
+    ids = list(dict.fromkeys(message_ids))
+    if not ids:
+        return {}
+    out = {}
+    for offset in range(0, len(ids), 900):
+        out.update(capture_page(db, ids[offset:offset + 900]))
+    return out
+
+
+def response_state(db, row, self_id, as_of, *, meta=None):
     """Response observation facts for one post: (self replied, self reaction, state token)."""
-    meta = get_message_metadata(db, row["message_id"], as_of=as_of)
-    observed = meta["response_observation"]
+    if meta is None:
+        meta = get_message_metadata(db, row["message_id"], as_of=as_of, self_id=self_id)
+        observed = meta["response_observation"]
+    else:
+        observed = response_observation(
+            db, row["message_id"], meta, as_of=as_of, self_id=self_id)
     replied = observed["reply"]["state"] == "observed"
     stamp_state = observed["self_reaction"]["state"]
     mine = (bool(observed["self_reaction"]["types"])
@@ -192,10 +212,11 @@ def own_unreacted_rows(db, until, ok, self_id):
     if self_id is None:
         return {"rows": [], "unfetched": 0, "invalid": 0, "self_id_missing": True}
     rows, unfetched, invalid = [], 0, 0
-    for r in recent_posts(db, until, ok, "AND m.parent_id IS NULL"):
-        if self_identity.normalize_sender_id(r["sender_id"]) != self_id:
-            continue
-        meta = get_message_metadata(db, r["message_id"])
+    targets = [r for r in recent_posts(db, until, ok, "AND m.parent_id IS NULL")
+               if self_identity.normalize_sender_id(r["sender_id"]) == self_id]
+    meta_by_mid = _capture_metadata(db, [r["message_id"] for r in targets])
+    for r in targets:
+        meta = meta_by_mid[r["message_id"]]
         others = others_reaction_count(meta)
         if others is None:
             invalid += meta["reactions_status"] == "invalid"
@@ -217,6 +238,7 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
     if signals_on:
         if latest is UNREAD:
             latest = signal_store.latest_signal_states(db)
+        signal_msgs = []
         for c in latest.values():
             mids = ((c.get("evidence") or {}).get("message_ids") or []) if c else []
             if not (c and c["state"] == "open" and ok(c["project_id"])
@@ -229,8 +251,15 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
                     and until - OWN_POST_DAYS * DAY_S <= msg["posted_at_ts"] < until):
                 continue
             signal_mids.add(msg["message_id"])
-            state = response_state(db, msg, self_id, until)[2] if self_id else ("reply_unknown", "reaction_missing")
-            rows.append({"project_id": c["project_id"], "message_id": msg["message_id"],
+            signal_msgs.append((c["project_id"], msg))
+        signal_meta = (
+            _capture_metadata(db, [m["message_id"] for _, m in signal_msgs])
+            if signal_msgs and self_id else {}
+        )
+        for pid, msg in signal_msgs:
+            state = (response_state(db, msg, self_id, until, meta=signal_meta[msg["message_id"]])[2]
+                     if self_id else ("reply_unknown", "reaction_missing"))
+            rows.append({"project_id": pid, "message_id": msg["message_id"],
                          "kind": "signal", "state": state, "posted_at_ts": msg["posted_at_ts"]})
     unknown, station_own, station_other, scanned = 0, 0, 0, 0
     own_users = self_identity.own_sender_ids(db)
@@ -238,10 +267,12 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
     if self_id is not None or own_users or station_ids:
         candidates = recent_posts(db, until, ok, "")
         scanned = len(candidates)
-        for r in candidates:
-            if self_id is not None and self_identity.normalize_sender_id(r["sender_id"]) == self_id:
-                continue
-            meta = get_message_metadata(db, r["message_id"])
+        targets = [r for r in candidates
+                   if not (self_id is not None
+                           and self_identity.normalize_sender_id(r["sender_id"]) == self_id)]
+        meta_by_mid = _capture_metadata(db, [r["message_id"] for r in targets])
+        for r in targets:
+            meta = meta_by_mid[r["message_id"]]
             hit = addressed_to_us(
                 db, r["message_id"], metadata=meta, self_id=self_id,
                 own_user_ids=own_users, station_ids=station_ids)
@@ -257,7 +288,7 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
                 station_other += 1
             if not hit or r["message_id"] in signal_mids:
                 continue
-            replied, mine, state = response_state(db, r, self_id, until)
+            replied, mine, state = response_state(db, r, self_id, until, meta=meta)
             if not replied and not mine:
                 if own_station_hit is True:
                     addressed_kind = "station"
@@ -300,7 +331,8 @@ def self_reaction_counts(db, since, until, keep=None) -> tuple:
     if not table_exists(db, "message_metadata"):
         return 0, {}
     rows = db.execute(
-        "SELECT x.message_id,m.project_id FROM message_metadata x "
+        "SELECT x.message_id,m.project_id,x.content,x.checked_at,x.last_error "
+        "FROM message_metadata x "
         "JOIN messages m ON m.message_id=x.message_id "
         "JOIN patients p ON p.project_id=m.project_id "
         "WHERE x.source='capture' AND json_valid(x.content) "
@@ -312,7 +344,7 @@ def self_reaction_counts(db, since, until, keep=None) -> tuple:
     for row in rows:
         if keep is not None and row["project_id"] not in keep:
             continue
-        meta = get_message_metadata(db, row[0])
+        meta = decode_metadata((row["content"], row["checked_at"], row["last_error"]))
         types = {r["type"] for r in meta["reactions"] or [] if r["self_reacted"]}
         if not types:
             continue
