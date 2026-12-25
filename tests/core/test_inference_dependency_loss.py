@@ -1394,7 +1394,7 @@ def test_read_finds_proofs_by_kind_in_artifact_order(store, with_analyze, count)
 
     proof, plans = _read_with_plans(store, 1)
     assert any(sql.startswith('SELECT content,meta FROM artifacts') for sql in plans)
-    assert any('MAX(+n.artifact_id)' in sql for sql in plans)
+    assert any('JOIN patients' in sql for sql in plans)
     assert not [plan for plan in plans.values() if _reads_every_artifact(plan)]
 
     in_order = store.db.execute('SELECT meta FROM artifacts NOT INDEXED WHERE kind=? AND project_id=1 '
