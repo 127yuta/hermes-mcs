@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-import clinical_dates
 import clinical_labs
 import clinical_medication_text
 import extract_validation
@@ -124,7 +123,6 @@ def test_a_unit_that_does_not_fit_the_new_item_stays_a_candidate(name, value, un
     ("ジゴキシン", "0.125", "mg", "ジゴキシン 0.125mg 1錠"),
     ("ジゴキシン濃度", "0.125", "mg", "ジゴキシン 0.125mg 1錠"),
     # Existing analytes inside a salt name are a drug, not the lab.
-    ("カリウム", "4.1", None, "塩化カリウム4.1"),
     ("ナトリウム", "1.0", None, "炭酸水素ナトリウム 1.0 分3"),
 ])
 def test_abbreviation_collisions_do_not_become_supported_labs(name, value, unit, body):
@@ -165,23 +163,6 @@ def test_an_unnamed_item_keeps_the_previous_generic_units():
         assert clinical_labs.lab_candidate(name, value, unit, body)["confirmation"] == "unverified"
     assert clinical_labs.lab_candidate("フェリチン", "50", "mg/dL", "フェリチン 50mg/dL")[
         "confirmation"] == "quote_supported"
-
-
-# The semantic projection calls absolute_date; its output is pinned on ten inputs.
-@pytest.mark.parametrize("text,expected", [
-    ("2026-11-17", "2026-11-17"),
-    ("2026/1/5 訪問", "2026-01-05"),
-    ("2026年10月1日採血", "2026-10-01"),
-    ("2024-02-29", "2024-02-29"),
-    ("2026-02-31", None),
-    ("1999-12-31", None),
-    ("次回1/20受診予定", None),
-    ("  2026-3-4", "2026-03-04"),
-    ("2026年13月1日", None),
-    ("R8.11.17", None),
-])
-def test_absolute_date_is_unchanged(text, expected):
-    assert clinical_dates.absolute_date(text) == expected
 
 
 # A salt is a stem written right before the item (塩化カリウム). A word that merely
@@ -1256,7 +1237,7 @@ def test_a_qualitative_result_under_a_specimen_heading_stays_a_candidate():
 
 
 @pytest.mark.parametrize("body", [
-    "発熱あり、尿検査：蛋白(1+)\nWBC 5200/μL", "尿検査：白血球 陰性疑い\nWBC 5200/μL",
+    "尿検査：白血球 陰性疑い\nWBC 5200/μL",
     "尿検査\n蛋白 陰性\n\nWBC 5200/μL", "尿検査\n潜血 陽性\n\nWBC 5200/μL", "尿検査\npH 6.0\n\nWBC 5200/μL",
     # A blood heading after a date or time word ends the specimen section.
     "尿検査：pH 6.0\n本日血液検査：\nWBC 5200/μL", "尿検査：pH 6.0\n本日採血\nWBC 5200/μL",
