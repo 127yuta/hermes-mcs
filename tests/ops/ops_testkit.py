@@ -145,7 +145,14 @@ def _tagged_remotes():
     bare = root / "remote.git"
     work = root / "remote-work"
     work.mkdir()
+    # Detached Git maintenance would leave lock files coming and going while
+    # _make_repo copies this template; keep it off in both repositories.
+    quiet = ("maintenance.auto=false", "gc.auto=0", "receive.autogc=false")
     _git(work, "init", "-q", "-b", "main")
+    _git(work, "init", "-q", "--bare", "-b", "main", str(bare))
+    for repo in (work, bare):
+        for setting in quiet:
+            _git(repo, "config", *setting.split("=", 1))
     _git(work, "config", "user.email", "t@t")
     _git(work, "config", "user.name", "t")
     (work / "f.txt").write_text("one")
@@ -155,7 +162,6 @@ def _tagged_remotes():
     (work / "f.txt").write_text("two")
     _git(work, "commit", "-qam", "c2")
     _git(work, "tag", "-a", "v1.1.0", "-m", "release")   # annotated
-    _git(work, "init", "-q", "--bare", "-b", "main", str(bare))
     _git(work, "push", "-q", str(bare), "main",
          "v1.0.0", "v1.1.0")
 
