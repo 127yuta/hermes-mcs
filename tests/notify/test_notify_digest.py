@@ -953,3 +953,94 @@ def test_restricted_care_board_digest_never_counts_other_ledger_patients(led, mo
     text = _notice_text(led, result["parts"])
     assert "台帳のお知らせ" not in text
     assert "未確認OCR失敗（全体）: 3件" in text
+
+
+def test_digest_build_computes_urgent_once_and_matches_standalone_snapshot(led, monkeypatch):
+    import followup_queue
+    import notify_morning_brief
+
+    _patient(led, 1, name="患者A")
+    _patient(led, 2, name="患者B")
+    _patient(led, 3, name="患者C", archived=1)
+    led.db.execute(
+        "INSERT INTO requests(project_id,source_message_id,source_hash,title,assignee,"
+        "due_date,status,revision,created_at,updated_at) "
+        "VALUES(1,100,?,'依頼','合成 担当','2026-10-01','open',1,0,0)", ("1" * 64,))
+    _seen(led, 100, T - 3600, pid=1, body="本人が急変。至急連絡してください。")
+    _seen(led, 101, T - 1800, pid=1, body="通常の経過")
+    _seen(led, 102, T - 1200, pid=2, body="通常の経過")
+    _seen(led, 103, T - 600, pid=3, body="本人が急変。至急連絡してください。")
+    for pid, mid in ((1, 100), (3, 103)):
+        led.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES('extract_v1',?,?,?,'rules',?,?)",
+            (pid, mid, json.dumps({"urgency": "high", "urgency_evidence": ["本人が急変"]}),
+             json.dumps({VERSION_KEY: CURRENT_VERSION, "hash": f"{mid:064x}"}), T))
+    led.db.commit()
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (None, "missing"))
+
+    orig_urgency = clinical_urgency.message_urgency
+    orig_new_rows = followup_queue.new_message_rows
+    counts = {"urgency": 0, "new_rows": 0}
+
+    def counted_urgency(*args, **kwargs):
+        counts["urgency"] += 1
+        return orig_urgency(*args, **kwargs)
+
+    def counted_new_rows(*args, **kwargs):
+        counts["new_rows"] += 1
+        return orig_new_rows(*args, **kwargs)
+
+    monkeypatch.setattr(clinical_urgency, "message_urgency", counted_urgency)
+    monkeypatch.setattr(followup_queue, "new_message_rows", counted_new_rows)
+
+    for scope_text, name, expected_n, ok_fn in (
+        ("all", None, 4, None),
+        ("mine", "合成 担当", 2, lambda pid: pid == 1),
+        ("project:2", None, 1, lambda pid: pid == 2),
+    ):
+        counts["urgency"] = 0
+        counts["new_rows"] = 0
+        scope_state = {}
+        notify_digest.build(
+            led.db, ON, T - 86400, T, notify_digest.parse_scope(scope_text),
+            name=name, scope_state=scope_state)
+        assert counts["new_rows"] == 1
+        assert counts["urgency"] == expected_n
+        standalone = notify_morning_brief.snapshot(led.db, ON, T - 86400, T, ok=ok_fn)
+        assert scope_state["morning_snapshot"] == standalone
+
+
+def test_morning_snapshot_reuses_precomputed_rows_and_urgent_without_mutation(led, monkeypatch):
+    import followup_queue
+    import notify_morning_brief
+
+    _patient(led, 1, name="患者A")
+    _seen(led, 100, T - 3600, pid=1, body="本人が急変。至急連絡してください。")
+    _seen(led, 101, T - 1800, pid=1, body="通常の経過")
+    led.db.execute(
+        "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+        "VALUES('extract_v1',1,100,?,'rules',?,?)",
+        (json.dumps({"urgency": "high", "urgency_evidence": ["本人が急変"]}),
+         json.dumps({VERSION_KEY: CURRENT_VERSION, "hash": f"{100:064x}"}), T))
+    led.db.commit()
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (None, "missing"))
+
+    expected = notify_morning_brief.snapshot(led.db, ON, T - 86400, T)
+    floor = followup_queue.age_floor(ON, T - 86400, T)
+    rows = followup_queue.new_message_rows(led.db, T - 86400, T, lambda _pid: True, floor)
+    urgent = followup_queue.urgent_rows(led.db, T - 86400, T, lambda _pid: True, floor, rows=rows)
+    rows_before = list(rows)
+    urgent_before = list(urgent)
+
+    monkeypatch.setattr(followup_queue, "new_message_rows",
+                        lambda *a, **kw: pytest.fail("new_message_rows must not be re-called"))
+    monkeypatch.setattr(clinical_urgency, "message_urgency",
+                        lambda *a, **kw: pytest.fail("message_urgency must not be re-called"))
+
+    got = notify_morning_brief.snapshot(led.db, ON, T - 86400, T, rows=rows, urgent=urgent)
+    assert got == expected
+    assert rows == rows_before
+    assert urgent == urgent_before
+    got["action"]["urgent_posts"].append((999, 999, "rule"))
+    assert urgent == urgent_before

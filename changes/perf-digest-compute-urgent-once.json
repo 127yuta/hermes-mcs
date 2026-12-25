@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "日次サマリー作成時の緊急度判定の重複計算を解消",
+  "summary": "日次サマリーの表示結果や判定内容は変えず、内部で新着一覧と緊急度判定を2回計算していた重複を1回にまとめました。",
+  "upgrade": "追加操作は不要です。既定値や出力形式の変更はありません。",
+  "details": [
+    "notify_morning_brief.snapshot() に計算済みの rows・urgent を受け取る任意引数を追加した。",
+    "notify_digest.build() が内部で snapshot() を生成するときだけ計算済みの rows・urgent を渡し、単独呼び出しや外部 snapshot_data 指定時の挙動は維持した。"
+  ],
+  "refs": [
+    "mcs/notify/notify_digest.py",
+    "mcs/notify/notify_morning_brief.py"
+  ]
+}
