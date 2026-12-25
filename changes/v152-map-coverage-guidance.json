@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "地図の保存範囲外が分かるように案内",
+  "summary": "訪問地図で保存した範囲の外側を表示したとき、道路がないのか未保存なのかを区別できるようになりました。管理者には設定で半径を広げられることを表示し、一般の職員には管理者への相談を案内します。範囲外を表示しただけでダウンロードが始まることはありません。",
+  "upgrade": "追加操作は不要です。必要な範囲が保存範囲より広い場合だけ、管理者が設定の「訪問地図」で半径を変更して地図を再取得してください。",
+  "details": [
+    "地図の背景を返す応答に、表示範囲が保存済みの円内か、一部だけ外れるか、外側かを示す区分を追加する。",
+    "応答には、操作している職員が地図を取得できる管理者かどうかも含め、案内文を権限に合わせる。",
+    "表示範囲や利用者の操作履歴は台帳へ保存せず、外部通信は従来どおり管理者の明示操作だけで始める。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_map_graph.py",
+    "mcs/homecare/core/homecare_map_files.py",
+    "mcs/homecare/core/homecare_visit_map.py",
+    "mcs/views/local_chat/visit_map.js",
+    "tests/homecare/test_homecare_map_downloads.py",
+    "tests/views/local_chat_dom/suites/facilities.js"
+  ]
+}

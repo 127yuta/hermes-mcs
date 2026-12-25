@@ -8,6 +8,7 @@ import threading
 import time
 from typing import NamedTuple
 
+from homecare_locations import distance_km
 from homecare_map_builder import CELL, SCALE, cell
 import homecare_roads as roads
 
@@ -282,8 +283,7 @@ def _point(x, y):
     return x / SCALE, y / SCALE
 
 
-def background(db, bounds):
-    """Query only local grid cells. Bound both the amount read and the response for wide viewports."""
+def _viewport(bounds):
     if (not isinstance(bounds, list) or len(bounds) != 4
             or any(type(n) not in (float, int) or not -360 <= n <= 360 for n in bounds)):
         raise ValueError("bad_request")
@@ -293,7 +293,40 @@ def background(db, bounds):
     west, south = max(121, west), max(19, south)
     east, north = min(155, east), min(47, north)
     if west >= east or south >= north:
-        return {"lines": [], "partial": False}
+        return None
+    return west, south, east, north
+
+
+def _coverage(center, radius, box):
+    """Classify the visible rectangle against the circular area selected for download."""
+    if box is None:
+        return "outside"
+    west, south, east, north = box
+    lon, lat = center
+
+    def kilometres(point):
+        return distance_km((lat, lon), (point[1], point[0]))
+
+    farthest = max(kilometres((x, y)) for x in (west, east) for y in (south, north))
+    if farthest <= radius:
+        return "inside"
+    nearest = (min(max(lon, west), east), min(max(lat, south), north))
+    return "partial" if kilometres(nearest) <= radius else "outside"
+
+
+def background(db, bounds, center=None, radius=None):
+    """Query only local grid cells. Bound both the amount read and the response for wide viewports."""
+    box = _viewport(bounds)
+
+    def answer(lines, partial):
+        result = {"lines": lines, "partial": partial}
+        if center is not None:
+            result["coverage"] = _coverage(center, radius, box)
+        return result
+
+    if box is None:
+        return answer([], False)
+    west, south, east, north = box
     x0, y0, x1, y1 = (math.floor(n * SCALE / CELL) for n in (west, south, east, north))
     count = (x1 - x0 + 3) * (y1 - y0 + 3)
     stride = max(1, math.ceil(math.sqrt(count / 6000)))
@@ -317,10 +350,10 @@ def background(db, bounds):
     while groups:
         for group in groups:
             if len(lines) >= MAX_LINES:
-                return {"lines": lines, "partial": True}
+                return answer(lines, True)
             lines.append(group.pop())
         groups = [group for group in groups if group]
-    return {"lines": lines, "partial": partial}
+    return answer(lines, partial)
 
 
 class Graph:

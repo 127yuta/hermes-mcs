@@ -23,10 +23,11 @@ MAX_TARGETS = 2500
 def require_access(db, registry, actor):
     """Active administrators and staff qualified for visits in an enabled module."""
     if records.actor_is_admin(db, actor):
-        return
+        return True
     qualified = {code for codes in registry.done_requires.values() for code in codes}
     if not qualified.intersection(records.qualifications(db, actor)):
         raise ValueError("not_qualified")
+    return False
 
 
 def version(values):
@@ -260,8 +261,10 @@ def background(db, body, op, ctx):
     if ctx.map_downloads is None or set(body) != {"actor", "generation", "bounds"}:
         raise ValueError("bad_request")
     with store.read_snapshot(db):
-        require_access(db, ctx.registry, body.get("actor"))
-        return ctx.map_downloads.files.drawing(db, body.get("generation"), body.get("bounds"))
+        can_download = require_access(db, ctx.registry, body.get("actor"))
+        result = ctx.map_downloads.files.drawing(db, body.get("generation"), body.get("bounds"))
+        result["can_download"] = can_download
+        return result
 
 
 def _requested(db, body, ctx):
