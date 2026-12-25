@@ -195,6 +195,9 @@ def _add_cloud_attempt_tx(db, r, state: str, **binding):
                    (CLOUD_ATTEMPT_KIND, r["project_id"], r["message_id"], content, time.time()))
 
 
+_WITHDRAWN_ATTEMPT_SCAN_KEY = "_withdrawn_attempt_checked_at"
+
+
 def _record_cloud_attempt_tx(ledger, r, reservation) -> int:
     """Record a paid request of the row's QC second attempt in its reservation transaction -> rows written.
 
@@ -227,7 +230,10 @@ def _record_cloud_attempt_tx(ledger, r, reservation) -> int:
     if (row is None or row[0] != r["qc_cloud"] or any(started != pin for started in _open_attempt_contracts(db, r))
             or _qc_notes_digest(current) != notes or not _qc_attempt_notes_current(db, {**r}, current)):
         raise refused
-    return db.total_changes - before
+    written = db.total_changes - before
+    if written:
+        ledger.__dict__.pop(_WITHDRAWN_ATTEMPT_SCAN_KEY, None)
+    return written
 
 
 def _close_cloud_attempt_tx(db, r, **binding):
