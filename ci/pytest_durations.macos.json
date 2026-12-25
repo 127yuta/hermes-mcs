@@ -434,8 +434,5 @@
   "tests/ops/test_v1020_latest_policy.py": 0.0,
   "tests/ops/test_yomitoku_install.py": 0.6
  },
- "split": [
-  "tests/meta/test_install_sh.py",
-  "tests/meta/test_install_sh_models.py"
- ]
+ "split": []
 }
