@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "添付OCRの開始ロック待ち上限を収集1回分に拡大",
+  "summary": "収集の実行中に毎分起動する添付OCRジョブ（mcs_ocr.py）の最初の実行ロック待ち上限を50秒から収集1回の上限（480秒、RUN_DEADLINE_S）に合わせ、収集中に毎分 writer_busy で終了する無駄な再起動を減らします。処理時間の期限（DRAIN_BUDGET_S=900秒）は台帳を開いた後に数え始めるため、待ち時間でOCR・ローカル解析の処理枠が減りません。待ち時間中の再起動要求・更新印・コード世代変化での早期終了と、ロック取得後の設定再検証（無効化・設定不正の即時反映）を維持します。",
+  "upgrade": "追加操作は不要です。次回の定期起動から自動で新しい待機上限（480秒）が適用されます。",
+  "details": [
+    "mcs/ops/mcs_ocr.py の START_WAIT_S を 50 秒から run_stage_budget.RUN_DEADLINE_S（480秒）へ変更し、全体（待ち480秒＋処理900秒）が CRON_TIMEOUT_S（3600秒）に収まる構成とした。",
+    "DRAIN_BUDGET_S に基づく deadline と work_deadline の算出を台帳オープン後へ移し、ロック待ち時間で処理枠が削られないようにした。",
+    "ロック待ち後に live_config の場合は load_config() と enabled / config_error を再検証し、待ち時間中の設定無効化・設定不正が台帳オープンや _drain（_reconcile_terminal_cloud_loss を含む）の前に反映されるようにした。",
+    "合成時計と一時フォルダーによる模擬計測で、run.lock を237秒・480秒保持した場合の writer_busy 回数が変更前の4回・8回からともに0回（1回目の起動で取得、処理枠840.0秒を維持）へ減ることを確認した。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_ocr.py",
+    "tests/ops/test_mcs_ocr_entry.py"
+  ]
+}
