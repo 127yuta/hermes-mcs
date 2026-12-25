@@ -29,7 +29,7 @@ def _paths(raw):
     return names if all(names) else None
 
 
-def _commit_parents(repo, commit: bytes) -> list[bytes]:
+def _commit_parents(repo, commit: str | bytes) -> list[bytes]:
     header = _git(repo, "cat-file", "commit", commit).partition(b"\n\n")[0]
     return [line[7:] for line in header.split(b"\n") if line.startswith(b"parent ")]
 
