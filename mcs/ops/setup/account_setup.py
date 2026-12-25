@@ -76,7 +76,7 @@ def flow_lines(mode: str, viewer=None, *, editable=False) -> list[str]:
     if mode == "mcs-only":
         steps.append("固定URLを使わないため、画面用の職員登録は省略する")
     elif editable:
-        steps.extend(["ケアボードの固定URLをTailscale内で設定・確認する",
+        steps.extend(["まちそいの固定URLをTailscale内で設定・確認する",
                       "テナント管理者本人の端末で氏名とパスキーを登録する（閲覧と訪問台帳の編集に使う）"])
     elif viewer == "personal":
         steps.extend(["このMacと同じTailscaleアカウントで固定URLを開く",
@@ -141,10 +141,10 @@ def _check_workspace(cfg, remote, ask, out):
         out("設定済みの固定URLと画面の応答を確認します。設定は変わりません。")
         prompt = "mcs setup remote --url で確認しますか？"
     else:
-        out("固定URLは、職場のTailscaleに接続した端末でケアボードを開くためのアドレスです。")
+        out("固定URLは、職場のTailscaleに接続した端末でまちそいを開くためのアドレスです。")
         out("このMacでTailscaleを開き、最初の管理者本人のアカウントでサインインしてください。")
         out("iPhoneで登録する場合は、iPhoneにもTailscaleを入れ、同じアカウントで接続します。")
-        out("このMacのTailscale専用IPでHTTPS（8443番）を起動し、ケアボードの固定URLを設定します。")
+        out("このMacのTailscale専用IPでHTTPS（8443番）を起動し、まちそいの固定URLを設定します。")
         out("認証済みの職員は権限に応じて全患者の記録を閲覧し、台帳を編集できます。")
         out("証明書の発行時に、このMacの端末名とtailnetのDNS名が公開の証明書台帳に記録されます。")
         out("閲覧専用で使う場合は 2 を選び、mcs setup remote --help を確認してください。")
@@ -171,7 +171,7 @@ def _setup_administrator(home, current, *, owner, reload_cfg, enroll, ask, out):
         return 1
     state = _administrator_state(home, host, login=login)
     if state == "unreadable":
-        out("職員台帳を読み取れません。mcs setup check でケアボードを確認してください。")
+        out("職員台帳を読み取れません。mcs setup check でまちそいを確認してください。")
         return 1
     if state == "unavailable":
         out("このMacのTailscaleアカウントに一致する有効な管理者を確認できません。")
@@ -313,7 +313,7 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, owner=None, ask=input
         out("職員台帳を読み取れませんでした。`mcs setup check` で確認してください。")
         return 1
     if count is None:
-        out("職員台帳が見つかりません。ケアボードの設定後に次を実行してください。")
+        out("職員台帳が見つかりません。まちそいの設定後に次を実行してください。")
         out("  mcs setup accounts --local-staff")
         return 1
     if count == 0:

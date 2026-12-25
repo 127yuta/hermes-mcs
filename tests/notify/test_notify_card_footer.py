@@ -17,22 +17,22 @@ def test_thread_card_link_is_optional_and_carries_no_patient_values(tmp_path):
                "notify": {"card_local_link": True}}
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg=cfg)
         text = "\n".join(item["text"] for item in footer)
-        assert "ケアボードで開く: https://mac-mini.example.ts.net/#item=" + "c" * 32 in text
+        assert "まちそいで開く: https://mac-mini.example.ts.net/#item=" + "c" * 32 in text
         assert "合成 花子" not in text
         assert "#item=123" not in text
         direct = {**cfg["remote_access"], "viewer": "personal", "https_identity": "f" * 64}
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg={**cfg, "remote_access": direct})
-        assert any("ケアボードで開く: https://mac-mini.example.ts.net:8443/#item=" + "c" * 32 in item["text"]
+        assert any("まちそいで開く: https://mac-mini.example.ts.net:8443/#item=" + "c" * 32 in item["text"]
                    for item in footer)
         store.db.execute("UPDATE followup_items SET item_id=?", ("g" * 32,))
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg=cfg)
-        assert not any("ケアボードで開く" in item["text"] or "#item=" in item["text"] for item in footer)
+        assert not any("まちそいで開く" in item["text"] or "#item=" in item["text"] for item in footer)
         store.db.execute("UPDATE followup_items SET item_id=?", ("c" * 32,))
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True,
                                    cfg={"remote_access": cfg["remote_access"]})
-        assert not any("ケアボードで開く" in item["text"] or "#item=" in item["text"] for item in footer)
+        assert not any("まちそいで開く" in item["text"] or "#item=" in item["text"] for item in footer)
         footer, _toggles = _footer(store.db, card, [123, 124], 1, stamp_details=True, cfg=cfg)
-        assert not any("ケアボードで開く" in item["text"] or "#item=" in item["text"] for item in footer)
+        assert not any("まちそいで開く" in item["text"] or "#item=" in item["text"] for item in footer)
     finally:
         store.close()
 

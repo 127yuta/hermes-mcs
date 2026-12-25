@@ -33,7 +33,7 @@ services所有のlaunchdは `mcs/ops/services/service_contract.py` の `AGENT_LA
 | 抽出・semantic/QC 常駐drainer（レーン3） | KeepAlive・24時間・待機5〜30秒（次回実行時刻も考慮） | launchd `ai.mcs.extract-drainer-2` |
 | 抽出・semantic/QC 夜間drainer（レーン1） | KeepAlive（昼間はローカルLLMを使う新しい処理を始めない） | launchd `ai.mcs.extract-drainer-night` |
 | CSDC 自己監視 `sdc_tick.py`（`sdc.enabled=false` で停止） | 300秒間隔 | launchd `local.mcs-sdc` |
-| ケアボードの常駐（`mcs setup remote` を実行した Mac だけ・両方の接続方法） `mcs_local_chat.py --resident` | KeepAlive（設定は config.json の `remote_access`） | launchd `ai.mcs.local-chat` |
+| まちそいの常駐（`mcs setup remote` を実行した Mac だけ・両方の接続方法） `mcs_local_chat.py --resident` | KeepAlive（設定は config.json の `remote_access`） | launchd `ai.mcs.local-chat` |
 
 MCSの未読収集は10分間隔。
 ヘルス監視はローカルの保管状態を確認するため5分間隔を維持する。

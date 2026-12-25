@@ -13,7 +13,7 @@ from cli_args import JapaneseArgumentParser
 from homecare_staff_login import staff_login
 
 _FAILED = "登録一覧を保存できませんでした。ほかの設定作業が終わってから、もう一度実行してください。"
-_VIEW_ONLY = ("このMacのケアボードは、固定URLが未設定か閲覧専用のため、開発者の画面を開けません。\n"
+_VIEW_ONLY = ("このMacのまちそいは、固定URLが未設定か閲覧専用のため、開発者の画面を開けません。\n"
               "画面から更新するには、編集できる接続を設定してください: mcs setup remote --tailnet-https\n"
               "このMacの端末からの更新（mcs update）は、このまま使えます。")
 
@@ -91,7 +91,7 @@ def _add(cfg, actor) -> int:
         try:
             member = _staff_with(actor.partition(":")[2])
         except (OSError, sqlite3.Error):
-            print("ケアボードの台帳を確認できないため、登録していません。mcs setup check で確認してください。")
+            print("まちそいの台帳を確認できないため、登録していません。mcs setup check で確認してください。")
             return 1
         if member and not member["active"]:
             print(f"退職済みの職員（職員ID {member['staff_id']}）と同じログイン名のため、登録していません。")
@@ -206,7 +206,7 @@ def main(argv) -> int:
                        ("link", "更新だけできる人に、画面の登録リンクを発行する")):
         command = sub.add_parser(name, help=text)
         who = command.add_mutually_exclusive_group(required=True)
-        who.add_argument("--login", help="Tailscaleのログイン名（ケアボードの画面から使う人）")
+        who.add_argument("--login", help="Tailscaleのログイン名（まちそいの画面から使う人）")
         if name != "link":
             who.add_argument("--chat", help="チャットの操作者（例: slack:T0123:U0123、discord:123456789、"
                                             "lineworks:<ドメイン>:<利用者>）。未登録の人が /mcs で更新を"

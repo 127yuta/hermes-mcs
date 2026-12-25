@@ -969,7 +969,7 @@ function noteServerBuild(build) {
   connection.newer = true;
   const reload = el("button", "再読み込み", "button", {type: "button"});
   reload.onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true}).catch(fail);
-  connectionBand("ケアボードが新しい版に更新されました。「再読み込み」を押すと新しい版で開きます。", reload);
+  connectionBand("まちそいが新しい版に更新されました。「再読み込み」を押すと新しい版で開きます。", reload);
 }
 
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.

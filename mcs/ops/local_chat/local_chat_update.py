@@ -376,7 +376,7 @@ def cancel(handler, body):
             handler._error(503, "status_unavailable")
             return
         payload = _payload(handler, update_reservation.CANCEL, {
-            "reservation_id": held["command_id"], "reason": "ケアボードで取り消し"})
+            "reservation_id": held["command_id"], "reason": "まちそいで取り消し"})
         payload["command_id"] = command_id
         _enqueue(handler, payload)
 

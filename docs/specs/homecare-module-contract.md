@@ -8,7 +8,7 @@
 - 有効にするモジュールは `config.json` の `homecare.modules` に文字列の並びで書く。未設定では `("pharmacy",)` で、従来の既定と同じである。
 - 空・重複・文字列以外・`AVAILABLE` にない名前は、`homecare_catalog.problem` が設定の検査（`mcs_config`）でも起動時（`configured`）でも同じ規則で拒む。起動と職員登録コマンドは誤った名前を示して止まり、薬局だけへ黙って戻さない。読めない `config.json` も止める。
 - この一覧は台帳を開く前に必要なので、台帳内の設定には置かない。
-- `homecare_catalog.configured(cfg)` が正本であり、ケアボードの起動引数・職員登録コマンド・`--homecare-module` を付けない手動起動は同じ一覧を読む。手動起動の `--homecare-module` はその起動だけの上書きである。
+- `homecare_catalog.configured(cfg)` が正本であり、まちそいの起動引数・職員登録コマンド・`--homecare-module` を付けない手動起動は同じ一覧を読む。手動起動の `--homecare-module` はその起動だけの上書きである。
 - モジュールを外しても表とデータは消えない。再度有効にすると続きから使える。
 
 ## モジュールが宣言するもの

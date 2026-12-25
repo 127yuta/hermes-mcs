@@ -378,7 +378,7 @@ def _bookmark(host, identity):
 def _stop_direct(args, services, current):
     import config_edit
     if not _save(config_edit, {f"remote_access.{key}": None for key in current}):
-        print("停止の設定を保存できません。ケアボードが動いている可能性があります。")
+        print("停止の設定を保存できません。まちそいが動いている可能性があります。")
         print("  mcs setup check で確認してください。")
         return 1
     status = services(args)
@@ -409,7 +409,7 @@ def _show_url(cli, host, socket_path, current):
     if status != "ready":
         return _publication_problem(status)
     if not workspace_answers(socket_path, host, viewer=viewer):
-        print("ケアボードから応答がありません。起動が終わってからもう一度確認してください。")
+        print("まちそいから応答がありません。起動が終わってからもう一度確認してください。")
         return 1
     print(f"https://{host}/")
     return 0
@@ -568,7 +568,7 @@ def command(args, *, services) -> int:
             return 1
         if _publish(cli, host, target, legacy):
             return 1
-    print(f"ケアボードの固定URL　{_bookmark(host, local.identity if direct else None)}")
+    print(f"まちそいの固定URL　{_bookmark(host, local.identity if direct else None)}")
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
         if not getattr(args, "guided", False):
@@ -602,7 +602,7 @@ def _registration_context():
 
     ledger = homecare_store.default_path(mcs_util.HOME)
     if not ledger.exists():
-        print("職員台帳が見つかりません。固定URLの設定とケアボードの状態を確認してください。")
+        print("職員台帳が見つかりません。固定URLの設定とまちそいの状態を確認してください。")
         print("  mcs setup remote --help")
         print("  mcs setup check")
         return None
@@ -799,7 +799,7 @@ def enroll_command(args) -> int:
 
 
 def add_parser(sub, services) -> None:
-    description = "同じ tailnet の端末から、職員認証でケアボードを開けるようにします。"
+    description = "同じ tailnet の端末から、職員認証でまちそいを開けるようにします。"
     p = sub.add_parser("remote", help=description, description=description)
     p.add_argument("--port", type=int, help="旧版のTCP待受番号。v1.3.3以降は指定できません")
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")
@@ -810,7 +810,7 @@ def add_parser(sub, services) -> None:
                    help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末と明示的に承認した端末で利用できます。"
                         "証明書の発行時に端末名とtailnetのDNS名が公開されます")
     action = p.add_mutually_exclusive_group()
-    action.add_argument("--url", action="store_true", help="公開範囲とケアボードを確認し、固定URLを表示します")
+    action.add_argument("--url", action="store_true", help="公開範囲とまちそいを確認し、固定URLを表示します")
     action.add_argument("--off", action="store_true", help="遠隔接続をやめ、常駐サーバーを止めます")
     p.set_defaults(fn=lambda args: command(args, services=services))
     d = sub.add_parser("remote-device", help="Tailscale内の個人端末・共用PCの承認と解除",

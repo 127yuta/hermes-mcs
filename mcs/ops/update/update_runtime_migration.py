@@ -519,7 +519,7 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
                                   legacy_provider_migration=legacy_provider_migration)
     problems = start_care_board()
     if problems:
-        _enqueue_notice("[MCS] 更新は完了しましたが、ケアボードを起動できませんでした。"
+        _enqueue_notice("[MCS] 更新は完了しましたが、まちそいを起動できませんでした。"
                         "Macの端末で mcs setup services を実行してください。", notice_code="care_board_down")
     return done
 

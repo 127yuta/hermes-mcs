@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ケアボードで指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
+"""まちそいで指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
 import base64
 from contextlib import contextmanager
 import gzip
@@ -69,7 +69,7 @@ MAX_PRESCRIPTION_BODY = 256 * 1024
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
 RESIDENT_SOCKET_NAME = "local-chat.sock"
-UNREGISTERED = "職員認証が必要です。固定URLからケアボードを開き、登録コードを入力してください。".encode()
+UNREGISTERED = "職員認証が必要です。固定URLからまちそいを開き、登録コードを入力してください。".encode()
 DEVICE_REFUSED = "この端末からは開けません。事業所のTailscaleに接続し、管理者に端末の承認を確認してください。".encode()
 # Credential exchange and session status only. Passkeys require a separately verified direct TLS peer.
 UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
@@ -1528,7 +1528,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise ValueError("bad_scope")
             if actor_values and actor_values[0] and str(actor) != actor_values[0]:
                 raise ValueError("bad_scope")
-        # ``actor`` is meaningless for home/facility/unit scopes. ケアボードが選択中の
+        # ``actor`` is meaningless for home/facility/unit scopes. まちそいが選択中の
         # 操作者IDを添えても、担当者に関係しない範囲の読み取りを拒否しない。
         projects, patients = None, None
         db = homecare_store.connect_readonly(self.server.homecare)
@@ -1791,9 +1791,9 @@ def _refuse_unfinished_return(ledger=None):
     if update_homecare.return_unfinished(ledger):       # launchd asks the resident again until recovery is done
         if update_homecare.journal_unreadable():
             sys.exit("更新記録（data/update_state.json）を読めず、在宅の記録を戻す処理が終わったか確かめられないため、"
-                     "ケアボードを起動していません。自動では復旧しません。data/ の中は変えずに、管理担当者に確認してください。")
-        sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。"
-                 "自動の復旧が終わると、常駐のケアボードは起動します。端末で開いたものは、もう一度起動してください。")
+                     "まちそいを起動していません。自動では復旧しません。data/ の中は変えずに、管理担当者に確認してください。")
+        sys.exit("元の版へ戻す処理が途中で止まっているため、まちそいを起動していません。"
+                 "自動の復旧が終わると、常駐のまちそいは起動します。端末で開いたものは、もう一度起動してください。")
 
 
 def main(argv=None):
@@ -1837,9 +1837,9 @@ def main(argv=None):
     parser.add_argument("--access-log-dir", type=Path,
                         help="患者ごとの閲覧者を記録する事業所のデータフォルダ。配下の access_log/ を mcs_compliance.py で確認できます")
     parser.add_argument("--cmd-int", type=Path,
-                        help="ケアボードのスタンプ操作を受け付けるフォルダ（data/cmd_int）を明示します")
+                        help="まちそいのスタンプ操作を受け付けるフォルダ（data/cmd_int）を明示します")
     parser.add_argument("--command-inbox", type=Path,
-                        help="ケアボードからの依頼を受け付けるフォルダ（data/cmd）を明示します")
+                        help="まちそいからの依頼を受け付けるフォルダ（data/cmd）を明示します")
     parser.add_argument("--live-ledger", type=Path,
                         help="依頼の処理結果を確認する原本の ledger.db を明示します。読み取り専用です")
     args = parser.parse_args(argv)
@@ -1849,7 +1849,7 @@ def main(argv=None):
     viewer_login = None
     if args.my_devices:
         if not args.read_only and not https_identity:
-            parser.guidance_error("--my-devices には --read-only が必要です。Tailscale専用HTTPSのケアボードは例外です。")
+            parser.guidance_error("--my-devices には --read-only が必要です。Tailscale専用HTTPSのまちそいは例外です。")
         from remote_access_setup import device_login
         viewer_login = device_login(args.tailnet_host)
         if viewer_login is None:
@@ -1874,7 +1874,7 @@ def main(argv=None):
                     2,
                     "初回収集のスナップショットがまだ作成されていません。"
                     "収集完了後に起動するか、Tailscale固定URL（mcs setup accounts --local-staff）の"
-                    "常駐ケアボードを使ってください。"
+                    "常駐まちそいを使ってください。"
                     "公開済みのスナップショットを開けないため、サーバーは起動していません。\n",
                 )
             parser.exit(2, "公開済みのスナップショットを開けないため、サーバーは起動していません。\n")
@@ -1903,7 +1903,7 @@ def main(argv=None):
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger,
                             read_only=args.read_only, viewer_login=viewer_login, https_identity=https_identity)
     except ValueError:
-        parser.exit(2, "ケアボードを起動できません。ソケットの場所とアクセス権、接続設定を確認してください。\n")
+        parser.exit(2, "まちそいを起動できません。ソケットの場所とアクセス権、接続設定を確認してください。\n")
     except (OSError, sqlite3.Error, RuntimeError):
         parser.exit(2, "訪問台帳を開けないため、サーバーは起動していません。\n")
     with server:
@@ -1959,7 +1959,7 @@ def main(argv=None):
         if not server.tailnet_host:
             def _idle_exit(code):
                 exit_record(code)
-                print("スナップショットが30分以上見つからず操作もなかったため、端末内ケアボードを終了します。", flush=True)
+                print("スナップショットが30分以上見つからず操作もなかったため、端末内まちそいを終了します。", flush=True)
                 _stop_server()
 
             server._on_idle_exit = _idle_exit

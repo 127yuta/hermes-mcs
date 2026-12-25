@@ -247,7 +247,7 @@ function checkPatientFiles() {
   try {
     Object.assign(site, {enabled: true, resident: false, user: null});
     let sheet = draw();
-    assert.match(content(sheet), /職員認証付きのケアボード/);
+    assert.match(content(sheet), /職員認証付きのまちそい/);
     assert.equal(button(sheet, "写真・書類を登録"), null);
     assert.equal(button(sheet, "写真を見る"), null);
     assert.equal(sheet.querySelector("a"), null);

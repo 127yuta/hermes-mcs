@@ -54,7 +54,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   disk_full: "保存する場所の空きが足りません。いらないファイルを減らしてからやり直してください。",
   unknown_setting: "その設定はありません。",
   module_disabled: "その設定の機能はいま使われていません。",
-  resident_required: "この画面では、この設定を変更できません。職員認証付きのケアボードを開いて変更するか、管理者に依頼してください。",
+  resident_required: "この画面では、この設定を変更できません。職員認証付きのまちそいを開いて変更するか、管理者に依頼してください。",
   reason_required: "理由を入力してください。",
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
@@ -603,7 +603,7 @@ function markPatient(patientId) {
 }
 // One renderer for the directory and its compact sidebar. The register deliberately
 // exposes only the existence of a link. Only the unified response supplies a visible room ID.
-const DIRECTORY_STATES = {both: "連携済み", ledger: "ケアボードのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外", held: "MCS連携保留"};
+const DIRECTORY_STATES = {both: "連携済み", ledger: "まちそいのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外", held: "MCS連携保留"};
 function directoryState(person) {
   if (person.patient_id == null) return "mcs";
   if (person.mcs_state === "out_of_scope") return "outside";
@@ -2024,7 +2024,7 @@ function linkChoice(row, onChange) {
 }
 
 function linkReviewForm(patients, current, loadTime) {
-  const {table, body} = rowTable(["ケアボードの患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
+  const {table, body} = rowTable(["まちそいの患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
   const items = patients.map(row => linkChoice(row, redraw));
   body.append(...items.map(item => item.tr));
   const reason = el("input"); reason.placeholder = "例　導入時の名簿確認"; reason.maxLength = 200; reason.autocomplete = "off";
@@ -2179,7 +2179,7 @@ async function showLinkReview() {
   } else pieces.push(el("p", "氏名が一致する未連携の患者はいません。"));
   pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
   if (unmatched.length) {
-    const list = el("details", null, "hc-link-unmatched", el("summary", `ケアボードに同じ氏名の患者がいないMCSの部屋（${unmatched.length}件）`));
+    const list = el("details", null, "hc-link-unmatched", el("summary", `まちそいに同じ氏名の患者がいないMCSの部屋（${unmatched.length}件）`));
     for (const room of unmatched) list.append(el("p", `${room.patient_name || "名前未取得"}（${mcsIds(room)}）`));
     pieces.push(list);
   }

@@ -189,7 +189,7 @@ async function checkPatientDirectory() {
   assert.equal(visible().length, 4, "the latest search wins");
   assert.match(content(visible()[0]), /患者ID 1[\s\S]*MCS ID 101/);
   assert.match(content(visible()[0]), /次回/);
-  assert.match(content(visible()[1]), /患者ID 2[\s\S]*ケアボードのみ/);
+  assert.match(content(visible()[1]), /患者ID 2[\s\S]*まちそいのみ/);
   assert.match(content(visible()[2]), /MCS閲覧範囲外/);
   assert.doesNotMatch(content(list), /999/);
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*患者情報/);
@@ -469,7 +469,7 @@ async function checkPatientDirectory() {
     const move = "連携状態を「すべて」にして移動";
     const hidden = {...back, filter: "ledger"};
     run("renderHcPatients")(many, true, "", {selected: "ledger", position: hidden});
-    assert.match(content(returnHint()), /ケアボードのみ/);
+    assert.match(content(returnHint()), /まちそいのみ/);
     assert.equal(document.activeElement, byId("patient-name"), "preserve the filter until the user requests the row");
     button(list, move).onclick();
     while (idle.length) idle.shift()();

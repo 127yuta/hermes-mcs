@@ -160,7 +160,7 @@ function filesCard(patient, rows, rules, current) {
     }
     const count = known && rules ? `${items.length}件登録済み（上限${rules.limit}件）` : "";
     note.replaceChildren(...(count ? [el("span", count, "file-count")] : []), el("span", canOpen ? "ファイルを開くと閲覧記録が残ります。" :
-      "ファイルを開いたり登録したりするには、職員認証付きのケアボードが必要です。"));
+      "ファイルを開いたり登録したりするには、職員認証付きのまちそいが必要です。"));
     const notice = canOpen && known && sharedPdfNotice(items);
     if (notice) note.append(el("span", notice));
     if (!known) body.replaceChildren(readProblem("写真・書類の一覧を読み込めませんでした。", null, reload));

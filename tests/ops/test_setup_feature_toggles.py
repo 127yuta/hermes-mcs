@@ -111,7 +111,7 @@ def test_summary_before_saving_lists_features_by_section_with_the_recommended_va
            "urgency_escalation": {"mode": "shadow", "room_cooldown_min": 30}}
     lines = setup_wizard.feature_summary(cfg)
     by_section = {line.split("］")[0].split("［")[1]: line for line in lines}
-    assert "MCSへのスタンプ送信: オン（推奨: オン）" in by_section["MCSの操作（ケアボード・通知カード共通）"]
+    assert "MCSへのスタンプ送信: オン（推奨: オン）" in by_section["MCSの操作（まちそい・通知カード共通）"]
     assert "薬情報の更新確認: オフ（推奨: オン）" in by_section["更新と保守"]
     assert "緊急投稿の再確認通知: 記録だけ（通知は送らない）（推奨: 使わない）" in by_section["確認が必要な内容の通知"]
     assert "既読の返信も通知: 未設定（その版の既定）" in by_section["通知のまとめ方と対象期間"]

@@ -542,7 +542,7 @@ def _show_report(report, cfg, *, home, probes, config_ok):
     _show_priorities(report["checks"], report["card_worker"], probes=probes, config_ok=config_ok)
     if config_ok and account_setup.direct_setup(cfg):
         warning = account_setup.setup_warning(cfg, home)
-        _tell("ケアボード: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
+        _tell("まちそい: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
     _tell("\n通知と収集")
     if config_ok:
         setup_wizard.show_notification_scope(cfg)

@@ -8,7 +8,7 @@
 
 - 原本DBの患者行は `patients.project_id` を主キーとし、MCS の部屋を単位にします。`project_type` は医療者側の `medical`、患者側の `patient`、施設などの `group` です。
 - 在宅台帳の患者は `homecare.patients.patient_id` を主キーとし、施設への所在は `patient_residencies` が履歴で持ちます。実装済み契約は [homecare-facilities.md](homecare-facilities.md) が正本です。
-- 同じカルテIDの医療者側と患者側は、ケアボードで1人の患者に対応付けます。`mcs_patient_channels` に各部屋とカルテID、最初に自動登録した患者のIDを保存します。職員の対応付けと解除は `patient_mcs_links` に追記し、`patient_mcs_actions` で自動登録と合わせて参照します。
+- 同じカルテIDの医療者側と患者側は、まちそいで1人の患者に対応付けます。`mcs_patient_channels` に各部屋とカルテID、最初に自動登録した患者のIDを保存します。職員の対応付けと解除は `patient_mcs_links` に追記し、`patient_mcs_actions` で自動登録と合わせて参照します。
 - `kind='facility_group'` は施設グループ部屋と入居者の対応候補を表せますが、投稿の入居者別の仕分けは未実装です。
 - シグナル・患者コンテキスト・通知カード・read mark・outbox は、現行では `project_id` を鍵にします。これらを一度に書き換えません。
 

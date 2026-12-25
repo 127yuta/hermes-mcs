@@ -216,7 +216,7 @@ class ResidentAssets(unittest.TestCase):
         policy = "default-src 'none'; connect-src 'none'"
         output = ui.render(PLACED, version="v1.5.1", demo="<p>案内</p>", policy=policy)
         self.assertIn(f'content="{policy}"', output)
-        self.assertIn("<title>ケアボードを試す | v1.5.1</title>", output)
+        self.assertIn("<title>まちそいを試す | v1.5.1</title>", output)
         self.assertIn("<title>図</title>", output)
         self.assertIn(HEADER + "\n<p>案内</p>本文", output)
         self.assertLess(output.index("Content-Security-Policy"), output.index("demo.js"))
