@@ -2690,7 +2690,7 @@ button.search-hit:is(:hover, :focus-visible) { background: var(--bg-hover); }
 }
 .summary-tool .summary-text { flex: 1 0 100%; }
 .summary-tool .hc-quiet, .summary-tool .summary-person { overflow-wrap: anywhere; min-width: 0; }
-.summary-digest-text { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+:is(.summary-digest-text, .hc-preview) { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .summary-layout { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 24px; align-items: start; }
 .summary-rail { position: sticky; top: 0; display: grid; gap: 2px; max-height: calc(100dvh - var(--head-h) - 56px); overflow-y: auto; padding: 2px 4px 2px 2px; }
 .summary-rail :focus-visible { outline-offset: -3px; }

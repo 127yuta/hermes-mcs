@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "ローカル解析レーンの患者優先選択で直近投稿を患者順の索引走査から取得するように変更",
+  "summary": "ローカル解析レーンの患者優先選択で、全投稿の並べ替えを行う前に直近30日の投稿がある患者を活動順に索引走査（idx_messages_project_time）で探索し、必要件数がそろえば即座に返します。直近分で足りない場合・最古順・到着分限定は従来の経路へフォールバックし、選択順序と条件は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "extract_llm_selection._select_pending_impl に直近30日患者順の索引走査（local_recent_walk）を追加し、limit に達した時点で全件ソートを避けるようにした。",
+    "直近分で不足した場合は選択済み message_id を除外して従来の全体 SQL へフォールバックし、日時なし投稿や NULL project_id の順序を含めて一致を維持した。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_selection.py"
+  ],
+  "meaning_contract": "unchanged"
+}

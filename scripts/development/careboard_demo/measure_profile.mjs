@@ -1,9 +1,9 @@
 // Only a fresh, private Chrome folder created by this tool can be resumed for a next-day run.
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {basename, dirname, join, relative, resolve, sep} from "node:path";
+import {sha256} from "./site.mjs";
 
 export function outside(site, target) {
   const name = resolve(target);
@@ -28,7 +28,6 @@ export function settings(site, values) {
 const marker = "careboard-test.json";
 const dateInTokyo = new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Tokyo"});
 const calendarDay = ms => Date.parse(dateInTokyo.format(ms) + "T00:00:00Z");
-const digest = files => createHash("sha256").update(JSON.stringify(files)).digest("hex");
 
 export function resumeInfo(root, now = Date.now()) {
   for (const path of [root, join(root, "chrome")]) {
@@ -38,20 +37,16 @@ export function resumeInfo(root, now = Date.now()) {
   const file = join(root, marker);
   assert(lstatSync(file).isFile(), "expected a test profile marker");
   const info = JSON.parse(readFileSync(file, "utf8"));
-  assert([1, 2].includes(info.schema) && Number.isInteger(info.port) && info.port > 1023 && info.port <= 65535);
+  assert(info.schema === 3 && Number.isInteger(info.port) && info.port > 1023 && info.port <= 65535);
   assert(Number.isFinite(info.started) && calendarDay(now) - calendarDay(info.started) === 86400000,
     "requires the next calendar date in Asia/Tokyo");
   return info;
 }
 
 export function trialProfile(settings, server, prior) {
-  const {home, files} = server;
-  const fingerprint = digest({home, files});
-  if (prior) {
-    // The original measurement server supported only this project URL.
-    if (prior.schema === 1) assert.equal(home, "http://127.0.0.1:" + prior.port + "/hermes-mcs/", "resume with the exact same site");
-    assert.equal(prior.fingerprint, prior.schema === 1 ? digest(files) : fingerprint, "resume with the exact same site");
-  }
+  const {home, site} = server;
+  const fingerprint = sha256(home + "\n" + site.files.get("version.json"));
+  if (prior) assert.equal(prior.fingerprint, fingerprint, "resume with the exact same site");
   const root = settings.root ?? mkdtempSync(join(tmpdir(), "careboard-"));
   if (settings.root && !prior) mkdirSync(root, {mode: 0o700});
   const chrome = join(root, "chrome");
@@ -60,7 +55,7 @@ export function trialProfile(settings, server, prior) {
     chrome,
     finish(started, browser) {
       if (settings.root && !prior) {
-        const info = {schema: 2, started, browser, port: Number(new URL(home).port), fingerprint};
+        const info = {schema: 3, started, browser, port: Number(new URL(home).port), fingerprint};
         writeFileSync(join(root, marker), JSON.stringify(info), {flag: "wx", mode: 0o600});
       }
     },

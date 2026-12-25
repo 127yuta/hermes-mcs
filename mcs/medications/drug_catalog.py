@@ -64,6 +64,10 @@ _SEP = "\x1f"
 _CODE_HEAD_DIGITS = 4
 # (dictionary sha256, search-file path, its signature) -> products in the default order, keyed by code
 _INDEX: list = [None, {}]
+# index object -> {exact_name_key(row.product.name): (row, ...)} in _index order
+_EXACT_NAMES: list = [None, {}]
+# dictionary sha256 -> {medicine_code: (Product, generic_name)} in _products order
+_PRODUCTS: list = [None, {}]
 
 
 _NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
@@ -261,7 +265,35 @@ def _index(dictionary) -> dict[str, _Row]:
     # keyed by the stat of the file actually read: a file replaced meanwhile rebuilds next time
     result = {row.product.medicine: row for row in rows}
     _INDEX[:] = [key if hints is None else key[:2] + (hints.signature,), result]
+    _EXACT_NAMES[:] = [None, {}]
     return result
+
+
+def _exact_name_index(dictionary) -> dict[str, tuple[_Row, ...]]:
+    """Group indexed rows by exact_name_key once per built _index, keeping _index order."""
+    index = _index(dictionary)
+    cached_index, cached_names = _EXACT_NAMES
+    if cached_index is index:
+        return cached_names
+    grouped: dict[str, list[_Row]] = {}
+    for row in index.values():
+        grouped.setdefault(exact_name_key(row.product.name), []).append(row)
+    result = {key: tuple(rows) for key, rows in grouped.items()}
+    _EXACT_NAMES[:] = [index, result]
+    return result
+
+
+def _product_lookup(dictionary) -> dict[str, tuple[drug_map.Product, str | None]]:
+    """Lightweight code -> (product, generic_name) cache for lookup without building _index."""
+    cached_sha, cached_products = _PRODUCTS
+    if cached_sha == dictionary.sha256:
+        return cached_products
+    generic_names = _generic_names(dictionary)
+    products: dict[str, tuple[drug_map.Product, str | None]] = {}
+    for product in _products(dictionary):
+        products.setdefault(product.medicine, (product, generic_names.get(product.medicine)))
+    _PRODUCTS[:] = [dictionary.sha256, products]
+    return products
 
 
 def _words(query) -> tuple:
@@ -494,17 +526,18 @@ def lookup_names(cfg, names) -> dict:
     if wanted:
         dictionary, _ = _dictionary(cfg)
         if dictionary is not None:
-            for row in _index(dictionary).values():
-                key = exact_name_key(row.product.name)
-                if key in wanted:
-                    matches.setdefault(key, []).append(_item(dictionary, row.product, row.generic_name))
+            by_name = _exact_name_index(dictionary)
+            for key in wanted:
+                rows = by_name.get(key)
+                if rows:
+                    matches[key] = [_item(dictionary, row.product, row.generic_name) for row in rows]
     return matches
 
 
 def lookup_many(cfg, codes) -> dict:
     """Products by official code, with the generic mark, for the codes the approved dictionary has.
 
-    One pass over the cached index instead of a ``lookup`` per code; {} without an approved dictionary."""
+    Direct lookups in the cached index instead of a full scan; {} without an approved dictionary."""
     if isinstance(codes, (str, bytes)):
         raise ValueError("drug_catalog_code")
     wanted = set(codes)
@@ -513,8 +546,9 @@ def lookup_many(cfg, codes) -> dict:
     dictionary, _ = _dictionary(cfg)
     if dictionary is None or not wanted:
         return {}
-    return {row.product.medicine: {**_item(dictionary, row.product, row.generic_name), "generic": row.generic}
-            for row in _index(dictionary).values() if row.product.medicine in wanted}
+    index = _index(dictionary)
+    return {code: {**_item(dictionary, row.product, row.generic_name), "generic": row.generic}
+            for code in wanted if (row := index.get(code)) is not None}
 
 
 def edition(cfg) -> dict:
@@ -534,7 +568,8 @@ def lookup(cfg, code) -> dict | None:
     dictionary, _ = _dictionary(cfg)
     if dictionary is None:
         return None
-    for product in _products(dictionary):
-        if product.medicine == code:
-            return _item(dictionary, product, _generic_names(dictionary).get(code))
-    return None
+    hit = _product_lookup(dictionary).get(code)
+    if hit is None:
+        return None
+    product, generic = hit
+    return _item(dictionary, product, generic)

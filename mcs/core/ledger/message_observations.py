@@ -58,6 +58,7 @@ def metadata_watch_targets(db, limit=None, *, now=None):
     # the original tier: priority shortens eligibility for seven days but
     # must not make every week-old thread as urgent as today's posts.
     activity_share = max(0, limit // 4)
+    max_tier_age = max(age for age, _ in METADATA_REFRESH_TIERS)
     tiers = " ".join(f"WHEN ?-act.last<{age} THEN {iv}"
                      for age, iv in METADATA_REFRESH_TIERS)
     return db.execute(f"""
@@ -80,7 +81,9 @@ def metadata_watch_targets(db, limit=None, *, now=None):
               AND json_extract(a.content,'$.type')='pharmacist_request_unanswered'
               AND json_extract(a.content,'$.state') IN ('open','resolved')),
           watched AS MATERIALIZED (
-            SELECT sm.message_id FROM sig s
+            SELECT sm.message_id,sm.project_id,
+                   COALESCE(sm.parent_id,sm.message_id) AS root
+            FROM sig s
             JOIN messages sm ON sm.message_id=s.message_id AND sm.project_id=s.project_id
             WHERE s.state='open'
               OR (s.state='resolved' AND sm.posted_at_ts>=?
@@ -92,30 +95,51 @@ def metadata_watch_targets(db, limit=None, *, now=None):
                                      '$.self_reacted')=1
                     AND json_extract(CASE WHEN r.type='object' THEN r.value END,
                                      '$.type') IN ('accepted','completed')))),
-          act AS (
-            SELECT project_id, COALESCE(parent_id,message_id) AS root,
-                   MAX(posted_at_ts) AS last FROM messages
-            WHERE body_state IS NOT 'deleted' AND posted_at_ts<=? GROUP BY 1,2),
+          unacked_cards AS MATERIALIZED (
+            SELECT DISTINCT c.project_id,c.root_message_id AS root
+            FROM notification_cards c
+            JOIN patients p ON p.project_id=c.project_id
+            WHERE p.is_archived=0
+              AND c.delivery_state='delivered'
+              AND c.root_message_id IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM notification_acknowledgements a
+                JOIN notification_view_manifests vm ON vm.manifest_id=a.manifest_id
+                WHERE a.card_id=c.card_id AND a.withdrawn_at IS NULL
+                  AND vm.source_generation=c.source_generation
+                  AND vm.shown=(SELECT shown FROM notification_view_manifests
+                    WHERE card_id=c.card_id ORDER BY manifest_id DESC LIMIT 1))),
+          candidate_threads AS MATERIALIZED (
+            SELECT m.project_id,COALESCE(m.parent_id,m.message_id) AS root
+            FROM messages m
+            JOIN patients p ON p.project_id=m.project_id
+            WHERE p.is_archived=0 AND m.body_state IS NOT 'deleted'
+              AND m.posted_at_ts>=? AND m.posted_at_ts<=?
+            UNION
+            SELECT project_id,root FROM unacked_cards
+            UNION
+            SELECT w.project_id,w.root FROM watched w
+            JOIN patients p ON p.project_id=w.project_id
+            WHERE p.is_archived=0),
+          act AS MATERIALIZED (
+            SELECT ct.project_id,ct.root,MAX(m.posted_at_ts) AS last,
+                   MAX(u.root IS NOT NULL) AS card_priority
+            FROM candidate_threads ct
+            JOIN messages m ON m.project_id=ct.project_id
+              AND COALESCE(m.parent_id,m.message_id)=ct.root
+            LEFT JOIN unacked_cards u ON u.project_id=ct.project_id AND u.root=ct.root
+            WHERE m.body_state IS NOT 'deleted' AND m.posted_at_ts<=?
+            GROUP BY ct.project_id,ct.root),
           w AS (
             SELECT m.message_id,m.project_id,m.parent_id,
                    md.checked_at,md.last_error,act.last,
                    CASE {tiers} END AS tier,
-                   (EXISTS(SELECT 1 FROM notification_cards c
-                     WHERE c.project_id=m.project_id AND c.root_message_id=COALESCE(m.parent_id,m.message_id)
-                       AND c.delivery_state='delivered'
-                       AND NOT EXISTS(SELECT 1 FROM notification_acknowledgements a
-                         JOIN notification_view_manifests vm ON vm.manifest_id=a.manifest_id
-                         WHERE a.card_id=c.card_id AND a.withdrawn_at IS NULL
-                           AND vm.source_generation=c.source_generation
-                           AND vm.shown=(SELECT shown FROM notification_view_manifests
-                             WHERE card_id=c.card_id ORDER BY manifest_id DESC LIMIT 1)))
+                   (act.card_priority
                     OR m.message_id IN (SELECT message_id FROM watched)) AS priority
-            FROM messages m
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN act ON act.project_id=m.project_id
-              AND act.root=COALESCE(m.parent_id,m.message_id)
+            FROM act
+            JOIN messages m ON m.project_id=act.project_id
+              AND COALESCE(m.parent_id,m.message_id)=act.root
             LEFT JOIN message_metadata md ON md.message_id=m.message_id AND md.source='shadow'
-            WHERE p.is_archived=0 AND m.body_state IS NOT 'deleted'
+            WHERE m.body_state IS NOT 'deleted'
               AND (m.posted_at_ts IS NULL OR m.posted_at_ts<=?)),
           due AS (
             SELECT *, CASE WHEN priority AND ?-last<? THEN MIN(COALESCE(tier,?),?)
@@ -140,7 +164,7 @@ def metadata_watch_targets(db, limit=None, *, now=None):
           ORDER BY CASE WHEN NOT priority THEN 1 WHEN share_rank<=? THEN 0 ELSE 2 END, share_rank
           LIMIT ?
         """, (now - resolved_thresholds(db)["fyi_max_age_d"] * 86400,
-          now, *[now] * len(METADATA_REFRESH_TIERS), now,
+          now - max_tier_age, now, now, *[now] * len(METADATA_REFRESH_TIERS), now,
           now, METADATA_PRIORITY_FORCE_WINDOW_S,
           METADATA_SHADOW_INTERVAL_S, METADATA_SHADOW_INTERVAL_S,
           METADATA_REFRESH_TIERS[-1][1],

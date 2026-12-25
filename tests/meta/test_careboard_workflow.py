@@ -1,4 +1,7 @@
-"""Keep the unprivileged candidate check independent of the shipping site and required gates."""
+"""Keep code from pull requests away from delivery, and credentials and write permissions away from everything else.
+
+What the workflows decide is tested where the decisions are made: test_careboard_ci_plan.py and test_careboard_deploy.py.
+"""
 from pathlib import Path
 import re
 import unittest
@@ -6,84 +9,97 @@ import unittest
 
 GITHUB = Path(__file__).resolve().parents[2] / ".github"
 CHECK = (GITHUB / "workflows/careboard-check.yml").read_text()
-PAGES = (GITHUB / "workflows/careboard-demo.yml").read_text()
-PREPARE = (GITHUB / "actions/careboard-prepare/action.yml").read_text()
-RUN = (GITHUB / "actions/careboard-run/action.yml").read_text()
+DEMO = (GITHUB / "workflows/careboard-demo.yml").read_text()
+ACTIONS = [(GITHUB / f"actions/careboard-{name}/action.yml").read_text() for name in ("prepare", "run")]
+SOURCES = (CHECK, DEMO, *ACTIONS)
+
+
+def jobs(source):
+    parts = re.split(r"^  ([a-z]+):\n", source.split("\njobs:\n", 1)[1], flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def steps(job):
+    return re.split(r"^      - ", job, flags=re.M)[1:]
 
 
 class CheckBoundaryTest(unittest.TestCase):
-    def test_no_pr_can_trigger_pages_or_use_a_published_pr_artifact(self):
-        self.assertNotIn("pull_request", PAGES)
-        self.assertIn("cancel-in-progress: false", PAGES)
-        self.assertIn("workflows: [release-publish]", PAGES)
-        self.assertIn("!github.event.release.prerelease", PAGES)
-        self.assertIn("github.ref_name == github.event.repository.default_branch", PAGES)
-        self.assertIn("needs: build", PAGES)
-        self.assertNotIn("download-artifact", PAGES)
-        self.assertNotIn("tag: HEAD", PAGES)
-        self.assertIn("steps.prepare.outputs.tag", PAGES)
-        self.assertIn("runner.temp }}/site-stable", PAGES)
-        self.assertNotIn("pages: write", PAGES.split("\n  deploy:")[0])
+    def test_pull_requests_get_neither_credentials_nor_write_permissions(self):
+        for token in ("pull_request_target", "workflow_run:", ": write", "secrets.", "environment:", "id-token:", "repository_dispatch"):
+            for source in (CHECK, *ACTIONS):
+                self.assertNotIn(token, source)
+        self.assertNotIn("pull_request", DEMO)
 
-    def test_pr_jobs_are_read_only_for_all_bases_and_never_save_sites(self):
-        events = CHECK.split("  pull_request:", 1)[1].split("  push:", 1)[0]
-        for event in ("synchronize", "ready_for_review", "reopened", "labeled", "edited"):
-            self.assertIn(event, events)
-        self.assertNotIn("paths:", events)
-        self.assertNotIn("branches:", events)
-        for token in ("pull_request_target", "workflow_run:", ": write", "secrets.", "deploy-pages",
-                      "upload-pages", "id-token:", "repository_dispatch", "ci/gates.py", "ci/ci_scope.py"):
-            self.assertNotIn(token, CHECK + PREPARE + RUN)
-        self.assertIn("github.event.label.name == 'full-ci'", CHECK)
-        self.assertIn("github.event.changes.base.ref.from", CHECK)
-        self.assertIn("github.run_attempt > 1 && format('careboard-rerun-{0}', github.run_id)", CHECK)
-        self.assertEqual(CHECK.count("candidate: ${{ steps.plan.outputs.candidate }}"), 2)
-        self.assertIn("candidate: ${{ steps.generator.outputs.commit }}", PAGES)
-        self.assertIn('--candidate "$EXPECTED"', RUN)
-        self.assertIn("careboard-reports/*.json", CHECK)
-        self.assertIn("retention-days: 14", CHECK)
-        self.assertIn("persist-credentials: false", CHECK)
-        # The same job runs for main and the schedule, whose cache every branch can read. Its only
-        # checkout follows the event: no input, API answer or step output can select another commit.
-        self.assertNotIn("refs/pull/", CHECK)
-        self.assertEqual(CHECK.count("actions/checkout@"), 1)
-        self.assertEqual(re.findall(r"^ +(?:ref|repository): (.+)$", CHECK, re.M), [])
-        self.assertIn("ci_plan.py", CHECK)
-        self.assertIn("github.event_name == 'pull_request' || inputs.pr_number", CHECK)
-        self.assertIn("inputs.merged_main", CHECK)
-
-    def test_full_only_adds_release_compatibility_and_edition_probe_is_schedule_only(self):
-        self.assertIn("tag: HEAD", CHECK)
-        self.assertIn("steps.plan.outputs.level == 'generator'", CHECK)
-        self.assertIn("inputs.level == 'generator' || inputs.level == 'pages'", PREPARE)
-        self.assertIn("ci/published_release.py", PREPARE)
-        self.assertIn('git rev-parse --verify "refs/tags/$tag"', PREPARE)
-        self.assertIn('value: ${{ steps.release.outputs.tag_oid }}', PREPARE)
-        self.assertIn("Check generator compatibility with ${{ steps.prepare.outputs.tag }} "
-                      "${{ steps.prepare.outputs.tag_oid }}", CHECK)
-        probe = CHECK.split("Check public road edition metadata", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("github.event_name == 'schedule'", probe)
-        self.assertIn("map_input.py", probe)
-        self.assertNotIn("map_input.py", PAGES + PREPARE + RUN)
+    def test_no_event_input_or_answer_selects_the_code_to_run(self):
+        # The checks also run for main, whose cache every branch can read, and delivery holds credentials.
+        for source in (CHECK, DEMO):
+            self.assertEqual(re.findall(r"^ +(?:ref|repository|run-id|github-token): (.+)$", source, re.M), [])
+            self.assertEqual(source.count("actions/checkout@"), source.count("persist-credentials: false"))
 
     def test_only_successful_default_branch_checks_may_seed_reusable_road_files(self):
-        self.assertIn("inputs.level != 'smoke'", RUN)
-        self.assertIn("actions/cache/restore@", RUN)
-        self.assertIn("actions/cache/save@", RUN)
-        control = RUN.split("Save validated roads", 1)[1].split("uses: actions/cache/save", 1)[0]
+        run = ACTIONS[1]
+        self.assertEqual(run.count("actions/cache/save@"), 1)
+        control = run.split("Save validated roads", 1)[1].split("uses: actions/cache/save", 1)[0]
         self.assertIn("github.ref == 'refs/heads/main'", control)
-        self.assertIn("github.event_name == 'push' || github.event_name == 'schedule'", control)
-        self.assertIn("github.event.inputs.merged_main == 'true'", control)
-        self.assertIn("!github.event.inputs.pr_number && inputs.level != 'pages'", control)
         self.assertNotIn("always()", control)
-        self.assertIn("steps.exercise.outputs.cache == 'invalid'", control)
-        self.assertEqual(RUN.count("runner.temp }}/careboard-maps/"), 2)
-        self.assertNotIn("careboard-inputs", RUN)
-        self.assertEqual(RUN.count("restore-keys:"), 1)
-        self.assertIn("restore-keys: careboard-map-" + "$" + "{{ steps.map.outputs.identity }}-", RUN)
+        self.assertNotIn("actions/cache", CHECK + DEMO + ACTIONS[0])
 
+
+class DeliveryBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.jobs = jobs(DEMO)
+        self.assertEqual(list(self.jobs), ["request", "resolve", "build", "deploy", "report"])
+
+    def test_every_job_has_only_the_permissions_it_needs(self):
+        self.assertIn("\npermissions: {}\n", DEMO)
+        expected = {"request": ["actions: write"], "build": ["contents: read"], "report": ["issues: write"],
+                    "resolve": ["actions: read", "contents: read", "issues: read"],
+                    "deploy": ["actions: read", "contents: read", "issues: read"]}
+        for name, job in self.jobs.items():
+            block = re.search(r"^    permissions:\n((?:      .+\n)+)", job, re.M)[1]
+            self.assertEqual([line.strip() for line in block.splitlines()], expected[name], name)
+
+    def test_credentials_reach_only_the_two_commands_that_change_the_worker(self):
+        for name, job in self.jobs.items():
+            self.assertEqual("environment: careboard-public\n" in job, name == "deploy", name)
+            self.assertEqual("secrets." in job, name == "deploy", name)
+        holders = [step for step in steps(self.jobs["deploy"]) if "secrets." in step]
+        self.assertEqual([re.search(r"deploy\.py (\w+)", step)[1] for step in holders], ["deploy", "rollback"])
+        self.assertEqual("".join(holders).count("secrets."), self.jobs["deploy"].count("secrets."))
+
+    def test_delivery_needs_main_and_the_owners_switch(self):
+        condition = self.jobs["deploy"].split("    runs-on:", 1)[0]
+        self.assertIn("!cancelled() && github.ref == 'refs/heads/main' &&\n", condition)
+        self.assertIn("inputs.action == 'rollback' && needs.resolve.result == 'success' && (vars.CAREBOARD_PUBLIC == 'on' || vars.CAREBOARD_PUBLIC == 'frozen')", condition)
+        self.assertIn("vars.CAREBOARD_PUBLIC == 'on' && needs.build.result == 'success' && needs.resolve.outputs.needed == 'true'", condition)
+        self.assertIn("inputs.action == 'rollback' && vars.CAREBOARD_PUBLIC != 'on' && vars.CAREBOARD_PUBLIC != 'frozen'", self.jobs["resolve"])
+
+    def test_jobs_that_may_write_run_no_code_of_the_repository(self):
+        self.assertNotIn("uses:", self.jobs["request"])
+        report_uses = re.findall(r"uses: (\S+)", self.jobs["report"])
+        self.assertEqual(len(report_uses), 1)
+        self.assertRegex(report_uses[0], r"^actions/download-artifact@[a-f0-9]{40}$")
+
+    def test_notices_travel_via_artifacts_even_when_jobs_fail(self):
+        for name in ("resolve", "deploy"):
+            upload = [step for step in steps(self.jobs[name]) if "Keep the notice" in step]
+            self.assertEqual(len(upload), 1, name)
+            self.assertIn("if: ${{ !cancelled() }}", upload[0], name)
+            self.assertIn(f"careboard-notice-{name}-", upload[0], name)
+        self.assertNotIn("plan_notice:", self.jobs["resolve"])
+        self.assertNotIn("check_notice:", self.jobs["resolve"])
+        self.assertNotIn("fallback:", self.jobs["resolve"])
+        self.assertNotIn("outputs:", self.jobs["deploy"])
+        self.assertNotIn("needs.deploy.outputs", self.jobs["report"])
+        self.assertNotIn("needs.resolve.outputs", self.jobs["report"])
+        self.assertIn("pattern: careboard-notice-*-${{ github.run_id }}-${{ github.run_attempt }}", self.jobs["report"])
+        for filename in ("deploy.json", "fallback.json", "check.json", "plan.json"):
+            self.assertIn(filename, self.jobs["report"])
+
+
+class CommandTest(unittest.TestCase):
     def test_third_party_actions_are_pinned_and_commands_have_no_event_interpolation(self):
-        for source in (CHECK, PAGES, PREPARE, RUN):
+        for source in SOURCES:
             for action in re.findall(r"uses: (\S+)", source):
                 if action.startswith("./"):
                     self.assertIn(action, ("./.github/actions/careboard-run", "./.github/actions/careboard-prepare"))

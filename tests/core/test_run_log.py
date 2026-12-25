@@ -712,3 +712,42 @@ def test_consume_fd_reports_lock_timeout_and_drains_remaining_output(data, monke
         run_log._consume_fd(data, read_fd)
     with pytest.raises(OSError):
         os.fstat(read_fd)
+
+
+def test_pipe_capture_groups_complete_lines_per_read_and_preserves_partials(data, monkeypatch):
+    emits = []
+    real_emit = run_log.PipeCapture._emit
+
+    def tracking_emit(self, record):
+        emits.append(record.tell())
+        assert not record._rolled
+        return real_emit(self, record)
+
+    monkeypatch.setattr(run_log.PipeCapture, "_emit", tracking_emit)
+    payload = b"".join(f"line-{i}\n".encode() for i in range(40)) + b"trailing-partial"
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, payload)
+    os.close(write_fd)
+    run_log._consume_fd(data, read_fd)
+    assert (data / run_log.LOG).read_bytes() == payload
+    # All 40 complete lines arrived in one read -> grouped into a single _emit, plus 1 for EOF partial.
+    assert len(emits) == 2
+
+
+def test_pipe_capture_keeps_long_lines_over_block_size_intact(data):
+    payload = b"a" * (run_log.BLOCK * 3 + 77) + b"\nshort\n"
+    read_fd, write_fd = os.pipe()
+
+    def writer():
+        view = memoryview(payload)
+        sent = 0
+        while sent < len(view):
+            sent += os.write(write_fd, view[sent:sent + 16384])
+        os.close(write_fd)
+
+    import threading
+    t = threading.Thread(target=writer)
+    t.start()
+    run_log._consume_fd(data, read_fd)
+    t.join(timeout=10)
+    assert (data / run_log.LOG).read_bytes() == payload

@@ -63,17 +63,19 @@ def _test_timeout():
         return 300.0
 
 
-# CI sharding (ci/run_pytest_groups.py): --mcs-shard=I/N keeps the I-th of N
-# deterministic parts of the collected tests and deselects the rest, so N
-# processes together run every test exactly once. Without the option nothing
-# changes. ci/pytest_shards.py is loaded by path only when the option is used,
+# CI sharding (ci/run_pytest_groups.py): --mcs-shard=I/N runs the I-th of N
+# deterministic parts of the test files, so N processes together run every
+# test exactly once. The parts are planned from the file names before
+# collection. Each file has an independent collector for comparison, without
+# importing the whole suite in every process (a third of each Linux shard's time).
+# The lane is still given by directory, so collect_ignore_glob stays active,
+# and a shard fails when pytest comes across other files than the plan has.
+# --mcs-only-files=PATH limits either kind of run to the listed files
+# (docs-only pull requests, ci/ci_scope.py). Without these options nothing
+# changes: ci/pytest_shards.py is loaded by path only when one is used,
 # because nested runs copy this file alone into a temporary directory.
-# --mcs-only-files=PATH first deselects every test outside the listed files
-# (docs-only pull requests, ci/ci_scope.py). The lane is still collected by
-# directory, so collect_ignore_glob stays active, and the shards then split
-# the remaining tests with the same completeness report.
 _shard = None
-_only_files = None
+_wanted = None   # (ci/pytest_shards.py as a module, the test files to collect)
 
 
 def pytest_addoption(parser):
@@ -85,7 +87,7 @@ def pytest_addoption(parser):
     group.addoption("--mcs-shard-report", default=None, metavar="PATH",
                     help="write the shard's selection and completion report here")
     group.addoption("--mcs-only-files", default=None, metavar="PATH",
-                    help="keep only tests in the files listed in PATH (one rootdir-relative path per line)")
+                    help="collect only the test files listed in PATH (one rootdir-relative path per line)")
 
 
 def _shards():
@@ -105,35 +107,55 @@ def _write_shard_report(state):
         os.replace(temporary, path)
 
 
-def _configure_only_files(config):
-    global _only_files
+def _listed_files(config):
+    """The files named by --mcs-only-files, or None without the option."""
     path = config.getoption("--mcs-only-files")
     if path is None:
-        return
+        return None
     try:
         with open(path, encoding="utf-8") as handle:
-            _only_files = {line.strip() for line in handle if line.strip()}
+            return {line.strip() for line in handle if line.strip()}
     except OSError as error:
         raise pytest.UsageError(f"--mcs-only-files: {error}") from None
 
 
-def _configure_shard(config):
-    global _shard
+def _configure_files(config):
+    global _shard, _wanted
+    listed = _listed_files(config)
     spec = config.getoption("--mcs-shard")
     if spec is None:
         if config.getoption("--mcs-shard-durations") or config.getoption("--mcs-shard-report"):
             raise pytest.UsageError("--mcs-shard-durations/--mcs-shard-report need --mcs-shard")
+        if listed is not None:
+            _wanted = _shards(), listed
         return
     shards = _shards()
     try:
         index, count = shards.parse_spec(spec)
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
-    _shard = {"module": shards, "index": index, "count": count,
-              "durations": config.getoption("--mcs-shard-durations"),
+    prefixes, found, named = shards.find_test_files(config)
+    planned = found | named if listed is None else (found | named) & listed
+    durations = config.getoption("--mcs-shard-durations")
+    owners, info = shards.plan(planned, count, *(shards.load_durations(durations) if durations else ()))
+    _wanted = shards, {name for name, chunks in owners.items() if index - 1 in shards.collectors(chunks, count)}
+    _shard = {"index": index, "count": count, "owners": owners, "info": info,
+              "prefixes": prefixes, "found": found, "named": named, "seen": set(),
               "path": config.getoption("--mcs-shard-report"),
               "explicit": {arg for arg in config.args if "::" in arg}, "passed": set(),
               "collect_not_passed": 0, "ran": set(), "report": None}
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_ignore_collect(collection_path, config):
+    """Skip discovery of files this shard neither runs nor cross-checks."""
+    ignored = yield
+    if ignored or _wanted is None or not _wanted[0].is_test_file(config, collection_path):
+        return ignored
+    name = _wanted[0].nodeid_path(config, collection_path)
+    if _shard is not None and name.startswith(_shard["prefixes"]):
+        _shard["seen"].add(name)
+    return ignored if name in _wanted[1] else True
 
 
 def pytest_collectreport(report):
@@ -143,28 +165,32 @@ def pytest_collectreport(report):
 
 # trylast: -k/-m/--deselect run first, so the shards split what would run.
 @pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(config, items):
-    if _only_files is not None:
-        outside = [item for item in items if item.nodeid.split("::", 1)[0] not in _only_files]
-        if outside:
-            config.hook.pytest_deselected(items=outside)
-            items[:] = [item for item in items if item.nodeid.split("::", 1)[0] in _only_files]
-    if _shard is None:
+def pytest_collection_modifyitems(session, config, items):
+    if _wanted is None:
         return
-    shards = _shard["module"]
-    durations, split = shards.load_durations(_shard["durations"]) if _shard["durations"] else ({}, set())
-    nodeids = [item.nodeid for item in items]
-    assignment, info = shards.plan(nodeids, _shard["count"], durations, split)
-    mine = _shard["index"] - 1
-    keep = [item for item in items if assignment[item.nodeid] == mine]
-    drop = [item for item in items if assignment[item.nodeid] != mine]
+    (shards, wanted), collected = _wanted, {}
+    for item in items:
+        collected.setdefault(shards.file_of(item.nodeid), []).append(item.nodeid)
+    if _shard is None:
+        keep = {nodeid for name in wanted for nodeid in collected.get(name, ())}
+    else:
+        # A collection error already fails this shard, and hides the files behind it.
+        found, named = _shard["found"], _shard["named"]
+        other = (_shard["seen"] ^ found) | (collected.keys() - found - named)
+        if other and not session.testsfailed:
+            raise pytest.UsageError("--mcs-shard: pytest came across other test files than the plan has: "
+                                    + ", ".join(sorted(other)[:5]))
+        keep = {nodeid for name in wanted
+                for nodeid in shards.share(collected.get(name, ()), _shard["owners"][name], _shard["index"] - 1)}
+        _shard["selected"] = keep
+        _shard["report"] = shards.report(_shard["index"], _shard["count"], _shard["owners"], _shard["info"],
+                                         collected, _shard["collect_not_passed"])
+        _write_shard_report(_shard)
+    # Discard cross-checks, the rest of a split file and unassigned explicit nodes.
+    drop = [item for item in items if item.nodeid not in keep]
     if drop:
         config.hook.pytest_deselected(items=drop)
-    items[:] = keep
-    _shard["selected"] = {item.nodeid for item in keep}
-    _shard["report"] = shards.report(nodeids, _shard["index"], _shard["count"], assignment, info,
-                                     _shard["collect_not_passed"])
-    _write_shard_report(_shard)
+        items[:] = [item for item in items if item.nodeid in keep]
 
 
 def pytest_runtest_logfinish(nodeid, location):
@@ -194,8 +220,7 @@ def pytest_sessionfinish(session, exitstatus):
 
 def pytest_sessionstart(session):
     # Kept out of pytest_configure: that hook is the hang guard's and is tested in isolation.
-    _configure_only_files(session.config)
-    _configure_shard(session.config)
+    _configure_files(session.config)
 
 
 def pytest_configure(config):
@@ -214,9 +239,9 @@ def pytest_configure(config):
 
 
 def pytest_unconfigure(config):
-    global _hang_stderr, _shard, _only_files
+    global _hang_stderr, _shard, _wanted
     _shard = None
-    _only_files = None
+    _wanted = None
     _cancel_dump()
     if _hang_stderr is not None:
         _hang_stderr.close()

@@ -89,11 +89,11 @@ def test_exec_preserves_pid_argv_stdin_exit_and_reaps_drainer_at_eof(cli):
                 "os.write(2,b'x'*200000+b'final');os.close(1);os.close(2);"
                 "pid,status=os.waitpid(int(Path(sys.argv[1]).read_text()),0);"
                 "Path(sys.argv[2]).write_text(json.dumps([pid,status]));sys.exit(7)")
-    launcher = ("import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import run_log;"
-                "original=run_log.subprocess.Popen\n"
+    launcher = ("import subprocess,sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import run_log;"
+                "original=subprocess.Popen\n"
                 "def launch(*a,**kw):\n"
                 " child=original(*a,**kw);Path(sys.argv[3]).write_text(str(child.pid));return child\n"
-                "run_log.subprocess.Popen=launch\n"
+                "subprocess.Popen=launch\n"
                 "run_log.exec_logged(sys.argv[2],sys.argv[4:])")
     process = subprocess.Popen([sys.executable, "-I", "-c", launcher, str(script.parent), str(data),
                                 str(child_pid), sys.executable, "-I", "-c", producer,
@@ -112,12 +112,12 @@ def test_exec_preserves_pid_argv_stdin_exit_and_reaps_drainer_at_eof(cli):
 
 def test_exec_failure_restores_descriptors_and_reaps_actual_child(cli):
     script, data = cli
-    code = ("import sys,os,errno;sys.path.insert(0,sys.argv[1]);import run_log\n"
+    code = ("import subprocess,sys,os,errno;sys.path.insert(0,sys.argv[1]);import run_log\n"
             "before=[os.fstat(fd) for fd in (1,2)];before_env=dict(os.environ);"
-            "pids=[];original=run_log.subprocess.Popen\n"
+            "pids=[];original=subprocess.Popen\n"
             "def launch(*a,**kw):\n"
             " child=original(*a,**kw);pids.append(child.pid);return child\n"
-            "run_log.subprocess.Popen=launch\n"
+            "subprocess.Popen=launch\n"
             "try:run_log.exec_logged(sys.argv[2],['/synthetic/missing-command'])\n"
             "except FileNotFoundError:pass\n"
             "assert before==[os.fstat(fd) for fd in (1,2)]\n"
@@ -162,7 +162,7 @@ def test_second_pipe_failure_closes_first_pipe(cli, monkeypatch):
 
 def test_drainer_start_failure_is_reported_and_reaped_before_exec(cli, monkeypatch):
     _script, data = cli
-    original = run_log.subprocess.Popen
+    original = subprocess.Popen
     children = []
 
     def failing_child(_argv, **kwargs):
@@ -173,7 +173,7 @@ def test_drainer_start_failure_is_reported_and_reaped_before_exec(cli, monkeypat
     def forbidden_exec(*_):
         raise AssertionError("exec before ready")
 
-    monkeypatch.setattr(run_log.subprocess, "Popen", failing_child)
+    monkeypatch.setattr(subprocess, "Popen", failing_child)
     monkeypatch.setattr(run_log.os, "execve", forbidden_exec)
     before = [os.fstat(fd) for fd in (1, 2)]
     with pytest.raises(run_log.RunLogError, match="drain_start_failed"):

@@ -300,7 +300,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                           "EXISTS(SELECT 1 FROM artifacts f WHERE f.project_id=? AND f.kind=?) "
                           "FROM artifacts WHERE kind=? AND project_id=? AND "
                           + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
-                          + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 ORDER BY artifact_id",
+                          + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 ORDER BY +artifact_id",
                           (pid, source_failure_kind, patient_context_refresh_state.SCAN, pid))) as rows:
         for row in rows:
             prior_failure = bool(row[4])
@@ -375,7 +375,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         with closing(db.execute("SELECT artifact_id,meta,CASE WHEN json_valid(meta) "
                               "THEN json_extract(meta,'$.source_key') END FROM artifacts "
                               "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
-                              + " ORDER BY artifact_id", (patient_context_refresh_state.CHUNK, pid))) as rows:
+                              + " ORDER BY +artifact_id", (patient_context_refresh_state.CHUNK, pid))) as rows:
             for row in rows:
                 meta = loads_dict(row[1]) or {}
                 key = row[2]

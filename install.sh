@@ -228,7 +228,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="47210936c1c449f926d4dfdd942a2049bf67e8c6d07541177a75695436fb8c32"
+INSTALL_RUNTIME_SHA256="41104f663e50282024f8389e6233a5055c7a3067ba99fa0cf22c7abb4cabfd93"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -1308,6 +1308,16 @@ llama_qwen4_ready() {
     # shellcheck disable=SC2086  # intentional word splitting of "major minor patch" into positional parameters.
     set -- $_lqr_versions
     [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && { [ "$2" -gt 1 ] || { [ "$2" -eq 1 ] && [ "$3" -ge 1 ]; }; }; }
+}
+
+# Newer llama.cpp builds map -lv 2 to warning and 3 to info (default 3).
+# Older builds treat 0 as INFO/WARN/ERROR and 1+ as debug (which can log prompts),
+# so -lv 2 is added only when --help explicitly confirms both levels.
+llama_log_verbosity_warn_ready() {
+    _llv_help="$("$1" --help 2>&1)" || return 1
+    [ -n "$_llv_help" ] || return 1
+    printf '%s\n' "$_llv_help" | grep -qF "2: warning" \
+        && printf '%s\n' "$_llv_help" | grep -qF "3: info"
 }
 
 model_profile_is_qwen4() {

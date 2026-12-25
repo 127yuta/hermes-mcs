@@ -612,7 +612,8 @@ def _context_worker(ledger, initial, index):
                 pass_started = time.monotonic()
                 with writer_lock.capture_writer_refusal() as diagnostic:
                     result = extract_llm_resident._background_context_refresh(
-                        ledger, initial, cloud_worker=True)
+                        ledger, initial, cloud_worker=True,
+                        record_status_enabled=index in (None, 0))
                 record = _context_pass_observation(result)
                 # The whole pass as this child saw it, the time outside the unit included.
                 record["pass_ms"] = min(_PASS_MS_LIMIT, int((time.monotonic() - pass_started) * 1000))

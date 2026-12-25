@@ -17,6 +17,7 @@ import attachment_inference_deferral  # noqa: E402
 import attachment_ocr  # noqa: E402
 from ledger import Ledger  # noqa: E402
 from mcs_util import DB, ProviderSettingsUnreadable, load_config  # noqa: E402
+from run_stage_budget import RUN_DEADLINE_S  # noqa: E402
 import writer_lock  # noqa: E402
 from safe_io import atomic_write  # noqa: E402
 from writer_lock import acquire_run_lock  # noqa: E402
@@ -27,10 +28,11 @@ DATA = str(Path(DB).parent)
 DRAIN_BUDGET_S = 900
 LOCAL_CALL_S = 300
 # The job fires every minute and needs the run lock only to open the ledger:
-# wait for a release through most of the minute instead of exiting busy when
-# the tick that starts at the same second holds it. The job lock keeps the
-# next minute's run out meanwhile, and nothing is held during this wait.
-START_WAIT_S = 50
+# wait up to one collection tick (RUN_DEADLINE_S) instead of exiting busy on
+# every minute while collection runs. The job lock keeps the next minute's run
+# out meanwhile, and nothing is held during this wait; wait_run_lock still
+# yields early on restart intent, update marker, or code-stamp change.
+START_WAIT_S = RUN_DEADLINE_S
 _RAW_COUNTS = frozenset({'complete', 'empty', 'failed', 'unsupported', 'deferred'})
 STATUS_LIMIT = 4096
 
@@ -103,16 +105,9 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                 result['reason'] = 'writer_blocked'
                 return result
             if live_config:
-                try:
-                    cfg = load_config()
-                except (OSError, ValueError, ProviderSettingsUnreadable):
-                    result['reason'] = 'config_invalid'
-                    return result
-                if attachment_ocr.config_error(cfg):
-                    result['reason'] = 'config_invalid'
-                    return result
-                if not cfg.get('attachment_ocr', {}).get('enabled', False):
-                    result['reason'] = 'disabled'
+                cfg, reason = _load_validated_config()
+                if reason is not None:
+                    result['reason'] = reason
                     return result
             remaining = deadline - 5 - time.monotonic()
             raw_budget = cfg['attachment_ocr'].get('timeout_seconds', 120) + 5
@@ -227,20 +222,35 @@ def _status_text(result, at):
     return data
 
 
+def _validate_config(cfg):
+    if attachment_ocr.config_error(cfg):
+        return 'config_invalid'
+    if not cfg.get('attachment_ocr', {}).get('enabled', False):
+        return 'disabled'
+    return None
+
+
+def _load_validated_config():
+    try:
+        cfg = load_config()
+    except (OSError, ValueError, ProviderSettingsUnreadable):
+        return None, 'config_invalid'
+    reason = _validate_config(cfg)
+    return (None, reason) if reason else (cfg, None)
+
+
 def run(cfg=None, *, retry_errors=False):
     """Drain saved OCR and local pages independently under a single bounded job lock."""
     if type(retry_errors) is not bool:
         raise ValueError("ocr_retry_errors_invalid")
     retry_failed_before = time.time() if retry_errors else None
     live_config = cfg is None
-    try:
-        cfg = load_config() if live_config else cfg
-    except (OSError, ValueError, ProviderSettingsUnreadable):
-        return {'reason': 'config_invalid'}
-    if attachment_ocr.config_error(cfg):
-        return {'reason': 'config_invalid'}
-    if not cfg.get('attachment_ocr', {}).get('enabled', False):
-        return {'reason': 'disabled'}
+    if live_config:
+        cfg, reason = _load_validated_config()
+    else:
+        reason = _validate_config(cfg)
+    if reason is not None:
+        return {'reason': reason}
     if not Path(DB).is_file():
         if _awaiting_initial_collection():
             return {'reason': 'awaiting_initial_collection'}
@@ -254,29 +264,39 @@ def run(cfg=None, *, retry_errors=False):
     if job is None:
         return {'reason': 'busy'}
     ledger = None
-    deadline = time.monotonic() + DRAIN_BUDGET_S
     try:
         import snapshots
-        # Work yields the size-based verify budget plus the fixed tail so a
-        # needed snapshot publish still fits inside the same absolute deadline.
-        work_deadline = snapshots.snapshot_work_deadline(deadline, DB)
         fd = acquire_run_lock(os.path.join(DATA, 'run.lock'))
-        if fd is None:
-            remaining = min(work_deadline - time.monotonic() - 5, START_WAIT_S)
-            fd = (writer_lock.wait_run_lock(os.path.join(DATA, 'run.lock'), wait_s=remaining,
-                  expected_code_stamp=generation[1],
-                  marker_path=os.path.join(DATA, writer_lock.UPDATE_MARKER_NAME)) if remaining > 0 else None)
+        waited = fd is None
+        if waited:
+            fd = writer_lock.wait_run_lock(
+                os.path.join(DATA, 'run.lock'), wait_s=START_WAIT_S,
+                expected_code_stamp=generation[1],
+                marker_path=os.path.join(DATA, writer_lock.UPDATE_MARKER_NAME))
         if fd is None:
             return {'reason': ('restart_yield' if writer_lock.restart_intent_active(DATA)
+                               else 'writer_blocked' if writer_lock.updater_state() != generation
                                else 'writer_busy')}
         try:
             if writer_lock.updater_state() != generation:
                 return {'reason': 'writer_blocked'}
-            if time.monotonic() >= work_deadline - 5:
-                return {'reason': 'writer_busy'}
+            if waited and live_config:
+                # Re-validate live config after waiting for run.lock so a disable or
+                # config change takes effect before opening the ledger or running _drain.
+                cfg, reason = _load_validated_config()
+                if reason is not None:
+                    return {'reason': reason}
             ledger = Ledger(DB)
         finally:
             os.close(fd)
+        # Count the drain budget from after the ledger opens so waiting out a
+        # collection tick does not shrink the OCR / local-inference window.
+        deadline = time.monotonic() + DRAIN_BUDGET_S
+        # Work yields the size-based verify budget plus the fixed tail so a
+        # needed snapshot publish still fits inside the same absolute deadline.
+        work_deadline = snapshots.snapshot_work_deadline(deadline, DB)
+        if time.monotonic() >= work_deadline - 5:
+            return {'reason': 'writer_busy'}
         result = _drain(ledger, cfg, generation, work_deadline, live_config=live_config,
                         **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {}))
         if result.get('reason') != 'config_invalid' and (

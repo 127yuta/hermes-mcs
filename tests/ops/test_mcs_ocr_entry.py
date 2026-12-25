@@ -301,8 +301,8 @@ def test_ocr_call_deadline_is_the_job_residual_not_runtime_window(tmp_path, monk
     assert received == [work_deadline - 5]
 
 
-@pytest.mark.parametrize("outcome", ["ready", "busy", "updated", "deadline", "cancelled"])
-def test_startup_wait_uses_existing_job_budget_and_writer_fence(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize("outcome", ["ready", "busy", "updated", "cancelled"])
+def test_startup_wait_uses_one_tick_budget_and_counts_drain_after_open(tmp_path, monkeypatch, outcome):
     database = tmp_path / "synthetic.db"
     database.touch()
     cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
@@ -313,8 +313,6 @@ def test_startup_wait_uses_existing_job_budget_and_writer_fence(tmp_path, monkey
     monkeypatch.setattr(mcs_ocr.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: generation[0])
     closed, waits, opened, drained = [], [], [], []
-    work_deadline = snapshots.snapshot_work_deadline(
-        now[0] + mcs_ocr.DRAIN_BUDGET_S, str(database))
     locks = iter((101, None))
     monkeypatch.setattr(mcs_ocr, "acquire_run_lock", lambda path: next(locks))
     monkeypatch.setattr(mcs_ocr.os, "close", closed.append)
@@ -323,14 +321,14 @@ def test_startup_wait_uses_existing_job_budget_and_writer_fence(tmp_path, monkey
     def wait(path, *, wait_s, expected_code_stamp, marker_path):
         waits.append(path)
         assert path == str(tmp_path / "run.lock")
-        assert wait_s == min(work_deadline - now[0] - 5, mcs_ocr.START_WAIT_S)
+        assert wait_s == mcs_ocr.START_WAIT_S
         assert expected_code_stamp == 7
         assert marker_path == str(tmp_path / "update_in_progress.marker")
         if outcome == "cancelled":
             raise cancellation
         if outcome == "busy":
             return None
-        now[0] += 20 if outcome != "deadline" else mcs_ocr.DRAIN_BUDGET_S
+        now[0] += 237
         if outcome == "updated":
             generation[0] = (False, 8)
         return 102
@@ -345,7 +343,9 @@ def test_startup_wait_uses_existing_job_budget_and_writer_fence(tmp_path, monkey
     def drain(ledger, settings, state, deadline, *, live_config):
         assert closed == [102]
         assert settings is cfg and state == (False, 7) and live_config is False
-        assert deadline == work_deadline
+        expected_work_deadline = snapshots.snapshot_work_deadline(
+            now[0] + mcs_ocr.DRAIN_BUDGET_S, str(database))
+        assert deadline == expected_work_deadline
         drained.append(deadline)
         return {"local_done": 0, "local_deferred": 0}
 
@@ -362,7 +362,79 @@ def test_startup_wait_uses_existing_job_budget_and_writer_fence(tmp_path, monkey
     assert waits == [str(tmp_path / "run.lock")]
     assert len(opened) == len(drained) == int(outcome == "ready")
     assert closed == ([102, "ledger", 101] if outcome == "ready" else
-                      [102, 101] if outcome in ("updated", "deadline") else [101])
+                      [102, 101] if outcome == "updated" else [101])
+
+
+@pytest.mark.parametrize("case,second_cfg,expected", [
+    ("disabled", {"attachment_ocr": {"enabled": False}}, {"reason": "disabled"}),
+    ("invalid", {"attachment_ocr": {"enabled": True, "executable": "relative"}}, {"reason": "config_invalid"}),
+    ("unreadable", None, {"reason": "config_invalid"}),
+    ("updated", {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku",
+                                    "timeout_seconds": 240}}, {"local_done": 0, "local_deferred": 0}),
+])
+def test_startup_wait_revalidates_live_config_before_opening_ledger_or_drain(
+        tmp_path, monkeypatch, case, second_cfg, expected):
+    database = tmp_path / "synthetic.db"
+    database.touch()
+    initial = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
+    monkeypatch.setattr(mcs_ocr, "DB", str(database))
+    monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
+    monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: (False, 7))
+    locks = iter((101, None))
+    closed, opened, seen_cfg = [], [], []
+    monkeypatch.setattr(mcs_ocr, "acquire_run_lock", lambda path: next(locks))
+    monkeypatch.setattr(mcs_ocr.writer_lock, "wait_run_lock", lambda *a, **k: 102)
+    monkeypatch.setattr(mcs_ocr.os, "close", closed.append)
+    calls = [0]
+
+    def load():
+        calls[0] += 1
+        if calls[0] == 1:
+            return initial
+        if case == "unreadable":
+            raise mcs_ocr.ProviderSettingsUnreadable("synthetic")
+        return second_cfg
+
+    monkeypatch.setattr(mcs_ocr, "load_config", load)
+    monkeypatch.setattr(mcs_ocr, "Ledger", lambda path: (
+        opened.append(path) or SimpleNamespace(close=lambda: closed.append("ledger"))))
+
+    def drain(ledger, settings, state, deadline, *, live_config):
+        seen_cfg.append(settings)
+        return {"local_done": 0, "local_deferred": 0}
+
+    monkeypatch.setattr(mcs_ocr, "_drain", drain)
+    assert mcs_ocr.run() == expected
+    assert calls[0] == 2
+    if case == "updated":
+        assert opened == [str(database)] and seen_cfg == [second_cfg]
+        assert closed == [102, "ledger", 101]
+    else:
+        assert opened == [] and seen_cfg == []
+        assert closed == [102, 101]
+
+
+def test_startup_wait_reports_writer_blocked_when_update_ends_wait(tmp_path, monkeypatch):
+    database = tmp_path / "synthetic.db"
+    database.touch()
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
+    monkeypatch.setattr(mcs_ocr, "DB", str(database))
+    monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
+    generation = [(False, 7)]
+    monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: generation[0])
+    locks = iter((101, None))
+    closed = []
+    monkeypatch.setattr(mcs_ocr, "acquire_run_lock", lambda path: next(locks))
+    monkeypatch.setattr(mcs_ocr.os, "close", closed.append)
+
+    def wait(*a, **k):
+        generation[0] = (True, 7)
+        return None
+
+    monkeypatch.setattr(mcs_ocr.writer_lock, "wait_run_lock", wait)
+    monkeypatch.setattr(mcs_ocr, "Ledger", lambda *a, **k: pytest.fail("db must not open"))
+    assert mcs_ocr.run(cfg) == {"reason": "writer_blocked"}
+    assert closed == [101]
 
 
 def test_cli_explicit_retry_errors_reaches_only_the_bounded_job(tmp_path, monkeypatch, capsys):
@@ -936,8 +1008,10 @@ def test_a_snapshot_wait_preserves_an_earlier_ocr_failure(reason):
     assert result == {"local_done": 1, "reason": reason}
 
 
-def test_start_wait_fits_inside_the_minute_cadence():
-    """The start wait covers most of the minute but ends before the next cron run."""
+def test_start_wait_matches_one_collection_tick_within_cron_timeout():
+    """The start wait spans one collection tick while wait + drain stays under CRON_TIMEOUT_S."""
+    import run_stage_budget
     import scheduled_jobs
     assert ("MCS attachment OCR", "* * * * *", "mcs_ocr.sh") in scheduled_jobs.CRON_JOBS
-    assert 30 <= mcs_ocr.START_WAIT_S < 60
+    assert mcs_ocr.START_WAIT_S == run_stage_budget.RUN_DEADLINE_S
+    assert mcs_ocr.START_WAIT_S + mcs_ocr.DRAIN_BUDGET_S < scheduled_jobs.CRON_TIMEOUT_S

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "通知カードの定期点検で新規描画 spec を二重書き出ししないように修正",
+  "summary": "通知カードの定期点検（sweep）で新しく発行した描画 spec が、同じ処理内の未公開監視でも再収集されて2回ファイル書き出しされる重複を解消しました。未公開のまま残った古い描画の再書き出しは維持されます。",
+  "upgrade": "追加操作は不要です。既定値や通知・既読化・承認条件は変わりません。",
+  "details": [
+    "sweep の未公開 render 監視で、同じ sweep 内で issue_render が追加済みの delivery_id を除外し、publish_file の重複呼び出しをなくした。",
+    "合成台帳で配信済みカード2枚を更新した sweep 実測では、publish_file の呼び出し回数が4回から2回になり、未公開の古い描画1件を混ぜた場合も3回（新規2件＋未公開1件）で重複なく書き出されることを確認した。"
+  ],
+  "refs": [
+    "mcs/notify/notify_card_maintenance.py",
+    "tests/notify/test_sweep_spec_publish_dedupe.py"
+  ]
+}

@@ -11,6 +11,8 @@ from __future__ import annotations
 import ast
 import gc
 import json
+from concurrent.futures import ProcessPoolExecutor
+import os
 import re
 import runpy
 import sys
@@ -120,9 +122,10 @@ class _Source:
         return self._parents
 
 
-# Filled only while main() runs, so its gates share one read and one parse per
-# file. A gate called on its own always reads the file again. Only success is
-# kept: a file that cannot be read or parsed fails again in every gate.
+# Filled only while main() or one of its pool workers runs, so gates share one
+# read and one parse per file. A gate called on its own always reads the file
+# again. Only success is kept: a file that cannot be read or parsed fails again
+# in every gate.
 _run_sources: dict[Path, _Source] | None = None
 
 
@@ -953,12 +956,36 @@ GATES = {
 }
 
 
-def main() -> int:
+def _start_source_cache() -> bool:
+    """Start sharing file reads and trees; return whether GC was on."""
     global _run_sources
     _run_sources = {}
     # The kept trees hold no garbage; collecting would only rescan them.
     collecting = gc.isenabled()
     gc.disable()
+    return collecting
+
+
+def _worker_source_cache() -> None:
+    """Keep one source cache per pool worker for the worker's lifetime."""
+    _start_source_cache()
+
+
+def _gate_results():
+    """Run independent checks on the four CI cores, keeping registry order and propagating errors."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        for name, check in GATES.items():
+            yield name, check()
+        return
+    with ProcessPoolExecutor(max_workers=4, initializer=_worker_source_cache) as pool:
+        pending = {name: pool.submit(check) for name, check in GATES.items()}
+        for name, future in pending.items():
+            yield name, future.result()
+
+
+def main() -> int:
+    global _run_sources
+    collecting = _start_source_cache()
     try:
         return _run_gates()
     finally:
@@ -969,8 +996,7 @@ def main() -> int:
 
 def _run_gates() -> int:
     failed = 0
-    for name, fn in GATES.items():
-        violations = fn()
+    for name, violations in _gate_results():
         if violations:
             failed += 1
             print(f"FAIL {name} ({len(violations)} violations)")

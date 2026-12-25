@@ -1,0 +1,817 @@
+"""Deliver one verified demo to Cloudflare, confirm it on the public address, and step back once if it is broken.
+
+Only fixed codes, digests and version IDs are printed or recorded. wrangler, GitHub and the network can answer
+with account IDs, mail addresses or request details, so their own words never leave this program.
+"""
+import argparse
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+DEMO, REPO = HERE.parent, HERE.parents[3]
+sys.path[:0] = [str(REPO), str(REPO / "ci")]
+try:
+    from pr_branch_sync import GitHubError, gh_api
+    from published_release import stable_release
+    from scripts.development.careboard_demo import site_layout
+finally:
+    del sys.path[:2]
+
+AGENT = "hermes-mcs-demo-check/1.0"  # workers.dev refuses the default agent of urllib
+WORKFLOW = "careboard-demo.yml"
+MARKER = "<!-- careboard-public -->"
+EXIT = {
+    **dict.fromkeys(("noop", "disabled", "frozen", "superseded", "needed", "healthy", "checked", "deployed", "rolled_back"), 0),
+    **dict.fromkeys(("held", "refused"), 3),                     # nothing was changed
+    **dict.fromkeys(("failed", "restored"), 4),                  # the new version failed, visitors have a working one
+    **dict.fromkeys(("broken", "unknown", "restore_failed"), 5),  # what visitors get needs a look
+}
+# The outside world did not answer. One such run says nothing about the demo.
+TRANSIENT = frozenset(("github_unavailable", "public_unreachable", "check_undecided", "cloudflare_unavailable"))
+SETTLE_SECONDS = 120  # Cloudflare locations change over one after another
+UNDECIDED = 75
+MISSING_WORKER = (10007, 10090)
+SETTINGS = {
+    "workers_dev": True, "preview_urls": False, "observability": {"enabled": False}, "send_metrics": False,
+    "assets": {"directory": "./site", "html_handling": "auto-trailing-slash", "not_found_handling": "none"},
+}
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_VERSION_TAG = re.compile(r"cb-([0-9a-f]{16})")
+
+
+class Stop(Exception):
+    """End with a fixed state and reason. Never carries a message from another program."""
+    def __init__(self, state, reason, **details):
+        super().__init__(state, reason)
+        self.state, self.reason, self.details = state, reason, details
+
+
+@dataclass(frozen=True)
+class Reply:
+    code: int | None  # None: stopped after the time limit, so the outcome is unknown
+    records: list
+    data: object = None
+
+
+@dataclass(frozen=True)
+class Tools:
+    """Everything outside this process, replaceable one by one."""
+    api: Callable
+    fetch: Callable        # url -> (status, {lower-case header: value}, body), OSError when unreachable
+    wrangler: Callable     # (folder, *arguments, dry_run=False) -> Reply
+    node: Callable         # (script, *arguments) -> exit code
+    inspect: Callable      # site -> bool
+    checkout: Callable     # () -> (commit, digest of the generator's inputs)
+    clock: Callable = time.monotonic
+    sleep: Callable = time.sleep
+
+
+# ---------- the real tools ----------
+
+def _run(command, *, cwd, env, timeout, errors=subprocess.DEVNULL):
+    """Return (exit code or None, output). wrangler and Chrome leave children behind, so stop the whole group."""
+    with subprocess.Popen(list(map(str, command)), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=errors, start_new_session=True) as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+            return process.returncode, output
+        except BaseException as problem:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if isinstance(problem, subprocess.TimeoutExpired):
+                return None, b""
+            raise
+
+
+def _environment(*extra):
+    return {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", *extra) if name in os.environ}
+
+
+def _wrangler_script():
+    script = HERE / "node_modules/wrangler/bin/wrangler.js"
+    if not script.is_file() and os.environ.get("CAREBOARD_WRANGLER"):
+        script = Path(os.environ["CAREBOARD_WRANGLER"]).resolve()
+    pinned = json.loads((HERE / "package.json").read_bytes())["devDependencies"]["wrangler"]
+    package = script.parents[1] / "package.json"
+    if not package.is_file() or json.loads(package.read_bytes()).get("version") != pinned:
+        raise Stop("refused", "wrangler_not_installed")
+    return script
+
+
+def _ndjson(path):
+    records = []
+    if not path.is_file():
+        return records
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            records.append(item)
+    return records
+
+
+def _wrangler(folder, *arguments, dry_run=False):
+    script = _wrangler_script()
+    with tempfile.TemporaryDirectory(prefix="careboard-wrangler-") as private:
+        log = Path(private, "output.ndjson")
+        env = _environment(*(() if dry_run else ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")))
+        if dry_run:
+            env["HOME"] = private  # a rehearsal must not even be able to log in
+        env.update(WRANGLER_OUTPUT_FILE_PATH=str(log), WRANGLER_LOG_PATH=str(Path(private, "logs")),
+                   WRANGLER_SEND_METRICS="false", WRANGLER_HIDE_BANNER="true")
+        code, output = _run(("node", script, *arguments), cwd=folder, env=env, timeout=300)
+        records = _ndjson(log)
+    data = None
+    if code == 0 and "--json" in arguments:
+        try:
+            data = json.loads(output)
+        except ValueError:
+            code = None
+    return Reply(code, records, data)
+
+
+def _node(script, *arguments):
+    # Without any credentials: this runs the public page in a browser. Its errors are about synthetic screens only.
+    code, _ = _run(("node", DEMO / script, *arguments), cwd=DEMO, env=_environment(), timeout=600, errors=None)
+    return UNDECIDED if code is None else code
+
+
+def _inspect(site):
+    with tempfile.TemporaryDirectory(prefix="careboard-inspect-") as private:
+        code, _ = _run((sys.executable, "-IB", DEMO / "inspect_artifact.py", site, "--publishable",
+                        "--output", Path(private, "report.json")), cwd=private, env=_environment(), timeout=300)
+    return code == 0
+
+
+class _Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def _fetch(url):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay)
+    request = urllib.request.Request(url, headers={"User-Agent": AGENT})
+    try:
+        with opener.open(request, timeout=30) as reply:
+            answer = reply
+            body = reply.read(site_layout.LIMIT_BYTES + 1)
+    except urllib.error.HTTPError as problem:
+        answer, body = problem, b""
+    except HTTPException:
+        raise OSError("interrupted") from None
+    return answer.status, {name.lower(): value for name, value in answer.headers.items()}, body
+
+
+def _checkout():
+    commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=REPO, text=True).strip()
+    return commit, site_layout.generator_inputs(REPO, commit)
+
+
+def real_tools():
+    return Tools(gh_api, _fetch, _wrangler, _node, _inspect, _checkout)
+
+
+# ---------- what is wanted and what is live ----------
+
+def settings(folder=HERE):
+    """Read the Worker name and address, and refuse any setting that could cost money or run code."""
+    site, config = (json.loads((folder / name).read_bytes()) for name in ("site.json", "wrangler.jsonc"))
+    url = site.get("url")
+    if (site.keys() != {"worker", "url"} or not re.fullmatch(r"[a-z0-9-]{1,63}", site["worker"])
+            or url is not None and not re.fullmatch(r"https://[a-z0-9.-]+/", url)):
+        raise Stop("refused", "site_settings")
+    date = config.get("compatibility_date")
+    if (not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
+            or site_layout.canonical(config) != site_layout.canonical(
+                {"name": site["worker"], "compatibility_date": date, **SETTINGS})):
+        raise Stop("refused", "wrangler_settings")
+    return site
+
+
+def _mode(env):
+    """The owner's switch counts in Actions. A person at a terminal has already decided."""
+    if env.get("GITHUB_ACTIONS") != "true":
+        return "on"
+    return {"on": "on", "frozen": "frozen"}.get(env.get("CAREBOARD_PUBLIC"), "disabled")
+
+
+def _repository(env):
+    repo = env.get("GITHUB_REPOSITORY") or env.get("GH_REPO") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise Stop("refused", "repository_unset")
+    return repo
+
+
+def _github(call, *arguments):
+    try:
+        return call(*arguments)
+    except (GitHubError, OSError):
+        raise Stop("refused", "github_unavailable") from None
+    except (ValueError, KeyError, TypeError):
+        raise Stop("refused", "github_answer") from None
+
+
+def _identity(version):
+    """Keep only checked fields, whoever wrote the file."""
+    generator = version["generator"]
+    if (not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version["tag"])
+            or any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (version["commit"], generator["commit"]))
+            or not re.fullmatch(r"[0-9a-f]{64}", generator["inputs"])):
+        raise ValueError("unexpected identity")
+    return {"tag": version["tag"], "commit": version["commit"],
+            "generator": {"commit": generator["commit"], "inputs": generator["inputs"]}}
+
+
+def candidate_key(identity):
+    """Known before a build. The commit of an unrelated change on main does not make a new candidate."""
+    return site_layout.digest(site_layout.canonical(
+        [identity["tag"], identity["commit"], identity["generator"]["inputs"]]))
+
+
+def read_public(url, tools):
+    """Describe the live release, or return None when there is none yet."""
+    if url is None:
+        return None
+    for wait in (0, 3, 10):
+        tools.sleep(wait)
+        try:
+            status, _, body = tools.fetch(url + "version.json")
+        except OSError:
+            continue
+        if status == 404:
+            return None
+        if status == 200:
+            try:
+                version = site_layout.read_version(body)
+                return {**_identity(version), "digest": site_layout.site_digest(version),
+                        "sha256": site_layout.digest(body)}
+            except (ValueError, KeyError, TypeError):
+                raise Stop("broken", "public_version") from None
+    raise Stop("unknown", "public_unreachable")
+
+
+def read_issue(repo, api):
+    """Find the one open report. It also remembers which versions must not be delivered again."""
+    pages = _github(api, "--paginate", "--slurp",
+                    f"repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100")
+    for issue in (issue for page in pages for issue in page):
+        body = issue.get("body") or ""
+        if "pull_request" in issue or issue["user"]["login"] != "github-actions[bot]" or not body.startswith(MARKER):
+            continue
+        try:
+            facts = json.loads(body.splitlines()[1].removeprefix("<!-- ").removesuffix(" -->"))
+            return {"number": int(issue["number"]), "state": facts["state"], "reason": facts["reason"],
+                    "hold": [[str(digest), key] for digest, key in facts["hold"]]}
+        except (ValueError, KeyError, TypeError, IndexError):
+            raise Stop("held", "issue_unreadable") from None
+    return None
+
+
+def _numbers(tag):
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def _objection(mine, public, issue, repo, api, digest=None):
+    """Say why this release must not replace the live one, or return None."""
+    if public:
+        if public["tag"] == mine["tag"] and public["commit"] != mine["commit"]:
+            return "held", "tag_moved"
+        if _numbers(public["tag"]) > _numbers(mine["tag"]):
+            return "held", "older_release"
+        theirs, ours = public["generator"]["commit"], mine["generator"]["commit"]
+        if theirs != ours:
+            order = _github(api, f"repos/{repo}/compare/{theirs}...{ours}")
+            if order["status"] == "behind":
+                return "superseded", "newer_generator"
+    for held, key in issue["hold"] if issue else ():
+        if key == candidate_key(mine) or digest and held == digest[:16]:
+            return "held", "hold"
+    return None
+
+
+def plan(tools, env, *, folder=HERE):
+    """Compare the latest stable release with the live one. Changes nothing."""
+    mode = _mode(env)
+    if mode == "disabled":
+        raise Stop("disabled", "not_enabled")
+    url, repo = settings(folder)["url"], _repository(env)
+    release = _github(stable_release, repo, tools.api)
+    commit, inputs = tools.checkout()
+    mine = {"tag": release["tag"], "commit": release["commit"], "generator": {"commit": commit, "inputs": inputs}}
+    public = read_public(url, tools)
+    result = {"release": release, "candidate": mine, "public": public, "tag": release["tag"]}
+    if public and candidate_key(public) == candidate_key(mine):
+        return {**result, "state": "noop", "reason": "current"}
+    state, reason = (_objection(mine, public, read_issue(repo, tools.api), repo, tools.api)
+                     or (("frozen", "frozen") if mode == "frozen" else ("needed", "outdated" if public else "absent")))
+    return {**result, "state": state, "reason": reason}
+
+
+# ---------- Cloudflare ----------
+
+def _error_codes(reply):
+    return {record.get("code") for record in reply.records if record.get("type") == "command-failed"}
+
+
+def _query(tools, folder, *arguments):
+    for wait in (0, 5, 15):
+        tools.sleep(wait)
+        reply = tools.wrangler(folder, *arguments, "--json")
+        if reply.code == 0 or _error_codes(reply) & set(MISSING_WORKER):
+            return reply
+    raise Stop("refused", "cloudflare_unavailable",
+               cloudflare_codes=sorted(code for code in _error_codes(reply) if type(code) is int))
+
+
+def _only_version(deployment):
+    """Return the version that gets all visitors, or None when several share them."""
+    shares = [(item["version_id"], item["percentage"]) for item in deployment["versions"] if item["percentage"]]
+    if len(shares) != 1 or shares[0][1] != 100 or not _UUID.fullmatch(shares[0][0]):
+        return None
+    return shares[0][0]
+
+
+def live_version(tools, folder):
+    reply = _query(tools, folder, "deployments", "status")
+    if reply.code:
+        return None
+    version = _only_version(reply.data)
+    if version is None:
+        raise Stop("refused", "shared_traffic")
+    return version
+
+
+def _delivered_digest(tools, folder, version):
+    """Recognize our own versions by the tag they were uploaded with."""
+    reply = _query(tools, folder, "versions", "view", version)
+    tag = ((reply.data or {}).get("annotations") or {}).get("workers/tag") or ""
+    match = _VERSION_TAG.fullmatch(tag)
+    return match and match[1]
+
+
+def _uploaded(reply, kind):
+    ids = [record.get("version_id") for record in reply.records if record.get("type") == kind]
+    return ids[0] if reply.code == 0 and len(ids) == 1 and _UUID.fullmatch(ids[0] or "") else None
+
+
+def _switch(tools, folder, version, before, message):
+    """Send every visitor to a version. The command's own answer does not say what is live, so ask again."""
+    tools.wrangler(folder, "versions", "deploy", f"{version}@100", "-y", "--message", message)
+    now = live_version(tools, folder)
+    if now == version:
+        return True
+    if now == before:
+        return False
+    raise Stop("unknown", "live_changed")
+
+
+def _confirm(tools, url, *, site=None, digest=None):
+    """Use the public address like a visitor until it settles. Return None or (state, reason)."""
+    limit, attempts = tools.clock() + SETTLE_SECONDS, 0
+    while True:
+        attempts += 1
+        problem = None
+        if digest:
+            try:
+                public = read_public(url, tools)
+                if not public or public["digest"][:16] != digest:
+                    problem = "broken", "another_version"
+            except Stop as stop:
+                problem = stop.state, stop.reason
+        for name, *arguments in () if problem else (
+                ("http_check.mjs", url, *(("--site", site) if site else ())), ("smoke.mjs", "--url", url)):
+            code = tools.node(name, *arguments)
+            if code:
+                problem = (("unknown", "check_undecided") if code == UNDECIDED
+                           else ("broken", "http_check" if name == "http_check.mjs" else "smoke"))
+                break
+        # The browser check alone can outlast the limit. Never judge by a single try.
+        if not problem or attempts > 1 and tools.clock() >= limit:
+            return problem
+        tools.sleep(10)
+
+
+def _stage(site, folder, source):
+    shutil.copy(source / "wrangler.jsonc", folder / "wrangler.jsonc")
+    staged = folder / "site"
+    shutil.copytree(site, staged, symlinks=True)
+    return staged
+
+
+def _verified(site, digest, tools):
+    """Check the copy that will be sent. Nothing inside it is ever executed here."""
+    try:
+        body = (site / "version.json").read_bytes()
+        version = site_layout.read_version(body)
+        mine = _identity(version)
+        found = site_layout.site_digest(version)
+        edition = str(version["map"]["edition"])
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Stop("refused", "artifact_invalid") from None
+    if found != digest:
+        raise Stop("refused", "digest_mismatch")
+    if "ci_only" in version or not tools.inspect(site):
+        raise Stop("refused", "artifact_invalid")
+    return {**mine, "digest": found, "sha256": site_layout.digest(body), "map_edition": edition}
+
+
+def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=HERE, evidence=None):
+    """Publish a verified site once. `evidence` is filled in as facts become known, also when this stops early."""
+    evidence = {} if evidence is None else evidence
+    in_actions = env.get("GITHUB_ACTIONS") == "true"
+    if in_actions != (route == "ci") or in_actions and env.get("GITHUB_REF") != "refs/heads/main":
+        raise Stop("refused", "wrong_route")
+    mode = _mode(env)
+    if mode != "on":
+        raise Stop(mode, "not_enabled")
+    configured, repo = settings(folder), _repository(env)
+    url = configured["url"]
+    if url is None and route == "ci":
+        raise Stop("refused", "first_delivery_is_manual")
+    wanted = expected.get("candidate") or {}
+    if expected.get("state") != "needed":
+        raise Stop("refused", "plan_not_needed")
+
+    with tempfile.TemporaryDirectory(prefix="careboard-deploy-") as private:
+        stage = Path(private)
+        mine = _verified(_stage(site, stage, folder), digest, tools)
+        evidence.update(candidate=mine, settings=site_layout.digest((stage / "wrangler.jsonc").read_bytes()),
+                        release=expected["release"], tag=mine["tag"], url=url)
+
+        def still_wanted():
+            # Another run, a release or the owner may have been faster since the plan and since the last look.
+            release = _github(stable_release, repo, tools.api)
+            if release != expected["release"]:
+                raise Stop(*(("held", "tag_moved") if release["tag"] == expected["release"]["tag"]
+                             else ("superseded", "newer_release")))
+            public = read_public(url, tools)
+            if public and public["sha256"] == mine["sha256"]:
+                raise Stop("noop", "current")
+            if public != expected["public"]:
+                raise Stop("superseded", "public_changed")
+            objection = _objection(mine, public, read_issue(repo, tools.api), repo, tools.api, digest)
+            if objection:
+                raise Stop(*objection)
+            return public
+
+        evidence["before"] = still_wanted()
+        if (candidate_key(mine) != candidate_key(wanted)
+                or route == "ci" and mine["generator"]["commit"] != env.get("GITHUB_SHA")):
+            raise Stop("refused", "candidate_mismatch")
+        if tools.node is _node and not (DEMO / "node_modules/playwright-core/package.json").is_file():
+            raise Stop("refused", "playwright_not_installed")
+        message = f"{mine['tag']} {mine['generator']['commit'][:12]}"
+        label = ("--tag", f"cb-{digest[:16]}", "--message", message)
+        if dry_run:
+            if tools.wrangler(stage, "deploy", "--dry-run", *label, dry_run=True).code:
+                raise Stop("refused", "wrangler_rehearsal")
+            return "checked", "dry_run"
+
+        previous = live_version(tools, stage)
+        previous_digest = previous and _delivered_digest(tools, stage, previous)
+        evidence["previous_version"] = previous
+        if previous and not previous_digest:
+            raise Stop("refused", "unmanaged_worker")
+        if url and not previous:
+            raise Stop("refused", "worker_missing")
+        if url:
+            version = _uploaded(tools.wrangler(stage, "versions", "upload", *label), "version-upload")
+            if not version:
+                raise Stop("failed", "upload")
+            evidence["version"] = version
+            still_wanted()
+            if live_version(tools, stage) != previous:
+                raise Stop("superseded", "live_changed")
+            evidence["changed"] = True
+            if not _switch(tools, stage, version, previous, message):
+                evidence["changed"] = False
+                raise Stop("failed", "switch")
+        else:
+            evidence["changed"] = True  # the first delivery uploads and publishes in one step
+            reply = tools.wrangler(stage, "deploy", *label)
+            version, now = _uploaded(reply, "deploy"), live_version(tools, stage)
+            if now == previous:
+                evidence["changed"] = False
+                raise Stop("failed", "upload")
+            targets = [target for record in reply.records if record.get("type") == "deploy"
+                       for target in record.get("targets") or ()]
+            pattern = rf"https://{re.escape(configured['worker'])}\.[a-z0-9-]+\.workers\.dev"
+            if not version or now != version or len(targets) != 1 or not re.fullmatch(pattern, targets[0]):
+                raise Stop("unknown", "first_delivery")
+            url = targets[0] + "/"
+            evidence.update(version=version, url=url)
+
+        problem = _confirm(tools, url, site=stage / "site")
+        if not problem:
+            return "deployed", "verified"
+        if problem[0] == "unknown":
+            raise Stop(*problem)
+        evidence["hold"] = [digest[:16], candidate_key(mine)]
+        if not previous:
+            raise Stop("restore_failed", "no_previous_version")
+        if live_version(tools, stage) != version:
+            raise Stop("unknown", "live_changed")
+        evidence.update(restored_version=previous, restored_digest=previous_digest)
+        if not _switch(tools, stage, previous, version, "restore"):
+            raise Stop("restore_failed", "switch")
+        if _confirm(tools, url, digest=previous_digest):
+            raise Stop("restore_failed", problem[1])
+        raise Stop("restored", problem[1])
+
+
+def rollback(tools, env, *, version=None, folder=HERE, evidence=None):
+    """Return to the last good version on request, and keep the one it replaces from coming back."""
+    evidence = {} if evidence is None else evidence
+    if env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REF") != "refs/heads/main":
+        raise Stop("refused", "wrong_route")
+    mode = _mode(env)
+    if mode not in ("on", "frozen"):
+        raise Stop("refused", "not_enabled")
+    if version and not _UUID.fullmatch(version):
+        raise Stop("refused", "version_id")
+    url, repo = settings(folder)["url"], _repository(env)
+    if not url:
+        raise Stop("refused", "address_unset")
+    evidence["url"] = url
+    # A named version must stay reachable while GitHub is down.
+    issue = None if version else read_issue(repo, tools.api)
+    with tempfile.TemporaryDirectory(prefix="careboard-deploy-") as private:
+        stage = Path(private)
+        shutil.copy(folder / "wrangler.jsonc", stage)
+        current = live_version(tools, stage)
+        if not current:
+            raise Stop("refused", "worker_missing")
+        leaving = _delivered_digest(tools, stage, current)
+        if not leaving:
+            raise Stop("refused", "unmanaged_worker")
+        avoid = {leaving, *(held for held, _ in issue["hold"])} if issue else {leaving}
+        if version:
+            choices = [version]
+        else:
+            history = _query(tools, stage, "deployments", "list").data  # oldest first
+            choices = dict.fromkeys(filter(None, map(_only_version, reversed(history))))
+        for target in choices:
+            digest = _delivered_digest(tools, stage, target) if target != current else None
+            if digest and (version or digest not in avoid):
+                break
+        else:
+            raise Stop("refused", "no_previous_version")
+        try:
+            public = read_public(url, tools)
+        except Stop:
+            public = None  # a broken page is a reason to go back, not to stay
+        key = candidate_key(public) if public and public["digest"][:16] == leaving else None
+        evidence.update(before=public, previous_version=current, version=target, digest=digest,
+                        hold=[leaving, key], changed=True)
+        if not _switch(tools, stage, target, current, "rollback"):
+            evidence.update(changed=False, hold=None)
+            raise Stop("failed", "switch")
+        problem = _confirm(tools, url, digest=digest)
+        if problem:
+            raise Stop("unknown" if problem[0] == "unknown" else "restore_failed", problem[1])
+        return "rolled_back", "requested"
+
+
+# ---------- watching ----------
+
+def _look(url, tools):
+    """Compare the page, the list of assets and the smallest asset with their digests, and the rules around them."""
+    def get(name):
+        try:
+            status, headers, body = tools.fetch(url + name)
+        except OSError:
+            raise Stop("unknown", "public_unreachable") from None
+        if status in (403, 429) or status >= 500:
+            raise Stop("unknown", "public_unreachable")
+        return status, headers, body
+
+    status, _, body = get("version.json")
+    if status != 200:
+        raise Stop("broken", "public_version")
+    try:
+        version = site_layout.read_version(body)
+        manifest_digest = version["manifest"].rpartition("/")[2].removesuffix(".json")
+        status, headers, page = get("")
+        if status != 200 or site_layout.digest(page) != version["files"]["index.html"]:
+            raise Stop("broken", "page")
+        if (headers.get("content-security-policy") != "frame-ancestors 'none'"
+                or headers.get("x-content-type-options") != "nosniff"
+                or "must-revalidate" not in headers.get("cache-control", "")):
+            raise Stop("broken", "headers")
+        status, headers, body = get(version["manifest"])
+        if status != 200 or site_layout.digest(body) != manifest_digest:
+            raise Stop("broken", "manifest")
+        if "immutable" not in headers.get("cache-control", ""):
+            raise Stop("broken", "headers")
+        name, asset = min(json.loads(body)["assets"].items(), key=lambda item: item[1]["bytes"])
+        status, _, body = get(name)
+        if status != 200 or site_layout.digest(body) != asset["sha256"]:
+            raise Stop("broken", "asset")
+        status, headers, _ = get("api/x")
+        if status != 404 or "immutable" in headers.get("cache-control", ""):
+            raise Stop("broken", "missing_page")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Stop("broken", "public_version") from None
+
+
+def check(tools, env, *, full=False, folder=HERE, evidence=None):
+    """Look at the live demo without credentials. `full` also downloads everything and works through the screens."""
+    if _mode(env) == "disabled":
+        raise Stop("disabled", "not_enabled")
+    url = settings(folder)["url"]
+    if not url:
+        raise Stop("refused", "address_unset")
+    if evidence is not None:
+        evidence["url"] = url
+    for wait in (10, 30, None):  # a delivery may be spreading, and one lost packet is not an outage
+        try:
+            _look(url, tools)
+            break
+        except Stop:
+            if wait is None:
+                raise
+            tools.sleep(wait)
+    problem = _confirm(tools, url) if full else None
+    if problem:
+        raise Stop(*problem)
+    return "healthy", "verified"
+
+
+# ---------- one report ----------
+
+_EXPLANATION = {
+    "restored": "新しい版に問題があったため、直前の正常な版へ戻しました。",
+    "restore_failed": "新しい版に問題があり、正常な版へ戻したことも確認できていません。",
+    "rolled_back": "手動の操作で前の版へ戻しました。",
+    "failed": "新しい版を公開できませんでした。公開中の版は変わっていません。",
+    "refused": "公開の前に止めました。公開中の版は変わっていません。",
+    "held": "公開を保留しました。公開中の版は変わっていません。",
+    "broken": "公開中の画面が、公開した内容と一致しません。",
+    "unknown": "公開中の状態を確認できません。",
+}
+
+
+def _failed_before(repo, run_id, api):
+    """Whether the last finished run on main failed too."""
+    try:
+        runs = api(f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?branch=main&status=completed&per_page=20")
+        ended = [run["conclusion"] for run in runs["workflow_runs"]
+                 if str(run["id"]) != run_id and run["conclusion"] in ("success", "failure")]
+    except (GitHubError, OSError, ValueError, KeyError, TypeError):
+        return False
+    return ended[:1] == ["failure"]
+
+
+def notice(state, reason, env, api, *, tag=None, hold=None, current=False):
+    """Decide what the unprivileged report job writes: one issue per open problem, and silence while nothing changes."""
+    nothing = {"action": "none"}
+    if state in ("disabled", "frozen", "superseded", "needed", "checked") or state in ("noop", "healthy") and not current:
+        return nothing
+    repo, run_id = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"]
+    link = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{run_id}"
+    try:
+        issue = read_issue(repo, api)
+    except Stop:
+        return nothing  # the issue cannot be read or written now. The run itself is red.
+    if state in ("deployed", "noop", "healthy"):
+        return {"action": "close", "number": issue["number"],
+                "body": f"公開中の版が最新の正式版と一致し、確認に合格したため閉じます。[実行結果]({link})"} if issue else nothing
+    holds = issue["hold"] if issue else []
+    new_hold = bool(hold and hold not in holds)
+    if not new_hold and (reason == "hold" or reason in TRANSIENT and (issue or not _failed_before(repo, run_id, api))):
+        return nothing
+    if new_hold:
+        holds = [*holds, hold]
+    if issue and (issue["state"], issue["reason"], issue["hold"]) == (state, reason, holds):
+        return nothing
+    facts = json.dumps({"state": state, "reason": reason, "hold": holds})
+    kept = "\n保留した版は自動では公開しません。直した版は自動で公開します。同じ版をもう一度公開するときは、この Issue を閉じてください。\n"
+    body = (f"{MARKER}\n<!-- {facts} -->\n{_EXPLANATION[state]}\n\n- 状態: `{state}`（`{reason}`）\n"
+            f"- 対象: {tag or '不明'}\n- [実行結果]({link})\n{kept if holds else ''}\n"
+            "直るまで Issue は増えません。最新の正式版が公開され、確認に合格すると自動で閉じます。\n")
+    title = "ケアボード体験版の公開で確認が必要"
+    return ({"action": "edit", "number": issue["number"], "title": title, "body": body} if issue
+            else {"action": "create", "title": title, "body": body})
+
+
+# ---------- command line ----------
+
+def _finish(command, tools, env, work):
+    """Run one command and always leave its evidence, whatever happened."""
+    evidence = {"schema": 1, "command": command, "started": datetime.now(UTC).isoformat(timespec="seconds"),
+                "route": "ci" if env.get("GITHUB_ACTIONS") == "true" else "local",
+                **{name: env.get("GITHUB_" + name.upper()) for name in ("run_id", "run_attempt", "actor")}}
+    try:
+        state, reason = work(evidence)
+    except Stop as stop:
+        state, reason = stop.state, stop.reason
+        evidence.update(stop.details)
+    except Exception as problem:  # the text could quote an answer of wrangler or GitHub
+        trace = problem.__traceback__
+        while trace.tb_next:
+            trace = trace.tb_next
+        evidence["error"] = f"{type(problem).__name__} {Path(trace.tb_frame.f_code.co_filename).name}:{trace.tb_lineno}"
+        state, reason = "refused", "internal_error"
+    if evidence.pop("changed", False) and EXIT[state] == 3:
+        state = "unknown"  # it stopped after visitors may already have been moved
+    evidence.update(state=state, reason=reason, finished=datetime.now(UTC).isoformat(timespec="seconds"))
+    return evidence
+
+
+def _write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _publish_outputs(result, env, tools, expected, *, notice_path=None, fallback_path=None):
+    outputs = {"state": result["state"], "reason": result["reason"], "tag": result.get("tag") or ""}
+    current = result["state"] == "deployed" or result["state"] == "healthy" and (expected or {}).get("state") == "noop"
+    need_notice = bool(env.get("GITHUB_OUTPUT") or notice_path)
+    need_fallback = (result["command"] == "plan" and result["state"] == "needed"
+                     and bool(env.get("GITHUB_OUTPUT") or fallback_path))
+    item = (notice(result["state"], result["reason"], env, tools.api, tag=result.get("tag"),
+                   hold=result.get("hold"), current=current) if need_notice else None)
+    fallback = notice("failed", "job", env, tools.api, tag=result["tag"]) if need_fallback else None
+    if notice_path and item is not None:
+        _write_json(notice_path, item)
+    if fallback_path and fallback is not None:
+        _write_json(fallback_path, fallback)
+    if env.get("GITHUB_OUTPUT"):
+        outputs["notice"] = json.dumps(item)
+        if result["command"] == "plan":
+            outputs["needed"] = str(result["state"] == "needed").lower()
+            outputs["plan"] = json.dumps(result)
+            # A build that fails has no permission to look at issues, so prepare its report now.
+            if fallback is not None:
+                outputs["fallback"] = json.dumps(fallback)
+        with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as file:
+            for name, value in outputs.items():
+                print(f"{name}={value}", file=file)
+
+
+def main(arguments=None, *, tools=None, env=os.environ, folder=HERE):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    planning = commands.add_parser("plan")
+    planning.add_argument("--output", type=Path, required=True)
+    planning.add_argument("--fallback-notice", type=Path)
+    sending = commands.add_parser("deploy")
+    sending.add_argument("--site", type=Path, required=True)
+    sending.add_argument("--plan", type=Path, required=True)
+    sending.add_argument("--digest", required=True)
+    sending.add_argument("--route", choices=("ci", "local"), required=True)
+    sending.add_argument("--dry-run", action="store_true", help="Stop after wrangler's own rehearsal")
+    checking = commands.add_parser("check")
+    checking.add_argument("--full", action="store_true", help="Also compare every file and work through the screens")
+    checking.add_argument("--plan", type=Path, help="Lets a healthy, current demo close the open report")
+    returning = commands.add_parser("rollback")
+    returning.add_argument("--version", help="A version ID. Default: the last good one before the live version")
+    for command in (sending, checking, returning):
+        command.add_argument("--evidence", dest="output", type=Path, required=True)
+    for command in (planning, sending, checking, returning):
+        command.add_argument("--notice", type=Path)
+    args = parser.parse_args(arguments)
+    tools = tools or real_tools()
+    expected = json.loads(args.plan.read_bytes()) if getattr(args, "plan", None) else None
+
+    def work(evidence):
+        if args.command == "plan":
+            found = plan(tools, env, folder=folder)
+            evidence.update(found)
+            return found["state"], found["reason"]
+        if args.command == "deploy":
+            return deploy(tools, env, args.site, expected, args.digest, route=args.route, dry_run=args.dry_run,
+                          folder=folder, evidence=evidence)
+        if args.command == "check":
+            return check(tools, env, full=args.full, folder=folder, evidence=evidence)
+        return rollback(tools, env, version=args.version, folder=folder, evidence=evidence)
+
+    result = _finish(args.command, tools, env, work)
+    _write_json(args.output, result)
+    print(result["command"], result["state"], result["reason"], result.get("tag") or "")
+    if env.get("GITHUB_OUTPUT") or args.notice or getattr(args, "fallback_notice", None):
+        _publish_outputs(result, env, tools, expected, notice_path=args.notice,
+                         fallback_path=getattr(args, "fallback_notice", None))
+    return EXIT[result["state"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,6 +12,7 @@ DICTIONARIES = {
     "resources/rx-usage/usage.tsv": "pharmacy_usage_master",
     "resources/rx-products/exclusions.json": "pharmacy_rx_exclusions",
 }
+ENTRIES = ("browser.py", "board_gateway.py", "scenarios.py")
 DATA = ("mcs/views/local_chat/enroll.html", "mcs/extract/llm/extract_llm_historical_contracts.json")
 MIGRATIONS = ("mcs/homecare/core/migrations", "mcs/homecare/pharmacy/migrations")
 # The browser has no host services, delivery clients or external card commands. Do not
@@ -203,8 +204,8 @@ def runtime_files(root: Path, *, entries: tuple[Path, ...], resources: tuple[str
     if not root.is_absolute() or root.is_symlink() or not root.is_dir():
         raise ValueError("invalid_release_root")
     root = root.resolve(strict=True)
-    if (len(entries) != 2 or {e.name for e in entries} != {"browser.py", "scenarios.py"}
-            or entries[0].parent != entries[1].parent or not entries[0].is_absolute()):
+    if (sorted(e.name for e in entries) != sorted(ENTRIES)
+            or len({e.parent for e in entries}) != 1 or not entries[0].is_absolute()):
         raise ValueError("invalid_generator_entries")
     if set(resources) != DICTIONARIES.keys() or len(resources) != len(DICTIONARIES):
         raise ValueError("invalid_dictionaries")

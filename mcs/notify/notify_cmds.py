@@ -611,6 +611,18 @@ def _publish_command_result(path, req, error, out, result, res_dir) -> bool:
     return True
 
 
+def _triggers_card_sweep(req, error, out) -> bool:
+    """Whether a drained cmd_int command requires an immediate card sweep."""
+    if error or req.get("op") in TRANSPORT_OPS:
+        return False
+    if (req.get("op") == "notification"
+            and out.get("outcome") == "applied"
+            and (out.get("action") in notify_action_tokens.VIEW_RESULT_ACTIONS
+                 or out.get("modal") is True)):
+        return False
+    return True
+
+
 def drain_int_commands(ledger, result, cfg, root, deadline=None,
                        limit=32) -> int:
     """Bounded three-class drain of data/cmd_int with dependency-safe receipt retention.
@@ -668,7 +680,7 @@ def drain_int_commands(ledger, result, cfg, root, deadline=None,
     card_actions = False
     for path, req, error, out in _command_outcomes(
             ledger, begins + receipts + others, cfg, root, result, deadline, limit):
-        if not error and req.get("op") not in TRANSPORT_OPS:
+        if _triggers_card_sweep(req, error, out):
             card_actions = True
         if _publish_command_result(path, req, error, out, result, res_dir):
             result["commands"] = result.get("commands", 0) + 1
@@ -679,9 +691,10 @@ def drain_int_commands(ledger, result, cfg, root, deadline=None,
         # drift in THIS drain instead of waiting for the next tick
         # sweep (§7 op budget); the sweep scans oldest-first with a
         # per-call bound, so a deep backlog can still defer it.
-        # Transport-only drains skip it: a settled card attempt issues
-        # its own successor render (thread and part receipts do not),
-        # and recover + the tick sweep remain the unpublished-spec
-        # watchdog.
+        # Transport-only drains and applied read-only views / modal
+        # openings skip it: a settled card attempt issues its own
+        # successor render (thread and part receipts do not), views do
+        # not mutate card state, and recover + the tick sweep remain the
+        # unpublished-spec watchdog.
         notify_card_maintenance.sweep_after_commands(ledger, cfg, result, stage="cmd_int_sweep")
     return done
