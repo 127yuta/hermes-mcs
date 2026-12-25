@@ -17,7 +17,6 @@ import mcs_queries
 import notify_homecare
 import self_identity
 import signal_store
-from message_observations import get_message_metadata
 from addressee import own_target_words, target_text_matches
 from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 
@@ -261,8 +260,9 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
                 sources.append({"project_id": pid, "flags": sorted(flags), "counts": counts})
         if sources:
             visit_items.append(_visit_item(row, sources))
-    stamp_states = [get_message_metadata(db, row["message_id"])["reactions_status"]
-                        for row in rows if row["project_id"] not in archived]
+    active_mids = [row["message_id"] for row in rows if row["project_id"] not in archived]
+    meta_by_mid = followup_queue._capture_metadata(db, active_mids)
+    stamp_states = [meta_by_mid[mid]["reactions_status"] for mid in active_mids]
     stamp_unfetched = stamp_states.count("not_fetched")
     stamp_invalid = stamp_states.count("invalid")
     quiet_health = not any((gaps["partial_bodies"], gaps["reply_gaps"], held,
