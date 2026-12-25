@@ -332,7 +332,7 @@ def test_full_pr_with_portable_only_scope_allows_the_macos_lane_to_skip():
     ok, mode, lines, tests_ran = gate.decide(
         "macos", _needs("macos", "full", {"pytest-macos": "skipped"}, "skip"))
     assert (ok, mode, tests_ran) == (True, "full", False)
-    assert "macOS skip scope" in lines[-1]
+    assert "pytest-macos: skipped by design in macOS skip scope (tests not run)" in lines
     assert not gate.decide("macos", _needs("macos", "full", {"pytest-macos": "skipped"}, "unknown"))[0]
 
 
