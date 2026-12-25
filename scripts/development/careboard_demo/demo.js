@@ -35,9 +35,29 @@ const fetch = (() => {
     stopped: "体験版が止まりました。再読み込みすると、初期のデータで始められます。",
   };
 
+  // Python answers one request at a time, so a worker that leaves a probe unanswered this long is stuck.
+  const PROBE = 10000, STUCK = 60000;
+  let watch = 0, asked = 0, ticked = 0;
+  function watchdog() {
+    const now = performance.now(), late = now - ticked > PROBE * 2;
+    ticked = now;
+    if (!worker || !waiting.size) {
+      clearInterval(watch);
+      watch = asked = 0;
+    } else if (!asked || late) {
+      // A hidden or frozen page has not given the worker a fair chance to answer.
+      asked = now;
+      worker.postMessage({type: "ping"});
+    } else if (now - asked > STUCK) {
+      failed("stopped");
+    }
+  }
+
   function failed(reason) {
     if (resetting) return;
     clearTimeout(slow);
+    clearInterval(watch);
+    watch = asked = 0;
     loaded = false;
     worker?.terminate();
     worker = null;
@@ -200,6 +220,10 @@ const fetch = (() => {
   function receive({data}) {
     if (!worker) return;
     if (data.type === "failed") return failed(data.reason);
+    if (data.type === "pong") {
+      asked = 0;
+      return;
+    }
     if (data.type === "map") return showMap(data);
     if (data.type === "progress") {
       status.querySelector("span").textContent = "患者の記録と今日の予定を準備しています…";
@@ -260,6 +284,10 @@ const fetch = (() => {
         signal?.addEventListener("abort", abort, {once: true});
         worker.postMessage({type: "request", id, method, target,
           headers: Object.fromEntries(new Headers(options.headers)), body: options.body || ""});
+        if (!watch) {
+          ticked = performance.now();
+          watch = setInterval(watchdog, PROBE);
+        }
       });
     } finally {
       waiting.delete(id);
