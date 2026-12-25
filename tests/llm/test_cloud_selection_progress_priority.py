@@ -342,20 +342,23 @@ def test_cloud_priority_selection_keeps_order_under_auto_cap_invalid_and_stopped
     # without constructing a fresh _Tally on the ephemeral read-only connection.
     cfg['cloud_llm']['provider'] = 'auto'
     cfg['cloud_llm']['provider_order'] = ['anthropic', 'openai']
-    cfg['cloud_llm']['monthly_cap_jpy'] = 100
+    cfg['cloud_llm']['monthly_cost_limit_usd'] = 1
     created = []
     real_tally = cloud_usage_tally._Tally
     monkeypatch.setattr(cloud_usage_tally, '_Tally',
                         lambda *a, **kw: (created.append(True), real_tally(*a, **kw))[1])
+    budget_calls = []
     monkeypatch.setattr(cloud_policy, 'budget_block_reason',
-                        lambda *a, **kw: 'monthly_cap_reached')
+                        lambda *a, **kw: (budget_calls.append(True), 'provider_monthly_cap')[1])
     auto_rows = [r['message_id'] for r in _select(led, 'extract', deadline=time.monotonic() + 120)]
-    assert auto_rows == baseline and created == []
+    assert auto_rows == baseline and created == [] and budget_calls == []
 
     # Operator stop still allows selection to complete in the same order (send path enforces stop).
-    monkeypatch.setattr(cloud_policy, 'global_block_reason', lambda *a, **kw: 'operator_stopped')
+    stop_calls = []
+    monkeypatch.setattr(cloud_policy, 'global_block_reason',
+                        lambda *a, **kw: (stop_calls.append(True), 'paused')[1])
     stopped_rows = [r['message_id'] for r in _select(led, 'extract', deadline=time.monotonic() + 120)]
-    assert stopped_rows == baseline and created == []
+    assert stopped_rows == baseline and created == [] and stop_calls == []
 
     # Invalid profile / missing contract still yields zero rows.
     monkeypatch.setattr(cloud_profile_contract, 'resolve_runtime_profile',
