@@ -1,0 +1,75 @@
+# 使い捨て: テストの所要時間と不安定さを測るための専用ワークフロー（計測後にブランチごと消す）
+name: test cull time comparison
+run-name: test-probe ${{ github.ref_name }}
+on:
+  push:
+    branches: ['probe/test-cull-calibrate']
+permissions:
+  contents: read
+env:
+  TARGET_SHA: ee3c68922815c280e62c06a64a0a37c39e6e50be
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        rep: [1]
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: full
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+          cache-python: true
+          cache-dependency-glob: |
+            Makefile
+            deployment/requirements-standalone.txt
+      - name: pytest
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 ci/run_pytest_groups.py linux --slice "${{ matrix.slice }}/9" --per-slice 4
+      - name: perf (serial)
+        if: ${{ !cancelled() && matrix.slice == 1 }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/mcs-pytest-perf-linux"
+          sh scripts/run_tests.sh tests/homecare/test_perf_pharmacy_drug_timeline.py tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf -s -p no:cacheprovider -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/mcs-pytest-perf-linux/perf.xml" 2>&1 | tee "$RUNNER_TEMP/mcs-pytest-perf-linux/perf.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: probe-linux-r${{ matrix.rep }}-s${{ matrix.slice }}
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 14
+          if-no-files-found: warn
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Check fixture equivalence and regression detection
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 -I probe_restore.py
