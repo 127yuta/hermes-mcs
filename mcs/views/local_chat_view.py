@@ -1912,7 +1912,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None, ranked=None):
     if ranked is None:
         candidates = search_text_index.candidate_ids(view.db, terms)
     elif ranked.wants("chat") and ranked.query.prepare is None:
-        candidates = search_text_index.candidate_ids(view.db, terms, names=True)
+        candidates = search_text_index.candidate_ids(view.db, terms, names=True, name_scope=allowed)
     source, body_params = "messages m", ()
     if candidates is not None:
         # CROSS JOIN keeps SQLite on the listed posts instead of walking the whole time index.

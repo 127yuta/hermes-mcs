@@ -117,13 +117,12 @@ def test_verify_budget_follows_a_slow_copy_within_the_cap(db, tmp_path, monkeypa
         return True
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", verify)
     monkeypatch.setattr(snapshots, "monotonic", lambda: clock["t"])
-    real_connect, opened = snapshots.sqlite3.connect, []
+    real_connect = snapshots.sqlite3.connect
 
-    def connect(*a, **k):
-        opened.append(1)
-        if len(opened) % 2 == 0:                      # the copy target: the copy "takes" 100 s
+    def connect(path, *a, **k):
+        if isinstance(path, str) and path.endswith(".tmp"):      # the copy target "takes" 100 s
             clock["t"] += 100.0
-        return real_connect(*a, **k)
+        return real_connect(path, *a, **k)
     monkeypatch.setattr(snapshots.sqlite3, "connect", connect)
     monkeypatch.setattr(snapshots, "_prepare_in_child",
                         lambda db, tmp, deadline, fd, state: (

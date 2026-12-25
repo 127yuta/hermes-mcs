@@ -111,6 +111,23 @@ def _record_timing(**values) -> None:
     _status.timing.update(values)
 
 
+def _search_index_state(path: str) -> dict:
+    """Read the optional search-index outcome after candidate validation.
+
+    This is one small metadata read on an already validated private copy. The read is
+    best-effort: publication must never fail only because optional observability did.
+    """
+    try:
+        import search_text_index
+        db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+        try:
+            return search_text_index.build_state(db)
+        finally:
+            db.close()
+    except BaseException:
+        return {"state": "unreadable"}
+
+
 # Exit 1 is only an explicit validation refusal; a failed bootstrap/import
 # exits 3, an exception inside the validator 4 and running out of its own
 # deadline 5, so the parent can tell them apart without reading the child's
@@ -515,6 +532,7 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
         if verified >= verify_by:
             _fail("verify_deadline", copy_s=copy_s, verify_s=verify_s)
             return None
+        search_index = _search_index_state(tmp)
         publication_started = perf_counter()
         dest = os.path.join(dest_dir, "ledger-snapshot.db")
         try:
@@ -533,9 +551,12 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
             _fail("publication_uncertain" if published else "publication_failed",
                   copy_s=copy_s, verify_s=verify_s)
             return None
+        index_timing = {"search_index_state": search_index.get("state", "unreadable")}
+        if type(search_index.get("elapsed_s")) in (int, float):
+            index_timing["search_index_s"] = search_index["elapsed_s"]
         _record_timing(copy_s=copy_s, verify_s=verify_s, budget_s=round(verify_by - copied, 3),
                        publication_s=round(perf_counter() - publication_started, 3),
-                       total_s=round(perf_counter() - total_started, 3))
+                       total_s=round(perf_counter() - total_started, 3), **index_timing)
         return dest
     finally:
         if tmp is not None and not published and not state.get("unreaped"):

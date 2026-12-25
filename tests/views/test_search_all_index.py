@@ -208,6 +208,17 @@ def test_a_word_a_name_can_satisfy_never_narrows_the_ranked_search(published):
     assert _candidates(snapshot, ["合成職員三", RARE], names=True) == _candidates(snapshot, [RARE])
 
 
+def test_name_lookup_is_limited_to_the_authorized_scope(published):
+    snapshot = published[1]
+    # Patient 6 is named 患者0006 in the published snapshot, but no post body holds that term.
+    assert _candidates(snapshot, ["患者0006"], names=True) is None
+    assert _candidates(snapshot, ["患者0006"], names=True, name_scope={6}) is None
+    assert _candidates(snapshot, ["患者0006"], names=True, name_scope={2, 3}) == []
+    # A visible sender name still disables narrowing; a name outside the scope does not.
+    assert _candidates(snapshot, ["合成職員三"], names=True, name_scope={1, 2}) is None
+    assert _candidates(snapshot, ["合成職員三"], names=True, name_scope=set()) is not None
+
+
 @pytest.mark.parametrize("script", [
     "".join(f"DROP TABLE {table};" for table in INDEX_TABLES),
     "DROP TABLE search_text_fts;",
@@ -253,6 +264,8 @@ def test_one_search_asks_for_a_bounded_number_of_trigrams():
     assert len(windows) == search_text_index.MAX_TRIGRAMS
     assert all(window in run for window in windows)
     assert windows[0] == run[:3] and windows[-1] == run[-3:]
+    assert len(search_text_index._trigrams(run, 1)) == 1
+    assert search_text_index._trigrams(run, 0) == []
     assert len(search_text_index._required_runs([run[i:i + 3] for i in range(50)])) == search_text_index.MAX_TERMS
 
 
@@ -261,8 +274,12 @@ def _prepare(source, path, deadline=None, before=()):
     snapshots._prepare_snapshot(str(source), str(path), deadline, [*before, search_text_index.build])
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-        return [table for table in INDEX_TABLES if db.execute(
+        state = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='search_text_index'").fetchone():
+            state = db.execute("SELECT state FROM search_text_index WHERE singleton=1").fetchone()
+        tables = [table for table in INDEX_TABLES if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()]
+        return (state[0] if state else None), tables
 
 
 def test_a_failed_or_late_build_still_prepares_the_snapshot(published, tmp_path, monkeypatch):
@@ -272,19 +289,31 @@ def test_a_failed_or_late_build_still_prepares_the_snapshot(published, tmp_path,
     def broken(*_):
         raise RuntimeError("synthetic")
 
-    assert _prepare(source, tmp_path / "next-step.db", before=[broken]) == list(INDEX_TABLES)
+    assert _prepare(source, tmp_path / "next-step.db", before=[broken]) == ("built", list(INDEX_TABLES))
     # 40 s cannot hold the verification floor and the tail, so the optional work is not started.
-    assert _prepare(source, tmp_path / "short-window.db", monotonic() + 40) == []
+    assert _prepare(source, tmp_path / "short-window.db", monotonic() + 40) == (
+        "skipped_window", ["search_text_index"])
     with monkeypatch.context() as patch:
         patch.setattr(search_text_index, "BUILD_LIMIT_S", 0.0)
-        assert _prepare(source, tmp_path / "slow.db") == []
+        assert _prepare(source, tmp_path / "slow.db") == ("skipped_window", ["search_text_index"])
+    with monkeypatch.context() as patch:
+        clock = {"t": 100.0}
+        original_key = search_text_index.body_key
+
+        def slow_key(text):
+            clock["t"] += search_text_index.BUILD_LIMIT_S + 1
+            return original_key(text)
+
+        patch.setattr(search_text_index, "monotonic", lambda: clock["t"])
+        patch.setattr(search_text_index, "body_key", slow_key)
+        assert _prepare(source, tmp_path / "stopped.db") == ("stopped", ["search_text_index"])
     with monkeypatch.context() as patch:
         patch.setattr(search_text_index, "patient_name_key", broken)     # after the posts were indexed
-        search_text_index._fold_id()
-        assert _prepare(source, tmp_path / "failed.db") == []
+        assert _prepare(source, tmp_path / "failed.db") == ("failed", ["search_text_index"])
+    search_text_index._fold_id.cache_clear()
 
 
 def test_a_small_ledger_is_published_without_an_index(tmp_path):
     source = tmp_path / "small.db"
     ledger.Ledger(str(source)).close()
-    assert _prepare(source, tmp_path / "small-snapshot.db") == []
+    assert _prepare(source, tmp_path / "small-snapshot.db") == ("skipped_small", ["search_text_index"])
