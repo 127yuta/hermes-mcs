@@ -437,7 +437,8 @@ def _candidate_fragments(root, base, candidate, old, current, *, supplement=Fals
                 else validate(json.loads(_git(root, "show", f"HEAD:{path}"))))
         entry = _item_entry(item)
         details = _item_details(item)
-        if entry[0] in seen_headings or details[0] in seen_headings:
+        # 補足へ移す前に技術詳細だけ反映済みの記録は、後段の完全一致を条件に認める。
+        if entry[0] in seen_headings or (details[0] in seen_headings and records is None):
             return False
         expected = "\n".join(filter(None, details))
         if records is not None:
