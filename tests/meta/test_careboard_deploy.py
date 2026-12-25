@@ -171,7 +171,7 @@ class DeliveryTest(unittest.TestCase):
         report, printed = output / "report.json", io.StringIO()
         notice_file, fallback_file = output / "notice.json", output / "fallback.json"
         env = {**env, "GITHUB_OUTPUT": str(output / "outputs")} if env.get("GITHUB_ACTIONS") else env
-        extra = ["--notice", str(notice_file)] if env.get("GITHUB_ACTIONS") else []
+        extra = ["--notice", str(notice_file)]
         if env.get("GITHUB_ACTIONS") and name == "plan":
             extra += ["--fallback-notice", str(fallback_file)]
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
@@ -189,7 +189,9 @@ class DeliveryTest(unittest.TestCase):
         result["outputs"] = dict(line.split("=", 1) for line in outputs.splitlines())
         result["notice"] = json.loads(result["outputs"].get("notice", "null"))
         if notice_text:
-            self.assertEqual(json.loads(notice_text), result["notice"])
+            # A run by hand cannot write issues: its notice must always be the silence record.
+            expectation = result["notice"] if env.get("GITHUB_ACTIONS") else {"action": "none"}
+            self.assertEqual(json.loads(notice_text), expectation)
             result["notice_file"] = json.loads(notice_text)
         if fallback_text:
             self.assertEqual(json.loads(fallback_text), json.loads(result["outputs"]["fallback"]))
