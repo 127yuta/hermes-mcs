@@ -389,9 +389,10 @@ def receipt(handler, query):
     project = None
     if "project_id" in result:
         # A stored receipt belongs to one patient's room: the same scope as every other
-        # patient-scoped answer, and a receipt without a room is not a request's.
+        # patient-scoped answer. A projectless command (a settings change, the daily
+        # closing) has no room to scope, and its outcome fields carry no patient data.
         project = result.pop("project_id")
-        error = project_error(handler.server, project)
+        error = project_error(handler.server, project) if project is not None else None
         if error is not None:
             handler._error(400, error)
             return
