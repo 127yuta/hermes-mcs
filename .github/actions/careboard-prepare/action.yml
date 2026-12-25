@@ -2,15 +2,18 @@ name: Prepare care board checks
 description: Pin the archive runtime and resolve a released application only for compatibility or publication.
 inputs:
   level:
-    description: smoke, map, generator or pages
+    description: smoke, map, generator, update or pages
     required: true
+  release:
+    description: Whether this job builds the latest stable release ("true") or only HEAD
+    default: "false"
 outputs:
   tag:
     description: Fresh stable tag if the check requires it
     value: ${{ steps.release.outputs.tag }}
   tag_oid:
     description: Git object fetched from the stable tag ref
-    value: ${{ steps.release.outputs.tag_oid }}
+    value: ${{ steps.release.outputs.tag_object }}
 runs:
   using: composite
   steps:
@@ -26,23 +29,38 @@ runs:
         if zlib.ZLIB_RUNTIME_VERSION != "1.3.1":
             raise SystemExit("Review archive and map reproducibility before changing the zlib version")
         PY
+    # wrangler needs 22.12 or later. No package cache: other branches could read what this job saves.
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+      with:
+        node-version: "22"
+        package-manager-cache: false
     - name: Resolve latest stable release, including on a rerun
-      if: inputs.level == 'generator' || inputs.level == 'pages'
+      if: inputs.release == 'true'
       id: release
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
-        result=$(python3 ci/published_release.py)
-        [[ $result =~ ^tag=(v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "Expected a stable release"; exit 1; }
-        tag=${BASH_REMATCH[1]}
+        python3 ci/published_release.py --stable > "$RUNNER_TEMP/careboard-release"
+        # Every value was checked against a fixed format before it was printed.
+        source "$RUNNER_TEMP/careboard-release"
         git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags --depth=1 \
           "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag:refs/tags/$tag"
-        tag_oid=$(git rev-parse --verify "refs/tags/$tag")
-        echo "tag=$tag" >> "$GITHUB_OUTPUT"
-        echo "tag_oid=$tag_oid" >> "$GITHUB_OUTPUT"
+        [[ $(git rev-parse --verify "refs/tags/$tag") == "$tag_object" &&
+           $(git rev-parse --verify "refs/tags/$tag^{commit}") == "$commit" ]] || { echo "The tag moved"; exit 1; }
+        cat "$RUNNER_TEMP/careboard-release" >> "$GITHUB_OUTPUT"
     - name: Install pinned browser test dependencies
       shell: bash
       working-directory: scripts/development/careboard_demo
       run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: Install the pinned wrangler for local HTTP checks
+      if: inputs.level == 'generator' || inputs.level == 'pages'
+      shell: bash
+      working-directory: scripts/development/careboard_demo/cloudflare
+      run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: Install WebKit
+      if: inputs.level == 'generator' || inputs.level == 'update'
+      shell: bash
+      working-directory: scripts/development/careboard_demo
+      run: npx --no-install playwright-core install --with-deps webkit

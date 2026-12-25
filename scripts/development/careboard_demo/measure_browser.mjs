@@ -1,12 +1,14 @@
-// Measure the existing smoke flow on a real loopback origin with Chrome's normal HTTP cache.
+// Measure the smoke flow on a real loopback origin with Chrome's normal HTTP cache.
 import assert from "node:assert/strict";
 import {closeSync, openSync, writeFileSync} from "node:fs";
 import {arch, cpus, platform, release, totalmem} from "node:os";
 import {chromium} from "playwright-core";
+import {board, contextOptions, exercise, observe} from "./exercise.mjs";
 import {navigateAndObserve, observeStartup} from "./measure_probe.mjs";
 import {resumeInfo, settings, trialProfile} from "./measure_profile.mjs";
 import {summarize, traffic} from "./measure_results.mjs";
-import {startServer} from "./measure_server.mjs";
+import {readSite, withStyle} from "./site.mjs";
+import {startServer} from "./site_server.mjs";
 
 async function cacheEvidence(context, page, home) {
   const cdp = await context.newCDPSession(page);
@@ -31,35 +33,36 @@ async function cacheEvidence(context, page, home) {
   return events;
 }
 
-async function runSession(profile, server, config, report, prior, trial, first) {
-  const {options, exercise, observeErrors} = config;
+async function runSession(profile, server, {site, values}, report, prior, trial, first) {
   const context = await chromium.launchPersistentContext(profile.chrome, {
-    ...options, headless: true, channel: "chrome",
+    ...contextOptions, headless: true, channel: "chrome",
     args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--disable-background-networking", "--no-proxy-server"],
   });
-  const errors = [];
   try {
     const browser = context.browser().version();
     report.environment.chrome ??= browser;
     assert.equal(browser, prior?.browser ?? report.environment.chrome, "Chrome version changed between runs");
     const page = context.pages()[0];
-    observeErrors(page, errors);
-    context.on("request", request => {
-      if (request.method() !== "GET" || !request.url().startsWith(server.home)) errors.push("external request");
-    });
+    const updated = withStyle(site);
+    const {errors} = observe(context, server.home, site, updated);
+    const demo = board(page, site.version);
+    const useMap = async () => {
+      await demo.showMap();
+      await demo.help();
+    };
     await context.addInitScript(observeStartup);
     const cache = await cacheEvidence(context, page, server.home);
     const record = async (scenario, navigate) => {
       const from = server.entries.length, event = cache.length;
-      const row = await navigateAndObserve(page, navigate);
+      const row = await navigateAndObserve(page, navigate, useMap);
       const entries = server.entries.slice(from);
-      const counts = traffic(entries, cache.slice(event), server.files);
-      if (scenario === "ui-only") row.uiDownloaded = server.uiDownloaded(entries);
+      const counts = traffic(entries, cache.slice(event), server.site);
+      if (scenario === "ui-only") row.uiDownloaded = counts.roles.ui.deliveries > 0;
       report.samples.push({trial, scenario, ...row, traffic: counts});
       assert.equal(row.startup, "ready", scenario + " startup: " + row.startup);
       assert.equal(row.map, "ready", scenario + " map: " + row.map);
       if (scenario === "ui-only") assert(row.uiDownloaded, "updated stylesheet transfer unconfirmed");
-      assert([row.chatsMs, row.workerReadyMs, row.interactiveMs, row.mapReadyMs].every(Number.isFinite),
+      assert([row.chatsMs, row.workerReadyMs, row.interactiveMs, row.mapMs].every(Number.isFinite),
         "startup observations incomplete");
       assert.equal(errors.length, 0, "unexpected traffic, console or page error");
     };
@@ -68,17 +71,17 @@ async function runSession(profile, server, config, report, prior, trial, first) 
     if (first) {
       await record("cold", goto);
       await record("reload", reload);
-      await exercise(page, action => record("reset", action));
+      await exercise(page, {site, home: server.home, reset: action => record("reset", action)});
       report.smokeTrials++;
     } else {
       await record(prior ? "next-day" : "restart", goto);
       // Keep the original stylesheet cached until the actual next-day run.
-      if (prior || !config.values["keep-profile"]) {
-        server.updateUI();
+      if (prior || !values["keep-profile"]) {
+        server.switchTo(updated);
         try {
           await record("ui-only", reload);
         } finally {
-          server.updateUI();
+          server.switchTo(site);
         }
       }
     }
@@ -88,16 +91,16 @@ async function runSession(profile, server, config, report, prior, trial, first) 
   }
 }
 
-export async function measureBrowser(config) {
-  const {site, version, values, options} = config;
-  const test = settings(site, values);
+export async function measureBrowser(values) {
+  const site = readSite(values.site), {version} = site;
+  const test = settings(values.site, values);
   const prior = test.resume ? resumeInfo(test.root) : null;
   const started = Date.now();
   const report = {
-    schema: 1, tag: version.tag, commit: version.commit, status: "failed", smokeTrials: 0,
+    schema: 2, tag: version.tag, commit: version.commit, status: "failed", smokeTrials: 0,
     environment: {device: "desktop", platform: platform(), os: release(), arch: arch(), cpu: cpus()[0]?.model,
-      logicalCpus: cpus().length, memory: totalmem(), headless: true, viewport: options.viewport,
-      network: "HTTP loopback", cpuThrottle: false, cache: "normal", timeZone: options.timezoneId,
+      logicalCpus: cpus().length, memory: totalmem(), headless: true, viewport: contextOptions.viewport,
+      network: "HTTP loopback", cpuThrottle: false, cache: "normal", timeZone: contextOptions.timezoneId,
       elapsedSinceFirstMs: prior ? started - prior.started : null},
     samples: [],
   };
@@ -105,12 +108,11 @@ export async function measureBrowser(config) {
   try {
     const server = await startServer(site, {port: prior?.port, basePath: values["base-path"]});
     try {
-      report.environment.cacheControl = server.cacheControl;
       for (let trial = 1; trial <= test.trials; trial++) {
         const profile = trialProfile(test, server, prior);
         try {
-          if (!prior) await runSession(profile, server, config, report, prior, trial, true);
-          await runSession(profile, server, config, report, prior, trial, false);
+          if (!prior) await runSession(profile, server, {site, values}, report, prior, trial, true);
+          await runSession(profile, server, {site, values}, report, prior, trial, false);
           profile.finish(started, report.environment.chrome);
         } finally {
           profile.close();
@@ -122,6 +124,7 @@ export async function measureBrowser(config) {
       await server.close();
     }
     report.status = "passed";
+    return version;
   } finally {
     try {
       report.scenarios = summarize(report.samples);

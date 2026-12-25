@@ -10,13 +10,15 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "ci")]
 try:
     from pr_branch_sync import GitHubError, gh_api
-    from published_release import published_release_tag
+    from published_release import stable_release
     from scripts.development.careboard_demo import ci_diff, ci_selection
 finally:
     del sys.path[:2]
 
 WORKFLOW = "careboard-check.yml"
 LEVELS = ("skip", "smoke", "map", "generator")
+# Each check is a job of its own, so the release and the update test add no waiting time.
+CHECKS = {"skip": [], "smoke": ["head"], "map": ["head"], "generator": ["head", "stable", "update"]}
 
 
 def _successes(api, repo, run_id, head=None, event="push"):
@@ -36,21 +38,10 @@ def _successes(api, repo, run_id, head=None, event="push"):
         return
 
 
-def _release_step(api, repo):
-    """Match the fetched ref itself, for both lightweight and annotated release tags."""
-    tag = published_release_tag({"GITHUB_REPOSITORY": repo}, api)
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-        return None
-    ref = api(f"repos/{repo}/git/ref/tags/{tag}")
-    oid = ref["object"]["sha"]
-    if ref["ref"] != f"refs/tags/{tag}" or not re.fullmatch("[0-9a-f]{40}", oid):
-        return None
-    return f"Check generator compatibility with {tag} {oid}"
-
-
 def _already_verified(api, repo, run_id, number, head, candidate, level):
     # A workflow run's head_sha can refer to the PR head, not the merge. Require the explicit
     # final step of an equivalent or wider successful run for the very same checked-out commit.
+    # HEAD and the release are checked in parallel jobs, so the steps may come from different ones.
     proofs = {f"Verified PR {number} {candidate} {item}" for item in LEVELS[LEVELS.index(level):]}
     release_step = None
     for event in ("pull_request", "workflow_dispatch"):
@@ -59,22 +50,19 @@ def _already_verified(api, repo, run_id, number, head, candidate, level):
                 continue
             try:
                 jobs = api(f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
-                for job in jobs:
-                    if job["conclusion"] != "success":
-                        continue
-                    passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
-                    if not proofs.intersection(passed):
-                        continue
-                    if level != "generator":
-                        return True
-                    # A release may have shipped since this exact merge candidate passed.
-                    # Only look it up when we have a result we could actually reuse.
-                    if release_step is None:
-                        release_step = _release_step(api, repo)
-                        if not release_step:
-                            return False
-                    if release_step in passed:
-                        return True
+                passed = {step["name"] for job in jobs if job["conclusion"] == "success"
+                          for step in job["steps"] if step["conclusion"] == "success"}
+                if not proofs.intersection(passed):
+                    continue
+                if level != "generator":
+                    return True
+                # A release may have shipped since this exact merge candidate passed.
+                # Only look it up when we have a result we could actually reuse.
+                if release_step is None:
+                    release = stable_release(repo, api)
+                    release_step = f"Check generator compatibility with {release['tag']} {release['tag_object']}"
+                if release_step in passed:
+                    return True
             except (GitHubError, OSError, ValueError, TypeError, KeyError):
                 return False
     return False
@@ -159,6 +147,7 @@ def main():
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         for field in ("level", "candidate", "pr"):
             print(f"{field}={result[field]}", file=output)
+        print("checks=" + json.dumps(CHECKS[result["level"]]), file=output)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
         print("### Care board · check\n", file=summary)
         print(f"Selection {result['plan_seconds']} s · {result['changed']} changed paths  ", file=summary)

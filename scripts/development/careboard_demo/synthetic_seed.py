@@ -150,7 +150,7 @@ def _fiction_rows(db):
     return records
 
 
-def verify_public_seed(payload: bytes, *, legacy: bool) -> None:
+def verify_public_seed(payload: bytes) -> None:
     """A self-consistent generation alone cannot establish that the contents are the approved fiction."""
     with _open_seed(payload) as (db, latest):
         try:
@@ -159,11 +159,6 @@ def verify_public_seed(payload: bytes, *, legacy: bool) -> None:
             raise ValueError("unexpected_seed_content") from None
         if digest != _FICTIONAL_CONTENT:
             raise ValueError("unexpected_seed_content")
-        # A pre-manifest publisher used a random UUID and wall time. This is only for inspecting old artifacts.
-        generation, stamp = db.execute("SELECT generation_id,generated_at FROM snapshot_meta").fetchone()
-        if (legacy and isinstance(generation, str) and uuid.UUID(generation).version == 4
-                and type(stamp) in (float, int) and stamp > 0):
-            return
         _check_generation(db, latest)
 
 

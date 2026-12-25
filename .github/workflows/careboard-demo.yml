@@ -1,61 +1,282 @@
 name: careboard-demo
 
+# Keeps the public care-board demo on the latest stable release. Every trigger only asks for the same
+# comparison: deploy.py works out what is needed from GitHub and the live version, never from the event.
+# Settings: the repository variable CAREBOARD_PUBLIC (unset: do nothing, frozen: compare, report and manual rollback only,
+# on: deliver) and the environment careboard-public, limited to main, with the two Cloudflare secrets.
 on:
   release:
-    types: [published, released]
-  # Releases made with GITHUB_TOKEN do not emit a second release workflow run.
+    types: [released]
   workflow_run:
     workflows: [release-publish]
     types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '23 */6 * * *'
+    - cron: '53 18 * * 5'   # weekly: also every file and every screen
   workflow_dispatch:
+    inputs:
+      action:
+        description: build only leaves a verified site as an artifact, on any branch. The others need main.
+        type: choice
+        options: [reconcile, build, check, rollback]
+        default: reconcile
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: careboard-demo-pages
+  # A release event runs on its tag and only passes the request on, so it must not wait for a delivery.
+  group: ${{ github.event_name == 'release' && format('careboard-request-{0}', github.run_id) || format('careboard-public-{0}', github.ref) }}
   cancel-in-progress: false
+  queue: max   # a waiting rollback must not be replaced by the next scheduled run
 
 jobs:
-  build:
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
-      (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+  request:
+    # The files of a release tag are older than main. Never deliver with them.
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask main to compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run careboard-demo.yml --ref main -f action=reconcile
+
+  resolve:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name != 'release' && inputs.action != 'build' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    outputs:
+      needed: ${{ steps.plan.outputs.needed }}
+      plan: ${{ steps.plan.outputs.plan }}
+    env:
+      CAREBOARD_PUBLIC: ${{ vars.CAREBOARD_PUBLIC }}
+      GH_TOKEN: ${{ github.token }}
+      FULL: ${{ inputs.action == 'check' || github.event.schedule == '53 18 * * 5' }}
+    steps:
+      - name: Refuse a rollback while delivery is switched off
+        if: inputs.action == 'rollback' && vars.CAREBOARD_PUBLIC != 'on' && vars.CAREBOARD_PUBLIC != 'frozen'
+        run: |
+          echo "::error::CAREBOARD_PUBLIC is neither on nor frozen, so nothing was rolled back."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - name: Compare the latest stable release with the live version
+        id: plan
+        if: inputs.action != 'rollback'
+        run: |
+          python3 -IB scripts/development/careboard_demo/cloudflare/deploy.py plan \
+            --output "$RUNNER_TEMP/careboard-plan.json" \
+            --notice "$RUNNER_TEMP/careboard-notices/plan.json" \
+            --fallback-notice "$RUNNER_TEMP/careboard-notices/fallback.json"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: ${{ !cancelled() && env.FULL == 'true' && steps.plan.outputs.state && steps.plan.outputs.state != 'disabled' }}
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install the browser driver for the full check
+        if: ${{ !cancelled() && env.FULL == 'true' && steps.plan.outputs.state && steps.plan.outputs.state != 'disabled' }}
+        working-directory: scripts/development/careboard_demo
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Look at the live version
+        id: check
+        # A delivery ends with the full check of what it delivered.
+        if: >-
+          ${{ !cancelled() && steps.plan.outputs.state && steps.plan.outputs.state != 'disabled' &&
+              (steps.plan.outputs.needed != 'true' || inputs.action == 'check') }}
+        run: |
+          options=()
+          [[ $FULL != true ]] || options=(--full)
+          python3 -IB scripts/development/careboard_demo/cloudflare/deploy.py check "${options[@]}" \
+            --plan "$RUNNER_TEMP/careboard-plan.json" --evidence "$RUNNER_TEMP/careboard-check.json" \
+            --notice "$RUNNER_TEMP/careboard-notices/check.json"
+      - name: Keep the evidence
+        if: ${{ !cancelled() && steps.plan.outputs.state }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/careboard-*.json
+          retention-days: 90
+      - name: Keep the notice
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-notice-resolve-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/careboard-notices/*.json
+          retention-days: 90
+          if-no-files-found: ignore
+
+  build:
+    needs: resolve
+    if: >-
+      !cancelled() && github.event_name != 'release' &&
+      (inputs.action == 'build' || needs.resolve.outputs.needed == 'true' && inputs.action != 'check')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.site.outputs.artifact-id }}
+      digest: ${{ steps.run.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        id: generator
         with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: ./.github/actions/careboard-prepare
         id: prepare
         with:
           level: pages
+          release: "true"
       - uses: ./.github/actions/careboard-run
+        id: run
         with:
           level: pages
           tag: ${{ steps.prepare.outputs.tag }}
-          candidate: ${{ steps.generator.outputs.commit }}
-      # Only the stable, independently rebuilt site reaches Pages. Cloudflare has a separate size limit.
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+          candidate: ${{ github.sha }}
+      # stable-run.json holds the digest that deploy.py asks for.
+      - name: Keep the verified site and its reports
+        id: site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          path: ${{ runner.temp }}/site-stable
+          name: careboard-site-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/site-stable
+            ${{ runner.temp }}/careboard-reports
+          retention-days: 90
+          if-no-files-found: error
 
   deploy:
-    needs: build
+    needs: [resolve, build]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.action == 'rollback' && needs.resolve.result == 'success' && (vars.CAREBOARD_PUBLIC == 'on' || vars.CAREBOARD_PUBLIC == 'frozen') ||
+       vars.CAREBOARD_PUBLIC == 'on' && needs.build.result == 'success' && needs.resolve.outputs.needed == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 45
+    environment: careboard-public
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      actions: read
+      contents: read
+      issues: read
+    env:
+      CAREBOARD_PUBLIC: ${{ vars.CAREBOARD_PUBLIC }}
     steps:
-      - name: Publish the tested artifact
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install the pinned wrangler
+        working-directory: scripts/development/careboard_demo/cloudflare
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the browser driver
+        working-directory: scripts/development/careboard_demo
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # Only this run's own artifact. deploy.py compares it with the digest and never runs what is inside.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: inputs.action != 'rollback'
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/careboard-artifact
+          merge-multiple: true
+      - name: Deliver the verified site
+        id: deploy
+        if: inputs.action != 'rollback'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.resolve.outputs.plan }}
+        run: |
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/careboard-plan.json"
+          python3 -IB scripts/development/careboard_demo/cloudflare/deploy.py deploy --route ci --digest "$DIGEST" \
+            --site "$RUNNER_TEMP/careboard-artifact/site-stable" --plan "$RUNNER_TEMP/careboard-plan.json" \
+            --evidence "$RUNNER_TEMP/careboard-evidence.json" --notice "$RUNNER_TEMP/careboard-notices/deploy.json"
+      - name: Return to the last good version
+        id: rollback
+        if: inputs.action == 'rollback'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -IB scripts/development/careboard_demo/cloudflare/deploy.py rollback \
+            --evidence "$RUNNER_TEMP/careboard-evidence.json" --notice "$RUNNER_TEMP/careboard-notices/deploy.json"
+      - name: Keep the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/careboard-evidence.json
+          retention-days: 90
+      - name: Keep the notice
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-notice-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/careboard-notices/*.json
+          retention-days: 90
+          if-no-files-found: ignore
+
+  report:
+    # This job can write issues, so it runs no code of the repository. deploy.py has already decided what to
+    # write. Notices travel as artifacts so a failed job still delivers its decision and hold list.
+    needs: [resolve, build, deploy]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'release' && inputs.action != 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Collect notices from earlier jobs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: careboard-notice-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/careboard-notices
+          merge-multiple: true
+      - name: Write or close the one open issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BROKEN: ${{ needs.build.result == 'failure' || needs.deploy.result == 'failure' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/careboard-notices"
+          notice=''
+          if [[ -f "$dir/deploy.json" ]]; then
+            notice=$(cat "$dir/deploy.json")
+          elif [[ "$BROKEN" == true && -f "$dir/fallback.json" ]]; then
+            notice=$(cat "$dir/fallback.json")
+          else
+            for file in "$dir/check.json" "$dir/plan.json"; do
+              if [[ -f "$file" && $(jq -r .action "$file") != none ]]; then notice=$(cat "$file"); break; fi
+            done
+          fi
+          [[ -n "$notice" ]] || { echo "Nothing to report."; exit 0; }
+          number=$(jq -r '.number // empty' <<< "$notice")
+          case $(jq -r .action <<< "$notice") in
+            create) jq '{title, body, labels: ["CI・開発", "bug"]}' <<< "$notice" | gh api "repos/$GH_REPO/issues" --input - --jq .html_url ;;
+            edit) jq '{title, body}' <<< "$notice" | gh api -X PATCH "repos/$GH_REPO/issues/$number" --input - --jq .html_url ;;
+            close) gh issue close "$number" --reason completed --comment "$(jq -r .body <<< "$notice")" ;;
+            *) echo "Nothing to report." ;;
+          esac

@@ -79,6 +79,17 @@ class SyntheticSeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_seed_generation"):
             seed.validate_seed(self.db.serialize())
 
+    def test_the_approved_fiction_is_required_besides_a_consistent_identity(self):
+        approved = fixture.approved_seed()
+        seed.verify_public_seed(approved)
+        with self.assertRaisesRegex(ValueError, "invalid_seed_generation"):
+            seed.verify_public_seed(fixture.published_fixture())
+        self.db.deserialize(approved)
+        with self.db:
+            self.db.execute("UPDATE artifacts SET content='変更した合成結果' WHERE artifact_id=1")
+        with self.assertRaisesRegex(ValueError, "unexpected_seed_content"):
+            seed.verify_public_seed(self.freeze())
+
     def test_reject_other_sources_without_revealing_contents(self):
         for statement in ("UPDATE patients SET patient_name='synthetic-other' WHERE project_id=101",
                           "UPDATE messages SET organization='synthetic-other' WHERE message_id=9",

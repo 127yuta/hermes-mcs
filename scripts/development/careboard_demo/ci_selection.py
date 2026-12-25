@@ -38,6 +38,8 @@ def _change(path):
     if (not isinstance(path, str) or not path.isprintable() or path != path.strip() or "\\" in path
             or any(part in ("", ".", "..") for part in path.split("/"))):
         return "generator", "invalid diff path"
+    if path.startswith(_GENERATOR) and path.endswith(".md"):
+        return "skip", "documentation only"  # never packed: the notices and licences are text files
     if path.startswith(_GENERATOR) or path == _SEED:
         return "generator", "generator or synthetic data changed"
     if path.startswith(_CI):

@@ -7,12 +7,11 @@ from pathlib import Path
 import posixpath
 import re
 
-_MIME = {
-    ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
-    ".png": "image/png", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".ico": "image/x-icon",
-    ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
-}
+from .site_layout import MANIFEST, RESERVED, SHELL, TYPES, UI, WORKER
+
+_MIME = {suffix: mime for suffix, mime in TYPES.items()
+         if mime in ("text/javascript", "text/css") or mime.startswith(("image/", "font/"))}
+_SHELL_FILES = {SHELL + name for name in ("demo.js", "demo.css", "demo.svg")}
 _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 _PRIVATE = re.compile(r"(?:developer|admin|enroll)(?:[._-]|$)", re.I)
 
@@ -20,7 +19,7 @@ _PRIVATE = re.compile(r"(?:developer|admin|enroll)(?:[._-]|$)", re.I)
 def media_type(name: str) -> str:
     """Accept canonical relative paths to public UI assets only."""
     if name == "index.html":
-        return "text/html;charset=utf-8"
+        return "text/html"
     mime = _MIME.get(posixpath.splitext(name)[1].lower())
     if not mime or any(not _NAME.fullmatch(part) or _PRIVATE.match(part) for part in name.split("/")):
         raise ValueError(f"invalid UI asset: {name!r}")
@@ -106,19 +105,28 @@ def _el_sources(tokens, start):
                 yield _relative("index.html", url)
 
 
+# The page's scripts share its address. Only import.meta.url names the script's own folder.
+_BASES = {
+    ("document", ".", "baseURI"): "index.html", ("location", ".", "href"): "index.html", ("location",): "index.html",
+    ("import", ".", "meta", ".", "url"): None,
+}
+
+
+def _based(name, tokens, at, kind):
+    """Return the base of new URL(literal, base) and the position after it. Never guess an unknown base."""
+    for words, base in _BASES.items():
+        after = at + 2 + len(words)
+        if tokens[at + 1:after + 1] == [",", *words, ")"]:
+            return base or name, after + 1
+    raise ValueError(f"unresolved UI {kind} URL")
+
+
 def _module(name, tokens, at, kind):
     """Only literal script URLs or a URL resolved against a known base may load executable code."""
-    base = name if kind in ("import", "importScripts") else "index.html"
+    base, end = name if kind in ("import", "importScripts") else "index.html", at + 1
     if tokens[at:at + 3] == ["new", "URL", "("]:
         at += 3
-        if tokens[at + 1:at + 6] == [",", "document", ".", "baseURI", ")"]:
-            base, end = "index.html", at + 6
-        elif tokens[at + 1:at + 8] == [",", "import", ".", "meta", ".", "url", ")"]:
-            base, end = name, at + 8
-        else:
-            raise ValueError(f"unresolved UI {kind} URL")
-    else:
-        end = at + 1
+        base, end = _based(name, tokens, at, kind)
     url = _literal(tokens[at])
     if url is None or tokens[end] not in (")", ","):
         raise ValueError(f"unresolved dynamic UI {kind}")
@@ -155,8 +163,7 @@ def _scripts(name, source):
             yield _relative(name, url)
         elif token == "new" and tokens[i + 1:i + 3] == ["URL", "("]:
             if (url := _literal(tokens[i + 3])) is not None:
-                base = "index.html" if tokens[i + 5:i + 8] == ["document", ".", "baseURI"] else name
-                yield _relative(base, url)
+                yield _relative(_based(name, tokens, i + 3, "asset")[0], url)
 
 
 _INERT = {"template", "noscript", "textarea", "iframe", "noembed", "noframes", "xmp"}
@@ -167,6 +174,9 @@ _SCRIPT_TYPES = {
 }
 
 
+_ATTRIBUTE = re.compile(r"""(?P<key>[^\s=>/"']+)(?:\s*=\s*(?P<value>"[^"]*"|'[^']*'|[^\s>]+))?""")
+
+
 class _Page(HTMLParser):
     """Remember source offsets so inserting demo metadata preserves all other release markup."""
 
@@ -175,6 +185,7 @@ class _Page(HTMLParser):
         self.source = source
         self.starts = [0] + [m.end() for m in re.finditer("\n", source)]
         self.refs = []
+        self.moves = []  # where a script or style sheet names its file
         self.first_resource = len(source)
         self.first_script = len(source)
         self.inert = 0
@@ -187,6 +198,14 @@ class _Page(HTMLParser):
         line, column = self.getpos()
         return self.starts[line - 1] + column
 
+    def _move(self, key, url):
+        """Remember the exact place of an attribute value, whatever its quoting."""
+        text, start = self.get_starttag_text(), self._offset()
+        for match in _ATTRIBUTE.finditer(text, re.match(r"<[^\s/>]+", text).end()):
+            if match["key"].lower() == key:
+                self.moves.append((start + match.start("value"), start + match.end("value"), url))
+                return
+
     def _script(self, attrs):
         kind = (attrs.get("type") or "").strip().lower()
         if "type" not in attrs and attrs.get("language"):
@@ -194,7 +213,7 @@ class _Page(HTMLParser):
         inactive = self.inert or "nomodule" in attrs or kind not in _SCRIPT_TYPES
         src = attrs.get("src")
         if inactive:
-            if src and posixpath.normpath(re.split("[?#]", src.strip(), maxsplit=1)[0]) == "workspace.js":
+            if src and posixpath.basename(re.split("[?#]", src.strip(), maxsplit=1)[0]) == "workspace.js":
                 raise ValueError("inactive workspace.js")
             return
         script = _relative("index.html", src) if src else None
@@ -202,11 +221,12 @@ class _Page(HTMLParser):
             raise ValueError("invalid UI script")
         if "async" in attrs or ("defer" not in attrs and kind != "module"):
             raise ValueError("UI scripts must run after demo.js")
-        if script == "demo.js" and self.first_script != len(self.source):
+        if script == SHELL + "demo.js" and self.first_script != len(self.source):
             raise ValueError("demo.js must be the first executable script")
         self.first_script = min(self.first_script, self._offset())
-        if script == "workspace.js":
+        if posixpath.basename(script) == "workspace.js":
             self.scripts.append(self._offset())
+        self._move("src", src)
         self.refs.append(src)
 
     def handle_starttag(self, tag, attrs):
@@ -231,6 +251,8 @@ class _Page(HTMLParser):
             return
         if tag in ("link", "image", "use"):
             self.refs.append(a.get("href") or a.get("xlink:href") or "")
+            if tag == "link" and "stylesheet" in (a.get("rel") or "").lower().split() and not self.inert:
+                self._move("href", self.refs[-1])
         for key in ("src", "poster"):
             if key in a:
                 self.refs.append(a[key] or "")
@@ -282,8 +304,19 @@ def _file(root, name):
     return path
 
 
-def collect(assets_module, *, reserved=()):
-    """Only a reachable BUNDLES or FILES entry can publish bytes from the release."""
+def _placed(page: str) -> str:
+    """Scripts and style sheets move to the folder that is kept for a year. Other links stay beside the page."""
+    for start, end, url in sorted(_Page(page).moves, reverse=True):
+        if target := _relative("index.html", url):
+            page = page[:start] + f'"{UI}{target}"' + page[end:]
+    return page
+
+
+def collect(assets_module):
+    """Only a reachable BUNDLES or FILES entry can publish bytes from the release.
+
+    Return the page, the files of the immutable UI folder and those a script loads relative to the page.
+    """
     root = assets_module.ASSETS
     if root.is_symlink() or not root.is_dir():
         raise ValueError("invalid UI root")
@@ -301,19 +334,20 @@ def collect(assets_module, *, reserved=()):
                 if source.casefold() in private or source not in assets_module.FILES:
                     raise ValueError(f"non-public UI bundle input: {source}")
     resident = assets_module.resident_page()
-    page = resident[""][0]
-    pending = sorted(references("index.html", page))
-    blocked = private | {name.casefold() for name in (*reserved, "index.html")}
-    files, types = {}, {}
+    page = _placed(resident[""][0].decode())
+    pending = sorted(references("index.html", page.encode()))
+    files, used = {}, set()
     while pending:
-        name = pending.pop()
-        if name in files:
+        path = pending.pop()
+        if path in files:
             continue
-        key = name.casefold()
-        collision = any(key.startswith(p + "/") or p.startswith(key + "/") for p in blocked)
-        if key in blocked or collision or (name in assets_module.BUNDLES and name in assets_module.FILES):
+        name = path.removeprefix(UI)
+        key = path.casefold()
+        if (name.casefold() in private or path == name and name.split("/")[0].casefold() in RESERVED
+                or any(key == other or key.startswith(other + "/") or other.startswith(key + "/") for other in used)
+                or name in assets_module.BUNDLES and name in assets_module.FILES):
             raise ValueError(f"reserved or duplicate UI asset: {name}")
-        blocked.add(key)
+        used.add(key)
         mime = media_type(name)
         if name in assets_module.BUNDLES and name in resident:
             data, declared = resident[name][0], assets_module.BUNDLES[name]
@@ -326,9 +360,29 @@ def collect(assets_module, *, reserved=()):
             raise ValueError(f"unresolved UI dependency: {name}")
         if not data or declared.partition(";")[0].strip().lower() != mime:
             raise ValueError(f"invalid UI bytes or MIME type: {name}")
-        files[name], types[name] = data, mime
-        pending.extend(sorted(references(name, data) - files.keys()))
-    return page.decode(), files, types
+        files[path] = data
+        pending.extend(sorted(references(path, data) - files.keys()))
+    ui = {path.removeprefix(UI): data for path, data in files.items() if path.startswith(UI)}
+    return page, ui, {path: data for path, data in files.items() if not path.startswith(UI)}
+
+
+def check_references(page: bytes, ui: dict[str, bytes], top: dict[str, bytes]) -> None:
+    """Every published UI file must be reachable from the finished page, and nothing else may be named."""
+    files = {**{UI + name: data for name, data in ui.items()}, **top, "index.html": page}
+    pending, seen = {"index.html"}, set()
+    while pending:
+        name = pending.pop()
+        seen.add(name)
+        found = references(name, files[name])
+        if name == "index.html":
+            if not _SHELL_FILES <= found:
+                raise ValueError("missing_shell_reference")
+            found -= _SHELL_FILES
+        if not found <= files.keys():
+            raise ValueError("undeclared_ui_reference")
+        pending |= found - seen
+    if seen != files.keys():
+        raise ValueError("unreachable_ui_asset")
 
 
 def render(page: str, *, version: str, demo: str, policy: str) -> str:
@@ -346,8 +400,9 @@ def render(page: str, *, version: str, demo: str, policy: str) -> str:
   <meta http-equiv="Content-Security-Policy" content="{policy}">
   <meta name="referrer" content="no-referrer">
   <meta name="description" content="患者の登録、処方の入力、訪問の準備を架空の事業所で試せます。アカウント登録は不要です。">
-  <link rel="icon" type="image/svg+xml" href="demo.svg">"""
-    bootstrap = '<link rel="stylesheet" href="demo.css">\n  <script src="demo.js" defer></script>\n  '
+  <link rel="icon" type="image/svg+xml" href="{SHELL}demo.svg">"""
+    bootstrap = (f'<link rel="stylesheet" href="{SHELL}demo.css">\n  <script src="{SHELL}demo.js" defer '
+                 f'data-worker="{WORKER}worker.js" data-manifest="{MANIFEST}"></script>\n  ')
     # Apply the policy before any resource, even if the release moves its title past a link.
     at = min(parsed.first_resource, start)
     script = parsed.first_script

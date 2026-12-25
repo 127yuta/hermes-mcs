@@ -34,9 +34,11 @@ def successful(sha, trigger="push", run_id=13):
 def history(*proofs, event="pull_request", release="v1.5.1", tag_oid=OLD, checked=None):
     def api(path):
         if path == f"repos/{REPO}/releases/latest":
-            return dict(tag_name=release, draft=False, prerelease=False)
+            return dict(id=7, tag_name=release, draft=False, prerelease=False)
         if path == f"repos/{REPO}/git/ref/tags/{release}":
-            return dict(ref=f"refs/tags/{release}", object=dict(sha=tag_oid))
+            return dict(ref=f"refs/tags/{release}", object=dict(type="tag", sha=tag_oid))
+        if path == f"repos/{REPO}/git/tags/{tag_oid}":
+            return dict(tag=release, object=dict(type="commit", sha=BASE))
         if path.endswith("/jobs"):
             steps = [dict(name="Verified PR 42 " + proof, conclusion="success") for proof in proofs]
             if checked:
@@ -101,20 +103,20 @@ class CheckPlanTest(unittest.TestCase):
             return history(proof, checked="v1.5.1 " + OLD)(path)
         self.assertEqual(checks.plan(event, env(), api=offline, diff=self.diff)["level"], "generator")
 
-    def test_compatibility_and_candidate_must_both_have_passed_in_the_same_job(self):
+    def test_compatibility_and_candidate_must_both_have_passed_in_the_same_run(self):
         event = request("ready_for_review", full=True)
         previous = history(MERGE + " generator", checked="v1.5.1 " + OLD)
-        for mode in ("skipped", "separate"):
+        for mode, wanted in (("parallel", "skip"), ("skipped", "generator"), ("failed", "generator"), ("missing", "generator")):
             def api(path):
                 result = previous(path)
                 if path.endswith("/jobs"):
-                    steps = result["jobs"][0]["steps"]
+                    release = result["jobs"][0]["steps"].pop()
                     if mode == "skipped":
-                        steps[-1]["conclusion"] = "skipped"
-                    else:
-                        result["jobs"].append(dict(steps=[steps.pop()], conclusion="success"))
+                        release["conclusion"] = "skipped"
+                    if mode != "missing":
+                        result["jobs"].append(dict(steps=[release], conclusion="failure" if mode == "failed" else "success"))
                 return result
-            self.assertEqual(checks.plan(event, env(), api=api, diff=self.diff)["level"], "generator", mode)
+            self.assertEqual(checks.plan(event, env(), api=api, diff=self.diff)["level"], wanted, mode)
 
     def test_a_skip_is_not_proof_and_does_not_hide_an_earlier_success(self):
         def api(path):

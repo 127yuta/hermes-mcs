@@ -304,7 +304,7 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
   ラベルを付けるだけでは CI は起動しません。次の main 更新まで待つか、所有者が main の `main-sync` を手動実行してください。取り込み順が変わったら不要な優先ラベルを外します。自動選定も止めたい PR は、優先ラベルを外して `main-sync:hold` を付けます。 `full-ci` は変更しません。
   他の PR の新規 push による通常の CI、古い CI の整理、必須テスト、マージ条件は変わりません。マージ直前には最新 main への追従と現在の head の必須チェックを引き続き確認してください。
   rebase や force-push はしません。GITHUB_TOKEN で更新した PR では [GitHub の承認待ち](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) が生じるため、`ci.yml` と `release-notes.yml` の読み取り専用の PR 検査（`action=pr_check`、変更記録の検査を含む）を `workflow_dispatch` で起動します。
-  同じリポジトリ内の作業ブランチで CI を起動できた場合は、`careboard-check.yml` にも PR 番号を渡します。同期元のブランチとコミットが開いている PR に一致するときだけ、GitHub が返す統合候補の SHA を指定して取得します。取得後に候補と両親の SHA を照合します。既定ブランチの実行と定期実行では、PR 番号で検査対象を切り替えません。この追加検査の起動に失敗した場合はログに警告を残します。必須チェックと自動マージの判定には加えません。
+  同じリポジトリ内の作業ブランチで CI を起動できた場合は、`careboard-check.yml` にも PR 番号を渡します。main を取り込み終えたブランチの先頭を、そのまま検査します。ブランチとコミットが開いている PR に一致しないときは、検査を失敗にします。main がさらに進み、変更範囲を確かめられないときは、すべての検査を行います。既定ブランチの実行と定期実行では、PR 番号を使いません。この追加検査の起動に失敗した場合はログに警告を残します。必須チェックと自動マージの判定には加えません。
   CI の最後のジョブ（`merge-gate-request`）が `agent-control.yml` を `workflow_dispatch` で起動して、`merge-gate` を出します。
   GITHUB_TOKEN で起動した実行は、完了しても `workflow_run` を起こさないためです。人が起動した CI は、これまでどおり `workflow_run` で判定します。
   この依頼は `merge-gate` を出すだけで、CI が失敗しても試行回数は数えず、自動修正も起動しません。判定は check runs を自分で読みますが、どの CI 試行の失敗かを1つに決められないためです。
@@ -497,6 +497,8 @@ gh variable set DOTS_ACTOR --body "<Dotsのログイン>" --repo $R
 Issue #121 には、Settings → Actions → Policies で `allow-pull-request-target-for-control-workflows` を作成した記録があります。
 対象は `agent-control.yml` と `labeler.yml` で、作成時の許可イベントは `pull_request_target`・`workflow_run`・`issues` です。現在の `agent-control.yml` には `workflow_dispatch` の許可も必要です。
 `pull_request_target` の許可がないと、PR 更新時の `merge-gate` の「実行待ち」表示と PR ラベルの自動付与が止まります。対象や起動イベントを変えたら、この設定も見直してください。
+
+ケアボード体験版の自動公開には、environment `careboard-public` と変数 `CAREBOARD_PUBLIC` を使います。設定・停止・復旧の方法は[体験版の公開と復旧](../../scripts/development/careboard_demo/cloudflare/README.md)にあります。
 
 `main-sync` の取り込みに使う `SYNC_PUSH_TOKEN` は次の手順で設定します。トークンは所有者が GitHub の Settings → Developer settings → Fine-grained tokens で作り、
 対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。

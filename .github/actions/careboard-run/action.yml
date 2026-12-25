@@ -8,13 +8,17 @@ inputs:
     description: HEAD or the resolved stable release
     required: true
   level:
-    description: smoke, map, generator or pages
+    description: smoke, map, generator, update or pages
     required: true
+outputs:
+  digest:
+    description: Digest of the files the verified site delivers
+    value: ${{ steps.exercise.outputs.digest }}
 runs:
   using: composite
   steps:
     - name: Identify the pinned road input and converter
-      if: inputs.level != 'smoke'
+      if: inputs.level != 'smoke' && inputs.level != 'update'
       id: map
       shell: bash
       env:
