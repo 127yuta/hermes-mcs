@@ -42,10 +42,29 @@ OLD_SIGNAL_BRANCH = """
 led = ledger_fixture()
 
 
-def _msg(db, mid, pid=1, ts=NOW):
-    db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts,body_text,"
-               "content_hash,body_state) VALUES(?,?,?,?,?,'full')",
-               (mid, pid, ts, "合成", f"{mid:064x}"))
+def _msg(db, mid, pid=1, ts=NOW, parent_id=None):
+    db.execute("INSERT INTO messages(message_id,project_id,parent_id,posted_at_ts,body_text,"
+               "content_hash,body_state) VALUES(?,?,?,?,?,?,'full')",
+               (mid, pid, parent_id, ts, "合成", f"{mid:064x}"))
+
+
+def _card(db, key, pid, root_mid, *, acked=False, kind="thread"):
+    db.execute(
+        "INSERT INTO notification_cards(card_key,kind,project_id,root_message_id,anchor_key,"
+        "source_generation,delivery_state,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,1,'delivered',?,?)",
+        (key, kind, pid, root_mid, f"anchor-{key}", NOW - 10 * DAY, NOW - 10 * DAY))
+    card_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    db.execute(
+        "INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,"
+        "presentation_generation,shown,created_at) VALUES(?,1,1,1,'shown-v1',?)",
+        (card_id, NOW - 10 * DAY))
+    manifest_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    if acked:
+        db.execute(
+            "INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,created_at) "
+            "VALUES(?,?,'actor',?,?)",
+            (card_id, manifest_id, f"cmd-{key}", NOW - 9 * DAY))
 
 
 def _sig(db, key, state, mids, pid=1, typ="pharmacist_request_unanswered"):
@@ -214,3 +233,83 @@ def test_invalid_reaction_element_does_not_abort_metadata_selectors(led, element
     targets = (message_observations.metadata_watch_targets(led.db, now=NOW) if selector == "watch"
                else stamp_read.reaction_actor_targets(led.db, now=NOW))
     assert [r["message_id"] for r in targets] == [1]
+
+
+def test_old_root_and_null_ts_reply_stay_watched_when_thread_has_recent_reply(led):
+    """30日超の親投稿や日時欠損返信でも、スレッドに直近返信があれば監視対象に残る。"""
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成A',0)")
+    _msg(db, 1, ts=NOW - 60 * DAY)
+    _msg(db, 2, ts=NOW - 1 * DAY, parent_id=1)
+    _msg(db, 3, ts=None, parent_id=1)
+    _msg(db, 4, ts=NOW - 60 * DAY)
+    _msg(db, 5, ts=None)
+    db.commit()
+
+    got = [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=-1, now=NOW)]
+    assert got == [1, 2, 3]
+
+    # スレッド最新投稿（1日前）の2時間間隔が親投稿・日時欠損返信にも適用される
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+               "VALUES(1,'shadow','{}',?),(2,'shadow','{}',?),(3,'shadow','{}',?)",
+               (NOW - 2 * 3600 + 1, NOW - 2 * 3600 + 1, NOW - 2 * 3600 + 1))
+    db.commit()
+    assert message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW) == []
+    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=-1, now=NOW + 1)] == [1, 2, 3]
+
+
+def test_old_unacked_card_thread_stays_watched_while_acked_and_archived_do_not(led):
+    """30日超でも未確認カードのスレッドは24時間間隔で残り、確認済み・アーカイブ・有効投稿なしは除外される。"""
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成A',0)")
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(2,'合成B',1)")
+    _msg(db, 1, pid=1, ts=NOW - 50 * DAY)
+    _msg(db, 2, pid=1, ts=NOW - 49 * DAY, parent_id=1)
+    _msg(db, 3, pid=1, ts=NOW - 50 * DAY)
+    _msg(db, 4, pid=1, ts=NOW - 50 * DAY)
+    db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=4")
+    _msg(db, 5, pid=1, ts=None)
+    _msg(db, 6, pid=2, ts=NOW - 50 * DAY)
+
+    _card(db, "old-unacked", 1, 1, acked=False)
+    _card(db, "old-acked", 1, 3, acked=True)
+    _card(db, "old-deleted", 1, 4, acked=False)
+    _card(db, "old-null-ts", 1, 5, acked=False)
+    _card(db, "digest-null-root", 1, None, acked=False, kind="digest")
+    _card(db, "archived-unacked", 2, 6, acked=False)
+
+    last_iv = message_observations.METADATA_REFRESH_TIERS[-1][1]
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+               "SELECT message_id,'shadow','{}',? FROM messages", (NOW - last_iv + 1,))
+    db.commit()
+
+    assert message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW) == []
+    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=-1, now=NOW + 1)] == [1, 2]
+
+
+def test_watched_signal_priority_is_per_message_not_per_thread(led):
+    """シグナル監視の優先判定はメッセージ単位に留まり、同スレッドの他投稿へ広がらない。"""
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成A',0)")
+    # 45日前のスレッド: 親(1)のみ watched、返信(2)は非 watched
+    _msg(db, 1, ts=NOW - 45 * DAY)
+    _msg(db, 2, ts=NOW - 45 * DAY + 60, parent_id=1)
+    # 5日前のスレッド(通常6時間間隔): 親(3)のみ watched、返信(4)は非 watched
+    _msg(db, 3, ts=NOW - 5 * DAY)
+    _msg(db, 4, ts=NOW - 5 * DAY + 60, parent_id=3)
+    _sig(db, "old-open", "open", [1])
+    _sig(db, "recent-open", "open", [3])
+
+    last_iv = message_observations.METADATA_REFRESH_TIERS[-1][1]
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+               "VALUES(1,'shadow','{}',?),(2,'shadow','{}',?),"
+               "(3,'shadow','{}',?),(4,'shadow','{}',?)",
+               (NOW - last_iv, NOW - last_iv, NOW - 1800, NOW - 1800))
+    db.commit()
+
+    got = [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=-1, now=NOW)]
+    assert got == [1, 3]
