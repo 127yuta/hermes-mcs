@@ -790,7 +790,7 @@ def read(db, pid, *, source_keys=None):
             key = f"attachment_ocr:{row['artifact_id']}:{page.get('page')}" if isinstance(page, dict) else None
             if original_source_keys.valid(key):
                 retain(key)
-    for row in db.execute('SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? ORDER BY artifact_id', (KIND, pid)):
+    for row in db.execute('SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? ORDER BY +artifact_id', (KIND, pid)):
         doc, meta = loads_dict(row[0]), loads_dict(row[1])
         if (doc is None or meta is None or doc.get('schema') != SCHEMA or doc.get('project_id') != pid
                 or not isinstance(doc.get('origin'), dict) or type(doc.get('gap')) is not bool or not _valid_loss(doc)):
@@ -861,9 +861,9 @@ def read(db, pid, *, source_keys=None):
             "WHERE a.kind='karte_summary' AND a.project_id=? AND CASE WHEN json_valid(a.meta) "
             "AND json_valid(a.content) THEN json_extract(a.meta,'$.karte_id')=p.karte_id "
             "AND length(json_extract(a.content,'$.comment'))>0 END "
-            "AND a.artifact_id<(SELECT MAX(n.artifact_id) FROM artifacts n WHERE n.kind='karte_summary' "
+            "AND +a.artifact_id<(SELECT MAX(+n.artifact_id) FROM artifacts n WHERE n.kind='karte_summary' "
             "AND n.project_id=a.project_id AND CASE WHEN json_valid(n.meta) THEN "
-            "json_extract(n.meta,'$.karte_id')=p.karte_id END)", (pid,))
+            "json_extract(n.meta,'$.karte_id')=p.karte_id END) ORDER BY +a.artifact_id", (pid,))
         for row in rows:
             if selected is not None and 'karte:' + str(row[0]) not in selected:
                 continue
