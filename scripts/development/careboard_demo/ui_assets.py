@@ -401,7 +401,7 @@ def render(page: str, *, version: str, demo: str, policy: str) -> str:
   <meta name="referrer" content="no-referrer">
   <meta name="description" content="患者の登録、処方の入力、訪問の準備を架空の事業所で試せます。アカウント登録は不要です。">
   <link rel="icon" type="image/svg+xml" href="{SHELL}demo.svg">
-  <link rel="icon" type="image/x-icon" href="favicon.ico">"""
+  <link rel="icon" type="image/vnd.microsoft.icon" href="favicon.ico">"""
     bootstrap = (f'<link rel="stylesheet" href="{SHELL}demo.css">\n  <script src="{SHELL}demo.js" defer '
                  f'data-worker="{WORKER}worker.js" data-manifest="{MANIFEST}"></script>\n  ')
     # Apply the policy before any resource, even if the release moves its title past a link.

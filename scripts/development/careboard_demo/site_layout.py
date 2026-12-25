@@ -25,7 +25,7 @@ RESERVED = frozenset(("index.html", "version.json", "notice.txt", "_headers", "_
 TYPES = {
     ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
     ".png": "image/png", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".ico": "image/x-icon",
+    ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".ico": "image/vnd.microsoft.icon",
     ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
     ".html": "text/html", ".txt": "text/plain", ".json": "application/json", ".wasm": "application/wasm",
     ".zip": "application/zip", ".gz": "application/gzip",
