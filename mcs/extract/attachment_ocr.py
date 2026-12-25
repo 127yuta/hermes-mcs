@@ -888,6 +888,65 @@ def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, r
             os.close(fd)
 
 
+def _load_cursor(db, path):
+    """Read the lane positions. An unusable arrival position restarts at the newest download on
+    record, so rows that were already waiting then stay with the priority and history lanes."""
+    try:
+        saved = read_json_nofollow(path, 1024)
+    except (OSError, ValueError):
+        saved = None
+    saved = saved if isinstance(saved, dict) else {}
+    keys = ("after", "offset", "turn")
+    if any(type(saved.get(key)) is not int or saved[key] < 0 for key in keys):
+        cursor = dict.fromkeys(keys, 0)
+    else:
+        cursor = {key: saved[key] for key in keys}
+    at, seen_id = saved.get("recent_at"), saved.get("recent_id")
+    if not (_nonnegative_number(at) and type(seen_id) is int and 0 <= seen_id
+            and max(at, seen_id) < 2**63):
+        newest = db.execute(
+            "SELECT downloaded_at,attachment_id FROM attachments WHERE state='downloaded' "
+            "AND downloaded_at BETWEEN 0 AND 9e18 "
+            "ORDER BY downloaded_at DESC,attachment_id DESC LIMIT 1").fetchone()
+        at, seen_id = newest if newest is not None else (0, 0)
+    return {**cursor, "recent_at": at, "recent_id": seen_id}
+
+
+def _lane_rows(db, cursor, lane):
+    """One bounded page of a lane. Only the priority and history lanes wrap around at the end."""
+    if lane == "arrival":
+        return db.execute(
+            "SELECT attachment_id,downloaded_at FROM attachments WHERE state='downloaded' "
+            "AND downloaded_at BETWEEN 0 AND 9e18 "
+            "AND (downloaded_at>:at OR downloaded_at=:at AND attachment_id>:id) "
+            "ORDER BY downloaded_at,attachment_id LIMIT 32",
+            {"at": cursor["recent_at"], "id": cursor["recent_id"]}).fetchall()
+    if lane == "priority":
+        rows = db.execute(
+            "SELECT a.attachment_id FROM attachments a JOIN messages m USING(message_id) "
+            "LEFT JOIN patients p ON p.project_id=m.project_id WHERE a.state='downloaded' "
+            "ORDER BY COALESCE(p.is_archived,0), " + patient_priority.activity_order_sql('m.project_id')
+            + ", a.attachment_id LIMIT 256 OFFSET ?", (cursor["offset"],)).fetchall()
+        if not rows:
+            cursor["offset"] = 0
+        return rows
+    rows = db.execute("SELECT attachment_id FROM attachments WHERE state='downloaded' "
+                      "AND attachment_id>? ORDER BY attachment_id LIMIT 256",
+                      (cursor["after"],)).fetchall()
+    if not rows:
+        cursor["after"] = 0
+    return rows
+
+
+def _advance(cursor, lane, row):
+    if lane == "arrival":
+        cursor.update(recent_id=row[0], recent_at=row[1])
+    elif lane == "priority":
+        cursor["offset"] += 1
+    else:
+        cursor["after"] = row[0]
+
+
 def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None):
     """Run bounded local attachment text extraction without holding the shared writer lock."""
     counts = {"complete": 0, "empty": 0, "failed": 0, "unsupported": 0, "deferred": 0}
@@ -917,38 +976,28 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
         if deadline is not None and deadline - time.monotonic() < 1:
             return counts
         cursor_path = root / "attachment_ocr_cursor.json"
-        try:
-            cursor = read_json_nofollow(cursor_path, 1024)
-            if (not isinstance(cursor, dict) or any(type(cursor.get(key)) is not int or cursor[key] < 0
-                    for key in ("after", "offset", "turn"))):
-                raise ValueError("cursor_invalid")
-        except (OSError, ValueError):
-            cursor = {"after": 0, "offset": 0, "turn": 0}
-        priority = cursor["turn"] % 2 == 0
-        if priority:
-            rows = ledger.db.execute(
-                "SELECT a.attachment_id FROM attachments a JOIN messages m USING(message_id) "
-                "LEFT JOIN patients p ON p.project_id=m.project_id WHERE a.state='downloaded' "
-                "ORDER BY COALESCE(p.is_archived,0), " + patient_priority.activity_order_sql('m.project_id')
-                + ", a.attachment_id LIMIT 256 OFFSET ?", (cursor["offset"],)).fetchall()
-            if not rows:
-                cursor["offset"] = 0
-        else:
-            rows = ledger.db.execute("SELECT attachment_id FROM attachments WHERE state='downloaded' "
-                                     "AND attachment_id>? ORDER BY attachment_id LIMIT 256",
-                                     (cursor["after"],)).fetchall()
-            if not rows:
-                cursor["after"] = 0
+        cursor = _load_cursor(ledger.db, cursor_path)
         used = 0
-        for row in rows:
+
+        def candidates():
+            # New downloads go first on even turns; history goes first on odd turns, so a
+            # steady flow of new downloads cannot stop it. The second lane runs only when
+            # the first one started nothing.
+            for lane in ("arrival", "priority") if cursor["turn"] % 2 == 0 else ("history", "arrival"):
+                for row in _lane_rows(ledger.db, cursor, lane):
+                    yield lane, row
+                if used:
+                    return
+
+        checked = set()
+        for lane, row in candidates():
             if used >= limit or deadline is not None and deadline - time.monotonic() < 1:
                 break
-            cursor_key = "offset" if priority else "after"
-            previous_position = cursor[cursor_key]
-            if priority:
-                cursor["offset"] += 1
-            else:
-                cursor["after"] = row[0]
+            previous = dict(cursor)
+            _advance(cursor, lane, row)
+            if row[0] in checked:
+                continue  # the first lane of this run already judged and counted it
+            checked.add(row[0])
             source = _source(ledger.db, row[0])
             if source is None:
                 continue
@@ -966,7 +1015,7 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
                 break
             import extract_llm
             if not extract_llm._context_memory_available():
-                cursor[cursor_key] = previous_position
+                cursor = previous
                 counts["deferred"] += 1
                 counts["reason"] = "memory_deferred"
                 break

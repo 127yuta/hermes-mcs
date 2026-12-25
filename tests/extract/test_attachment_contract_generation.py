@@ -99,7 +99,8 @@ REVIEWED = {
     # A local answer waits for the run lock until the job's own deadline instead of being dropped.
     # What a page must satisfy to be stored, and what is stored, stay the same.
     # A fully rejected local pair can pause the page, without saving either answer.
-    'attachment_inference': 'e9ee7d89c3a2629284bcf6fc681603fd16eeba30de6b867bac155b76e2997543',
+    # The arrival lane changes only which waiting page is visited first.
+    'attachment_inference': 'd6d4d54771c0febbea0d0a2f64b0e0815dd426296860fcb3b7e6679301241b1a',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
