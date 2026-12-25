@@ -355,6 +355,62 @@ def test_ignore_transition_symlinked_parent_stays_a_collision(updater, tmp_path,
                for error in errors)
 
 
+def _file_directory_transition_target(tmp_path, monkeypatch, direction):
+    """Build a descendant target that exchanges a tracked file and directory."""
+    repo, bare = _make_repo(tmp_path)
+    if direction == 'file-to-directory':
+        (repo / 'asset').write_text('tracked\n')
+        _git(repo, 'add', 'asset')
+    else:
+        (repo / 'asset').mkdir()
+        (repo / 'asset/child').write_text('tracked\n')
+        _git(repo, 'add', 'asset/child')
+    _git(repo, 'commit', '-qm', 'asset shape')
+    _git(repo, 'push', '-q', 'origin', 'main')
+    work = tmp_path / 'target-work'
+    subprocess.run(['git', 'clone', '-q', str(bare), str(work)], check=True)
+    _git(work, 'config', 'user.email', 't@t')
+    _git(work, 'config', 'user.name', 't')
+    if direction == 'file-to-directory':
+        (work / 'asset').unlink()
+        (work / 'asset').mkdir()
+        (work / 'asset/child').write_text('replacement\n')
+    else:
+        (work / 'asset/child').unlink()
+        (work / 'asset').rmdir()
+        (work / 'asset').write_text('replacement\n')
+    (work / 'mcs/core').mkdir(parents=True)
+    (work / 'mcs/core/ledger.py').write_text('SCHEMA_VERSION = 8\n')
+    _git(work, 'add', '-A')
+    _git(work, 'commit', '-qm', 'candidate')
+    target = _git(work, 'rev-parse', 'HEAD').stdout.strip()
+    _git(work, 'push', '-q', str(bare), 'main')
+    _git(repo, 'fetch', '-q', 'origin')
+    patch_updater(monkeypatch, 'REPO', str(repo))
+    monkeypatch.setattr(update_preflight.restore_evidence, 'database_version', lambda _path: 8)
+    return repo, target
+
+
+def test_file_to_directory_transition_is_not_a_collision(updater, tmp_path, monkeypatch):
+    _repo, target = _file_directory_transition_target(tmp_path, monkeypatch, 'file-to-directory')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
+def test_directory_to_file_transition_is_not_a_collision(updater, tmp_path, monkeypatch):
+    _repo, target = _file_directory_transition_target(tmp_path, monkeypatch, 'directory-to-file')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert errors == []
+
+
+def test_directory_to_file_transition_keeps_untracked_payload_a_collision(updater, tmp_path, monkeypatch):
+    repo, target = _file_directory_transition_target(tmp_path, monkeypatch, 'directory-to-file')
+    (repo / 'asset/untracked').write_text('private\n')
+    errors, _ = updater._precheck_target_tree(target, False)
+    assert any(error.startswith('untracked_collision:') and 'asset' in error
+               for error in errors)
+
+
 def test_target_tree_ignore_rules_still_reject_tracked_file(updater, tmp_path, monkeypatch):
     _repo, target = _ignore_transition_target(tmp_path, monkeypatch, '.claude/\n')
     errors, _ = updater._precheck_target_tree(target, False)

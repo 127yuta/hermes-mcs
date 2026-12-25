@@ -528,12 +528,42 @@ def _target_ignore_matches(entries: list, paths: list[str], *, deadline=None) ->
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _newly_tracked_collision(path: str) -> bool:
-    """True when a newly tracked path or an unsafe ancestor already exists."""
+def _directory_payload_collision(directory: str, relpath: str, tracked: set[str], target_files: set[str], *, deadline=None) -> bool:
+    pending = [(directory, relpath)]
+    seen = 0
+    while pending:
+        current, rel = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                children = list(entries)
+        except OSError:
+            return True
+        for entry in children:
+            if deadline is not None:
+                _bounded_timeout(None, deadline)
+            seen += 1
+            if seen > 100000:
+                return True
+            child_rel = rel + "/" + entry.name
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+            except OSError:
+                return True
+            if stat.S_ISDIR(mode):
+                pending.append((entry.path, child_rel))
+            elif child_rel not in tracked or child_rel in target_files:
+                return True
+    return False
+
+
+def _newly_tracked_collision(path: str, tracked: set[str], target_files: set[str], *, deadline=None) -> bool:
+    """True when a newly tracked path would overwrite untracked filesystem data."""
     current = REPO
     parts = path.split("/")
+    ancestor_rel = []
     for part in parts[:-1]:
         current = os.path.join(current, part)
+        ancestor_rel.append(part)
         try:
             mode = os.lstat(current).st_mode
         except FileNotFoundError:
@@ -541,14 +571,18 @@ def _newly_tracked_collision(path: str) -> bool:
         except OSError:
             return True
         if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-            return True
+            rel = "/".join(ancestor_rel)
+            return rel not in tracked or rel in target_files
+    exact = os.path.join(current, parts[-1])
     try:
-        os.lstat(os.path.join(current, parts[-1]))
-        return True
+        mode = os.lstat(exact).st_mode
     except FileNotFoundError:
         return False
     except OSError:
         return True
+    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+        return True
+    return _directory_payload_collision(exact, path, tracked, target_files, deadline=deadline)
 
 
 def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installed_schema=None, expected_target_schema=None) -> tuple[list[str], list]:
@@ -598,10 +632,12 @@ def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installe
     hidden_clash = set()
     if diff - {""}:
         tracked = set(_git_out(["ls-files", "-z"], **({} if deadline is None else {"deadline": deadline})).split("\0"))
+        target_files = {path for _mode, otype, _sha, path in entries if otype == "blob"}
         for path in diff - tracked - {""}:
             if deadline is not None:
                 _bounded_timeout(None, deadline)
-            if _safe_relpath(path) and _newly_tracked_collision(path):
+            if _safe_relpath(path) and _newly_tracked_collision(
+                    path, tracked, target_files, deadline=deadline):
                 hidden_clash.add(path)
     clash = ((untracked | hidden_clash) & diff) - {""}
     if clash:
