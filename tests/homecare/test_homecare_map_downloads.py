@@ -277,6 +277,8 @@ class DownloadsTest(unittest.TestCase):
             result = self.write("route.background", generation=generation, bounds=bounds)
             self.assertEqual(result["coverage"], coverage)
             self.assertTrue(result["can_download"])
+        scoped = self.write("route.background", generation=generation, bounds=cases[-1][0], allowed={11})
+        self.assertFalse(scoped["can_download"])
         pharmacist = records.create(self.db, "staff", {"name": "合成 薬剤師",
                                     "qualifications": ["pharmacy.pharmacist"]}, actor=self.admin,
                                     registry=self.registry)["staff_id"]

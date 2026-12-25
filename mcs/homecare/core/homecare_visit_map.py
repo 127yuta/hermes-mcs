@@ -261,7 +261,7 @@ def background(db, body, op, ctx):
     if ctx.map_downloads is None or set(body) != {"actor", "generation", "bounds"}:
         raise ValueError("bad_request")
     with store.read_snapshot(db):
-        can_download = require_access(db, ctx.registry, body.get("actor"))
+        can_download = require_access(db, ctx.registry, body.get("actor")) and ctx.allowed is None
         result = ctx.map_downloads.files.drawing(db, body.get("generation"), body.get("bounds"))
         result["can_download"] = can_download
         return result
