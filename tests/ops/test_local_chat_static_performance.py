@@ -8,7 +8,8 @@ import mcs_local_chat as chat
 
 def _get(path):
     handler = chat.ChatHandler.__new__(chat.ChatHandler)
-    handler.server = SimpleNamespace(server_port=8765, token="synthetic", tailnet_host=None, homecare=None)
+    handler.server = SimpleNamespace(server_port=8765, token="synthetic", tailnet_host=None, homecare=None,
+                                     mark_activity=lambda: None)
     handler.path = path
     handler.headers = Message()
     handler.headers["Host"] = "127.0.0.1:8765"

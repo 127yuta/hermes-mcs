@@ -47,7 +47,8 @@ def env(tmp_path):
     server = SimpleNamespace(server_port=8765, token="cap", csrf="synthetic-csrf", snapshot=snapshot,
                              allowed=None, homecare=homecare, homecare_registry=registry, route_settings=None,
                              tailnet_host=TAILNET, cmd_int=cmd_int, access_log_dir=root / "data",
-                             command_inbox=inbox, live_ledger=live, denials=chat.DenialRecords())
+                             command_inbox=inbox, live_ledger=live, denials=chat.DenialRecords(),
+                             mark_activity=lambda: None)
     import homecare_sessions
     db = homecare_store.connect(homecare, registry.modules)
     token = homecare_sessions.issue_enrollment(db, first_admin=True)

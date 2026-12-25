@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "ロックファイルの初回作成が重なったときの誤った「確認できません」を修正",
+  "summary": "ローカルAIの操作や定期ジョブの実行ロックを複数の処理が初めて同時に取り合うとき、macOS では片方に「操作が重なっていないか確認できません」と誤って出ることがありました。ロックファイルの作成をその場で一度だけやり直すことで、後から来た側は正しく「ほかの操作の実行中」となります。",
+  "upgrade": "追加操作は不要です。ロックファイルは2回目以降の利用では既に存在するため、この問題は各ロックの最初の作成が重なった瞬間だけに限られていました。",
+  "details": [
+    "macOS では open(O_CREAT) が同じファイルの初回作成と同時に重なると、ごく稀に ENOENT を返すことを確認し、safe_io.open_lock_file と llm_operation.open_model_lock で即時の再試行（最大4回）を行うようにした。",
+    "再試行後は従来どおり flock で直列化され、後続側は llm_operation_busy または実行中扱いになる。ロックの所有者検査・NOFOLLOW・0600 の条件は変わらない。"
+  ],
+  "refs": [
+    "mcs/core/safe_io.py",
+    "mcs/llm/transport/llm_operation.py"
+  ],
+  "meaning_contract": "unchanged"
+}
