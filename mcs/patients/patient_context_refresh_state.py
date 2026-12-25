@@ -848,7 +848,7 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
     keys = set()
 
     def rows():
-        # One decode per row; rows stream into the digest instead of being held (digest input is unchanged).
+        # One decode per row; Python rows stream into the digest, while SQLite may sort their payloads first.
         # The unary + keeps SQLite on idx_artifacts_lookup instead of walking every artifact of the patient in id order.
         for row in db.execute(
                 "SELECT message_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? AND "

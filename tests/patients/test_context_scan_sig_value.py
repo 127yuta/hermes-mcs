@@ -58,7 +58,7 @@ def test_scan_sig_value_is_unchanged_and_each_row_decodes_once(monkeypatch):
     assert len(calls) <= 2 * 4  # 4 current rows x (meta + content), was up to 6 per row
 
 
-def test_scan_sig_does_not_hold_the_rows(monkeypatch):
+def test_scan_sig_does_not_hold_rows_in_python(monkeypatch):
     import tracemalloc
     db = build()
     big = 'x' * 20000
@@ -72,7 +72,7 @@ def test_scan_sig_does_not_hold_the_rows(monkeypatch):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert peak < 1_000_000  # 300 rows x 20 kB = 6 MB if they were all held
+    assert peak < 1_000_000  # Python rows: 300 x 20 kB = 6 MB if held; SQLite may sort them first
 
 
 def _real_ledger(tmp_path, count, with_analyze):
