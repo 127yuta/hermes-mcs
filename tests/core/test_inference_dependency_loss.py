@@ -1376,7 +1376,7 @@ def _read_with_plans(store, pid):
 
 def _reads_every_artifact(plan):
     # "SCAN p" is the one-row patients table; a and n are the artifacts aliases.
-    return any(step in plan for step in ('idx_artifacts_project', 'SCAN artifacts', 'SCAN a ', 'SCAN n '))
+    return any(step in plan for step in ('idx_artifacts_project', 'SCAN artifacts', 'SCAN a', 'SCAN n'))
 
 
 @pytest.mark.parametrize('with_analyze', [False, True])
@@ -1410,9 +1410,12 @@ def test_read_lists_superseded_karte_versions_in_artifact_order(store, with_anal
     """Every version but the newest of the current karte needs an audit; other kartes do not count."""
     with store.db:
         store.db.execute('UPDATE patients SET karte_id=101 WHERE project_id=1')
+    for mid in range(900, 900 + versions):
+        save(store, mid, '完全合成の投稿です。')
     _add_unrelated(store)
     ids = [store.artifact_add('karte_summary', json.dumps({'comment': f'合成の版{index}'}, ensure_ascii=False),
-                              project_id=1, meta={'karte_id': 101}) for index in range(versions)]
+                              project_id=1, message_id=900 + versions - 1 - index,
+                              meta={'karte_id': 101}) for index in range(versions)]
     store.artifact_add('karte_summary', json.dumps({'comment': '別のカルテ'}, ensure_ascii=False),
                        project_id=1, meta={'karte_id': 102})
     if with_analyze:
