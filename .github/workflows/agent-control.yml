@@ -102,6 +102,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          # Set: only that head's PRs are judged. Empty (a PR event): every open PR, which repairs lost wakes.
           RUN_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           # The workflow's own name: ci.yml sets run-name, so workflow_run.name is "ci-pr-…", never "ci".

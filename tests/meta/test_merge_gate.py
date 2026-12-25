@@ -29,7 +29,6 @@ class GateAPI:
             number, sha = p["number"], p["head"]["sha"]
             self.gets[ROOT + f"pulls/{number}"] = p
             self.gets[ROOT + f"issues/{number}"] = {"labels": []}
-            self.gets[ROOT + f"compare/main...{sha}"] = {"behind_by": 0}
             self.lists.setdefault(ROOT + f"commits/{sha}/statuses", [])
             self.lists[ROOT + f"pulls/{number}/files"] = [{"filename": "docs/test.md"}]
             self.lists[ROOT + f"commits/{sha}/check-runs"] = [
@@ -65,17 +64,31 @@ def publish(api, **kwargs):
 
 @pytest.mark.parametrize("run_workflow", ["ci", "PR review signal"])
 @pytest.mark.parametrize("numbers", [[], [1, 2]])
-def test_every_wake_publishes_all_current_heads_but_only_counts_event_failure(run_workflow, numbers):
+def test_a_finished_run_judges_only_its_own_head_and_counts_only_a_ci_failure(run_workflow, numbers):
     api = GateAPI([pr(n) for n in numbers])
     result = publish(api, event="workflow_run", run_workflow=run_workflow,
                      run_sha="1" * 40, run_conclusion="failure",
                      source_prs=[{"number": 1}] if numbers else [])
-    assert result == {"published": numbers, "errors": []}
+    assert result == {"published": numbers[:1], "errors": []}
     statuses = [(path, body) for method, path, body in api.calls if method == "POST" and "/statuses/" in path]
-    assert [path for path, _ in statuses] == [ROOT + f"statuses/{str(n) * 40}" for n in numbers]
+    assert [path for path, _ in statuses] == [ROOT + f"statuses/{'1' * 40}" for _ in numbers[:1]]
     assert all(body["state"] == "success" for _, body in statuses)
     counted = [path for method, path, _ in api.calls if method == "POST" and path.endswith("/labels")]
     assert counted == ([ROOT + "issues/1/labels"] if run_workflow == "ci" and numbers else [])
+    # The other pull request costs nothing beyond the one list (#1358).
+    assert not any("pulls/2" in path or "2" * 40 in path for _, path, _ in api.calls)
+
+
+def test_a_dispatch_judges_only_the_named_head():
+    api = GateAPI([pr(1), pr(2)])
+    assert publish(api, event="workflow_dispatch", run_sha="2" * 40) == {"published": [2], "errors": []}
+    assert not any("pulls/1" in path or "1" * 40 in path for _, path, _ in api.calls)
+
+
+def test_a_pull_request_event_judges_every_open_head_without_comparing_branches():
+    api = GateAPI([pr(1), pr(2)])
+    assert publish(api, event="pull_request_target") == {"published": [1, 2], "errors": []}
+    assert not any("/compare/" in path for _, path, _ in api.calls)
 
 
 @pytest.mark.parametrize("method,suffix", [
@@ -83,7 +96,6 @@ def test_every_wake_publishes_all_current_heads_but_only_counts_event_failure(ru
     ("LIST", f"commits/{'1' * 40}/check-runs"),
     ("LIST", "pulls/1/files"),
     ("LIST", f"commits/{'1' * 40}/statuses"),
-    ("GET", f"compare/main...{'1' * 40}"),
     ("POST", f"statuses/{'1' * 40}"),
 ])
 def test_one_pr_error_does_not_prevent_other_current_head_gates(method, suffix):
@@ -141,7 +153,7 @@ def test_gate_status_error_does_not_skip_source_ci_attempt_counting():
     api.failures.add(("POST", ROOT + f"statuses/{'1' * 40}"))
     result = publish(api, event="workflow_run", run_workflow="ci", run_conclusion="failure",
                      run_sha="1" * 40, source_prs=[{"number": 1}])
-    assert result["published"] == [2]
+    assert result["published"] == []
     assert len(result["errors"]) == 1
     assert any(method == "POST" and path == ROOT + "issues/1/labels" for method, path, _ in api.calls)
 
@@ -160,7 +172,9 @@ def test_non_source_events_and_stale_heads_do_not_count_attempts(overrides):
     options = dict(event="workflow_run", run_workflow="ci", run_conclusion="failure",
                    run_sha="1" * 40, source_prs=[{"number": 1}])
     options.update(overrides)
-    assert publish(api, **options) == {"published": [1], "errors": []}
+    # A head that is no longer current has no pull request to judge.
+    published = [] if options["run_sha"] == "9" * 40 else [1]
+    assert publish(api, **options) == {"published": published, "errors": []}
     assert not any("/issues/" in path for _, path, _ in api.calls)
 
 

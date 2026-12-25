@@ -47,6 +47,11 @@ def _gate_unchanged(api, repo, sha, plan):
 
 def publish_gates(api, repo, default_branch, *, automation_enabled, event="",
                   run_workflow="", run_sha="", run_conclusion="", control_attempt=1, source_prs=()):
+    """Judge the pull requests of the head that the event names; an event without one judges them all.
+
+    A finished run or a dispatch changes the evidence of one head only. Pull request events (a push, a
+    label, ...) carry no ``run_sha`` and stay the full pass that repairs a head whose own event was lost.
+    """
     result = {"published": [], "errors": []}
     try:
         pulls = api.list(_repo_path(repo, f"pulls?state=open&base={quote(default_branch, safe='')}"))
@@ -56,6 +61,8 @@ def publish_gates(api, repo, default_branch, *, automation_enabled, event="",
     candidates = {}
     for listed in pulls:
         number = listed.get("number")
+        if run_sha and listed["head"]["sha"] != run_sha:
+            continue
         try:
             pr = api.get(_repo_path(repo, f"pulls/{number}"))
             if not default_branch_pr(pr, repo, default_branch):
@@ -72,8 +79,8 @@ def publish_gates(api, repo, default_branch, *, automation_enabled, event="",
             try:
                 checks = api.list(_repo_path(repo, f"commits/{sha}/check-runs"), key="check_runs")
                 files = api.list(_repo_path(repo, f"pulls/{number}/files"))
-                behind = api.get(_repo_path(repo, f"compare/{quote(default_branch, safe='')}...{sha}"))["behind_by"]
-                plans.append((number, decide_gate(pr, checks, files, behind, automation_enabled)))
+                # behind_by only decides auto-merge eligibility, which this status does not carry.
+                plans.append((number, decide_gate(pr, checks, files, None, automation_enabled)))
             except Exception as exc:
                 result["errors"].append({"pr": number, "reason": str(exc)})
         if not plans:
