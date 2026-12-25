@@ -315,6 +315,22 @@ def test_mine_gates_wanted_filters_without_false_positives(monkeypatch, tmp_path
     assert mg.test_names(wanted) == {"test_async_hit", "test_method_hit"}
 
 
+def test_mine_gates_handles_null_manifest_entry(monkeypatch, tmp_path):
+    mg = _load("ci_mine_null_entry", "ci/mine_gates.py")
+    rec = tmp_path / "records"
+    rec.mkdir()
+    (rec / "rec.md").write_text("FIX-NULL1")
+    manifest = tmp_path / "gates-coverage.json"
+    manifest.write_text('{"incidents": {"FIX-NULL1": null}}')
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    monkeypatch.setattr(mg, "RECORDS", rec)
+    monkeypatch.setattr(mg, "MANIFEST", manifest)
+    monkeypatch.setattr(mg, "TESTS", tests_dir)
+    monkeypatch.setattr(mg, "gate_registry", lambda: set())
+    assert mg.main(["--check"]) == 1
+
+
 @pytest.mark.parametrize(("relative", "source", "allowed"), [
     ("mcs_discord/cards.py", "def make():\n import discord\n return discord.ui.View()\n", True),
     ("mcs_discord/cards.py", "def make():\n import discord\n return discord.Embed(description='synthetic')\n", True),

@@ -108,7 +108,7 @@ def main() -> int:
     gates = gate_registry()
     tests = test_names({
         name for iid in ids["defects"]
-        for name in (entries.get(iid, {}).get("tests") or ())
+        for name in ((entries.get(iid) or {}).get("tests") or ())
         if isinstance(name, str)
     })
     problems: list[str] = []
