@@ -889,7 +889,7 @@ def patient_source_pass_descriptor(db, pid, audit_key):
         return None
     rows = db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
         + current_meta_pred('meta', target=CURRENT_VERSION)
-        + " AND json_extract(meta,'$.audit_key')=? ORDER BY artifact_id LIMIT 2",
+        + " AND json_extract(meta,'$.audit_key')=? ORDER BY +artifact_id LIMIT 2",
         (kinds[1], pid, audit_key)).fetchall()
     if len(rows) != 1:
         return None

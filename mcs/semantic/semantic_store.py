@@ -145,7 +145,7 @@ def _stored_bundle_input_generation(db, project_id: int, fingerprint: str, root_
         if row is None:
             row = db.execute(
                 "SELECT content FROM artifacts WHERE kind=? AND project_id=? "
-                "AND json_extract(meta,'$.fingerprint')=? ORDER BY artifact_id DESC LIMIT 1",
+                "AND json_extract(meta,'$.fingerprint')=? ORDER BY +artifact_id DESC LIMIT 1",
                 (KIND_BUNDLE, project_id, fingerprint)).fetchone()
     except sqlite3.Error:
         return None
