@@ -77,7 +77,7 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 
 - `lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration` が、現在の head で、GitHub Actions によって実行され `success` であること。
   `skipped`・`neutral`・欠落は不合格です（GitHub の必須チェックはこれらを合格として扱うため）。ただし `ci/ci_scope.py` の docs 集合だけの変更では scope で省略される `standalone-sdk`・`hermes-integration` の skip を認めます。
-- `pytest-linux`・`pytest-macos` の結果（行列の job は `pytest-linux (1)` のように分割ごとに報告されます）があれば、それもすべて `success` であること。docs 集合だけの変更では scope で省略される `pytest-macos` の skip を認めます。`full-ci` ラベルでfull modeを要求したPRでは、以前のdocs scope runのskipを証拠に使わず、full modeの実行を待ちます。
+- `pytest-linux`・`pytest-macos` の結果（行列の job は `pytest-linux (1)` のように分割ごとに報告されます）があれば、それもすべて `success` であること。docs 集合だけの変更と、`ci/ci_scope.py` の macOS 判定が省略とする変更（macOS ownership に触れない full mode の PR）では、scope で省略される `pytest-macos` の skip を認めます。`full-ci` ラベルでfull modeを要求したPRでは、以前のdocs scope runのskipを証拠に使わず、full modeの実行を待ちます。
 - 停止スイッチが切れている間は、AI ブランチの PR を不合格にします。
 - 下書きPRは使いません。AI も人も、PR は最初から通常のPRとして開きます。下書きのまま届いた PR（Copilot が GitHub の仕様で作るものを含む）は、所有者が Ready for review にするまで保留にします。
 
