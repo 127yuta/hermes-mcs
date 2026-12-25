@@ -41,6 +41,42 @@ shards = _load("ci_pytest_shards", ROOT / "ci/pytest_shards.py")
 durations_tool = _load("ci_update_pytest_durations", ROOT / "ci/update_pytest_durations.py")
 
 
+# Closed set of tests/ops files admitted to LINUX_ONLY_ON_PR. Each one was
+# audited to be a portable duplicate of Linux coverage: no launchd/service,
+# shell dialect, real macOS binary, flock or process-group assertion.
+OPS_LINUX_ONLY_ON_PR = frozenset({
+    "tests/ops/test_c1_cli.py",
+    "tests/ops/test_cloud_cli.py",
+    "tests/ops/test_cloud_cli_local_rebuild_budget.py",
+    "tests/ops/test_cloud_doctor.py",
+    "tests/ops/test_cloud_observation.py",
+    "tests/ops/test_extraction_audit_refstats.py",
+    "tests/ops/test_job_diagnostics.py",
+    "tests/ops/test_job_retry_cli.py",
+    "tests/ops/test_mcs_compliance.py",
+    "tests/ops/test_mcs_features.py",
+    "tests/ops/test_mcs_operations.py",
+    "tests/ops/test_notification_retire.py",
+    "tests/ops/test_ocr_failure_ack.py",
+    "tests/ops/test_operational_progress.py",
+    "tests/ops/test_ops_packet5_regressions.py",
+    "tests/ops/test_patient_context_observation.py",
+    "tests/ops/test_pipeline_doctor.py",
+    "tests/ops/test_release_auto_wiring.py",
+    "tests/ops/test_release_origin_tick.py",
+    "tests/ops/test_signal_pharmacist_inquiry.py",
+})
+# The conservative detector below cannot tell why a hard-coded executable or
+# process primitive appears. Admit only these audited uses, with the reason.
+PORTABLE_OS_ASSUMPTIONS = {
+    "tests/meta/test_release_publish.py": "uses /usr/bin/git as a portable VCS binary; no assertion depends on the OS",
+    "tests/ops/test_mcs_operations.py": "writes an empty shell file as a presence marker but never executes it",
+}
+PORTABLE_INFRASTRUCTURE_ASSUMPTIONS = {
+    "tests/conftest.py": "the cross-platform process guard mentions launchctl and process primitives to block them safely",
+}
+
+
 def _test_files(targets):
     return sorted(str(path.relative_to(ROOT)) for target in targets
                   for path in (ROOT / target).rglob("*.py")
@@ -81,10 +117,14 @@ def _platform_sensitive(source):
             if node.module == "platform" or any(alias.name in {"platform", "uname", "skip", "skipif", "importorskip"}
                                                 for alias in node.names):
                 return True
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.casefold() == "darwin":
-            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            lowered = node.value.casefold()
+            if lowered == "darwin" or any(token in lowered for token in
+                                          ("/bin/sh", "/usr/bin/", "launchctl", "plutil", "openssl")):
+                return True
         if isinstance(node, ast.Attribute):
-            if (node.attr in {"platform", "uname", "skipif", "importorskip"}
+            if (node.attr in {"platform", "uname", "skipif", "importorskip",
+                              "flock", "kill", "killpg", "fork", "execv", "execve", "waitpid"}
                     or isinstance(node.value, ast.Name) and node.value.id == "platform"
                     or isinstance(node.value, ast.Name) and node.value.id == "os" and node.attr == "name"
                     or node.attr == "skip" and getattr(node.value, "attr", "") == "mark"):
@@ -103,18 +143,26 @@ def _platform_sensitive_files(root, names):
             and _platform_sensitive((root / path).read_text())}
 
 
-def test_pr_exclusions_are_portable_meta_checks_covered_by_linux():
+def test_pr_exclusions_are_portable_checks_covered_by_linux():
     linux = set(_test_files(groups.LANES["linux"]))
     macos = set(_test_files(groups.LANES["macos"]))
     assert groups.LINUX_ONLY_ON_PR and set(groups.LINUX_ONLY_ON_PR) <= linux & macos
-    assert all(name.startswith("tests/meta/") for name in groups.LINUX_ONLY_ON_PR)
-    assert not _platform_sensitive_files(ROOT, groups.LINUX_ONLY_ON_PR)
+    assert all(name.startswith(("tests/meta/", "tests/ops/")) for name in groups.LINUX_ONLY_ON_PR)
+    ops = {name for name in groups.LINUX_ONLY_ON_PR if name.startswith("tests/ops/")}
+    assert ops == OPS_LINUX_ONLY_ON_PR
+    flagged = _platform_sensitive_files(ROOT, groups.LINUX_ONLY_ON_PR)
+    assert flagged <= set(PORTABLE_OS_ASSUMPTIONS) | set(PORTABLE_INFRASTRUCTURE_ASSUMPTIONS)
+    assert set(PORTABLE_OS_ASSUMPTIONS) <= set(groups.LINUX_ONLY_ON_PR)
+    assert all(PORTABLE_OS_ASSUMPTIONS.values())
+    assert all(PORTABLE_INFRASTRUCTURE_ASSUMPTIONS.values())
 
 
 @pytest.mark.parametrize("source", [
     "sys.platform", "platform.machine()", "os.uname()", "os.name", "system() == 'Darwin'",
     "from platform import system as current", "from pytest import importorskip as optional",
     "pytest.mark.skip", "pytest.skip('unavailable')", "skipif(condition)", "pytest.importorskip('module')",
+    "'/usr/bin/git'", "'/bin/sh'", "'openssl verify'", "os.kill(1, 0)", "fcntl.flock(fd, 0)",
+    "os.execv('x', [])",
 ])
 def test_platform_guard_detects_os_checks_and_skips(source):
     assert _platform_sensitive(source)
