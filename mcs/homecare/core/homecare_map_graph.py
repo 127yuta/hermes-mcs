@@ -1,5 +1,6 @@
 """検証済みの地域ファイルから表示範囲と経路計算に必要な道路だけを読む。"""
 from collections import defaultdict
+from contextlib import closing
 from functools import lru_cache
 from heapq import heappop, heappush
 import math
@@ -14,6 +15,8 @@ ATTRIBUTION = "© OpenStreetMap contributors · ODbL · Geofabrik"
 MAX_LINES = 12_000
 _DEFAULT_METRE_BITS = 32
 _DEADLINE_CHECK_MASK = 511
+_PREP_CHECK_MASK = 1023
+_PREP_FETCH_SIZE = 1024
 _MAX_SETTLED_STATES = 750_000
 
 
@@ -36,34 +39,54 @@ def clear_base_cache():
         _BASE_CACHE = None
 
 
-def _build_and_contract_base(db):
+def _build_and_contract_base(db, deadline=float("inf")):
     """不変地図 DB から arcs・turns を2クエリで一括読込し、無規制な次数2鎖を事前縮約する。"""
+    monotonic = time.monotonic
+    if monotonic() > deadline:
+        raise ValueError("route_timeout")
+
     adj = defaultdict(list)
     in_neighbors = defaultdict(set)
     metre_bits = _DEFAULT_METRE_BITS
     total_metres = 0
-    for a, b, way, sec, met in db.execute("SELECT a,b,way,seconds,metres FROM arcs"):
-        total_metres += met
-        adj[a].append((b, way, (sec << metre_bits) | met))
-        in_neighbors[b].add(a)
+    with closing(db.execute("SELECT a,b,way,seconds,metres FROM arcs")) as cursor:
+        while rows := cursor.fetchmany(_PREP_FETCH_SIZE):
+            if monotonic() > deadline:
+                raise ValueError("route_timeout")
+            for a, b, way, sec, met in rows:
+                total_metres += met
+                adj[a].append((b, way, (sec << metre_bits) | met))
+                in_neighbors[b].add(a)
 
     # 極めて大きな距離を含む合成データでも距離ビットが秒側へ桁上がりしない幅を選ぶ。
     if total_metres + 64 >= (1 << metre_bits):
         old_mask = (1 << metre_bits) - 1
         new_bits = (total_metres + 64).bit_length() + 1
+        steps = 0
         for edges in adj.values():
+            steps += 1
+            if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+                raise ValueError("route_timeout")
             for i, (nb, way, packed) in enumerate(edges):
                 edges[i] = (nb, way, ((packed >> metre_bits) << new_bits) | (packed & old_mask))
         metre_bits = new_bits
     metre_mask = (1 << metre_bits) - 1
 
     turns = defaultdict(list)
-    for via, src, dest, rule in db.execute("SELECT via,source,dest,rule FROM turns"):
-        turns[via].append((src, dest, rule))
+    with closing(db.execute("SELECT via,source,dest,rule FROM turns")) as cursor:
+        while rows := cursor.fetchmany(_PREP_FETCH_SIZE):
+            if monotonic() > deadline:
+                raise ValueError("route_timeout")
+            for via, src, dest, rule in rows:
+                turns[via].append((src, dest, rule))
     turns = dict(turns)
 
     contractible = set()
+    steps = 0
     for v, edges in adj.items():
+        steps += 1
+        if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+            raise ValueError("route_timeout")
         if v in turns:
             continue
         inc = in_neighbors.get(v)
@@ -81,7 +104,11 @@ def _build_and_contract_base(db):
 
     c_adj = {}
     node_endpoints = {}
+    steps = 0
     for u, edges in adj.items():
+        steps += 1
+        if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+            raise ValueError("route_timeout")
         if u in contractible:
             continue
         out = []
@@ -96,6 +123,9 @@ def _build_and_contract_base(db):
             via = [v]
             valid = True
             while cur in contractible:
+                steps += 1
+                if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+                    raise ValueError("route_timeout")
                 nxt_edge = None
                 for nb, nway, ncost in adj[cur]:
                     if nb != prev:
@@ -117,21 +147,32 @@ def _build_and_contract_base(db):
                 if via_t[0] not in node_endpoints:
                     ep_pair = (u, cur)
                     for vn in via_t:
+                        steps += 1
+                        if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+                            raise ValueError("route_timeout")
                         node_endpoints[vn] = ep_pair
             else:
                 out.append((v, depart_way, depart_way, cost, u, ()))
         c_adj[u] = out
 
     # 純粋な次数2閉路や u -> ... -> u の折返し閉路は縮約せず原辺のまま保持する。
+    steps = 0
     for v in contractible:
+        steps += 1
+        if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+            raise ValueError("route_timeout")
         if v not in node_endpoints:
             c_adj[v] = [(nb, w, w, cost, v, ()) for nb, w, cost in adj[v]]
 
     return _ContractedBase(turns, c_adj, node_endpoints, metre_bits, metre_mask)
 
 
-def _splice_targets(db, base, keep_nodes, splits):
+def _splice_targets(db, base, keep_nodes, splits, deadline=float("inf")):
     """検索対象・合成コネクタが触れた鎖だけを原辺へ一時展開し、未縮約の隣接表を常駐させない。"""
+    monotonic = time.monotonic
+    if monotonic() > deadline:
+        raise ValueError("route_timeout")
+
     base_c_adj = base.c_adj
     node_endpoints = base.node_endpoints
 
@@ -157,6 +198,8 @@ def _splice_targets(db, base, keep_nodes, splits):
     uncontracted_interior = set()
     affected_endpoints = set()
     for ep in list(dirty_endpoints):
+        if monotonic() > deadline:
+            raise ValueError("route_timeout")
         edges = base_c_adj.get(ep)
         if not edges:
             if ep in splits:
@@ -180,6 +223,8 @@ def _splice_targets(db, base, keep_nodes, splits):
     raw_by_node = defaultdict(list)
     metre_bits = base.metre_bits
     for i in range(0, len(need_raw), 900):
+        if monotonic() > deadline:
+            raise ValueError("route_timeout")
         chunk = need_raw[i:i + 900]
         placeholders = ",".join("?" * len(chunk))
         for a, b, way, sec, met in db.execute(
@@ -196,10 +241,17 @@ def _splice_targets(db, base, keep_nodes, splits):
         return [(nb, w, w, ec, node, ()) for nb, w, ec in edges]
 
     c_adj = dict(base_c_adj)
+    steps = 0
     for node in (uncontracted_interior | split_nodes) - affected_endpoints:
+        steps += 1
+        if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+            raise ValueError("route_timeout")
         c_adj[node] = raw_edges(node)
 
     for ep in affected_endpoints:
+        steps += 1
+        if (steps & _PREP_CHECK_MASK) == 0 and monotonic() > deadline:
+            raise ValueError("route_timeout")
         old_edges = base_c_adj.get(ep, ())
         rep = splits.get(ep)
         kept_contracted = {
@@ -285,7 +337,7 @@ class Graph:
         self._prepared_key = None
         self.edges = lru_cache(maxsize=150_000)(self._edges)
 
-    def _ensure_base(self):
+    def _ensure_base(self, deadline=float("inf")):
         global _BASE_CACHE
         if self._base is not None:
             return self._base
@@ -295,7 +347,7 @@ class Graph:
                 self._base = cached[1]
                 self.turns = self._base.turns
                 return self._base
-        base = _build_and_contract_base(self.db)
+        base = _build_and_contract_base(self.db, deadline)
         with _BASE_CACHE_LOCK:
             _BASE_CACHE = (self.digest, base)
         self._base = base
@@ -360,8 +412,8 @@ class Graph:
 
         return roads.nearest(nearby, links)
 
-    def _prepare(self, origin, targets):
-        base = self._ensure_base()
+    def _prepare(self, origin, targets, deadline):
+        base = self._ensure_base(deadline)
         target_set = frozenset(targets)
         extra_origin = origin if origin not in target_set and origin in base.node_endpoints else None
         key = (target_set, extra_origin)
@@ -373,7 +425,7 @@ class Graph:
             self.edges.cache_clear()
             self._connect(target_set)
         keep_nodes = target_set if extra_origin is None else (target_set | {extra_origin})
-        self._active_adj = _splice_targets(self.db, base, keep_nodes, self.splits)
+        self._active_adj = _splice_targets(self.db, base, keep_nodes, self.splits, deadline)
         self._prepared_key = key
         return base
 
@@ -612,7 +664,7 @@ class Graph:
         goals = targets if goals is None else goals
         if time.monotonic() > deadline:
             raise ValueError("route_timeout")
-        base = self._prepare(origin, targets)
+        base = self._prepare(origin, targets, deadline)
         adj = self._active_adj
         if not base.turns:
             return self._paths_no_turns(origin, goals, adj, base.metre_bits, base.metre_mask, deadline)

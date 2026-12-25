@@ -316,6 +316,53 @@ class MapGraphContractionTest(unittest.TestCase):
         map_graph.clear_base_cache()
         self.assertIsNone(map_graph._BASE_CACHE)
 
+    def test_cold_cache_and_splice_enforce_short_deadline_without_partial_cache(self):
+        # 50,000 辺の単一鎖を作成し、コールドキャッシュ＋10ms予算で準備処理が速やかに中断されること、
+        # および不完全なキャッシュが残らず直後の再実行で完走することを検証する。
+        n_edges = 50_000
+        path = self.dir / "long-chain.sqlite"
+        db = sqlite3.connect(str(path))
+        self.addCleanup(db.close)
+        db.executescript(builder._SCHEMA)
+        x0 = round(135.0 * builder.SCALE)
+        y0 = round(34.0 * builder.SCALE)
+        cell0 = builder.cell((x0, y0))
+        db.executemany(
+            "INSERT INTO nodes VALUES(?,?,?,?,?,?,?,?)",
+            ((i, x0 + i, y0, cell0, None, None, None, None) for i in range(1, n_edges + 2)),
+        )
+        db.executemany(
+            "INSERT INTO arcs VALUES(?,?,?,?,?)",
+            ((i, i + 1, 10, 1, 10) for i in range(1, n_edges + 1)),
+        )
+        db.commit()
+
+        graph = map_graph.Graph(db, {"edition": "syn", "digest": "digest-long-chain", "arcs": n_edges})
+        graph.solutions = roads.Solutions()
+        map_graph.clear_base_cache()
+
+        t0 = time.monotonic()
+        with self.assertRaisesRegex(ValueError, "route_timeout"):
+            graph.paths(1, {n_edges + 1}, t0 + 0.01)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.5)
+        self.assertIsNone(map_graph._BASE_CACHE)
+        self.assertIsNone(graph._base)
+
+        # 十分な期限で再実行すると正常に完走してキャッシュが登録される
+        costs, _ = graph.paths(1, {n_edges + 1}, time.monotonic() + 30)
+        self.assertEqual(costs[n_edges + 1], (n_edges, n_edges * 10))
+        self.assertIsNotNone(map_graph._BASE_CACHE)
+        self.assertEqual(map_graph._BASE_CACHE[0], "digest-long-chain")
+
+        # ウォームキャッシュ上で鎖中央ノードの _splice_targets に極短期限を渡しても中断でき、再実行で完走する
+        mid = n_edges // 2
+        with self.assertRaisesRegex(ValueError, "route_timeout"):
+            graph.paths(1, {mid}, time.monotonic() + 0.001)
+        self.assertNotEqual(graph._prepared_key, (frozenset({mid}), None))
+        costs_mid, _ = graph.paths(1, {mid}, time.monotonic() + 30)
+        self.assertEqual(costs_mid[mid], (mid - 1, (mid - 1) * 10))
+
     def test_randomized_osm_like_graph_with_turns_and_connectors_matches_reference(self):
         rng = random.Random(20261225)
         inter = 8
