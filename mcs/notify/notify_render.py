@@ -987,10 +987,16 @@ def render_source_generation(card, source_fp) -> int:
     return gen
 
 
+def _footer_identity(footer):
+    """The footer as the fingerprint sees it: the screen's former name keeps stored values stable."""
+    return [{**item, "text": item["text"].replace("まちそいで開く: ", "ケアボードで開く: ")}
+            if isinstance(item.get("text"), str) else item for item in footer]
+
+
 def content_fingerprint(content: dict) -> str:
     # preview_text is derived from shown/containers; keeping it out keeps
     # fingerprints stored by earlier versions stable (no mass re-render).
-    value = {"c": content["containers"], "f": content["footer"],
+    value = {"c": content["containers"], "f": _footer_identity(content["footer"]),
                 "s": content["shown"], "p": content["page"],
                 "a": content.get("actor_fp")}
     if "progress_fp" in content:

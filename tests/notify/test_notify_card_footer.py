@@ -129,3 +129,15 @@ def test_footer_batches_local_evidence_without_scanning_delivery_history(tmp_pat
         assert sum("FROM round_confirmations" in sql for sql in statements) == 1
     finally:
         store.close()
+
+
+def test_renamed_screen_link_keeps_the_stored_card_fingerprint():
+    import notify_render
+
+    def fingerprint(text):
+        return notify_render.content_fingerprint(
+            {"containers": [], "footer": [{"type": "text", "text": text}], "shown": [1], "page": 1})
+
+    link = "https://mac-mini.example.ts.net/#item=" + "c" * 32
+    assert fingerprint("まちそいで開く: " + link) == fingerprint("ケアボードで開く: " + link)
+    assert fingerprint("まちそいで開く: " + link) != fingerprint("まちそいで開く: " + link[:-1] + "d")

@@ -144,8 +144,9 @@ def test_alert_link_uses_the_followup_item_identifier(led, access, port):
     from adapters.slack.presentation import render_parts as slack_blocks
     rendered = json.dumps(slack_blocks(parts), ensure_ascii=False)
     assert f"<{link}|まちそいで開く>" in rendered
-    queued = json.loads(json.dumps(parts, ensure_ascii=False).replace("まちそいで開く", "画面で開く"))
-    assert f"<{link}|まちそいで開く>" in json.dumps(slack_blocks(queued), ensure_ascii=False)
+    for former in ("ケアボードで開く", "画面で開く"):
+        queued = json.loads(json.dumps(parts, ensure_ascii=False).replace("まちそいで開く", former))
+        assert f"<{link}|まちそいで開く>" in json.dumps(slack_blocks(queued), ensure_ascii=False)
     from adapters.discord.cards import _zones
     assert any(f"まちそいで開く: {link}" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
     from present_lineworks import parts_text as lineworks_text, urgent_room_head
