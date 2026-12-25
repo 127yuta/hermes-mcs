@@ -166,6 +166,18 @@ def test_production_task_modal_retains_its_instructions_and_values():
     assert "手入力" in fields[2]["description"] and "空欄" in fields[4]["description"]
 
 
+def test_defer_type_is_message_update_for_components():
+    """defer() on component/modal_submit interactions answers with
+    type-6 deferred_message_update — ephemeral only applies to
+    thinking=True or application commands. Pin the branch our code
+    relies on (a bare defer must NOT produce a public message)."""
+    src = Path(discord.InteractionResponse.defer.__code__.co_filename)
+    body = discord.InteractionResponse.defer.__doc__ or ""
+    assert "deferred_message_update" in body
+    assert "modal_submit" in body
+    assert src.name == "interactions.py"
+
+
 def test_send_attachment_wraps_sealed_file_in_real_discord_file(tmp_path):
     """cards.send_attachment is the single discord.py import site for
     durable attachment parts — it must produce a real discord.File
@@ -191,6 +203,16 @@ def test_send_attachment_wraps_sealed_file_in_real_discord_file(tmp_path):
     assert file.filename == "sealed.bin"
     file.fp.seek(0)
     assert file.fp.read() == b"synthetic-sealed-bytes"
+
+
+def test_webhook_partial_accepts_client_for_followup():
+    """sweep_followups uses Webhook.partial(app_id, token, client=bot)
+    — the client kwarg is what borrows the bot's session/state."""
+    import inspect
+    params = inspect.signature(discord.Webhook.partial).parameters
+    assert "client" in params
+    send = inspect.signature(discord.Webhook.send).parameters
+    assert "ephemeral" in send and "view" in send
 
 
 def test_validator_matches_nested_components_budget():
