@@ -336,6 +336,7 @@ async function checkSettingsHistory() {
   await checkMapDownloadSettings();
   await checkMapDownloadPolling();
   await checkMapViewport();
+  await checkMapCoverageHints();
 }
 
 async function checkMapViewport() {
@@ -389,6 +390,32 @@ async function checkMapViewport() {
       assert.equal(timer, null);
     } finally {
       if (previous === undefined) delete sandbox.AbortController; else sandbox.AbortController = previous;
+    }
+  } finally {backdrop.clear(); Object.assign(sandbox, saved); Object.assign(home, savedHome);}
+}
+
+async function checkMapCoverageHints() {
+  const home = vm.runInContext("hc", sandbox), savedHome = {...home};
+  const saved = {csrfPost: sandbox.csrfPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  const canvas = {isConnected: true};
+  const backdrop = vm.runInContext("visitBackdrop", sandbox)(canvas, {generation: 6}, () => {});
+  let timer = null;
+  try {
+    Object.assign(home, {enabled: true, navLoaded: true, navCounts: {}, scope: "all"});
+    sandbox.setTimeout = fn => {timer = fn; return 1;};
+    sandbox.clearTimeout = () => {timer = null;};
+    const cases = [
+      [{lines: [], partial: false, coverage: "outside", can_download: false}, /この範囲の背景道路は保存されていません。必要な場合は管理者に相談/],
+      [{lines: [], partial: false, coverage: "outside", can_download: true}, /この範囲の背景道路は保存されていません。設定の「訪問地図」/],
+      [{lines: [[1, [135, 34], [135.01, 34]]], partial: false, coverage: "partial", can_download: true}, /表示範囲の一部は保存範囲外です。設定の「訪問地図」/],
+      [{lines: [], partial: false, coverage: "inside", can_download: true}, /この表示範囲に背景の線はありません/],
+    ];
+    for (const [index, [data, expected]] of cases.entries()) {
+      sandbox.csrfPost = async () => ({ok: true, data});
+      const bounds = [134.9 + index * .01, 33.9, 135.1 + index * .01, 34.1];
+      assert.match(backdrop.frame(bounds).hint, /読み込/);
+      await timer();
+      assert.match(backdrop.frame(bounds).hint, expected);
     }
   } finally {backdrop.clear(); Object.assign(sandbox, saved); Object.assign(home, savedHome);}
 }

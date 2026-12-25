@@ -265,6 +265,27 @@ class DownloadsTest(unittest.TestCase):
         for kind, in kinds:
             self.assertIn("訪問", homecare_history.kind_label(kind))
 
+    def test_background_reports_coverage_and_download_permission(self):
+        self.position()
+        generation = self.run_job(.125)["current"]["update_id"]
+        cases = (
+            ([134.9999, 33.9999, 135.0001, 34.0001], "inside"),
+            ([134.9999, 33.9999, 135.002, 34.002], "partial"),
+            ([135.002, 34.002, 135.003, 34.003], "outside"),
+        )
+        for bounds, coverage in cases:
+            result = self.write("route.background", generation=generation, bounds=bounds)
+            self.assertEqual(result["coverage"], coverage)
+            self.assertTrue(result["can_download"])
+        scoped = self.write("route.background", generation=generation, bounds=cases[-1][0], allowed={11})
+        self.assertFalse(scoped["can_download"])
+        pharmacist = records.create(self.db, "staff", {"name": "合成 薬剤師",
+                                    "qualifications": ["pharmacy.pharmacist"]}, actor=self.admin,
+                                    registry=self.registry)["staff_id"]
+        result = self.write("route.background", actor=pharmacist, generation=generation, bounds=cases[-1][0])
+        self.assertEqual(result["coverage"], "outside")
+        self.assertFalse(result["can_download"])
+
     def test_map_preserves_early_shift_and_explicit_departure(self):
         self.position()
         self.db.execute("INSERT INTO staff_availability(staff_id,weekdays,start_time,end_time,daily_target) "

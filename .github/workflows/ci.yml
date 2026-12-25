@@ -71,6 +71,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       mode: ${{ github.event_name == 'pull_request' && steps.pr.outputs.mode || 'full' }}
+      macos: ${{ github.event_name == 'pull_request' && steps.pr.outputs.macos || 'full' }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -387,8 +388,10 @@ jobs:
     # setup and service tests. Two explicit native OCR sandbox tests must
     # pass across the matrix, even if they skip on Linux. 2 slices x 4 shards = 8
     # (subprocesses share a runner within each slice), full mode only.
+    # Portable application PRs skip this lane: pytest-linux already runs the
+    # same portable tests, while tags/weekly/manual runs always stay full.
     needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.macos == 'full'
     runs-on: macos-latest
     timeout-minutes: 30
     strategy:

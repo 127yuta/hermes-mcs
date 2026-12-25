@@ -171,6 +171,6 @@ class Files:
             raise store.Conflict("version_conflict")
         try:
             with closing(self._open(row)) as connection:
-                return graph.background(connection, bounds)
+                return graph.background(connection, bounds, office(db, self.registry), row["radius"])
         except (MapError, OSError, sqlite3.Error) as error:
             raise ValueError("route_unavailable") from error
