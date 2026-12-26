@@ -320,9 +320,20 @@ async function checkNoticeReason() {
     assert.equal(review.collect(problems).note, "合成の理由");
   } finally {sandbox.reviewAction = saved;}
   const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
-  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const hc = vm.runInContext("hc", sandbox), {actor, readOnly} = hc;
   try {
-    hc.actor = 1;
+    Object.assign(hc, {actor: 1, readOnly: false});
+    sandbox.reviewAction = options => options;
+    for (const [visit_id, label] of [[null, "見込み日"], [7, "予定日"]]) {
+      const dated = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", visit_id, due: "2030-03-01"};
+      assert.match(content(sandbox.noticeRow(new Element("section"), dated, false)), new RegExp(label));
+      assert.equal(sandbox.noticeReview(dated, "合成 患者", false).fields[2][0], label);
+    }
+    for (const [extra, offered] of [[{rule: "core.no_next_visit"}, true], [{rule: "pharmacy.rx_overdue"}, false],
+      [{rule: "pharmacy.rx_without_visit", supersedes: "core.no_next_visit"}, true]]) {
+      const planned = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ...extra};
+      assert.equal(Boolean(button(sandbox.noticeRow(new Element("section"), planned, false), "訪問を予定する")), offered);
+    }
     const row = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ack: {ack_id: 17}};
     const choice = {notice_id: row.notice_id, until: "2030-03-01", note: ""};
     sandbox.reviewAction = async () => choice;
@@ -346,7 +357,7 @@ async function checkNoticeReason() {
       assert.equal(control.disabled, true);
       assert.equal(document.activeElement, button(line, "お知らせを読み直す"));
     }
-  } finally {Object.assign(sandbox, previous); hc.actor = actor;}
+  } finally {Object.assign(sandbox, previous); Object.assign(hc, {actor, readOnly});}
 }
 
 function checkReviewKeyboard() {

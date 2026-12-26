@@ -30,7 +30,7 @@ _VISITS = f"{CARE_VISITS} WHERE (kind GLOB 'pharmacy.*' OR kind GLOB 'core.*')"
 def _setting(db, key):
     value = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, key)
     if value is None:  # an unreadable stored value: the caller reports the notices as unavailable, never as zero
-        raise ValueError("invalid_setting")
+        raise RuntimeError("unreadable pharmacy notice setting")
     return value
 
 

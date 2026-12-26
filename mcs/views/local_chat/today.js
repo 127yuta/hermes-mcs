@@ -623,9 +623,12 @@ function workItemLine(item, state, onclick) {
 }
 
 
+// A visit's own notice carries its planned day; any other date is a forecast.
+const noticeDateLabel = row => row.visit_id ? "予定日" : "見込み日";
+
 // A reason alone applies as long as this exact notice exists. A date includes the chosen day.
 function noticeReview(row, patient, undo) {
-  const fields = [["患者", patient], ["お知らせ", row.detail || row.label], ["予定日", row.due && dayLabel(row.due)]];
+  const fields = [["患者", patient], ["お知らせ", row.detail || row.label], [noticeDateLabel(row), row.due && dayLabel(row.due)]];
   if (undo) return reviewAction({title: "確認を取り消す", fields: [...fields, ["期限", row.ack.until], ["理由", row.ack.note]],
     description: "このお知らせを未確認に戻します。", accept: "未確認に戻す"});
   const until = el("input"), note = el("textarea");
@@ -662,14 +665,14 @@ function noticeRow(card, row, undo) {
   const info = el("div", null, "notice-info", el("div", null, "notice-title", priority, head));
   const description = row.detail || row.label;
   if (description) info.append(el("p", description));
-  if (row.due) info.append(el("p", `予定日　${dayLabel(row.due)}`, "hc-quiet"));
+  if (row.due) info.append(el("p", `${noticeDateLabel(row)}　${dayLabel(row.due)}`, "hc-quiet"));
   if (undo) {
     const ack = row.ack;
     info.append(el("p", [ack.until && `${dayLabel(ack.until)}まで`, ack.note].filter(Boolean).join("　"), "hc-quiet"));
   }
   const actions = el("div", null, "notice-actions");
-  // An acknowledgement does not settle this one: the row leads to where the visit is planned.
-  if (!undo && row.rule === NO_NEXT_VISIT && row.patient_id && !hc.readOnly) {
+  // An acknowledgement does not settle this one, nor a module's notice in its place: the row leads to where the visit is planned.
+  if (!undo && [row.rule, row.supersedes].includes(NO_NEXT_VISIT) && row.patient_id && !hc.readOnly) {
     actions.append(el("button", "訪問を予定する", "text-button notice-plan", {type: "button",
       "aria-label": `訪問を予定する　${patient}`,
       onclick: () => open("visits")}));

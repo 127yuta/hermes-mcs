@@ -133,6 +133,7 @@ def _module_notices(db, registry, today):
                 "notice_id": f"{module.name}:{rule}:{key}",
             })
             if (covered := item.get("supersedes")) in RULES:
+                out[-1]["supersedes"] = covered  # the screen offers what it offers on the replaced notice
                 answered |= {(covered, f"patient:{patient_id}"), (covered, f"patient:{patient_id}/{module.name}")}
         if len(out) - previous != len(items):
             # Keep usable entries, but never claim a complete count after discarding malformed rows.

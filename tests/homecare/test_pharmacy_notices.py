@@ -163,8 +163,8 @@ def test_voided_temporary_suspended_ended_and_facility_patients_stay_out(world):
     resident = patient(db, actor, name="合成 入居")["patient_id"]
     _issue(db, actor, resident, "2026-12-01", 14)
     facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
-    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,created_at,updated_at) "
-               "VALUES(?,?,'2026-01-01',1,1)", (resident, facility))
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) "
+               "VALUES(?,?,'2026-01-01')", (resident, facility))
     db.commit()
     listed = notices.listing(db, REGISTRY, "2026-12-20")
     assert {row["rule"] for row in listed["items"]} == {NO_NEXT}
@@ -209,7 +209,7 @@ def test_a_prescription_without_a_visit_replaces_the_core_notice_of_that_patient
     rows = notices.listing(db, REGISTRY, "2026-12-05")["items"]
     assert {(row["rule"], row["patient_id"]) for row in rows} == {(NO_VISIT, pid), (NO_NEXT, other)}
     row = next(row for row in rows if row["rule"] == NO_VISIT)
-    assert "supersedes" not in row and "記録が見つかりません" in row["detail"]
+    assert row["supersedes"] == NO_NEXT and "記録が見つかりません" in row["detail"]
     with patch.object(pharmacy_notices, "rows", side_effect=sqlite3.OperationalError("synthetic")):
         failed = notices.listing(db, REGISTRY, "2026-12-05")
     assert [row["rule"] for row in failed["items"]] == [NO_NEXT, NO_NEXT]
