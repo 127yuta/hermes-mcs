@@ -308,7 +308,7 @@ function patientAlerts(patient, sections, reported = reportedPatientAlerts(secti
   const node = kv(lines);
   node.classList.add("profile-alerts");
   node.setAttribute("aria-label", "患者の注意事項と主な病名");
-  if (patient.caution_note || patient.allergies?.items?.length || reported.size) {
+  if (patient.caution_note || allergyRegistered(patient.allergies) || reported.size) {
     node.classList.add("has-alert");
   }
   return node;
