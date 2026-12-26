@@ -1807,11 +1807,28 @@ def test_updater_help_explains_actions_in_japanese(capsys):
     assert "変更せずに更新内容" in output
     assert "設定・承認に従って更新" in output
     with pytest.raises(SystemExit) as stopped:
+        _launcher().main(["--help"])
+    assert stopped.value.code == 0
+    output = "".join(capsys.readouterr().out.split())
+    assert "--target-standalone" in output and "MCS単独" in output and "plan・apply・guideの前" in output
+    with pytest.raises(SystemExit) as stopped:
         _launcher().main(["apply", "--help"])
     assert stopped.value.code == 0
     output = capsys.readouterr().out
     assert "再導入" in output
     assert "40桁" in output
+
+
+@pytest.mark.parametrize(("blocker", "guidance"), [
+    ("standalone_external_apply", "--target-standalone"),
+    ("provider_update_bridge_required", "橋渡し版"),
+])
+def test_upgrade_guide_points_to_the_right_plan_when_blocked(monkeypatch, capsys, tmp_path, blocker, guidance):
+    launcher = _launcher()
+    monkeypatch.setattr(launcher, "_update_plan", lambda *a, **kw: {"route": "blocked", "blockers": [blocker]})
+    assert launcher.interactive_update([], {}, tmp_path) == 1
+    output = capsys.readouterr().out
+    assert "UPGRADE_AGENT.md" in output and guidance in output
 
 
 def test_updater_bad_arguments_explain_help_in_japanese(capsys):

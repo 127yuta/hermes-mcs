@@ -596,9 +596,13 @@ def interactive_update(cmd, env, repo, *, installed=False):
         if "update_in_progress_or_interrupted" in report.get("blockers", []):
             print("更新が進行中、または中断しています。少し待ってから mcs recover で確認してください。")
         elif "standalone_external_apply" in report.get("blockers", []):
-            print("MCS 単独実行の構成は、この自動更新では適用できません。担当者に docs/guides/STANDALONE.md と docs/guides/UPGRADE_AGENT.md の手動更新手順を依頼してください。")
+            print("MCS単独で使っています。docs/guides/UPGRADE_AGENT.md の §2 に従い、移行先から取り出した "
+                  "mcs_upgrade.py で --target-standalone を plan の前に付けて計画を確認してください。")
         elif "restore_consent_pending" in report.get("blockers", []):
             print("データを戻す前の人による確認が必要です。承認待ちの間は通知が出ないため、data/restore_report.json の report_id・backup_sha256・backup_schema を担当者と確認してください。")
+        elif "provider_update_bridge_required" in report.get("blockers", []):
+            print("現在の版から提供元の設定を引き継げることを確認できません。設定は変更せず、"
+                  "docs/guides/UPGRADE_AGENT.md の §3 で移行元の版と橋渡し版の要否を確認してください。")
         else:
             print("担当者に mcs doctor と mcs update plan での確認を依頼してください。")
         return 1
@@ -706,7 +710,7 @@ def _main(argv=None) -> int:
     ap.add_argument("--repo", default=".", help="MCSの保存先フォルダ（省略時: 現在のフォルダ）")
     ap.add_argument('--installed-standalone', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--target-standalone', action='store_true',
-                    help='移行先の更新プログラムで独立動作を更新する（提供元設定の保存形式移行でのみ使用）')
+                    help='MCS単独で移行先の更新プログラムを使う。plan・apply・guide の前に指定する')
     ap.add_argument("--no-fetch", action="store_true",
                     help="版情報の事前取得を省く（plan・applyの版の照合は通信する）")
     sub = ap.add_subparsers(dest="cmd", required=True)

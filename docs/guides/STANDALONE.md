@@ -279,6 +279,12 @@ Hermesへ戻す場合は`./install.sh --mode hermes`、HermesのPythonで`init -
 
 ## 更新・復旧
 
+**v1.5.1以前からv1.5.2へ更新する場合**は、[移行先の更新ツール](UPGRADE_AGENT.md#v152-へ更新するとき)を使います。
+Macのターミナルで、`plan` と `apply` の前に `--target-standalone` を付けます。
+途中で更新が止まった場合は[復旧手順](UPGRADE_AGENT.md#7-失敗時巻戻し)で状態を確認します。
+
+### 導入済みの更新プログラムを使える場合
+
 対応する更新プログラムと`mcs`コマンドを導入済みの場合は、次の順で進めます。
 
 1. 計画だけを見る場合は`~/.local/bin/mcs update plan`。取得済みの公開タグを対象にし、タグの追加取得や適用は行いません。

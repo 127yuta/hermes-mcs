@@ -1,5 +1,9 @@
 # MCS 更新実行手順書（AIエージェント用）
 
+**v1.5.1からv1.5.2へ更新する場合**は、Macのターミナルで移行先の更新ツールを使います。
+[更新時の注意](#v152-へ更新するとき)と§0・§1を読み、[§2の更新計画](#update-plan)へ進んでください。
+更新が途中で止まった場合は、もう一度適用する前に[§7で状態を確認](#7-失敗時巻戻し)します。
+
 Hermes経由の導入・更新にはuvが必要です。Hermesのディレクトリで依存を解決し、安全性のための依存設定を適用します。uvがない場合は変更前に停止し、pipへ切り替えません。`--no-brew`を使う場合はuvを事前に導入してください。
 
 ### 更新前に認証情報ファイルの所有者と権限を確認する
@@ -7,7 +11,9 @@ Hermes経由の導入・更新にはuvが必要です。Hermesのディレクト
 一般の認証情報は環境変数を優先し、必要に応じて `~/.mcs/.env`、`~/.hermes/.env` の順に探します。更新前に、使っているファイルの所有者と権限を `ls -l` で確認してください。ファイルの中身を表示する必要はありません。
 一般の読取りに使えるのは、MCSの実行ユーザーが所有し、グループと他のユーザーには権限がない、64 KiB以下の通常ファイルです。`0644` のファイルやシンボリックリンクなど、この条件を満たさないファイルは警告 `local_file_permissions_weak` を出して読み飛ばします。本人が所有する通常ファイルの権限が `0644` なら、対象のファイルを `chmod 600` で変更してください。Jev・Anthropic・OpenAIの実行時キーにはMCS専用の `~/.mcs/.env` を使い、権限は `0600` が必要です。
 
-### 1.5.0 への更新前に在宅台帳と添付を保全する
+<a id="150-への更新前に在宅台帳と添付を保全する"></a>
+
+### 更新前に在宅台帳と添付を保全する
 
 更新前に、旧版で開ける在宅台帳と必要な添付がそろっていることを[ローカルバックアップの手順](BACKUP.md#local)で確認してください。版を切り替えるとき、更新処理は原本DB（ledger）に加え、標準の `data/homecare.db` があれば台帳を `homecare-preupdate-*.db` に、台帳で利用中の患者ファイルの実体を `data/backups/homecare_files/` に退避します。取り下げたファイルは退避しません。1.5.2 以降への更新では、常駐のまちそい（`ai.mcs.local-chat`）を止めてから台帳を退避し、更新が確定してから起動します。端末から手動で起動したまちそいは止まらないため、更新の前に終了してください。別の場所にある台帳は対象外です。
 
@@ -43,14 +49,23 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 ### v1.5.2 へ更新するとき
 
+v1.0.3〜v1.5.1からは[§2](#update-plan)で移行先の更新ツールを取り出し、§6まで進めます。v1.0.0〜1.0.2からは§8の手動手順を使います。
+
+| いまの導入形態 | v1.5.2への更新計画と適用 |
+|---|---|
+| MCS単独（`standalone`） | `plan` と `apply` の直前に `--target-standalone` を付ける |
+| Hermes連携（`hermes`） | `--target-standalone` を付けない |
+
+v1.5.1以前に導入した `mcs update`（§1-A）は、v1.5.2が新たに管理するファイルを `ignored_path_tracked: .claude/…` と判定して止まります。
+該当ファイルを削除せず、§2の手順で計画を確認してください。まちそいと `/developer` からの更新はv1.5.2の導入後、次の版への更新から使えます。
+
 - 投稿と添付は、保存済みの結果を残して通常の処理枠で順に解析し直します。手動で一括再処理する必要はありません。投稿の旧結果は、原文と閲覧条件を確認できる間は読めます。添付の旧結果は再解析が終わるまで現行の結果として表示しません。
 - 意味解析に `fact_source=canonical` を使う場合は、v1.5.1からの更新でも、[新しい候補の再評価と人による承認](../specs/SEALED_CANDIDATE_EVALUATION.md)が済むまで意味解析が止まります。以前の承認を流用しないでください。`shadow` の場合も、以前の結果や品質確認の合格記録を新しい判定条件のものとして扱いません。
-- v1.5.1 以前から v1.5.2 への更新は、これまでと同じ方法（§2〜§6）で行います。standalone でも §2 の起動役を使い、`plan` と `apply` の前に `--target-standalone` を付けます。v1.5.1 以前に導入済みの `mcs update`（§1-A）は、v1.5.2 を対象にすると `ignored_path_tracked: .claude/…` を出して止まります。v1.5.2 が `.claude/` の一部を追跡対象にしたためで、移行先タグの異常ではありません。まちそいと `/developer` からの更新は、v1.5.2 を適用した後の、次の版への更新から使えます。
 - 新しい版の確認は、`update.mode` を書いていない導入先でも「知らせる」（`notify`）になります。毎朝 GitHub へ接続して公開済みの版を確かめ、新しい版があれば知らせます。知らせるだけで、自動では適用しません。
 - `update.mode` に `off` と書いてある導入先は、これまでどおり確認しません。v1.5.1 以前の初回設定で「新しい版を確認しない」を選んだ導入先は、その選択が `config.json` に残っていないため、更新後は確認するようになります。確認を止めておきたい場合は、`mcs settings apply --set 'update.mode="off"' --confirm-human --reason "新しい版の確認を止める"` で `off` を設定に残してください。
 - `update.mode=auto` による自動の適用はなくなりました。設定が残っていても、知らせるだけになります。
 - 画面とチャットから更新・ロールバック・DB復元を承認できるのは、登録した開発者だけです。更新後に Mac の端末で `mcs update developers` を使って登録してください。登録が0人の間も、Mac の端末からの更新と復旧は使えます。
-- 復旧ツールの内容が変わるため、更新後に独立復旧監視を §2 の表に従って再導入してください。
+- 復旧ツールも変わります。§2の表で `recovery_tool_changed` と `route` を確認してください。`reinstall` で復旧監視も再導入した場合は、適用後に同じ導入を繰り返さず、§6で稼働を確認します。
 
 > **この文書は AI エージェント（Claude Code / Codex / Devin 等）が読み込み、
 > 既存の MCS 導入を過去版（v1.0.0〜）から新しい版へ、データ移行を含めて
@@ -69,7 +84,7 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 - 更新中は収集・抽出・通知が止まる。適用はタグの照合・取得でネットワークが必要。
   再導入（install.sh）を伴う場合はbrew・pipの導入で数分〜最大1時間かかる。認識済みの旧固定版Hermesは
   更新ツールの再導入経路で移行し、未知・変更中のcheckoutは停止する。開始前にユーザーへ伝える。
-- **更新を実行するのは常に移行先版のコード。** 現在の checkout の更新機能は使わない。§2・§5の起動役は移行先の更新ツールと復旧ヘルパーを取り出します。旧 checkout の更新ツールを直接起動した場合や、旧 SDC owner からの初回適用では、新しいネイティブ再起動経路が使われるとは限りません。
+- **§2〜§6では移行先の更新ツールを使います。** §2・§5の起動役は移行先の更新ツールと復旧ヘルパーを取り出します。旧 checkout の更新ツールを直接起動した場合や、旧 SDC owner からの初回適用では、新しいネイティブ再起動経路が使われるとは限りません。
 
 ## 1. 対象と Python の特定
 
@@ -82,6 +97,8 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 素の `python3`（macOS の 3.9 系）で更新処理を実行しない。
 
 ## 1-A. 対応する導入済みstandaloneの対話更新
+
+**v1.5.1以前からv1.5.2へ更新する場合は、この節を飛ばして§2へ進みます。**
 
 この経路には、対応する更新プログラムと`mcs`コマンドが既に導入されている必要があります。未対応の更新プログラムでは開始せず、導入状態を確認します。既存のcheckout・設定・データを保持し、更新のために新しくcloneしないでください。
 
@@ -102,7 +119,14 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 旧版や未対応の導入済みupdater、外部から取り出した更新ツール、未公開候補は、この新しい経路では更新を開始しません。内部引数を手で追加して拒否を解除しないでください。表示された未対応・不一致・保留の理由を保持し、管理担当者に既存の導入状態の確認を依頼します。更新が中断した場合は[§7](#7-失敗時巻戻し)の状態確認から進み、同じ適用を繰り返しません。Hermes連携の外部bootstrapは次の§2を使います。
 
-## 2. 起動役の取得と計画（書込みなし）
+<a id="2-起動役の取得と計画書込みなし"></a>
+<a id="update-plan"></a>
+
+## 2. 移行先の更新ツールを取り出し、計画を確認する
+
+この段階では版を切り替えません。Gitのタグを取得し、本人だけが読める一時フォルダに起動役を保存します。
+共有の `/tmp` 直下に起動役を置かないでください。
+公開前の候補を調べる場合は、タグの代わりに[§2-A](#2-a-公開前の固定候補をこのmacへ適用する場合)の手順を使います。
 
 【実行】移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から
 起動役を取り出し、計画を出す。次の `fetch` は、旧アカウント名の GitHub URL を今回の取得時だけ
@@ -117,11 +141,26 @@ git -C "$REPO" \
   -c 'url.https://github.com/127yuta/.insteadOf=https://github.com/yusuketakuma/' \
   -c 'url.git@github.com:127yuta/.insteadOf=git@github.com:yusuketakuma/' \
   -c 'url.ssh://git@github.com/127yuta/.insteadOf=ssh://git@github.com/yusuketakuma/' \
-  fetch --tags origin
-WORK=$(mktemp -d)        # 本人だけが読める作業dir。共有の /tmp 直下に置かない
-git -C "$REPO" show "${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"   # ${TAG}: zshでは "$TAG:s…" が修飾子になる
+  fetch --tags origin &&
+WORK=$(mktemp -d) &&
+git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"
+```
+
+取得に失敗したら、ここで止めます。成功したら、§1で確認した導入形態に合うコマンドを1つだけ実行します。
+
+**MCS単独でv1.5.2へ更新する場合**
+
+```bash
+"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch --target-standalone plan --to "$TAG"
+```
+
+**Hermes連携の場合**
+
+```bash
 "$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch plan --to "$TAG"
 ```
+
+終了コードが0でも、`route` が `blocked` なら適用できません。`blockers` を読み、§3で原因を確認します。
 
 【検証】JSON が出る。主な項目:
 
@@ -151,16 +190,17 @@ merge 後の `services` が置き換える。`reinstall` 経路では `--install
 
 ### 2-A. 公開前の固定候補をこのMacへ適用する場合
 
-以下はHermes連携の例です。standaloneでは `--repo "$REPO"` の後、`plan` と `apply` の前にそれぞれ `--target-standalone` を付けます。`--installed-standalone` と対話形式の `guide` では未公開候補を指定できません。
+以下はMCS単独の例です。Hermes連携では `--target-standalone` を外します。
+`--installed-standalone` と対話形式の `guide` では未公開候補を指定できません。
 
 運用者が「本番で動作を確認してから公開する」と承認した場合は、`--candidate-sha` で未公開のローカル候補を指定できます。タグ・GitHub Releaseは作成しません。候補の40桁SHAと、レビュー時点の本番HEADの40桁SHAを固定し、変更をコミットしてから使います。branch名・省略SHA・tag object・tree・blobは指定できません。候補は本番checkoutのローカルGit objectとして存在し、本番HEADの子孫である必要があります。
 
 ```bash
 CANDIDATE_SHA='<レビュー済み候補の40桁SHA>'
 BASE_SHA='<レビュー時点の本番HEADの40桁SHA>'
-WORK=$(mktemp -d)
-git -C "$REPO" show "${CANDIDATE_SHA}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"
-"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" plan \
+WORK=$(mktemp -d) &&
+git -C "$REPO" show "${CANDIDATE_SHA}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py" &&
+"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --target-standalone plan \
   --candidate-sha "$CANDIDATE_SHA" --base-sha "$BASE_SHA"
 ```
 
@@ -171,7 +211,7 @@ release owner を使わない通常更新で、提供元別設定に未移行の
 明示承認後、`route=apply`なら次を実行します。`route=reinstall`では同じコマンドに`--reinstall`と、§4で確認した各`--install-arg=...`を追加します。理由には秘密値・患者情報を含めず、200字以内で記載してください。
 
 ```bash
-"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" apply \
+"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --target-standalone apply \
   --candidate-sha "$CANDIDATE_SHA" --base-sha "$BASE_SHA" \
   --confirm-human --reason 'レビュー済み候補を本番で確認するため'
 ```
@@ -204,7 +244,8 @@ release owner を使わない通常更新で、提供元別設定に未移行の
 | `not_fast_forward: …` | checkout が移行先の祖先でない（ローカルコミットや新しすぎる版）。**【ユーザー確認】** |
 | `untracked_collision: …` | 未追跡ファイルが移行先の追跡ファイルと衝突。内容を示し **【ユーザー確認】** |
 | `schema_downgrade:…` | 移行先が古い。対象タグを見直す |
-| `standalone_external_apply` | 独立モードは host 経由で更新する（[STANDALONE.md](STANDALONE.md#更新復旧)）。`reinstall` がある場合は同書の再導入手順 |
+| `standalone_external_apply` | MCS単独の更新経路を確認する。v1.5.2へは§2で取り出した移行先の起動役に `--target-standalone` を付けて再計画する。対応する導入済みの更新ツールを使える版では[単独構成の手順](STANDALONE.md#更新復旧)を参照 |
+| `provider_update_bridge_required` | 現在の版から提供元の設定を引き継げるか確認できない。適用を止め、§2-Aと§3-Aで移行元と橋渡し版の要否を確認する。設定や移行の記録はそのまま残す |
 | `legacy_source_manual` | v1.0.0〜1.0.2 からの更新。§8 の手動経路へ |
 | `reinstall_incomplete` | 前回の再導入が install.sh の途中で中断した。Python実行環境の移行を伴わない場合は `status` を示し **【ユーザー確認】** の上で `cd "$REPO" && ./install.sh <前回と同じ opt-out（plan の install_args）> --no-services` → `"$PY" mcs/ops/mcs_setup.py services` → `"$PY" mcs/ops/mcs_update.py reinstall-done`（HEAD が再導入した版のときだけ完了を記録し、残りの後処理を復旧処理で完了）→ `check`。Python実行環境の移行を伴う場合はこの再導入手順を使わず、`runtime_migration_pending` の案内に従う。復旧処理は install.sh を無人で再実行しない |
 | `reinstall_requires_upgrade_tool` | 1.0.29 以前の `mcs/ops/mcs_update.py` を直接実行して再導入を指定したため、更新の排他制御を引き継げず、再導入を始める前に止めて元の版への復元を試みた。`status` と復旧の結果を確認し、復元できていれば §7 の移行先版の更新ツール（`scripts/mcs_upgrade.py apply --reinstall`）で再実行する |
@@ -267,8 +308,8 @@ C の適用がコード切替前に失敗した場合は、HEAD が B で、未�
   設定と記録は削除・編集しない。移行先の検証済みタグを `$TAG` に設定し、
   そのタグの更新ツールで状態を確認する。表示に設定値や秘密値は含まれない。
   ```bash
-  WORK="$(mktemp -d)"
-  git -C "$REPO" show "refs/tags/$TAG:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py" &&
+  WORK="$(mktemp -d)" &&
+  git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py" &&
     "$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch reconcile-settings --to "$TAG"
   ```
   状態を確認できた場合、担当者が復旧を判断し、上の最後のコマンドに
@@ -293,18 +334,24 @@ C の適用がコード切替前に失敗した場合は、HEAD が B で、未�
 
 ## 5. 適用
 
-【実行】
+§4で承認した計画の `route` に合うコマンドを1つだけ実行します。以下はMCS単独でv1.5.2へ更新する例です。
+Hermes連携では `--target-standalone` を外します。`blocked` や `noop` の場合は適用しません。
+
+**`route=reinstall` の場合**（再導入あり）
 
 ```bash
-# route=apply
-"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch apply --to "$TAG"
-# route=reinstall（install_args の各要素、または確認した opt-out を --install-arg=… で付ける）
-"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch apply --to "$TAG" --reinstall
+"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch --target-standalone apply --to "$TAG" --reinstall
 ```
 
-上の再導入例は opt-out なしの場合。§4 で確定した opt-out があるときだけ、各要素を
-`--install-arg=…` として追加する。`--no-llm` は自前 LLM サーバー・モデルの導入を省略する指定で、
-既存の LLM 処理を停止する設定ではない。
+この例は前回省いた機能がない場合です。§4で確認した `install_args` の各項目を `--install-arg=…` として追加します。
+例えば `["--no-brew", "--no-llm"]` なら、末尾に `--install-arg=--no-brew --install-arg=--no-llm` を付けます。
+`--no-llm` は自前のLLMサーバーやモデルの導入を省きます。導入済みのLLMを使う設定はそのままです。
+
+**`route=apply` の場合**（通常の適用）
+
+```bash
+"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch --target-standalone apply --to "$TAG"
+```
 
 `--no-fetch` は起動役の事前取得を省くだけで、plan・applyのタグ照合はネットワークを使う。
 適用は移行先版の `mcs_update.apply` が行う: 更新ロック取得 → 検査 → `data/backups/preupdate-*.db` 取得 →
@@ -348,14 +395,20 @@ mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human 
 
 候補の適用失敗は `state.attempts` の `candidate:<SHA>`（候補の40桁SHA）で確認します。Slackの準備は適用後に行うため、準備に失敗すると適用済みでもコマンドが異常終了することがあります。次の条件で適用済みと確認できたら、同じ候補を再適用せず、本節の手順でSlackの準備だけを再開してください。
 
-以下は公開タグの確認例です。§2-Aの未公開候補では、`git -C "$REPO" rev-parse HEAD` と `status` の `current_sha`・`state.applied[-1].sha` が候補SHAに一致し、`state.applied[-1].target_kind=local_candidate`、`state.applying=null` であることを確認します。
+以下はMCS単独で公開タグに更新した後の確認例です。Hermes連携では `--target-standalone` を外します。
+§2-Aの未公開候補では、`git -C "$REPO" rev-parse HEAD` と `status` の `current_sha`・`state.applied[-1].sha` が候補SHAに一致し、`state.applied[-1].target_kind=local_candidate`、`state.applying=null` であることを確認します。
 再planでは `--to "$TAG"` の代わりに `--candidate-sha "$CANDIDATE_SHA" --base-sha <適用後HEADの40桁SHA>` を指定します。更新前の `BASE_SHA` を再利用すると `base_sha_mismatch` で止まるため、その結果だけで更新失敗と判断せず、適用後のHEADで再計画してください。
 
 ```bash
 "$PY" "$REPO/mcs/ops/mcs_update.py" status     # applied の最後が $TAG、applying が null
 "$PY" "$REPO/mcs/ops/mcs_setup.py" check       # exit 0
-"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch plan --to "$TAG"   # route=noop
-rm -r "$WORK"
+"$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch --target-standalone plan --to "$TAG"   # route=noop
+```
+
+結果の照合が済んだら、今回作った一時ファイルだけを削除し、空になった作業フォルダを片付けます。
+
+```bash
+rm "$WORK/mcs_upgrade.py" && rmdir "$WORK"
 ```
 
 ## 7. 失敗時・巻戻し
