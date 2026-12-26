@@ -5,6 +5,7 @@ namespaced declarations, the migrations apply and are tracked per module, a clin
 module's visit kind never accepts the other module's qualification, and the browser's meta surface
 describes both. The dummy module is synthetic-only and never ships in ``homecare_catalog.AVAILABLE``.
 """
+import contextlib
 import datetime
 import sqlite3
 import time
@@ -573,7 +574,8 @@ def test_a_declared_importer_runs_through_its_modules_api(tmp_path, monkeypatch)
     assert skipped is None and target == path and names == ("nursing",)
     ledger = SimpleNamespace(db=sqlite3.connect(":memory:"))
     result = {"errors": []}
-    run_derive._derive_homecare_cooperation(ledger, result, time.monotonic() + 30, path, names)
+    with contextlib.closing(ledger.db):
+        run_derive._derive_homecare_cooperation(ledger, result, time.monotonic() + 30, path, names)
     assert result["homecare_cooperation"] == {"imported": 0, "synthetic": True} and result["errors"] == []
     assert [(code, db, names) for code, db, _, names in calls] == [("nursing.claims", ledger.db, ["core", "nursing"])]
     assert calls[0][2] == 200
@@ -604,8 +606,9 @@ def run_synthetic_imports(monkeypatch, tmp_path, runs, *, seconds=30):
     path.parent.mkdir(parents=True, exist_ok=True)
     homecare_store.connect(path, homecare_catalog.registry(list(runs)).modules).close()
     result = {"errors": []}
-    run_derive._derive_homecare_cooperation(SimpleNamespace(db=sqlite3.connect(":memory:")), result,
-                                            time.monotonic() + seconds, path, tuple(runs))
+    with contextlib.closing(sqlite3.connect(":memory:")) as ledger_db:
+        run_derive._derive_homecare_cooperation(SimpleNamespace(db=ledger_db), result, time.monotonic() + seconds,
+                                                path, tuple(runs))
     return result
 
 
