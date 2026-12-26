@@ -691,11 +691,15 @@ async function checkVisitMove() {
     assert.equal(verify(response), true);
     assert.equal(verify({ok: true}), false, "a generic acknowledgment cannot confirm a move");
     assert.equal(verify({...response, warnings: "?"}), false);
+    // Check the verifier independently of the preview and save stubs.
+    const warned = {...response, warnings: [{code: "outside_working_hours", label: "稼働の時間帯の外です"}]};
+    assert.equal(verify(warned), true, "a matching move may include a warning");
     for (const change of [{version: 2}, {version: 4}, {patient_id: 1}, {visit_id: 4}, {staff_id: 9},
       {status: "done"}, {visit_date: "2026-12-05"}, {start_time: "09:30"}, {time_confirmed: 1}]) {
       const record = {...response.record, ...change};
       assert.equal(verify({record}), false, "only the approved visit and time count");
       assert.equal(verify({...response, record}), false, "a valid warnings array must not hide a mismatch");
+      assert.equal(verify({...warned, record}), false, "a nonempty warnings array must not hide a mismatch");
     }
     assert.equal(reloads, 1, "a saved move reloads the schedule once");
     stale = true;
