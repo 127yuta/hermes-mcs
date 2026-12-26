@@ -1052,3 +1052,46 @@ def test_durations_resolve_a_file_from_the_classname_without_a_file_attribute(tm
                    '<testcase classname="elsewhere.test_gone" name="test_b" time="9"/></testsuite>')
     files = durations_tool.collect([xml], root=tmp_path)
     assert files == {"tests/pkg/test_mod.py": {"seconds": 1.5, "cases": 1, "skipped": 0, "failed": 0}}
+
+
+@pytest.mark.parametrize("failed_run,case", [
+    (0, "<testcase><error/></testcase><testcase/>"),
+    (1, '<testcase classname="retired.test_gone" time="9"><failure/></testcase>'),
+    (2, '<testcase file="../outside.py"><error/></testcase>'),
+])
+def test_durations_refuse_failures_without_a_usable_file_in_any_run(tmp_path, capsys, failed_run, case):
+    output = tmp_path / "durations.json"
+    original = b'{"files":{"old.py":9},"split":["z.py","a.py"]}\n'
+    output.write_bytes(original)
+    args = ["--output", str(output)]
+    for index, seconds in enumerate((3, 7, 8)):
+        xml = tmp_path / f"run-{index}.xml"
+        xml.write_text(f'<testsuite><testcase file="a.py" name="x" time="{seconds}"/>'
+                       f'{case if index == failed_run else ""}</testsuite>')
+        if index:
+            args.append("--also-run")
+        args.append(str(xml))
+    assert durations_tool.main(args) == 2
+    assert "without a usable file" in capsys.readouterr().err
+    assert output.read_bytes() == original
+    assert durations_tool.main(["--allow-failures", *args]) == 0
+    assert json.loads(output.read_text()) == {"files": {"a.py": 6.0}, "split": ["a.py", "z.py"]}
+
+
+def test_durations_ignore_unresolved_passes_and_skips_but_require_a_file_per_run(tmp_path, capsys):
+    current = _junit(tmp_path / "current.xml", [("a.py", "x", "3.0", None)])
+    other = tmp_path / "other.xml"
+    other.write_text('<testsuite><testcase classname="retired.test_gone" time="9"/>'
+                     '<testcase><skipped/></testcase></testsuite>')
+    output = tmp_path / "durations.json"
+    args = ["--output", str(output), str(current)]
+    assert durations_tool.main([*args, str(other)]) == 0
+    original = output.read_bytes()
+    assert json.loads(original)["files"] == {"a.py": 3.0}
+
+    other.write_text("<testsuite><testcase><failure/></testcase></testsuite>")
+    assert durations_tool.collect([other], root=tmp_path) == {}
+    with pytest.raises(SystemExit) as exc:
+        durations_tool.main(["--allow-failures", *args, "--also-run", str(other)])
+    assert exc.value.code == 2 and "no testcases with a file" in capsys.readouterr().err
+    assert output.read_bytes() == original
