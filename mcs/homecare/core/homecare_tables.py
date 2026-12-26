@@ -30,6 +30,7 @@ TABLES = {
     "facilities": Table(MUTABLE_ROOT, audit="audited as facility.*"),
     "facility_contacts": Table(MUTABLE_ROOT, audit="audited as facility_contact.*"),
     "organizations": Table(MUTABLE_ROOT, audit="audited as organization.*"),
+    "tags": Table(MUTABLE_ROOT, audit="audited as tag.*"),
     "organization_contacts": Table(MUTABLE_ROOT, audit="audited as organization_contact.*"),
     "patient_absences": Table(MUTABLE_ROOT, audit="audited as absence.*"),
     "patient_allergies": Table(MUTABLE_ROOT, audit="audited as allergy.*"),
@@ -120,6 +121,7 @@ TABLES = {
     "patient_files": Table(CHILD),
     "patient_meeting_staff": Table(CHILD),
     "patient_profiles": Table(CHILD),
+    "patient_tags": Table(CHILD),
     "report_favorites": Table(CHILD),
     "schedule_check_dismissals": Table(CHILD),
     "schedule_output_summaries": Table(CHILD),
@@ -184,6 +186,8 @@ BACKUP_TABLES = {
     "patient_workflows": 70,
     "patient_workflow_events": 70,
     "received_documents": 73,
+    "tags": 74,
+    "patient_tags": 74,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

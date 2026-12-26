@@ -19,6 +19,7 @@ import homecare_facility_sheet_routes
 import homecare_marks_routes
 import homecare_received_routes
 import homecare_retention_routes
+import homecare_tag_routes
 import homecare_transcript_routes
 import homecare_workflow_routes
 
@@ -31,6 +32,7 @@ MODULES = (
     homecare_workflow_routes,
     homecare_received_routes,
     homecare_marks_routes,
+    homecare_tag_routes,
 )
 
 

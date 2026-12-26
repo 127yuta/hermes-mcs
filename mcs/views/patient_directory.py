@@ -1,6 +1,7 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
 import homecare_outlook
+import homecare_tags
 import homecare_visits
 import local_chat_view
 from patient_name_search import matches_patient, patient_name_key
@@ -142,8 +143,11 @@ def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=N
     unavailable = []
     if visible:
         dates, unavailable = homecare_outlook.for_patients(hc, registry, visible, homecare_visits.site_today())
+        tags = homecare_tags.for_patients(hc, visible, "list")
         for row in rows:
             row.update(dates.get(row["patient_id"], {}))
+            if row["patient_id"] in tags:
+                row["tags"] = tags[row["patient_id"]]
     if date_sort:
         _sort_by_date(rows, date_sort, set(visible))
     return {"snapshot": view.meta, "items": rows, **({"outlook_unavailable": unavailable} if unavailable else {}),

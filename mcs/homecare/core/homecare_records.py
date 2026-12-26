@@ -28,7 +28,7 @@ STAFF_FIELDS = ("name", "kana", "tailscale_login", "admin", "active", "qualifica
 PATIENT_FIELDS = {
     "name": 60, "kana": 60, "birth_date": None, "sex": None, "postal_code": 8, "address": 200, "residence": 100,
     "phone": 20, "preferred_contact": None, "contact_phone": 20, "contact_note": 200, "access_note": 500,
-    "caution_note": 500, "status": None}
+    "caution_note": 500, "status": None, "care_started_on": None, "care_ended_on": None}
 CONTACTS = ("patient", "keyperson", "facility", "other")
 STATUSES = ("active", "suspended", "ended")
 # 性別は男性・女性の2つと、未登録（NULL）。未登録をどちらかに決め込まない。
@@ -185,6 +185,14 @@ def _clean_patient(values, *, awaiting_phone=False, held_birth=None):
     row["sex"] = None if sex is None or sex == "" else sex
     if row["sex"] is not None and (not isinstance(sex, str) or sex not in SEXES):
         bad.append("sex")
+    # 開始日が空の患者は、読む側が初回の実施の訪問日を示す。ここでは決め込まない。
+    for field in ("care_started_on", "care_ended_on"):
+        row[field] = None if values.get(field) in (None, "") else values[field]
+        if row[field] is not None and not calendar_date(row[field]):
+            bad.append(field)
+    if row["care_started_on"] and row["care_ended_on"] and not {"care_started_on", "care_ended_on"} & set(bad) \
+            and row["care_ended_on"] < row["care_started_on"]:
+        bad.append("care_ended_on")
     row["preferred_contact"] = values.get("preferred_contact", "patient")
     if row["preferred_contact"] not in CONTACTS:
         bad.append("preferred_contact")
@@ -485,6 +493,12 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values,
                              awaiting_phone=before.get("awaiting_phone") is True, held_birth=before["birth_date"])
         table, key = "patients", "patient_id"
+        if row["care_ended_on"] and not row["care_started_on"] and any(
+                row[field] != before[field] for field in ("care_started_on", "care_ended_on")):
+            import homecare_visits
+            first = homecare_visits.first_done_date(db, record_id)
+            if first is not None and row["care_ended_on"] < first:
+                raise InvalidFields(["care_ended_on"])
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons
             active = homecare_keypersons.active_ordered(db, record_id)

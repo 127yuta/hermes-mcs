@@ -457,6 +457,12 @@ def done(db, patient_id, *, limit=3):
         "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
 
+def first_done_date(db, patient_id):
+    """The day of the first visit that took place, None before one: the start of care unless the register names another."""
+    return db.execute(f"SELECT MIN(v.visit_date) FROM {CARE_VISITS} v WHERE v.patient_id=? AND v.status='done'",
+                      (patient_id,)).fetchone()[0]
+
+
 def started_at(visit) -> int:
     """Match done()'s start: actual when recorded, otherwise planned, then the start of the day."""
     start = visit.get("actual_start_time") or visit["start_time"] or "00:00"
