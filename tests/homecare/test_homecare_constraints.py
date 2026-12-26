@@ -373,6 +373,14 @@ def test_a_start_fits_a_half_open_window_up_to_midnight(lower, upper, seconds, e
     assert constraints.first_start([(32400, 36000), (46800, 86400)], lower, upper, seconds) == expected
 
 
+def test_a_proposal_shows_the_published_texts():
+    assert proposals.REASONS == {
+        "patient_absent": "入院などで不在です", "patient_inactive": "患者が利用中ではありません",
+        "preference_day": "患者の希望の曜日ではありません", "no_location": "位置がまだありません",
+        "time_insufficient": "時間が足りません", "already_planned": "その日に予定がもうあります",
+        "staff_unavailable": "職員の稼働の日ではありません", "staff_unqualified": "職員に必要な資格がありません"}
+
+
 def test_the_route_screen_explains_every_code_the_evaluator_publishes():
     table = VIEW.read_text(encoding="utf-8").split("const ROUTE_REASON = {", 1)[1].split("\n};", 1)[0]
     shown = set(re.findall(r"^  (\w+): \[", table, re.MULTILINE))
