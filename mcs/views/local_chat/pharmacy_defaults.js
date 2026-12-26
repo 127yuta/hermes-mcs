@@ -190,6 +190,25 @@ function rxPrepWarning(count) {
   return el("p", `読み取れない処方が${count}件あるため、その前後の調剤方法の変更は示せません。`, "state-note");
 }
 
+// History and visit reports each show up to 20 changes, over different periods.
+// A missing list needs the caller's own recovery. Keep readable rows even when their coverage is unknown.
+function rxPrepChangeNotes(prep, scope, empty) {
+  if (!Array.isArray(prep?.items) || prep.items.some(item => !item || typeof item !== "object" || Array.isArray(item))) return null;
+  const {items, unreadable, more} = prep, notes = [];
+  const countKnown = Number.isSafeInteger(unreadable) && unreadable >= 0;
+  const rangeKnown = countKnown && typeof more === "boolean" && (!more || items.length > 0);
+  if (countKnown && unreadable > 0) notes.push(rxPrepWarning(unreadable));
+  if (!rangeKnown) notes.push(el("p", "変更記録の取得範囲を確認できません。", "state-note"));
+  if (items.length && more === true) {
+    notes.push(el("p", `${scope}の新しい${items.length}件を表示しています。ほかにも記録があります。`, "hc-quiet"));
+  } else if (items.length && rangeKnown) {
+    notes.push(el("p", `${scope}の記録を新しい順に20件まで表示します。`, "hc-quiet"));
+  } else if (rangeKnown && unreadable === 0 && empty) {
+    notes.push(el("p", empty, "hc-quiet"));
+  }
+  return notes;
+}
+
 // Only the first prescription page establishes the latest non-voided source. If all its rows are void,
 // previous[0] can point further back; that row has no lines, so read just that prescription by ID.
 function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
@@ -284,18 +303,20 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
       history = el("details", null, "hc-details", el("summary", "調剤方法の変更履歴"));
       const events = el("div");
       history.append(events);
+      let serial = 0;
       history.ontoggle = async () => {
+        const request = ++serial;
         if (!history.open || !active()) return;
         const reading = patientWriteGuard(patientId);
-        const visible = () => reading() && active() && history.isConnected;
+        const visible = () => request === serial && history.open && reading() && active() && history.isConnected;
         events.textContent = "読み込んでいます…";
         try {
           const result = await readPart("hc/pharmacy/prep-changes", {patient_id: patientId});
           if (!visible()) return;
-          events.replaceChildren(...result.items.map(item => el("p", [item.date,
+          const notes = rxPrepChangeNotes(result, "全期間", "全期間で変更の記録はありません。");
+          if (!notes) throw new Error();
+          events.replaceChildren(...notes, ...result.items.map(item => el("p", [item.date,
             item.kind === "default" ? "いつもの調剤方法" : "処方", item.text, item.reason].join("　"))));
-          if (result.unreadable) events.prepend(rxPrepWarning(result.unreadable));
-          else if (!result.items.length) events.textContent = "変更の記録はありません。";
         } catch (error) {if (visible()) events.replaceChildren(readProblem("変更の履歴を読めませんでした。", error, history.ontoggle));}
       };
       box.replaceChildren(...nodes, history);

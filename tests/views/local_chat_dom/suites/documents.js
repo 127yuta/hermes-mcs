@@ -2334,10 +2334,73 @@ const maker = async (h, visitId = 40) => {
   return box;
 };
 const reportForm = box => find(box, node => node.tagName === "form");
+const reportChanges = box => find(box, node => node.tagName === "details" && node.firstChild?.textContent === "変えた調剤方法（書面には入りません）");
 const boxes = box => findAll(box, node => node.tagName === "input" && node.name === "recipient");
 const madeAnswer = body => ({record: {record_id: body.record_id, old_reports: [], results: [
   {organization_id: 5, contact_id: 8, relation: "physician", document_id: 16, state: "created", status: "draft"},
   {organization_id: 6, contact_id: 9, relation: "caremanager", document_id: 15, state: "kept", status: "draft"}]}});
+
+// Only a complete, comparable result over a known period can say there are no recorded changes.
+async function checkVisitReportPrepChanges() {
+  await withReportMaker(async h => {
+    const sample = h.materials.prep_changes, empty = {...sample, items: []};
+    const show = async prep => {
+      h.materials.prep_changes = prep;
+      const box = await maker(h);
+      try {
+        const detail = reportChanges(box);
+        assert.ok(detail && button(box, "下書きを作る") && named(box, "key_message"), "only the reference section can fail");
+        assert.equal(detail.querySelector("button, input, select, textarea"), null);
+        const text = content(detail);
+        assert.match(text, /薬剤師が訪問記録か「一番伝えたいこと」に/);
+        assert.doesNotMatch(text, /すべて|全期間|変更履歴で/);
+        return text;
+      } finally {box.remove();}
+    };
+    const none = /この間の変更の記録はありません/;
+    assert.match(await show(empty), none);
+    const first = await show({...empty, since: null});
+    assert.match(first, /今回の訪問日まで/);
+    assert.doesNotMatch(first, /前回の訪問|対象期間を確認できません/);
+    assert.match(first, none);
+    const unreadable = await show({...empty, unreadable: 1});
+    assert.match(unreadable, /読み取れない処方が1件/);
+    assert.doesNotMatch(unreadable, none);
+    for (const prep of [undefined, null, {}, {items: {}}, {items: [null]}]) {
+      const text = await show(prep);
+      assert.match(text, /変更記録を取得できませんでした/);
+      assert.doesNotMatch(text, none);
+    }
+    for (const since of [undefined, "", " ", "2026-02-31", 0]) {
+      const text = await show({...empty, since});
+      assert.match(text, /対象期間を確認できません/);
+      assert.doesNotMatch(text, /今回の訪問日まで|変更の記録はありません/);
+    }
+    for (const prep of [{items: [], since: null, more: false}, {items: [], since: null, unreadable: 0},
+      {...empty, more: true}, {...empty, more: "false"}, {...empty, unreadable: "0"}]) {
+      const text = await show(prep);
+      assert.match(text, /取得範囲を確認できません/);
+      assert.doesNotMatch(text, /変更の記録はありません|ほかにも/);
+    }
+    const partial = await show({items: sample.items, unreadable: 1});
+    for (const part of [/対象期間を確認できません/, /取得範囲を確認できません/, /読み取れない処方が1件/, /合成の一包化　理由　合成の理由/]) {
+      assert.match(partial, part);
+    }
+    const items = Array.from({length: 20}, (_, i) => ({kind: "default", date: "2026-06-01", revision: 20 - i,
+      text: "合成変更" + (20 - i), reason: "合成の理由"}));
+    const exact = await show({...sample, items});
+    assert.match(exact, /この期間の記録を新しい順に20件まで/);
+    assert.doesNotMatch(exact, /ほかにも/);
+    const extra = await show({...sample, items, unreadable: 1, more: true});
+    assert.match(extra, /前回の訪問（2026-05-27）の後から今回の訪問日まで/);
+    assert.match(extra, /読み取れない処方が1件/);
+    assert.match(extra, /この期間の新しい20件.*ほかにも記録があります/);
+    assert.equal((extra.match(/合成変更/g) || []).length, 20);
+    assert.match(extra, /2026-06-01　いつもの調剤方法　合成変更20　理由　合成の理由[\s\S]*合成変更1　理由　合成の理由/);
+    assert.match(await show({...sample, more: true}), /新しい1件.*ほかにも記録があります/);
+    assert.deepEqual(h.posts, []);
+  });
+}
 
 // The form shows the visit, the insurance, the key message, the recipients with their first choice and why, what
 // already exists (its text stays) and the prescriptions; an old-form report has to be marked as seen before it sends.
@@ -2362,6 +2425,19 @@ async function checkVisitReportMakerDrawsAndSends() {
     assert.deepEqual(boxes(box).map(input => input.checked), [true, false]);
     // What changed in preparing the medicine and the patient context are read here and never reach the paper.
     assert.match(text, /前回の訪問（2026-05-27）の後から[\s\S]*2026-06-01　処方　合成の一包化　理由　合成の理由/);
+    const changes = reportChanges(box), message = named(box, "key_message");
+    assert.ok(!changes.open);
+    assert.equal(message.value, "");
+    message.value = "合成の書きかけ";
+    message.dispatchEvent({type: "input", bubbles: true});
+    for (const open of [true, false, true]) {
+      changes.open = open;
+      await changes.ontoggle?.();
+    }
+    assert.equal(h.reads.length, 2, "the changes are part of the materials and opening them never reads the history");
+    assert.equal(named(box, "key_message").value, "合成の書きかけ");
+    assert.equal(reportForm(box).dataset.unsaved, "true");
+    assert.deepEqual(boxes(box).map(input => input.checked), [true, false]);
     const context = find(box, node => node.tagName === "details" && /患者コンテキスト/.test(content(node.children[0])));
     assert.equal(h.reads.some(([path]) => path === "hc/sheet"), false, "the context is read only when opened");
     context.open = true;
@@ -2479,6 +2555,9 @@ async function checkVisitReportMakerScopeAndPending() {
     assert.equal(h.posts.length, 2, "do not repeat a preparation whose result is unknown");
     let arrived;
     h.pending = new Promise(resolve => {arrived = resolve;});
+    const before = h.reads.length;
+    h.materials.prep_changes = {since: null, items: [], more: false, unreadable: 1};
+    h.materials.recipients[1].selected = true; // A new default must not change the kept selection.
     const reread = button(pending, "作成状況を読み直す").onclick();
     const picker = named(lost, "record_id");
     picker.value = "73";
@@ -2490,6 +2569,11 @@ async function checkVisitReportMakerScopeAndPending() {
     await settle();
     assert.equal(find(lost, node => node.name === "key_message").value, "合成の結果待ち");
     assert.equal(reportForm(lost).dataset.unsaved, "true");
+    assert.equal(h.reads.length, before + 1);
+    assert.equal(h.posts.length, 2);
+    assert.deepEqual(boxes(lost).map(input => input.checked), [true, false]);
+    assert.match(content(reportChanges(lost)), /読み取れない処方が1件/);
+    assert.doesNotMatch(content(reportChanges(lost)), /変更の記録はありません/);
     lost.remove();
   });
 }
@@ -2586,6 +2670,7 @@ async function checkVisitReportMakerEdges() {
     const key = find(clerk, node => node.name === "key_message");
     assert.equal(key.readOnly, true);
     assert.match(content(clerk), /薬剤師が書く欄です。空のままでも下書きは作れます。/);
+    assert.match(content(reportChanges(clerk)), /合成の一包化/);
     key.value = "合成の書けない文";
     find(clerk, node => node.name === "old_report_seen").checked = true;
     h.write = (op, body) => madeAnswer(body);
@@ -2615,9 +2700,17 @@ async function checkVisitReportMakerEdges() {
     assert.match(content(none), /確定した訪問記録がありません。/);
     assert.ok(button(none, "記録を読み直す"));
     none.remove();
+    const reads = h.reads.length, posts = h.posts.length;
     h.readFails = true;
     const failed = await maker(h);
     assert.match(content(failed), /報告書の材料を読み込めませんでした。/);
+    h.readFails = false;
+    delete h.materials.prep_changes;
+    await button(failed, "もう一度読み込む").onclick();
+    assert.equal(h.reads.length, reads + 3);
+    assert.equal(h.posts.length, posts);
+    assert.match(content(reportChanges(failed)), /変更記録を取得できませんでした/);
+    assert.ok(button(failed, "下書きを作る"));
     failed.remove();
   });
 }
@@ -3654,6 +3747,7 @@ module.exports = [
   each(checkDocumentListGuardsPendingConfirmation),
   each(checkDocumentListIgnoresDetachedAnswerOutsideScope),
   whenPharmacy(each(checkOldReportEntryStepsAside)),
+  whenPharmacy(each(checkVisitReportPrepChanges)),
   whenPharmacy(each(checkVisitReportMakerDrawsAndSends)),
   whenPharmacy(each(checkVisitReportMakerScopeAndPending)),
   whenPharmacy(each(checkVisitReportMakerKeepsRecipientChoices)),

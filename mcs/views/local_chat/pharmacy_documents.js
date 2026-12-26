@@ -475,15 +475,21 @@ function visitReportMaker({patientId, visitId = null, done, onChanged}) {
 // What changed in how the medicine is prepared since the previous visit: read here, written by the pharmacist into the
 // visit record or the key message. The paper never adds it by itself.
 function visitReportPrepChanges(prep) {
-  const since = prep?.since ? `前回の訪問（${prep.since}）の後から` : "訪問日まで";
   const box = el("details", null, "hc-details visit-report-reading", el("summary", "変えた調剤方法（書面には入りません）"));
-  const items = prep?.items || [];
-  box.append(el("p", `${since}に変えた調剤方法です。報告に要るときは、訪問記録か「一番伝えたいこと」に書いてください。`, "hc-quiet"));
-  if (prep?.unreadable) box.append(rxPrepWarning(prep.unreadable));
-  if (!items.length) box.append(el("p", "この間の変更の記録はありません。", "hc-quiet"));
-  else box.append(el("ul", null, "", ...items.map(item => el("li", [item.date,
+  const since = prep?.since;
+  // Only an explicit null means there was no previous visit.
+  const previous = typeof since === "string" && Number.isFinite(dayOf(since).getTime()) && shiftDay(since, 0) === since;
+  const period = previous ? `前回の訪問（${since}）の後から今回の訪問日まで` : since === null ? "今回の訪問日まで" : "";
+  const notes = rxPrepChangeNotes(prep, period ? "この期間" : "取得した範囲", period && "この間の変更の記録はありません。");
+  const instruction = "報告に使う内容は、薬剤師が訪問記録か「一番伝えたいこと」に記入します。";
+  if (!notes) {
+    box.append(el("p", "調剤方法の変更記録を取得できませんでした。", "state-note"), el("p", instruction, "hc-quiet"));
+    return box;
+  }
+  if (!period) box.append(el("p", "対象期間を確認できません。", "state-note"));
+  box.append(el("p", (period ? `${period}の記録です。` : "") + instruction, "hc-quiet"), ...notes);
+  if (prep.items.length) box.append(el("ul", null, "", ...prep.items.map(item => el("li", [item.date,
     item.kind === "default" ? "いつもの調剤方法" : "処方", item.text, `理由　${item.reason}`].join("　")))));
-  if (prep?.more) box.append(el("p", "ほかにも変更があります。すべては患者の「いつもの調剤方法」の変更履歴で読めます。", "hc-quiet"));
   return box;
 }
 

@@ -4870,6 +4870,7 @@
     "rxDefaultPlan",
     "rxDefaultText",
     "rxDefaultsSection",
+    "rxPrepChangeNotes",
     "rxPrepWarning"
    ],
    "needs": {
@@ -6322,6 +6323,7 @@
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
+     "dayOf",
      "focusOperator",
      "hc",
      "hcPost",
@@ -6332,6 +6334,7 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "setScreen",
+     "shiftDay",
      "showHcPatient",
      "showNotice",
      "showPrintPreview",
@@ -6372,7 +6375,7 @@
      "pharmacyEvidence"
     ],
     "pharmacy_defaults.js": [
-     "rxPrepWarning"
+     "rxPrepChangeNotes"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
