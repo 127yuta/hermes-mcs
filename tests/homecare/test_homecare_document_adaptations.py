@@ -245,6 +245,12 @@ def test_a_declaration_can_name_the_items_it_reads(desk):
     assert desk.collect(registry=registry_of({KEY: {**ENTRY, "items": ("assessment",)}})) == 1
 
 
+def test_a_declaration_with_no_items_reads_every_item(desk):
+    for _ in range(3):
+        desk.edit(desk.nurses[0])
+    assert desk.collect(registry=registry_of({KEY: {**ENTRY, "items": None}})) == 1
+
+
 def test_edits_of_someone_who_left_are_not_evidence(desk):
     for _ in range(3):
         desk.edit(desk.nurses[0])

@@ -488,13 +488,15 @@ async function checkDocumentAdaptations() {
     const rule = {rule_id: 20, rule_version: 3, expires_at: 1790000000, state: "applied", scope_label: "合成 職員",
       document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体", earlier_label: "合成の書き方"};
     page = {...page, applying: true, rules: [rule, {...rule, rule_id: 21, state: "conflict", earlier_label: null},
-      {...rule, rule_id: 22, state: "stopped", value_label: null, expires_at: null, earlier_label: null}],
+      {...rule, rule_id: 22, state: "stopped", value_label: null, expires_at: null, earlier_label: null},
+      {...rule, rule_id: 23, state: "unavailable", label: "今は使えない表し方", value_label: null, default_label: null,
+        earlier_label: null}],
       items: [page.items[1], {...page.items[1], proposal_id: 9, applicable: false, conflict: true}]};
     const ruled = run("documentAdaptationsCard")(() => true, true);
     run("el")("div").append(ruled);
     await settle();
-    assert.deepEqual(names(ruled), ["停止する", "前の版へ戻す", "停止する", "適用する", "候補を集める"]);
-    assert.match(content(ruled), /適用中[\s\S]*ほかの範囲と値が違うため[\s\S]*標準（常体）[\s\S]*同じ範囲に、違う値の承認があります/);
+    assert.deepEqual(names(ruled), ["停止する", "前の版へ戻す", "停止する", "停止する", "適用する", "候補を集める"]);
+    assert.match(content(ruled), /適用中[\s\S]*ほかの範囲と値が違うため[\s\S]*標準（常体）[\s\S]*今は使えない表し方: 今は使えない値[\s\S]*不要なら停止してください[\s\S]*同じ範囲に、違う値の承認があります/);
     button(ruled, "適用する").onclick(); await settle();
     assert.deepEqual(posts.pop(), {op: "document-adaptation.apply", body: {id: 8, expected_version: 0, reason: "合成の理由"}});
     button(ruled, "停止する").onclick(); await settle();
@@ -505,7 +507,7 @@ async function checkDocumentAdaptations() {
     page = {...page, applying: false};
     const paused = run("documentAdaptationsCard")(() => true, true);
     await settle();
-    assert.deepEqual(names(paused), ["停止する", "停止する", "候補を集める"], "only stopping stays while applying is off");
+    assert.deepEqual(names(paused), ["停止する", "停止する", "停止する", "候補を集める"], "only stopping stays while applying is off");
     assert.match(content(paused), /いまは標準の表し方で作っています/);
     page = {...page, applying: true};
 

@@ -140,7 +140,7 @@ def _grouped(db, declared, since):
             held[actor] = scopes_of(db, actor)
         for key, entry in declared.items():
             if event["kind"] not in entry["documents"] or event["level"] != entry["level"] or (
-                    "items" in entry and event["item"] not in entry["items"]):
+                    entry.get("items") is not None and event["item"] not in entry["items"]):
                 continue
             value = _observed(entry, text)
             if value is None:

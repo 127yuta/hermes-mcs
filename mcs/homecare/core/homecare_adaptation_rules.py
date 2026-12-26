@@ -96,17 +96,20 @@ def resolve(db, registry, kind, actor, *, now=None):
     return Style(values, rules, tuple(sorted(conflicts)))
 
 
-def still_applies(db, registry, stored, *, now=None):
-    """束縛に残した規則（Style.stored）が、どれも今も同じ値で効いているか。後から足した別の規則は見ない。"""
+def still_applies(db, registry, stored, maker, *, now=None):
+    """束縛に残した規則（Style.stored）が、どれも今も同じ値で効き、下書きを作った職員 maker に当たるか。
+
+    後から足した別の規則は見ない。"""
     if not stored["values"]:
         return True
     now = time.time() if now is None else now
     current = {_identity(row): row["value_json"] for row in _in_effect(db, registry, now)}
+    held = adaptations.scopes_of(db, maker)
     for key, value in stored["values"].items():
         for rule_id, _version in stored["rules"][key]:
             used = db.execute("SELECT * FROM document_adaptation_rules WHERE rule_id=?", (rule_id,)).fetchone()
             text = None if used is None else current.get(_identity(used))
-            if text is None or json.loads(text) != value:
+            if text is None or json.loads(text) != value or (used["scope"], used["scope_value"]) not in held:
                 return False
     return True
 
@@ -255,6 +258,16 @@ def _conflicting(db, rows):
     return found
 
 
+def _unavailable(db, registry, row, entry):
+    """今の許可リストに合わない規則の表示。値の表示名は宣言に無いので出さない。entry は key の宣言か None。"""
+    return {**{name: row[name] for name in ("rule_id", "rule_version", "expires_at")}, "state": "unavailable",
+            "scope_label": adaptations.scope_label(db, registry, row),
+            "label": "今は使えない表し方" if entry is None else entry["label"],
+            "document_label": registry.drafters.get(row["document_kind"], "文書"), "value_label": None,
+            "default_label": None if entry is None else adaptations.value_label(entry, entry["default"]),
+            "earlier_label": None}
+
+
 def page(db, registry, *, now=None):
     """設定の画面に出す候補と規則。候補は adaptations.page に、適用できるかと、同じ範囲の違う値の有無を足す。"""
     now = time.time() if now is None else now
@@ -278,9 +291,12 @@ def page(db, registry, *, now=None):
     rules = []
     for identity, row in latest.items():
         entry = declared.get(row["setting_key"])
-        if (entry is None or row["document_kind"] not in entry["documents"]
-                or row["value_json"] is not None and not adaptations.usable(declared, row)):
-            continue  # 今の許可リストに合わない規則は効いていない
+        if entry is None or row["document_kind"] not in entry["documents"] or (
+                row["value_json"] is not None and not adaptations.usable(declared, row)):
+            # 今の許可リストに合わない規則は効かないが、期限の中で宣言が戻ればまた効くので、止められるよう残す。
+            if _is_live(row, now):
+                rules.append(_unavailable(db, registry, row, entry))
+            continue
         earlier = _earlier(db, row)
         state = ("stopped" if row["value_json"] is None else "expired" if identity not in live
                  else "conflict" if row["rule_id"] in conflicts else "applied")
@@ -291,4 +307,5 @@ def page(db, registry, *, now=None):
                       "default_label": adaptations.value_label(entry, entry["default"]),
                       "earlier_label": (adaptations.row_value_label(entry, earlier)
                                         if earlier is not None and adaptations.usable(declared, earlier) else None)})
-    return {**shown, "applying": _is_applying(db, registry), "rules": rules}
+    return {**shown, "available": shown["available"] or bool(rules), "applying": _is_applying(db, registry),
+            "rules": rules}

@@ -445,7 +445,7 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
                     drafting=False):
     """(問題の符号, 変わった根拠)。drafting は、まだ確定していない下書きの束縛のとき真にする。
 
-    使った表し方の停止や失効は、下書きでだけ adaptation_changed にする。確定版は、その時の表し方のまま正しい。"""
+    使った表し方が停止・失効したか、作った職員に当たらなくなったことは、下書きでだけ adaptation_changed にする。確定版は、その時の表し方のまま正しい。"""
     if row["binding_json"] is None:
         return [], []
     try:
@@ -468,7 +468,8 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
                 if actor is not None or code != "unknown_actor"]
     if values is not None and any(choice_digest(values.get(item)) != chosen for item, chosen in choices.items()):
         problems.append("selection_changed")
-    if drafting and style is not None and not adaptation_rules.still_applies(db, registry, style):
+    if drafting and style is not None and not adaptation_rules.still_applies(
+            db, registry, style, session.actor_staff_id):
         problems.append("adaptation_changed")
     return problems, sorted(changed)
 

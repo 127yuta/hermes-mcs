@@ -190,7 +190,20 @@ def test_a_rule_off_the_allowed_list_is_dropped(desk):
     narrowed = registry_of({KEY: {**ENTRY, "enum": {"plain": "常体", "formal": "合成"}}, COUNT: {**COUNT_ENTRY, "max": 2}})
     for registry in (DISABLED, narrowed, registry_of(None), registry_of({KEY: {**ENTRY, "type": "str"}})):
         assert desk.resolve(registry=registry) == rules.Style()
-        assert not rules.still_applies(desk.db, registry, desk.resolve().stored())
+        assert not rules.still_applies(desk.db, registry, desk.resolve().stored(), desk.nurse)
+
+
+@pytest.mark.parametrize("registry", [registry_of({KEY: {**ENTRY, "enum": {"plain": "常体", "formal": "合成"}}}),
+                                      registry_of(None), DISABLED], ids=["value", "key", "module"])
+def test_a_rule_that_is_unusable_for_now_stays_listed_and_can_be_stopped(desk, registry):
+    made = desk.rule()
+    shown = rules.page(desk.db, registry)
+    assert shown["available"] is True
+    assert [(rule["rule_id"], rule["state"], rule["value_label"]) for rule in shown["rules"]] == [
+        (made["rule_id"], "unavailable", None)]
+    assert rules.page(desk.db, registry, now=time.time() + rules.LIFETIME + 1)["rules"] == []
+    desk.change(rules.stop_tx, made["rule_id"], 1, registry=registry)
+    assert desk.resolve() == rules.Style()  # 宣言が元に戻っても効かない
 
 
 # ---- 食い違い ----
@@ -312,6 +325,18 @@ def test_a_rule_stopped_during_the_generation_stops_the_confirmation_until_regen
         desk.confirm(document_id)
     assert desk.generate(document_id)["values"]["tasks"] == [TASKS["plain"]]
     assert desk.confirm(document_id)["problems"] == []
+
+
+def test_a_draft_is_made_again_after_its_maker_leaves_the_scope(desk):
+    desk.rule(scope="qualification", scope_value="nursing.nurse")
+    document_id = desk.draft()
+    assert desk.generate(document_id)["values"]["tasks"] == [TASKS["polite"]]
+    desk.db.execute("DELETE FROM staff_qualifications WHERE staff_id=?", (desk.other,))
+    assert documents.get(desk.db, REGISTRY, document_id)["problems"] == []
+    desk.db.execute("DELETE FROM staff_qualifications WHERE staff_id=?", (desk.nurse,))
+    assert documents.get(desk.db, REGISTRY, document_id)["problems"] == ["adaptation_changed"]
+    again = desk.generate(document_id)
+    assert (again["values"]["tasks"], again["problems"]) == ([TASKS["plain"]], [])
 
 
 def test_a_rule_applied_during_the_generation_waits_for_the_next_one(desk):

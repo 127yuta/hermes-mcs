@@ -4,7 +4,7 @@
 // document; applying it is a separate operation.
 const ADAPTATION_STATES = {approved: ["承認済み", "done"], dismissed: ["見送り", "muted"]};
 const ADAPTATION_RULE_STATES = {applied: ["適用中", "done"], conflict: ["競合", "warn"], stopped: ["停止", "muted"],
-  expired: ["期限切れ", "muted"]};
+  expired: ["期限切れ", "muted"], unavailable: ["今は使えない", "muted"]};
 
 function documentAdaptationsCard(current, isAdmin) {
   const body = el("div", null, "hc-section-body");
@@ -90,16 +90,21 @@ function documentAdaptationsCard(current, isAdmin) {
   }
 
   function ruleRow(rule, applying) {
-    const value = rule.state === "stopped" ? `標準（${rule.default_label}）` : rule.value_label;
+    const standard = rule.default_label ? `標準（${rule.default_label}）` : "標準";
+    const value = rule.state === "stopped" ? standard : rule.value_label || "今は使えない値";
     const name = `${rule.scope_label}　${rule.document_label}　${rule.label}: ${value}`;
     const [label, tone] = ADAPTATION_RULE_STATES[rule.state] || ["状態を確認できません", "warn"];
-    const live = ["applied", "conflict"].includes(rule.state);
+    const unavailable = rule.state === "unavailable";
+    const live = unavailable || ["applied", "conflict"].includes(rule.state);
     const text = el("div", null, "", el("span", name),
       el("p", `版 ${rule.rule_version}` + (rule.expires_at ? `　期限 ${postTime(rule.expires_at)}` : ""), "hc-quiet"));
     if (rule.state === "conflict") {
       text.append(el("p", "ほかの範囲と値が違うため、両方が当たる職員の文書は標準で作ります。どちらかを停止してください。", "hc-caution"));
     }
-    const row = el("li", null, "", text, live && !applying ? chip("設定が無効", "muted") : chip(label, tone));
+    if (unavailable) {
+      text.append(el("p", "今は標準で作ります。期限までに使える状態へ戻ると、また適用されます。不要なら停止してください。", "hc-caution"));
+    }
+    const row = el("li", null, "", text, live && !unavailable && !applying ? chip("設定が無効", "muted") : chip(label, tone));
     const mayReturn = applying && rule.earlier_label;
     if (!hc.resident || !live && !mayReturn) return row;
     const actions = recordActions(`${name}の操作`, load);
@@ -107,7 +112,7 @@ function documentAdaptationsCard(current, isAdmin) {
     const base = {id: rule.rule_id, version: rule.rule_version};
     if (live) {
       actions.controls.append(ruleAction(actions, "停止する", name, {...base, op: "document-adaptation.stop", applied: false,
-        fields: fields(`${value} → 標準（${rule.default_label}）`),
+        fields: fields(`${value} → ${standard}`),
         description: "この表し方で作った確定前の下書きは、作り直すまで確定できません。確定した文書は変わりません。",
         saved: "表し方を停止しました。"}));
     }
