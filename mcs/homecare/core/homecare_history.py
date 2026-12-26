@@ -56,6 +56,8 @@ KIND_LABELS = {
     "office_calendar.save": "休業日・祝日の登録", "office_calendar.remove": "休業日・祝日の削除",
     "office_calendar.confirm_year": "休業日・祝日の年の確認",
     "office_calendar.unconfirm_year": "休業日・祝日の年の確認の取消し",
+    "document_adaptation.propose": "文書の表し方の候補の作成", "document_adaptation.approve": "文書の表し方の候補の承認",
+    "document_adaptation.dismiss": "文書の表し方の候補の見送り", "document_adaptation.expire": "文書の表し方の候補の期限切れ",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",

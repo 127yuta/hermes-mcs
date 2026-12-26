@@ -23,6 +23,8 @@ ALLOWED = {("core.suggestion", "pending", "adopted"), ("core.suggestion", "pendi
            ("core.visit", "cancelled", "planned"), ("core.visit", "cancelled", "done"),
            ("core.document", "draft", "confirmed"), ("core.document", "draft", "discarded"),
            ("core.document", "confirmed", "correcting"), ("core.document", "correcting", "confirmed"),
+           ("core.document_adaptation", "proposed", "approved"), ("core.document_adaptation", "proposed", "dismissed"),
+           ("core.document_adaptation", "proposed", "expired"),
            ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective"),
            ("pharmacy.visit_record", "draft", "confirmed"), ("pharmacy.report", "draft", "confirmed"),
            ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft"),
