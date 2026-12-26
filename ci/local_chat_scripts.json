@@ -1456,6 +1456,7 @@
    "provides": [
     "ABSENCE_FIELDS",
     "ABSENCE_KINDS",
+    "AFTER_RETURN",
     "BATCH_SKIPS",
     "absenceBatch",
     "absenceDetails",
@@ -2149,6 +2150,9 @@
      "guardForm",
      "hasEditors"
     ],
+    "absences.js": [
+     "AFTER_RETURN"
+    ],
     "facilities.js": [
      "facilityRef"
     ],
@@ -2583,7 +2587,12 @@
    "name": "suggestions.js",
    "provides": [
     "POST_CHANGES",
+    "STAY_CHANGES",
     "showSuggestions",
+    "stayChange",
+    "stayDecision",
+    "stayFields",
+    "stayIssue",
     "suggestedChanges",
     "suggestionIssue",
     "suggestionName",
@@ -2599,6 +2608,7 @@
      "el",
      "kv",
      "readProblem",
+     "reviewDate",
      "reviewField"
     ],
     "app.js": [
@@ -2613,6 +2623,11 @@
     "record_forms.js": [
      "directoryKey",
      "staffLabel"
+    ],
+    "absences.js": [
+     "ABSENCE_KINDS",
+     "AFTER_RETURN",
+     "periodLabel"
     ],
     "state_actions.js": [
      "canChange"

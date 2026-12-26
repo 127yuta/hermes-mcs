@@ -391,6 +391,58 @@ async function checkAbsenceCancelAndUndo() {
   assert.ok(button(body, "訂正"), "failed history does not hide the period");
   sandbox.reviewAction = priorReview;
 }
+// A post's admission, discharge or move is adopted with the day the operator settled; a plan has nothing to adopt.
+async function checkStaySuggestions() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc");
+  const previous = {reviewAction: sandbox.reviewAction, fetch: sandbox.fetch, readablePost: sandbox.readablePost};
+  const {meta, scope} = home;
+  const base = {suggestion_id: 5, status: "pending", version: 1, patient_version: 2, patient_id: 7, patient_name: "合成 例", source_current: true};
+  const evidence = {post_id: 9, project_id: 3, post_date: "2026-12-10", event: "admission", event_day: null};
+  const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-01", ended_on: null, version: 4};
+  const start = {...base, kind: "core.absence_start_from_post", kind_label: "入院の候補", evidence,
+    payload: {op: "absence.start", body: {values: {patient_id: 7, kind: "hospital"}}}};
+  const end = {...base, kind: "core.absence_end_from_post", kind_label: "退院の候補", absence,
+    evidence: {...evidence, event: "discharge", event_day: "2026-12-09", absence_id: 3},
+    payload: {op: "absence.end", body: {id: 3, expected_version: 4, ended_on: "2026-12-09"}}};
+  const plan = {...base, kind: "core.absence_planned_from_post", kind_label: "入院・退院の予定", evidence, payload: {}};
+  const posted = [], decided = [];
+  let question = null, fill = () => {};
+  const draw = item => run("suggestionRow")(item, {}, () => true, () => {}, (...answer) => decided.push(answer[3]));
+  const adopt = async row => {button(row, "変更内容を確認").onclick(); await tick(); await tick();};
+  try {
+    home.enabled = true; home.actor = 1; home.csrf = "synthetic"; home.scope = "all"; home.meta = {qualifications: {}, roles: {}, visit_kinds: {}};
+    sandbox.readablePost = async () => run("el")("p", "合成の投稿");
+    sandbox.reviewAction = async review => {question = review; fill(review); return review.collect();};
+    sandbox.fetch = async (url, options) => {posted.push([url, JSON.parse(options.body)]); return reply({record: {}, result: {}});};
+    const control = (review, tag) => review.controls.map(node => node.querySelector(tag)).find(Boolean);
+    fill = review => {
+      assert.equal(control(review, "input").value, "", "the day of the post is not filled in");
+      control(review, "input").value = "2026-12-08"; control(review, "select").value = "overnight";
+    };
+    const row = draw(start);
+    assert.match(content(row), /入院の言及があります。入院中にしますか。/);
+    assert.match(content(row), /投稿からは確定できません/);
+    await adopt(row);
+    assert.equal(posted[0][0], "api/hc/suggestion.accept");
+    assert.deepEqual(posted[0][1].overrides, {values: {patient_id: 7, kind: "overnight", started_on: "2026-12-08"}});
+    fill = review => {assert.equal(control(review, "input").value, "2026-12-09"); assert.equal(control(review, "input").min, "2026-12-01");};
+    await adopt(draw(end));
+    assert.deepEqual(posted[1][1].overrides, {ended_on: "2026-12-09"});
+    assert.match(decided[1], /確かめること：持参薬、処方の変更、次の訪問の予定/);
+    assert.doesNotMatch(decided[0], /確かめること/);
+    for (const [item, why] of [[plan, "a plan"], [{...end, absence: {...absence, version: 5}}, "a corrected period"],
+      [{...end, absence: undefined}, "a missing period"], [{...start, source_current: false}, "an unlinked room"]]) {
+      const shown = draw(item);
+      assert.equal(button(shown, "変更内容を確認"), null, `${why} cannot be adopted`);
+      assert.ok(button(shown, "不採用の理由を選ぶ"), `${why} can still be put away`);
+    }
+    assert.match(content(draw(plan)), /期間は登録されません/);
+    assert.match(content(run("suggestionReport")({made: 1, overdue: 2, examined: 2, no_room: 0, missing: 0,
+      absences: {made: 2, examined: 4, missing: 1}})), /新しい候補 3件.*1人の部屋/s);
+    assert.match(content(run("suggestionReport")({made: 0, overdue: 0, examined: 0, no_room: 0, missing: 0, absences: null})),
+      /投稿は確認していません/);
+  } finally {Object.assign(sandbox, previous); Object.assign(home, {meta, scope});}
+}
 async function checkParticipationCard() {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
   run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "unified"; hc.patient = null');
@@ -828,6 +880,7 @@ module.exports = [
   direct(checkPatientOrganizations),
   direct(checkOrganizationDrafts),
   direct(checkAbsenceCancelAndUndo),
+  direct(checkStaySuggestions),
   direct(checkFacilityCandidateCard),
   direct(checkParticipationCard),
   direct(checkSelectEnterKeepsForm),

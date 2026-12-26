@@ -15,8 +15,8 @@ from homecare_visits import CARE_VISITS
 _DONE_MARK = "実施"
 _CANCEL_MARK = "中止"
 _DATE_FULL = re.compile(r"(20\d\d)[-/.年](\d{1,2})[-/.月](\d{1,2})日?")
-KIND_DONE = "core.visit_done_from_post"
-KIND_CANCEL = "core.visit_cancelled_from_post"
+KIND_DONE = suggestions.VISIT_DONE
+KIND_CANCEL = suggestions.VISIT_CANCELLED
 
 
 def _dates_in(text):

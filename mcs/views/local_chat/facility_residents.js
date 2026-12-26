@@ -57,7 +57,7 @@ function residencyForm(facility, patients, stay, reload) {
     if (stay?.ended_on) fields.push(["最終日（変更なし）", longDay(stay.ended_on)]);
     if (values.note || stay?.note) fields.push(["入居メモ", values.note || "なし"]);
     return save.submit({op: stay ? "residency.update" : "residency.start", body, clearDraft,
-      saved: stay ? "入居情報を変更しました。" : "入居を登録しました。",
+      saved: stay ? "入居情報を変更しました。" : `入居を登録しました。${AFTER_RETURN}`,
       review: {title: action, fields, accept: stay ? "入居を保存" : "入居を登録"}});
   };
   return form;
