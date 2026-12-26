@@ -1856,6 +1856,9 @@
     "visit_transcript.js": [
      "visitVoiceBorrow"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "patient_visits.js": [
      "visitPurposeText"
     ],
@@ -1863,6 +1866,7 @@
      "visitWork"
     ],
     "homecare.js": [
+     "VISIT_STATUS",
      "careScopeGuard",
      "hc",
      "hcPost",
@@ -2982,6 +2986,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "VISIT_STATUS",
      "dayLabel",
      "dayOf",
      "downloadBlob",
@@ -5586,6 +5591,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "VISIT_STATUS",
      "dayLabel",
      "dayOf",
      "hc",

@@ -10,9 +10,10 @@ function countLink(value, unit, place, open) {
 const statsMonday = day => shiftDay(day, -(dayOf(day).getUTCDay() + 6) % 7);
 
 function visitsOverview(visits) {
-  const {table, body} = rowTable(["期間", "実施", "予定", "中止"], {label: "期間別の訪問件数", className: "overview-table"});
+  const states = ["done", "planned", "cancelled"];
+  const {table, body} = rowTable(["期間", ...states.map(key => VISIT_STATUS[key])], {label: "期間別の訪問件数", className: "overview-table"});
   for (const [period, row] of [["今日", visits.today], ["今週（月〜日）", visits.week], ["今月", visits.month]]) {
-    const cells = ["done", "planned", "cancelled"].map(key => el("td", observedCount(row?.[key], "")));
+    const cells = states.map(key => el("td", observedCount(row?.[key], "")));
     body.append(el("tr", null, "", el("th", period, "", {scope: "row"}), ...cells));
   }
   const day = visits.today || {}, month = visits.month || {};

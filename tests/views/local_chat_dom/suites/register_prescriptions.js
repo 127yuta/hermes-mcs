@@ -940,7 +940,6 @@ async function checkPharmacyStateControls() {
   const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "draft", provided_on: "", recipient_kind: "physician",
     recipient: "合成宛先", created_at: 1793664600};
   const doc = {...report, fields: [["患者", "合成 花子"]], watermark: "下書き", source_version: 3, digest: "a"};
-  h.answers["hc/pharmacy/care-plan-materials"] = {materials: {conditions: [], prescriptions: [], pharmacists: []}};
   const opened = entry => {document.body.append(entry); entry.open = true; entry.ontoggle(); return entry;};
   const offered = async () => {
     const plans = Object.fromEntries(["draft", "confirmed", "ended"].map(status =>

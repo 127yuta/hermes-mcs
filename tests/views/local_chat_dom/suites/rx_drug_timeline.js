@@ -281,6 +281,17 @@ async function checkDrugTimelineDropsStaleAnswers() {
   assert.equal(marks(gone.box).length, 0, "nothing is drawn after the patient changed");
 }
 
+// The visit's state is named by the shared words, which the server may replace.
+async function checkDrugTimelineVisitWords() {
+  const words = vm.runInContext("VISIT_STATUS", sandbox), before = words.done;
+  words.done = "合成の語";
+  const h = dtHarness([dtData()]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    assert.ok(button(h.box, `${day("2026-08-25")} 合成の語の訪問を開く`));
+  } finally {h.leave(); words.done = before;}
+}
 async function checkDrugTimelineDayAndViews() {
   const h = dtHarness([dtData()]);
   try {
@@ -1177,6 +1188,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineEmptyAndFailed", checkDrugTimelineEmptyAndFailed)),
   whenPharmacy(collected("1425 checkDrugTimelineGapWithoutBars", checkDrugTimelineGapWithoutBars)),
   whenPharmacy(collected("1425 checkDrugTimelineDropsStaleAnswers", checkDrugTimelineDropsStaleAnswers)),
+  whenPharmacy(collected("訪問の状態の語を共通の表示名から出す", checkDrugTimelineVisitWords)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
   whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
