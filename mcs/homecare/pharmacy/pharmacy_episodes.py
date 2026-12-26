@@ -249,6 +249,33 @@ def open_phase_work(db, episode_id, phase, *, actor):
             create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
 
 
+def settle_entry_work(db, visit_id, *, waiting, actor):
+    """Keep the visit's prescription entry in step with its receipts, inside the receipt's own transaction.
+
+    Nothing waiting completes the unfinished entry; a receipt that waits again after that opens a new one, because
+    done is final. Without an episode, or for a visit that no longer takes this work, there is nothing to keep.
+    """
+    if not db.in_transaction:
+        raise RuntimeError("work item write outside transaction")
+    kinds = ",".join("?" * len(EPISODE_KINDS))
+    row = db.execute("SELECT e.episode_id FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
+                     f"WHERE e.visit_id=? AND e.phase!='cancelled' AND v.status!='cancelled' AND v.kind IN ({kinds})",
+                     (visit_id, *EPISODE_KINDS)).fetchone()
+    if row is None:
+        return
+    entries = db.execute("SELECT work_item_id,status FROM pharmacy_work_items WHERE episode_id=? AND kind='entry' "
+                         "ORDER BY work_item_id", (row["episode_id"],)).fetchall()
+    if waiting:
+        if any(entry["status"] == "done" for entry in entries):
+            open_phase_work(db, row["episode_id"], "departed", actor=actor)
+        return
+    for entry in entries:
+        # A blocked entry keeps the reason someone wrote; it is resumed by hand first.
+        if homecare_states.allows(WORK_ITEM_TRANSITIONS, entry["status"], "done"):
+            _set_work_item_status(db, work_item(db, entry["work_item_id"]), "done", "受け取った処方箋を処方に結んだため",
+                                  actor=actor)
+
+
 def _finish_visit(db, registry, visit_id, *, actor, values=None):
     """Mark the visit done through the visit's own checked edit, unless someone already did."""
     visit = homecare_visits.visit(db, visit_id)

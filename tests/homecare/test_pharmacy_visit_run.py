@@ -13,7 +13,9 @@ import homecare_records as records
 import homecare_store as store
 import homecare_visits as visits
 import pharmacy_episodes as episodes
+import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts as receipts
+from rx_testkit import line
 from test_pharmacy_episode_transitions import REGISTRY, World
 
 
@@ -227,3 +229,56 @@ def test_day_list_without_the_module_is_unchanged(desk):
     vid = start(desk)["visit"]["visit_id"]
     write(desk, read(desk, vid), "progress", to="departed")
     assert "progress" not in day_rows(desk, homecare_modules.Registry([], bundled=homecare_catalog.AVAILABLE.values()))[vid]
+
+
+def test_linking_the_last_receipt_completes_the_entry_and_unlinking_reopens_it(desk):
+    w = desk
+    run = write(w, start(w), "progress", to="departed")["run"]
+    vid = run["visit"]["visit_id"]
+    rx = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                     "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+
+    def receive():
+        with store.transaction(w.db):
+            return receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                      "received_at": "2026-11-24T09:00"}, actor=w.clerk)
+
+    def change(op, row, **body):
+        with store.transaction(w.db):
+            return receipts.change_tx(w.db, "receipt." + op, {"id": row["receipt_id"], "expected_version": row["version"],
+                                                              **body}, actor=w.clerk)
+
+    def entries():
+        return [(row["status"], row["completed_by"]) for row in reversed(episodes.work_items(w.db)) if row["kind"] == "entry"]
+
+    first, second = receive(), receive()
+    first = change("link", first, prescription=rx)
+    assert entries() == [("open", None)], "another receipt still waits"
+    change("link", second, prescription=rx)
+    assert entries() == [("done", w.clerk)]
+    first = change("unlink", first, reason="合成の訂正")
+    assert entries() == [("done", w.clerk), ("open", None)]
+    change("link", first, prescription=rx)
+    assert entries() == [("done", w.clerk)] * 2
+
+
+@pytest.mark.parametrize("state", ["no_episode", "blocked_entry", "cancelled_visit"])
+def test_linking_a_receipt_succeeds_where_no_entry_can_be_completed(desk, state):
+    w = desk
+    run = start(w)
+    vid = run["visit"]["visit_id"]
+    if state != "no_episode":
+        run = write(w, run, "progress", to="departed")["run"]
+    with store.transaction(w.db):
+        row = receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                 "received_at": "2026-11-24T09:00"}, actor=w.clerk)
+    if state == "blocked_entry":
+        w.turn(episodes.work_items(w.db)[0], "blocked")
+    if state == "cancelled_visit":
+        visits.update(w.db, REGISTRY, vid, {"status": "cancelled"}, actor=w.pharmacist, expected_version=1)
+    before = episodes.work_items(w.db)
+    rx = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                     "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    with store.transaction(w.db):
+        linked = receipts.link_tx(w.db, row["receipt_id"], rx, expected_version=1, actor=w.clerk)
+    assert linked["prescription_id"] == rx and episodes.work_items(w.db) == before
