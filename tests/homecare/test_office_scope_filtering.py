@@ -1,5 +1,6 @@
 """#1206: office-wide core reads drop out-of-scope patient rows in a restricted launch,
 while the whole office keeps every row — fully synthetic."""
+from datetime import date, timedelta
 import sqlite3
 import time
 
@@ -122,6 +123,44 @@ def test_meetings_on_drop_out_of_scope_rows(world):
     assert rows and all(row["patient_id"] == inside for row in rows)
     office = _read(db, "meetings-on", {"day": TODAY}, None)["items"]
     assert {row["patient_id"] for row in office} == {inside, outside}
+
+
+def test_rounds_meetings_and_candidates_follow_the_selected_scope_of_their_day(world):
+    """Both residents arrive tomorrow: a facility scope already holds them for that day, and nobody today."""
+    db, actor, inside, outside = world
+    tomorrow = (date.fromisoformat(TODAY) + timedelta(days=1)).isoformat()
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    unit = facilities.create_unit(db, {"facility_id": facility, "name": "1階"}, actor=actor)["unit_id"]
+    for pid in (inside, outside):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "unit_id": unit,
+                                        "started_on": tomorrow}, actor=actor)
+        with homecare_store.transaction(db):
+            meetings.create_tx(db, REGISTRY, pid, {"meeting_date": tomorrow, "kind": "core.discharge_conference",
+                                                   "staff_ids": [actor]}, actor=actor)
+    place = {"facility": str(facility), "unit": str(unit), "date": tomorrow}
+    review = _read(db, "round-candidates", place, None)
+    _write(db, "round.create", {"actor": actor, "expected_candidates": review["digest"], "values": {
+        "facility_id": facility, "unit_id": unit, "round_date": tomorrow, "patient_ids": [inside, outside],
+        "kind": "pharmacy.home_visit", "staff_id": actor}})
+
+    def shown(scope, allowed=None):
+        rounds = _read(db, "rounds", {"date": tomorrow, "scope": scope}, allowed)["items"]
+        met = _read(db, "meetings-on", {"day": tomorrow, "scope": scope}, allowed)["items"]
+        listed = _read(db, "round-candidates", {**place, "scope": scope}, allowed)
+        assert listed["digest"] == review["digest"], "the digest still covers the whole roster"
+        return ([len(row["visits"]) for row in rounds], {row["patient_id"] for row in met},
+                {row["patient_id"] for row in listed["items"]})
+
+    both = {inside, outside}
+    for scope in ("all", f"facility:{facility}", f"unit:{unit}"):
+        assert shown(scope) == ([2], both, both)
+    # A round acts on all its visits, so a scope that holds only some of them never gets the round.
+    assert shown(f"person:{inside}") == ([], {inside}, {inside})
+    assert shown("home") == ([], set(), set())
+    # The launch scope still hands back a partial round without its digest, for the residents it reaches.
+    assert shown(f"facility:{facility}", {11}) == ([1], {inside}, {inside})
+    partial, = _read(db, "rounds", {"date": tomorrow}, {11})["items"]
+    assert partial["partial"] and partial["visits_digest"] is None
 
 
 def _meeting(db, actor, pid):

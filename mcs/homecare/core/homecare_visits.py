@@ -496,16 +496,18 @@ def day_board(db, registry, visit_date, *, patients):
     return rows
 
 
-def week(db, first_day, *, days=7, patients=None, by_staff=False):
-    """Visit counts by day and status, optionally split by staff in the same patient scope."""
+def week(db, first_day, *, days=7, patients_on=None, by_staff=False):
+    """Visit counts by day and status, optionally split by staff. ``patients_on(day)`` is that day's patient set, None for all."""
     start = date.fromisoformat(_day(first_day))
     if (date.max - start).days < days - 1:
         raise ValueError("bad_request")
     dates = [(start + timedelta(days=n)).isoformat() for n in range(days)]
     counts = {day: dict.fromkeys(STATUSES, 0) for day in dates}
+    inside = {day: patients_on(day) if patients_on else None for day in dates}
+    scoped = any(patients is not None for patients in inside.values())
     # Keep one grouped read even for a scope larger than SQLite's bind limit.
     columns = "visit_date, status"
-    if patients is not None:
+    if scoped:
         columns += ", patient_id"
     if by_staff:
         columns += ", staff_id"
@@ -513,7 +515,7 @@ def week(db, first_day, *, days=7, patients=None, by_staff=False):
             day["by_staff"] = {}
     for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ? "
                           f"GROUP BY {columns}", (dates[0], dates[-1])):
-        if patients is not None and row["patient_id"] not in patients:
+        if scoped and row["patient_id"] not in inside[row["visit_date"]]:
             continue
         day = counts[row["visit_date"]]
         status = row["status"]

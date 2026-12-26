@@ -46,9 +46,22 @@ def scope_patients(db, scope, *, actor=None, today=None):
     return facilities.residents(db, today=today, unit_id=value)
 
 
-def visit_filter(db, scope, *, actor):
-    """The current patient filter for visit counts, output and route planning. None means no filter."""
-    return None if scope == "all" else scope_patients(db, scope, actor=actor)
+def visit_filter(db, scope, *, actor, day=None):
+    """The patient filter for visits, with residency as of ``day`` (today by default). None means no filter.
+
+    Anything about one visit day passes that day, so its list, counts, output, map and route agree on who is in."""
+    return None if scope == "all" else scope_patients(db, scope, actor=actor, today=day)
+
+
+def whole_rounds(rounds, scope, patients):
+    """The rounds the scope covers entirely. A round's operations act on every visit, so one that is
+    only partly inside is left out here and its visits stay in the day list one by one."""
+    kind, value = _parse(scope)
+    if kind == "all":
+        return rounds
+    place = {"facility": "facility_id", "unit": "unit_id"}.get(kind)
+    return [row for row in rounds if all(visit["patient_id"] in patients for visit in row["visits"])
+            and (row[place] == value if place else row["visits"])]
 
 
 def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None, rooms=None, allowed=None):
