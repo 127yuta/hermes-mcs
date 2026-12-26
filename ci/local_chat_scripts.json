@@ -3536,6 +3536,7 @@
     "routeRevoked",
     "routeSetup",
     "routeStop",
+    "routeStopsAt",
     "routeTable",
     "routeTiming",
     "routeTimingSequence",
