@@ -238,3 +238,36 @@ def test_a_failure_in_the_move_restores_the_core_and_the_pharmacy(tmp_path):
         assert (contract.schema_dump(db), _rows(db, "schema_migrations")) == before
         assert (_rows(db, LEGACY), _rows(db, "pharmacy_care_reviews")) == (coverages, reviews)
     homecare_store.connect(path, REGISTRY.modules).close()  # 直した版で開けば、そのまま移る
+
+
+# ---- 補正に元の残薬の記録を持たせる移行（#638） ----
+
+
+def test_the_corrections_keep_their_rows_and_gain_an_empty_count(tmp_path):
+    core, pharmacy = REGISTRY.modules
+    path, table = tmp_path / "homecare.db", "pharmacy_supply_adjustments"
+    before = kit.through(pharmacy, "supply_adjustment_observations", tmp_path / "before", before=True)
+    with closing(homecare_store.connect(path, [core, before])) as db:
+        actor, pid = _staff_and_patient(db, REGISTRY)
+        rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-05", "institution": "合成医院",
+                                       "lines": [line("合成薬", days=14, started_on="2026-01-05")]}, actor=actor)
+        visit = kit.visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                 "visit_date": "2026-01-05", "status": "done"}, actor=actor)
+        count = kit.old_row(db, "pharmacy_supply_observations", patient_id=pid, visit_id=visit["visit_id"],
+                            basis_prescription_id=rx["prescription_id"], basis_version=1, remaining_days=7,
+                            includes_visit_day=1, covers="previous", recorded_by=actor)
+        common = {"patient_id": pid, "reason": "合成", "basis_prescription_id": rx["prescription_id"], "created_by": actor}
+        live = kit.old_row(db, table, kind="next", adjusted_on="2026-01-20", **common)
+        kit.old_row(db, table, kind="runout", adjusted_on="2026-01-18", cancelled_at=2, cancelled_by=actor, version=2, **common)
+        db.commit()
+        old, counts = _rows(db, table), _rows(db, "pharmacy_supply_observations")
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db, \
+            closing(homecare_store.connect(tmp_path / "fresh.db", REGISTRY.modules)) as fresh:
+        assert len(old) == 2 and _rows(db, table) == [row + (None, None) for row in old]
+        assert len(counts) == 1 and _rows(db, "pharmacy_supply_observations") == counts
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert contract.schema_dump(db) == contract.schema_dump(fresh)
+        # 記録の番号と版はそろって入り、ない記録は指せない。
+        for pair in ((count, None), (None, 1), (count, 0), (99, 1)):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(f"UPDATE {table} SET observation_id=?,observation_version=? WHERE adjustment_id=?", (*pair, live))

@@ -6663,6 +6663,7 @@
    "name": "pharmacy_previsit.js",
    "provides": [
     "PREVISIT_RESIDUALS",
+    "SUPPLY_COUNT_CHANGED",
     "SUPPLY_COVERS",
     "SUPPLY_DATES",
     "SUPPLY_SKIPPED",

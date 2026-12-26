@@ -97,6 +97,61 @@ def test_seven_days_left_on_the_start_day_move_the_runout_only_once_a_pharmacist
     kept = json.loads(db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.supply.adjust'").fetchone()[0])
     assert (kept["observation_id"], kept["observation_version"], kept["observation_visit_id"]) == (
         source["observed"]["observation_id"], 1, visit["visit_id"])
+    row = db.execute("SELECT observation_id,observation_version FROM pharmacy_supply_adjustments").fetchone()
+    assert tuple(row) == (source["observed"]["observation_id"], 1)
+
+
+def _corrected(db, pid):
+    """The state of the runout correction's count, its date, and the date the count in use gives now."""
+    source = expected.correctable(db, pid)[0]
+    correction = source["dates"]["runout"]["correction"]
+    return (correction.get("observation_state"), correction["adjusted_on"],
+            source["observed"]["dates"]["runout"] if "observed" in source else None)
+
+
+@pytest.fixture
+def corrected(world):
+    """The runout corrected to 1/26 from the seven days left on the start day."""
+    db, actor, pid = world
+    rx, visit = _issue(db, actor, pid), _visit(db, actor, pid)
+    _save(db, actor, visit, rx, 7)
+    _adjust(db, actor, rx, "2026-01-26", _source(db, pid)["observed"])
+    assert _corrected(db, pid) == (None, "2026-01-26", "2026-01-26")
+    return db, actor, pid, rx, visit
+
+
+def test_a_recount_is_named_on_the_correction_and_never_moves_it(corrected):
+    db, actor, pid, rx, visit = corrected
+    _save(db, actor, visit, rx, 7, version=1)
+    assert _corrected(db, pid) == ("recounted", "2026-01-26", "2026-01-26")
+    _save(db, actor, visit, rx, 2, version=2)
+    assert _corrected(db, pid) == ("recounted", "2026-01-26", "2026-01-21")
+    assert expected.expected_with_width(db, pid)["first_runout"]["date"] == "2026-01-26"
+    _save(db, actor, _visit(db, actor, pid, "2026-01-08"), rx, 0)
+    assert _corrected(db, pid) == ("recounted", "2026-01-26", "2026-01-22"), "another visit's count is in use"
+
+
+@pytest.mark.parametrize("how", ["not checked", "visit cancelled", "waits for a pharmacist"])
+def test_a_count_no_longer_in_use_is_named_on_the_correction(corrected, how):
+    db, actor, pid, rx, visit = corrected
+    if how == "visit cancelled":
+        db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (visit["visit_id"],))
+        db.commit()
+    else:
+        _save(db, actor, visit, rx, None if how == "not checked" else 2, confirm=False, version=1)
+    assert _corrected(db, pid) == ("withdrawn", "2026-01-26", None)
+
+
+def test_a_pharmacists_own_date_and_another_sources_count_name_nothing(corrected):
+    db, actor, pid, _rx, _visit_row = corrected
+    other = _issue(db, actor, pid, "2026-01-06", hospital="別の合成医院")
+    visit = _visit(db, actor, pid, "2026-01-07")
+    _save(db, actor, visit, other, 3)
+    assert _corrected(db, pid) == (None, "2026-01-26", "2026-01-26")
+    _adjust(db, actor, other, "2026-01-15", {"observation_id": None, "version": None})
+    _save(db, actor, visit, other, 1, version=1)
+    own = next(row for row in expected.correctable(db, pid) if row["prescription_id"] == other["prescription_id"])
+    assert own["dates"]["runout"]["correction"].keys() == {"adjustment_id", "version", "adjusted_on", "reason"}
 
 
 def test_a_correction_names_only_the_count_in_use_and_its_own_date(world):
@@ -239,6 +294,27 @@ def test_lines_that_cannot_be_counted_are_named(world):
     assert observed["dates"] == {"next": "2026-02-08", "runout": "2026-02-08"}
     assert observed["skipped"] == {"not_daily": 2, "no_start": 1, "no_days": 1, "spacing": 1}
     assert observed["over_days"] is True
+
+
+@pytest.mark.parametrize("line,runout", [
+    ({"days": 3}, None),                         # 開始日がなく、早ければ 1/10 に切れる
+    ({"days": 14}, "2026-01-21"),                # 開始日が遅くても 1/21 より前には切れない
+    ({"ended_on": "2026-01-18"}, None),          # 終了日は残りの分だけ延びるとは限らない
+    ({"days": 2, "started_on": START, "ended_on": "2026-01-08", "interval_days": 2}, None),
+])
+def test_a_line_left_out_never_makes_the_runout_later(world, line, runout):
+    db, actor, pid = world
+    rx = _issue(db, actor, pid, lines=[{"drug_name": "合成薬", "days": 14, "started_on": START},
+                                       {"drug_name": "合成の別の薬", **line}])
+    visit = _visit(db, actor, pid)
+    _save(db, actor, visit, rx, 2)
+    observed = _source(db, pid)["observed"]
+    assert observed["dates"] == {"next": "2026-01-21", "runout": runout}
+    if runout is None:
+        with pytest.raises(homecare_records.InvalidFields):
+            _adjust(db, actor, rx, "2026-01-21", observed)
+    _save(db, actor, visit, rx, 2, covers="all", version=1)
+    assert _dates(db, pid)["runout"] == "2026-01-07", "a count of everything at hand needs no line"
 
 
 def test_a_prescription_without_a_start_gives_no_date(world):

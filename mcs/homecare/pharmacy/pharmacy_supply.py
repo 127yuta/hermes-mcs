@@ -31,7 +31,7 @@ def adjust_tx(db, values, *, actor, registry, expected_basis_version=None, expec
     so the audit always reads which correction replaced which — never a silent overwrite.
     ``expected_basis_version`` is the version of the prescription the screen showed; the route always sends one.
     An ``observation_id`` says that the date was counted from the remaining days of a visit (#638): it must still
-    be the count in use and give this very date, and the audit keeps which one it was."""
+    be the count in use and give this very date. The row keeps which count and version it was."""
     if not db.in_transaction:
         raise RuntimeError("supply adjust outside transaction")
     require_pharmacist(db, actor, registry)
@@ -79,16 +79,17 @@ def adjust_tx(db, values, *, actor, registry, expected_basis_version=None, expec
     now = time.time()
     adjustment_id = db.execute(
         "INSERT INTO pharmacy_supply_adjustments(patient_id,kind,adjusted_on,reason,basis_prescription_id,"
-        "source_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        "source_id,observation_id,observation_version,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (patient["patient_id"], kind, adjusted_on, reason, basis["prescription_id"],
-         source_id, actor, now, now)).lastrowid
+         source_id, observed.get("observation_id"), observed.get("version"), actor, now, now)).lastrowid
     created = get_adjustment(db, adjustment_id)
-    audit(db, actor, "pharmacy.supply.adjust", adjustment_id, None, {**created, **observed})
+    visit = {"observation_visit_id": observed["visit_id"]} if observed else {}
+    audit(db, actor, "pharmacy.supply.adjust", adjustment_id, None, {**created, **visit})
     return created
 
 
 def _observed(db, values, basis, expected_version):
-    """What the audit keeps about the count a correction was taken from; empty for the pharmacist's own date."""
+    """The count a correction is taken from; empty for the pharmacist's own date."""
     if values.get("observation_id") is None:
         return {}
     source = next((row for row in expected.correctable(db, basis["patient_id"])
@@ -99,8 +100,7 @@ def _observed(db, values, basis, expected_version):
     require_same_version(held, expected_version)
     if held["dates"] is None or held["dates"][values["kind"]] != values["adjusted_on"]:
         raise InvalidFields(["observation_id"])
-    return {"observation_id": held["observation_id"], "observation_version": held["version"],
-            "observation_visit_id": held["visit_id"]}
+    return held
 
 
 def adjust(db, values, *, actor, registry, expected_basis_version=None, expected_observation_version=None):
