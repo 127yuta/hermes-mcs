@@ -295,7 +295,7 @@ async function submitClosing(button, status) {
       ...closingFields(closing.counts), ["未集計", `${closing.uncounted_count}室`],
       ...(contacts ? [["返事の記録がない連絡", closingContacts(contacts)]] : [])],
       description: "表示範囲の絞り込みは適用されません。処理時点の確認状況を記録します。未確認の投稿は翌日に引き継ぎます。" +
-        (contacts && contacts.total !== 0 ? "返事の記録がない連絡は、締めには記録せず「今日」に残ります。" : "") +
+        (contacts?.total > 0 ? "返事の記録がない連絡は、締めには記録せず「今日」に残ります。" : "") +
         "対応の完了を示すものではありません。",
       accept: "今日の締めを記録"});
   };

@@ -832,6 +832,7 @@
     "checkRoundSource",
     "checkTodayReceipt",
     "clearTodayNames",
+    "closingContacts",
     "closingFields",
     "closingHistory",
     "closingReceipt",
@@ -946,7 +947,8 @@
     ],
     "record_forms.js": [
      "canWriteNonclinical",
-     "restrictToActor"
+     "restrictToActor",
+     "staffLabel"
     ],
     "contacts.js": [
      "contactFollowups",
