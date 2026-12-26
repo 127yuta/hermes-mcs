@@ -87,6 +87,15 @@ main へのマージ回数を減らすと、ほかの PR で main の取り込�
 [pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
 グループでまとめると統合までに時間がかかるため、期間と規模に上限を設け、main との差分を早めに確認して衝突を見つけます。
 
+### worktree の作成と片付け
+
+```bash
+git fetch origin
+git worktree add -b <branch> ~/.mcs-wt/<名前> origin/main  # 既存ブランチは: git worktree add ~/.mcs-wt/<名前> <branch>
+git worktree remove ~/.mcs-wt/<名前>  # merge 後。未commit変更があれば止まるので確かめてから
+git worktree prune  # 手で消したフォルダの登録を掃除
+```
+
 ## ローカルとリモートの定期統合（consolidation）
 
 作業ごとに作った worktree とブランチは、マージ後に残ると台帳として機能しなくなります。どのブランチが生きているか分からなくなり、ローカルだけに存在する修正（未 push・未 PR）が一台の Mac に埋もれます。そこで、次の統合を定期的に行います。

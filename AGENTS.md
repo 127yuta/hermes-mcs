@@ -12,11 +12,10 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 ## UI/UX デザインと継続的自己改善
 
 - UI/UXに影響する設計・実装・レビューに着手する前に、リポジトリ直下の [DESIGN.md](DESIGN.md) と [UX設計契約](docs/specs/ux-contract.md) を読み、[既存の操作設計](docs/specs/interaction-model.md)、該当仕様・状態語・現行コードを照合する。現行デザインを基盤として維持し、不要なボタン・階層・入力・承認を減らす。必要な安全ゲートと専門職の判断は維持する。
-- デザインを考えるときは [Impeccable](https://github.com/pbakaus/impeccable) の手法を必ず用いる（所有者 2026-12-25）。対象に応じて critique・audit・layout・distill・clarify 等を選び、コード・画面・合成データによる検証と分けて記録する。ツール未導入の場合は公開のガイドに沿った手動レビューを行い、コマンドを実行したとは報告しない。導入・更新・外部通信・フック・依存やrepo_layoutの変更はこの指示で承認されない。
-- 所有者 2026-12-25：デザイン規則を自律的に改善してよい。関連する承認済みの実装・レビューにおいて、実際の学び（利用者の迷い、回帰、共通部品、表示・操作の検証）から仮説を立て、最小の可逆変更を試し、根拠と機能・患者安全・アクセシビリティの検証を経て、有効な規則を DESIGN.md／UX設計契約または既存の対応する仕様へ反映する。単なる好み、未検証の仮説、既存の不具合を正当化する変更は正式規則にしない。改善効果がない場合は撤回する。
-- 許可済みの関連PR内で行う文書の整合・小さな改善に追加承認は不要。PRには変更した設計規範と理由、比較・検証済み／未検証、復旧方法を簡潔に記録し、必要に応じ改訂番号を更新する。設計診断・自動回帰・実機評価は区別する。関係のない全面刷新、承認・権限・データ意味・患者安全・通信・費用・本番・リポジトリ操作の範囲の拡大は行わず、既存の運用規則に従う。合成データのみを使用する。
-
-- フロントエンドのページ新規作成・変更は [フロントエンド設計Skill](docs/development/frontend-design/SKILL.md) の事前確認、共通トークン、変更前後の実ブラウザー・スクリーンショット検証、修正・再検証を必須とする。合成データ以外を使わない。任意の固定寸法の追加はしない。`python3 scripts/development/check_design_tokens.py --base <変更前SHA>` を検証に含める。実画面検証不能は未完了として記録する。この手順は外部公開・本番変更・安全ゲート変更・PR/マージ権限を追加しない。
+- デザインを考えるときは [Impeccable](https://github.com/pbakaus/impeccable) の手法を必ず用いる（所有者 2026-12-25）。観点の選び方・記録・ツール未導入時の扱いは UX設計契約 §13 に従う。導入・更新・外部通信・フック・依存やrepo_layoutの変更はこの指示で承認されない。
+- 所有者 2026-12-25：デザイン規則を自律的に改善してよい。関連する承認済みの実装・レビューの中で、UX設計契約 §12.1 の手順（観察・仮説・検証・採用または撤回・追跡）に従い、機能・患者安全・アクセシビリティの検証を経た規則だけを反映する。単なる好み、未検証の仮説、既存の不具合を正当化する変更は正式規則にしない。
+- 許可済みの関連PR内で行う文書の整合・小さな改善に追加承認は不要。関係のない全面刷新、承認・権限・データ意味・患者安全・通信・費用・本番・リポジトリ操作の範囲の拡大は行わず、既存の運用規則に従う。合成データのみを使用する。
+- フロントエンドのページ新規作成・変更は [フロントエンド設計Skill](docs/development/frontend-design/SKILL.md) の事前確認、共通トークン、変更前後の実ブラウザー・スクリーンショット検証、修正・再検証を必須とする。合成データ以外を使わない。任意の固定寸法の追加はしない。`check_design_tokens.py` の実行は同Skillに従い、実画面検証不能は未完了として記録する。この手順は外部公開・本番変更・安全ゲート変更・PR/マージ権限を追加しない。
 
 ## 絶対ルール
 
@@ -49,36 +48,30 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 ```
 
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。
-- テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクでは mtime が秒精度に丸まり、provider_settings・update 系のテストが 100 件規模で偽の失敗を出す（2026-12-18に実測）。高速化の tmpdir を使うなら APFS かデフォルトの tmpdir のままにする。
-- ユーザー指示（2026-10-31）により、失敗項目を修正して再検証が通れば、既存結果と合わせて全体を合格扱いとし、全体 suite・同一SHAの全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（記録方法は `docs/development/RELEASE_NOTES.md`）。
+- テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクは偽の失敗を出すので使わず、APFS かデフォルトの tmpdir にする（理由は `docs/development/DEVELOPMENT.md`）。
+- ユーザー指示（2026-10-31）により、失敗項目を直して再検証が通れば合格扱いとし、全体 suite・全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（条件と記録方法は `docs/development/RELEASE_NOTES.md`「失敗項目の再検証と受入」）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-  まとまった作業は実装グループ（`group/<名前>` ブランチとその worktree、main 向けの PR 1本）にまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
+  まとまった作業は実装グループにまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
   置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
   `main` は worktree に取り出さず、`origin/main`（別ブランチ向けの補助PRはその base のブランチ）から新しいブランチを作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
-
-  ```bash
-  git fetch origin
-  git worktree add -b <branch> ~/.mcs-wt/<名前> origin/main  # 既存ブランチは: git worktree add ~/.mcs-wt/<名前> <branch>
-  git worktree remove ~/.mcs-wt/<名前>  # merge 後。未commit変更があれば止まるので確かめてから
-  git worktree prune  # 手で消したフォルダの登録を掃除
-  ```
+  作成・削除のコマンドは `docs/development/GITHUB_WORKFLOW.md`「worktree の作成と片付け」。
 
 - 導入先 `~/.mcs`（`MCS_ROOT`）は稼働中の checkout で、原本DB・設定を持つ。開発・検証は worktree で行い、そこの未commit変更を巻き込まない。
   稼働中の Mac ではローカルで pytest を回さず、GitHub Actions で確かめる（所有者 2026-12-08。原本DBのある checkout では `run_tests.sh` が止まる）。稼働環境と切り離されたクラウドの実行環境では回してよく、並列にも走らせてよい（所有者 2026-11-16）。
 - macOS の BSD `sed` は `\b` を扱わない。単語境界の置換は `perl -pi` を使う。改名後の呼出元確認は `git grep` の結果を切り詰めずに全件見る。
 - Hermes 実SDKとの統合は CI の pinned Hermes 環境で別に検証される。ローカル pytest の成功と区別する。
-- PR は下書きにしない。「全6ジョブ」は `ci.yml` の6つの必須 lane を指す（構成の正本は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」）。
+- PR は下書きにしない（所有者 2026-11-17）。「全6ジョブ」は `ci.yml` の6つの必須 lane を指す（構成の正本は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」）。
 - `python3 mcs/ops/mcs_setup.py check` / `make setup-check` は実機診断。合成 fixture のテストの代わりに実行しない。
-- 版の実装を始める前の整備（リファクタリング・デッドコードの削除・不要なテストの削除）は `docs/development/VERSION_MAINTENANCE.md` の標準手順に従い、基準の数字は `python3 scripts/development/maintenance_baseline.py` で取る。
+- 版の実装を始める前の整備は `docs/development/VERSION_MAINTENANCE.md` の標準手順に従う。
 
 ## 構成
 
 - ディレクトリと責務は `docs/development/REPOSITORY_STRUCTURE.md`。LLM 枠・定期ジョブ・収集間隔・抽出世代・QC・公開条件・モデルの既定は要約から固定せず、
   仕様とコード（`mcs/llm/admission/llm_slot_schedule.py`・`mcs/core/scheduled_jobs.py`・`mcs/extract/`・`mcs/semantic/`）で確かめる。
 - flat import を維持する。`mcs/` 直下の import モジュールは `_mcs_path.py` だけ。同名モジュールの重複は `_mcs_path` が起動時に止めるが、直下の旧ファイルはこの検査の対象外なので配備時に残さない。
-- `ci/gates.py` の docstring_summary・no_eval_import・repo_layout が docstring・eval の import・ディレクトリ構成を検査する。第一層ディレクトリを足すときは `deployment/` のパス表記も更新する。
-- 標準の画面はまちそい。推奨の構成は、このMacで動くまちそいを使う MCS 単独（standalone）で、Hermes 連携は新規導入では推奨しない（導入済みの利用者が続ける選択肢として残す）。README はまちそいの実画面を先頭にし、外部通知の画面例はサービスごとに折りたたむ。外部通知を使う場合は Slack を推奨し、Discord・LINE WORKS は非推奨とする（既存利用は対応する選択肢として残す）。
+- docstring・eval の import・ディレクトリ構成は `ci/gates.py` が検査する。第一層ディレクトリを足すときは `deployment/` のパス表記も更新する。
+- 標準の画面はまちそい。推奨の構成は、このMacで動くまちそいを使う MCS 単独（standalone）で、Hermes 連携は新規導入では推奨しない（導入済みの利用者が続ける選択肢として残す）。README の画面例の並べ方は `docs/development/README_MAINTENANCE.md`「見せ方のルール」に従う。外部通知を使う場合は Slack を推奨し、Discord・LINE WORKS は非推奨とする（既存利用は対応する選択肢として残す）。
 
 ## 生成物・変更記録・リリース
 
@@ -113,6 +106,6 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - agmsg team `devflow-mcs` と devflow の運用は廃止済み（2026-10-02）。その座席・受信コマンド・フックを使わず、中央設定を推測で再作成しない。
 - レビューの受入は技術的な受入で、merge・配備の許可ではない。
 - 修正済みの issue は必ず close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。
-- GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。PRは下書きにしない（所有者 2026-11-17）。merge・tag・Release・配備の許可は含まない。
+- GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。merge・tag・Release・配備の許可は含まない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること

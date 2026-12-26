@@ -939,6 +939,22 @@ def gate_no_eval_import() -> list[str]:
     return bad
 
 
+# Every agent session loads the whole file, so it holds rules and points to
+# the documents that own the explanations.
+_AGENTS_MAX_BYTES = 16 * 1024
+
+
+def gate_agents_size() -> list[str]:
+    """AGENTS.md stays within the size every agent session loads."""
+    try:
+        size = (ROOT / "AGENTS.md").stat().st_size
+    except OSError as e:
+        return [f"AGENTS.md: unreadable ({e.__class__.__name__})"]
+    if size > _AGENTS_MAX_BYTES:
+        return [f"AGENTS.md: {size} bytes (max {_AGENTS_MAX_BYTES}); move explanations to the owning document"]
+    return []
+
+
 GATES = {
     "stdlib_only": gate_stdlib_only,
     "no_direct_platform_api": gate_no_direct_platform_api,
@@ -953,6 +969,7 @@ GATES = {
     "repo_layout": gate_repo_layout,
     "docstring_summary": gate_docstring_summary,
     "no_eval_import": gate_no_eval_import,
+    "agents_size": gate_agents_size,
 }
 
 
