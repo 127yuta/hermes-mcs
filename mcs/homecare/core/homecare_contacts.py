@@ -314,6 +314,11 @@ def _reversible(db, contact_id):
 
 # ---- 訪問前の連絡（#1205） ----
 
+def _decided(rows):
+    """The last of one visit's live records that decided anything; it speaks for the visit."""
+    return next((row for row in reversed(rows) if row["decision"]), None)
+
+
 def visit_contact_state(visit, rows, exempt=frozenset()):
     """How far the contact about one visit has got, from its plan and its live records, the oldest first.
 
@@ -322,7 +327,7 @@ def visit_contact_state(visit, rows, exempt=frozenset()):
     one set by hand after the visit moved. A mark is kept when only the staff changes, so that is asked here."""
     if visits.is_errand(visit["kind"]) or visit["kind"] in exempt:
         return "not_required"
-    decided = next((row for row in reversed(rows) if row["decision"]), None)
+    decided = _decided(rows)
     marked = bool(visit["time_confirmed"])
     if decided is None or decided["decision"] not in _AGREED:
         return "confirmed" if marked else "in_progress" if rows else "none"
@@ -399,6 +404,18 @@ def overdue_visits(db, today):
     passed is the business of ``core.overdue_visit``."""
     last = date.fromisoformat(today) + timedelta(days=_setting(db, "due_days") - 1)
     return pending_visits(db, today, last.isoformat())
+
+
+def reassigned(db, rows):
+    """``{visit_id: contact_id}`` of the visits among ``pending_visits`` rows that only another member of staff makes
+    ``changed``, each with the record that agreed on its day and time."""
+    changed = {row["visit_id"]: row for row in rows if row["contact"]["state"] == "changed"}
+    out = {}
+    for visit_id, found in (_linked(db, changed).items() if changed else ()):
+        visit, decided = changed[visit_id], _decided(found)
+        if decided["staff_id"] != visit["staff_id"] and all(decided[field] == visit[field] for field in _MOVE):
+            out[visit_id] = decided["contact_id"]
+    return out
 
 
 def _planned_visits(db, target, patients):
@@ -499,7 +516,7 @@ def _mark_again(db, registry, undone, *, actor):
     visit = visits.visit(db, undone["visit_id"])
     if visit["status"] == "planned" and undone["decision"]:
         rows = _linked(db, [visit["visit_id"]]).get(visit["visit_id"], [])
-        decided = next((row for row in reversed(rows) if row["decision"]), None)
+        decided = _decided(rows)
         agreed = (decided is not None and decided["decision"] in _AGREED
                   and all(decided[field] == visit[field] for field in _MOVE))
         visit = _decide(db, registry, visit, "confirmed" if agreed else "undecided", {}, actor=actor)
@@ -519,8 +536,9 @@ def skip_tx(db, visit_id, reason, *, actor):
 def _settled_by_ledger(db, registry, rows, today):
     """The matters among ``rows`` whose notice is gone because the ledger changed.
 
-    A notice may also stop showing because a rule only speaks for some days. So one that is missing today is asked for
-    again as of the day its matter began: still there means that only time has passed. A notice that cannot be read,
+    A notice may also stop showing because a rule only speaks for some days, or because the office changed a setting
+    the rule reads. So one that is missing today is asked for again as of the day its matter began and with the settings
+    of that moment: still there means that the ledger did not answer it. A notice that cannot be read,
     whose module is off, whose rule was switched off or which another module's notice replaces, settles nothing.
     Neither does a notice that already ended its matter once: what staff recorded after that waits for a reply."""
     over = {row[0] for row in db.execute(
@@ -545,17 +563,30 @@ def _settled_by_ledger(db, registry, rows, today):
             switched_off.update(off)
     live, failed = keys(today)
     readable = {module.name for module in registry.modules} - unreadable - failed
-    begun = {row["contact_id"]: datetime.fromtimestamp(row["created_at"], visits.SITE_TIME).date().isoformat()
-             for row in db.execute("SELECT contact_id,created_at FROM contact_logs WHERE contact_id IN "
-                                   "(SELECT value FROM json_each(?))", (json.dumps([row["thread_id"] for row in rows]),))}
-    missing = {}
+    missing = []
     for row in rows:
         module, rule, _key = row["notice_key"].split(":", 2)
         if row["notice_key"] not in live and module in readable and rule not in switched_off:
-            missing.setdefault(begun[row["thread_id"]], []).append(row)
+            missing.append(row)
+    if not missing:
+        return set()
+    begun = {row["contact_id"]: (datetime.fromtimestamp(row["created_at"], visits.SITE_TIME).date().isoformat(), row["event_id"])
+             for row in db.execute(
+                 "SELECT c.contact_id,c.created_at,min(a.event_id) AS event_id FROM contact_logs c JOIN audit_events a "
+                 "ON a.kind='contact.record' AND a.entity_id=c.contact_id WHERE c.contact_id IN "
+                 "(SELECT value FROM json_each(?)) GROUP BY c.contact_id", (json.dumps([row["thread_id"] for row in missing]),))}
+    changed = homecare_settings.changed_since(db, {event for _day, event in begun.values()})
+    groups = {}
+    for row in missing:
+        day, event = begun[row["thread_id"]]
+        groups.setdefault((day, tuple(sorted(changed[event].items()))), []).append(row)
     settled = set()
-    for day, group in missing.items():
-        then, failed = (live, set()) if day >= today else keys(day)
+    for (day, values), group in groups.items():
+        if day >= today and not values:
+            then, failed = live, set()
+        else:
+            with homecare_settings.earlier_values(dict(values)):
+                then, failed = keys(min(day, today))
         settled |= {row["thread_id"] for row in group
                     if row["notice_key"] not in then and row["notice_key"].split(":", 1)[0] not in failed}
     return settled

@@ -44,12 +44,19 @@ def _overdue(db, registry, today):
 
 def _visit_contacts(db, today):
     """One notice per visit whose contact deadline has passed. Its key names the appointment, not the state: a call
-    without an answer changes the state but not what is still to be settled, and a moved visit is another matter."""
+    without an answer changes the state but not what is still to be settled, and a moved visit is another matter.
+
+    A visit agreed with another member of staff keeps its day and time, so its key also names that agreement and who
+    visits now: an acknowledgement from before the change does not hide it."""
     import homecare_contacts  # 連絡の記録がお知らせを読むので、ここで読み込む
+    rows = homecare_contacts.overdue_visits(db, today)
+    agreed = homecare_contacts.reassigned(db, rows)
     return [{"rule": "core.visit_contact", "module": "core", "patient_id": row["patient_id"],
-             "key": f"visit:{row['visit_id']}/{row['visit_date']}/{row['start_time'] or ''}", "visit_id": row["visit_id"],
+             "key": f"visit:{row['visit_id']}/{row['visit_date']}/{row['start_time'] or ''}"
+                    + (f"/contact:{agreed[row['visit_id']]}/staff:{row['staff_id'] or ''}" if row["visit_id"] in agreed else ""),
+             "visit_id": row["visit_id"],
              "due": row["visit_date"], "detail": homecare_contacts.PENDING_TEXTS[row["contact"]["state"]]}
-            for row in homecare_contacts.overdue_visits(db, today)]
+            for row in rows]
 
 
 def _visit_modules(registry):
@@ -139,16 +146,23 @@ def _replaced(item):
     return {(covered, patient), (covered, f"{patient}/{item['module']}")} if covered in RULES else set()
 
 
+def _appointment(ident):
+    """The id of core.visit_contact by its visit, day and time alone; any other id as it is."""
+    return "/".join(ident.split("/")[:3]) if ident.startswith("core:core.visit_contact:") else ident
+
+
 def answered_ids(row):
-    """The ids of the notices one of ``compute``'s rows speaks for: its own, and those it replaces."""
-    return {row["notice_id"]} | {f"core:{rule}:{key}" for rule, key in _replaced(row)}
+    """The ids of the notices one of ``compute``'s rows speaks for: its own, the one its visit had before the staff
+    changed, and those it replaces."""
+    return {row["notice_id"], _appointment(row["notice_id"])} | {f"core:{rule}:{key}" for rule, key in _replaced(row)}
 
 
 def standing_ids(db, registry, today, ids, *, unavailable):
     """The ids among ``ids`` whose condition holds on ``today``: those shown and those a shown row replaces.
 
     The key of core.no_next_visit names a module only while several have visit kinds. An id kept from before that
-    number changed is judged by what it said, so the change of modules alone never makes its notice look gone."""
+    number changed is judged by what it said, so the change of modules alone never makes its notice look gone.
+    An id of core.visit_contact is judged by its appointment: another member of staff leaves it to be settled."""
     shown = {ident for row in compute(db, registry, today, unavailable=unavailable) for ident in answered_ids(row)}
     prefix, modules = "core:core.no_next_visit:patient:", {module.name for module in _visit_modules(registry)}
 
@@ -164,7 +178,7 @@ def standing_ids(db, registry, today, ids, *, unavailable):
             f"{CARE_VISITS} v WHERE v.patient_id=p.patient_id AND v.status='planned' AND v.visit_date>=?)",
             (int(patient), today)).fetchone() is not None)
 
-    return {ident for ident in ids if ident in shown or other_form(ident)}
+    return {ident for ident in ids if ident in shown or _appointment(ident) in shown or other_form(ident)}
 
 
 def _module_notices(db, registry, today):

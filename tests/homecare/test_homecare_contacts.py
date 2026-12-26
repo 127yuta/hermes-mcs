@@ -23,6 +23,7 @@ from homecare_contact_texts import ContactPurpose
 from homecare_modules import Module, Registry
 from homecare_records import InvalidFields
 from homecare_store import transaction
+from rx_testkit import historical
 
 REGISTRY = kit.REGISTRY
 NOW = datetime(2026, 12, 21, 10, 0, tzinfo=visits.SITE_TIME)
@@ -340,6 +341,30 @@ def test_a_notice_that_only_ran_out_of_days_or_was_switched_off_settles_nothing(
     assert _open(db) == [row["contact_id"]]
     state.update(failed=False, until="2026-12-25")  # 知らせる日数が過ぎただけ
     assert _open(db) == [row["contact_id"]]
+
+
+def test_a_longer_grace_ends_no_matter_and_the_next_prescription_does(world):
+    db, actor, patient, _outside, family = world
+
+    def setting(key, value, version):
+        _write(db, actor, "settings.update", reason="合成の理由",
+               changes=[{"key": key, "value": value, "expected_version": version}])
+
+    def issue(day):
+        historical(db, {"patient_id": patient, "institution": "合成医院", "issued_on": day, "prescription_kind": "regular",
+                        "lines": [{"drug_name": "合成薬", "days": 14, "started_on": None}]}, actor=actor)
+
+    issue("2026-12-05")  # 見込み日は 2026-12-19
+    setting(pharmacy_notices.SWITCHES[pharmacy_notices.OVERDUE], True, 0)
+    row = _record(db, actor, patient, family, notice_key=OVERDUE)
+    setting(pharmacy_notices.GRACE, 5, 0)
+    assert OVERDUE not in {item["notice_id"] for item in notices.compute(db, REGISTRY, visits.site_today())}
+    assert _open(db) == [row["contact_id"]]
+    setting(pharmacy_notices.GRACE, 1, 1)
+    assert _open(db) == [row["contact_id"]]
+    setting(pharmacy_notices.GRACE, 5, 2)
+    issue("2026-12-20")
+    assert _open(db) == []
 
 
 # ---- 文面 ----

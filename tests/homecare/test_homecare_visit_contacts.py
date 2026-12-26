@@ -11,6 +11,7 @@ import homecare_facilities as facilities
 import homecare_links as links
 import homecare_monthly as monthly
 import homecare_notices as notices
+import homecare_records as records
 import homecare_rounds as rounds
 import homecare_testkit as kit
 import homecare_visit_batches as batches
@@ -75,9 +76,9 @@ def _update(db, visit, actor, **values):
     return visits.update(db, REGISTRY, visit["visit_id"], values, expected_version=now["version"], actor=actor)
 
 
-def _setting(db, actor, name, value):
+def _setting(db, actor, name, value, version=0):
     _write(db, actor, "settings.update", reason="合成の理由",
-           changes=[{"key": f"core.visit_contact.{name}", "value": value, "expected_version": 0}])
+           changes=[{"key": f"core.visit_contact.{name}", "value": value, "expected_version": version}])
 
 
 def _round(db, actor, count, day=TOMORROW):
@@ -359,6 +360,81 @@ def test_the_deadline_and_the_kinds_follow_the_office(world):
     _setting(db, actor, "exempt_kinds", KIND)
     assert _noticed(db) == [] and _state(db, visit) == "not_required"
     assert _read(db, "visit-contacts")["items"] == []
+
+
+def _matter(db, actor, patient):
+    """A matter that waits for a reply, begun from the visit's notice."""
+    (notice,) = _noticed(db)
+    values = _values(patient, "waiting", "", purpose="core.other", notice_key=notice["notice_id"])
+    return _write(db, actor, "contact.record", patient=patient, values=values)["record"]["contact_id"]
+
+
+def _open(db):
+    return [row["contact_id"] for row in _read(db, "contact-followups")["items"]]
+
+
+@pytest.mark.parametrize("answer", [{"status": "cancelled"}, {"visit_date": LATER}, {"time_confirmed": 1}])
+@pytest.mark.parametrize(("name", "hidden", "back"), [("due_days", 0, 1), ("exempt_kinds", KIND, "")])
+def test_a_setting_that_hides_the_notice_ends_no_matter_but_the_ledger_does(world, clock, name, hidden, back, answer):
+    db, actor, patient, _ = world
+    visit = _visit(db, actor, patient)
+    clock(1)
+    matter = _matter(db, actor, patient)
+    _setting(db, actor, name, hidden)
+    assert _noticed(db) == [] and _open(db) == [matter]
+    _setting(db, actor, name, back, 1)
+    assert len(_noticed(db)) == 1 and _open(db) == [matter]
+    _setting(db, actor, name, hidden, 2)
+    now = visits.visit(db, visit["visit_id"])
+    _write(db, actor, "visit.update", id=visit["visit_id"], expected_version=now["version"], values=answer)
+    _setting(db, actor, name, back, 3)
+    assert _open(db) == []
+    assert db.execute("SELECT settles_id FROM contact_logs WHERE settles_id IS NOT NULL").fetchall()[0][0] == matter
+
+
+def test_a_visit_day_that_passed_ends_no_matter(world, clock):
+    db, actor, patient, _ = world
+    _visit(db, actor, patient)
+    clock(1)
+    matter = _matter(db, actor, patient)
+    clock(2)
+    _setting(db, actor, "due_days", 0)
+    assert _noticed(db) == [] and _open(db) == [matter]
+
+
+def test_another_member_of_staff_brings_an_acknowledged_notice_back_and_ends_no_matter(world, clock):
+    db, actor, patient, _ = world
+    second, third = (records.create(db, "staff", {"name": name, "qualifications": ["core.clerk"]}, actor=actor,
+                                    registry=REGISTRY)["staff_id"] for name in ("合成 乙", "合成 丙"))
+    visit = _visit(db, actor, patient)
+    clock(1)
+    (first,) = _noticed(db)
+
+    def shown():
+        rows = notices.listing(db, REGISTRY, visits.site_today())["items"]
+        return [row["notice_id"] for row in rows if row["rule"] == "core.visit_contact"]
+
+    def assign(staff_id):
+        now = visits.visit(db, visit["visit_id"])
+        _write(db, actor, "visit.update", id=visit["visit_id"], expected_version=now["version"], values={"staff_id": staff_id})
+
+    _write(db, actor, "notice.ack", values={"notice_id": first["notice_id"], "note": "合成の確認"})
+    _contact(db, actor, visit, "absent", "")
+    assert shown() == [], "不在ではキーが変わらない"
+    _contact(db, actor, visit)
+    assign(second)
+    (changed,) = shown()
+    assert changed.startswith(first["notice_id"] + "/")
+    matter = _matter(db, actor, patient)
+    _write(db, actor, "notice.ack", values={"notice_id": changed, "note": "合成の確認"})
+    assert shown() == [] and _open(db) == [matter]
+    assign(third)
+    assert len(shown()) == 1 and shown() != [changed] and _open(db) == [matter]
+    _contact(db, actor, visit, "reached", "undecided")  # 元のキーに戻っても、同じ予定の用件は続く
+    assert _noticed(db)[0]["notice_id"] == first["notice_id"] and _open(db) == [matter]
+    _contact(db, actor, visit)
+    assert _noticed(db) == [] == _open(db)
+    assert db.execute("SELECT count(*) FROM notice_acks WHERE unacked_at IS NULL").fetchone()[0] == 2
 
 
 def test_the_panel_lists_today_and_tomorrow_inside_the_scope(world):
