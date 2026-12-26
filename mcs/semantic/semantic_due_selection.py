@@ -748,18 +748,19 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
             # back to the head on each defer. Jobs known to need the
             # long-output budget never fit this lane and are left to
             # the backlog workers.
-            # (same input generation only: a re-seed gets a new try)
+            # Skip empty holds, otherwise build the (job ID, generation)
+            # set once. IS NOT TRUE keeps missing generations for the
+            # legacy digest check in _partition_due.
             rows = ledger.db.execute(
                 f"SELECT * FROM fetch_jobs WHERE state='pending' AND next_try<=? "
                 f"AND kind=? AND {eligible} AND {scope} "
-                "AND NOT EXISTS (SELECT 1 FROM json_each(?) s"
-                " WHERE s.key=CAST(fetch_jobs.job_id AS TEXT)"
-                " AND json_extract(s.value,'$.g')=CASE WHEN json_valid("
-                "fetch_jobs.payload) THEN json_extract(fetch_jobs.payload,"
-                "'$.generation') END) "
+                "AND (? OR ((CAST(fetch_jobs.job_id AS TEXT), "
+                "CASE WHEN json_valid(fetch_jobs.payload) THEN "
+                "json_extract(fetch_jobs.payload,'$.generation') END) "
+                "IN (SELECT s.key,json_extract(s.value,'$.g') FROM json_each(?) s)) IS NOT TRUE) "
                 f"ORDER BY {_REPROCESS_LAST_SQL}, {_REALTIME_ORDER} LIMIT ?",
-                (time.time(), JOB_KIND, excluded_json, json.dumps(long_defers or {}),
-                 max_jobs + 8 + len(long_defers or {}))).fetchall()
+                (time.time(), JOB_KIND, excluded_json, not long_defers,
+                 json.dumps(long_defers or {}), max_jobs + 8 + len(long_defers or {}))).fetchall()
         else:
             # Re-extraction re-pends QC rows under their old (low) job_id;
             # one job_id order let them win every pass and no semantic job
