@@ -55,8 +55,15 @@
       ],
       "ordering_note": "患者を追加した順です。訪問間の移動時間は直線距離から見積もり、道路状況は含みません。",
       "visit_minutes": 60,
+      "minutes_source": "individual",
       "versions": {
         "staff": 1,
+        "minutes": [
+          60,
+          "provisional",
+          null,
+          null
+        ],
         "positions": {
           "2": [
             null,
