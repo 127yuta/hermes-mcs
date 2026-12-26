@@ -1270,7 +1270,7 @@
 {"mode":"100644","path":"scripts/development/manual_site/package.json","sha256":"901141e9cc94c0b514509ba7dd7633195cdfa19786e2bce4008956947658f6a8"},
 {"mode":"100644","path":"scripts/development/manual_site/passages.json","sha256":"b0f26d253aa290a690e64aa734be4cc2e57ba34db24a4b802ea1cced9c11ac9d"},
 {"mode":"100644","path":"scripts/development/manual_site/publish.py","sha256":"28c19446a60f038f965d4257e6ff1680cbd6a0246a11a6c763ea69eaa646f7bd"},
-{"mode":"100644","path":"scripts/development/manual_site/screens.json","sha256":"c6eef332fd81f672fbccd28c8fcfff12fcd2e4ed02bdb088eeb137b81a496bcc"},
+{"mode":"100644","path":"scripts/development/manual_site/screens.json","sha256":"e5e69d37cf2ec095a4b607e29613429c8e8f56100219848ab6d8ad4e57143c12"},
 {"mode":"100755","path":"scripts/development/measure_command_ingest_latency.py","sha256":"c758fe63a09e5f4a2f6688b54b167d35adebb39b79305b5508f27c296a10ace4"},
 {"mode":"100755","path":"scripts/development/measure_snapshot_scaling.py","sha256":"7119df5c859e06897909eca2877332e0a2ec1f2caa97a88639ce8f7702ee6a09"},
 {"mode":"100644","path":"scripts/development/publication_request.py","sha256":"f39f71ec1f7a91132ebb0890617f4a47e516ab189ce909830ce7d52700f470c7"},
