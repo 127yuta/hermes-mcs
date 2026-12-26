@@ -519,7 +519,7 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(
-      renderPanel(places ? placed(trimmed(view), view) : trimmed(view), page => turn(target, page), opener(view)));
+      renderPanel(places ? placed(trimmed(view), view) : trimmed(view), page => follow(target, page), opener(view)));
     const turn = async (target, page) => {
       target.dataset.page = page;
       const next = await readSheetBrief(patientId, link.project_id, section.key, page);
@@ -533,6 +533,16 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
         return;
       }
       show(target, {...next.data.panel, key: section.key});
+    };
+    // The pager that was pressed goes with its page. The focus continues at the new page, or at the retry of a failed one.
+    const follow = async (target, page) => {
+      await turn(target, page);
+      const at = document.activeElement;
+      if (!current() || !target.isConnected || (at !== document.body && !target.contains(at))) return;
+      const heading = target.querySelector("h2"), next = target.querySelector(".read-problem")?.querySelector("button") || heading;
+      heading.tabIndex = -1;
+      next.focus({preventScroll: true});
+      heading.scrollIntoView({block: "nearest"});
     };
     const target = places ? places[section.key].target : el("div", null, "brief-item");
     show(target, section);
