@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 import homecare_availability
+import homecare_constraints as constraints
 import homecare_preferences
 import homecare_records as records
 import homecare_roads as roads
@@ -67,40 +68,25 @@ def _excluded(row, key, reason, conflict=None):
             "time_confirmed": bool(row["time_confirmed"]), "conflict": conflict}
 
 
-def _refusal(registry, row, item, patient, *, draft, eligible, qualified, working):
+def _refusal(registry, row, item, patient, *, draft, eligible, qualified, weekday, workdays):
     """Why this visit cannot be a stop at all, before any travel or time is considered."""
-    needed = registry.done_requires.get(row["kind"], ())
-    if draft and row["start_time"] and _seconds(row["start_time"]) < draft["cutoff"]:
-        return "started"
-    if draft and row["round_id"] and not row["start_time"]:
-        return "round_time"
-    if row["round_id"] and row["visit_id"] not in eligible:
-        return "invalid_round"
-    if patient["absent"]:
-        return "absent"
-    if patient["status"] != "active" or not item["active"]:
-        return "inactive"
-    if row["kind"] not in registry.visit_kinds or needed and not qualified.intersection(needed):
-        return "unqualified"
-    if not working:
-        return "outside_work"
-    return None if item["position"] else item["status"]
+    return constraints.route_reason(constraints.evaluate(constraints.Placement(
+        weekday=weekday, workdays=workdays, qualified=qualified,
+        needed=registry.done_requires.get(row["kind"], ()), known_kind=row["kind"] in registry.visit_kinds,
+        patient_status=patient["status"], absent=patient["absent"], place_active=item["active"],
+        no_place=None if item["position"] else item["status"],
+        started=bool(draft and row["start_time"]) and _seconds(row["start_time"]) < draft["cutoff"],
+        round_undecided=bool(draft and row["round_id"]) and not row["start_time"],
+        round_mismatch=bool(row["round_id"]) and row["visit_id"] not in eligible)))
 
 
 def _wishes(db, group, weekday):
     """The start times that suit everyone at the stop, visited one after another, and the wishes behind them."""
-    lower, upper, elapsed, wishes = 0, 86400, 0, []
-    for row, _ in group:
-        pref = homecare_preferences.of_patient(db, row["patient_id"])
-        wishes.append((pref["preferred_weekdays"], pref["preferred_start"], pref["preferred_end"], pref["version"]))
-        if pref["preferred_weekdays"] and weekday not in pref["preferred_weekdays"].split(","):
-            upper = -1
-        if pref["preferred_start"]:
-            lower = max(lower, _seconds(pref["preferred_start"]) - elapsed)
-        elapsed += schedule.duration(row) * 60
-        if pref["preferred_end"]:
-            upper = min(upper, _seconds(pref["preferred_end"]) - elapsed)
-    return lower, upper, wishes
+    stored = [homecare_preferences.of_patient(db, row["patient_id"]) for row, _ in group]
+    lower, upper = constraints.start_range(
+        [(schedule.wish(pref), schedule.duration(row) * 60) for pref, (row, _) in zip(stored, group)], weekday)
+    return lower, upper, [(pref["preferred_weekdays"], pref["preferred_start"], pref["preferred_end"], pref["version"])
+                          for pref in stored]
 
 
 def _job(db, group, weekday, draft, companions):
@@ -158,7 +144,7 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     if staff is None or not staff["active"]:
         raise ValueError("not_found")
     work = homecare_availability.of_staff(db, staff_id)
-    weekday = str(date.fromisoformat(day).weekday())
+    weekday, workdays = date.fromisoformat(day).weekday(), schedule.weekday_set(work["weekdays"])
     qualified = set(records.qualifications(db, staff_id))
     rows = [row for item in items.values() for row in item["visits"]]
     eligible = homecare_rounds.routable_visits(db, [r["visit_id"] for r in rows if r["round_id"]])
@@ -168,7 +154,7 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
         for row in item["visits"]:
             vid = row["visit_id"]
             reason = _refusal(registry, row, item, members[row["patient_id"]], draft=draft, eligible=eligible,
-                              qualified=qualified, working=weekday in work["weekdays"].split(","))
+                              qualified=qualified, weekday=weekday, workdays=workdays)
             revisions.append((vid, row["version"], item["version"], reason))
             if reason:
                 excluded.append(_excluded(row, item["key"], reason))
