@@ -23,14 +23,18 @@ class CareBoardSelectionTest(unittest.TestCase):
     def test_empty_cumulative_diff_and_only_independent_documentation_can_skip(self):
         self.assertEqual("skip", selection.select([]))
         self.assertEqual("skip", selection.select(iter(())))
-        self.assertNotEqual(selection.select_with_reason([]), selection.select_with_reason(["README.md"]))
-        self.check_paths("skip", "README.md", "LICENSE", "docs/development/DEVELOPMENT.md",
-                         "docs/screenshots/careboard/visit.png", "docs/guides/合成 説明.md",
+        self.assertNotEqual(selection.select_with_reason([]), selection.select_with_reason(["LICENSE"]))
+        self.check_paths("skip", "LICENSE", "docs/development/DEVELOPMENT.md",
+                         "docs/screenshots/other/visit.png", "docs/guides/合成 説明.md",
                          "changes/example.json", ".github/ISSUE_TEMPLATE/bug_report.yml",
                          "scripts/development/careboard_demo/README.md")
 
-    def test_manual_chapters_and_change_pages_need_the_head_build(self):
-        self.check_paths("smoke", "docs/guides/manual/install.md", "docs/guides/manual/today.md", "CHANGELOG.md")
+    def test_manual_sources_and_installation_references_need_the_head_build(self):
+        self.check_paths("smoke", "docs/guides/manual/install.md", "docs/guides/manual/today.md", "CHANGELOG.md",
+                         "docs/screenshots/careboard/visit.png", "README.md", "SECURITY.md",
+                         "docs/guides/EASY_SETUP.md", "docs/guides/INSTALLATION.md", "docs/guides/AGENT_START.md",
+                         "docs/guides/LOCAL_AGENT_INSTALL.md", "docs/guides/LOCAL_CHAT.md",
+                         "docs/guides/SETUP_AGENT.md", "docs/guides/UPGRADE_AGENT.md")
 
     def test_normal_ui_and_production_inputs_need_only_the_small_map(self):
         self.check_paths("smoke", "mcs/views/local_chat/index.html", "mcs/views/local_chat/enroll.html",

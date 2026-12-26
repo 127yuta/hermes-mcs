@@ -58,7 +58,8 @@ class CheckPlanTest(unittest.TestCase):
     def test_pr_uses_verified_merge_and_keeps_fork_and_group_coverage(self):
         for fork in (False, True):
             with self.subTest(fork=fork):
-                for path, level in (("README.md", "skip"), ("mcs/core/update.sql", "smoke"),
+                for path, level in (("docs/development/DEVELOPMENT.md", "skip"), ("README.md", "smoke"),
+                                    ("mcs/core/update.sql", "smoke"),
                                     ("mcs/views/local_chat/visit_route.js", "map"),
                                     ("scripts/development/careboard_demo/build.py", "generator")):
                     self.diff.return_value = [path]
