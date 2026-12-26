@@ -24,6 +24,7 @@ import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
 import homecare_route_candidates
+import homecare_routes_extensions
 import homecare_route_suggestions
 import homecare_visit_map
 import homecare_team as team
@@ -59,7 +60,6 @@ import homecare_checks
 import homecare_devices
 import homecare_audio
 import homecare_audio_routes as audio_routes
-import homecare_transcript_routes as transcript_routes
 import homecare_document_routes as document_routes
 import homecare_duties
 import homecare_external_visits as external
@@ -1390,10 +1390,6 @@ READS = {
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
     "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
     "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
-    # 会話の文字は同意の取消し・音声の削除の後も読める。音は選んだ発言の中だけで、サインインした職員だけ。
-    "transcript": homecare_registry.read(transcript_routes.read_transcript, subject="patient"),
-    "transcript-segments": homecare_registry.read(transcript_routes.read_segments, subject="patient"),
-    "audio-clip": homecare_registry.read(transcript_routes.serve_clip, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1638,7 +1634,6 @@ _WRITE_ROW_REFS = {
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
     "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
-    "audio.transcribe": _AUDIO_VISIT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
                                     "document_provisions.provision_id", False),),
 }
@@ -2893,8 +2888,6 @@ WRITES = {
     "audio.piece": homecare_registry.write(audio_routes.write_piece, transactional=False, level="clinical_draft"),
     "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
     "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
-    # 文字にできなかった録音を、人の頼みでもう一度だけ待ち行列へ戻す（止めると同じ段階）。
-    "audio.transcribe": homecare_registry.write(transcript_routes.write_transcribe, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),
@@ -2942,6 +2935,10 @@ WRITES = {
     "task.comment": homecare_registry.write(_write_task_comment, level="nonclinical_write"),
     "task.bulk-update": homecare_registry.write(_write_task_bulk_update, level="nonclinical_write"),
 }
+
+# 機能別の経路モジュール（homecare_routes_extensions.MODULES）の経路・範囲の分類・符号を足す。
+READS, WRITES, _WRITE_ROW_REFS, _DIRECT_OR_NO_PATIENT_WRITES, ERRORS = homecare_routes_extensions.merged(
+    READS, WRITES, _WRITE_ROW_REFS, _DIRECT_OR_NO_PATIENT_WRITES, ERRORS)
 
 
 
