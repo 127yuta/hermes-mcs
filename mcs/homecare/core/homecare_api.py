@@ -297,17 +297,6 @@ def _check_proposal_scope(db, params, ids, allowed):
         raise ValueError("bad_scope")
 
 
-def _read_visit_proposal(db, params, ctx):
-    """Legacy in-process address preview only. HTTP requires the audited, residence-aware POST."""
-    origin = homecare_locations.optional_coordinates(params.get("origin_lat"), params.get("origin_lon"))
-    ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
-    _check_proposal_scope(db, params, ids, ctx.allowed)
-    return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,
-                                          _id(params.get("staff")), params.get("kind") or "",
-                                          depart_time=params.get("depart_time") or "09:00", origin=origin,
-                                          legacy_addresses=True)}
-
-
 def _read_external_visits(db, params, ctx):
     rows = external.of_patient(db, _id(params.get("patient")))
     if ctx.allowed is not None:
@@ -1353,7 +1342,6 @@ READS = {
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
     "meetings-on": homecare_registry.read(_read_meetings_on, subject="office"),
     "suggestions": homecare_registry.read(_read_suggestions, subject="office"),
-    "visit-proposal": homecare_registry.read(_read_visit_proposal, subject="office"),
     "external-visits": homecare_registry.read(_read_external_visits, subject="patient"),
     "external-visit-occurrences": homecare_registry.read(_read_external_visit_occurrences, subject="patient"),
     "patient-preferences": homecare_registry.read(_read_patient_preferences, subject="patient"),

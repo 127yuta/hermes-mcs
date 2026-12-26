@@ -121,6 +121,14 @@ def test_reviewed_building_pair_checks_both_patient_versions_and_latest_answer(w
     assert not requirements.building_candidates(db, pid)
 
 
+def _office(db, actor, lat, lon, version):
+    import homecare_settings as settings
+    with homecare_store.transaction(db):
+        settings.update_tx(db, REGISTRY, actor,
+                           [{"key": f"core.office.{key}", "value": value, "expected_version": version}
+                            for key, value in (("lat", lat), ("lon", lon))], reason="合成", admin=True, resident=True)
+
+
 def test_distance_and_unknown(world):
     db, actor, pid = world
     result = requirements.check(db, REGISTRY, pid, "2026-01")
@@ -129,14 +137,16 @@ def test_distance_and_unknown(world):
     address = homecare_records.get(db, "patient", pid)["address"]
     db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
                (pid, hashlib.sha256(address.encode()).hexdigest(), 135.0, 34.0, 0.0))
-    near = requirements.check(db, REGISTRY, pid, "2026-01", office=(34.01, 135.01))
+    _office(db, actor, 34.01, 135.01, 0)
+    near = requirements.check(db, REGISTRY, pid, "2026-01")
     assert near["distance_status"] == "within" and near["distance_km"] < 2
-    far = requirements.check(db, REGISTRY, pid, "2026-01", office=(35.6, 139.7))
+    _office(db, actor, 35.6, 139.7, 1)
+    far = requirements.check(db, REGISTRY, pid, "2026-01")
     assert far["distance_status"] == "over"
     assert "distance_over" in [i["code"] for i in far["items"]]
     homecare_records.update(db, "patient", pid, {"address": "合成市別町"}, expected_version=1,
                             actor=actor, registry=REGISTRY)
-    moved = requirements.check(db, REGISTRY, pid, "2026-01", office=(35.6, 139.7))
+    moved = requirements.check(db, REGISTRY, pid, "2026-01")
     assert moved["distance_status"] == "unknown" and moved["distance_km"] is None
     assert "distance_over" not in [i["code"] for i in moved["items"]]
 
@@ -157,14 +167,21 @@ def test_filing_states(world):
 
 
 def test_invalid_office_cannot_report_within_range(world):
-    import pharmacy_api
     db, _, pid = world
     address = homecare_records.get(db, "patient", pid)["address"]
     db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
                (pid, hashlib.sha256(address.encode()).hexdigest(), 135.0, 34.0, 0.0))
     assert requirements.distance_km(db, pid, (float("nan"), 135.0)) is None
-    params = {"patient": pid, "month": "2026-01", "office_lat": "NaN", "office_lon": "135"}
-    with pytest.raises(ValueError, match="bad_request"):
-        pharmacy_api.read(db, "requirements", params, registry=REGISTRY)
-    result = pharmacy_api.read(db, "requirements", {**params, "office_lat": 0, "office_lon": 0}, registry=REGISTRY)
-    assert result["requirements"]["distance_status"] == "over"
+
+
+def test_only_the_saved_office_position_measures_the_distance(world):
+    import pharmacy_api
+    db, actor, pid = world
+    address = homecare_records.get(db, "patient", pid)["address"]
+    db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
+               (pid, hashlib.sha256(address.encode()).hexdigest(), 135.0, 34.0, 0.0))
+    _office(db, actor, 34.01, 135.01, 0)
+    # A position in the query is never used, so an old page cannot move the pharmacy.
+    params = {"patient": pid, "month": "2026-01", "office_lat": 0, "office_lon": 0}
+    result = pharmacy_api.read(db, "requirements", params, registry=REGISTRY)
+    assert result["requirements"]["distance_status"] == "within"

@@ -66,7 +66,7 @@ class VisitMapCase(unittest.TestCase):
     def configure(self, data):
         self.path.write_text(json.dumps(data), encoding="utf-8")
         self.path.chmod(0o600)
-        return route.RouteSettings(self.path, server=True)
+        return route.RouteSettings(self.path)
 
     def call(self, op="route.map", *, actor=None, allowed=None, **params):
         body = {"actor": self.actor if actor is None else actor, "date": DAY, **params}
@@ -381,21 +381,20 @@ class VisitMapTest(VisitMapCase):
         self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start) VALUES(?,?)", (self.a, "14:00"))
         check(self.plan(), "window")
 
-    def test_resident_address_cache_only_serves_the_old_in_process_reader(self):
+    def test_a_home_address_match_never_places_a_resident(self):
+        self.db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,1)",
+                        (self.a, locations.address_digest("合成住所1"), *EAST))
+        args = dict(staff=self.actor, day=DAY, kind="pharmacy.home_visit", patient_ids=[self.a])
+        at_home = self.call("visit-proposal.preview", **args)["proposal"]
+        self.assertEqual([item["patient_id"] for item in at_home["items"]], [self.a])
         fid = facilities.create_facility(self.db, {"name": "合成施設", "address": ""}, actor=self.actor)["facility_id"]
         facilities.start_residency(self.db, {"patient_id": self.a, "facility_id": fid, "started_on": DAY},
                                    actor=self.actor)
-        self.db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,1)",
-                        (self.a, locations.address_digest("合成住所1"), *EAST))
-        args = dict(staff=self.actor, day=DAY, kind="pharmacy.home_visit")
-        legacy = homecare_api.read(self.db, "visit-proposal", dict(args, patients=str(self.a)),
-                                   registry=self.registry, mcs_patients=list)["proposal"]
-        self.assertEqual([item["patient_id"] for item in legacy["items"]], [self.a])
-        current = self.call("visit-proposal.preview", **args, patient_ids=[self.a])["proposal"]
+        current = self.call("visit-proposal.preview", **args)["proposal"]
         self.assertEqual(current["items"], [])
         self.assertEqual(current["unplaceable"][0]["reasons"][0]["code"], "no_location")
         with self.assertRaises(homecare_store.Conflict):
-            proposals.confirm(self.db, self.registry, legacy, actor=self.actor)
+            proposals.confirm(self.db, self.registry, at_home, actor=self.actor)
 
     def test_duration_must_fit_both_shift_and_preference_until_the_last_minute(self):
         self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_end) VALUES(?,?)", (self.a, "18:00"))
@@ -1128,13 +1127,24 @@ class VisitMapTest(VisitMapCase):
 
     def test_legacy_settings_and_mixed_settings_never_send(self):
         old = {"openrouteservice_key": "synthetic-0000", "origin_address": "合成住所"}
-        self.settings = self.configure(old)
-        self.assertFalse(hasattr(self.settings, "key"))
-        self.assertFalse(self.settings.local)
-        with self.assertRaises(SystemExit):
-            self.configure(dict(old, mode="local"))
-        with patch.object(socket, "getaddrinfo", side_effect=AssertionError), \
-                patch.object(socket, "create_connection", side_effect=AssertionError):
+        self.visit(self.a, "10:00")
+        self.save(self.a, EAST)
+        args = {"staff": self.actor, "module": "pharmacy"}
+        with patch.object(socket, "getaddrinfo", side_effect=AssertionError) as lookup, \
+                patch.object(socket, "create_connection", side_effect=AssertionError) as connect, \
+                patch.object(socket.socket, "connect", side_effect=AssertionError) as opened:
+            self.settings = self.configure(old)
+            self.assertFalse(self.settings.local)
+            self.assertNotIn("synthetic-0000", str(vars(self.settings)))
+            self.assertNotIn("合成住所", str(vars(self.settings)))
+            with self.assertRaises(SystemExit):
+                self.configure(dict(old, mode="local"))
             self.assertEqual(self.call()["state"], "legacy")
-            with self.assertRaisesRegex(ValueError, "route_unavailable"):
-                self.call("route.plan", staff=self.actor)
+            for op, body in (("route.plan", {"staff": self.actor}), ("route.suggest", args),
+                             ("route.apply", {**args, "review": "0", "confirmed": True})):
+                with self.subTest(op=op), self.assertRaisesRegex(ValueError, "route_unavailable"):
+                    self.call(op, **body)
+        for used in (lookup, connect, opened):
+            used.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT 1 FROM audit_events WHERE kind IN "
+                                         "('route.plan','route.suggest','route.apply')").fetchone())

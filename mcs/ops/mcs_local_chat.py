@@ -1907,7 +1907,7 @@ def main(argv=None):
     if args.route_settings and not args.homecare_db:
         parser.guidance_error("--route-settings には --homecare-db が必要です。")
     try:
-        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings, server=True)
+        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
     except (OSError, ValueError, SystemExit):
         routes = None
         print("訪問ルートの設定を確認できません。移動時間は手入力してください。", file=sys.stderr)

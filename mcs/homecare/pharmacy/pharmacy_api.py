@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import homecare_scope
-import homecare_locations
 import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
@@ -154,9 +153,8 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
 def _read_requirements(db, params, ctx):
-    office = homecare_locations.optional_coordinates(params.get("office_lat"), params.get("office_lon"))
     return {"requirements": requirements.check(db, ctx.registry, _id(params.get("patient")),
-                                               params.get("month") or "", office=office,
+                                               params.get("month") or "",
                                                patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))}
 
 
