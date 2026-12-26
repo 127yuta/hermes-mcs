@@ -1,8 +1,10 @@
 <div class="demo-bar" aria-label="体験版の操作" role="region">
   <span class="demo-edition">体験版 <span>{{version}}</span></span>
   <span class="demo-privacy">個人情報は入力しないでください</span>
-  <button type="button" id="demo-help" aria-haspopup="dialog" disabled>試し方</button>
-  <button type="button" id="demo-reset" aria-haspopup="dialog">初期化</button>
+  <div class="demo-actions">
+    <button type="button" id="demo-help" aria-haspopup="dialog" disabled>試し方</button>
+    <button type="button" id="demo-reset" aria-haspopup="dialog">初期化</button>
+  </div>
 </div>
 <div id="demo-notice" hidden>
   <span id="demo-notice-text" role="status" aria-live="polite" aria-atomic="true"></span>

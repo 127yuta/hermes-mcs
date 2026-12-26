@@ -756,9 +756,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 /* A wrapped account button can start on the left. Keep its menu inside the usable viewport. */
 @media (max-width: 899px), (max-height: 600px) {
   .hc-account-menu, .hc-create-menu, .viewer-menu, .hc-bar-help .help-bubble {
-    --menu-top: clamp(8px, 100dvh - var(--mobile-nav-height) - min(12rem, 304px), var(--site-height) + 6px);
-    position: fixed; top: var(--menu-top); right: 8px;
-    max-height: calc(100dvh - var(--mobile-nav-height) - var(--menu-top) - 8px);
+    /* Leave the trigger available for a second tap even when text is enlarged in landscape. */
+    --menu-top: clamp(var(--space-8), 100dvh - var(--mobile-nav-height) - 2 * var(--size-48), var(--site-height) + var(--space-6));
+    position: fixed; top: var(--menu-top); right: var(--space-8);
+    max-height: calc(100dvh - var(--mobile-nav-height) - var(--menu-top) - var(--space-8));
     overflow: auto; overscroll-behavior: contain;
   }
 }

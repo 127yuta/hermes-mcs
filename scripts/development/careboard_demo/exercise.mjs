@@ -201,6 +201,35 @@ export function board(page, version, release = version.tag) {
     const people = await page.evaluate(async () => (await (await fetch("api/hc/patients?directory=1")).json()).items.length);
     assert.equal(people, count, "wrong number of patients");
   }
+  async function enlargedHeader() {
+    const previous = await page.evaluate(() => {
+      const style = document.documentElement.style;
+      const before = style.fontSize;
+      style.fontSize = "200%";
+      return before;
+    });
+    try {
+      await page.setViewportSize({width: 320, height: 640});
+      const actions = page.locator("#demo-help, #demo-reset");
+      assert.equal(await actions.count(), 2);
+      assert(await actions.evaluateAll(items => items.every(item =>
+        item.scrollWidth <= item.clientWidth && item.getBoundingClientRect().right <= innerWidth
+      )), "demo instructions and reset must each fit their own control at 200%");
+
+      await page.setViewportSize({width: 844, height: 390});
+      const trigger = page.locator("#hc-bar-help .help-trigger");
+      const note = page.locator("#hc-bar-help .help-bubble");
+      await trigger.click();
+      await note.getByText("全体検索", {exact: true}).waitFor();
+      await note.getByText("操作者と設定", {exact: true}).waitFor();
+      // Closing via Escape alone would miss a panel covering its trigger.
+      await trigger.click();
+      await note.waitFor({state: "hidden"});
+    } finally {
+      await page.evaluate(value => { document.documentElement.style.fontSize = value; }, previous);
+      await page.setViewportSize(narrow);
+    }
+  }
   async function narrowLayout() {
     await page.setViewportSize(narrow);
     try {
@@ -216,6 +245,7 @@ export function board(page, version, release = version.tag) {
       await nav.getByRole("button", {name: /^患者/}).click();
       await page.getByRole("heading", {name: "患者一覧", exact: true}).waitFor();
       await checkFits("patients");
+      await enlargedHeader();
 
       await help();
       await openPrescriptions(3);
