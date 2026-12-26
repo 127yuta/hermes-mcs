@@ -232,7 +232,7 @@ async function showOfficeSettings(savedKey = null) {
   const settings = data.settings;
   hc.meta.visit_default = data.visit_default;
   let written = null;
-  const reload = () => leaveEditors(form, () => showOfficeSettings(written));
+  const reload = () => leaveEditors(form, () => showOfficeSettings(written), {also: calendar});
   const actions = recordActions("事業所の設定", reload);
   const form = el("form", null, "settings-form", actions.box, {noValidate: true});
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
@@ -399,7 +399,8 @@ async function showOfficeSettings(savedKey = null) {
     if (current() && feedback.textContent && document.activeElement === document.body) feedback.focus();
   };
 
-  const sections = [form, settingsHistoryCard(history, settings, current)];
+  const calendar = officeCalendarCard(current, isAdmin);
+  const sections = [form, calendar, settingsHistoryCard(history, settings, current)];
   // An occupation's own cards of this page, for the modules whose settings the office has.
   for (const name of byModule.keys()) sections.push(...hc.modules[name]?.officeSettings?.(settings, current) || []);
   if (localAIAllowed()) {
