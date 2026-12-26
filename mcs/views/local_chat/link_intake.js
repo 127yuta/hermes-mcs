@@ -3,7 +3,7 @@
 // 患者・担当は原本DB、通知レベルは台帳にあり、まとめて取り消せない。項目ごとに結果を示す。
 const LINK_REASONS = {
   same_name: "同じ氏名の患者が登録されています。同じ人か確かめてください。",
-  no_name: "MCSの氏名を取得できていません。",
+  no_name: "登録に使える氏名をMCSから取得できていません。",
   no_chart: "MCSのカルテ番号を取得できていません。",
   duplicate_rooms: "同じカルテに同じ種類の部屋が複数あります。MCSで部屋を確かめてください。",
   names_differ: "医療者側と患者側の部屋で氏名が違います。MCSの氏名を確かめてください。",
@@ -17,7 +17,7 @@ const LINK_REASONS = {
 };
 // The rest must be put right in MCS or on the patient's own screen first.
 const LINK_ACCEPTABLE = new Set([undefined, "same_name", "no_name", "no_chart"]);
-const INTAKE_PAGE = 20, LEVEL_BATCH_MAX = 100;
+const INTAKE_PAGE = 20, LEVEL_BATCH_MAX = 100, NAME_MAX = 60;
 const roomIds = room => room.project_ids || [room.project_id];
 const roomTitle = room => `${room.patient_name || "名前未取得"}（MCS ID ${roomIds(room).join(" / ")}）`;
 function roomLevels(room, ids = roomIds(room)) {
@@ -89,6 +89,11 @@ function offerReload(submit, label) {
   submit.after(reload); submit.remove();
   reload.focus({preventScroll: true});
 }
+// A disabled button loses focus. Give it back with the form, so the keyboard stays where the person was.
+function lockIntake(form, submit, locked) {
+  for (const input of form.querySelectorAll("input, select, textarea, button")) input.disabled = locked;
+  if (!locked) submit.focus({preventScroll: true});
+}
 function acceptRoomForm(room, patients, current) {
   const form = el("form", null, "notify-level-form", {noValidate: true, autocomplete: "off"});
   const problems = formProblems(form);
@@ -101,7 +106,7 @@ function acceptRoomForm(room, patients, current) {
   const fresh = [["name", "氏名（必須）", "text"], ["kana", "フリガナ", "text"], ["phone", "本人の電話番号（必須）", "tel"]]
     .map(spec => field(spec, spec[0] === "name" ? room.patient_name || "" : "", "intake"));
   const [name, kana, phone] = fresh.map(node => node.querySelector("input"));
-  name.maxLength = kana.maxLength = 100; phone.maxLength = 20;
+  name.maxLength = kana.maxLength = NAME_MAX; phone.maxLength = 20;
   const roles = hc.meta?.roles || {};
   const roleBox = field(["role", "担当の役割", "select", {"": "今は決めない", ...Object.fromEntries(Object.entries(roles)
     .map(([code, spec]) => [code, spec.label]))}], "", "intake");
@@ -131,7 +136,7 @@ function acceptRoomForm(room, patients, current) {
     el("p", levels ? notifyImmediateNotice : "通知レベルは、職員としてログインすると変更できます。", "hc-note"), submit, results, outcome);
   const resetDraft = guardForm(form, "部屋の受け入れ");
   const live = () => current() && form.isConnected && hc.scope === "all";
-  const lock = locked => {for (const input of form.querySelectorAll("input, select, textarea, button")) input.disabled = locked;};
+  const lock = locked => lockIntake(form, submit, locked);
   // A create whose answer was lost is sent again only as the same request, which the server stores once.
   let pending = null;
   async function perform(plan) {
@@ -175,6 +180,7 @@ function acceptRoomForm(room, patients, current) {
       say(label, unknown ? "保存結果を確認できませんでした。" : `できませんでした。${error.message}`);
       if (pending) {
         submit.disabled = false; submit.textContent = "同じ内容をもう一度送信";
+        submit.focus({preventScroll: true});
         outcome.textContent = "同じ内容の再送では、患者は二重に登録されません。";
         return;
       }
@@ -196,8 +202,11 @@ function acceptRoomForm(room, patients, current) {
     outcome.textContent = "";
     const values = levels?.values(), why = reason.value.trim();
     reason.required = Boolean(values?.level);
-    const refused = [patient, name, phone, staff, reason].filter(input => input.required && !input.value.trim());
-    if (problems.show(refused.map(input => ({input, text: "入力してください。"})))) return;
+    const refused = [[patient, "結ぶ患者を選んでください。"], [name, "氏名を入力してください。"], [phone, "本人の電話番号を入力してください。"],
+      [staff, "担当にする職員を選んでください。"], [reason, "理由を入力してください。"]].filter(([input]) => input.required && !input.value.trim());
+    // maxLength does not stop a longer name that came from MCS.
+    if (name.required && [...name.value.trim()].length > NAME_MAX) refused.push([name, `氏名は${NAME_MAX}文字以内で入力してください。`]);
+    if (problems.show(refused.map(([input, text]) => ({input, text})))) return;
     const problem = levels?.problem();
     if (problem) {outcome.textContent = problem; return;}
     const existing = target.value === "existing" && patients.find(row => String(row.patient_id) === patient.value);
@@ -259,10 +268,12 @@ function intakeCard(data, current) {
   const list = el("ul"), more = el("button", null, "text-button", {type: "button"});
   let shown = 0;
   const page = () => {
-    list.append(...rooms.slice(shown, shown + INTAKE_PAGE).map(room => intakeRow(room, data.patients, current)));
+    const start = shown;
+    list.append(...rooms.slice(start, start + INTAKE_PAGE).map(room => intakeRow(room, data.patients, current)));
     shown += INTAKE_PAGE;
     more.hidden = shown >= rooms.length;
     more.textContent = `さらに表示（残り ${rooms.length - shown}室）`;
+    if (start) {const next = list.children[start]; next.tabIndex = -1; next.focus();}
   };
   more.onclick = page; page();
   return card(`患者が決まっていないMCSの部屋　${rooms.length}室`, [el("p", "自動では対応付けません。新しく取得した部屋から並べています。", "hc-quiet"),
@@ -270,7 +281,8 @@ function intakeCard(data, current) {
 }
 function quietCard(quiet, current) {
   const title = `${quiet.days}日以上、投稿の記録がありません　${quiet.rooms.length}室`;
-  const nodes = [el("p", "対応が終わったとは限りません。訪問予定と患者の状況を確かめてください。", "hc-quiet")];
+  const nodes = [quiet.rooms.length ? el("p", "対応が終わったとは限りません。訪問予定と患者の状況を確かめてください。", "hc-quiet")
+    : el("p", "該当する部屋はありません。")];
   const apart = [quiet.unfetched && `未取得 ${quiet.unfetched}室`, quiet.undated && `投稿日時を確認できない部屋 ${quiet.undated}室`].filter(Boolean);
   if (apart.length) nodes.push(el("p", `${apart.join("・")}は、この一覧に含みません。`, "hc-quiet"));
   if (!quiet.rooms.length) return card(title, nodes, {wide: true});
@@ -310,7 +322,7 @@ function quietCard(quiet, current) {
     reviewField("理由（必須・記録に残ります）", reason), el("p", notifyImmediateNotice, "hc-note"), submit, outcome));
   const resetDraft = guardForm(form, "通知レベルの変更");
   const live = () => current() && form.isConnected && hc.scope === "all";
-  const lock = locked => {for (const input of form.querySelectorAll("input, select, textarea, button")) input.disabled = locked;};
+  const lock = locked => lockIntake(form, submit, locked);
   form.onsubmit = async event => {
     event.preventDefault();
     if (submit.disabled || !live()) return;
@@ -361,7 +373,7 @@ async function showLinkReview() {
       ...linkReviewForm(candidates, current, batchNow() - started));
   } else pieces.push(el("p", "氏名が一致する未連携の患者はいません。"));
   pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
-  hcMain(...[card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}), intakeCard(data, current),
-    data.quiet && quietCard(data.quiet, current)].filter(Boolean));
+  hcMain(el("div", null, "cards", ...[card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}), intakeCard(data, current),
+    data.quiet && quietCard(data.quiet, current)].filter(Boolean)));
 }
 patientSections.links = showLinkReview;
