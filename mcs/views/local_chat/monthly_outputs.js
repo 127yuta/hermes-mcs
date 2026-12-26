@@ -190,7 +190,7 @@ function monthReview(month, reload) {
           const text = buildCsv(monthlyReviewCsvRows(review, contacts.checked));
           downloadBlob(new Blob([text], {type: "text/csv;charset=utf-8"}), `monthly-review-${month}.csv`);
         };
-        heading.append(csvBtn, el("label", null, "hc-field hc-check", contacts, el("span", "CSVに連絡の記録を含める")));
+        heading.append(el("div", null, "hc-inline", el("label", null, "hc-field hc-check", contacts, el("span", "CSVに連絡の記録を含める")), csvBtn));
       }
       const tasks = review.tallies.tasks;
       const errands = tasks.done + tasks.planned + tasks.cancelled ?

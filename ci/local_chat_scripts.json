@@ -3737,6 +3737,7 @@
     "visitActionLabel",
     "visitCard",
     "visitChecks",
+    "visitContactSaved",
     "visitIdentity",
     "visitMoveWrap",
     "visitPreview",

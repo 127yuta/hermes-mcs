@@ -1320,8 +1320,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
-    host.prepend(visits.line, board.box);
-    if (contactsEnabled()) host.prepend(visitContactPanel(signal, header.read));
+    host.prepend(visits.line, board.box, ...(contactsEnabled() ? [visitContactPanel(signal, header.read)] : []));
   }
   host.prepend(staleBand());
   hcMain(host);

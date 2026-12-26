@@ -831,7 +831,10 @@ function roundCard(round, date = round.round_date) {
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
   const contact = round.visits_digest && visitContactAdder({round}, {label: "施設への連絡を記録", current: () => box.isConnected,
-    saved: () => changeScheduleDay(round.round_date)});
+    saved: () => changeScheduleDay(round.round_date), onSaved: row => {
+      contact.close();
+      return visitContactSaved({...round.visits.find(visit => visit.visit_id === row.visit_id), visit_date: round.round_date}, row);
+    }});
   // The round changes its planned visits together, so its buttons follow the visits' table.
   actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? complete : null,
     canChange("core.visit", "planned", "cancelled") ? cancel : null), kept, edit, roundAdder(round, send));
@@ -1160,10 +1163,17 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
+// The day is drawn again after a contact is saved: go back to that visit while it is still planned on this day.
+function visitContactSaved(visit, row) {
+  showNotice("訪問前の連絡を記録しました。", "done");
+  const date = visit.visit_date, stays = row.status === "planned" && row.visit_date === date;
+  return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, visit: dayVisitRef({...visit, ...row})}} : {});
+}
 function appendVisitShortcuts(parent, visit, link, start = null) {
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
   const flow = visitWork()?.dayFlow?.(visit, () => dayChartTarget(link, link.closest(".day-visits")));
-  const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date)});
+  const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
+    onSaved: row => {contact.close(); return visitContactSaved(visit, row);}});
   if (!start && !task && !chat && !flow && !contact) return;
   const tools = el("div", null, "visit-shortcuts");
   parent.append(tools);

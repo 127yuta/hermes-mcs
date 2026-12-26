@@ -279,10 +279,15 @@ function visitRunContact(row, active) {
   const reasons = hc.meta.contact_skip_reasons;
   if (!row.contact?.ask_before_done || !reasons) return null;
   const reason = field(["contact_skip", "このまま実施する理由（必須）", "select", {"": "選択してください", ...reasons}], null, "run");
-  const box = el("div", null, "", el("p", "訪問前の連絡の確定が記録されていません。", "state-note"));
+  const note = el("p", "訪問前の連絡の確定が記録されていません。", "state-note", {role: "status"});
+  const box = el("div", null, "visit-run-contact", note);
   const add = visitContactAdder({visit: row}, {fixed: true, current: active, onSaved: saved => {
     Object.assign(row, {version: saved.version, time_confirmed: saved.time_confirmed, contact: saved.contact});
-    if (saved.contact.ask_before_done) {add.close(); add.button.focus(); return;}
+    if (saved.contact.ask_before_done) {
+      note.textContent = "連絡を記録しました。訪問前の連絡の確定は記録されていません。";
+      add.close(); add.button.focus();
+      return;
+    }
     reason.remove();
     box.replaceChildren(el("p", "訪問前の連絡を記録しました。", "hc-quiet", {role: "status", tabIndex: -1}));
     box.firstElementChild.focus();
