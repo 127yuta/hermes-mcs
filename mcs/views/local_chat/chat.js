@@ -1312,6 +1312,7 @@ function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
       const again = el("button", "最新から読み直す", "text-button chat-post-limit-reset", {type: "button"});
       again.dataset.focusKey = "post-limit-reset";
       again.onclick = () => {
+        if (document.activeElement === again) chatFocusHead(cs);
         chatResetWindow(cs);
         cs.scrollTop = 0; cs.anchor = null; cs.seek = null; cs.restoreFailed = false;
         renderChatPosts(cs);

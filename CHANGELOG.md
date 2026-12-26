@@ -4374,8 +4374,8 @@
 
 #### データが更新されても同じ患者の列でキーボード操作を続けられるように修正
 
-- 「経過」と表示される場合も同じです。Escキーで詳細を閉じると、開いたボタンに戻ります。「最新から読み直す」を押して投稿を読み込んでいる間は、同じ列の見出しに戻ります。別の列を操作しているときはフォーカスを移しません。
-- 根拠: mcs/views/local_chat/app.js、mcs/views/local_chat/chat_patient.js、tests/views/local_chat_dom/suites/chat_units.js
+- 「経過」と表示される場合も同じです。詳細の中でEscキーを押すと、開いたボタンに戻ります。投稿を読み直す間など、そのボタンが使えないときは同じ列の見出しに戻ります。キーボードで「最新から読み直す」を押したときも、見出しに移ります。別の列を操作しているときはフォーカスを移しません。
+- 根拠: mcs/views/local_chat/app.js、mcs/views/local_chat/chat.js、mcs/views/local_chat/chat_patient.js、tests/views/local_chat_dom/suites/chat_defects.js、tests/views/local_chat_dom/suites/chat_units.js
 
 </details>
 
