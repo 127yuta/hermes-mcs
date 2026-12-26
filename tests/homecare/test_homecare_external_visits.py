@@ -258,7 +258,8 @@ def test_lifting_the_fixed_kinds_keeps_every_row_and_the_visit_that_refers_to_on
     path = tmp_path / "homecare.db"
     with closing(homecare_store.connect(path, before)) as db:
         import homecare_facilities as facilities
-        actor, pid = homecare_testkit.staff_and_patient(db)
+        actor = homecare_testkit.first_staff(db)["staff_id"]
+        pid = homecare_testkit.old_row(db, "patients", name="合成 患者", phone="0")
         fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成市1-1"}, actor=actor)["facility_id"]
         gone = _create(db, REGISTRY, actor, patient_id=pid, kind="helper")
         db.execute("DELETE FROM external_visits WHERE external_id=?", (gone["external_id"],))
@@ -267,10 +268,10 @@ def test_lifting_the_fixed_kinds_keeps_every_row_and_the_visit_that_refers_to_on
         _update(db, REGISTRY, actor, ended, active=0)
         call = _create(db, REGISTRY, actor, patient_id=pid, kind="house_call", start_time="13:30", end_time="14:00")
         # Without a row that refers to the table, a rebuild that breaks the reference would pass unnoticed.
-        visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.physician_joint",
-                                             "visit_date": "2026-01-10"}, actor=actor)
+        visit = homecare_testkit.old_row(db, "visits", patient_id=pid, staff_id=actor, kind="pharmacy.physician_joint",
+                                         visit_date="2026-01-10")
         episode = db.execute("INSERT INTO pharmacy_visit_episodes(visit_id,patient_id,created_at,updated_at) "
-                             "VALUES(?,?,0,0)", (visit["visit_id"], pid)).lastrowid
+                             "VALUES(?,?,0,0)", (visit, pid)).lastrowid
         db.execute("INSERT INTO pharmacy_visit_run_details VALUES(?,?,NULL,'','','','','','','',0)",
                    (episode, call["external_id"]))
         rows, shape = _state(db), contract.schema_dump(db)

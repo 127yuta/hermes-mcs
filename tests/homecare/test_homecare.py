@@ -118,7 +118,9 @@ def test_enabled_modules_have_one_configured_source():
 
 
 def test_modules_import_only_the_core():
-    """The catalog is the one place that meets the modules; the core never imports one."""
+    """The catalog is the one place that meets the modules; the core never imports one.
+
+    The manual evaluations run every module together, and gate_no_eval_import keeps them out of the running system."""
     base = Path(homecare_catalog.__file__).parent
     modules = {path.stem for path in base.glob("*/*.py")}
     core = {path.stem for path in (base / "core").glob("*.py")}
@@ -128,6 +130,8 @@ def test_modules_import_only_the_core():
             node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module]
         imported = {name.split(".")[0] for name in names} & modules  # function-level imports included
         owner = path.parent.name
+        if owner == "eval":
+            continue
         allowed = core if owner == "core" else core | {p.stem for p in path.parent.glob("*.py")}
         assert imported <= allowed, (path.name, imported - allowed)
 
@@ -1192,7 +1196,8 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None, launch_scope=None):
+    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None, launch_scope=None,
+                 homecare_registry=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]

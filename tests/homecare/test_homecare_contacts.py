@@ -505,7 +505,8 @@ def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):
         (folder / name).write_text(sql, encoding="utf-8")
     path = tmp_path / "homecare.db"
     with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])) as db:
-        actor, patient = kit.staff_and_patient(db)
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.old_row(db, "patients", name="合成 患者", phone="0")
     with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
         row = _record(db, actor, patient, None, recipient_kind="patient", recipient_id=patient)
         assert row["thread_id"] == row["contact_id"] == 1

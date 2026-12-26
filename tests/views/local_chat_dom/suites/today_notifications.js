@@ -1122,7 +1122,9 @@ async function checkPatientScope() {
     assert.deepEqual(changes, [["patients", undefined]]);
     assert.equal(run("chatSavedPosts.size"), 0);
     assert.notEqual(run("chatScopeSig()"), signature);
-    const fresh = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+    // The server reads the day again for the changed scope: only patient 2 is left, and the round stays split.
+    const fresh = run("dayBoard")("2026-06-16", {items: [visits[1]]},
+      {items: [{round_id: 12, visits: [visits[1]], partial: true, split: true, visits_digest: null}]});
     assert.doesNotMatch(content(fresh), /合成患者1/);
     assert.match(content(fresh), /合成患者2/);
     run("hc.patient = 2");

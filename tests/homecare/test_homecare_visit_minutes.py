@@ -197,7 +197,8 @@ class VisitMinutesTest(VisitMapCase):
 
     def test_only_one_staff_time_and_round_share_the_fixed_minutes(self):
         self.set_minutes(facility_fixed_minutes=10, facility_person_minutes=5)
-        fid = self.facility()
+        fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
         units = [facilities.create_unit(self.db, {"facility_id": fid, "name": name}, actor=self.actor)["unit_id"]
                  for name in ("合成1階", "合成2階")]
         people = [records.create(self.db, "patient", {"name": f"合成 入居{n}", "address": "合成住所", "phone": "000"},

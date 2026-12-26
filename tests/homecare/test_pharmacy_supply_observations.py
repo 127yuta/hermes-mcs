@@ -256,7 +256,7 @@ def test_a_prescription_without_a_start_gives_no_date(world):
 @pytest.mark.parametrize("values,field", [
     ({"days": 366}, "remaining_days"), ({"days": -1}, "remaining_days"),
     ({"days": 1.5}, "remaining_days"), ({"days": True}, "remaining_days"),
-    ({"includes_visit_day": None}, "includes_visit_day"), ({"covers": "both"}, "covers"), ({"tablets": 3}, "tablets"),
+    ({"includes_visit_day": None}, "includes_visit_day"), ({"covers": "both"}, "covers"), ({"tablets": 3}, "values"),
 ])
 def test_an_unclear_count_is_refused(world, values, field):
     db, actor, pid = world

@@ -383,8 +383,7 @@ def test_a_ledger_before_the_workflows_upgrades_with_its_rows(tmp_path):
     path = tmp_path / "homecare.db"
     with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])) as db:
         actor = records.create(db, "staff", {"name": "合成"}, actor=None, registry=REGISTRY)["staff_id"]
-        patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
-                                 registry=REGISTRY)["patient_id"]
+        patient = homecare_testkit.old_row(db, "patients", name="合成 花子", phone="0")
     with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
         assert _items(db, patient)["care.plan"]["rows"] == []
         assert _start(db, actor, patient)["version"] == 1
