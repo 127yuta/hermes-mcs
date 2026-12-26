@@ -75,12 +75,23 @@ def test_fresh_install_and_stepwise_upgrade_produce_the_same_schema(tmp_path):
     # Apply one migration per connection, core first as in production: grouping must not shape the schema.
     stepped_path = tmp_path / "stepped.db"
     core = REGISTRY.modules[0]
+    expected = set()
     for module in REGISTRY.modules:
-        total = len(homecare_store._compiled_migrations(module.migrations))
-        for count in range(1, total + 1):
-            partial, _total = _partial_module(module, count, tmp_path / f"{module.name}-{count}")
-            db = homecare_store.connect(stepped_path, [partial] if module is core else [core, partial])
-            db.close()
+        folder = tmp_path / module.name
+        folder.mkdir()
+        partial = dataclasses.replace(module, migrations=folder)
+        modules = [partial] if module is core else [core, partial]
+        for number, name, sql, digest in homecare_store._compiled_migrations(module.migrations):
+            (folder / name).write_text(sql, encoding="utf-8")
+            expected.add((module.name, number, name, digest))
+            db = homecare_store.connect(stepped_path, modules)
+            try:
+                # The next connection could silently catch up a skipped migration.
+                assert not db.in_transaction
+                rows = db.execute("SELECT module, number, name, sha256 FROM schema_migrations")
+                assert {tuple(row) for row in rows} == expected
+            finally:
+                db.close()
     stepped = homecare_store.connect(stepped_path, REGISTRY.modules)
     try:
         stepped_shape = contract.schema_dump(stepped)
