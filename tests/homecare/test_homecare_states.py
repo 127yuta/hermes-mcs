@@ -1,16 +1,19 @@
 """The declared state tables: only the listed changes are allowed, and every visit edit asks its table (#934)."""
 import itertools
+import json
 
 import pytest
 
 import homecare_catalog
 import homecare_modules
+import homecare_outputs
 import homecare_records
 import homecare_states as states
 import homecare_store
 import homecare_suggestions as suggestions
 import homecare_visits as visits
 import pharmacy_care_plans as plans
+import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as reports
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -20,6 +23,8 @@ ALLOWED = {("core.suggestion", "pending", "adopted"), ("core.suggestion", "pendi
            ("core.visit", "cancelled", "planned"), ("core.visit", "cancelled", "done"),
            ("core.document", "draft", "confirmed"), ("core.document", "draft", "discarded"),
            ("core.document", "confirmed", "correcting"), ("core.document", "correcting", "confirmed"),
+           ("core.document_adaptation", "proposed", "approved"), ("core.document_adaptation", "proposed", "dismissed"),
+           ("core.document_adaptation", "proposed", "expired"),
            ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective"),
            ("pharmacy.visit_record", "draft", "confirmed"), ("pharmacy.report", "draft", "confirmed"),
            ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft"),
@@ -42,6 +47,21 @@ def test_only_the_listed_changes_are_allowed():
                for current, target in itertools.product((*table, "unknown"), repeat=2)
                if states.allows(table, current, target)}
     assert allowed == ALLOWED
+
+
+def test_the_browser_receives_the_same_changes_and_the_one_set_of_names():
+    described = json.loads(json.dumps(REGISTRY.describe()))
+    assert {(record, current, target) for record, table in described["transitions"].items()
+            for current, targets in table.items() for target in targets} == ALLOWED
+    # Targets follow the table's own order, so the answer does not change between processes.
+    assert described["transitions"]["core.visit"] == {"planned": ["done", "cancelled"], "done": ["planned", "cancelled"],
+                                                      "cancelled": ["planned", "done"]}
+    labels = described["code_labels"]
+    assert tuple(labels["core.visit.status"]) == visits.STATUSES
+    assert labels["core.visit.status"] == homecare_outputs.STATUSES == {"planned": "予定", "done": "実施", "cancelled": "中止"}
+    assert labels["pharmacy.prescription.void_kind"] == prescriptions.VOID_KINDS
+    core_only = homecare_modules.Registry([]).describe()
+    assert set(core_only["transitions"]) == set(states.CORE) and set(core_only["code_labels"]) == {"core.visit.status"}
 
 
 def test_the_suggestion_table_names_the_states_the_screen_shows():

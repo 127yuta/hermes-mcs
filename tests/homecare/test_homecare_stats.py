@@ -63,6 +63,20 @@ def test_counts_follow_the_ledger(world):
     assert result["records"]["memo_missing"] == 1
 
 
+def test_urgent_visits_are_counted_by_declaration_not_by_spelling(world):
+    db, actor, pid = world
+    nursing = homecare_modules.Module(
+        "nursing", "合成職種", visit_kinds={"nursing.sudden_call": "合成の急な訪問", "nursing.non_emergency": "合成の訪問"},
+        urgent_kinds=("nursing.sudden_call",))
+    registry = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], nursing])
+    for kind in ("nursing.sudden_call", "nursing.non_emergency", "pharmacy.emergency_visit", "pharmacy.emergency_joint",
+                 "pharmacy.home_visit"):
+        homecare_visits.create(db, registry, {"patient_id": pid, "staff_id": actor, "kind": kind,
+                                              "visit_date": "2026-01-12", "status": "done"}, actor=actor)
+    month = homecare_stats.overview(db, registry, today="2026-01-12", now_hhmm="10:00")["visits"]["month"]
+    assert month["done"] == 5 and month["emergency_done"] == 3
+
+
 def test_task_overdue_counts_include_earlier_today_due_times(world):
     import homecare_stats
     import homecare_tasks

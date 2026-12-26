@@ -1,4 +1,5 @@
 """Ledger notices: computed on read, acknowledgement suppresses the exact key until its date or a state change."""
+import sqlite3
 import time
 
 import pytest
@@ -137,13 +138,13 @@ def test_counts_are_rule_aggregates_without_patients_and_follow_the_staff_scope(
     assert notices.counts(db, REGISTRY, TODAY, staff_id=actor) == []
 
 
-def test_a_failing_module_hook_is_named_instead_of_vanishing(db):
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, AttributeError, IndexError, OSError])
+def test_a_failing_module_hook_is_named_instead_of_vanishing(db, error):
     """#1208: a module hook that raises must surface as unavailable — never fold into zero notices."""
-    import sqlite3 as sqlite
     from types import SimpleNamespace
 
     def broken(conn, today):
-        raise sqlite.OperationalError("synthetic corruption")
+        raise error("synthetic corruption")
 
     module = SimpleNamespace(name="nursing", label="訪問看護", visit_kinds={}, notices={},
                              api=SimpleNamespace(notices=broken), importers={})
@@ -184,3 +185,12 @@ def test_a_working_module_hook_still_contributes_notices(db):
     partial = notices.listing(db, registry, TODAY)
     assert partial["items"] == listed["items"]
     assert partial["unavailable"] == [{"module": "nursing", "label": "訪問看護"}]
+
+
+def test_the_pharmacy_rules_are_listed_as_high_and_add_no_row(db):
+    _setup(db)
+    listed = notices.listing(db, REGISTRY, TODAY)
+    declared = {code: rule["priority"] for code, rule in listed["rules"].items() if code.startswith("pharmacy.")}
+    assert declared == dict.fromkeys(
+        ("pharmacy.rx_overdue", "pharmacy.runout_before_visit", "pharmacy.rx_without_visit"), "high")
+    assert {row["rule"] for row in listed["items"]} == {"core.no_next_visit"}

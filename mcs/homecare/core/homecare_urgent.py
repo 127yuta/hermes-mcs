@@ -6,11 +6,12 @@ from homecare_store import in_values
 import homecare_visits as visits
 
 
-def staffing(db, registry, day, minutes=60, *, not_before=None, kind=None):
+def staffing(db, registry, day, minutes=None, *, not_before=None, kind=None):
     """Active staff who can take an urgent visit on ``day``, earliest free window first.
 
     The proposal is a read only — it does not order anyone and records nothing. Load is the count
-    of that member's visits on the day; the pharmacy module's weekly tally stays the check of #646."""
+    of that member's visits on the day, going along included; the pharmacy module's weekly tally stays the check of #646."""
+    minutes, source = schedule.requested_minutes(db, minutes)
     windows = schedule.free_slots(db, registry, day, minutes, not_before=not_before, kind=kind)["staff"]
     free = [staff_id for staff_id, days in windows.items() if days]
     counts, names = {}, {}
@@ -18,7 +19,7 @@ def staffing(db, registry, day, minutes=60, *, not_before=None, kind=None):
         # One read each for the day's load and the names of every free member.
         marks, args = in_values(free)
         counts = {row["staff_id"]: row["c"] for row in db.execute(
-            "SELECT staff_id,COUNT(*) AS c FROM visits WHERE visit_date=? AND status!='cancelled' "
+            f"SELECT staff_id,COUNT(*) AS c FROM {visits.STAFF_VISITS} WHERE visit_date=? AND status!='cancelled' "
             f"AND staff_id IN ({marks}) GROUP BY staff_id", (day, *args))}
         names = {row["staff_id"]: row["name"] for row in db.execute(
             f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", args)}
@@ -35,5 +36,5 @@ def staffing(db, registry, day, minutes=60, *, not_before=None, kind=None):
             "visits_that_day": count,
         })
     proposals.sort(key=lambda p: (p["date"], p["free_from"] or "99:99", p["visits_that_day"]))
-    return {"day": day, "minutes": minutes, "proposals": proposals,
+    return {"day": day, "minutes": minutes, "minutes_source": source, "proposals": proposals,
             "generated_at": datetime.datetime.now(visits.SITE_TIME).isoformat(timespec="seconds")}

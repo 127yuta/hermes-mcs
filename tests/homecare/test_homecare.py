@@ -8,18 +8,16 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 import time
-import urllib.request
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_contacts
 import homecare_devices as devices
 import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
-import homecare_rounds as rounds
 import homecare_schedule as schedule
 import homecare_modules
 import homecare_outputs
@@ -120,7 +118,9 @@ def test_enabled_modules_have_one_configured_source():
 
 
 def test_modules_import_only_the_core():
-    """The catalog is the one place that meets the modules; the core never imports one."""
+    """The catalog is the one place that meets the modules; the core never imports one.
+
+    The manual evaluations run every module together, and gate_no_eval_import keeps them out of the running system."""
     base = Path(homecare_catalog.__file__).parent
     modules = {path.stem for path in base.glob("*/*.py")}
     core = {path.stem for path in (base / "core").glob("*.py")}
@@ -130,6 +130,8 @@ def test_modules_import_only_the_core():
             node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module]
         imported = {name.split(".")[0] for name in names} & modules  # function-level imports included
         owner = path.parent.name
+        if owner == "eval":
+            continue
         allowed = core if owner == "core" else core | {p.stem for p in path.parent.glob("*.py")}
         assert imported <= allowed, (path.name, imported - allowed)
 
@@ -140,7 +142,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 66), ("pharmacy", 48)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 80), ("pharmacy", 50)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -720,6 +722,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
                     "write_level": "clinical_confirm",
+                    "contact_skip_reasons": dict(homecare_contacts.SKIP_REASONS),
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS),
@@ -1193,7 +1196,8 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None, launch_scope=None):
+    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None, launch_scope=None,
+                 homecare_registry=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]
@@ -1406,6 +1410,7 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
     assert chat.FILES["patient_sheet.js"][0] == "patient_sheet.js"
+    assert chat.FILES["patient_coverages.js"][0] == "patient_coverages.js"
     assert chat.FILES["patient_register.js"][0] == "patient_register.js"
     assert chat.FILES["clinical.js"][0] == "clinical.js"
     assert chat.FILES["patient_profile.js"][0] == "patient_profile.js"
@@ -1417,6 +1422,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["organizations.js"][0] == "organizations.js"
     assert chat.FILES["relationships.js"][0] == "relationships.js"
     assert chat.FILES["patient_files.js"][0] == "patient_files.js"
+    assert chat.FILES["state_actions.js"][0] == "state_actions.js"
     assert chat.FILES["patient_visits.js"][0] == "patient_visits.js"
     assert chat.FILES["facility_residents.js"][0] == "facility_residents.js"
     assert chat.FILES["facilities.js"][0] == "facilities.js"
@@ -1440,7 +1446,7 @@ def test_register_script_is_served_and_never_builds_html():
                                                         "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
     map_script = (chat.ASSETS / "visit_map.js").read_text()
     assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "patient_sheet.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "office_calendar.js", "document_adaptations.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
@@ -1788,7 +1794,9 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
     assert sheet["recent_visits"][0]["visit_id"] == done["record"]["visit_id"]
     assert sheet["modules"]["pharmacy"]["prescriptions"][0]["lines"][0]["drug_name"] == "合成錠A"
     # 2026-11-01 with no start time: from the start of that day in Japan.
-    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800, "kind": "patient_room"}
+    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800, "kind": "patient_room",
+                            "since_visit": {"visit_id": done["record"]["visit_id"], "visit_date": "2026-11-01",
+                                            "kind": "pharmacy.home_visit", "start_time": None, "actual_start_time": None}}
     outside = homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
     assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None, "kind": None}
@@ -1822,185 +1830,6 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
             homecare_api.read(db, path, {"patient": "1"}, registry=REGISTRY, mcs_patients=scope)
 
 
-class FakeServices:
-    """Stands in for the GSI address search and openrouteservice; records what would have been sent."""
-
-    def __init__(self, places):
-        self.places, self.sent = places, []
-
-    def __call__(self, request):
-        self.sent.append(request)
-        if request.full_url.startswith(route.GEOCODE_URL):
-            address = parse_qs(urlsplit(request.full_url).query)["q"][0]
-            return [{"geometry": {"coordinates": point}} for point in self.places.get(address, [])]
-        body = json.loads(request.data)
-        depart = body["vehicles"][0]["time_window"][0]
-        # Ten minutes between stops; a window that closes before the first possible arrival cannot be met.
-        # An early arrival waits for the window to open, as openrouteservice reports with waiting_time.
-        jobs = [job for job in reversed(body["jobs"]) if job.get("time_windows", [[0, 10**6]])[0][1] >= depart + 600]
-        if not jobs:
-            return {"routes": [], "unassigned": [{"id": job["id"]} for job in body["jobs"]]}
-        return {"routes": [{"steps": [{"type": "start"}] + [
-            {"type": "job", "id": job["id"], "arrival": depart + 600 * n, "duration": 300 * n,
-             "waiting_time": max(0, job.get("time_windows", [[0]])[0][0] - depart - 600 * n)}
-            for n, job in enumerate(jobs, 1)] + [{"type": "end"}]}]}
-
-
-def test_route_filters_the_patient_scope_before_any_address_leaves(db):
-    actor = first_staff(db)["staff_id"]
-    settings = SimpleNamespace(origin="合成市1-1", key="synthetic", depart=9 * 3600)
-    fake = FakeServices({address: [[139.7, 35.6]] for address in ("合成市1-1", "合成市2-2", "合成市3-3")})
-    first = patient(db, actor, name="合成 一", address="合成市2-2")["patient_id"]
-    second = patient(db, actor, name="合成 二", address="合成市3-3")["patient_id"]
-    visit = visits.create(db, REGISTRY, visit_values(first), actor=actor)
-    visits.create(db, REGISTRY, visit_values(second), actor=actor)
-
-    def plan(scope):
-        return route.plan(db, settings, "2026-11-24", actor=actor, patient_scope=scope, fetch=fake)
-
-    with pytest.raises(ValueError, match="bad_scope"):
-        plan("unknown")
-    assert plan("mine")["stops"] == [] and fake.sent == []
-    with db:
-        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
-                   (first, actor, "pharmacy.primary_pharmacist", actor))
-    assert [stop["visit_id"] for stop in plan("mine")["stops"]] == [visit["visit_id"]]
-    assert [parse_qs(urlsplit(r.full_url).query)["q"][0] for r in fake.sent
-            if r.full_url.startswith(route.GEOCODE_URL)] == ["合成市1-1", "合成市2-2"]
-    assert len(json.loads(fake.sent[-1].data)["jobs"]) == 1
-
-
-def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(db, tmp_path):
-    me = first_staff(db)
-    settings_path = tmp_path / "route.json"
-    settings_path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1",
-                                         "depart_time": "09:00"}))
-    settings_path.chmod(0o644)
-    with pytest.raises(SystemExit, match="chmod 600"):
-        route.RouteSettings(settings_path)
-    settings_path.chmod(0o600)
-    settings = route.RouteSettings(settings_path)
-    one = patient(db, me["staff_id"], name="合成 一郎", address="合成市2-2", caution_note="秘密のメモ")
-    two = patient(db, me["staff_id"], name="合成 二郎", address="合成市3-3")
-    none = patient(db, me["staff_id"], name="合成 三郎")
-    early = patient(db, me["staff_id"], name="合成 四郎", address="合成市4-4")
-    vague = patient(db, me["staff_id"], name="合成 五郎", address="合成区")
-    ids = [visits.create(db, REGISTRY, visit_values(row["patient_id"], **extra), actor=me["staff_id"])["visit_id"]
-           for row, extra in ((one, {"start_time": "10:00"}), (two, {}), (none, {}), (early, {"start_time": "08:00"}),
-                              (vague, {}))]
-    fake = FakeServices({"合成市1-1": [[139.7, 35.6]], "合成市2-2": [[139.71, 35.61]], "合成市3-3": [[139.72, 35.62]],
-                         "合成市4-4": [[139.73, 35.63]], "合成区": [[139.74, 35.64], [135.5, 34.7]]})
-    with pytest.raises(ValueError, match="route_unavailable"):
-        route.plan(db, None, "2026-11-24", actor=me["staff_id"], fetch=fake)
-    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='route.plan'").fetchone()[0] == 0
-    result = route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fake)
-    # Sending addresses out leaves a record of who asked, for which day and how many visits — and nothing else.
-    asked = db.execute("SELECT actor_staff_id, entity_id, before_json, after_json FROM audit_events "
-                       "WHERE kind='route.plan'").fetchall()
-    assert [tuple(row) for row in asked] == [
-        (me["staff_id"], me["staff_id"], None, json.dumps({"date": "2026-11-24", "visits": 5}, sort_keys=True))]
-    assert [stop["visit_id"] for stop in result["stops"]] == [ids[1], ids[0]]
-    assert [stop["patient_id"] for stop in result["stops"]] == [two["patient_id"], one["patient_id"]]
-    assert [stop["arrival"] for stop in result["stops"]] == ["09:10", "09:45"]  # waits for the 10:00 window
-    # No address, or an address matching places far apart, is never guessed; an 08:00 booking cannot be met.
-    assert result["unlocated"] == [ids[2], ids[4]] and result["unscheduled"] == [ids[3]]
-    optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
-    assert all(set(job) <= {"id", "location", "service", "time_windows"} for job in optimised["jobs"])
-    assert [job["id"] for job in optimised["jobs"]] == [1, 2, 3]  # positions, not ledger visit IDs
-    assert [job.get("time_windows") for job in optimised["jobs"]] == [  # the day's order: 08:00, 10:00, untimed
-        [[7 * 3600 + 45 * 60, 8 * 3600 + 15 * 60]], [[9 * 3600 + 45 * 60, 10 * 3600 + 15 * 60]], None]
-    # The day's rows carry the caution note for the screen; the route still sends only addresses out.
-    assert "秘密のメモ" in [row["caution_note"] for row in visits.for_day(db, "2026-11-24")]
-    sent = " ".join(r.full_url + (r.data or b"").decode() for r in fake.sent)
-    assert "合成 一郎" not in sent and "秘密のメモ" not in sent and str(one["patient_id"]) not in sent.split("q=")[0]
-    assert {(r.full_url.startswith(route.GEOCODE_URL), r.get_header("Authorization")) for r in fake.sent} == {
-        (True, None), (False, "synthetic-key-0000")}  # the key goes to openrouteservice only, never to GSI
-    geocoded = [r for r in fake.sent if r.full_url.startswith(route.GEOCODE_URL)]
-    route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fake)
-    again = [r for r in fake.sent if r.full_url.startswith(route.GEOCODE_URL)]
-    assert len(again) - len(geocoded) == 2  # the origin and the still-ambiguous address; found places are reused
-    # A day whose every visit misses its window is a plan with no stops, not a failure.
-    late = FakeServices({**fake.places})
-    late_settings = tmp_path / "late.json"
-    late_settings.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1",
-                                         "depart_time": "12:00"}))
-    late_settings.chmod(0o600)
-    visits.update(db, REGISTRY, ids[1], {"start_time": "10:00"}, expected_version=1, actor=me["staff_id"])
-    nothing = route.plan(db, route.RouteSettings(late_settings), "2026-11-24", actor=me["staff_id"], fetch=late)
-    assert nothing["stops"] == [] and nothing["unscheduled"] == [ids[3], ids[0], ids[1]]
-    failing = lambda request: (_ for _ in ()).throw(OSError("offline"))  # noqa: E731
-    with pytest.raises(ValueError, match="route_failed"):
-        route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=failing)
-
-
-def test_route_groups_one_facility_round_into_one_stop_and_looks_up_the_building_once(db, tmp_path):
-    me = first_staff(db)
-    settings_path = tmp_path / "route.json"
-    settings_path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1",
-                                         "depart_time": "09:00"}))
-    settings_path.chmod(0o600)
-    facility = facilities.create_facility(db, {"name": "合成施設", "address": "合成市9-9"}, actor=me["staff_id"])
-    unit = facilities.create_unit(db, {"facility_id": facility["facility_id"], "name": "北棟"}, actor=me["staff_id"])
-    residents = [patient(db, me["staff_id"], name="合成 一郎"), patient(db, me["staff_id"], name="合成 二郎")]
-    for row in residents:
-        facilities.start_residency(db, {"patient_id": row["patient_id"], "facility_id": facility["facility_id"],
-                                        "unit_id": unit["unit_id"], "started_on": "2026-01-01"}, actor=me["staff_id"])
-    made = rounds.create(db, REGISTRY, {"facility_id": facility["facility_id"], "unit_id": unit["unit_id"],
-                                        "staff_id": me["staff_id"], "round_date": "2026-11-24",
-                                        "start_time": "10:00", "kind": "pharmacy.home_visit"}, actor=me["staff_id"])
-    fake = FakeServices({"合成市1-1": [[139.7, 35.6]], "合成市9-9": [[139.79, 35.69]]})
-    result = route.plan(db, route.RouteSettings(settings_path), "2026-11-24", actor=me["staff_id"], fetch=fake)
-    assert len(result["stops"]) == 1 and result["stops"][0]["visits"] == 2
-    assert result["stops"][0]["patient_name"] == "合成施設"
-    assert result["stops"][0]["visit_ids"] == [row["visit_id"] for row in made["visits"]]
-    optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
-    assert len(optimised["jobs"]) == 1 and optimised["jobs"][0]["service"] == route.SERVICE_SECONDS * 2
-    searches = [r.full_url for r in fake.sent if r.full_url.startswith(route.GEOCODE_URL)]
-    assert sum("q=" in url and parse_qs(urlsplit(url).query)["q"] == ["合成市9-9"] for url in searches) == 1
-    assert db.execute("SELECT count(*) FROM facility_locations WHERE facility_id=?",
-                      (facility["facility_id"],)).fetchone()[0] == 1
-
-
-def test_route_rejects_null_duplicate_and_malformed_route_replies(db, tmp_path):
-    me = first_staff(db)
-    path = tmp_path / "route.json"
-    path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1"}))
-    path.chmod(0o600)
-    row = patient(db, me["staff_id"], address="合成市2-2")
-    visit = visits.create(db, REGISTRY, visit_values(row["patient_id"], start_time="10:00"), actor=me["staff_id"])
-    settings = route.RouteSettings(path)
-
-    def fetch(reply):
-        def send(request):
-            if request.full_url.startswith(route.GEOCODE_URL):
-                return [{"geometry": {"coordinates": [139.7, 35.6]}}]
-            return reply
-        return send
-
-    for reply in ({"routes": None}, {"routes": [{}, {}]},
-                  {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": 34200, "waiting_time": 1800},
-                                           {"type": "job", "id": 1, "arrival": 34200, "waiting_time": 1800}]}]},
-                  {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": "34200"}]}]},
-                  {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": 34200, "waiting_time": -1}]}]},
-                  {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": -7140}]}]},
-                  {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": 93600}]}]},
-                  {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": 45000}]}]}):
-        with pytest.raises(ValueError, match="route_failed"):
-            route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fetch(reply))
-
-    empty = route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fetch({"routes": []}))
-    assert empty["stops"] == [] and empty["unscheduled"] == [visit["visit_id"]]
-    ordered = route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fetch(
-        {"routes": [{"steps": [{"type": "start"}, {"type": "job", "id": 1, "arrival": 34200, "waiting_time": 1800, "duration": 300},
-                               {"type": "end"}]}]}))
-    assert [stop["visit_id"] for stop in ordered["stops"]] == [visit["visit_id"]]
-
-
-def test_route_transport_refuses_other_hosts():
-    with pytest.raises(ValueError, match="route_failed"):
-        route._fetch(urllib.request.Request("https://example.invalid/"))
-
-
 def test_route_settings_must_be_a_json_object(tmp_path):
     path = tmp_path / "route.json"
     for text in ("[]", "not json"):
@@ -2008,54 +1837,6 @@ def test_route_settings_must_be_a_json_object(tmp_path):
         path.chmod(0o600)
         with pytest.raises(SystemExit, match="JSON object"):
             route.RouteSettings(path)
-
-
-@pytest.mark.parametrize("reply, expected", [
-    ([], None),  # no match: unlocated
-    ([{"geometry": {"coordinates": [139.7, 35.6]}}], (139.7, 35.6)),
-    ([{"geometry": {"coordinates": [10.0, 50.0]}}], None),  # outside Japan
-    # Each result lies within 300 m of the first, but the outer two are about 400 m apart.
-    ([{"geometry": {"coordinates": [139.7, 35.6]}}, {"geometry": {"coordinates": [139.7022, 35.6]}},
-      {"geometry": {"coordinates": [139.6978, 35.6]}}], None),
-])
-def test_geocode_keeps_unmatched_and_ambiguous_addresses_unlocated(reply, expected):
-    assert route.geocode("合成市1-1", fetch=lambda request: reply) == expected
-
-
-@pytest.mark.parametrize("reply", [{"unexpected": 1}, [{"geometry": {}}], [{"geometry": {"coordinates": ["a", 1]}}]])
-def test_geocode_reports_an_unusable_reply_as_a_failure(reply):
-    with pytest.raises(ValueError, match="route_failed"):
-        route.geocode("合成市1-1", fetch=lambda request: reply)
-
-
-def test_route_fails_on_malformed_steps_and_keeps_the_day_bounded(db, tmp_path):
-    me = first_staff(db)
-    path = tmp_path / "route.json"
-    path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1"}))
-    path.chmod(0o600)
-    row = patient(db, me["staff_id"], address="合成市2-2")
-    visits.create(db, REGISTRY, visit_values(row["patient_id"], start_time="23:55"), actor=me["staff_id"])
-    sent = []
-
-    def services(steps):
-        def fetch(request):
-            if request.full_url.startswith(route.GEOCODE_URL):
-                return [{"geometry": {"coordinates": [139.7, 35.6]}}]
-            sent.append(json.loads(request.data))
-            return {"routes": [{"steps": steps}]}
-        return fetch
-
-    settings = route.RouteSettings(path)
-    for steps in ({"type": "job"}, ["job"]):
-        with pytest.raises(ValueError, match="route_failed"):
-            route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=services(steps))
-    assert sent[0]["vehicles"][0]["time_window"] == [9 * 3600, 86400]
-    assert sent[0]["jobs"][0]["time_windows"] == [[23 * 3600 + 40 * 60, 86400]]
-    # A failed search is not cached as a place: the next plan asks again.
-    with pytest.raises(ValueError, match="route_failed"):
-        route.plan(db, settings, "2026-11-24", actor=me["staff_id"],
-                   fetch=lambda request: (_ for _ in ()).throw(OSError("offline")))
-    assert db.execute("SELECT COUNT(*) FROM patient_locations").fetchone()[0] == 1  # the earlier success only
 
 
 def test_an_existing_ledger_moves_to_resident_mode_after_its_administrator_adds_a_login(server):

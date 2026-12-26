@@ -11,6 +11,8 @@ import time
 
 import homecare_availability as availability
 import homecare_check_results
+import homecare_contacts
+import homecare_counting
 import homecare_facilities as facilities
 import homecare_preferences as preferences
 import homecare_records as records
@@ -18,20 +20,22 @@ import homecare_series as series
 import homecare_schedule as schedule
 import homecare_store
 import homecare_visits
+import homecare_workflows
 
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _TARGET = re.compile(r"[a-z][a-z_-]{0,31}(:[A-Za-z0-9_.-]{1,32}){1,3}")
 _PRINT = re.compile(r"([0-9a-f]{16})?")
-OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 
 
 def _load(db, start, end):
+    """The period's visits once per person: under its own staff member, then under each who goes along."""
     rows = db.execute(
         "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.created_at,v.round_id,v.planned_minutes,"
-        "p.name AS patient_name,s.name AS staff_name,r.facility_id FROM visits v JOIN patients p USING(patient_id) "
+        "v.companion,p.name AS patient_name,s.name AS staff_name,r.facility_id "
+        f"FROM {homecare_visits.STAFF_VISITS} v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT + " "
         "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "
-        "ORDER BY visit_date,start_time,visit_id", (start, end))
+        "ORDER BY visit_date,start_time,visit_id,v.companion,v.staff_id", (start, end))
     return [dict(row) for row in rows]
 
 
@@ -40,7 +44,7 @@ def _finding(out, rule, target_key, rows, detail, *, dependencies=None, legacy_k
                 "detail": detail, "dependencies": dependencies, "legacy_key": legacy_key})
 
 
-def _staff_overlaps(findings, timed):
+def _staff_overlaps(findings, timed, rules):
     """Find overlaps and return the same grouped stops for event and conference checks."""
     by_staff = {}
     for row in timed:
@@ -54,7 +58,7 @@ def _staff_overlaps(findings, timed):
         end = 0
         for day, daily in itertools.groupby(rows, key=lambda row: row["visit_date"]):
             offset = datetime.date.fromisoformat(day).toordinal() * 1440
-            for minute, finish, stop in schedule.timed_stops(daily):
+            for minute, finish, stop in schedule.timed_stops(daily, rules):
                 stops.append((minute, finish, stop))
                 if offset + minute >= end:
                     groups.append([])
@@ -161,7 +165,10 @@ def _stop_findings(db, registry, stop, findings, patient_ids, window=None, *,
     if not row:
         return
     visit_id, staff, day = row["visit_id"], row["staff_id"], row["visit_date"]
-    slot = {"visit_id": visit_id}
+    slot, target = {"visit_id": visit_id}, visit_id
+    if row["companion"]:
+        # The same visit can collide with the plans of each who goes, so theirs is a finding of its own.
+        slot["staff_id"], target = staff, f"{visit_id}:{staff}"
     if window:
         slot["stop_window"] = list(window)
         start, minutes = row["start_time"], window[1] - window[0]
@@ -177,11 +184,11 @@ def _stop_findings(db, registry, stop, findings, patient_ids, window=None, *,
         conflicts = [c for c in conflicts if c["all_day"]]
         meetings = [m for m in meetings if not (m["start_time"] and m["end_time"])]
     if conflicts:
-        _finding(findings, "staff_event_overlap", f"event:{visit_id}", stop,
+        _finding(findings, "staff_event_overlap", f"event:{target}", stop,
                  {**slot, "events": [c["event_id"] for c in conflicts], **_commitment_times(conflicts, "event_date", day)},
                  dependencies=[(c["event_id"], c["version"]) for c in conflicts])
     if meetings:
-        _finding(findings, "staff_meeting_overlap", f"meeting:{visit_id}", stop,
+        _finding(findings, "staff_meeting_overlap", f"meeting:{target}", stop,
                  {**slot, **_commitment_times(meetings, "meeting_date", day),
                   "travel": [[m["travel_before"], m["travel_after"]] for m in meetings]},
                  dependencies=[(m["meeting_id"], m["version"]) for m in meetings])
@@ -281,13 +288,54 @@ def _without_plans(db, start, end, visits, findings, patient_ids):
                      dependencies=[pid, patient["version"], *sorted(blocked)])
 
 
+def _limit_findings(registry, rows, findings):
+    """The tallies over a limit the modules declare; like the module checks, a week or month at the edge of the
+    selected period is counted within the period only."""
+    for module in registry.modules:
+        for code, rule in module.visit_limits.items():
+            if rule.limit is None:
+                continue
+            for (subject, first), counted in homecare_counting.by_period(rule, rows, module.week_first_day).items():
+                count = homecare_counting.tally(rule, counted, merge_rounds=False)
+                if count > rule.limit:
+                    _finding(findings, code.replace(".", "_"), f"{rule.period}:{subject}:{first}", counted,
+                             {f"{rule.subject}_id": subject, "period": rule.period, "from": first, "count": count,
+                              "limit": rule.limit, "unit": rule.unit, "label": rule.label},
+                             dependencies=[rule.unit, rule.limit])
+
+
+def _workflow_findings(db, registry, start, end, findings):
+    """Workflow deadlines as they stand today: listed for a period that has today or the deadline in it."""
+    today = homecare_visits.site_today()
+    for row in homecare_workflows.alerts(db, registry, today):
+        due = row["due_on"]
+        if start <= today <= end or due and start <= due <= end:
+            target = (f"workflow:{row['workflow_id']}" if row["workflow_id"]
+                      else f"workflow-missing:{row['patient_id']}:{row['kind']}:{row['period']}")
+            _finding(findings, f"workflow_{row['standing']}", target, [],
+                     {"patient_id": row["patient_id"], "patient_name": row["patient_name"], "text": row["text"]},
+                     dependencies=[row["version"], due])
+
+
+def _contact_findings(db, start, end, findings):
+    """The same visits the notice names: those whose contact deadline has passed without a confirmation."""
+    for row in homecare_contacts.overdue_visits(db, homecare_visits.site_today()):
+        if start <= row["visit_date"] <= end:
+            _finding(findings, "visit_contact", f"contact:{row['visit_id']}", [row],
+                     {"patient_id": row["patient_id"], "patient_name": row["patient_name"],
+                      "text": homecare_contacts.PENDING_TEXTS[row["contact"]["state"]]},
+                     dependencies=[row["contact"]["state"]])
+
+
 def run(db, registry, start, end, *, patient_ids=None):
     """選択期間の予定と職種別の判定を、同じ表示範囲・確認記録で照合する。"""
-    rows = _load(db, start, end)
-    visits = [row for row in rows if row["status"] == "planned"]
+    attended = _load(db, start, end)
+    booked = [row for row in attended if row["status"] == "planned"]
+    # Only the time and load of each person use the rows of those who go along. Everything else counts a visit once.
+    rows, visits = ([row for row in part if not row["companion"]] for part in (attended, booked))
     findings = []
-    timed = _staff_overlaps(findings, [row for row in visits if row["start_time"]])
-    untimed = list(_untimed_stops(visits))
+    timed = _staff_overlaps(findings, [row for row in booked if row["start_time"]], schedule.VisitRules(db))
+    untimed = list(_untimed_stops(booked))
     stop_staff = {v["staff_id"] for _, _, stop in timed for v in stop
                   if patient_ids is None or v["patient_id"] in patient_ids}
     stop_staff.update(v["staff_id"] for stop in untimed for v in stop
@@ -306,7 +354,7 @@ def run(db, registry, start, end, *, patient_ids=None):
         absences_by_patient = _prefetch_absences(db, target_patients, start, end)
         staff_availabilities = availability.all_staff(db)
         # Count across all patients' planned visits, independent of patient_ids scope.
-        planned_counts = _planned_counts(visits)
+        planned_counts = _planned_counts(booked)
         prefs_by_patient = preferences.for_patients(db, target_patients)
         for row in target_visits:
             _visit_findings(db, row, findings, absences_by_patient=absences_by_patient,
@@ -317,6 +365,9 @@ def run(db, registry, start, end, *, patient_ids=None):
         module_checks = getattr(getattr(module, "api", None), "schedule_checks", None)
         if module_checks is not None:
             findings.extend(module_checks(db, registry, start, end))
+    _limit_findings(registry, rows, findings)
+    _workflow_findings(db, registry, start, end, findings)
+    _contact_findings(db, start, end, findings)
     return homecare_check_results.report(db, start, end, rows, findings, patient_ids)
 
 

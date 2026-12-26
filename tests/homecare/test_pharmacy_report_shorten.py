@@ -42,7 +42,7 @@ def test_only_exact_sentences_and_originals_survive_held_or_dropped():
         return result
 
     assert short.candidates(materials, short.EXCERPTS.values(), ask=ask) == {
-        "guidance_excerpt": "12月3日に合成薬A錠5mgを中止していない。"}
+        "guidance_excerpt": "12月3日に合成薬A錠5mgを中止していない。", "consultation_excerpt": "合成。"}
     assert short.candidates(materials, original, ask=lambda _: pytest.fail("医師あて")) == {}
     assert result["candidates"] == {"guidance": "12月3日に合成薬A錠5mgを中止していない。"}
     assert result["held"]["consultation"]["reason"] == "ambiguous_source"

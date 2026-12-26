@@ -65,9 +65,9 @@ def test_facility_wide_external_visit_requires_all_active_residents_in_scope(wor
     db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,?,?)",
                (outside, fac_in, "2026-11-11"))
     with homecare_store.transaction(db):
-        ext_mixed = external.create_tx(db, {"facility_id": fac_mixed, "kind": "house_call",
+        ext_mixed = external.create_tx(db, REGISTRY, {"facility_id": fac_mixed, "kind": "house_call",
                                             "start_date": "2026-11-10"}, actor=actor)
-        ext_in = external.create_tx(db, {"facility_id": fac_in, "kind": "house_call",
+        ext_in = external.create_tx(db, REGISTRY, {"facility_id": fac_in, "kind": "house_call",
                                          "start_date": "2026-11-10"}, actor=actor)
     ctx = {"registry": REGISTRY, "allowed": {11, 13}, "mcs_patients": lambda: rooms}
     shared = homecare_api.read(db, "external-visits", {"patient": str(inside)}, **ctx)["items"][0]

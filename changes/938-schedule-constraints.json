@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "予定の制約の判定を1か所にまとめました",
+  "summary": "予定の提案・訪問ルート・訪問候補日で別々に書かれていた「置けない理由」と希望時間の判定を、同じ処理で行うようにしました。表示される理由・文言・時刻と、警告だけにとどめる扱いは変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "必須違反・希望との違い・判定できない点を固定コードで分けて返す homecare_constraints.py を追加しました。",
+    "台帳・地図・画面・職種には依存しません。"
+  ],
+  "refs": [
+    "#938",
+    "mcs/homecare/core/homecare_constraints.py",
+    "mcs/homecare/core/homecare_proposals.py",
+    "mcs/homecare/core/homecare_local_route.py",
+    "mcs/homecare/core/homecare_route_candidates.py",
+    "mcs/homecare/core/homecare_schedule.py"
+  ]
+}

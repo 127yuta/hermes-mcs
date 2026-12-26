@@ -8,7 +8,7 @@
 
 下書きの保存と生成（B02、`homecare-document-pipeline.md`）と、候補の検査（B03、`homecare-document-checks.md`）を前提にする。
 
-ここに書く操作と読取りを呼ぶ経路は「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）と文書の紙面（`document_paper.js`）が、読取りの応答だけで描く。患者の画面の入口（`patient_documents.js`）は、患者の概要の「作成した文書」と、薬局の確定した訪問記録の「この訪問の文書」で、その患者（訪問）の文書を並べ、選んだ1件をエディターで開く。新しく作る入口は、種別が有効で、職種が画面に開く処理（`documentKinds[種別].open`）を登録したときだけ出る。職種はこの処理を、その種別を使う設定のときだけ登録する。薬局の訪問の報告書では、登録すると旧い「報告を作る」が出なくなり、新旧の入口が並ばない。文書を開く経路と種別の宣言は職種のモジュールが足す。最初の種別は薬局の訪問の報告書（`pharmacy.visit_report`、`pharmacy-visit-report.md`）で、`pharmacy/visit-report.prepare` が開く。設定 `pharmacy.report.document_form`（既定は無効）を有効にするまで、文書は新しくできない。
+ここに書く操作と読取りを呼ぶ経路は「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）と文書の紙面（`document_paper.js`）が、読取りの応答だけで描く。患者の画面の入口（`patient_documents.js`）は、患者の概要の「作成した文書」と、薬局の確定した訪問記録の「この訪問の文書」で、その患者（訪問）の文書を並べ、選んだ1件をエディターで開く。新しく作る入口は、種別が有効で、職種が画面に開く処理（`documentKinds[種別].open`）を登録したときだけ出る。職種はこの処理を、その種別を使う設定のときだけ登録する。一覧は、訪問か期間（最初の日と最後の日）を渡して開くこともでき、その訪問・期間の文書だけを並べる。渡した対象が種別の `document_subjects` に無ければ（訪問は `encounter`、期間は `period`）、その種別の作る入口を出さない。画面は渡された期間をそのまま開く処理へ渡し、期間の正否は `validate_request` が決める。薬局の訪問の報告書では、登録すると旧い「報告を作る」が出なくなり、新旧の入口が並ばない。文書を開く経路と種別の宣言は職種のモジュールが足す。最初の種別は薬局の訪問の報告書（`pharmacy.visit_report`、`pharmacy-visit-report.md`）で、`pharmacy/visit-report.prepare` が開く。設定 `pharmacy.report.document_form`（既定は無効）を有効にするまで、文書は新しくできない。
 
 ## 保存するもの
 
@@ -16,6 +16,7 @@
 | --- | --- | --- |
 | `document_versions` | 確定版。確定のたびに1行を足す | 追記のみ（UPDATE と DELETE は trigger が拒む） |
 | `document_provisions` | 確定版を提供先へ渡した事実の記録と、その打ち消し | 追記のみ（同上） |
+| `document_feedback` | 推論の候補を人がどう扱ったかの記録。文面は持たない（`homecare-document-feedback.md`） | 追記のみ（同上） |
 | `documents.correction_reason` | 訂正の理由。訂正を始めてから次の版を確定するまで持つ | 文書の行の列 |
 
 出力の記録は台帳のほかの出力と同じ `output_events` に残す。
@@ -48,7 +49,7 @@
 
 | 操作 | 関数 | 状態の変化 | 残す記録 |
 | --- | --- | --- | --- |
-| 確定 | `confirm_tx` | `draft`→`confirmed`、`correcting`→`confirmed` | 確定版1行、監査 `document.confirm` |
+| 確定 | `confirm_tx` | `draft`→`confirmed`、`correcting`→`confirmed` | 確定版1行、候補の扱い（項目ごと）、監査 `document.confirm` |
 | 訂正を始める | `start_correction_tx` | `confirmed`→`correcting` | 監査 `document.correct` |
 | 訂正をやめる | `cancel_correction_tx` | `correcting`→`confirmed` | 監査 `document.correct_cancel` |
 | 担当者を替える | `retarget_draft_tx` | 変わらない（`draft` のまま） | 監査 `document.retarget` |
@@ -57,7 +58,7 @@
 | 提供の記録 | `provide_tx` | 変わらない | 提供の記録1行、監査 `document.provided` |
 | 提供の記録の打ち消し | `reverse_provision_tx` | 変わらない | 打ち消しの行、監査 `document.provided` |
 
-どの操作も呼出し側の transaction の中で動き、在宅台帳だけに書く。ほかの DB への書込みは伴わない。ほかの DB の内容を根拠にする読み手（部屋の投稿）は、照合のときに読むだけである。監査か出力の記録を書けなければ、その操作の書込みはすべて取り消される。
+どの操作も呼出し側の transaction の中で動き、在宅台帳だけに書く。ほかの DB への書込みは伴わない。ほかの DB の内容を根拠にする読み手（部屋の投稿）は、照合のときに読むだけである。監査・候補の扱いの記録・出力の記録のどれかを書けなければ、その操作の書込みはすべて取り消される。
 
 状態を変える4つの操作と担当者の変更は文書の行の `version` を1つ進める。出力と提供の記録は進めない。
 
@@ -106,7 +107,7 @@
 | 4 | 状態が `draft` か `correcting` か | `document_not_editable` |
 | 5 | digest が、今の下書きと見出しの表示名から計算した値と同じか | `version_conflict` |
 | 6 | 用途が今も成り立つか（患者・訪問・期間・提供先の有効と結びつき。B01 の `validate_request`） | B01 の符号（`unlinked_recipient` など） |
-| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか | 最初の問題の符号（`visit_changed`・`evidence_corrected`・`selection_changed` など） |
+| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか。生成に使った表し方が今も効いているか | 最初の問題の符号（`visit_changed`・`evidence_corrected`・`selection_changed`・`adaptation_changed` など） |
 | 8 | `rule` の値が、束縛の出力 digest と合うか。束縛の無い下書きが `rule` の値を持たないか | `invalid_binding` |
 | 9 | 下書きの値が、提供先の関係の組にある項目だけで、様式の版の型に合うか | `item_not_allowed`、`invalid_instance` |
 | 10 | 必須の項目が埋まっているか | `document_incomplete` |
@@ -117,7 +118,7 @@
 - 8 は整合の確認である。束縛は下書きと同じ行にあるので、行を書き換えられる相手への備えにはならない。`rule` の値と束縛が別々に入れ替わる誤りを見つける。
 - 7 と 8 の拒否は生成をやり直すと直る（人が書いた項目は残る）。ただし 7 の符号が `drafter_unavailable`（種別の作り手が無い）のときは、生成の開始も同じ符号で拒むので、作り手が戻るまで直らない。6 の拒否も生成をやり直しても直らない。生成の開始も同じ検証で拒むからである。台帳の側（提供先との結びつき、訪問など）が用途に合うまで確定できない。
 
-通ると、確定版を1行足す。番号は文書ごとに1から増える。文書の行は `confirmed` になり、下書きと束縛と訂正の理由を持たなくなる。
+通ると、確定版を1行足し、候補を返した生成があれば候補の扱いも記録する（`homecare-document-feedback.md`）。番号は文書ごとに1から増える。文書の行は `confirmed` になり、下書きと束縛と訂正の理由を持たなくなる。
 
 確定と生成が重なったときは、確定が先に通る。文書が `confirmed` の間に届いた生成の結果は `document_not_editable` で捨てられる（B02）。その後に訂正を始めた場合の扱いは次の節に書く。
 

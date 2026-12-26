@@ -28,7 +28,7 @@ STAFF_FIELDS = ("name", "kana", "tailscale_login", "admin", "active", "qualifica
 PATIENT_FIELDS = {
     "name": 60, "kana": 60, "birth_date": None, "sex": None, "postal_code": 8, "address": 200, "residence": 100,
     "phone": 20, "preferred_contact": None, "contact_phone": 20, "contact_note": 200, "access_note": 500,
-    "caution_note": 500, "status": None}
+    "caution_note": 500, "status": None, "care_started_on": None, "care_ended_on": None}
 CONTACTS = ("patient", "keyperson", "facility", "other")
 STATUSES = ("active", "suspended", "ended")
 # 性別は男性・女性の2つと、未登録（NULL）。未登録をどちらかに決め込まない。
@@ -127,6 +127,24 @@ def optional_positive_id(values, bad, field):
     return value
 
 
+def past_date(values, bad, field, today):
+    """``values[field]`` as the day of something that has happened: a calendar day no later than ``today``, the
+    site's day (Japan time)."""
+    value = values.get(field)
+    if not calendar_date(value) or value > today:
+        bad.append(field)
+    return value
+
+
+def require_reversible(db, table, key, row):
+    """An append-only row is reversed once, and a reversal row itself never is. ``table`` and ``key`` are fixed
+    literals at the call sites, never request input."""
+    if row["reverses"] is not None:
+        raise Conflict("not_reversible")
+    if db.execute(f"SELECT 1 FROM {table} WHERE reverses=?", (row[key],)).fetchone():
+        raise Conflict("already_reversed")
+
+
 def text_field(values, bad, field, limit, *, required=False):
     """``values[field]`` stripped, or "" with ``field`` added to ``bad`` when it is not text within ``limit``."""
     value = values.get(field, "")
@@ -185,6 +203,14 @@ def _clean_patient(values, *, awaiting_phone=False, held_birth=None):
     row["sex"] = None if sex is None or sex == "" else sex
     if row["sex"] is not None and (not isinstance(sex, str) or sex not in SEXES):
         bad.append("sex")
+    # 開始日が空の患者は、読む側が初回の実施の訪問日を示す。ここでは決め込まない。
+    for field in ("care_started_on", "care_ended_on"):
+        row[field] = None if values.get(field) in (None, "") else values[field]
+        if row[field] is not None and not calendar_date(row[field]):
+            bad.append(field)
+    if row["care_started_on"] and row["care_ended_on"] and not {"care_started_on", "care_ended_on"} & set(bad) \
+            and row["care_ended_on"] < row["care_started_on"]:
+        bad.append("care_ended_on")
     row["preferred_contact"] = values.get("preferred_contact", "patient")
     if row["preferred_contact"] not in CONTACTS:
         bad.append("preferred_contact")
@@ -485,6 +511,12 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values,
                              awaiting_phone=before.get("awaiting_phone") is True, held_birth=before["birth_date"])
         table, key = "patients", "patient_id"
+        if row["care_ended_on"] and not row["care_started_on"] and any(
+                row[field] != before[field] for field in ("care_started_on", "care_ended_on")):
+            import homecare_visits
+            first = homecare_visits.first_done_date(db, record_id)
+            if first is not None and row["care_ended_on"] < first:
+                raise InvalidFields(["care_ended_on"])
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons
             active = homecare_keypersons.active_ordered(db, record_id)
@@ -550,14 +582,14 @@ def staff_list(db):
 
 
 def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):
-    """Counts of remaining visits, open tasks, care-team roles, duties and identities before deactivation."""
+    """Counts of remaining visits (going along included), open tasks, care-team roles, duties and identities before deactivation."""
     if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
         raise ValueError("not_found")
+    from homecare_visits import STAFF_VISITS, site_today
     if today is None:
-        from homecare_visits import site_today
         today = site_today()
     upcoming_visits = db.execute(
-        "SELECT COUNT(*) FROM visits WHERE staff_id=? AND status='planned' AND visit_date>=?",
+        f"SELECT COUNT(*) FROM {STAFF_VISITS} WHERE staff_id=? AND status='planned' AND visit_date>=?",
         (staff_id, today),
     ).fetchone()[0]
     has_tasks = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenant_tasks'").fetchone()
@@ -591,16 +623,21 @@ def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):
     return summary
 
 
-DIRECTORY_FIELDS = ("patient_id", "name", "kana", "status")
+# Who a patient is: all a picker or a patient outside the launch scope ever gets.
+IDENTITY_FIELDS = ("patient_id", "name", "kana", "status")
+# The directory adds the version a screen compares with the one a visit proposal was made from.
+DIRECTORY_FIELDS = (*IDENTITY_FIELDS, "version")
 
 
-def patient_rows(db, *, query="", choices=False, patient_id=None, partial_id=False):
-    """Iterate in directory order. A picker never needs contact or clinical details."""
+def patient_rows(db, *, query="", fields=None, patient_id=None, partial_id=False):
+    """Iterate in directory order, with ``fields`` alone or the full record.
+
+    A picker never needs contact or clinical details."""
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
     if patient_id is not None and patient_id >= 2**63:
         raise ValueError("bad_request")
-    columns = ", ".join(DIRECTORY_FIELDS) if choices else "*"
+    columns = ", ".join(fields) if fields else "*"
     clause = " WHERE patient_id=?" if patient_id is not None else ""
     rows = db.execute(f"SELECT {columns} FROM patients{clause} ORDER BY status='ended', kana, name, patient_id",
                       (patient_id,) if patient_id is not None else ())

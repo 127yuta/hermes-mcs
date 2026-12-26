@@ -36,6 +36,7 @@ async function checkFacilityRounds() {
   assert.match(content(duplicate), /重複・訪問番号 1[\s\S]*重複・訪問番号 3/);
   assert.ok(!completion(run("roundCard")({...sandbox.round, visits: [{...moved.visits[0], status: "cancelled"}, sandbox.round.visits[1]]})).disabled);
   assert.match(run("roundFailure")({code: "invalid_fields", fields: ["residency_mismatch", "patient:11"]}, new Map([[11, "合成 花子"]])), /入居先.*合成 花子/);
+  assert.match(run("roundFailure")({code: "invalid_fields", fields: ["staff_companion", "patient:11"]}, new Map([[11, "合成 花子"]])), /同行.*合成 花子/);
   assert.match(run("roundDecision")(different, "round.update", {staff_id: 2, start_time: "10:00"}).controls.map(content).join(" "),
     /予定 23:30・担当 合成 旧担当/, "show the appointment being realigned");
   const overnight = {...previousAppointment, status: "done", actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
@@ -47,11 +48,11 @@ async function checkFacilityRounds() {
   assert.match(run("visitChecks")({warnings: [], leaves_round: true}, false).map(content).join(" "), /巡回から外れます/);
   assert.match(content(run("visitReviewList")([{...previousAppointment, leaves_round: true}], "復元")), /巡回から外して個別に復元/);
   // Additional residents need a reviewed kind even when the last child moved away.
-  const oldApi = sandbox.api, current = run("hc"), oldScope = current.scope;
+  const oldApi = sandbox.api, current = run("hc"), oldScope = current.scope, oldResolved = current.scopeResolved;
   current.scope = "all";
   current.meta.visit_kinds["pharmacy.delivery"] = "配薬のみ";
-  let candidatesDigest = "b".repeat(64);
-  sandbox.api = async () => ({facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: candidatesDigest,
+  let candidatesDigest = "b".repeat(64), asked;
+  sandbox.api = async (_kind, params) => (asked = {...params}, {facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: candidatesDigest,
     items: [{patient_id: 33, name: "合成 追加", absence_kind: "hospital"}]});
   try {
     for (const suggested of ["pharmacy.home_visit", null, "unavailable"]) {
@@ -94,8 +95,24 @@ async function checkFacilityRounds() {
       candidatesDigest = "b".repeat(64);
       area.remove();
     }
+    // The server lists who lives there on the round's day, and today's residents never narrow that list.
+    Object.assign(current, {scope: "unit:5", scopeResolved: {patients: [], projects: []}});
+    const added = [], area = run("roundAdder")(sandbox.round, (...args) => added.push(args));
+    document.body.append(area);
+    area.open = true;
+    await area.listeners.toggle();
+    assert.equal(asked.scope, "unit:5");
+    const form = area.querySelector("form"), [who, kind] = form.querySelectorAll("select");
+    who.selectedIndex = 1; who.value = "33"; kind.value = "pharmacy.delivery"; kind.onchange();
+    current.scope = "home";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(added.length, 0, "a choice listed under another scope is not sent");
+    current.scope = "unit:5";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(added.length, 1);
+    area.remove();
   } finally {
-    sandbox.api = oldApi; current.scope = oldScope; delete current.meta.visit_kinds["pharmacy.delivery"];
+    sandbox.api = oldApi; current.scope = oldScope; current.scopeResolved = oldResolved; delete current.meta.visit_kinds["pharmacy.delivery"];
   }
   const roundBox = run("roundCard(round)");
   assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);
@@ -321,6 +338,19 @@ async function checkSettingsHistory() {
   date.setCustomValidity = text => {problem = text;};
   date.listeners.input();
   assert.equal(problem, "");
+  // The kinds of visit are ticked by name, and kept as one value.
+  const kinds = vm.runInContext(`(() => {
+    const saved = hc.meta, meta = {type: "str", format: "visit_kinds", label: "連絡不要の種類", value: "one"};
+    hc.meta = {...saved, visit_kinds: {one: "合成の訪問", "sample.task.cash": "合成の集金", two: "合成の配達"}, manual_destinations: []};
+    try {
+      const control = settingControl("kinds", meta, false), boxes = [...control.querySelectorAll("input")];
+      const first = readSettingControl(control, meta).value;
+      if (boxes.length !== 2) throw new Error("an errand never asks for a contact, so it is not offered");
+      boxes[1].checked = true;
+      return [first, readSettingControl(control, meta).value, formatSettingValue("one,two", meta)];
+    } finally {hc.meta = saved;}
+  })()`, sandbox);
+  assert.equal(kinds.join(" / "), "one / one,two / 合成の訪問・合成の配達");
   const api = sandbox.api;
   try {
     sandbox.api = async () => ({items: [{key: "test", reason: "合成再読"}], more: false});
@@ -337,6 +367,331 @@ async function checkSettingsHistory() {
   await checkMapDownloadPolling();
   await checkMapViewport();
   await checkMapCoverageHints();
+}
+
+// ---------- The office's closed days and holidays (office_calendar.js, #1178) ----------
+async function checkOfficeCalendar() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), savedHome = {...home};
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
+  const thisYear = Number(run("siteToday()").slice(0, 4));
+  const day = {entry_id: 4, day: `${thisYear}-01-01`, kind: "holiday", name: "元日", version: 3};
+  const pages = {[thisYear]: {year: thisYear, entries: [day], revision: 3, confirmed: false, version: 0}};
+  const asked = [], posts = [], reviews = [], focused = document.activeElement;
+  const plain = value => JSON.parse(JSON.stringify(value));
+  try {
+    home.actor = 1;
+    sandbox.showNotice = () => {};
+    sandbox.api = async (path, query) => {
+      asked.push([path, query.year]);
+      return pages[query.year] || {year: Number(query.year), entries: [], revision: 0, confirmed: false, version: 0};
+    };
+    sandbox.reviewAction = async review => {reviews.push(review); return true;};
+    sandbox.hcPost = async (op, body) => {
+      posts.push(plain({op, body}));
+      return {record: {entry_id: 9, version: 1, ...body.values, year: body.year, confirmed: body.confirmed}};
+    };
+    const reader = run("officeCalendarCard")(() => true, false);
+    await settle();
+    assert.deepEqual(asked, [["hc/office-calendar", String(thisYear)]]);
+    assert.match(content(reader), /祝日　元日/);
+    assert.match(content(reader), /この年の登録は未確認です/);
+    assert.deepEqual(reader.querySelectorAll("button").map(node => node.textContent), ["前年", "翌年"], "a reader only reads");
+
+    const box = run("officeCalendarCard")(() => true, true);
+    await settle();
+    const heading = box.querySelector("h3");
+    assert.ok(button(box.querySelector(".card-head"), "＋ 日を追加"), "the add button stays beside the heading");
+    // The browser drops the focus to the page when the pressed button is disabled or removed.
+    document.activeElement = document.body;
+    button(box, "この年の登録を確認済みにする").onclick(); await settle();
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
+    assert.deepEqual(posts.pop(), {op: "office-calendar.confirm-year",
+      body: {year: thisYear, confirmed: true, expected_version: 0, expected_revision: 3}});
+    assert.match(content(box), /祝日　元日/, "the list is read again after a write");
+    button(box, "削除").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "office-calendar.remove", body: {day: day.day, expected_version: 3}});
+    assert.equal(reviews.length, 2);
+
+    button(box, "＋ 日を追加").onclick();
+    const form = box.querySelector("form"), field = name => form.querySelector(`[name="${name}"]`);
+    field("day").value = day.day;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 0, "a registered day is not sent again");
+    assert.match(content(form), /この日は登録済みです/);
+    field("day").value = `${thisYear + 1}-01-02`; field("kind").value = "closed"; field("name").value = "年始休み";
+    document.activeElement = document.body;
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(document.activeElement, heading);
+    assert.deepEqual(posts.pop(), {op: "office-calendar.save", body: {expected_version: 0,
+      values: {day: `${thisYear + 1}-01-02`, kind: "closed", name: "年始休み"}}});
+    assert.equal(asked.at(-1)[1], String(thisYear + 1), "the saved day's year is shown");
+    assert.match(content(box), /土日だけを休みとして数えます。祝日は登録されていません。/);
+
+    for (const [last, stopped, open] of [["9999-12-31", "翌年", "前年"], ["0001-01-01", "前年", "翌年"]]) {
+      button(box, "＋ 日を追加").onclick();
+      const edge = box.querySelector("form");
+      edge.querySelector('[name="day"]').value = last;
+      await edge.onsubmit({preventDefault() {}}); await settle();
+      assert.equal(asked.at(-1)[1], last.slice(0, 4));
+      assert.equal(button(box, stopped).disabled, true, "no step leaves the years the server reads");
+      assert.equal(button(box, open).disabled, false);
+    }
+    button(box, "＋ 日を追加").onclick();
+    const back = box.querySelector("form");
+    back.querySelector('[name="day"]').value = `${thisYear + 1}-01-03`;
+    await back.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(button(box, "前年").disabled, false);
+
+    pages[thisYear] = {year: thisYear, entries: [], revision: 5, confirmed: true, version: 1};
+    // Safari leaves the focus on the page when a button is clicked.
+    document.activeElement = document.body;
+    button(box, "前年").onclick(); await settle();
+    assert.equal(document.activeElement, document.body, "changing the year does not move the focus");
+    assert.match(content(box), /この年の登録は確認済みです。登録した日はありません。/);
+    assert.ok(button(box, "確認済みを取り消す"));
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    button(box, "翌年").onclick(); await settle();
+    assert.match(content(box), /休業日・祝日を読み込めませんでした/);
+    assert.doesNotMatch(content(box), /祝日は登録されていません/, "a failed read is not an empty year");
+  } finally {
+    Object.assign(sandbox, previous);
+    document.activeElement = focused;
+    Object.assign(home, savedHome);
+  }
+}
+
+// ---------- Proposed ways of writing documents (document_adaptations.js, #1113) ----------
+async function checkDocumentAdaptations() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), savedHome = {...home};
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
+  const open = {proposal_id: 7, version: 2, status: "proposed", patient_count: 3, evidence_count: 4, expires_at: 1790000000,
+    scope_label: "合成 職員", document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体"};
+  let page = {available: true, collecting: true, applying: false, rules: [],
+    items: [open, {...open, proposal_id: 8, status: "approved", applicable: true, conflict: false, rule_version: 0}]};
+  const asked = [], posts = [], reviews = [], notices = [], focused = document.activeElement;
+  const names = box => box.querySelectorAll("button").map(node => node.textContent);
+  try {
+    Object.assign(home, {actor: 1, resident: true, officeWide: true});
+    sandbox.showNotice = text => {notices.push(text);};
+    sandbox.api = async (path, query) => {asked.push([path, query.actor]); return page;};
+    sandbox.reviewAction = async review => {reviews.push(review); return "合成の理由";};
+    sandbox.hcPost = async (op, body) => {
+      posts.push(JSON.parse(JSON.stringify({op, body})));
+      return op.endsWith("collect") ? {created: 0} :
+        /\.(apply|stop|rollback)$/.test(op) ?
+          {record: {rule_id: 30, rule_version: body.expected_version + 1, applied: !op.endsWith("stop")}} :
+        {record: {proposal_id: body.id, status: op.endsWith("approve") ? "approved" : "dismissed", version: 3}};
+    };
+    // The settings screen builds the card, and so starts its first read, before the card joins the page.
+    document.activeElement = document.body;
+    connectByParent = true;
+    const box = run("documentAdaptationsCard")(() => true, true);
+    connectByParent = false;
+    assert.equal(box.isConnected, false);
+    assert.equal(document.activeElement, document.body, "the first read does not take the focus");
+    run("el")("div").append(box);
+    assert.equal(box.hidden, true, "nothing is shown before the office is known to have a declared way of writing");
+    await settle();
+    assert.equal(box.hidden, false);
+    const heading = box.querySelector("h3");
+    // The browser drops the focus to the page when the pressed button is disabled or removed.
+    const body = () => box.querySelector(".hc-section-body");
+    const press = async name => {document.activeElement = document.body; button(box, name).onclick(); await settle();};
+    assert.deepEqual(asked, [["hc/document-adaptations", 1]]);
+    assert.match(content(box), /文末: 敬体[\s\S]*標準は常体　患者3人・修正4件/);
+    assert.deepEqual(names(box), ["承認する", "見送る", "候補を集める"], "an approved proposal cannot be applied while applying is off");
+    await press("承認する");
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.approve", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
+    assert.match(reviews[0].description, /続けて「適用する」を押します/);
+    await press("見送る");
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.dismiss", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
+    await press("候補を集める");
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.collect", body: {}});
+    assert.equal(notices.at(-1), "新しい候補はありません。");
+    assert.match(content(body()), /新しい候補はありません。/, "the section says it too, not only the top of the page");
+    // While the answer is awaited the button keeps the focus and refuses a second press.
+    const post = sandbox.hcPost, waiting = [], elsewhere = document.createElement("input");
+    sandbox.hcPost = () => new Promise((resolve, reject) => waiting.push({resolve, reject}));
+    const start = button(box, "候補を集める");
+    document.activeElement = document.body;
+    start.onclick(); start.onclick();
+    assert.equal(waiting.length, 1);
+    assert.ok(!start.disabled && document.activeElement === start, "a natively disabled button would drop the focus");
+    waiting[0].resolve({created: 2}); await settle();
+    assert.equal(document.activeElement, heading);
+    assert.match(content(body()), /候補を2件追加しました。/);
+    const again = button(box, "候補を集める");
+    again.onclick();
+    document.activeElement = elsewhere;
+    waiting[1].reject(new Error("合成の失敗")); await settle();
+    assert.match(content(body()), /合成の失敗/);
+    assert.equal(document.activeElement, elsewhere, "a reader who moved on is left alone");
+    assert.equal(again.getAttribute("aria-disabled"), null, "it can be pressed again");
+    sandbox.hcPost = post;
+    assert.equal(reviews.length, 2, "collecting asks for no confirmation");
+
+    // Applying is a separate operation, and a rule in effect can be stopped or replaced by its earlier value.
+    const rule = {rule_id: 20, rule_version: 3, expires_at: 1790000000, state: "applied", scope_label: "合成 職員",
+      document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体", earlier_label: "合成の書き方"};
+    page = {...page, applying: true, rules: [rule, {...rule, rule_id: 21, state: "conflict", earlier_label: null},
+      {...rule, rule_id: 22, state: "stopped", value_label: null, expires_at: null, earlier_label: null},
+      {...rule, rule_id: 23, state: "unavailable", label: "今は使えない表し方", value_label: null, default_label: null,
+        earlier_label: null}],
+      items: [page.items[1], {...page.items[1], proposal_id: 9, applicable: false, conflict: true}]};
+    const ruled = run("documentAdaptationsCard")(() => true, true);
+    run("el")("div").append(ruled);
+    await settle();
+    assert.deepEqual(names(ruled), ["停止する", "前の版へ戻す", "停止する", "停止する", "適用する", "候補を集める"]);
+    assert.match(content(ruled), /適用中[\s\S]*ほかの範囲と値が違うため[\s\S]*標準（常体）[\s\S]*今は使えない表し方: 今は使えない値[\s\S]*不要なら停止してください[\s\S]*同じ範囲に、違う値の承認があります/);
+    button(ruled, "適用する").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.apply", body: {id: 8, expected_version: 0, reason: "合成の理由"}});
+    button(ruled, "停止する").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.stop", body: {id: 20, expected_version: 3, reason: "合成の理由"}});
+    assert.match(reviews.at(-1).description, /確定した文書は変わりません/);
+    button(ruled, "前の版へ戻す").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.rollback", body: {id: 20, expected_version: 3, reason: "合成の理由"}});
+    page = {...page, applying: false};
+    const paused = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.deepEqual(names(paused), ["停止する", "停止する", "停止する", "候補を集める"], "only stopping stays while applying is off");
+    assert.match(content(paused), /いまは標準の表し方で作っています/);
+    page = {...page, applying: true};
+
+    home.resident = false;
+    const reader = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.deepEqual(names(reader), [], "a launch without a sign-in only reads");
+    home.resident = true;
+    page = {available: true, collecting: false, applying: false, rules: [], items: []};
+    const off = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.match(content(off), /候補はありません[\s\S]*有効にします/);
+    assert.deepEqual(names(off), []);
+    page = {available: false, collecting: false, applying: false, rules: [], items: []};
+    const none = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.equal(none.hidden, true);
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    const failed = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.equal(failed.hidden, false);
+    assert.match(content(failed), /読み込めませんでした/);
+    assert.doesNotMatch(content(failed), /候補はありません/, "a failed read is not an empty list");
+    button(failed, "もう一度読み込む").onclick(); await settle();
+    assert.equal(document.activeElement, failed.querySelector("h3"), "a reader on the replaced button continues at the heading");
+    const count = asked.length;
+    assert.equal(run("documentAdaptationsCard")(() => true, false).hidden, true);
+    assert.equal(asked.length, count, "only an administrator asks");
+  } finally {
+    connectByParent = false;
+    Object.assign(sandbox, previous);
+    document.activeElement = focused;
+    Object.assign(home, savedHome);
+  }
+}
+
+// ---------- The facility's one sheet (facility_sheet.js, #1184) ----------
+async function checkFacilitySheet() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const focused = document.activeElement;
+  const item = values => ({label: "合成の変更点", value: "合成錠A 1錠 → 2錠", started_on: "2026-12-15", caution: "", basis: [], ...values});
+  const row = (patient_id, display_name, modules) => ({patient_id, display_name, unit_id: 5, room_label: "201", round_order: 1, modules});
+  const page = {day: "2026-12-20", facility: {facility_id: 2, name: "見本ホーム"}, unit_id: null, outside: 1,
+    modules: [{module: "first", label: "合成職種A"}, {module: "second", label: "合成職種B"}], unavailable: [], items: [
+      row(11, "合成 花子（201・ゴウセイ ハナコ）", {first: [item()], second: [item({value: "合成職種Bの項目", started_on: null})]}),
+      row(12, "見本 太郎", {first: [item({value: "比べられません。", started_on: null, caution: "確かめてください。"})]})]};
+  sandbox.sheetFacility = {facility_id: 2, name: "見本ホーム", units: [{unit_id: 5, name: "北棟", active: 1}, {unit_id: 9, name: "旧棟", active: 0}]};
+  sandbox.sheetOpened = [];
+  const asked = [];
+  let answer = page;
+  try {
+    home.scope = "all";
+    sandbox.api = async (path, query) => {asked.push([path, {...query}]); if (answer instanceof Error) throw answer; return answer;};
+    const box = run("facilitySheet(sheetFacility, id => sheetOpened.push(id))");
+    await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: run("siteToday()")}]);
+    const text = content(box);
+    assert.match(text, /入居者 2人[\s\S]*MCS表示範囲外　1人/);
+    assert.match(text, /合成 花子（201・ゴウセイ ハナコ）[\s\S]*北棟　201[\s\S]*合成職種A[\s\S]*合成錠A 1錠 → 2錠[\s\S]*開始日 2026年12月15日[\s\S]*合成職種B[\s\S]*合成職種Bの項目/);
+    assert.match(text, /見本 太郎[\s\S]*比べられません。[\s\S]*確かめてください。[\s\S]*合成職種B[\s\S]*項目はありません。/);
+    box.querySelectorAll(".resident-name")[1].onclick();
+    assert.deepEqual([...sandbox.sheetOpened], [12]);
+
+    const day = box.querySelector('[name="day"]'), unit = box.querySelector('[name="unit"]');
+    assert.deepEqual(unit.options.map(option => option.textContent), ["すべてのユニット", "北棟"], "an ended unit is not offered");
+    // A module that could not be read is named at the top and beside each resident, never as an absence of items.
+    answer = {...page, modules: [page.modules[0]], unavailable: [page.modules[1]]};
+    day.value = "2026-12-21"; unit.value = "5"; day.onchange(); await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: "2026-12-21", unit: "5"}]);
+    assert.match(content(box), /合成職種Bの項目を読み込めませんでした。/);
+    assert.match(content(box).split("見本 太郎")[1], /合成職種Bの項目は読み込めませんでした。/);
+    assert.doesNotMatch(content(box), /項目はありません/);
+
+    answer = new Error("合成の失敗");
+    unit.onchange(); await settle();
+    assert.match(content(box), /申し送り項目を読み込めませんでした。/);
+    assert.doesNotMatch(content(box), /入居者 \d+人/);
+    // The retry's button goes with the failure; the focus stays where the residents are now listed.
+    const list = box.querySelector(".read-problem").parentNode;
+    sandbox.api = async () => {document.activeElement = document.body; return page;};
+    await button(list, "もう一度読み込む").onclick();
+    assert.match(content(list), /入居者 2人/);
+    assert.equal(document.activeElement, list);
+    // Back from a chart after the unit shown before has ended.
+    sandbox.api = async (path, query) => {asked.push([path, {...query}]); return page;};
+    sandbox.sheetLeft = {day: "2026-12-20", unit: "9"};
+    const back = run("facilitySheet(sheetFacility, () => {}, sheetLeft)");
+    await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: "2026-12-20"}]);
+    assert.notEqual(back.querySelector('[name="unit"]').value, "9", "the choice never goes blank");
+    const before = asked.length;
+    day.value = ""; day.onchange(); await settle();
+    assert.equal(asked.length, before, "no day, no read");
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(home, savedHome);
+    delete sandbox.sheetFacility; delete sandbox.sheetOpened; delete sandbox.sheetLeft;
+    document.activeElement = focused;
+  }
+}
+
+// ---------- The facility's windows above the tabs (facilities.js facilityWindows, #593) ----------
+async function checkFacilityWindows() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const contact = (contact_id, role, time_band, phone) => ({contact_id, role, time_band, phone, name: "", note: ""});
+  const place = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 0, absent: 0, units: [], residencies: []};
+  const strip = contacts => {
+    sandbox.windowFacility = {...place, contacts};
+    return run('facilityCard(windowFacility, [], "info")');
+  };
+  try {
+    home.scope = "all";
+    sandbox.api = async () => ({items: []});
+    const empty = strip([]);
+    assert.match(content(empty.querySelector(".facility-windows")), /窓口の登録がありません/);
+    const card = strip([contact(1, "看護の窓口", "日中", "03-0000-0001"), contact(2, "夜間の窓口", "", "内線 2"),
+      contact(3, "事務", "平日", "03-0000-0003"), contact(4, "相談員", "", "03-0000-0004")]);
+    const box = card.querySelector(".facility-windows"), text = content(box);
+    assert.match(text, /看護の窓口　日中[\s\S]*03-0000-0001[\s\S]*夜間の窓口[\s\S]*内線 2[\s\S]*事務　平日/);
+    assert.doesNotMatch(text, /相談員|窓口の登録がありません/);
+    assert.deepEqual(box.querySelectorAll(".tel").map(node => node.href), ["tel:0300000001", "tel:0300000003"]);
+    await button(box, "連絡先を開く（ほか1件）").onclick();
+    assert.match(content(card.querySelector(".facility-contacts")), /相談員/);
+    assert.equal(button(card, "連絡先").getAttribute("aria-pressed"), "true");
+    // A facility no longer used has no 連絡先 tab to lead to.
+    sandbox.windowFacility = {...place, active: 0, contacts: []};
+    assert.equal(run('facilityCard(windowFacility, [], "info")').querySelector(".facility-windows"), null);
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(home, savedHome);
+    delete sandbox.windowFacility;
+    run("hc.facilityView = null");
+  }
 }
 
 async function checkMapViewport() {
@@ -622,6 +977,17 @@ async function checkOfficeReloads() {
       lat: {...broken, label: "緯度", type: "number", nullable: true, default: null},
       restricted: {...broken, label: "制限", type: "str", default: "", resident_required: true},
     }} : {items: [], more: false};
+    const known = run("hc.meta").modules, declared = {type: "int", value: 1, version: 1};
+    run("hc.meta").modules = [{name: "core", label: "共通"}, {name: "pharmacy", label: "薬局"}, {name: "nursing", label: "合成職種"}];
+    const readSettings = sandbox.api;
+    sandbox.api = async kind => kind === "hc/settings" ? {settings: Object.fromEntries(["core", "pharmacy", "nursing", "unlisted"]
+      .map(module => [`${module}.key`, {...declared, label: "合成設定", module}]))} : {items: [], more: false};
+    await run("showOfficeSettings()");
+    const headings = content(home.page.querySelector(".settings-form"));
+    for (const heading of ["共通設定", "薬局設定", "合成職種設定", "その他の設定"]) assert.ok(headings.includes(heading), heading);
+    assert.doesNotMatch(headings, /unlisted|nursing/, "an internal module name is never shown");
+    run("hc.meta").modules = known;
+    sandbox.api = readSettings;
     let approved;
     sandbox.reviewAction = async review => {approved = review.fields; return false;};
     await run("showOfficeSettings()");
@@ -882,6 +1248,11 @@ async function checkFacilityBoard() {
   assert.equal(round.textContent, `次の施設訪問　${run('dayLabel("2026-11-20")')} 10:00　北棟`);
   round.onclick();
   assert.deepEqual(moves.pop(), ["visits", {date: "2026-11-20"}]);
+  // From 申し送り項目 the way back names that panel and keeps its day and unit.
+  run('openFacilityResident(facility, 11, "", {day: "2026-11-19", unit: "5"})');
+  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
+  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームの申し送り項目へ戻る");
+  assert.equal(run("JSON.stringify(hc.facilityView.back.sheet)"), JSON.stringify({day: "2026-11-19", unit: "5"}));
   sandbox.setScreen = savedSetScreen;
   sandbox.boardData.snapshot = {generation_id: "g", generated_at: 1793664600};
   assert.match(content(run("facilityBoardView(boardData)").querySelector(".board-tools")), new RegExp(`MCS集計 ${run("postTime(1793664600)")}時点`));
@@ -1011,6 +1382,63 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  // Back to 申し送り項目: its day, unit, scroll and focus return with the first read, and with that read only.
+  {
+    const before = sandbox.api, asked = [], left = {day: "2026-11-19", unit: "5"};
+    const sheetPage = {day: left.day, facility: {facility_id: 2, name: "見本ホーム"}, unit_id: 5, outside: 0,
+      modules: [{module: "first", label: "合成職種A"}], unavailable: [], items: [11, 12].map(patient_id => (
+        {patient_id, display_name: `合成 ${patient_id}`, unit_id: 5, room_label: "201", round_order: 1, modules: {}}))};
+    let answers;
+    sandbox.api = async (kind, values) => {
+      if (kind !== "hc/facility-sheet") return before(kind, values);
+      asked.push({...values});
+      return answers.shift()();
+    };
+    const comeBack = async (...reads) => {
+      answers = reads; asked.length = 0; document.activeElement = null;
+      sandbox.sheetLeft = left;
+      run('hc.facilityView = {id: 2, panel: "sheet", board: null, returning: false, back: {facility_id: 2, patient_id: 12, scroll: 360, sheet: sheetLeft}}');
+      run('hc.facilityReturn = {facility_id: 2, name: "見本ホームの申し送り項目", patient_id: 12, request: state.patientRequest}');
+      sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
+      await run("facilityReturnAction(12)")[0].onclick();
+      sandbox.setScreen = realSetScreen;
+      await tick();
+      return page.querySelector(".facility-sheet");
+    };
+    const ready = () => sheetPage;
+    let sheet = await comeBack(ready);
+    assert.deepEqual(asked, [{facility: 2, ...left}]);
+    assert.equal(sheet.querySelector('[name="day"]').value, left.day);
+    assert.equal(sheet.querySelector('[name="unit"]').value, left.unit);
+    assert.equal(run("scroller().scrollTop"), 360);
+    const resident = sheet.querySelectorAll(".resident-name")[1];
+    assert.equal(resident.dataset.patientId, "12");
+    assert.equal(document.activeElement, resident);
+    // The first read fails: the retry lists the same day and unit, without jumping to the old place.
+    sheet = await comeBack(() => {throw new Error("合成の失敗");}, ready);
+    assert.match(content(sheet), /申し送り項目を読み込めませんでした/);
+    sheet.querySelectorAll("button").at(-1).onclick();
+    await tick();
+    assert.deepEqual(asked, [{facility: 2, ...left}, {facility: 2, ...left}]);
+    assert.match(content(sheet), /入居者 2人/);
+    assert.equal(run("scroller().scrollTop"), 0);
+    assert.ok(!sheet.querySelectorAll(".resident-name").includes(document.activeElement));
+    // Another day is chosen before the first read answers: neither answer moves the reader.
+    let finish;
+    sheet = await comeBack(() => new Promise(resolve => {finish = resolve;}), ready);
+    const day = sheet.querySelector('[name="day"]');
+    day.value = "2026-11-20"; day.onchange();
+    await tick();
+    finish(sheetPage);
+    await tick();
+    assert.equal(asked.at(-1).day, "2026-11-20");
+    assert.match(content(sheet), /入居者 2人/);
+    assert.equal(run("scroller().scrollTop"), 0);
+    assert.equal(document.activeElement, null);
+    sandbox.api = before;
+    delete sandbox.sheetLeft;
+    run('hc.facilityView = null; hc.facilityReturn = null');
+  }
   // A scope-bound read may still be pending when the actor changes, including A -> B -> A.
   {
     const before = sandbox.api, reads = [], late = [];
@@ -1289,4 +1717,8 @@ module.exports = [
   direct(checkRoundActualTimes),
   direct(checkFacilityBoard),
   direct(checkSettingsHistory),
+  direct(checkOfficeCalendar),
+  direct(checkDocumentAdaptations),
+  direct(checkFacilitySheet),
+  direct(checkFacilityWindows),
 ];

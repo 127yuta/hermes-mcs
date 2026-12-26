@@ -12,6 +12,8 @@ import homecare_absences as absences
 import homecare_api
 import homecare_catalog
 import homecare_carryovers
+import homecare_communications as communications
+import homecare_contacts as contacts
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_documents as documents
@@ -20,10 +22,12 @@ import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
 import homecare_organizations as organizations
+import homecare_received_documents as received
 import homecare_records as records
 import homecare_series as series
 import homecare_store
 import homecare_visits as visits
+import homecare_workflows as workflows
 import pharmacy_api
 import pharmacy_care_plans as care_plans
 import pharmacy_cooperation as cooperation
@@ -33,13 +37,23 @@ import pharmacy_episodes as episodes
 import pharmacy_records_reports as records_reports
 from homecare_document_context import ContextRequest, Recipient
 from homecare_document_contract import Field, Schema
-from homecare_modules import Module, Registry
+from homecare_modules import Module, ReceivedKind, RecordRetention, Registry, Workflow
 from rx_testkit import historical
 
 # The document reads belong to the core, so the letter they answer with is a synthetic module's.
 LETTER = Schema("nursing.letter", 1, "manual", (Field("memo", "multiline"),), audiences={"physician": ("memo",)})
+# So is a record with a keeping period. Its reader ignores the patient it is asked for: the core must drop the others.
+KEPT = RecordRetention("合成の記録", "nursing.keep_years", lambda db, _patients: [
+    {"record_id": row["patient_id"], "patient_id": row["patient_id"], "completed_on": "2020-01-01"}
+    for row in db.execute("SELECT patient_id FROM patients")])
+STEPS = Workflow("合成の工程", {"open": "予定", "closed": "終わり"}, {"open": frozenset({"closed"}), "closed": frozenset()},
+                 "open")
 REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
-                     Module("nursing", "合成職種", documents=(LETTER,))])
+                     Module("nursing", "合成職種", documents=(LETTER,), record_retention={"nursing.record": KEPT},
+                            workflows={"nursing.steps": STEPS},
+                            received_kinds={"nursing.copy": ReceivedKind("合成の写し")},
+                            settings={"nursing.keep_years": {"label": "合成の保存期間（年）", "type": "int", "default": 2,
+                                                             "nullable": True, "min": 1, "max": 100}})])
 TODAY = time.strftime("%Y-%m-%d", time.localtime())
 MARK, MARK_ID = "範囲外目印", 987654321
 SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "to": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
@@ -99,9 +113,12 @@ def _seed_letter(db, actor, patient_id, organization, text):
         letter = lifecycle.start_correction_tx(db, REGISTRY, key, text, expected_version=letter["version"], actor=actor)
         letter = lifecycle.confirm_tx(db, REGISTRY, key, expected_version=letter["version"],
                                       expected_digest=letter["digest"], actor=actor)
-        delivery.provide_tx(db, REGISTRY, key, letter["confirmed_version"],
-                            {"method": "fax", "provided_on": TODAY, "note": text}, expected_version=letter["version"],
-                            actor=actor)
+        provided = delivery.provide_tx(db, REGISTRY, key, letter["confirmed_version"],
+                                       {"method": "fax", "provided_on": TODAY, "note": text},
+                                       expected_version=letter["version"], actor=actor)
+        communications.confirm_tx(db, REGISTRY, "provision", provided["provision_id"],
+                                  {"confirmed_by": text, "confirmed_on": TODAY},
+                                  expected={"version": letter["confirmed_version"], "digest": letter["digest"]}, actor=actor)
     return key
 
 
@@ -156,11 +173,19 @@ def _seed(db, actor, patient_id, facility_id, text):
     cooperation.save_enrollment(db, {"patient_id": patient_id, "status": "active", "note": text}, actor=actor)
     cooperation.save_profile(db, {"patient_id": patient_id, "allergy_side_effect": text}, actor=actor)
     with homecare_store.transaction(db):
+        workflows.start_tx(db, REGISTRY, patient_id, {"kind": "nursing.steps", "reason": text}, expected_round=0,
+                           actor=actor)
+        contacts.record_tx(db, REGISTRY, patient_id, {
+            "purpose": "core.other", "recipient_kind": "patient", "recipient_id": patient_id, "channel": "phone",
+            "direction": "out", "result": "absent", "contacted_at": "2026-01-05T09:00", "memo": text}, actor=actor)
         organizations.link_tx(db, {"patient_id": patient_id, "organization_id": organization,
                                    "relation": "physician", "started_on": TODAY, "note": text}, actor=actor)
+        received.record_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "nursing.copy", "received_on": TODAY,
+                                          "organization_id": organization, "document_version": text, "note": text},
+                           actor=actor)
         meetings.create_tx(db, REGISTRY, patient_id, {"meeting_date": TODAY, "kind": "core.discharge_conference",
                                                       "staff_ids": [actor], "note": text}, actor=actor)
-        outside_visit = external.create_tx(db, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
+        outside_visit = external.create_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
                                                 "note": text}, actor=actor)["external_id"]
         count_exceptions.create_tx(db, patient_id, {"started_on": TODAY, "note": text}, actor=actor)
         record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": text},
@@ -174,7 +199,7 @@ def _seed(db, actor, patient_id, facility_id, text):
     recording = _seed_transcript(db, actor, patient_id, visit, text)
     return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order,
-            "audio": recording}
+            "audio": recording, "facility": facility_id}
 
 
 @pytest.fixture
@@ -211,6 +236,10 @@ def _named(route, ids):
     if route in ("transcript", "transcript-segments", "audio-clip"):
         return {"patient": str(ids["patient"]), "visit": str(ids["visit"]), "audio": str(ids["audio"]), "version": "1",
                 "segment": "0"} if route != "transcript" else {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
+    if route == "recipient-communications":
+        return {"recipient_type": "facility", "recipient_id": str(ids["facility"])}
+    if route == "facility-sheet":
+        return {"facility": str(ids["facility"]), "day": TODAY}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -242,6 +271,15 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
               for how, params in (("in-scope patient", _named(route, inside)), ("no patient", SHARED), ("bare", {}))
               if _marked(_ask(db, route, params, {11}))}
     assert leaked == set()
+
+
+def test_the_facility_sheet_only_counts_the_resident_outside_the_launch(world):
+    """The control for the probe above: the sheet really answers, and the mark is there without the restriction."""
+    db, inside, _outside = world
+    params = _named("facility-sheet", inside)
+    answer = json.loads(_ask(db, "facility-sheet", params, {11}))
+    assert [row["patient_id"] for row in answer["items"]] == [inside["patient"]] and answer["outside"] == 1
+    assert _marked(_ask(db, "facility-sheet", params, None))
 
 
 def test_document_suggestion_run_cannot_be_polled_for_an_outside_patient(world):

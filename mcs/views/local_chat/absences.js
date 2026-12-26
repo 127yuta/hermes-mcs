@@ -6,6 +6,8 @@ const ABSENCE_FIELDS = [
   ["kind", "種類（必須）", "select", {"": "選択してください", ...ABSENCE_KINDS}],
   ["started_on", "開始日（必須）", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ（200文字まで）", "textarea"],
 ];
+// Shown after a stay ends and after a new resident is registered: what the change itself does not settle.
+const AFTER_RETURN = "確かめること：持参薬、処方の変更、次の訪問の予定。";
 const BATCH_SKIPS = {changed_after_batch: "取り消し後に変更済み、または復元済みです", already_done: "実施済みです",
   round_not_planned: "巡回が実施済みか取り消し済みです",
   restore_staff_unavailable: "元の担当者が在籍していません",
@@ -38,7 +40,7 @@ function endAbsence(patient, row) {
       description: "この日までを不在として記録します。取り消した訪問予定は自動では元に戻りません。",
       controls: [day.node], collect: () => day.input.value, accept: "最終日を記録",
     },
-    saved: `${ABSENCE_KINDS[row.kind]}の最終日を記録しました。`,
+    saved: `${ABSENCE_KINDS[row.kind]}の最終日を記録しました。${AFTER_RETURN}`,
   };
 }
 function samePeriod(row, period) {

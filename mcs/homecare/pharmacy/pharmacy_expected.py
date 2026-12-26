@@ -13,7 +13,7 @@ import pharmacy_sources as sources
 # Only lines taken every day set the expectation: a long prn, topical or injection line is not a supply that runs out.
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
 _COUNTED_KINDS = ("regular", "")
-_FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
+FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
 
 
 def _interval_without_end(line):
@@ -116,7 +116,7 @@ def _first_runout(ends):
 
 def _forecast_rows(db, scope, args):
     """Read the same effective prescriptions and directions for a whole history or one issue day."""
-    where = f"{scope} AND {_FORECAST}"
+    where = f"{scope} AND {FORECAST}"
     prescriptions = [dict(row, lines=[]) for row in db.execute(
         "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
         f"FROM pharmacy_prescriptions p WHERE {where} "
@@ -152,6 +152,11 @@ def _effective_many(db, patient_ids):
     return by_patient
 
 
+def series_many(db, patient_ids):
+    """Each patient's forecasting history by source key, oldest first; the last row is the source's newest."""
+    return {patient_id: dict(_source_groups(rows)) for patient_id, rows in _effective_many(db, patient_ids).items()}
+
+
 def expected_after(lines, issued_on):
     """The expected next date (ISO) after one prescription's own lines, by the rule ``expected_next`` uses."""
     expected = _expected_after(lines, issued_on)
@@ -169,7 +174,7 @@ def expected_next(db, patient_id):
     if patient != patient_id:
         return None
     scope = ("p.patient_id=:patient AND p.issued_on=("
-             f"SELECT max(issued_on) FROM pharmacy_prescriptions WHERE patient_id=:patient AND {_FORECAST})")
+             f"SELECT max(issued_on) FROM pharmacy_prescriptions WHERE patient_id=:patient AND {FORECAST})")
     return _next(_forecast_rows(db, scope, {"patient": patient}))
 
 
@@ -280,7 +285,8 @@ def _live_adjustments(adjustment_rows, prescriptions):
     its source. A newer prescription does not rewrite anything — the row simply stops applying at read time.
     The source is re-resolved from the live prescriptions rather than the stored ``source_id``: when two
     institutions merge, their prescriptions become one series, and a newer prescription of the merged
-    series then ends the correction — the stored key documents where the correction was written."""
+    series then ends the correction — the stored key documents where the correction was written.
+    Each row carries that live series as ``source_key``, the ``key`` of the same source in ``by_source``."""
     by_id = {row["prescription_id"]: row for row in prescriptions}
     newest = {}
     for row in prescriptions:  # ordered ascending — the last of each group is its newest
@@ -293,7 +299,7 @@ def _live_adjustments(adjustment_rows, prescriptions):
         # An edit may have removed the last countable line. A different source's
         # calculable supply must not revive a correction with no basis of its own.
         if expected_after(basis["lines"], basis["issued_on"]) is not None:
-            live.append(adjustment)
+            live.append({**dict(adjustment), "source_key": _source_group_key(basis)})
     return live
 
 
@@ -313,7 +319,8 @@ def _apply_adjustments(result, adjustments):
             continue
         adjustment = live[0]
         correction = {"adjustment_id": adjustment["adjustment_id"], "kind": adjustment["kind"],
-                      "reason": adjustment["reason"], "basis_prescription_id": adjustment["basis_prescription_id"]}
+                      "reason": adjustment["reason"], "basis_prescription_id": adjustment["basis_prescription_id"],
+                      "source_key": adjustment["source_key"]}
         if kind == "next":
             correction["calculated"] = result["expected"]
             result["expected"] = adjustment["adjusted_on"]
@@ -359,16 +366,66 @@ def expected_with_width_many(db, patient_ids):
     return _read_many(db, patient_ids, _with_width)
 
 
-def _read_many(db, patient_ids, calculate):
+def _read_many(db, patient_ids, calculate, *more):
+    """``more`` holds further rows by patient that only this calculation needs, already read in one query."""
     import pharmacy_supply  # deferred: adjustment writes use expected_after
     histories = _effective_many(db, patient_ids)
     adjustments = pharmacy_supply.uncancelled(db, histories)
-    return {patient_id: calculate(rows, adjustments.get(patient_id, ()))
+    return {patient_id: calculate(rows, adjustments.get(patient_id, ()),
+                                  *(part.get(patient_id, ()) for part in more))
             for patient_id, rows in histories.items()}
 
 
-def _reception(prescriptions, adjustments):
-    """Keep the patient-wide reading intact. Calculate each source with only its own trend and corrections."""
+def _correctable(prescriptions, adjustments, observations):
+    import pharmacy_supply_observations  # deferred: it counts with this module's rules
+    live = {(row["basis_prescription_id"], row["kind"]):
+            {field: row[field] for field in ("adjustment_id", "version", "adjusted_on", "reason")}
+            for row in _live_adjustments(adjustments, prescriptions)}
+    out = []
+    for key, rows in _source_groups(prescriptions):
+        newest = rows[-1]
+        if expected_after(newest["lines"], newest["issued_on"]) is None:
+            continue
+        reading = _with_width(rows, split=False)
+        calculated = {"next": reading["expected"], "runout": reading["first_runout"]["date"]} if reading else {}
+        source = {field: newest[field] for field in
+                  ("prescription_id", "version", "issued_on", "institution", "department")}
+        dates = {kind: {"calculated": calculated.get(kind), "correction": live.get((newest["prescription_id"], kind))}
+                 for kind in ("next", "runout")}
+        out.append({"key": key, **source, "dates": dates, **pharmacy_supply_observations.reading(rows, observations)})
+    return out
+
+
+def correctable(db, patient_id):
+    """Each source's newest prescription a pharmacist may correct a date of, the calculated dates, and the live corrections.
+
+    The patient-wide reading names one correction per kind. A second source's own one is listed here, so that it can
+    be taken back; the versions are what ``pharmacy_supply`` compares."""
+    return correctable_many(db, [patient_id])[patient_id]
+
+
+def correctable_many(db, patient_ids):
+    """The same for many patients in a constant number of queries.
+
+    Only this reading carries the days counted at a visit (#638), beside the calculated dates and never in them:
+    until a pharmacist corrects a date from them, no list, notice, calendar mark or route suggestion can see them."""
+    import pharmacy_supply_observations
+    return _read_many(db, patient_ids, _correctable, pharmacy_supply_observations.done_many(db, patient_ids))
+
+
+def leading_date(expectation):
+    """The one date the screens lead with: the trend-adjusted day when the history gives one, else the calculation."""
+    return expectation.get("adjusted") or expectation["expected"]
+
+
+def source_key(reading):
+    """The series key of one reading from ``_source_readings``."""
+    source = reading["source"]
+    return sources.group_key(source["effective_source_id"], source["institution"], source["department"])
+
+
+def _source_readings(prescriptions, adjustments):
+    """Calculate each source with only its own trend and corrections; a source without a date is absent."""
     readings = []
     by_id = {row["prescription_id"]: row for row in prescriptions}
     by_source = {}
@@ -385,9 +442,26 @@ def _reception(prescriptions, adjustments):
                              ("prescription_id", "version", "issued_on", "institution", "department")}
         reading["source"]["effective_source_id"] = owner["_source_key"]
         readings.append(reading)
-    return _with_width(prescriptions, adjustments, split=False), readings
+    return readings
+
+
+def _reception(prescriptions, adjustments):
+    """Keep the patient-wide reading intact beside the readings of each source."""
+    return _with_width(prescriptions, adjustments, split=False), _source_readings(prescriptions, adjustments)
+
+
+def _cycles(prescriptions, adjustments):
+    """Each source's reading now, and as it stood before that source's newest issue day."""
+    newest = {_source_group_key(row): row["issued_on"] for row in prescriptions}  # ordered by issue day
+    earlier = [row for row in prescriptions if row["issued_on"] < newest[_source_group_key(row)]]
+    return _source_readings(prescriptions, adjustments), _source_readings(earlier, adjustments)
 
 
 def reception_many(db, patient_ids):
     """Read both office lists from the same batch, including patients whose latest source has no date."""
     return _read_many(db, patient_ids, _reception)
+
+
+def cycles_many(db, patient_ids):
+    """The current and the previous reading of every source, for the notices about the next prescription (#627)."""
+    return _read_many(db, patient_ids, _cycles)

@@ -126,7 +126,7 @@ def test_week_keeps_work_from_a_day_off_and_matches_separate_day_searches(world)
     late = homecare_visits.create(db, REGISTRY, dict(base, visit_date="2026-12-21", status="done",
         actual_start_time="23:15", planned_minutes=600), actor=actor)
     lookups = []
-    db.set_trace_callback(lambda sql: lookups.append(sql) if "FROM visits v JOIN patients" in sql else None)
+    db.set_trace_callback(lambda sql: lookups.append(sql) if "v JOIN patients p USING(patient_id) LEFT JOIN patient_residencies" in sql else None)
     try:
         week = homecare_schedule.free_slots(db, REGISTRY, first.isoformat(), 15, horizon_days=7,
                                              include_done=True, not_before="17:00")["staff"][actor]

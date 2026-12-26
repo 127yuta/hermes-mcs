@@ -27,7 +27,7 @@ async function checkTodayVisitLine() {
   let schedule = {visits: [visit(1, "23:59"), visit(2, "23:58")], events: []};
   try {
     Object.assign(home, {enabled: true, actor: 1, scope: "mine", scopeResolved: {patients: [1], projects: []}, todayKind: "", user: null,
-      resident: false, todayPlaces: new Map()});
+      resident: false, todayPlaces: new Map(), meta: {...home.meta, visit_kinds: {}, modules: []}});
     run("Date.now = () => Date.UTC(2026, 5, 16, 2, 0)");
     sandbox.setScreen = (key, options) => {moves.push([key, options.date]); targets.push(options.todayTarget);};
     sandbox.api = async (kind, params) => {
@@ -46,7 +46,7 @@ async function checkTodayVisitLine() {
     assert.match(content(shortcut), /今日の訪問 残り 1件\s+次は 23:59\s+合成 患者1さん/, "only the current scope is counted");
     assert.doesNotMatch(content(line()), /患者2/);
     assert.deepEqual(reads.filter(([kind]) => kind === "hc/schedule"), [["hc/schedule", run("siteToday()")]], "one read for the day");
-    assert.deepEqual(days, [{date: "2026-06-16", view: "overview", scope: "mine", actor: 1}]);
+    assert.deepEqual(days, [{date: "2026-06-16", view: "board", scope: "mine", actor: 1}]);
     line().querySelector("button").onclick();
     assert.deepEqual(moves, [["visits", run("siteToday()")]]);
     assert.equal(targets[0].next.visit_id, 1);
@@ -102,7 +102,7 @@ async function checkTodayOperator() {
     sandbox.AbortController = AbortController;
     run("Date.now = () => Date.UTC(2026, 5, 16, 0)");
     Object.assign(home, {enabled: true, mode: "today", actor: null, scope: "all", scopeResolved: null,
-      todayKind: "", user: null, resident: false, todayPlaces: new Map()});
+      todayKind: "", user: null, resident: false, todayPlaces: new Map(), meta: {...home.meta, visit_kinds: {}, modules: []}});
     sandbox.api = async (kind, params, {signal} = {}) => {
       if (kind === "hc/schedule") return new Promise(resolve => schedules.push({resolve, signal}));
       if (kind !== "followups") return {items: [], acked_items: [], counts: {}};
@@ -151,6 +151,42 @@ async function checkTodayOperator() {
     schedules[3].resolve({visits: []}); await tick();
   } finally {
     run("Date").now = realNow;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    document.activeElement = focused;
+  }
+}
+
+// A patient opened from a count beside the notices: the way back opens that count and stands on the patient again.
+async function checkReturningToTally() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, focused = document.activeElement;
+  const person = id => ({patient_id: id, patient: "合成患者" + id});
+  let request, tallies = [{label: "合成の理由A", patients: [person(3), person(4)]}, {label: "合成の理由B", patients: [person(4)]}];
+  try {
+    Object.assign(home, {enabled: true, mode: "today", actor: 1, scope: "all", scopeResolved: null,
+      todayKind: "", readOnly: false, todayPlaces: new Map()});
+    sandbox.api = async kind => kind === "hc/notices" ? {items: [], acked_items: [], tallies} : {items: [], visits: []};
+    sandbox.setScreen = (key, options) => {request = {key, ...options};};
+    await run("showToday()"); await tick();
+    home.page.querySelectorAll(".notice-group")[1].querySelector(".notice-patient").onclick();
+    const {chartOrigin: target} = request;
+    assert.deepEqual([request.key, target.patientId, target.tally], ["patients", 4, "合成の理由B"]);
+    home.chartOrigin = target;
+    const back = () => {
+      const reading = run("showToday")({noticeTarget: target, focusHeading: true});
+      document.getElementById("patient-name").focus();
+      return reading;
+    };
+    await back();
+    const groups = home.page.querySelectorAll(".notice-group");
+    assert.equal(document.activeElement, groups[1].querySelector(".notice-patient"));
+    assert.deepEqual(groups.map(group => Boolean(group.open)), [false, true]);
+    tallies = tallies.slice(0, 1);
+    await back();
+    assert.match(document.activeElement.textContent, /元のお知らせを今回の一覧で確認できません/, "another count's line is not this one");
+  } finally {
+    if (!("chartOrigin" in before)) delete home.chartOrigin;
     Object.assign(home, before);
     Object.assign(sandbox, saved);
     document.activeElement = focused;
@@ -683,6 +719,7 @@ module.exports = [
   collected("today visit line", checkTodayVisitLine),
   collected("today operator switch", checkTodayOperator),
   collected("return to a ledger notice", checkReturningToNotice),
+  collected("return to a count beside the notices", checkReturningToTally),
   collected("today uncounted rooms", checkTodayUncounted),
   collected("ledger notice groups", checkNoticeGroups),
   collected("post patient suggestion", checkPostPatientSuggestion),

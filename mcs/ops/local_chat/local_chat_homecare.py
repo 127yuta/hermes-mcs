@@ -11,27 +11,34 @@ from contextlib import closing, contextmanager, nullcontext
 import threading
 import time
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_audio_retention
+import homecare_contacts
 import homecare_links
 import homecare_mcs_import
 import patient_channels
 from patient_context_view import participant_posts
+from self_identity import is_own_station_message
 import homecare_notifications
 import homecare_outputs
 import homecare_devices
 import homecare_sessions
+import homecare_settings
 import homecare_store
 import homecare_write_requests
+import homecare_visits
 from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
 import local_chat_access
 import local_chat_view
+import notify_levels
+from snapshot_access import table_exists
 
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
 # same-site), so a sibling device cannot plant a value that shadows the real session.
@@ -321,6 +328,88 @@ def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
         view.close()
 
 
+def _first_seen(view, projects):
+    """When this system first stored a post of each room. The moment a room was recognized is not kept."""
+    return dict(view.db.execute(
+        "SELECT project_id,min(first_seen) FROM messages WHERE project_id IN (SELECT value FROM json_each(?)) "
+        "GROUP BY project_id", (json.dumps(projects),)).fetchall())
+
+
+def _notify_changes(view, projects):
+    """Recorded levels by room; a snapshot from before the levels existed has none."""
+    return notify_levels.current_changes(view.db, projects) if table_exists(view.db, "patient_notify_levels") else {}
+
+
+def quiet_rooms(db, view, allowed, *, days, today=None):
+    """Personal rooms whose last post is more than ``days`` old, with no planned visit and not yet digest-only.
+
+    Both rooms of one patient's channel must be quiet. A room that is not fully fetched, that has a post without a
+    date, or whose sibling is outside the launch scope proves nothing: it is counted apart and never listed. Rooms that
+    staff linked on their own are no one's sibling. The age is measured from this snapshot."""
+    rooms = {row["project_id"]: row for row in patient_channels.rooms(view.db, allowed)
+             if patient_channels.eligible(row)}
+    pairs = homecare_links.snapshot_pairs(db, list(rooms.values()), allowed=allowed)[2]
+    # Only that a chart has a room out of sight is used here. Its number and name are never answered.
+    alone = homecare_links.standalone_rooms(db)
+    hidden = set() if allowed is None else set(patient_channels.chart_index(
+        row for row in patient_channels.rooms(view.db, None)
+        if row["project_id"] not in allowed and row["project_id"] not in alone and patient_channels.eligible(row)))
+    source = ("SELECT project_id,latest_at FROM patient_message_stats" if table_exists(view.db, "patient_message_stats")
+              else "SELECT project_id,max(posted_at_ts) FROM messages GROUP BY project_id")
+    latest = dict(view.db.execute(source).fetchall())
+    undated = {row[0] for row in view.db.execute("SELECT DISTINCT project_id FROM messages WHERE posted_at_ts IS NULL")}
+    levels = _notify_changes(view, sorted(rooms))
+    people = {}
+    for row in homecare_links.reserved_rows(db):
+        people.setdefault(row["project_id"], set()).add(row["patient_id"])
+    cutoff = view.meta["generated_at"] - days * 86400
+    result = {"days": days, "rooms": [], "unfetched": 0, "undated": 0, "unpaired": 0}
+    found = []
+    for project in rooms:
+        ids = list(pairs.get(project, (project,)))
+        if ids[0] != project:
+            continue
+        if any(rooms[pid].get("fetch_state") != "complete" or rooms[pid].get("fetch_reason") for pid in ids):
+            result["unfetched"] += 1
+        elif any(latest.get(pid) is None or pid in undated for pid in ids):
+            result["undated"] += 1
+        elif max(latest[pid] for pid in ids) < cutoff:
+            change = [pid for pid in ids if pid not in levels or levels[pid][1] != "digest_only"]
+            if change:
+                found.append((ids, change, sorted(set().union(*(people.get(pid, ()) for pid in ids)))))
+    planned = homecare_visits.next_planned_dates(db, today or homecare_visits.site_today(),
+                                                sorted({patient for _, _, patients in found for patient in patients}))
+    for ids, change, patients in found:
+        if not planned.keys().isdisjoint(patients):
+            continue
+        if any(pid not in alone and rooms[pid].get("karte_id") in hidden for pid in ids):
+            result["unpaired"] += 1
+        else:
+            result["rooms"].append({
+                "project_id": ids[0], **({"project_ids": ids} if len(ids) > 1 else {}), "change_ids": change,
+                "patient_name": homecare_links.channel_name(rooms, ids), "patient_ids": patients,
+                "latest_at": max(latest[pid] for pid in ids),
+                "notify_levels": {str(pid): levels[pid][1] for pid in change if pid in levels}})
+    result["rooms"].sort(key=lambda row: (row["latest_at"], row["project_id"]))
+    return result
+
+
+def with_room_facts(db, registry, snapshot, allowed, result):
+    """Add what only the snapshot knows to the linking screen: first stored posts, notification levels, quiet rooms."""
+    if snapshot_unpublished(snapshot):
+        return {**result, "quiet": None}
+    days = homecare_settings.value(db, registry, "core.patients.quiet_days")
+    with closing(View(snapshot)) as view:
+        listed = [*result["rooms"], *result["waiting"]]
+        ids = sorted({pid for row in listed for pid in row.get("project_ids") or [row["project_id"]]})
+        seen, levels = _first_seen(view, ids), _notify_changes(view, ids)
+        for row in listed:
+            own = row.get("project_ids") or [row["project_id"]]
+            row["first_seen_at"] = min((seen[pid] for pid in own if seen.get(pid) is not None), default=None)
+            row["notify_levels"] = {str(pid): levels[pid][1] for pid in own if pid in levels}
+        return {**result, "quiet": None if days is None else quiet_rooms(db, view, allowed, days=days)}
+
+
 def _related_rooms(view, allowed, projects):
     """Include every visible witness that could make an existing chart ambiguous."""
     by_id = {row["project_id"]: row for pid in projects
@@ -460,6 +549,130 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
             return {"state": "missing", "posts": []}
 
     return read_posts
+
+
+def contact_reader(server):
+    """The care-ledger reader of contacts without a recorded reply, in the launch scope; None without a care ledger.
+
+    Any failure means 'missing', never none.
+    """
+    if server.homecare is None:
+        return None
+
+    def read():
+        try:
+            with directory_snapshot(server.homecare) as db:
+                patients = homecare_links.in_scope_patient_ids(db, server.allowed)
+                return {"state": "ok", **homecare_contacts.open_followups(
+                    db, server.homecare_registry, patients=patients)}
+        except (OSError, sqlite3.Error, LookupError, ValueError):
+            return {"state": "missing", "items": [], "omitted": 0}
+
+    return read
+
+
+# What the care-event read can leave out of a post it was asked about; the room is then only partly read.
+_CARE_EVENT_GAPS = ("incomplete", "invalid_source", "oversize", "not_extracted", "not_recorded",
+                    "unverified_extraction", "canonical_unconfirmed", "invalid_records")
+_CARE_EVENT_WORDS = ("入院", "退院", "出院", "退去", "転居")
+_CARE_EVENT_ERRORS = (OSError, sqlite3.Error, LookupError, ValueError, OverflowError, TypeError)
+
+
+def care_event_reader(db, snapshot, allowed, *, record_access=None):
+    """The MCS-side reader for #568: verified care events of the patients' own rooms, from the published snapshot.
+
+    ``read(rooms, since, until)`` answers every patient of ``rooms`` with a state and the posts naming a stay; a room
+    that cannot be read in full is 'partial' or 'missing', never empty. ``content_hash`` is a post's present version,
+    ``content_hashes`` those of several ``(project, message)`` pairs, without the ones that cannot be read."""
+    def read_room(mcs, project, start, end, own):
+        import care_event_sources
+        from mcs_util import load_config
+
+        covered = mcs.execute("SELECT 1 FROM patients WHERE project_id=? AND fetch_state='complete' "
+                              "AND (history_floor=-1 OR history_floor BETWEEN 1 AND ?)", (project, start)).fetchone()
+        unread = mcs.execute("SELECT 1 FROM messages WHERE project_id=? AND body_state!='deleted' AND (posted_at_ts IS NULL "
+                             "OR posted_at_ts>=? AND posted_at_ts<? AND body_state!='full') LIMIT 1",
+                             (project, start, end)).fetchone()
+        complete = covered is not None and unread is None
+        words = " OR ".join("instr(body_text,?)>0" for _ in _CARE_EVENT_WORDS)
+        rows = mcs.execute("SELECT message_id,posted_at_ts,sender_id,body_text,content_hash FROM messages WHERE project_id=? "
+                           f"AND body_state='full' AND posted_at_ts>=? AND posted_at_ts<? AND ({words}) ORDER BY message_id",
+                           (project, start, end, *_CARE_EVENT_WORDS)).fetchall()
+        if not rows:
+            return complete, []
+        # The read takes the newest posts first: reach back only as far as the oldest post that names a stay.
+        reach = mcs.execute("SELECT count(*) FROM messages WHERE project_id=? AND message_id>=?",
+                            (project, rows[0]["message_id"])).fetchone()[0]
+        limit = min(reach, care_event_sources._MAX_MESSAGES)
+        found = care_event_sources.collect(mcs, project, cfg=load_config(), limit=limit)
+        coverage = found["coverage"]
+        if (coverage["state"] != "observed" or reach > limit or coverage["event_truncated"]
+                or any(coverage[gap] for gap in _CARE_EVENT_GAPS)):
+            complete = False
+        posts = {row["message_id"]: {
+            "id": row["message_id"], "project_id": project, "text": row["body_text"], "content_hash": row["content_hash"],
+            "date": datetime.fromtimestamp(row["posted_at_ts"], SITE_TIME).date().isoformat(),
+            "own_office": is_own_station_message(mcs, row["sender_id"], own=own), "events": []} for row in rows}
+        for event in found["events"]:
+            post, span = posts.get(event["message_id"]), event["span"]
+            if post is None or span is None or event["content_hash"] != post["content_hash"]:
+                continue
+            post["events"].append({
+                **{key: event[key] for key in ("kind", "subject", "status", "negated", "unverified")},
+                "event_day": None if event["date_uncertain"] else event["event_day"],
+                "event_type": (event.get("care_detail") or {}).get("event_type"), "quote": post["text"][span[0]:span[1]]})
+        return complete, list(posts.values())
+
+    def read(rooms, since, until):
+        for project in dict.fromkeys(project for projects in rooms.values() for project in projects):
+            if record_access and not record_access(project):
+                raise AccessLogError("access_log_unavailable")
+        found = {patient: {"state": "missing", "posts": []} for patient in rooms}
+        try:
+            start = int(datetime.fromisoformat(since).replace(tzinfo=SITE_TIME).timestamp())
+            end = int((datetime.fromisoformat(until).replace(tzinfo=SITE_TIME) + timedelta(days=1)).timestamp())
+            with closing(View(snapshot)) as view:
+                unavailable = homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed)
+                self_id, colleagues = view._identity()
+                own = colleagues | {self_id} if self_id else colleagues  # known even without a roster
+                for patient, projects in rooms.items():
+                    states, posts = [], []
+                    for project in projects:
+                        try:
+                            if project in unavailable or allowed is not None and project not in allowed:
+                                raise ValueError("project_not_allowed")
+                            complete, room = read_room(view.db, project, start, end, own)
+                        except _CARE_EVENT_ERRORS:
+                            states.append("missing")
+                            continue
+                        states.append("ok" if complete else "partial")
+                        posts += room
+                    if set(states) != {"missing"}:
+                        found[patient] = {"state": "ok" if set(states) == {"ok"} else "partial", "posts": posts}
+        except _CARE_EVENT_ERRORS:
+            return {patient: {"state": "missing", "posts": []} for patient in rooms}
+        return found
+
+    def content_hashes(posts):
+        found = {}
+        try:
+            with closing(View(snapshot)) as view:
+                unavailable = homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed)
+                for project, message in posts:
+                    if project in unavailable or allowed is not None and project not in allowed:
+                        continue
+                    row = view.db.execute("SELECT content_hash FROM messages WHERE project_id=? AND message_id=? "
+                                          "AND body_state='full'", (project, message)).fetchone()
+                    if row:
+                        found[project, message] = row[0]
+        except _CARE_EVENT_ERRORS:
+            return {}
+        return found
+
+    def content_hash(project, message):
+        return content_hashes([(project, message)]).get((project, message))
+
+    return SimpleNamespace(read=read, content_hash=content_hash, content_hashes=content_hashes)
 
 
 def identity_candidates(snapshot):
@@ -1031,7 +1244,9 @@ def mcs_subject(method, route, query, body, result):
         ids = list(dict.fromkeys(_ids([item.get("evidence") for item in result.get("items") or ()])))
         return (None, ids) if ids else None
     if method == "GET" and route == "link-candidates":
-        ids = _ids(result.get("rooms"), channels=True)
+        listed = [*(result.get("rooms") or ()), *(result.get("waiting") or ()),
+                  *((result.get("quiet") or {}).get("rooms") or ())]
+        ids = _ids(listed, channels=True)
         for row in result.get("patients") or ():
             ids += _ids(row.get("candidates"), channels=True)
         ids = list(dict.fromkeys(ids))
@@ -1071,7 +1286,7 @@ _READ_FIELDS = {
     "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
-                                     "planned_minutes"}),
+                                     "planned_minutes", "companions"}),
     "visit-move-slots": frozenset({"id", "day", "days"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
@@ -1104,6 +1319,10 @@ _READ_FIELDS = {
     "pharmacy/report-status": frozenset({"actor", "scope", "from", "to", "patient_id", "visit_id"}),
     "pharmacy/dispensing.board": frozenset({
         "status", "offset", "step", "due_on", "patient", "prescription", "active", "focus_patient", "focus_prescription",
+    }),
+    "pharmacy/work-items": frozenset({
+        "patient", "id", "on", "episode", "status", "assignee", "before", "offset",
+        "through", "scope", "actor", "order", "overdue", "completed_on", "unrecorded",
     }),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
@@ -1154,7 +1373,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                             db, actor=actor_id, allowed_projects=server.allowed)
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
-            return homecare_api.read(db, route, params, registry=registry,
+            result = homecare_api.read(db, route, params, registry=registry,
                                      inference_runs=getattr(server, "inference_runs", None),
                                      map_downloads=getattr(server, "map_downloads", None),
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
@@ -1165,7 +1384,10 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      mcs_activity=lambda project_ids=None: mcs_activity(
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
-                                     due_snoozes=due_snoozes, actor_context=actor_context)
+                                     due_snoozes=due_snoozes, actor_context=actor_context,
+                                     care_events=care_event_reader(db, server.snapshot, server.allowed))
+            return (with_room_facts(db, registry, server.snapshot, server.allowed, result)
+                    if route == "link-candidates" else result)
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
             sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
@@ -1175,7 +1397,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             inference_runs=getattr(server, "inference_runs", None),
             map_downloads=getattr(server, "map_downloads", None),
             actor_context=actor_context,
-            room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
+            room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access),
+            care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
         if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.
             server.patient_import.recheck.set()

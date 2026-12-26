@@ -18,15 +18,13 @@ import homecare_records as records
 from homecare_store import transaction
 
 RETENTION_S = 24 * 3600
-# This module dispatcher supplies its own authorization checks, outside the core forms' OPS.
-DATED_MODULE_OPS = frozenset({"pharmacy/prescription.create"})
 _CLOCK_SKEW_S = 5 * 60
 # Creates whose handler only writes this database through homecare_store.transaction, which joins the
 # caller's transaction. Each op is opted in after that check; file and network work must stay outside.
 OPS = frozenset({
-    "allergy.create", "condition.create", "duty.create", "external-visit.create", "facility.create",
+    "allergy.create", "communication.confirm", "communication.record", "condition.create", "duty.create", "external-visit.create", "facility.create",
     "facility-contact.create", "handover.record", "keyperson.create", "meeting.create", "message.create",
-    "notice.ack", "organization.create", "organization-contact.create", "patient.create",
+    "notice.ack", "organization.create", "organization-contact.create", "patient.create", "received-document.record",
     "round.create", "series.create", "staff-event.create", "task.comment", "task.create", "visit.create",
     "visit_carryover.add",
 })
@@ -56,18 +54,22 @@ def _read_answer(answer_json):
     return parsed, "legacy"
 
 
-def once(db, op, body, run, *, staff_id=None, allowed=None):
+def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
     """Run ``run(body_without_key)`` once per request key; a repeat of the same request returns its answer.
 
     The replay is the create's answer, never a re-validation: it is only returned while the viewer's
     current launch scope still covers every project the create was validated against. A scoped replay
     of a create that ran without any scope restriction cannot prove that, so it is refused instead of
-    leaking the stored answer."""
+    leaking the stored answer.
+
+    A module's op (``<module>/<op>``) is accepted when its route declares ``dated_request_key``, which ``registry``
+    knows; its handler calls this itself, with its own authorization checks."""
+    dated = registry is not None and op in registry.dated_ops
     key = body.get("request_key")
-    if ((op not in OPS and op not in DATED_MODULE_OPS) or not isinstance(key, str)
+    if ((op not in OPS and not dated) or not isinstance(key, str)
             or not 16 <= len(key) <= 120 or not key.isascii()):
         raise records.InvalidFields(["request_key"])
-    if op in DATED_MODULE_OPS and not re.fullmatch(r"[0-9]{13}-[a-zA-Z0-9_-]{16,106}", key):
+    if dated and not re.fullmatch(r"[0-9]{13}-[a-zA-Z0-9_-]{16,106}", key):
         raise records.InvalidFields(["request_key"])
     digest = _digest(op, body, staff_id)
     with transaction(db):
@@ -105,7 +107,7 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
                     if any(row["patient_id"] not in patients for row in rows if "patient_id" in row):
                         raise ValueError("project_not_allowed")
             return answer
-        if op in DATED_MODULE_OPS:
+        if dated:
             # Once a receipt is pruned, even a browser clock ahead by the maximum skew must
             # never make its key look new again. Existing receipts retain the full 24 hours.
             issued = int(key[:13]) / 1000

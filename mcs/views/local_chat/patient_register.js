@@ -251,11 +251,12 @@ function registerIndex(groups, workSection = "") {
   return page;
 }
 // Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
+const CARE_DATES = ["care_started_on", "care_ended_on"], NULLABLE_PATIENT_FIELDS = ["birth_date", "sex", ...CARE_DATES];
 function patientFields(row) {
   if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
   const values = {};
   for (const [key, , type, options] of PATIENT_FORM) {
-    const value = row[key] === null && (key === "birth_date" || key === "sex") ? "" : row[key];
+    const value = row[key] === null && NULLABLE_PATIENT_FIELDS.includes(key) || row[key] === undefined && CARE_DATES.includes(key) ? "" : row[key];
     if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
     values[key] = value.replace(/\r\n?/g, "\n");
   }
@@ -309,7 +310,7 @@ async function compareBasicInfo(record, draft, active) {
   }
   const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
   if (!values || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, sex: saved.sex || null, patient_id: id, version: patient.version}, saved, values};
+  return {record: {...saved, ...Object.fromEntries(NULLABLE_PATIENT_FIELDS.map(key => [key, saved[key] || null])), patient_id: id, version: patient.version}, saved, values};
 }
 
 async function confirmPatientDifferences(record, {node, values, choices}, title) {
@@ -357,6 +358,8 @@ function registerView(patientId, data, current) {
     compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const organizations = organizationSection(data.patient, current, data.mcs, readPart);
+  const received = hc.meta.received_kinds ? receivedDocumentsSection(data.patient, current) : null;
+  const communications = patientCommunications(data.patient, current);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
@@ -376,12 +379,17 @@ function registerView(patientId, data, current) {
     const entry = hc.modules[module.name];
     return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null)];
   });
+  // A module that shows the insurance periods in its own card keeps the only entry to them.
+  const coverages = hc.meta.modules.some(({name}) => hc.modules[name]?.showsCoverages) ? [] :
+    [coverageSection(data.patient, current, readPart)];
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   basic.dataset.registerSection = "basic";
   team.dataset.registerSection = "team";
   organizations.dataset.registerSection = "organizations";
   keypersonBody.dataset.registerSection = "keypersons";
+  if (received) received.dataset.registerSection = "received";
+  communications.dataset.registerSection = "communications";
   conditionBody.dataset.registerSection = "conditions";
   allergyBody.dataset.registerSection = "allergies";
   absences.dataset.registerSection = "absence";
@@ -390,7 +398,7 @@ function registerView(patientId, data, current) {
   meetings.dataset.registerSection = "meetings";
   visits.card.dataset.registerSection = "visits";
   return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, organizations, link]],
+    ["本人・連携", [basic, keypersonBody, team, organizations, ...coverages, ...(received ? [received] : []), communications, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,

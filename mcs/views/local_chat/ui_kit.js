@@ -538,6 +538,10 @@ function watchActionFocus(origin, {reading = false} = {}) {
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
+// A patient's tags as the server sent them for this screen. Nothing is drawn without one: no tag is not "none applies".
+function tagChips(tags) {
+  return Array.isArray(tags) && tags.length ? el("span", null, "chips", tags.map(name => chip(name))) : null;
+}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
   const box = el("section", null, ["card", wide && "card-wide", tone && `card-${tone}`].filter(Boolean).join(" "));
   const head = el("div", null, "card-head");
@@ -717,6 +721,35 @@ function bindReadButton(button, read, current = null) {
     }
   };
 }
+// A successful retry removes or hides the pressed button, and the browser then drops the focus on the page. The returned function
+// puts it on the nearest visible part of the same screen. A reader who has moved the focus meanwhile is left alone.
+function holdReadPlace(notice) {
+  const parent = notice.parentNode, places = [];
+  for (let node = parent; node && node !== document.body && node.id !== "panel-view"; node = node.parentNode) places.push(node);
+  const shown = node => !node.hidden && node.offsetHeight !== 0;
+  return () => {
+    const active = document.activeElement, kept = parent?.isConnected && [...parent.children].includes(notice);
+    // A button that was only hidden can keep the focus until the browser draws the page again.
+    if (active !== document.body && !(kept && notice.contains(active))) return;
+    if (kept && shown(notice) && !places.some(node => node.hidden)) return;
+    let target = null;
+    for (const place of places.filter(node => node.isConnected)) {
+      if (shown(place)) {target ||= place; continue;}
+      // An emptied or hidden part hands over to what stands before it, by its heading.
+      let near = place.previousElementSibling;
+      while (near && !shown(near)) near = near.previousElementSibling;
+      target = near && (near.querySelector("h2, h3, h4") || near);
+    }
+    if (!target) return;
+    // Failed again: the new button is where the reader was. A list drawn anew holds it in a new part, known by the same words.
+    const problems = [...target.querySelectorAll(".read-problem")].filter(node => node !== notice);
+    const problem = problems.find(node => node.problemLabel?.textContent === notice.problemLabel.textContent) ||
+      (target === parent ? problems[0] : null);
+    const again = problem?.querySelector("button");
+    if (!again && target.getAttribute("tabindex") == null) target.tabIndex = -1;
+    (again || target).focus({preventScroll: true});
+  };
+}
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
 function readProblem(label, error, retry) {
   const notice = el("div", null, "read-problem"), message = el("div");
@@ -727,7 +760,11 @@ function readProblem(label, error, retry) {
   notice.append(message);
   if (retry) {
     const button = el("button", "もう一度読み込む", "text-button");
-    bindReadButton(button, () => retry());
+    bindReadButton(button, async () => {
+      const resume = holdReadPlace(notice);
+      await retry();
+      resume();
+    });
     notice.append(button);
   }
   return notice;

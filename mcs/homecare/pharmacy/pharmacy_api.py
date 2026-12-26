@@ -1,8 +1,8 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+import homecare_contacts
 import homecare_scope
-import homecare_locations
 import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
@@ -21,6 +21,7 @@ import pharmacy_staff
 import pharmacy_entry_stats
 import pharmacy_prep
 import pharmacy_supply
+import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_inquiries as inquiries
@@ -48,11 +49,14 @@ import pharmacy_care_plans as care_plans
 import pharmacy_care_reviews as care_reviews
 import pharmacy_chart_copy as chart_copy
 import pharmacy_expected
+import pharmacy_facility_sheet
 import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_memo_draft
+import pharmacy_notices
+import pharmacy_outlook
 import pharmacy_report_shorten
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
@@ -102,10 +106,45 @@ def offboarding_work_items(db, staff_id):
     return episodes.offboarding_work_items(db, staff_id)
 
 
+def visit_progress(db, visit_ids):
+    """Where the visits stand on their way, for the day list and the route calculation."""
+    return episodes.visit_progress(db, visit_ids)
+
+
+def facility_sheet(db, patient_ids, day):
+    """The prescription changes of a facility's residents, for the core's one sheet per facility."""
+    return pharmacy_facility_sheet.items(db, patient_ids, day)
+
+
 def schedule_checks(db, registry, start, end):
     """The module's schedule-check findings for one period, merged into the core's schedule-checks read."""
     import pharmacy_checks
     return pharmacy_checks.run(db, registry, start, end)
+
+
+def notices(db, today):
+    """The enabled pharmacy rules' ledger notices (#627)."""
+    return pharmacy_notices.rows(db, today)
+
+
+def notice_tallies(db, today):
+    """The patients the enabled forecast rules leave out of the notices, by reason."""
+    return pharmacy_notices.tallies(db, today)
+
+
+def outlook(db, patient_ids, today):
+    """The pharmacy's dates beside each patient's next visit on the patient list (#625)."""
+    return pharmacy_outlook.rows(db, patient_ids, today)
+
+
+def calendar_marks(db, patient_id, start, end):
+    """The prescription days and the forecasts of one patient's month calendar (#628)."""
+    return pharmacy_outlook.calendar(db, patient_id, start, end, visits.site_today())
+
+
+def notice_rules_off(db):
+    """The rules the settings switch off: a notice of theirs that is missing says nothing about the ledger."""
+    return pharmacy_notices.switched_off(db)
 
 
 def route_rules():
@@ -149,9 +188,8 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
 def _read_requirements(db, params, ctx):
-    office = homecare_locations.optional_coordinates(params.get("office_lat"), params.get("office_lon"))
     return {"requirements": requirements.check(db, ctx.registry, _id(params.get("patient")),
-                                               params.get("month") or "", office=office,
+                                               params.get("month") or "",
                                                patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))}
 
 
@@ -235,7 +273,9 @@ def _read_expected_next(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"expected": pharmacy_expected.expected_with_width(db, _id(patient_id))}
+    patient_id = _id(patient_id)
+    return {"expected": pharmacy_expected.expected_with_width(db, patient_id),
+            "correctable": pharmacy_expected.correctable(db, patient_id)}
 
 
 def _pharmacy_visit(db, params, ctx):
@@ -406,7 +446,11 @@ def _office_list(rows):
 def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
     homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit, ctx.allowed)
-    return residuals.listing(db, _id(params.get("patient")), visit, params)
+    patient = _id(params.get("patient"))
+    result = residuals.listing(db, patient, visit, params)
+    if visit is not None and "supply" in params:
+        result["supply"] = supply_observations.of_visit(db, patient, visit)
+    return result
 
 
 def _read_residual_history(db, params, ctx):
@@ -764,24 +808,47 @@ def _read_work_items(db, params, ctx):
         filters["visit_date"] = params["on"]
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
     assignee = params.get("assignee")
-    if "through" in params:
-        if not calendar_date(params["through"]):
+    # One read answers one list: the unfinished work up to a day, the finished visits up to it without a confirmed
+    # record, or the work finished on one day.
+    board = {"through", "completed_on"} & params.keys()
+    if len(board) > 1 or "through" not in board and {"order", "overdue", "unrecorded"} & params.keys():
+        raise ValueError("bad_request")
+    if params.get("order", "due") != "due" or any(params.get(key, "1") != "1" for key in ("overdue", "unrecorded")):
+        raise ValueError("bad_request")
+    if "unrecorded" in params and {"patient", "id", "on", "episode", "status", "before", "order", "overdue"} & params.keys():
+        raise ValueError("bad_request")
+    for key in board:
+        if not calendar_date(params[key]):
             raise ValueError("bad_request")
-        filters["through"] = params["through"]
+        filters[key] = params[key]
+    if "completed_on" in board:
+        filters["order"] = "completed"
+    if "order" in params:
+        filters["order"] = "due"
+    if "overdue" in params:
+        filters["overdue_on"] = params["through"]
+    if board:
         inside = homecare_links.compose_scope(inside, homecare_scope.visit_filter(
             db, params.get("scope", "all"), actor=_optional_id(params.get("actor"))))
 
+    assignee = "none" if assignee == "none" and "through" in params else _optional_id(assignee)
+
     def fetch(limit, offset):
+        if "unrecorded" in params:
+            return pharmacy_visit_marks.unrecorded(db, through=params["through"], patient_ids=inside, assignee=assignee,
+                                                   limit=limit, offset=offset)
         return episodes.work_items(
             db,
             patient_ids=inside, **filters,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee="none" if assignee == "none" and "through" in params else _optional_id(assignee), before=before, limit=limit, offset=offset)
+            assignee=assignee, before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
     if "through" in params:
         result["history_revision"] = homecare_scope.ledger_version(db)
-    if "offset" not in params:
+    if "order" in params:
+        result["totals"] = episodes.work_totals(db, through=params["through"], patient_ids=inside)
+    elif not {"offset", "completed_on", "unrecorded"} & params.keys():
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result
 
@@ -963,14 +1030,17 @@ _WRITE_ROW_REFS = {
     "chart-copy.text": (("id", "pharmacy_visit_records", "record_id", False),),
     "chart-copy.mark": (("id", "pharmacy_visit_records", "record_id", False),),
     "chart-copy.reverse": (("id", "pharmacy_chart_copies", "copy_id", False),),
-    "coverage.update": (("id", "pharmacy_patient_coverages", "coverage_id", False),),
-    "care-review.record": (("coverage_id", "pharmacy_patient_coverages", "coverage_id", True),
+    "coverage.update": (("id", "patient_coverages", "coverage_id", False),),
+    "care-review.record": (("coverage_id", "patient_coverages", "coverage_id", True),
                            ("certificate_id", "patient_files", "file_id", True),
                            ("share_card_id", "patient_files", "file_id", True)),
     "visit-tasks.save": (("id", "visits", "visit_id", False),),
     "count-exception.update": (("id", "pharmacy_count_exceptions", "exception_id", False),),
     "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
-    "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
+    "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
+                      ("observation", "pharmacy_supply_observations", "observation_id", False)),
+    "supply-observation.save": (("visit_id", "visits", "visit_id", True),
+                                ("basis_prescription_id", "pharmacy_prescriptions", "prescription_id", True)),
     "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
     "drug-link.remove": (("id", "pharmacy_drug_links", "link_id", False),),
     # A cause joins a prescription to a visit or an inquiry: each id must be within the launch scope.
@@ -1241,7 +1311,8 @@ def _write_prescription_create(db, body, op, ctx):
             require_actor(db, actor)
         answer = homecare_write_requests.once(
             db, "pharmacy/" + op, {**body, "actor": actor},
-            lambda clean: _register_prescription(db, clean, ctx, sample), staff_id=staff_id, allowed=ctx.allowed)
+            lambda clean: _register_prescription(db, clean, ctx, sample), staff_id=staff_id, allowed=ctx.allowed,
+            registry=ctx.registry)
         record = answer["record"]
         if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
                           "AND version=? AND voided_at IS NULL",
@@ -1444,8 +1515,24 @@ def _write_residual(db, body, op, ctx):
 
 
 def _write_inquiry(db, body, op, ctx):
+    # 伝えた相手を選んだときは、連絡の記録も同じ transaction で1件残す（#655）。照会の状態には影響しない。
+    contact = body.get("contact") if op == "inquiry.send" else None
+    fields = {key: value for key, value in body.items() if key != "contact" or op != "inquiry.send"}
     with transaction(db):
-        return {"record": inquiries.write_tx(db, op, body, actor=ctx.actor, registry=ctx.registry)}
+        record = inquiries.write_tx(db, op, fields, actor=ctx.actor, registry=ctx.registry)
+        if contact is not None:
+            if not isinstance(contact, dict) or contact.keys() != {"recipient_kind", "recipient_id"}:
+                raise InvalidFields(["contact"])
+            try:
+                homecare_contacts.record_tx(db, ctx.registry, record["patient_id"], {
+                    **contact, "purpose": "pharmacy.proposal", "channel": record["channel"], "direction": "out",
+                    "result": "waiting", "contacted_at": record["sent_at"], "visit_id": record["visit_id"]},
+                    inquiry_id=record["inquiry_id"], actor=ctx.actor)
+            except InvalidFields as exc:  # 連絡した日時は、照会の入力欄では実施日時
+                raise InvalidFields(["sent_at" if name == "contacted_at" else name for name in exc.fields]) from exc
+        elif op == "inquiry.answer":
+            homecare_contacts.record_reply_tx(db, record["inquiry_id"], record["answered_at"], actor=ctx.actor)
+        return {"record": record}
 
 
 def _write_receipt(db, body, op, ctx):
@@ -1465,15 +1552,25 @@ def _write_receipt(db, body, op, ctx):
 
 
 def _write_supply_adjust(db, body, op, ctx):
+    if type(body.get("expected_basis_version")) is not int:
+        raise InvalidFields(["expected_basis_version"])
     return {"record": pharmacy_supply.adjust(db, {"patient_id": _id(body.get("patient")),
                                                   "kind": body.get("kind"), "adjusted_on": body.get("date"),
                                                   "reason": body.get("reason"),
-                                                  "basis_prescription_id": _id(body.get("basis_prescription"))},
-                                             actor=ctx.actor, registry=ctx.registry)}
+                                                  "basis_prescription_id": _id(body.get("basis_prescription")),
+                                                  "observation_id": _optional_id(body.get("observation"))},
+                                             actor=ctx.actor, registry=ctx.registry,
+                                             expected_basis_version=body["expected_basis_version"],
+                                             expected_observation_version=body.get("expected_observation_version"))}
+
+
+def _write_supply_observation(db, body, op, ctx):
+    return {"record": supply_observations.save(db, body, actor=ctx.actor, registry=ctx.registry)}
 
 
 def _write_supply_clear(db, body, op, ctx):
-    return {"record": pharmacy_supply.clear(db, _id(body.get("id")), actor=ctx.actor, registry=ctx.registry)}
+    return {"record": pharmacy_supply.clear(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                            actor=ctx.actor, registry=ctx.registry)}
 
 
 def _write_source_merge(db, body, op, ctx):
@@ -1664,7 +1761,7 @@ WRITES = {
     "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.schedule": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.cancel": homecare_registry.write(dispensing.write, level="nonclinical_write"),
-    "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write"),
+    "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write", effect="output"),
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),
     "building.confirm": homecare_registry.write(_write_building_confirm, level="nonclinical_write"),
     "visit-record.create": homecare_registry.write(_write_visit_record_create, level="clinical_draft"),
@@ -1676,8 +1773,8 @@ WRITES = {
                                                     transactional=False, idempotent=True),
     "report.confirm": homecare_registry.write(_write_report_confirm, level="clinical_confirm"),
     "report.provided": homecare_registry.write(_write_report_provided, level="nonclinical_write"),
-    "care-plan-document.issue": homecare_registry.write(_write_care_plan_document_issue, level="nonclinical_write"),
-    "drug-timeline.print": homecare_registry.write(_write_drug_timeline_print, level="nonclinical_write"),
+    "care-plan-document.issue": homecare_registry.write(_write_care_plan_document_issue, level="nonclinical_write", effect="output"),
+    "drug-timeline.print": homecare_registry.write(_write_drug_timeline_print, level="nonclinical_write", effect="output"),
     "care-plan.create": homecare_registry.write(_write_care_plan_create, level="clinical_draft"),
     "care-plan.update": homecare_registry.write(_write_care_plan_update, level="clinical_draft"),
     "care-plan.confirm": homecare_registry.write(_write_care_plan_confirm, level="clinical_confirm"),
@@ -1692,7 +1789,8 @@ WRITES = {
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create, level="nonclinical_write"),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update, level="nonclinical_write"),
     "prep-default.save": homecare_registry.write(_write_prep_default, level="nonclinical_write"),
-    "prescription.create": homecare_registry.write(_write_prescription_create, level="nonclinical_write"),
+    "prescription.create": homecare_registry.write(_write_prescription_create, level="nonclinical_write",
+                                                   dated_request_key=True),
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True, level="nonclinical_write"),
     "prescription.update": homecare_registry.write(_write_prescription_update, level="nonclinical_write"),
@@ -1710,8 +1808,8 @@ WRITES = {
     "count-exception.update": homecare_registry.write(_write_count_exception_update, level="nonclinical_write"),
     "count-exception.end": homecare_registry.write(_write_count_exception_end, level="nonclinical_write"),
     "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write"),
-    "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write"),
-    "chart-copy.text": homecare_registry.write(_write_chart_copy_text, level="nonclinical_write"),
+    "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write", effect="output"),
+    "chart-copy.text": homecare_registry.write(_write_chart_copy_text, level="nonclinical_write", effect="output"),
     "chart-copy.mark": homecare_registry.write(_write_chart_copy_mark, level="nonclinical_write"),
     "chart-copy.reverse": homecare_registry.write(_write_chart_copy_reverse, level="nonclinical_write"),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
@@ -1732,6 +1830,8 @@ WRITES = {
     "receipt.instruction": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.unlink": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.cancel": homecare_registry.write(_write_receipt, level="nonclinical_write"),
+    # Any staff member may record a count; confirming it asks for clinical_confirm itself.
+    "supply-observation.save": homecare_registry.write(_write_supply_observation, level="nonclinical_write"),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm"),
     "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm"),
     "drug-link.create": homecare_registry.write(_write_drug_link_create, level="clinical_confirm"),

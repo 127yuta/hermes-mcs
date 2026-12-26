@@ -29,7 +29,8 @@ async function withRouteScreen(answer, body) {
     Object.assign(home, {enabled: true, visitMap: true, routes: true, actor: 2, scope: "all", resident: false, routeState: "ready",
       staff: [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true},
         {staff_id: 9, name: "合成 退職", qualifications: [], active: false}],
-      meta: {...home.meta, qualifications: {}, roles: {}, meeting_kinds: {}, visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
+      meta: {...home.meta, modules: [{name: "pharmacy"}], qualifications: {}, roles: {}, meeting_kinds: {},
+        visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
     sandbox.visitDrawing = () => ({draw() {}, edit: () => false, clear() {}});
     sandbox.visitPlaceEditor = (place, actions) => {editors.push(actions); return new Element("section");};
     sandbox.hcPost = async (op, params, options) => {
@@ -316,6 +317,29 @@ async function checkRoutePlaces() {
       assert.match(status(), /画面を離れたため、地図と試算を消しました/);
       assert.ok(panel.querySelector(".map-target"));
     });
+  });
+}
+
+// A place this person only goes along to is on the map, but no route stops there: it is not waiting to be confirmed.
+async function checkRouteCompanionPlaces() {
+  const along = extra => {
+    const data = routeMap({state: "manual", origin: null});
+    Object.assign(data.items[0], {visits: 1, joined: 1});
+    Object.assign(data.items[1], {visits: 2, joined: 1});
+    Object.assign(data.items[2], {visits: 1}, extra);
+    return data;
+  };
+  let map = () => along();
+  await withRouteScreen((op, params) => op === "route.map" ? map() : {key: params.target, version: "seen"}, async ({panel, find, requests}) => {
+    const guide = () => content(panel.querySelector(".route-guide"));
+    assert.equal(panel.querySelectorAll(".map-target").length, 3);
+    assert.match(guide(), /訪問先の位置を確認（残り2か所）/);
+    await find("次の未確認へ（残り2か所）").onclick();
+    assert.equal(requests.at(-1)[1].target, "p-2", "the first one a route stops at");
+    map = () => {const data = along({position: [135, 34]}); data.items[1].position = [135, 34]; return data;};
+    await find("更新").onclick();
+    assert.match(guide(), /訪問先の位置を確認\s*済み/);
+    assert.equal(find("次の未確認へ"), undefined);
   });
 }
 
@@ -1208,6 +1232,7 @@ module.exports = [
   collected("route trial failures", checkRouteTrialFailures),
   collected("route exclusions and labels", checkRouteExclusions),
   collected("route places", checkRoutePlaces),
+  collected("route places gone along to", checkRouteCompanionPlaces),
   collected("route positions and undo", checkRoutePositions),
   whenPharmacy(collected("discarded route reads", checkRouteReadCancellation)),
   whenPharmacy(collected("route candidate selection", checkRouteSelection)),

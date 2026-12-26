@@ -1,13 +1,16 @@
 """What a home-care module declares to the core: its migrations, qualifications, care-team roles and settings."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+import homecare_contact_texts as contact_texts
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
 import homecare_inference_contract as inference_contract
+from homecare_report_contract import Report
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
@@ -17,8 +20,24 @@ VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "�
                 "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
                 "core.cause.phone": "電話", "core.cause.discharge": "退院", "core.cause.other": "その他"}
 
+# Qualifications more than one occupation employs. Holding one is recorded once, and it exists on an installation
+# only while an enabled module names it in ``shared_qualifications``.
+SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准看護師", "core.physician": "医師"}
+
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
+_LIMIT = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def read_hook(hook, *args):
+    """What a module's optional read hook answers, or None when it raises anything.
+
+    One occupation's failure must not take down the read the others share; the caller names the module as
+    unreadable, so None is never a hook's way to say it has nothing."""
+    try:
+        return hook(*args)
+    except Exception:  # the hook is the module's code, so no list of exception types covers it
+        return None
 
 
 @dataclass(frozen=True)
@@ -42,6 +61,178 @@ class SystemActor:
 
 
 @dataclass(frozen=True)
+class CountRule:
+    """How visits of ``kinds`` are counted: ``visits`` one by one, or ``days`` with several on a date as one.
+
+    The tally is per patient or staff member and per week (the module's ``week_first_day``) or month. With a
+    ``limit``, a larger tally is a finding of the schedule checks; ``label`` names what is counted there."""
+    kinds: tuple[str, ...]
+    label: str
+    unit: str = "visits"
+    subject: str = "patient"
+    period: str = "week"
+    limit: int | None = None
+
+    def __post_init__(self):
+        if (not isinstance(self.kinds, tuple) or not self.kinds or not self.label
+                or self.unit not in ("visits", "days") or self.subject not in ("patient", "staff")
+                or self.period not in ("week", "month")
+                or self.limit is not None and (type(self.limit) is not int or self.limit < 1)):
+            raise ValueError("malformed count rule")
+
+
+@dataclass(frozen=True)
+class DueRule:
+    """When the record of the next step is due while a workflow is in one state (#1190).
+
+    Either ``days`` calendar days after the day the state was entered, or ``month_day`` (31 is the last day) of the
+    month ``months_after`` the month a monthly workflow is for. A deadline on a day the office is closed stays
+    (``keep``) or moves to the business day ``before`` or ``after`` it."""
+    days: int | None = None
+    month_day: int | None = None
+    months_after: int = 0
+    closed: str = "keep"
+
+    def __post_init__(self):
+        by_days = type(self.days) is int and 0 <= self.days <= 3660 and self.month_day is None and self.months_after == 0
+        by_month = (self.days is None and type(self.month_day) is int and 1 <= self.month_day <= 31
+                    and type(self.months_after) is int and 0 <= self.months_after <= 12)
+        if not (by_days or by_month) or self.closed not in ("keep", "before", "after"):
+            raise ValueError("malformed due rule")
+
+
+@dataclass(frozen=True)
+class Workflow:
+    """A course of steps the core keeps for one patient, such as how far a care plan has come (#1190).
+
+    ``states`` names every state; ``transitions`` has the shape ``homecare_states`` documents, and a state without a
+    target ends the round, after which the next round may start. ``period`` is ``once``, or ``month`` for one that is
+    expected every month. ``due`` gives the deadline of a state, and ``warn_days`` business days before it the
+    deadline is called near. ``requires`` lists the qualifications that may move a patient into a state."""
+    label: str
+    states: dict[str, str]
+    transitions: dict[str, frozenset[str]]
+    initial: str
+    period: str = "once"
+    due: dict[str, DueRule] = field(default_factory=dict)
+    warn_days: int = 0
+    requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if (not all(isinstance(part, dict) for part in (self.states, self.transitions, self.due, self.requires))
+                or not isinstance(self.label, str) or not self.label
+                or not all(isinstance(state, str) and _LIMIT.fullmatch(state) and isinstance(label, str) and label
+                           for state, label in self.states.items())
+                or not homecare_states.well_formed(self.transitions) or set(self.transitions) != set(self.states)
+                or self.initial not in self.states or self.period not in ("once", "month")
+                or type(self.warn_days) is not int or not 0 <= self.warn_days <= 60):
+            raise ValueError("malformed workflow")
+        # An ended round has no next step, so a deadline there would stay overdue for ever.
+        if any(not isinstance(rule, DueRule) or not self.transitions.get(state)
+               or rule.month_day is not None and self.period != "month" for state, rule in self.due.items()):
+            raise ValueError("malformed workflow deadline")
+        if any(state not in self.states or not isinstance(codes, tuple) or not codes
+               for state, codes in self.requires.items()):
+            raise ValueError("malformed workflow qualification")
+
+
+@dataclass(frozen=True)
+class ReceivedKind:
+    """A kind of document other offices send, whose received copies the core keeps (#1181).
+
+    ``order`` marks a physician's order (#1182): its receipt names the physician and has its date and its period, no
+    longer than ``max_days`` or ``max_months`` (homecare_orders.last_day). Only an order may have such a limit.
+    ``warn_days`` names the module's own setting that holds how many calendar days before the end of its period a
+    document is called near its end; without it only a period that has ended is told."""
+    label: str
+    order: bool = False
+    max_days: int | None = None
+    max_months: int | None = None
+    warn_days: str | None = None
+
+    def __post_init__(self):
+        limits = [limit for limit in (self.max_days, self.max_months) if limit is not None]
+        if (not isinstance(self.label, str) or not self.label or type(self.order) is not bool
+                or len(limits) > (1 if self.order else 0)
+                or any(type(limit) is not int or limit < 1 for limit in limits)
+                or self.warn_days is not None and not isinstance(self.warn_days, str)):
+            raise ValueError("malformed received kind")
+
+
+MEETING_FIELD_TYPES = ("text", "textarea", "date", "time", "select", "checkbox")
+
+
+@dataclass(frozen=True)
+class MeetingField:
+    """One item a kind of meeting adds to the meeting form; the screen draws it from this declaration alone (#1183).
+
+    A value is text, empty while it is not entered; a ``checkbox`` holds a bool instead. ``options`` are the choices
+    of a ``select`` (code -> label), and ``limit`` is the most characters a ``text`` or ``textarea`` takes."""
+    key: str
+    label: str
+    type: str = "text"
+    options: dict[str, str] = field(default_factory=dict)
+    limit: int | None = None
+    required: bool = False
+
+    def __post_init__(self):
+        written = self.type in ("text", "textarea")
+        if (not isinstance(self.key, str) or not _LIMIT.fullmatch(self.key)
+                or not isinstance(self.label, str) or not self.label or self.type not in MEETING_FIELD_TYPES
+                or not isinstance(self.options, dict) or bool(self.options) != (self.type == "select")
+                or not all(isinstance(part, str) and part for pair in self.options.items() for part in pair)
+                or written and (type(self.limit) is not int or not 1 <= self.limit <= 2000)
+                or not written and self.limit is not None
+                # An unchecked box is an answer, so it cannot be demanded.
+                or type(self.required) is not bool or self.required and self.type == "checkbox"):
+            raise ValueError("malformed meeting field")
+
+
+@dataclass(frozen=True)
+class MeetingForm:
+    """The items one kind of meeting keeps in its module's own table, as ``api.MEETING_FORMS`` (kind -> form).
+
+    ``clean(db, values)`` gets every declared key, already checked against ``fields``, and returns the row to store or
+    raises ``InvalidFields`` with keys of ``fields``. ``save_tx(db, meeting_id, row, *, actor)`` stores and audits it
+    inside the meeting's own transaction. ``load(db, meeting_ids)`` returns ``{meeting_id: {key: value}}`` with every
+    declared key, for the meetings that have a record only. It is also asked while the module is disabled, so it
+    answers nothing when the module's table is absent."""
+    fields: tuple[MeetingField, ...]
+    clean: Callable
+    save_tx: Callable
+    load: Callable
+
+    def __post_init__(self):
+        if (not isinstance(self.fields, tuple) or not self.fields
+                or not all(isinstance(item, MeetingField) for item in self.fields)
+                or len({item.key for item in self.fields}) != len(self.fields)
+                or not all(callable(step) for step in (self.clean, self.save_tx, self.load))):
+            raise ValueError("malformed meeting form")
+
+    def described(self):
+        """The browser's view of the items."""
+        return [{"key": item.key, "label": item.label, "type": item.type, "options": item.options,
+                 "limit": item.limit, "required": item.required} for item in self.fields]
+
+
+# The core's own outlook date: it exists, on the screen too, only while an enabled module declares a received kind.
+RECEIVED_OUTLOOK = {"core.received_until": "受け取った文書の期限"}
+
+
+@dataclass(frozen=True)
+class RecordRetention:
+    """How long one kind of record is to be kept after it is completed (#1191). It is shown, never acted on.
+
+    ``setting`` names the module's own setting that holds the period in years; ``None`` there means not set.
+    ``completed_on(db, patient_ids)`` returns a ``{"record_id", "patient_id", "completed_on"}`` per record, the day
+    ``None`` while it is not registered. It is also asked while the module is disabled, so it answers nothing when the
+    module's tables are absent."""
+    label: str
+    setting: str
+    completed_on: Callable
+
+
+@dataclass(frozen=True)
 class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
@@ -50,6 +241,9 @@ class Module:
     ``write(db, op, body, *, actor, registry, staff_id, allowed)`` and, when it has a part of the visit sheet,
     ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
+    ``REPORTS`` on it (a code of ``outputs`` -> homecare_report_contract.Report) are the lists the module adds to the
+    core's output (#1177). ``MEETING_FORMS`` (a code of ``meeting_kinds`` -> MeetingForm) are the items its kinds of
+    meetings add to the core's (#1183).
 
     ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
     (section labels for the office counts), ``office_counts(db)``, ``overview(db, day, month_start, month_end)``
@@ -71,7 +265,8 @@ class Module:
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Forward-compatible declaration slots of the module contract. The core owns their common handling;
     # a module supplies only namespaced codes and labels while the individual feature issues fill in behavior.
-    notices: dict[str, str] = field(default_factory=dict)
+    # A notice rule is its label, or {"label", "priority"} when its weight is not the default (homecare_notices).
+    notices: dict[str, str | dict[str, str]] = field(default_factory=dict)
     schedule_checks: dict[str, str] = field(default_factory=dict)
     importers: dict[str, str] = field(default_factory=dict)
     suggesters: dict[str, str] = field(default_factory=dict)
@@ -82,6 +277,7 @@ class Module:
     meeting_kinds: dict[str, str] = field(default_factory=dict)
     # Words in room posts that count as this occupation's own visit reports (#706);
     # posts without them never become suggestions — wrong guesses are worse than none.
+    # They speak only for this module's own visit_kinds (Registry.report_words_for).
     report_words: tuple[str, ...] = ()
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
@@ -111,6 +307,38 @@ class Module:
     urgent_kinds: tuple[str, ...] = ()
     # Creation only. Existing documents keep their schema and lifecycle after the switch is turned off.
     document_open_settings: dict[str, str] = field(default_factory=dict)
+    # How the office report sorts visit_kinds, with urgent_kinds: the routine visits, and the visits a clinical
+    # record is expected for. Naming a kind here says nothing about who may record it (done_requires).
+    regular_kinds: tuple[str, ...] = ()
+    record_kinds: tuple[str, ...] = ()
+    # Display names of codes the module's records store: "<name>.<record>.<column>" -> code -> label (#934).
+    code_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Codes of SHARED_QUALIFICATIONS this occupation employs beside its own ``qualifications`` (#1189).
+    shared_qualifications: tuple[str, ...] = ()
+    # Tallies the core counts by declaration alone (#1187), apart from the visit_counting groups. The findings of
+    # ``<name>.<code>`` have the kind ``<name>_<code>``, which check_rules labels.
+    visit_limits: dict[str, CountRule] = field(default_factory=dict)
+    # How long each kind of record is to be kept: "<name>.<record>" -> declaration (#1191).
+    record_retention: dict[str, RecordRetention] = field(default_factory=dict)
+    # Names of the module's audit kinds: a whole kind ("<name>.<record>.<verb>" -> label), and the record a kind is
+    # about ("<name>" or "<name>.<record>" -> noun), which homecare_history joins with the common name of the verb.
+    audit_kinds: dict[str, str] = field(default_factory=dict)
+    audit_nouns: dict[str, str] = field(default_factory=dict)
+    # The module's imports use only the patient's rooms staff have confirmed, so the patient page asks for the rest.
+    room_confirmation: bool = False
+    # Courses of steps the core keeps per patient: "<name>.<workflow>" -> declaration (#1190).
+    workflows: dict[str, Workflow] = field(default_factory=dict)
+    # Kinds of other offices' visits beside the core's own (homecare_external_visits.KINDS): code -> label (#1179).
+    external_visit_kinds: dict[str, str] = field(default_factory=dict)
+    # Documents of other offices whose received copies the core keeps: "<name>.<kind>" -> declaration (#1181).
+    received_kinds: dict[str, ReceivedKind] = field(default_factory=dict)
+    # What staff contact someone about, with the text for it if any: "<name>.<purpose>" -> declaration (#655).
+    contact_purposes: dict[str, contact_texts.ContactPurpose] = field(default_factory=dict)
+    # What staff tell a facility or an office about, whose version a confirmation is compared with: code -> label.
+    # The versions come from ``api.communication_subjects(db, kind, patient_ids)`` (#1185).
+    communication_subjects: dict[str, str] = field(default_factory=dict)
+    # Qualifications of the staff who go along (#1188): on a done visit of a kind listed here, each of them holds one.
+    companion_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -118,7 +346,10 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions)
+                    self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
+                    self.workflows, self.external_visit_kinds, self.received_kinds, self.contact_purposes,
+                    self.communication_subjects, self.audit_kinds,
+                    {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -136,13 +367,59 @@ class Module:
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
         if not set(self.urgent_kinds) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} marks an undeclared kind as urgent")
-        if not set(self.done_requires) <= set(self.visit_kinds):
+        if not {*self.regular_kinds, *self.record_kinds} <= set(self.visit_kinds):
+            raise ValueError(f"{self.name} classifies a visit kind it does not declare")
+        if set(self.regular_kinds) & set(self.urgent_kinds):
+            raise ValueError(f"{self.name} marks a kind as both regular and urgent")
+        if not {*self.done_requires, *self.companion_requires} <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if (not isinstance(self.shared_qualifications, tuple)
+                or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
+            raise ValueError(f"{self.name} uses an unknown shared qualification")
+        for code, rule in self.visit_limits.items():
+            if not isinstance(rule, CountRule) or not _LIMIT.fullmatch(code.removeprefix(self.name + ".")):
+                raise ValueError(f"{self.name} declares a malformed visit limit: {code}")
+            if not set(rule.kinds) <= set(self.visit_kinds):
+                raise ValueError(f"{self.name} counts a visit kind it does not declare")
+            if rule.limit is not None and code.replace(".", "_") not in self.check_rules:
+                raise ValueError(f"{self.name} declares a limit without its check_rules label: {code}")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
+        for kind, retention in self.record_retention.items():
+            if (not isinstance(retention, RecordRetention) or not isinstance(retention.label, str) or not retention.label
+                    or not isinstance(retention.setting, str) or not callable(retention.completed_on)):
+                raise ValueError(f"{self.name} declares a malformed record retention: {kind}")
+            period = self.settings.get(retention.setting, {})
+            low, high = period.get("min"), period.get("max")
+            if (period.get("type") != "int" or period.get("nullable") is not True
+                    or type(low) is not int or type(high) is not int or not 1 <= low <= high <= 100):
+                raise ValueError(f"{self.name} requires its own setting of 1 to 100 years that may be unset: {kind}")
         if not all(homecare_states.well_formed(table) for table in self.transitions.values()):
             raise ValueError(f"{self.name} declares a malformed state table")
+        for kind, flow in self.workflows.items():
+            # A finding of the schedule checks is named by the kind, in a part of up to 32 characters.
+            if (not isinstance(flow, Workflow) or not _LIMIT.fullmatch(kind.removeprefix(self.name + "."))
+                    or len(kind) > 32):
+                raise ValueError(f"{self.name} declares a malformed workflow: {kind}")
+            if kind in self.transitions:
+                raise ValueError(f"{self.name} declares the states of a workflow twice: {kind}")
+        for kind, received in self.received_kinds.items():
+            if not isinstance(received, ReceivedKind) or not _LIMIT.fullmatch(kind.removeprefix(self.name + ".")):
+                raise ValueError(f"{self.name} declares a malformed received kind: {kind}")
+            if received.warn_days is None:
+                continue
+            warning = self.settings.get(received.warn_days, {})
+            low, high = warning.get("min"), warning.get("max")
+            if (warning.get("type") != "int" or type(low) is not int or type(high) is not int
+                    or not 0 <= low <= high <= 366):
+                raise ValueError(f"{self.name} requires its own setting of 0 to 366 days for the warning: {kind}")
+        if any(not isinstance(purpose, contact_texts.ContactPurpose) or len(code) > 60
+               for code, purpose in self.contact_purposes.items()):
+            raise ValueError(f"{self.name} declares a malformed contact purpose")
+        if any(not isinstance(label, str) or not label or len(code) > 60
+               for code, label in self.communication_subjects.items()):
+            raise ValueError(f"{self.name} declares a malformed communication subject")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
@@ -162,6 +439,10 @@ class Module:
                     or self.settings.get(key, {}).get("type") != "bool"):
                 raise ValueError(f"{self.name} requires its own document kind and boolean opening setting")
 
+    def employed_qualifications(self):
+        """The qualifications this module's staff may hold: its own, then the shared ones it declares."""
+        return {**self.qualifications, **{code: SHARED_QUALIFICATIONS[code] for code in self.shared_qualifications}}
+
 
 CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
                "core.death_conference": "デスカンファレンス"}
@@ -179,7 +460,9 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                              "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
                              "core.audio_retention": SystemActor("録音の保存期限",
                                                                  ("audio.delete", "audio.purged", "settings.update"))},
-              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
+              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
+              code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
+              contact_purposes=contact_texts.CORE_PURPOSES)
 
 
 def _is_drafter(drafter):
@@ -192,6 +475,10 @@ def _is_drafter(drafter):
             and all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
             and all(getattr(drafter, step, None) is None or callable(getattr(drafter, step))
                     for step in ("candidates", "header")))
+
+
+# What a visit is called when no shipped module names its kind: the internal code never reaches a screen or a print.
+UNNAMED_VISIT = "訪問"
 
 
 class Registry:
@@ -212,45 +499,85 @@ class Registry:
         if len(set(errors)) != len(errors):
             raise ValueError("an error code is declared by two modules")
         self.errors = frozenset(code for module in self.modules for code in module.errors)
-        self.qualifications = {code: label for module in self.modules for code, label in module.qualifications.items()}
+        # What staff may be given now, and the names of everything they may still hold from a disabled module.
+        self.qualifications = {code: label for module in self.modules
+                               for code, label in module.employed_qualifications().items()}
+        self.qualification_labels = {code: label for module in self.bundled
+                                     for code, label in module.employed_qualifications().items()}
+        if len(set(self.qualification_labels.values())) != len(self.qualification_labels):
+            raise ValueError("two qualifications have the same label")
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
+        # Only ``visit_kinds`` may be chosen, checked and counted; a past visit keeps the name of a disabled module's kind.
+        self.visit_kind_labels = {k: v for m in self.bundled for k, v in m.visit_kinds.items()}
         self.visit_purposes = {k: v for m in (*modules, CORE) for k, v in m.visit_purposes.items()}
+        # The audit log outlives a module's being enabled, so its names come from every shipped module.
+        self.audit_kinds = {kind: label for module in self.bundled for kind, label in module.audit_kinds.items()}
+        self.audit_nouns = {code: noun for module in self.bundled for code, noun in module.audit_nouns.items()}
+        self.dated_ops = frozenset(
+            f"{module.name}/{op}" for module in self.modules
+            for op, entry in getattr(module.api, "WRITES", {}).items() if entry.get("dated_request_key"))
         self.purpose_labels = {k: v for m in self.bundled for k, v in m.visit_purposes.items()}
+        # Only what modules declare; homecare_external_visits.kinds and .labels put the core's own kinds before these.
+        self.external_visit_kinds = {k: v for m in self.modules for k, v in m.external_visit_kinds.items()}
+        self.external_visit_labels = {k: v for m in self.bundled for k, v in m.external_visit_kinds.items()}
+        # The occupation's own purposes first; a past contact keeps the name of a disabled module's purpose.
+        self.contact_purposes = {k: v for m in (*modules, CORE) for k, v in m.contact_purposes.items()}
+        self.known_contact_purposes = {k: v for m in self.bundled for k, v in m.contact_purposes.items()}
         self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
+        self.companion_requires = {kind: codes for module in self.modules
+                                   for kind, codes in module.companion_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
-                     "transitions"):
+                     "transitions", "code_labels"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
-        # Stage 1 of #1019: an enabled module's importers run through its api, and only one may be enabled.
+        # A workflow is started and advanced only while its module is enabled; what is stored stays readable.
+        self.workflows = {kind: flow for module in self.modules for kind, flow in module.workflows.items()}
+        self.known_workflows = {kind: flow for module in self.bundled for kind, flow in module.workflows.items()}
+        self.transitions.update((kind, flow.transitions) for kind, flow in self.workflows.items())
+        # The same for a received document: recorded only while its module is enabled, readable afterwards.
+        self.received_kinds = {kind: value for module in self.modules for kind, value in module.received_kinds.items()}
+        self.known_received_kinds = {kind: value for module in self.bundled
+                                     for kind, value in module.received_kinds.items()}
+        if self.received_kinds:
+            self.outlook_kinds.update(RECEIVED_OUTLOOK)
+        # Told only while its module is enabled, named afterwards as well.
+        self.communication_subjects = {k: v for m in self.modules for k, v in m.communication_subjects.items()}
+        self.known_communication_subjects = {k: v for m in self.bundled for k, v in m.communication_subjects.items()}
+        if any(module.communication_subjects and not callable(getattr(module.api, "communication_subjects", None))
+               for module in self.modules):
+            raise ValueError("a module declares communication subjects without api.communication_subjects")
+        # The derive stage runs an enabled module's importers through its api (#1019).
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
             raise ValueError("a module declares importers without api.run_importer")
-        if len(self.importers) > 1:
-            raise ValueError("only one importer may be enabled")
         self.report_words = tuple(word for module in self.modules for word in module.report_words)
+        self._report_words = {kind: module.report_words for module in modules for kind in module.visit_kinds}
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
-        for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
-            if not set(codes) <= set(self.qualifications):
-                raise ValueError("a role or visit kind requires an unknown qualification")
+        for module in self.modules:
+            employed = {*CORE.qualifications, *module.employed_qualifications()}
+            for codes in (*(role.requires for role in module.roles.values()), *module.done_requires.values(),
+                          *module.companion_requires.values(),
+                          *(codes for flow in module.workflows.values() for codes in flow.requires.values())):
+                if not set(codes) <= employed:
+                    raise ValueError("a role, visit kind or workflow requires an unknown qualification")
         # Typed document declarations (#1101): one contract for every module this edition ships, so a confirmed
         # document keeps its reading even when its module is later disabled — disabling never deletes data.
         # Confirmation may name only a qualification or role some bundled module declares.
         self.document_contract = document_contract.Contract(
             [schema for module in self.bundled for schema in module.documents])
-        known_qualifications = {code for module in self.bundled for code in module.qualifications}
         known_roles = {code for module in self.bundled for code in module.roles}
         for module in self.bundled:
             for schema in module.documents:
-                if schema.confirmation.qualification and schema.confirmation.qualification not in known_qualifications:
+                if schema.confirmation.qualification and schema.confirmation.qualification not in self.qualification_labels:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
                 for declared in schema.fields:
-                    if declared.qualification and declared.qualification not in known_qualifications:
+                    if declared.qualification and declared.qualification not in self.qualification_labels:
                         raise ValueError(f"{schema.kind} requires an unknown qualification for {declared.item}")
         # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
         purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
@@ -277,6 +604,35 @@ class Registry:
                     raise ValueError(f"{module.name} requires a review function for its own document kind")
                 if module in self.modules:
                     self.document_reviews[kind] = provider
+        # The reports the core prints and saves for a module (#1177). A report is offered only while its module is
+        # enabled; its name and columns stay known, because the output history outlives that.
+        self.reports, self.known_reports = {}, {}
+        for module in self.bundled:
+            reports = getattr(module.api, "REPORTS", {})
+            if not isinstance(reports, dict):
+                raise ValueError(f"{module.name} requires a dict of reports")
+            for code, report in reports.items():
+                # ``outputs`` already refused a code outside the namespace, so no report can replace another's.
+                # The output record holds a code of up to 60 characters.
+                if (not isinstance(report, Report) or code not in module.outputs or len(code) > 60
+                        or report.label != module.outputs[code]):
+                    raise ValueError(f"{module.name} contributes a report that its outputs do not declare: {code}")
+                self.known_reports[code] = report
+                if module in self.modules:
+                    self.reports[code] = report
+        # The items a module's kinds of meetings add (#1183). They are shown and written only while the module is
+        # enabled; the forms stay known, because a meeting that has such a record must keep its kind.
+        self.meeting_forms, self.known_meeting_forms = {}, {}
+        for module in self.bundled:
+            forms = getattr(module.api, "MEETING_FORMS", {})
+            if not isinstance(forms, dict):
+                raise ValueError(f"{module.name} requires a dict of meeting forms")
+            for kind, form in forms.items():
+                if not isinstance(form, MeetingForm) or kind not in module.meeting_kinds:
+                    raise ValueError(f"{module.name} contributes a form its meeting_kinds do not declare: {kind}")
+                self.known_meeting_forms[kind] = form
+                if module in self.modules:
+                    self.meeting_forms[kind] = form
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
         for module in self.bundled:
             self._refuse_bad_checks(module)
@@ -308,6 +664,19 @@ class Registry:
                 if name not in document_checks.CORE_CHECKS and name not in own:
                     raise ValueError(f"{schema.kind} names an unregistered check: {name}")
 
+    def visit_kind_label(self, kind):
+        """The name to show for a stored visit's kind, enabled or not."""
+        return self.visit_kind_labels.get(kind, UNNAMED_VISIT)
+
+    def report_words_for(self, kind):
+        """The words that make a room post a report of a visit of ``kind``: its own module's, never another's.
+
+        An empty tuple means no post can be read as one: the module declares no words, or is not enabled. A core
+        kind belongs to no occupation, so every module's words count; ``None`` means there are none to ask for."""
+        if kind in CORE.visit_kinds:
+            return self.report_words or None
+        return self._report_words.get(kind, ())
+
     def document_schema(self, kind, version):
         """The schema for writing a document: known to the contract and declared by an enabled module."""
         schema = self.document_contract.schema(kind, version)
@@ -315,15 +684,24 @@ class Registry:
             raise ValueError("module_disabled")
         return schema
 
+    @staticmethod
+    def _report_names(report):
+        return {"label": report.label, "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
+
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
+        # Like the two report keys, present only when some module declares it: the screen then asks for the periods.
+        retention = {kind: declared.label for module in self.bundled for kind, declared in module.record_retention.items()}
         return {"modules": [{"name": module.name, "label": module.label} for module in self.modules],
-                "qualifications": self.qualifications,
+                "qualifications": self.qualifications, "qualification_labels": self.qualification_labels,
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
                           for code, role in self.roles.items()},
                 "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,
                 "urgent_kinds": sorted(self.urgent_kinds), "visit_causes": VISIT_CAUSES,
                 "visit_kinds": self.visit_kinds,
+                # Present only when a disabled module's visits may still need a name; they cannot be chosen.
+                **({"visit_kind_labels": self.visit_kind_labels} if self.visit_kind_labels.keys() - self.visit_kinds.keys()
+                   else {}),
                 "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
                 "outlook_kinds": self.outlook_kinds,
@@ -333,10 +711,27 @@ class Registry:
                 "suggesters": self.suggesters,
                 "drafters": self.drafters,
                 "outputs": self.outputs,
+                # Present only when a module contributes a report, so an installation without one reads as before.
+                **({"reports": {code: {**self._report_names(report), "formats": list(report.formats),
+                                       "expects_visits": report.expects_visits}
+                                for code, report in self.reports.items()}} if self.reports else {}),
+                **({"known_reports": {code: self._report_names(report) for code, report in self.known_reports.items()}}
+                   if self.known_reports else {}),
+                **({"record_retention": retention} if retention else {}),
+                **({"workflows": {kind: flow.label for kind, flow in self.known_workflows.items()}}
+                   if self.known_workflows else {}),
+                **({"received_kinds": {kind: value.label for kind, value in self.known_received_kinds.items()}}
+                   if self.known_received_kinds else {}),
+                "contact_purposes": contact_texts.described(self.contact_purposes),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
+                **({"meeting_forms": {kind: form.described() for kind, form in self.meeting_forms.items()}}
+                   if self.meeting_forms else {}),
                 "check_rules": self.check_rules,
+                "transitions": {record: homecare_states.described(table) for record, table in self.transitions.items()},
+                "code_labels": self.code_labels,
                 "documents": self._document_kinds(),
+                "document_subjects": self._document_subjects(),
                 "unavailable_events": sorted(self.unavailable_events)}
 
     def _document_kinds(self):
@@ -346,6 +741,14 @@ class Registry:
             for schema in module.documents:
                 kinds.setdefault(schema.kind, set()).add(schema.version)
         return {kind: sorted(versions) for kind, versions in sorted(kinds.items())}
+
+    def _document_subjects(self):
+        """What each of those kinds is about, as its newest version declares it: the version a new document uses."""
+        newest = {}
+        for schema in sorted((schema for module in self.modules for schema in module.documents),
+                             key=lambda schema: (schema.kind, schema.version)):
+            newest[schema.kind] = list(schema.subjects)
+        return newest
 
     def system_actor(self, code, kind):
         """The label of a declared non-human actor whose declaration covers ``kind``; nothing else may write it."""

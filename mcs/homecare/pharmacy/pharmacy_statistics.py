@@ -5,8 +5,10 @@ including when a table is absent, so the numbers and keys on the screens do not 
 """
 from collections import Counter, defaultdict
 from datetime import date
+from functools import wraps
 import json
 
+import homecare_coverages
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
@@ -65,12 +67,14 @@ def office_counts(db):
 
 
 def overview(db, day, month_start, month_end):
-    """The ledger overview's pharmacy items: patients without today's insurance, and drafts of its documents."""
+    """The ledger overview's pharmacy items: patients without today's insurance, and drafts of its documents.
+
+    ``no_coverage`` stays None while the insurance periods are not yet moved to the core's table: they are unread, not absent."""
     patients = {"no_coverage": None}
-    if table_exists(db, "pharmacy_patient_coverages"):
+    if table_exists(db, "patient_coverages") and not homecare_coverages.migration_pending(db):
         patients["no_coverage"] = _scalar(
             db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' AND NOT EXISTS (SELECT 1 FROM "
-                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id "
+                "patient_coverages c WHERE c.patient_id=p.patient_id "
                 "AND c.started_on<=? AND (c.ended_on IS NULL OR c.ended_on='' OR c.ended_on>=?))",
             (day, day))
     records = {}
@@ -99,16 +103,19 @@ def _text_day(value):
 
 
 def coverage_rows(db, day):
-    """``(patient_id, kind)`` of the insurance periods covering ``day``; an absent table raises as the report expects."""
+    """``(patient_id, kind)`` of the insurance periods covering ``day``; an absent table, or periods not yet moved to it,
+    raises as the report expects."""
+    if homecare_coverages.migration_pending(db):
+        raise ValueError("coverage_migration_pending")
     return db.execute(
-        "SELECT patient_id,kind FROM pharmacy_patient_coverages "
+        "SELECT patient_id,kind FROM patient_coverages "
         "WHERE started_on<=? AND (ended_on='' OR ended_on>=?)", (day, day)).fetchall()
 
 
-def expected_next(db, patient_id):
-    """The day the latest prescription runs out plus one, or None."""
+def expected_next(db, patient_ids):
+    """The day the latest prescription runs out plus one, as {patient_id: ISO day}; patients without one are left out."""
     import pharmacy_expected
-    return pharmacy_expected.expected_next(db, patient_id)
+    return {patient: day for patient in patient_ids if (day := pharmacy_expected.expected_next(db, patient))}
 
 
 def confirmed_records_by_staff(db, r, cohort, cohort_args):
@@ -317,7 +324,22 @@ def prescriptions(r, db):
           ("患者あたりの異なる薬品名", average([len(v) for v in patients.values()]), "種類"))
 
 
+def _with_tables(hook, db_at=1):
+    """``hook``, answering None (no section, no days) on a ledger where the pharmacy has never been enabled.
+
+    Only the absence of every pharmacy table means that. A ledger missing some of them still raises, so a damaged
+    or unreadable ledger is reported as unread and never as having nothing."""
+    @wraps(hook)
+    def answer(*args):
+        held = args[db_at].execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name GLOB 'pharmacy_*' LIMIT 1")
+        return hook(*args) if held.fetchone() is not None else None
+    return answer
+
+
 # The dated office report's hooks (office_report_homecare): whole sections and the parts of shared sections.
-office_report = {"prescriptions": prescriptions, "documents": documents, "current_documents": current_documents,
-                 "cooperation": cooperation, "coverage_rows": coverage_rows, "expected_next": expected_next,
+# ``coverage_rows`` reads the core's table and must answer without the pharmacy's; ``confirmed_records_by_staff``
+# tells an absent table by itself.
+office_report = {"prescriptions": _with_tables(prescriptions), "documents": _with_tables(documents),
+                 "current_documents": _with_tables(current_documents), "cooperation": _with_tables(cooperation),
+                 "coverage_rows": coverage_rows, "expected_next": _with_tables(expected_next, db_at=0),
                  "confirmed_records_by_staff": confirmed_records_by_staff}

@@ -124,6 +124,15 @@ def test_a_value_with_too_many_sentences_for_its_source_is_held(monkeypatch):
     assert excerpt(three + "合成4。", DISCHARGE) == Finding("source_too_large", held=True)
 
 
+def test_text_longer_than_a_purpose_can_send_is_held_not_compared():
+    """推論の用途が渡せる材料（4,000字）までは照合し、それより長い原文と値は保留にする。"""
+    line = "合成" * 1999 + "。"
+    assert len(line) == 3999 and excerpt(line, line) is None
+    too_large = Finding("source_too_large", held=True)
+    assert excerpt(DISCHARGE, DISCHARGE + "合" * 4000) == too_large
+    assert excerpt("合" * 4001, DISCHARGE) == too_large
+
+
 def test_a_value_that_is_not_text_is_held():
     for value in (3, True, {"合成": 1}, ["合成", 1]):
         assert excerpt(value, DISCHARGE) == Finding("unsupported_value", held=True)

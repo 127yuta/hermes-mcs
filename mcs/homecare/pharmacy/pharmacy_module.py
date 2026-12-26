@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from homecare_contact_texts import ContactPurpose
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
@@ -32,6 +33,25 @@ MODULE = Module(
                  "pharmacy.delivery": "配薬のみ", **TASKS,
                  "pharmacy.task.bereavement": "集金のみ（ご逝去後）"},
     urgent_kinds=("pharmacy.emergency_visit", "pharmacy.emergency_joint"),
+    regular_kinds=("pharmacy.home_visit",),
+    # Every care visit but a bare delivery is expected to leave a visit record; errands (TASKS) never are.
+    record_kinds=("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.physician_joint",
+                  "pharmacy.emergency_joint", "pharmacy.multi_staff", "pharmacy.transition_initial",
+                  "pharmacy.online", "pharmacy.leftover_check"),
+    # What the rules of pharmacy_notices (#627) and the dates of pharmacy_outlook (#625) are called.
+    notices={"pharmacy.rx_overdue": {"label": "見込み日を過ぎて処方の記録がない", "priority": "high"},
+             "pharmacy.runout_before_visit": {"label": "次の訪問より前に薬が切れる見込み", "priority": "high"},
+             "pharmacy.rx_without_visit": {"label": "処方のあとの訪問の予定がない", "priority": "high"}},
+    outlook_kinds={"pharmacy.rx_expected": "次回処方の見込み", "pharmacy.runout": "薬が切れる見込み",
+                   "pharmacy.rx_last": "直近の処方"},
+    contact_purposes={
+        "pharmacy.rx_missing": ContactPurpose("処方箋の確認", (
+            "{addressee}\n\n{office}です。\n{patient}様の次の処方箋を確認できていません。\n\n"
+            "見込み日　{expected_on}\n必要な日　{needed_by}\n\n発行の状況をお知らせください。\n電話　{phone}")),
+        "pharmacy.proposal": ContactPurpose("残薬・処方の提案", (
+            "{addressee}\n\n{office}です。\n{patient}様の処方についてご相談します。\n\n"
+            "薬　{drug}\n{proposal}\n\nご検討のうえ、お返事をお願いします。\n電話　{phone}")),
+    },
     visit_purposes={
         "pharmacy.purpose.routine": "定期の確認（服薬・残薬・保管・体調）",
         "pharmacy.purpose.rx_change": "処方変更後の確認",
@@ -71,11 +91,12 @@ MODULE = Module(
                  "pharmacy.care_plan": pharmacy_care_plans.TRANSITIONS,
                  "pharmacy.episode": pharmacy_episodes.EPISODE_TRANSITIONS,
                  "pharmacy.work_item": pharmacy_episodes.WORK_ITEM_TRANSITIONS},
+    code_labels={"pharmacy.prescription.void_kind": pharmacy_prescriptions.VOID_KINDS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
-                      "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
+                      "source_merged", "episode_exists", "invalid_visit_kind",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                       "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                       "cause_already_linked", "office_profile_missing", "report_form_disabled",
@@ -86,6 +107,39 @@ MODULE = Module(
                  "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
                  "pharmacy_spacing_six_days": "訪問の間隔を確認",
                  "pharmacy_spacing_exception": "例外対象者の週の回数を確認"},
+    audit_kinds={
+        "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
+        "pharmacy.residual.balance": "残薬の残数更新",
+        "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
+        "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
+        "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",
+        "pharmacy.receipt.record": "処方箋の受取の記録", "pharmacy.receipt.link": "受取と処方の紐付け",
+        "pharmacy.receipt.unlink": "受取と処方の紐付け解除", "pharmacy.receipt.cancel": "処方箋の受取の取消し",
+        "pharmacy.inquiry.save": "提案・照会の下書き保存", "pharmacy.inquiry.send": "提案・照会の実施記録",
+        "pharmacy.inquiry.answer": "提案・照会の回答記録", "pharmacy.inquiry.resolve": "提案・照会の結果確定",
+        "pharmacy.inquiry.withdraw": "提案・照会の取消し",
+        "pharmacy.dispensing.create": "調剤指図の作成",
+        "pharmacy.dispensing.schedule": "調剤指図の関連訪問・配達予定の変更",
+        "pharmacy.dispensing.start": "調剤工程の開始",
+        "pharmacy.dispensing.done": "調剤工程の完了",
+        "pharmacy.dispensing.not_applicable": "一包化の対象外",
+        "pharmacy.dispensing.remand": "調剤の差し戻し",
+        "pharmacy.dispensing.removal": "抜薬の確認",
+        "pharmacy.dispensing.restart": "訂正した処方での調剤再開",
+        "pharmacy.dispensing.cancel": "調剤指図の取消し",
+        "pharmacy.prescription.confirm-periods": "服用期間の確定",
+        "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
+        "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
+        "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
+    },
+    audit_nouns={
+        "pharmacy": "薬局の記録",
+        # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
+        "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
+        "pharmacy.drug-link": "同じ薬の結び", "pharmacy.change-cause": "処方の変化のきっかけ",
+        "pharmacy.read-mapping": "読み取りの用法の対応",
+    },
+    room_confirmation=True,
     documents=(pharmacy_visit_report.SCHEMA,),
     document_open_settings={pharmacy_visit_report.KIND: pharmacy_settings.DOCUMENT_FORM},
     drafters={pharmacy_visit_report.KIND: "訪問の報告書"},

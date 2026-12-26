@@ -218,6 +218,15 @@ async function checkModuleCheckRules() {
       /職員の予定 .*1\/1\(金\) 終日/);
     assert.match(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["00:50","01:00"]], dates:["2027-01-01"], travel:[[10,0]]}}, {})'),
       /会議 .*1\/1\(金\) 00:50〜01:00（移動 前10分）/);
+    const counted = detail => run(`checkExplanation({rule: "nursing_visit_frequency", detail: ${JSON.stringify(detail)}}, {})`);
+    assert.equal(counted({period: "week", from: "2026-01-12", count: 4, limit: 3, unit: "days", label: "訪問日数"}),
+      `${run('dayLabel("2026-01-12")')}からの週に期間内で訪問日数 4日 ・ 目安 3日`, "a declared limit is explained without a module script");
+    assert.equal(counted({period: "month", from: "2026-01-01", count: 9, limit: 8, unit: "visits", label: "訪問回数"}),
+      "2026年1月に期間内で訪問回数 9回 ・ 目安 8回");
+    run('var metaBefore = hc.meta; hc.meta = {...hc.meta, qualifications: {"core.clerk": "事務"}, qualification_labels: {"core.clerk": "事務", "core.nurse": "看護師"}}');
+    assert.equal(run('qualificationLabel("core.nurse")'), "看護師", "a held qualification keeps its name while no enabled module uses it");
+    assert.equal(run('recordCheckOptions("qualifications", []).length'), 1, "a name alone does not make it a choice");
+    run("hc.meta = metaBefore");
     assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
     // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
     if (!run("Boolean(hc.modules.pharmacy)")) {
@@ -830,7 +839,7 @@ async function checkPharmacyExpectationAndCandidates() {
   try {
     width = new Error("合成の失敗");
     let review = run("previsitReview")(1, () => true, readPart); await settle();
-    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした/);
+    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした。薬剤師の補正の有無も確かめられません/);
     assert.ok(button(review.node, "もう一度読み込む"), "the failed trend read can be read again");
     width = {expected: "2026-12-29", adjusted: "2026-12-27", label: "早く来ることが多い",
       basis: {issued_on: "2026-12-01", end: "2026-12-28", interval_without_end: 2, derivation: "started_days"}};

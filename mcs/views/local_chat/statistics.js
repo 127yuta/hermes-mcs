@@ -10,9 +10,10 @@ function countLink(value, unit, place, open) {
 const statsMonday = day => shiftDay(day, -(dayOf(day).getUTCDay() + 6) % 7);
 
 function visitsOverview(visits) {
-  const {table, body} = rowTable(["期間", "実施", "予定", "中止"], {label: "期間別の訪問件数", className: "overview-table"});
+  const states = ["done", "planned", "cancelled"];
+  const {table, body} = rowTable(["期間", ...states.map(key => VISIT_STATUS[key])], {label: "期間別の訪問件数", className: "overview-table"});
   for (const [period, row] of [["今日", visits.today], ["今週（月〜日）", visits.week], ["今月", visits.month]]) {
-    const cells = ["done", "planned", "cancelled"].map(key => el("td", observedCount(row?.[key], "")));
+    const cells = states.map(key => el("td", observedCount(row?.[key], "")));
     body.append(el("tr", null, "", el("th", period, "", {scope: "row"}), ...cells));
   }
   const day = visits.today || {}, month = visits.month || {};
@@ -21,7 +22,7 @@ function visitsOverview(visits) {
     if (day[key] !== 0) guide.append(el("p", `${label}　${observedCount(day[key])}`, day[key] > 0 ? "hc-caution" : "hc-quiet"));
   }
   const kinds = Object.entries(month.by_kind || {}).map(([kind, n]) =>
-    [hc.meta?.visit_kinds?.[kind] || "訪問の種類を確認できません", observedCount(n)]);
+    [visitKindName(kind) || "訪問の種類を確認できません", observedCount(n)]);
   const sample = Number.isInteger(month.done) && Number.isInteger(month.cancelled) ? month.done + month.cancelled : null;
   const rate = sample === 0 ? "対象なし" : sample > 0 && Number.isFinite(month.cancel_share)
     ? Math.round(month.cancel_share * 1000) / 10 + "%" : acquisitionLabel("not_fetched");
@@ -52,7 +53,7 @@ function staffOverview(load, date) {
   const over = load.over_weekly_guide;
   const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
   if (Array.isArray(over)) {
-    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
+    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(visitKindName);
     const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
     // The fee rules set the week of this check, so its days can differ from the table's.
     const periods = load.weekly_guide_periods;
@@ -150,9 +151,12 @@ function overviewCards(data) {
   const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today", {focusNotices: true}))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
   if (notices.unavailable) count.push(["取得できなかったモジュール", observedCount(notices.unavailable)]);
+  // 「今日」 names a visit in its list of open contacts only there, so its own count of notices can be smaller.
+  const contacts = notices.open > 0 && contactsEnabled() ?
+    [el("p", "「未確認」には、「今日」の「連絡が未確定の訪問」に出る分も含みます。", "hc-quiet")] : [];
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
-      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
+      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count), ...contacts]), staffOverview(data.staff_load || {}, data.date),
     collabOverview(data.collaboration)];
 }
 

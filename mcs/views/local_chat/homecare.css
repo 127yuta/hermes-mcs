@@ -21,7 +21,7 @@
 .check-nav { margin: var(--space-14) 0 var(--space-12); }
 .check-nav button { flex: 1; gap: var(--space-8); padding-inline: var(--space-6); }
 .check-nav b { font-variant-numeric: tabular-nums; }
-.check-nav button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.check-nav .button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .check-filter :is(input, select) { flex: 1 1 230px; min-width: 0; max-width: 100%; }
 .check-count { margin-block: var(--space-6); }
 .check-list { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: var(--space-12); }
@@ -96,6 +96,7 @@
 .urgent-person .hc-quiet { display: block; margin: 0; }
 .urgent-plan > summary { min-height: var(--control); padding-block: var(--space-8); font-size: var(--fs-lg); font-weight: 700; }
 .urgent-plan > .hc-field { margin-block: var(--space-8); max-width: 440px; }
+:is(.urgent-plan, .adaptation-collect) > .button[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .urgent-chosen:not(:empty) { margin-bottom: var(--space-12); }
 .urgent-chosen > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   padding: var(--space-6) 0; gap: 0 var(--space-6); border-top: 1px solid var(--line); }
@@ -151,6 +152,9 @@
 .staff-form .hc-field small, .staff-assignment-form .hc-field small { font-weight: 400; color: var(--muted); }
 .staff-assignments-list { list-style: none; padding: 0; margin-block: var(--space-10); }
 .staff-assignments-list > li { border-block-start: 1px solid var(--line); display: flex; gap: var(--space-4) var(--space-10); flex-wrap: wrap; align-items: center; justify-content: space-between; padding-block: var(--space-6); }
+.staff-assignments-list > li > .record-operations > .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-8); }
+/* The text takes the free width, so a long name does not push the state or the operations below it. */
+.adaptation-list > li > div:first-child { flex: 1 1 24rem; min-width: 0; }
 .staff-duty { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: var(--space-10); }
 .staff-assignment-form { max-width: 520px; }
 .staff-assignment-form .record-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
@@ -438,7 +442,7 @@
   .settings-actions .button { flex: 1 1 auto; padding-inline: var(--space-8); }
 }
 @container (min-width: 620px) {
-  .settings-row { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); column-gap: var(--space-20); }
+  .settings-row { grid-template: auto 1fr / minmax(0, 3fr) minmax(0, 2fr); column-gap: var(--space-20); }
   .settings-input { grid-column: 2; grid-row: 1 / 3; align-self: center; }
   .settings-row .hc-quiet { grid-column: 1; }
 }
@@ -467,7 +471,8 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .hc-today { display: grid; gap: var(--space-12) var(--space-16); grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
 .today-queue, .hc-notices { min-width: 0; }
 .today-queue { container: followups / inline-size; }
-.hc-notices { container: ledger-notices / inline-size; }
+.hc-notices, .contact-followups { container: ledger-notices / inline-size; }
+.contact-followups { grid-column: 1 / -1; min-width: 0; }
 /* When reading notices, a late batch above them must not become the scroll anchor. */
 .hc-today:has(.hc-notices:focus-within) > :not(.hc-notices) { overflow-anchor: none; }
 .today-toolbar, .notice-toolbar, .notice-title, .today-filter {
@@ -552,7 +557,8 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .notice-group > summary .chip { white-space: nowrap; }
 .notice-group > summary span:last-child { min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-8); padding-block: var(--space-6); border-top: 1px solid var(--line); }
-.notice-row:last-child { padding-bottom: 0; }
+/* Only the card's last line ends without space: a heading's rule can follow any other list. */
+.hc-notices > .hc-notice-list:last-child > .notice-row:last-child, .hc-notices > .notice-group:last-child .notice-row:last-child, .hc-acked-notices .notice-row:last-child { padding-bottom: 0; }
 .notice-row button, .notice-toolbar button { min-height: max(44px, var(--control)); }
 .notice-patient { font-weight: 700; padding: 0; text-align: left; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-patient:focus { background: var(--accent-soft); outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -560,6 +566,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .notice-title { gap: var(--space-2) var(--space-8); }
 .notice-actions { display: flex; flex-direction: column; align-items: end; gap: var(--space-4) var(--space-8); }
 .notice-action { max-width: 9em; font-size: var(--fs-sm); white-space: normal; }
+.notice-row > .hc-adder { grid-column: 1 / -1; min-width: 0; margin-block: var(--space-6) 0; }
 .notice-outcome { grid-column: 1 / -1; color: var(--warn-ink); font-size: var(--fs-sm); margin-top: var(--space-4); }
 .notice-result { margin: 0 0 var(--space-8); font-size: var(--fs-sm); color: var(--done-ink); }
 .hc-notice-list .notice-result {
@@ -568,6 +575,12 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 .hc-acked-notices { padding: var(--space-6) var(--space-10) var(--space-10); background: var(--bg-soft); border-radius: var(--radius-sm); margin-block: var(--space-10); }
 .hc-acked-notices li:first-child { border-top: none; }
+/* Three actions beside the text would stack higher than it: they share one line below it. */
+@container ledger-notices (width >= 25rem) {
+  .notice-row:has(> .notice-actions > :nth-child(3)) { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-6); }
+  .notice-actions:has(> :nth-child(3)) { flex-flow: row wrap; align-items: center; justify-content: end; }
+  .notice-actions:has(> :nth-child(3)) > .notice-plan { margin-inline-end: auto; padding-inline: 0; }
+}
 @container ledger-notices (width < 25rem) {
   .notice-row { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-6); padding-block: 5px var(--space-10); }
   .notice-actions { flex-flow: row wrap; align-items: center; justify-content: end; }
@@ -606,6 +619,9 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .hc-side-chips { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: 3px; }
 .hc-side-chips .chip { line-height: 1.55; }
 .patient-go { display: none; }
+/* Beside an open record and on narrow screens only the leading dates show (patientOutlook picks them); the row opens the rest. */
+.patient-outlook { grid-column: 1 / -1; display: grid; gap: var(--space-2) var(--space-14); font-size: var(--fs-xs); font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.patient-outlook > .outlook-date:not(.outlook-lead), .patient-outlook:not(:has(> .outlook-lead)) { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory { container: patient-directory / inline-size; }
 .directory-keyboard .directory { padding-block-end: var(--keyboard-inset, 0px); }
@@ -694,6 +710,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
+.directory #patients > .state-note { margin: 0; padding: var(--space-8) var(--space-14); border-bottom: 1px solid var(--line); }
 .directory-return {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12);
   padding: var(--space-8) var(--space-10); border-bottom: 1px solid var(--line); background: var(--warn-bg);
@@ -712,6 +729,10 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory .hc-patient .patient-numbers { display: grid; font-size: var(--fs-sm); }
 .directory .hc-patient .hc-side-chips { margin: 0; }
 .directory .patient-go { display: inline-flex; align-items: center; gap: var(--space-8); color: var(--accent); font-size: var(--fs-sm); font-weight: 600; }
+@container patient-directory (min-width: 44rem) {
+  .directory .patient-outlook { display: grid; align-items: baseline; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+  .directory .patient-outlook > .outlook-date { display: block; }
+}
 .patient-go .icon { transform: rotate(-90deg); width: 16px; height: 16px; }
 @media (max-width: 999px) {
   body[data-directory] .page-meta { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; overflow: hidden; }
@@ -727,7 +748,10 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory-actions .short-action { display: inline; }
   .directory-count { grid-column: 2; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 9px var(--space-12); }
-  .directory-filter:not(:empty) + .directory-count {
+  .directory #patients > .state-note { padding-inline: var(--space-12); }
+  /* The filter already says how many people, but not how many of them have no date in this order. */
+  .directory .directory-filter:not(:empty) + .directory-count.has-undated { grid-area: auto / 1 / auto / -1; max-width: none; }
+  .directory-filter:not(:empty) + .directory-count:not(.has-undated) {
     /* A clipped status sits halfway down the grid. It must not pull the
        viewport away from the focused patient as new batches are appended. */
     overflow-anchor: none;
@@ -750,6 +774,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory #patient-form { grid-column: 1 / -1; }
   .directory-actions .button { flex: 1; padding-inline: var(--space-6); }
   .directory-count { font-size: var(--fs-xs); }
+  .directory #patients > .state-note { padding-inline: var(--space-10); }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 7px 9px; gap: var(--space-2) var(--space-6); }
   .directory .hc-patient .patient-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-8); }
   .directory .hc-patient .patient-numbers { display: flex; grid-column: 1 / -1; font-size: var(--fs-xs); }
@@ -781,6 +806,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
     column-gap: var(--space-4);
   }
   .directory #directory-tools:has(.directory-filter:empty) .patient-filters:not([open]) + .directory-actions { grid-column: 2; }
+  /* The reserved column fits a plain count only. */
+  .directory .directory-count.has-undated:not(:empty) { grid-area: auto / 1 / auto / -1; max-width: none; }
   .directory .patient-filters:not([open]) .filter-label > span {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
@@ -818,19 +845,27 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sheet-overview > .sheet-loading { display: grid; align-content: center; gap: var(--space-10); min-height: 6.5rem; }
 .sheet-loading .skel-line { max-width: 26rem; }
 .sheet-loading .skel-line-short { max-width: 18rem; }
-@container sheet-overview (min-width: 866px) {
+/* Fill the last row whether the overview has two, three or four columns. */
+@container sheet-overview (width >= 866px) {
+  .sheet-overview > .sheet-loading:nth-child(2) { grid-column: span 2; }
+}
+@container sheet-overview (866px <= width < 1155px) {
+  .sheet-overview > .card:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
+}
+@container sheet-overview (width >= 1155px) {
   .sheet-overview > .sheet-loading { grid-column: span 2; }
 }
 .sheet-overview .card-actions { align-items: center; gap: var(--space-2); }
 .sheet-overview .text-button { min-height: var(--size-36); padding: 3px 5px; }
 .sheet-overview :is(.hc-quiet, .kv) { margin-block: 0; }
 .sheet-overview > .card > .kv { gap: 3px var(--space-8); grid-template-columns: minmax(4rem, max-content) minmax(0, 1fr); }
+.sheet-overview .patient-tag-marks ~ * { margin-top: var(--space-6); }
 @container sheet-card (max-width: 16rem) {
   .sheet-overview > .card > .kv { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .sheet-overview > .card > .kv dt { margin-top: var(--space-6); }
 }
-@container sheet-overview (min-width: 577px) and (max-width: 865px) {
-  .sheet-overview > .card:last-child { grid-column: 1 / -1; }
+@container sheet-overview (577px <= width < 866px) {
+  .sheet-overview > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 .sheet-related, .sheet-tools {
   display: grid; align-items: start; min-width: 0; gap: var(--space-8); grid-template-columns: minmax(0, 1fr);
@@ -985,6 +1020,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .outstanding-visits summary.button { white-space: normal; min-height: var(--size-44); }
 .outstanding-visit button { min-height: var(--size-44); text-align: left; }
 .outstanding-visit small { color: var(--ink-2); }
+.outstanding-visit > strong { margin-inline-end: var(--space-12); }
 .care-records .outstanding-visit .visit-marks { margin-block: var(--space-2); }
 .work-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
@@ -1048,7 +1084,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-copy-lines { display: grid; gap: var(--space-2); }
 .rx-copy-lines button { width: 100%; min-width: 0; border-top: 1px solid var(--line); justify-content: start; text-align: start; overflow-wrap: anywhere; padding: var(--space-8); }
 .rx-copy .hc-caution { padding: var(--space-8) var(--space-10); background: var(--warn-bg); border-inline-start: 4px solid var(--warn-ink); margin-bottom: var(--space-10); }
-:is(.rx-output,.chart-copy-output) .copy-selectable { min-height: 8em; font-size: var(--type-input-px); }
+:is(.rx-output,.chart-copy-output,.contact-output) .copy-selectable { min-height: 8em; font-size: var(--type-input-px); }
 .chart-copy { display: grid; min-width: 0; gap: var(--space-10); margin-top: var(--space-16); padding-top: var(--space-12); border-top: 1px solid var(--line); }
 .chart-copy h4, .chart-copy-state p { margin: 0; }
 .rx-source-tasks > summary { grid-template-columns: minmax(0, 1fr) 16px; font-weight: 600; color: var(--accent-ink); }
@@ -1255,6 +1291,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .review-contact { display: flex; gap: 0 .75em; flex-wrap: wrap; align-items: baseline; }
 .review-contact bdi { display: inline-block; overflow-wrap: anywhere; max-width: 100%; font-variant-numeric: tabular-nums; }
 .contact-entry > p { margin: 0; }
+.contact-entry > p > .chip { margin-inline-start: var(--space-8); }
+.contact-entry > .button, .recipient-communications > .button { justify-self: start; }
+.recipient-communications { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
 .contact-entry .hc-contact { min-width: 0; flex: 1; display: flex; align-items: center; gap: 0 var(--space-12); flex-wrap: wrap; }
 .contact-entry .tel { min-height: var(--size-44); display: inline-flex; align-items: center; }
 .organization-entry { overflow-wrap: anywhere; }
@@ -1320,11 +1359,19 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 
 /* Record tables: a row opens its edit form on the row below. */
 .ledger-entry { padding-block: var(--space-14); overflow-wrap: anywhere; }
-.ledger-entry + .ledger-entry { border-top: 1px solid var(--line); }
+:is(.ledger-entry, .workflow-note) + .ledger-entry { border-top: 1px solid var(--line); }
+.workflow-note:has(+ .ledger-entry) { padding-bottom: var(--space-14); }
 .ledger-entry h4, .ledger-entry p { margin: 0 0 var(--space-4); }
 .ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .ledger-entry .record-operations { margin-top: var(--space-12); }
 .ledger-entry .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-12); align-items: center; }
+.ledger-entry > .hc-expand > summary { min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); cursor: pointer; }
+.contact-form .record-operations { margin-top: 0; }
+.contact-form .record-actions, .contact-text-panel, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
+/* The whole text is read before it is used, so the field grows with it. */
+.contact-output .copy-selectable { width: 100%; field-sizing: content; }
+.contact-form .record-actions > .button, .contact-output > .button { justify-self: start; }
+.visit-contact-form .work-fields > .button { align-self: end; min-height: var(--size-44); }
 .absence-entry h5 { margin: var(--space-16) 0 var(--space-4); font-size: var(--fs-sm); }
 .absence-entry .record-result { white-space: pre-line; }
 .absence-history { list-style: none; margin: 0; padding: 0; }
@@ -1729,6 +1776,13 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .resident-info > p { margin: var(--space-2) 0; }
 .resident-heading .resident-name { padding-block: var(--space-4); font-weight: 700; text-decoration: underline; text-underline-offset: .2em; }
 .resident-heading .hc-quiet { margin: 0; font-variant-numeric: tabular-nums; }
+.facility-windows { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-16); padding-block: var(--space-8); font-size: var(--fs-sm); }
+/* The one sheet per facility: each module's items under the resident they belong to. */
+.facility-sheet > .hc-form { margin-bottom: var(--space-8); }
+.facility-sheet h4 { margin: var(--space-8) 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.facility-sheet-items { list-style: none; padding: 0; margin: 0; }
+.facility-sheet-item { padding-block: var(--space-4); }
+.facility-sheet-item > p { margin: var(--space-2) 0; white-space: pre-line; }
 .facility-phone { font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 .facility-facts { display: grid; gap: var(--space-6) 18px; grid-template-columns: minmax(4em, 9em) minmax(0, 1fr); }
 .facility-facts dt { color: var(--muted); }
@@ -2162,9 +2216,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .hc-link-confirm { display: flex; align-items: end; gap: var(--space-12); flex-wrap: wrap; margin-block: var(--space-10); }
 .hc-link-confirm label { display: grid; flex: 1 1 240px; gap: var(--space-4); font-size: var(--fs-sm); }
 .hc-link-confirm :is(button, input) { min-height: var(--size-44); }
-.hc-link-unmatched { margin-top: var(--space-12); border-top: 1px solid var(--line); }
-.hc-link-unmatched summary { padding-block: var(--space-10); font-weight: 550; color: var(--ink-2); }
-.hc-link-unmatched p { margin-block: var(--space-4); }
+.hc-link-pick { display: flex; align-items: center; gap: var(--space-10); min-height: var(--size-44); cursor: pointer; }
+.hc-link-pick input { flex: none; width: var(--size-24); height: var(--size-24); }
+.hc-link-accept { flex: 1 1 100%; min-width: 0; }
 @media (max-width: 1100px) {
   .rows.hc-link-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
   .rows.hc-link-table, .rows.hc-link-table tbody { display: block; }
@@ -2438,12 +2492,15 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .event-card, .round-card { align-items: start; gap: var(--space-8) var(--space-12); }
 .event-card { border-left-color: var(--line-strong); }
 :is(.round-card, .event-card) .visit-note { color: var(--ink-2); white-space: pre-line; }
-.round-visits, .record-operations { grid-column: 1 / -1; min-width: 0; }
+.round-visits, .round-contact, .record-operations { grid-column: 1 / -1; min-width: 0; }
 .round-visits { padding: 0; margin: 0; list-style: none; container: round-visits / inline-size; }
 .round-visits > li { border-top: 1px solid var(--line); display: flex; align-items: center; gap: var(--space-4) var(--space-8); flex-wrap: wrap; }
 .round-visits > li:focus-within { background: var(--bg-soft); }
 .round-visits .round-patient { flex: 1 1 14rem; width: auto; min-width: 0; }
 .round-visits .visit-shortcuts { margin-inline-start: auto; min-width: 0; column-gap: var(--space-8); }
+.round-visits > li > .hc-adder { flex: 1 1 100%; min-width: 0; }
+:is(.round-contact, .visit-run-contact) > .hc-adder { margin-block: var(--space-6) 0; }
+.visit-run-contact { margin-block-end: var(--space-12); }
 .visit-wrap > .visit-shortcuts { padding: var(--space-2) var(--space-8) var(--space-8); }
 .round-visits > li > .chat-open-note, .visit-wrap > .chat-open-note {
   flex-basis: 100%;
@@ -2505,6 +2562,7 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .schedule-buttons .text-button:last-child { color: var(--danger); }
 .event-card .schedule-buttons { justify-content: end; }
 .round-card .schedule-buttons { justify-content: space-between; margin-bottom: var(--space-4); }
+.round-card .visit-contact-form .schedule-buttons { justify-content: start; }
 .round-card .record-actions details { border-top: 1px solid var(--line); }
 .record-actions summary { padding: var(--space-10) 3px; color: var(--accent-ink); font-weight: 600; }
 .round-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-10); align-items: end; margin: var(--space-8) 0; }
@@ -2848,6 +2906,8 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .output-target, .print-selection { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-16); }
 .output-form label { display: grid; gap: 5px; font-size: var(--fs-xs); color: var(--ink-2); }
 .output-form select { width: 100%; font-size: var(--fs-sm); background: var(--bg); }
+/* A report's name takes the whole row, so that printing and CSV stay side by side below it. */
+.output-form .output-report { grid-column: 1 / -1; }
 .output-box .state-note:empty { display: none; }
 .rows.output-table { width: 100%; margin-block: 18px; border-collapse: collapse; font-size: var(--fs-sm); }
 .rows.output-table th, .rows.output-table td { padding: 7px var(--space-10); border: 1px solid var(--line-strong); text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
@@ -4359,7 +4419,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .visit-choices { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-block: var(--space-8); }
 .visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
 .visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }
-.visit-run-head details { grid-column: 1 / -1; }
+.visit-run-head :is(details, .visit-run-tags) { grid-column: 1 / -1; }
+.visit-run-tags:not(:empty) { margin-top: var(--space-4); }
 .dispensing-board { --control: var(--size-44); container: dispensing / inline-size; overflow-wrap: anywhere; }
 .dispensing-layout, .dispensing-columns, .dispensing-detail:not(:empty),
 .dispensing-detail .record-actions { display: grid; gap: var(--space-12); align-items: start; grid-template-columns: minmax(0, 1fr); }
@@ -4590,3 +4651,79 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .visit-run-body, .visit-run-foot { grid-column: 2; }
   .visit-run-foot { max-height: 36dvh; }
 }
+
+/* The today board: visits, the work left and what is finished. One column on a phone, two beside each other when wide. */
+.today-board { grid-column: 1 / -1; min-width: 0; display: grid; gap: var(--space-12) var(--space-16); grid-template-columns: minmax(0, 1fr); align-items: start; }
+.today-board-part, .today-board-finished { min-width: 0; padding: var(--space-8) var(--space-12); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+.today-board-part h3, .today-work-list h4 { margin: 0 0 var(--space-4); }
+.today-board-part > .record-result:empty { display: none; }
+.today-work-lists { display: grid; gap: var(--space-12); }
+.today-work-list:empty { display: none; }
+.today-work-filters { display: flex; flex-wrap: wrap; gap: var(--space-6); margin-bottom: var(--space-6); }
+.today-work-filters .chip-filter { min-height: var(--size-44); }
+.today-board-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-8); }
+.today-board-name time { font-weight: 600; font-variant-numeric: tabular-nums; }
+.today-board-name .text-button { min-height: var(--size-44); text-align: start; }
+/* Without a time in front, the name starts on the same line as the facts below it. */
+.today-board-name > .text-button:first-child { margin-inline-start: calc(-1 * var(--space-6)); }
+.today-board-row small { color: var(--ink-2); }
+.today-board-row .card-actions .button, .today-board-more { min-height: var(--size-44); }
+.today-board-finished > summary { min-height: var(--size-44); display: list-item; align-content: center; cursor: pointer; font-weight: 700; }
+@container today-board (min-width: 57rem) {
+  .today-board:has(> .today-board-part:not([hidden]) + .today-board-part) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .today-board-finished { grid-column: 1 / -1; }
+}
+
+/* The month calendar: a letter names each mark, its outline tells a visit, a recorded day and a forecast apart. */
+.patient-calendar > summary, .patient-calendar > div > .hc-details > summary { min-height: var(--size-44); align-items: center; }
+.calendar-moves { display: flex; flex-wrap: wrap; gap: var(--space-8); }
+.calendar-moves .button, .calendar-chosen :is(.button, .text-button) { min-height: var(--size-44); }
+.calendar-months { display: grid; gap: var(--space-16); grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); align-items: start; }
+.month-grid { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.month-grid caption { padding-block: var(--space-4); text-align: start; font-weight: 700; }
+.month-grid th { padding: var(--space-4) 0; color: var(--ink-2); font-size: var(--fs-xs); font-weight: 600; text-align: center; }
+.month-grid td { height: var(--size-48); padding: 0; border: 1px solid var(--line); vertical-align: top; }
+.month-grid td.is-blank { background: var(--bg-soft); }
+.month-grid td[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.calendar-day { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; height: 100%; min-height: calc(var(--size-32) * 2); padding: var(--space-4) var(--space-2) var(--space-4) var(--space-4); border: 0; border-radius: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.calendar-day:hover { background: var(--accent-soft); }
+.calendar-day:focus-visible { outline-offset: -3px; }
+.calendar-number { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; line-height: 1.3; }
+.is-today .calendar-number { font-weight: 700; }
+.calendar-today { color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 700; line-height: 1.2; }
+.calendar-signs { display: flex; flex-wrap: wrap; gap: var(--space-2); max-width: 100%; }
+.calendar-sign { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: var(--space-16); border: 1px solid var(--line-strong); border-radius: var(--radius-4); background: var(--bg); color: var(--ink); font-size: var(--fs-xs); font-weight: 600; line-height: 1.4; }
+.calendar-sign.is-visit { border-radius: var(--radius-pill); }
+.calendar-sign.is-planned { border-color: var(--planned-ink); background: var(--planned-bg); color: var(--planned-ink); }
+.calendar-sign.is-done { border-color: var(--done-ink); background: var(--done-bg); color: var(--done-ink); }
+.calendar-sign.is-cancelled { border-color: var(--cancelled-ink); background: var(--cancelled-bg); color: var(--cancelled-ink); }
+.calendar-sign.is-forecast { border-style: dashed; border-color: var(--info-ink); color: var(--info-ink); }
+.calendar-more { font-size: var(--fs-xs); line-height: 1.4; }
+.calendar-legend, .calendar-list { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); padding: 0; list-style: none; font-size: var(--fs-sm); }
+.calendar-list { flex-direction: column; }
+.calendar-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-6); min-width: 0; overflow-wrap: anywhere; }
+.calendar-legend:empty { display: none; }
+.calendar-chosen { padding: var(--space-12); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.calendar-chosen h4 { margin: 0 0 var(--space-6); }
+.calendar-chosen .pharmacy-part { margin-top: var(--space-8); }
+.supply-corrections, .supply-corrected { display: grid; gap: var(--space-6); justify-items: start; min-width: 0; }
+.supply-corrections[hidden] { display: none; }
+.supply-corrected + .supply-corrected { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--line); }
+.supply-corrections .hc-adder, .supply-form, .supply-corrected > form { width: 100%; min-width: 0; }
+.supply-corrections .hc-adder[hidden] { display: none; }
+.supply-corrected > form .work-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+.supply-corrections :is(.button, .text-button) { min-height: var(--size-44); }
+.unrecorded-visits > .read-problem { margin-top: var(--space-10); }
+
+/* ---------- 訪問前の確認 ---------- */
+.previsit-parts, .previsit-part, .previsit-residuals { display: grid; min-width: 0; gap: var(--space-10); }
+.previsit-parts { gap: var(--space-20); }
+.previsit-parts > :empty { display: none; }
+.previsit-parts :is(h4, p, dl, .brief-grid) { margin: 0; }
+.previsit-part { padding-top: var(--space-12); border-top: 1px solid var(--line); }
+.previsit-part > h4 { font-size: var(--fs-lg); }
+.previsit-check .text-button { min-height: var(--control); }
+.previsit-residuals p { overflow-wrap: anywhere; }
+.previsit-lines { display: grid; min-width: 0; gap: var(--space-6); }
+.previsit-parts .brief-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+.previsit-parts .brief-item > h2 { margin: 0 0 var(--space-6); font-size: var(--fs); }

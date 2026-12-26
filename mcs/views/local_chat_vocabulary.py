@@ -47,6 +47,40 @@ REQUEST_STATUSES = {
     "cancelled": "取り消し",
 }
 
+# 患者の状態: the items, and the words for what a record's own time and relation establish.
+STATE_ITEMS = {
+    "medication": "服薬",
+    "nutrition": "食事・水分",
+    "excretion": "排泄",
+    "pain": "痛み",
+    "sleep": "睡眠",
+    "mobility": "移動・転倒",
+    "assistance": "介助",
+    "patient_wish": "本人の希望",
+    "family_wish": "家族の希望・不安",
+    "unknown_wish": "希望（だれの希望か未確認）",
+}
+
+ITEM_STATES = {
+    "conflicting": "相反する報告",
+    "ongoing": "継続を確認",
+    "latest": "最終報告",
+    "ended": "終了を確認",
+    "unconfirmed": "関係未確認",
+    "time_unknown": "時点不明",
+    "plan": "予定・条件",
+    "history": "履歴",
+}
+
+STATE_SOURCES = {
+    "direct": "直接の記録",
+    "patient_said": "本人の発言",
+    "hearsay": "伝聞",
+    "quoted": "過去の記録の引用",
+}
+
+STATE_SUBJECTS = {"patient": "本人", "family": "家族", "other": "ほかの人", "unknown": "未確認"}
+
 
 def payload():
     """The browser-visible vocabulary as plain JSON-compatible mappings."""

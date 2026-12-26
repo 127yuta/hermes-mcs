@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "薬局を使わない事業所のための、保険の期間の登録画面",
+  "summary": "この版で選べる職種は薬局だけなので、いまの画面は変わりません。薬局以外の職種を使えるようになると、薬局を有効にしていない事業所で、患者の「登録内容」に「医療保険・介護保険」が出ます。適用期間、介護の区分、認定の有効期限、確認日と確認方法を登録・修正できます。薬局が有効な事業所では、これまでの「保険・回数の例外」だけを使います。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "期間が重なる登録や、ほかの人が先に直した記録への保存は受け付けません。入力した内容は画面に残ります。",
+    "薬局の以前の登録がまだ移っていないときは、その旨と、薬局を有効にする必要があることを示し、入力欄を出しません。未登録とは表示しません。",
+    "読み込めなかったときも未登録とは表示せず、読み直しのボタンを出します。",
+    "登録と修正に使う権限、保存前の確認、変更履歴の種類（coverage.* と pharmacy.coverage.*）は変わりません。"
+  ],
+  "refs": [
+    "#1186",
+    "mcs/views/local_chat/patient_coverages.js",
+    "mcs/views/local_chat/pharmacy_insurance.js",
+    "mcs/views/local_chat/patient_register.js",
+    "mcs/homecare/core/homecare_coverages.py",
+    "mcs/homecare/core/homecare_tables.py"
+  ]
+}

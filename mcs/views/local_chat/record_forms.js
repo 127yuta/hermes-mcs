@@ -157,13 +157,20 @@ function guardForm(form, label, onChange = null) {
 }
 
 // A successful write can change a list while another row is being edited.
-// Keep it mounted, disclose the stale list, and offer a guarded re-read.
-function preserveEditors(box, reload, name, failed = false) {
+// Keep it mounted, disclose the stale list, and offer a guarded re-read. ``notice`` replaces the advice to save when
+// the draft can no longer be saved as it is.
+function preserveEditors(box, reload, name, failed = false, notice = null) {
   if (!hasEditors(box)) return false;
-  const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
+  const keep = el("div", null, "draft-refresh", {role: "status"});
+  keep.problemLabel = el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`);
+  keep.append(keep.problemLabel);
   const read = el("button", `${name}を読み直す`, "button", {type: "button"});
-  read.onclick = () => leaveEditors(box, reload).catch(fail);
+  // Reading again removes this notice, and the button that was pressed with it.
+  read.onclick = async () => {
+    const resume = holdReadPlace(keep);
+    try {await leaveEditors(box, reload);} catch (error) {fail(error);}
+    resume();
+  };
   keep.append(read);
   box.querySelector(":scope > .draft-refresh")?.remove();
   box.prepend(keep);
@@ -240,13 +247,15 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
   }
   content.append(nav, panel);
   show(panels.has(initial) ? initial : panels.keys().next().value);
+  return buttons;
 }
 
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
   organization: "関係機関", "organization-contact": "機関の担当者",
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先",
-  staff: "職員", "staff-event": "職員の予定"};
+  staff: "職員", "staff-event": "職員の予定", "office-calendar": "休業日・祝日", "received-document": "受け取った文書",
+  communication: "伝達の記録", "communication-confirmation": "相手の確認", tag: "患者のタグ"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -307,6 +316,8 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
       birth.addEventListener("input", refreshAge);
       refreshAge();
     }
+    const first = current()?.first_visit_on;
+    if (first) input("care_started_on")?.parentNode.firstChild.append(el("span", `（空欄なら初回の訪問日 ${longDay(first)}）`, "field-age"));
     const sync = () => {
       requiredField(input("phone"), contact.value === "patient" && !current()?.awaiting_phone);
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
@@ -384,13 +395,14 @@ function canConfirmClinical() {
 function canDraftClinical() {
   return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
 }
-// A done visit of a restricted kind needs both a session and the qualification (homecare_visits._require_clinical).
-function canChangeDoneVisit(kind) {
-  const needed = hc.meta?.done_requires?.[kind];
+// A change that asks for one of these qualifications needs a signed-in session as well.
+function canWriteQualified(needed) {
   if (!needed?.length) return canWriteNonclinical();
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }
+// A done visit of a restricted kind (homecare_visits._require_clinical).
+function canChangeDoneVisit(kind) {return canWriteQualified(hc.meta?.done_requires?.[kind]);}
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});
   return Object.keys(held).every(key => held[key] === values[key]);
@@ -402,6 +414,14 @@ function staffLoginIssue(value) {
   const login = value.trim(), length = [...login].length;
   return value && (length < 3 || length > 254 || login.includes(" ")) ?
     "Tailscale のログイン名は空白を入れずに3〜254文字で入力してください。" : "";
+}
+// The server names only the field. A filled-in end of a period is refused for its order, its length or the date itself;
+// ``data-limit`` is the longest period in words, where there is one.
+function periodEndIssue(input, label) {
+  const start = input.closest("form").querySelector('[name="valid_from"]')?.value;
+  if (input.value && start && input.value < start) return `${label}は、開始と同じ日か、それより後の日付を選んでください。`;
+  return input.value && input.dataset.limit ? `${label}は、開始の日を含めて${input.dataset.limit}までの日付を選んでください。` :
+    `${label}の年・月・日を確かめてください。`;
 }
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
@@ -420,12 +440,26 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }
+  if (key === "name" && input.id?.startsWith("hc-tag-") && registered) return "同じ名前のタグがすでにあります。";
   if (key === "tailscale_login") return staffLoginIssue(input.value) ||
     "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
+  // Another kind is refused while the meeting has, or may have, the items of the kind it was entered for (``data-held``).
+  if (key === "kind" && input.id?.startsWith("hc-meeting-") && input.value) {
+    return input.dataset.held && input.value !== input.dataset.held ?
+      "種類別の項目が記録されているか、項目を読み込めないため、会議の種類は変更できません。" :
+      "この種類は現在選べません。画面を読み直してください。";
+  }
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
+  // A whole date is refused for its order: against the start or, without one, the first visit. A date field can also hold
+  // a year of five or six digits, which the server refuses as a date; that falls through to the wording for dates.
+  if (key === "care_ended_on" && input.type === "date" && /^\d{4}-\d\d-\d\d$/.test(input.value)) {
+    return `${label}は${input.closest("form").querySelector('[name="care_started_on"]')?.value ? "開始日" : "初回の訪問日"}以降の日付を選んでください。`;
+  }
   if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  if (input.type === "date" && !input.value && !input.validity?.badInput) return `${label}を入力してください。`;
+  if (key === "valid_until") return periodEndIssue(input, label);
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
   if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
   if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;
@@ -480,6 +514,16 @@ function formProblems(form, jump = null) {
     if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
       for (const input of marked.keys()) {
         if (["phone", "contact_phone", "kp-phone", "start_time", "end_time"].includes(input.name) && !input.value) unmark(input);
+      }
+    }
+    // Which of these an order needs, and how long its period may be, follow the kind (received_documents.js). A date
+    // typed halfway and an end before its start are wrong for every kind.
+    if (event.target.name === "kind") {
+      const start = form.querySelector('[name="valid_from"]')?.value;
+      for (const input of marked.keys()) {
+        const {name: field, value, validity} = input;
+        if (field === "physician_name" || ["issued_on", "valid_from", "valid_until"].includes(field) && !value && !validity?.badInput ||
+            field === "valid_until" && value && !(value < start)) unmark(input);
       }
     }
   });
@@ -753,6 +797,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (failure) {
       // An access-log refusal of the first create is treated like a lost answer: resending the same key is safe either way.
+      let way = null;
       const error = creating && failure.code === "access_log_unavailable" ?
         Object.assign(new Error(failure.message), {code: "outcome_unknown", fields: []}) : failure;
       // A lost answer may have stored the create. Once a key may be stored, only the server's word that the create
@@ -767,11 +812,17 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
           uncertain: error.code === "outcome_unknown", apply: saved => {current = saved; syncRequirements?.();}});
       } else if (onConflict && error.code === "version_conflict") {
         save.disabled = true;
-        try {await onConflict();} finally {save.disabled = false;}
+        try {way = await onConflict();} finally {save.disabled = false;}
       }
       const issues = editors.flatMap(editor => editor.problems?.(error) || []);
       if (problems.show(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
-      else message.focus();
+      else if (way?.matches?.(".draft-refresh")) {
+        // Only reading again helps: the focus goes to that button, unless the reader has moved on.
+        if (document.activeElement === document.body || form.contains(document.activeElement)) {
+          way.querySelector("button").focus({preventScroll: true});
+          way.scrollIntoView({block: "nearest"});
+        }
+      } else message.focus();
       return;
     }
     pendingCreate = null;

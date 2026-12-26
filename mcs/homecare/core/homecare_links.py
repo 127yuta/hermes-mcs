@@ -3,7 +3,7 @@
 The links are kept as an append-only history and shared by every profession module."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import time
 
@@ -97,14 +97,24 @@ def separate_projects(db, *, unavailable=None, projects=()):
     return _separate(decisions, channels, holds(db) if unavailable is None else unavailable)
 
 
+def standalone_rooms(db):
+    """Rooms staff linked on their own, outside any registered channel.
+
+    Unlike ``separate_projects``, neither a hold nor a sibling not imported yet counts: no one decided those."""
+    return _standalone(*_channel_decisions(db))
+
+
+def _standalone(decisions, channels):
+    return {row["project_id"] for row in decisions if channels is None or row["project_id"] not in channels}
+
+
 def _separate(decisions, channels, unavailable):
     if channels is None:
-        return {row["project_id"] for row in decisions}
-    separate = set(unavailable)
+        return _standalone(decisions, channels)
+    separate = set(unavailable) | _standalone(decisions, channels)
     for project, ids in channels.items():
         if len(ids) == 1 or not separate.isdisjoint(ids):
             separate.add(project)
-    separate.update(row["project_id"] for row in decisions if row["project_id"] not in channels)
     return separate
 
 
@@ -233,6 +243,12 @@ def personal_channels(rows, *, allowed=None):
         if row["kind"] == "patient_room" and (allowed is None or row["project_id"] in allowed):
             channels.setdefault(row["patient_id"], []).append(row["project_id"])
     return channels
+
+
+def sole_channels(channels):
+    """``personal_channels`` without a room linked to two patients: its posts cannot say whom they are about."""
+    owners = Counter(project for projects in channels.values() for project in set(projects))
+    return {pid: own for pid, projects in channels.items() if (own := [p for p in projects if owners[p] == 1])}
 
 
 def projects_of(db, patient_id):
@@ -390,6 +406,23 @@ def available_rooms(db, mcs_patients, taken):
             row = {**row, "project_ids": ids, "patient_name": channel_name(scope, ids)}
         rooms.append(row)
     return rooms
+
+
+def attach_reasons(rooms, scope, deferrals, taken):
+    """Put each deferral's reason on the room it concerns. Those that cannot be linked now are returned apart.
+
+    A missing chart number is read from MCS alone, so it outlives the staff's link. Once linked, nothing is left to decide."""
+    offered = {project: room for room in rooms for project in room.get("project_ids", [room["project_id"]])}
+    waiting = []
+    for row in deferrals:
+        ids = row["project_ids"]
+        free = {id(offered[project]): offered[project] for project in ids if project in offered}
+        for room in free.values():
+            room["reason"] = row["reason"]
+        settled = row["reason"] == "no_chart" and taken.issuperset(ids)
+        if ids and not free and not settled:
+            waiting.append({**row, "patient_name": channel_name(scope, ids)})
+    return waiting
 
 
 def candidate_index(rooms, taken):

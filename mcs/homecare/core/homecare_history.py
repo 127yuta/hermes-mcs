@@ -29,13 +29,25 @@ FIELD_LABELS = {
     "state": "確認結果", "declared": "申告結果", "conflict": "食い違い", "actor_staff_id": "記録者",
     "cancelled_at": "取消日時", "cancelled_by": "取消者", "version": "版", "created_by": "登録者",
     "created_at": "登録日時", "updated_at": "更新日時",
-    "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
+    "staff_id": "担当", "companions": "同行の職員", "visit_date": "日付", "start_time": "時刻", "status": "状態",
     "purposes": "目的", "purpose_note": "目的の一言", "cause": "きっかけ", "cause_ref": "関連する記録",
     "request_on": "要請を受けた日", "request_note": "要請の内容", "outcome": "結果",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
     "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
+    "purpose": "用件", "recipient_kind": "相手の区分", "recipient_id": "相手の番号", "direction": "向き",
+    "result": "結果", "decision": "決まったこと", "contacted_at": "連絡した日時", "next_staff_id": "次の担当",
+    "due_date": "期限の日", "due_time": "期限の時刻", "notice_key": "元のお知らせ", "thread_id": "用件の番号",
+    "reverses_id": "取り消した記録", "settles_id": "お知らせが消えたときの最後の記録",
+    "recipient_type": "相手の区分", "recipient_contact_id": "相手の担当者の番号", "subject_kind": "伝えた内容の種類",
+    "subject_id": "伝えた内容の番号", "subject_version": "伝えた版", "told_on": "伝えた日", "method": "方法",
+    "communication_id": "伝達の記録", "handover_id": "予定表を渡した記録", "provision_id": "文書の提供の記録",
+    "confirmed_on": "確かめた日", "confirmed_version": "確かめた版", "reverses": "打ち消した記録",
+    "name": "名前", "confirmed": "確認済み", "deadline": "期限",
+    "tag_ids": "タグ番号", "visibility": "表示する場所",
+    "care_started_on": "開始日", "care_ended_on": "終了日",
 }
+# core の監査の種類の表示名。職種の種類はモジュールが audit_kinds・audit_nouns で宣言する。
 KIND_LABELS = {
     "visit.create": "予定の登録", "visit.update": "予定の変更",
     "visit_batch.apply": "まとめての操作", "visit_batch.revert": "まとめての操作の取り消し",
@@ -52,6 +64,21 @@ KIND_LABELS = {
     "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
     "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
     "settings.update": "設定の変更",
+    "office_calendar.save": "休業日・祝日の登録", "office_calendar.remove": "休業日・祝日の削除",
+    "office_calendar.confirm_year": "休業日・祝日の年の確認",
+    "office_calendar.unconfirm_year": "休業日・祝日の年の確認の取消し",
+    "document_adaptation.propose": "文書の表し方の候補の作成", "document_adaptation.approve": "文書の表し方の候補の承認",
+    "document_adaptation.dismiss": "文書の表し方の候補の見送り", "document_adaptation.expire": "文書の表し方の候補の期限切れ",
+    "document_adaptation.apply": "文書の表し方の適用", "document_adaptation.stop": "文書の表し方の停止",
+    "document_adaptation.rollback": "文書の表し方を前の版へ戻す操作",
+    "contact.record": "連絡の記録", "contact.reverse": "連絡の記録の取消し",
+    "contact.settle": "お知らせが消えた連絡の終了",
+    "communication.record": "伝達の記録", "communication.reverse": "伝達の記録の打ち消し",
+    "communication.confirm": "相手の確認の記録", "communication.confirm_reverse": "相手の確認の記録の打ち消し",
+    "visit_contact.skip": "訪問前の連絡の確定なしで実施した理由",
+    "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
+    "received_document.record": "受け取った文書の記録", "received_document.reverse": "受け取った文書の記録の打ち消し",
+    "tag.create": "タグの登録", "tag.update": "タグの変更", "patient_tag.update": "患者のタグの変更",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",
@@ -59,34 +86,11 @@ KIND_LABELS = {
     "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
-    "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
-    "pharmacy.residual.balance": "残薬の残数更新",
-    "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
-    "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
-    "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",
-    "pharmacy.receipt.record": "処方箋の受取の記録", "pharmacy.receipt.link": "受取と処方の紐付け",
-    "pharmacy.receipt.unlink": "受取と処方の紐付け解除", "pharmacy.receipt.cancel": "処方箋の受取の取消し",
-    "pharmacy.inquiry.save": "提案・照会の下書き保存", "pharmacy.inquiry.send": "提案・照会の実施記録",
-    "pharmacy.inquiry.answer": "提案・照会の回答記録", "pharmacy.inquiry.resolve": "提案・照会の結果確定",
-    "pharmacy.inquiry.withdraw": "提案・照会の取消し",
-    "pharmacy.dispensing.create": "調剤指図の作成",
-    "pharmacy.dispensing.schedule": "調剤指図の関連訪問・配達予定の変更",
-    "pharmacy.dispensing.start": "調剤工程の開始",
-    "pharmacy.dispensing.done": "調剤工程の完了",
-    "pharmacy.dispensing.not_applicable": "一包化の対象外",
-    "pharmacy.dispensing.remand": "調剤の差し戻し",
-    "pharmacy.dispensing.removal": "抜薬の確認",
-    "pharmacy.dispensing.restart": "訂正した処方での調剤再開",
-    "pharmacy.dispensing.cancel": "調剤指図の取消し",
-    "pharmacy.prescription.confirm-periods": "服用期間の確定",
-    "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
-    "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
     "audio_consent.record": "録音の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
     "audio.transcribe": "録音を文字にし直す依頼", "audio.listen": "訪問の会話の音を聞いた記録",
     "audio.delete": "録音の削除の受付", "audio.purged": "録音の音声の削除",
     "transcription.state": "訪問会話の文字起こし",
-    "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
@@ -97,7 +101,7 @@ BATCH_KIND_LABELS = {
 _KIND_NOUNS = {
     "absence": "不在", "allergy": "アレルギー", "availability": "稼働予定", "bookmark": "ブックマーク",
     "building": "建物", "care_plan": "ケアプラン", "care_team": "ケアチーム", "check": "確認項目",
-    "condition": "病名", "core": "基本データ", "document": "文書", "duty": "当番", "external_visit": "他事業所の訪問",
+    "condition": "病名", "core": "基本データ", "coverage": "保険の別", "document": "文書", "duty": "当番", "external_visit": "他事業所の訪問",
     "facility": "施設", "facility_contact": "施設の連絡先", "facility_unit": "施設のユニット", "file": "ファイル",
     "followup_item": "確認項目", "handover": "申し送り", "identity": "外部ID", "import.mcs_channel": "MCSの部屋",
     "import.mcs_patient": "MCSの患者", "keyperson": "キーパーソン", "meeting": "会議", "monthly": "月の実績",
@@ -106,11 +110,7 @@ _KIND_NOUNS = {
     "residency": "入居", "route": "訪問ルート", "series": "繰り返しの予定", "staff": "職員",
     "staff_duty": "当番", "staff_event": "職員の予定", "staff_identity": "外部ID", "statistics": "統計",
     "suggestion": "提案", "tenant_message": "連絡", "tenant_task": "依頼", "visit_record": "訪問記録",
-    "visit_carryover": "次回への申し送り", "visit_round": "巡回", "pharmacy": "薬局の記録",
-    # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
-    "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
-    "pharmacy.drug-link": "同じ薬の結び", "pharmacy.change-cause": "処方の変化のきっかけ",
-    "pharmacy.read-mapping": "読み取りの用法の対応",
+    "visit_carryover": "次回への申し送り", "visit_round": "巡回",
 }
 _KIND_VERBS = {
     "create": "登録", "update": "変更", "end": "終了", "start": "開始", "confirm": "確定", "revise": "改訂",
@@ -128,12 +128,17 @@ _KIND_VERBS = {
 }
 
 
-def kind_label(kind):
-    """The staff-facing name of an audit kind; an unknown one never shows its internal code."""
-    if kind in KIND_LABELS:
-        return KIND_LABELS[kind]
+def kind_label(kind, registry=None):
+    """The staff-facing name of an audit kind; an unknown one never shows its internal code.
+
+    ``registry`` adds the names every shipped module declares, enabled or not; without it only the core's are known."""
+    declared_kinds, declared_nouns = (registry.audit_kinds, registry.audit_nouns) if registry else ({}, {})
+    label = KIND_LABELS.get(kind) or declared_kinds.get(kind)
+    if label:
+        return label
     noun_key, _, verb = str(kind or "").rpartition(".")
-    noun = _KIND_NOUNS.get(noun_key) or _KIND_NOUNS.get(noun_key.partition(".")[0])
+    nouns = (_KIND_NOUNS.get(key) or declared_nouns.get(key) for key in (noun_key, noun_key.partition(".")[0]))
+    noun = next(filter(None, nouns), None)
     action = _KIND_VERBS.get(verb)
     return f"{noun}の{action}" if noun and action else "その他の操作"
 
@@ -154,6 +159,10 @@ def _row(entry, *, visible_visits=None):
         elif entry["kind"] == "visit_batch.revert":
             after = {"reverted_items": [vid for vid in after.get("reverted_items", ()) if vid in visible_visits],
                      "skipped": [item for item in after.get("skipped", ()) if item["visit_id"] in visible_visits]}
+    for side in (before, after):
+        if side and isinstance(side.get("companions"), list):
+            side["companions"] = "、".join(entry["name"] + (f"（{entry['role']}）" if entry["role"] else "")
+                                          for entry in side["companions"])
     changed = []
     if before is None and after is not None:
         changed = list(after)
@@ -285,6 +294,10 @@ def _audit_summary(entry):
     before = json.loads(entry["before_json"]) if entry["before_json"] else None
     after = json.loads(entry["after_json"]) if entry["after_json"] else None
     parts = []
+    if entry["kind"].startswith("office_calendar."):
+        # A first registration has no before and a removal no after, so the day comes from the side that is there.
+        shown = after or before or {}
+        parts.append(f"年: {shown['year']}年" if "year" in shown else f"日付: {shown.get('day')}")
     if isinstance(after, dict):
         reason = after.get("reason")
         if isinstance(reason, str) and reason.strip():
@@ -315,8 +328,10 @@ def _listened_summary(db, entry):
 
 
 def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0,
-              through=None, label=None):
+              through=None, label=None, registry=None):
     """Administrator read view across audit_events, output_events and staff_device_events.
+
+    ``registry`` names the modules' audit kinds (``kind_label``).
 
     ``label`` narrows the audit tab to every kind shown under that staff-facing name, so several kinds
     that share a name (two unknown ones are both "その他の操作") are one choice; ``kinds`` lists each name once.
@@ -338,7 +353,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
         clauses, params = [], []
         labelled = {}
         for (code,) in db.execute("SELECT DISTINCT kind FROM audit_events ORDER BY kind"):
-            labelled.setdefault(kind_label(code), []).append(code)
+            labelled.setdefault(kind_label(code, registry), []).append(code)
         if label:
             if not isinstance(label, str) or len(label) > 80:
                 raise records.InvalidFields(["kind_label"])
@@ -380,7 +395,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             "event_id": r["event_id"],
             "at": r["at"],
             "kind": r["kind"],
-            "kind_label": kind_label(r["kind"]),
+            "kind_label": kind_label(r["kind"], registry),
             "actor_staff_id": r["actor_staff_id"],
             "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
             "entity_id": r["entity_id"],

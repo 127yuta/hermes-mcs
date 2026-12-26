@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "在宅台帳の経路に、閲覧の段と出力の宣言を加えました",
+  "summary": "画面の動作と、だれが閲覧・保存・確定・出力できるかは変わりません。閲覧の経路にも必要な段を宣言できるようにし、印刷・CSV・写しの文を出す経路に出力の印を付けました。",
+  "upgrade": "追加操作は不要です。設定、保存済みの記録、承認条件は変わりません。",
+  "details": [
+    "閲覧の経路の段は、すべて従来どおり、どの起動からも使える値です。",
+    "出力の印は可否を変えません。出力できる条件は従来と同じです。"
+  ],
+  "refs": [
+    "#457",
+    "mcs/homecare/core/homecare_registry.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py"
+  ]
+}

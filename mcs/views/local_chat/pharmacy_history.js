@@ -162,13 +162,14 @@ function rxEntryInfo(rx) {
 function rxSummary(rx) {
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
-  if (rx.voided_at) head.append(el("span", `取消し（${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
+  if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxEntryInfo(rx), rxTable(rx.lines, rx));
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
 }
 
-const RX_VOID_KINDS = {wrong_patient: "患者の取り違え", entry_error: "入力の誤り", reissued: "出し直しで不要", duplicate: "二重の登録", other: "その他"};
+const rxVoidKinds = () => codeLabels("pharmacy.prescription.void_kind", {wrong_patient: "患者の取り違え",
+  entry_error: "入力の誤り", reissued: "出し直しで不要", duplicate: "二重の登録", other: "その他"});
 function rxIdentity(rx) {
   return [rxPatient(rx.patient_id), ["処方", `${dayLabel(rx.issued_on)}（処方ID ${rx.prescription_id}）`],
     ["処方元", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ")],
@@ -200,7 +201,7 @@ function rxHistoryAction(actions, rx, request) {
 }
 function rxVoidForm(rx, reload, onVoided = null) {
   const form = el("form", null, "rx-reason");
-  const kind = pickList([["", "理由を選択"], ...Object.entries(RX_VOID_KINDS)]);
+  const kind = pickList([["", "理由を選択"], ...Object.entries(rxVoidKinds())]);
   const note = el("textarea", null, "", {rows: 2, maxLength: 200});
   const actions = recordActions("処方の取消し", reload);
   const go = el("button", "取消しの内容を確認", "button", {type: "submit"});
@@ -224,7 +225,7 @@ function rxVoidForm(rx, reload, onVoided = null) {
     const body = {kind: kind.value, note: note.value.trim()};
     return rxHistoryAction(actions, rx, check => ({op: "pharmacy/prescription.void", body: {...check, ...body}, review: {
       title: "この処方を取り消しますか？",
-      fields: [...rxIdentity(rx), ["理由", RX_VOID_KINDS[body.kind]], ["メモ", body.note]],
+      fields: [...rxIdentity(rx), ["理由", rxVoidKinds()[body.kind]], ["メモ", body.note]],
       description: "履歴に行と理由を残し、見込み日やお知らせの計算から外します。",
       controls: [rxTable(rx.lines, rx)], accept: "処方を取り消す",
     }, clearDraft: () => {reset(); onVoided?.();}, saved: "処方を取り消しました。"}));
@@ -238,7 +239,7 @@ function rxRestore(rx, reload) {
   go.onclick = () => rxHistoryAction(actions, rx, check => ({op: "pharmacy/prescription.restore",
     body: note => ({...check, note}),
     review: {title: "処方の取消しを戻しますか？", fields: [...rxIdentity(rx),
-      ["取消しの理由", RX_VOID_KINDS[rx.void_kind]], ["理由のメモ", rx.void_note]],
+      ["取消しの理由", rxVoidKinds()[rx.void_kind]], ["理由のメモ", rx.void_note]],
     description: rx.lines.some(line => line.unreadable_direction)
       ? "処方を有効に戻します。用法を原本と照らし合わせて直してください。"
       : "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
@@ -313,7 +314,7 @@ function rxCopyButtons(rx, reload) {
         return {stale: true, notice: "処方が変わりました。最新の記録を読み直してから写してください。"};
       }
       const fields = [patientRef(info.patient), ...rxIdentity(rx).slice(1, 3)];
-      if (rx.voided_at) fields.push(["状態", `取消し済み（${RX_VOID_KINDS[rx.void_kind]}）`]);
+      if (rx.voided_at) fields.push(["状態", `取消し済み（${rxVoidKinds()[rx.void_kind]}）`]);
       if (format === "diff") {
         fields.push(["対象", "前回との違い"], ["比較する処方", rxComparisonLabel(info.previous, info.comparison_state)]);
         if (info.previous) fields.push(["比較項目", RX_DIFF_FIELDS], ["比較対象外", RX_DIFF_EXCLUDED]);
@@ -568,7 +569,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     next.querySelector("summary")?.focus();
   };
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
-  const reason = RX_VOID_KINDS[rx.void_kind] || rx.void_kind;
+  const reason = rxVoidKinds()[rx.void_kind] || rx.void_kind;
   const headline = rxHeadline(rx, reason);
   const reference = [rx.prescription_kind && RX_KINDS[rx.prescription_kind], "処方ID " + rx.prescription_id];
   headline.querySelector(".rx-main-date").append(el("small", reference.filter(Boolean).join(" ・ "), "hc-quiet"));
@@ -601,8 +602,9 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     }]);
     if (writable && readable) panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
     if (readable && !rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
-    if (writable && rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
-    else if (writable) panels.set("void", ["取り消す", () => rxVoidForm(rx, reload, () => {
+    const canMove = to => writable && canChange("pharmacy.prescription", rx.voided_at ? "voided" : "effective", to);
+    if (rx.voided_at && canMove("effective")) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
+    if (!rx.voided_at && canMove("voided")) panels.set("void", ["取り消す", () => rxVoidForm(rx, reload, () => {
       // The cancelled entry may stay mounted if another draft holds the list or a read fails.
       content.querySelector(".rx-nav")?.remove();
       clearVoidedSelection();

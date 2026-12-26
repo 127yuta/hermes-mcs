@@ -329,9 +329,21 @@ function dayAvailability(date, selected, draft, signal, openDay) {
 
 // Show alternatives in the visit editor. Inspecting a day never changes the draft.
 function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) {
-  const minutes = visit.planned_minutes || 60, minimum = Math.max(5, minutes);
-  const duration = minutes < minimum ? `予定は${minutes}分です。検索は5分以上の空きが対象です。` :
-    `1件${minutes}分${visit.planned_minutes ? "" : "（目安）"}で探します。`;
+  let minutes, minimum;
+  const note = el("p", null, "hc-quiet"), scope = "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。";
+  // The reply names the minutes for the searched day, which a facility stay can change.
+  const assume = found => {
+    minutes = found.minutes; minimum = Math.max(5, minutes);
+    note.textContent = (minutes < minimum ? `予定は${minutes}分です。検索は5分以上の空きが対象です。` :
+      `1件${minutes}分${{provisional: "（目安）", office: "（事業所の既定）", facility: "（施設の設定）"}[found.source] || ""}で探します。`) + scope;
+  };
+  // Before the reply, only the visit's own day tells whether the facility's setting applies.
+  const describe = () => {
+    assume(visit.planned_minutes ? {minutes: visit.planned_minutes, source: "individual"} : visitDefault());
+    if (visit.planned_minutes || !visitDefault().facility) return;
+    if (visit.manual_destination || date.value !== visit.visit_date) note.textContent = "所要時間は検索すると表示します。" + scope;
+    else if (visit.current_residency) note.textContent = "施設の設定の時間で探します。" + scope;
+  };
   const search = el("button", "空き時間を探す", "button", {type: "button"});
   const seven = el("button", "7日間で探す", "button", {type: "button"});
   const lunch = el("input", null, "", {type: "checkbox", checked: true});
@@ -346,27 +358,30 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
   const other = el("button", null, "button visit-slot-other", {type: "button", hidden: true});
   const slots = el("div", null, "visit-move-slots");
   box.append(el("div", null, "visit-slot-tools", search, seven),
-    el("p", duration + "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。", "hc-quiet"),
-    filters, week, status, other, slots);
+    note, filters, week, status, other, slots);
   const inScope = careScopeGuard(), view = hc.view;
   const reads = sectionRuntime({request: 0}, "request");
-  let open = null, selected = "";
+  let open = null, selected = "", taken = [];
+  // Saving warns about the same overlap. The time stays on offer, because who goes along can still be changed.
+  const joint = (day, start) => taken.some(([date, from, to]) => date === day && from < start + minutes && start < to) ?
+    "同行の職員と重なります" : "";
   const busy = on => slotButtonsBusy([search, seven], on);
   const clear = () => {
     reads.cancel();
     open = null; selected = ""; clock.update(null);
     slots.replaceChildren(); week.replaceChildren(); status.textContent = "";
     other.hidden = true; other.onclick = null;
-    busy(false);
+    busy(false); describe();
     seven.hidden = date.value > "9999-12-25";
   };
   const current = () => box.isConnected && inScope() && view === hc.view && !hc.readOnly;
   const choose = (day, [start, end, person]) => {
-    const name = staffOptionLabel(person), when = slotClock(start);
+    const name = staffOptionLabel(person), when = slotClock(start), clash = joint(day, start);
     const pick = el("button", null, "button", {type: "button",
-      "aria-label": longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力"},
+      "aria-label": longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力" + (clash && "。" + clash)},
       el("span", name), el("span", when + "〜" + slotClock(start + minutes), "slot-range"));
     if (end > start + minutes) pick.append(el("span", slotClock(end) + "まで空き", "hc-quiet"));
+    if (clash) pick.append(el("span", clash, "hc-caution"));
     pick.onclick = () => {
       if (!current() || !pick.isConnected || !open || day !== selected) return;
       if (clock.expired(day, start, render, status)) return;
@@ -428,7 +443,8 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     for (const [day, windows] of open) {
       const options = [], earliest = Math.max(clock.limit(day), fixed.checked ? atTime : 0);
       for (const id of windows.keys()) {
-        if (assigned.checked && id !== Number(staff.value)) continue;
+        // Someone who goes along cannot take the visit over as well.
+        if (assigned.checked && id !== Number(staff.value) || companionIds(visit).includes(id)) continue;
         for (const [start, end] of sharedDaySlots(windows, [id], minimum, earliest, lunch.checked)) {
           if (fixed.checked && start !== atTime) continue;
           let at = start;
@@ -462,6 +478,9 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
         status.textContent = "訪問予定が変わりました。予定を読み直してください。";
         return;
       }
+      if (companionIds(visit).length && !Array.isArray(reply.companion_busy)) throw new Error("companions_unknown");
+      taken = reply.companion_busy || [];
+      if (reply.visit_minutes) assume(reply.visit_minutes);
       open = daySlotWindows(reply, day, days, minimum);
       render();
     } catch {

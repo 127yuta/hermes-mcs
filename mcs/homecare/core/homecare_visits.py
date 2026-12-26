@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import time
 from homecare_modules import VISIT_CAUSES
 from datetime import date, datetime, timedelta
@@ -13,7 +14,7 @@ from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock
 from site_time import JST
 from homecare_auth import require_level
 import homecare_states
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 
 # When a done visit actually started and ended, beside the planned start_time; NULL is "not recorded".
@@ -25,6 +26,14 @@ STATUSES = tuple(homecare_states.VISIT)
 # A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
 # Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
 CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
+# Who is taken up by a visit: a row for its own staff member (NULL while unassigned), and one with ``companion`` set
+# for each who goes along. Read a person's time and load from here, and the number of visits from ``visits`` alone.
+_ATTENDED = ("visit_id", "patient_id", "kind", "visit_date", "start_time", "status", "version", "created_at",
+             "updated_at", "round_id", "planned_minutes", *ACTUAL_FIELDS)
+STAFF_VISITS = (f"(SELECT {','.join(_ATTENDED)},staff_id,0 AS companion FROM visits UNION ALL "
+                f"SELECT {','.join('own.' + column for column in _ATTENDED)},c.staff_id,1 "
+                "FROM visit_staff c JOIN visits own USING(visit_id))")
+COMPANION_FIELDS = ("staff_id", "role")
 
 
 def is_errand(kind):
@@ -97,6 +106,90 @@ def visit_row(row):
     return {**row, "purposes": json.loads(row["purposes"]) if "purposes" in row.keys() else []}
 
 
+def companions_of(db, visit_ids):
+    """The staff who go along on these visits, in the order they were entered. A visit without any has no key."""
+    marks, args = in_values(visit_ids)
+    found = {}
+    try:
+        rows = db.execute("SELECT c.visit_id,c.staff_id,c.role,s.name FROM visit_staff c JOIN staff s USING(staff_id) "
+                          f"WHERE c.visit_id IN ({marks}) ORDER BY c.rowid", args).fetchall()
+    except sqlite3.OperationalError as error:
+        if "no such table: visit_staff" not in str(error):
+            raise
+        return found  # a read-only ledger from before the table, like one without purposes
+    for row in rows:
+        entry = dict(row)
+        found.setdefault(entry.pop("visit_id"), []).append(entry)
+    return found
+
+
+def _with_companions(db, rows):
+    """Decoded visits, with ``companions`` only on those that have some."""
+    out = [visit_row(row) for row in rows]
+    if out:
+        found = companions_of(db, [row["visit_id"] for row in out])
+        for row in out:
+            if row["visit_id"] in found:
+                row["companions"] = found[row["visit_id"]]
+    return out
+
+
+def companion_values(visit):
+    """A visit's companions in the shape a write takes; none for a visit without them or saved before they existed."""
+    return [{field: entry[field] for field in COMPANION_FIELDS} for entry in visit.get("companions", ())]
+
+
+def _companions(db, given, main, held, bad):
+    """The checked companions: active staff, or members already on the visit, each once and never its own staff member."""
+    given = [] if given is None else given
+    if not isinstance(given, list) or any(
+            not isinstance(item, dict) or unknown_fields(item, COMPANION_FIELDS) for item in given):
+        bad.append("companions")
+        return []
+    wrong = []
+    chosen = [{"staff_id": item.get("staff_id"), "role": text_field(item, wrong, "role", 50)} for item in given]
+    ids = [item["staff_id"] for item in chosen]
+    if (wrong or not all(positive(member) for member in ids) or len({main, *ids}) != len(ids) + 1
+            or not all(staff_allowed(db, member, member if member in held else None) for member in ids)):
+        bad.append("companions")
+    return chosen
+
+
+def going_along(db, visit, main, members=None):
+    """Who would go along if ``main`` made this visit: those already on it, or ``members`` in their place.
+    Refused like the write it previews, and in the order the write would keep."""
+    held = companion_values(visit)
+    bad = []
+    chosen = _companions(db, held if members is None else [{"staff_id": member} for member in members], main,
+                         {entry["staff_id"] for entry in held}, bad)
+    if bad:
+        raise InvalidFields(bad)
+    marks, args = in_values([entry["staff_id"] for entry in chosen])
+    names = dict(db.execute(f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", args).fetchall())
+    return [{**entry, "name": names[entry["staff_id"]]} for entry in chosen]
+
+
+def _save_companions(db, visit_id, chosen):
+    db.execute("DELETE FROM visit_staff WHERE visit_id=?", (visit_id,))
+    db.executemany("INSERT INTO visit_staff(visit_id,staff_id,role) VALUES(?,?,?)",
+                   [(visit_id, item["staff_id"], item["role"]) for item in chosen])
+
+
+def progress(db, registry, visit_ids):
+    """What the enabled modules recorded about visits under way. No key: the visit's module records none."""
+    ids, found = [key for key in visit_ids if key > 0], {}  # a route draft numbers its unsaved visits below zero
+    for module in registry.modules:
+        read = getattr(module.api, "visit_progress", None)
+        if read is not None and ids:
+            found.update(read(db, ids))
+    return found
+
+
+def under_way(record):
+    """Whether a planned visit's progress forbids moving it automatically. Only no record or "planned" allows it."""
+    return record is not None and record["phase"] != "planned"
+
+
 def purpose_labels(registry, purposes):
     """Ordered report labels from either a stored JSON array or a decoded visit."""
     codes = json.loads(purposes) if isinstance(purposes, str) else purposes
@@ -159,8 +252,8 @@ def _details(db, registry, row, values, requested, before, bad, check_post):
 def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None, before=None, check_post=None):
     """``held_kind`` and ``held_staff`` keep an existing visit's disabled kind or since-retired staff member
     from being refused when they are left unchanged; a new choice must be enabled and active. ``requested`` is
-    what the caller sent, apart from the stored values an edit starts from."""
-    bad = unknown_fields(values, FIELDS)
+    what the caller sent, apart from the stored values an edit starts from. Returns the row and its companions."""
+    bad = unknown_fields(values, (*FIELDS, "companions"))
     row = {"note": text_field(values, bad, "note", 500)}
     for field in ("patient_id", "staff_id", "round_id", "series_id"):
         row[field] = values.get(field)
@@ -206,6 +299,8 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         bad.append("patient_id")
     if "staff_id" not in bad and not staff_allowed(db, row["staff_id"], held_staff):
         bad.append("staff_id")
+    companions = _companions(db, values.get("companions"), row["staff_id"],
+                             {entry["staff_id"] for entry in (before or {}).get("companions", ())}, bad)
     if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
@@ -217,20 +312,22 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         bad.append("series_id")
     if bad:
         raise InvalidFields(bad)
-    return row
+    return row, companions
 
 
-def _require_clinical(db, registry, row, actor, before=None):
+def _require_clinical(db, registry, row, companions, actor, before=None):
     """A done visit of a restricted kind is written by, and names, staff holding the kind's qualification;
-    once done, only such staff may change it (cancelling it included). Both need a signed-in session (#452)."""
+    once done, only such staff may change it (cancelling it included). Both need a signed-in session (#452).
+    Those who go along need a qualification only on a kind that declares one for them."""
     if any(record["status"] == "done" and registry.done_requires.get(record["kind"]) for record in (row, before) if record):
         require_level("clinical_confirm")
 
-    def holds(staff, kind):
-        needed = registry.done_requires.get(kind)
+    def holds(staff, kind, declared=registry.done_requires):
+        needed = declared.get(kind)
         return not needed or bool(set(qualifications(db, staff)) & set(needed))
 
-    if row["status"] == "done" and not (holds(actor, row["kind"]) and holds(row["staff_id"], row["kind"])) \
+    if row["status"] == "done" and not (holds(actor, row["kind"]) and holds(row["staff_id"], row["kind"]) and all(
+            holds(entry["staff_id"], row["kind"], registry.companion_requires) for entry in companions)) \
             or before is not None and before["status"] == "done" and not holds(actor, before["kind"]):
         raise ValueError("visit_not_qualified")
 
@@ -240,7 +337,7 @@ def visit(db, visit_id):
                      "WHERE v.visit_id=?", (visit_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return visit_row(row)
+    return _with_companions(db, [row])[0]
 
 
 def touch_tx(db, visit_id, expected_version, now):
@@ -260,11 +357,12 @@ def create_tx(db, registry, values, *, actor, check_post=None):
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    row = _clean(db, registry, values, check_post=check_post)
-    _require_clinical(db, registry, row, actor)
+    row, companions = _clean(db, registry, values, check_post=check_post)
+    _require_clinical(db, registry, row, companions, actor)
     now = time.time()
     visit_id = db.execute(f"INSERT INTO visits({','.join(row)},created_at,updated_at) VALUES"
                           f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
+    _save_companions(db, visit_id, companions)
     created = visit(db, visit_id)
     audit(db, actor, "visit.create", visit_id, None, created)
     return created
@@ -305,16 +403,17 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     before = visit(db, visit_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
-    merged = {field: before[field] for field in FIELDS} | values
+    held = companion_values(before)
+    merged = {field: before[field] for field in FIELDS} | {"companions": held} | values
     # Contact was about the old date and time. A manual move cannot confirm a different appointment.
     if "time_confirmed" not in values and any(before[k] != merged[k] for k in ("visit_date", "start_time")):
         merged["time_confirmed"] = 0
-    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values, before=before,
-                 check_post=check_post)
+    row, companions = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values, before=before,
+                             check_post=check_post)
     if row["status"] != before["status"] and not homecare_states.allows(
             homecare_states.VISIT, before["status"], row["status"]):
         raise InvalidFields(["status"])
-    _require_clinical(db, registry, row, actor, before)
+    _require_clinical(db, registry, row, companions, actor, before)
     # A payment already on file remains bound to its visit even if the editor was disabled.
     for module in registry.bundled:
         tasks = getattr(module.api, "visit_tasks", None)
@@ -332,6 +431,8 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
     db.execute(f"UPDATE visits SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                "WHERE visit_id=? AND version=?", (*row.values(), time.time(), visit_id, expected_version))
+    if companions != held:
+        _save_companions(db, visit_id, companions)
     if before["status"] == "planned" and row["status"] != "planned":
         # Done or cancelled: a recording still running ends here, in the same transaction, with a gap. Its sound is
         # kept for its period; undoing a cancellation starts a new segment, never this one.
@@ -362,11 +463,11 @@ def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
         raise ValueError("bad_request")
     if visit_id is not None:
         row = db.execute(_LISTED + "AND v.visit_id=?", (patient_id, visit_id)).fetchone()
-        return [visit_row(row)] if row is not None and not offset else []
+        return _with_companions(db, [row]) if row is not None and not offset else []
     where, args = ("AND v.visit_date=? ", (patient_id, on)) if on is not None else ("", (patient_id,))
-    return [visit_row(row) for row in db.execute(
+    return _with_companions(db, db.execute(
         _LISTED + where + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
-        "LIMIT ? OFFSET ?", (*args, limit, offset))]
+        "LIMIT ? OFFSET ?", (*args, limit, offset)))
 
 
 _PATIENT_LIST = "SELECT v.*, s.name AS staff_name FROM {} v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
@@ -391,6 +492,13 @@ def for_dates(db, patient_id, days):
     return by_day
 
 
+def between(db, patient_id, start, end):
+    """A patient's visits from ``start`` to ``end`` in every status, in the order of the days, for the month calendar."""
+    return [dict(row) for row in db.execute(
+        "SELECT v.visit_date,v.start_time,v.kind,v.status FROM visits v WHERE v.patient_id=? "
+        f"AND v.visit_date BETWEEN ? AND ? ORDER BY v.visit_date, {_IN_DAY}", (patient_id, start, end))]
+
+
 def site_now():
     """The current site datetime, whatever time zone this Mac is set to. One observation whose
     date and time never straddle midnight, so deadlines measured from it stay consistent."""
@@ -404,9 +512,9 @@ def site_today():
 
 def upcoming(db, patient_id, today, *, limit=3):
     """The next planned visits from ``today`` on, soonest first; an overdue plan is not a next visit."""
-    return [visit_row(row) for row in db.execute(
+    return _with_companions(db, db.execute(
         _CARE_LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
-        (patient_id, today, limit))]
+        (patient_id, today, limit)))
 
 
 def next_planned_dates(db, today, patient_ids):
@@ -435,6 +543,12 @@ def done(db, patient_id, *, limit=3):
         "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
 
+def first_done_date(db, patient_id):
+    """The day of the first visit that took place, None before one: the start of care unless the register names another."""
+    return db.execute(f"SELECT MIN(v.visit_date) FROM {CARE_VISITS} v WHERE v.patient_id=? AND v.status='done'",
+                      (patient_id,)).fetchone()[0]
+
+
 def started_at(visit) -> int:
     """Match done()'s start: actual when recorded, otherwise planned, then the start of the day."""
     start = visit.get("actual_start_time") or visit["start_time"] or "00:00"
@@ -450,32 +564,49 @@ def _day(value):
 
 def for_day(db, visit_date):
     """Every visit on one date, in time order, with the patient's name, place and caution note."""
-    return [visit_row(row) for row in db.execute(
+    return _with_companions(db, db.execute(
         "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
-        f"ORDER BY {_IN_DAY}", (_day(visit_date),))]
+        f"ORDER BY {_IN_DAY}", (_day(visit_date),)))
 
 
 def day_overview(db, visit_date, *, patients):
     """Only the visits, names and identities needed by the ticking next-visit shortcut."""
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     return [dict(row) for row in db.execute(
-        "SELECT v.visit_date, v.visit_id, v.patient_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
+        "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
         "CASE WHEN v.status='planned' THEN p.name END AS patient_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) WHERE v.visit_date=? AND v.status!='cancelled'"
         f"{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
 
 
-def week(db, first_day, *, days=7, patients=None, by_staff=False):
-    """Visit counts by day and status, optionally split by staff in the same patient scope."""
+def day_board(db, registry, visit_date, *, patients):
+    """The day's visits for the today screen: the shortcut's fields, every name, and how far each visit has got."""
+    clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
+    rows = [dict(row) for row in db.execute(
+        "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
+        "p.name AS patient_name, s.name AS staff_name "
+        f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
+        f"WHERE v.visit_date=? AND v.status!='cancelled'{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
+    reached = progress(db, registry, [row["visit_id"] for row in rows])
+    for row in rows:
+        if row["visit_id"] in reached:
+            row["progress"] = reached[row["visit_id"]]
+    return rows
+
+
+def week(db, first_day, *, days=7, patients_on=None, by_staff=False):
+    """Visit counts by day and status, optionally split by staff. ``patients_on(day)`` is that day's patient set, None for all."""
     start = date.fromisoformat(_day(first_day))
     if (date.max - start).days < days - 1:
         raise ValueError("bad_request")
     dates = [(start + timedelta(days=n)).isoformat() for n in range(days)]
     counts = {day: dict.fromkeys(STATUSES, 0) for day in dates}
+    inside = {day: patients_on(day) if patients_on else None for day in dates}
+    scoped = any(patients is not None for patients in inside.values())
     # Keep one grouped read even for a scope larger than SQLite's bind limit.
     columns = "visit_date, status"
-    if patients is not None:
+    if scoped:
         columns += ", patient_id"
     if by_staff:
         columns += ", staff_id"
@@ -483,7 +614,7 @@ def week(db, first_day, *, days=7, patients=None, by_staff=False):
             day["by_staff"] = {}
     for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ? "
                           f"GROUP BY {columns}", (dates[0], dates[-1])):
-        if patients is not None and row["patient_id"] not in patients:
+        if scoped and row["patient_id"] not in inside[row["visit_date"]]:
             continue
         day = counts[row["visit_date"]]
         status = row["status"]

@@ -1,5 +1,6 @@
 """#1206: office-wide core reads drop out-of-scope patient rows in a restricted launch,
 while the whole office keeps every row — fully synthetic."""
+from datetime import date, timedelta
 import sqlite3
 import time
 
@@ -93,7 +94,7 @@ def test_today_overview_intersects_scopes_before_returning_only_shortcut_fields(
         db.set_trace_callback(None)
     assert len([q for q in queries if q.strip().upper().startswith("SELECT")]) == 1
     assert set(all_rows) == {"visits"}
-    fields = ("visit_id", "patient_id", "patient_name", "visit_date", "start_time", "status", "kind", "created_at", "version")
+    fields = ("visit_id", "patient_id", "patient_name", "staff_id", "visit_date", "start_time", "status", "kind", "created_at", "version")
     expected = [{key: row[key] for key in fields} for row in full["visits"] if row["status"] != "cancelled"
                 and not visits.is_errand(row["kind"])]
     assert [row["status"] for row in expected] == ["planned", "planned", "done"]
@@ -104,6 +105,10 @@ def test_today_overview_intersects_scopes_before_returning_only_shortcut_fields(
     assert _read(db, "schedule", params, {12})["visits"] == [expected[1]]
     assert _read(db, "schedule", mine, {12}) == {"visits": []}
     assert _read(db, "schedule", {**params, "scope": f"person:{outside}"}, {11}) == {"visits": []}
+    board = {**mine, "view": "board"}
+    assert [row["visit_id"] for row in _read(db, "schedule", board, {11})["visits"]] == [expected[0]["visit_id"],
+                                                                                          expected[2]["visit_id"]]
+    assert _read(db, "schedule", board, {12}) == {"visits": []}
     with pytest.raises(ValueError, match="actor_required"):
         _read(db, "schedule", {**params, "scope": "mine"}, {11})
     with pytest.raises(ValueError, match="bad_request"):
@@ -118,6 +123,74 @@ def test_meetings_on_drop_out_of_scope_rows(world):
     assert rows and all(row["patient_id"] == inside for row in rows)
     office = _read(db, "meetings-on", {"day": TODAY}, None)["items"]
     assert {row["patient_id"] for row in office} == {inside, outside}
+
+
+def test_rounds_meetings_and_candidates_follow_the_selected_scope_of_their_day(world):
+    """Both residents arrive tomorrow: a facility scope already holds them for that day, and nobody today."""
+    db, actor, inside, outside = world
+    tomorrow = (date.fromisoformat(TODAY) + timedelta(days=1)).isoformat()
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    unit = facilities.create_unit(db, {"facility_id": facility, "name": "1階"}, actor=actor)["unit_id"]
+    for pid in (inside, outside):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "unit_id": unit,
+                                        "started_on": tomorrow}, actor=actor)
+        with homecare_store.transaction(db):
+            meetings.create_tx(db, REGISTRY, pid, {"meeting_date": tomorrow, "kind": "core.discharge_conference",
+                                                   "staff_ids": [actor]}, actor=actor)
+    place = {"facility": str(facility), "unit": str(unit), "date": tomorrow}
+    review = _read(db, "round-candidates", place, None)
+    _write(db, "round.create", {"actor": actor, "expected_candidates": review["digest"], "values": {
+        "facility_id": facility, "unit_id": unit, "round_date": tomorrow, "patient_ids": [inside, outside],
+        "kind": "pharmacy.home_visit", "staff_id": actor}})
+
+    def shown(scope, allowed=None):
+        rounds = _read(db, "rounds", {"date": tomorrow, "scope": scope}, allowed)["items"]
+        met = _read(db, "meetings-on", {"day": tomorrow, "scope": scope}, allowed)["items"]
+        listed = _read(db, "round-candidates", {**place, "scope": scope}, allowed)
+        assert listed["digest"] == review["digest"], "the digest still covers the whole roster"
+        return ([len(row["visits"]) for row in rounds], {row["patient_id"] for row in met},
+                {row["patient_id"] for row in listed["items"]})
+
+    both = {inside, outside}
+    for scope in ("all", f"facility:{facility}", f"unit:{unit}"):
+        assert shown(scope) == ([2], both, both)
+    assert shown(f"person:{inside}") == ([1], {inside}, {inside})
+    # A round acts on all its visits, so a scope that holds only some of them gets nothing to operate it with.
+    split, = _read(db, "rounds", {"date": tomorrow, "scope": f"person:{inside}"}, None)["items"]
+    assert split["split"] and split["partial"] and split["visits_digest"] is None
+    whole, = _read(db, "rounds", {"date": tomorrow, "scope": f"facility:{facility}"}, None)["items"]
+    assert "split" not in whole and whole["visits_digest"]
+    assert shown("home") == ([], set(), set())
+    # The launch scope still hands back a partial round without its digest, for the residents it reaches.
+    assert shown(f"facility:{facility}", {11}) == ([1], {inside}, {inside})
+    partial, = _read(db, "rounds", {"date": tomorrow}, {11})["items"]
+    assert partial["partial"] and partial["visits_digest"] is None and "split" not in partial
+
+
+@pytest.mark.parametrize("name,params", [("visits", {"date": "abc"}), ("schedule", {"date": "abc"}),
+                                         ("rounds", {"date": "abc"}), ("meetings-on", {"day": "abc"}),
+                                         ("round-candidates", {"date": "abc", "facility": "1"})])
+def test_an_invalid_day_is_refused_before_its_residents_are_read(world, monkeypatch, name, params):
+    db, *_ = world
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("residents were read for an invalid day")
+    monkeypatch.setattr(facilities, "residents", unexpected)
+    with pytest.raises(ValueError, match="bad_request"):
+        _read(db, name, {**params, "scope": "facility:1"}, None)
+
+
+def test_schedule_checks_accept_every_selected_scope(world):
+    """The checks cover a period, so their scope is as of today."""
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                     "visit_date": TODAY}, actor=actor)
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    facilities.start_residency(db, {"patient_id": inside, "facility_id": facility, "started_on": TODAY}, actor=actor)
+    for scope, count in (("all", 2), (f"facility:{facility}", 1), ("home", 1), (f"person:{inside}", 1)):
+        check = _read(db, "schedule-checks", {"start": TODAY, "end": TODAY, "scope": scope}, None)["check"]
+        assert check["undecidable"]["no_start_time"] == count, scope
 
 
 def _meeting(db, actor, pid):
@@ -234,6 +307,22 @@ def test_work_items_list_drops_out_of_scope_rows(world):
     office = _read(db, "pharmacy/work-items", {}, None)["items"]
     assert {row["patient_id"] for row in office} == {inside, outside}
     assert _read(db, "pharmacy/work-items", {}, {13})["items"] == []
+    ordered = {"through": TODAY, "order": "due"}
+    db.execute("UPDATE visits SET status='done'")
+    db.commit()
+    missing = _read(db, "pharmacy/work-items", {"through": TODAY, "unrecorded": "1"}, {11})["items"]
+    assert [row["patient_id"] for row in missing] == [inside]
+    board = _read(db, "pharmacy/work-items", ordered, {11})
+    assert {row["patient_id"] for row in board["items"]} == {inside} and board["totals"]["count"] == 1
+    assert _read(db, "pharmacy/work-items", {**ordered, "scope": f"person:{outside}"}, {11})["totals"]["count"] == 0
+    for row in office:
+        episodes.transition_work_item(db, REGISTRY, row["work_item_id"], "done", reason=None, expected_version=row["version"], actor=actor)
+    finished = {"completed_on": visits.site_today()}
+    assert [row["patient_id"] for row in _read(db, "pharmacy/work-items", finished, {11})["items"]] == [inside]
+    assert _read(db, "pharmacy/work-items", {**finished, "scope": f"person:{outside}"}, {11})["items"] == []
+    assert len(_read(db, "pharmacy/work-items", finished, None)["items"]) == 2
+    with pytest.raises(ValueError, match="actor_required"):
+        _read(db, "pharmacy/work-items", {**finished, "scope": "mine"}, None)
 
 
 def test_building_candidates_drop_out_of_scope_rows_and_guard_the_pair(world):
@@ -361,11 +450,16 @@ def test_visit_proposal_refuses_patients_outside_the_launch_scope(world):
     db, actor, inside, outside = world
     for pid in (inside, outside):
         _visit(db, actor, pid)
-    with pytest.raises(ValueError, match="project_not_allowed"):
-        _read(db, "visit-proposal", {"day": TODAY, "patients": f"{inside},{outside}", "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
-    with pytest.raises(ValueError, match="project_not_allowed"):
-        _read(db, "visit-proposal", {"day": TODAY, "patients": str(outside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
-    answer = _read(db, "visit-proposal", {"day": TODAY, "patients": str(inside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
+
+    def preview(*patients):
+        return homecare_api.write(db, "visit-proposal.preview", {
+            "actor": actor, "day": TODAY, "patient_ids": list(patients), "kind": "pharmacy.home_visit",
+            "staff": actor}, registry=REGISTRY, allowed={11})
+
+    for patients in ((inside, outside), (outside,)):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            preview(*patients)
+    answer = preview(inside)
     assert "proposal" in answer
 
 
@@ -462,6 +556,10 @@ def test_partial_schedule_change_flags_compare_like_for_like(world):
     assert restricted["partial"] is True
     assert restricted["issue_changed"] is False
     assert restricted["handovers"][0]["same_schedule"] is True
+    # 範囲外の患者を含む予定表では、渡した方法と記録日時を応答に入れない。全体の起動は従来どおり返す
+    (entry,), (full,) = restricted["handovers"], preview(None)["handovers"]
+    assert set(full) - set(entry) == {"method", "at"} and full["method"] == "hand" and full["at"]
+    assert (entry["date"], entry["reversed"]) == (TODAY, False)
 
     # 範囲内の訪問が増えれば全行ベースの比較で確かに「変わった」と出る
     _visit(db, actor, inside)
@@ -670,6 +768,7 @@ def test_patient_rows_annotate_launch_scope_only_in_restricted_launches(world):
     assert by_id[inside]["phone"] and by_id[inside]["next_visit"]
     for params in ({}, {"directory": "1"}, {"choices": "1"}):
         limited = {row["patient_id"]: row for row in _read(db, "patients", params, {11})["items"]}
+        assert ("version" in limited[inside]) is (params != {"choices": "1"})
         for pid in (outside, unlinked):
             row = limited[pid]
             assert row["in_launch_scope"] is False and not row.get("next_visit")

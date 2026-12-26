@@ -1,25 +1,27 @@
 """#1206: a core write, a printed day list or a route plan never reaches a patient outside the launch
 scope, while the whole office (allowed=None) keeps every existing behavior — fully synthetic."""
 from contextlib import closing
-import json
 import sqlite3
-import urllib.parse
 
 import pytest
 
 import homecare_api
 import homecare_catalog
 import homecare_conditions as conditions
+import homecare_contacts as contacts
 import homecare_facilities as facilities
 import homecare_files
 import homecare_keypersons as keypersons
 import homecare_links as links
+import homecare_local_route as local_route
 import homecare_messages
 import homecare_records as records
 import homecare_route as route
 import homecare_store
 import homecare_tasks
+import homecare_visit_map as visit_map
 import homecare_visits as visits
+from homecare_testkit import confirm_place, day_route
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-06-10"
@@ -91,6 +93,13 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                 ("keyperson.reorder", {"patient": target, "keypersons": []}),
                 ("round.create", {"values": {"patient_ids": [p["inside"], target]}}),
                 ("suggestion.propose", {"patient_id": target}),
+                ("coverage.create", {"values": {"patient_id": target}}),
+                ("contact.record", {"patient": target, "values": {}}),
+                ("contact.text", {"patient": target, "values": {}}),
+                ("communication.record", {"values": {"patient_id": target}}),
+                ("workflow.start", {"patient": target, "expected_round": 0, "values": {"kind": "sample.steps"}}),
+                ("received-document.record", {"values": {"patient_id": target, "kind": "sample.copy"}}),
+                ("patient-tags.save", {"patient": target, "tag_ids": [1], "expected_revision": "4:"}),
                 ("facility.import", {"values": {"residents": [{"patient_id": p["inside"]}, {"patient_id": target}]}})):
             with pytest.raises(ValueError, match="project_not_allowed"):
                 _write(db, op, {"actor": actor, **body}, {11})
@@ -116,7 +125,13 @@ def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
     file = homecare_files.add(db, {"patient_id": out, "kind": "document", "title": "合成書類"}, _jpeg(), actor=actor)
     visit = _visit(db, actor, out)
     patient = records.get(db, "patient", out)
+    with homecare_store.transaction(db):
+        contact = contacts.record_tx(db, homecare_catalog.registry(["pharmacy"]), out, {
+            "purpose": "core.other", "recipient_kind": "patient", "recipient_id": out, "channel": "phone",
+            "direction": "out", "result": "absent", "contacted_at": DAY + "T09:00"}, actor=actor)
     refused = (
+        ("contact.reverse", {"id": contact["contact_id"], "reason": "合成"}),
+        ("visit-contact.record", {"visit": visit["visit_id"], "expected_version": visit["version"], "values": {}}),
         ("patient.update", {"id": out, "expected_version": patient["version"], "values": {"phone": "111"}}),
         ("condition.update", {"id": condition["condition_id"], "expected_version": condition["version"],
                               "values": {"name": "合成変更"}}),
@@ -215,28 +230,15 @@ def test_daily_output_prints_only_the_launch_scope(world):
     assert _write(db, "output", dict(body), None)["count"] == 2
 
 
-def test_route_plan_sends_no_address_of_a_patient_outside_the_scope(world):
+def test_route_plan_names_no_patient_outside_the_scope(world):
     db, actor, p = world
     for pid in (p["inside"], p["outside"]):
+        confirm_place(db, actor, f"p-{pid}", DAY)
         _visit(db, actor, pid)
-    asked = []
-
-    def fetch(request):
-        if "msearch.gsi.go.jp" in request.full_url:
-            asked.append(urllib.parse.unquote(request.full_url))
-            return [{"geometry": {"coordinates": [139.0, 35.0]}}]
-        body = json.loads(request.data.decode())
-        steps = [{"type": "job", "id": job["id"], "arrival": 10 * 3600, "waiting_time": 0, "duration": 0}
-                 for job in body["jobs"]]
-        return {"routes": [{"steps": steps}]}
-
-    class Settings:
-        key, origin, depart = "synthetic-key-0000", "合成市起点1-1", 9 * 3600
-
-    planned = route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
-    assert sum(stop["visits"] for stop in planned["stops"]) == 1
-    assert any("合成市中" in url for url in asked)
-    assert not any("合成市外" in url for url in asked)
+    planned = day_route(db, actor, DAY, allowed={11})
+    assert planned["targets"] == 1 and [stop["patient_id"] for stop in planned["choices"]] == [p["inside"]]
+    assert "合成 中" in str(planned) and "合成 外" not in str(planned)
+    assert day_route(db, actor, DAY)["targets"] == 2
 
 
 def test_route_plan_op_passes_the_launch_scope_and_stays_outside_a_transaction(world, monkeypatch):
@@ -331,60 +333,47 @@ def test_task_ids_without_a_room_follow_the_patient_scope(world):
 
 
 @pytest.mark.parametrize("destination", ["patient", "facility", "round"])
-@pytest.mark.parametrize("unlink_on", ["origin", "address", "optimization"])
-def test_route_plan_rechecks_the_scope_before_sending(world, unlink_on, destination):
-    """訪問を選んだ後の外部照会の間に連携が解除されたら、その患者の住所も位置も送らない。"""
+def test_route_plan_rechecks_the_scope_before_answering(world, monkeypatch, destination):
+    """訪問を選んだ後、計算の間に連携が解除されたら、その患者を含む結果を返さず監査にも残さない。"""
     db, actor, p = world
+    target = f"p-{p['inside']}"
     if destination != "patient":
         fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成市施設4"}, actor=actor)["facility_id"]
         facilities.start_residency(db, {"patient_id": p["inside"], "facility_id": fid, "started_on": DAY},
                                    actor=actor)
+        target = f"f-{fid}"
+    confirm_place(db, actor, target, DAY)
     if destination == "round":
-        values = {"facility_id": fid, "round_date": DAY, "kind": "pharmacy.home_visit"}
+        values = {"facility_id": fid, "round_date": DAY, "kind": "pharmacy.home_visit", "staff_id": actor}
         _write(db, "round.create", {"actor": actor, "values": values}, {11})
     else:
         _visit(db, actor, p["inside"])
-    asked, optimized = [], []
+    assert day_route(db, actor, DAY, allowed={11})["targets"] == 1
+    calculate, audited = local_route.calculate, "SELECT count(*) FROM audit_events WHERE kind='route.plan'"
+    before = db.execute(audited).fetchone()[0]
 
-    def fetch(request):
-        if "msearch.gsi.go.jp" in request.full_url:
-            url = urllib.parse.unquote(request.full_url)
-            asked.append(url)
-            if unlink_on == ("origin" if "合成市起点" in url else "address"):
-                links.unlink(db, p["inside"], 11, actor=actor)
-            return [{"geometry": {"coordinates": [139.0, 35.0]}}]
-        optimized.append(json.loads(request.data.decode()))
-        if unlink_on == "optimization":
-            links.unlink(db, p["inside"], 11, actor=actor)
-        return {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": 36000}]}]}
+    def unlinked_meanwhile(*args):
+        result = calculate(*args)
+        links.unlink(db, p["inside"], 11, actor=actor)
+        return result
 
-    class Settings:
-        key, origin, depart = "synthetic-key-0000", "合成市起点1-1", 9 * 3600
-
-    if unlink_on == "optimization":
-        with pytest.raises(ValueError, match="project_not_allowed"):
-            route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
-        assert len(optimized) == 1
-        return
-    planned = route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
-    assert planned["stops"] == [] and planned["unlocated"] == [] and planned["unscheduled"] == []
-    assert not optimized, "外れた患者の位置は最適化の照会へ送らない"
-    assert not db.execute("SELECT 1 FROM patient_locations WHERE patient_id=?", (p["inside"],)).fetchone()
-    if unlink_on == "origin":
-        assert len(asked) == 1 and "合成市起点" in asked[0], "照会の前に外れた患者や施設の住所は送らない"
-    else:
-        assert len(asked) == 2 and ("合成市中" if destination == "patient" else "合成市施設") in asked[1]
+    monkeypatch.setattr(local_route, "calculate", unlinked_meanwhile)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        day_route(db, actor, DAY, allowed={11})
+    assert db.execute(audited).fetchone()[0] == before
+    monkeypatch.setattr(local_route, "calculate", calculate)
+    assert day_route(db, actor, DAY, allowed={11})["targets"] == 0
 
 
-def test_route_residency_lookup_is_bounded_before_the_stop_limit(world):
+def test_route_residency_lookup_is_bounded_before_the_stop_limit(world, monkeypatch):
     db, actor, p = world
     fid = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)["facility_id"]
     facilities.start_residency(db, {"patient_id": p["inside"], "facility_id": fid, "started_on": DAY}, actor=actor)
     if hasattr(db, "setlimit"):
         db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
-    homes = route._homes(db, DAY, [p["inside"], *range(100, 1200)])
-    assert set(homes) == {p["inside"]}
-    assert homes[p["inside"]]["facility_id"] == fid
+    monkeypatch.setattr(visit_map, "patient_ids", lambda *args: {p["inside"], *range(100, 1200)})
+    places = visit_map.targets(db, REGISTRY, actor, DAY, allowed=None, population="patients")
+    assert list(places) == [f"f-{fid}"]
 
 
 def test_every_non_transactional_write_checks_the_scope_before_its_handler(world, monkeypatch):

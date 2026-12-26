@@ -124,7 +124,7 @@ function buildRecipientOutput(view, target, data, reopen) {
   }
   if (handovers.some(event => !event.reversed)) {
     const last = handovers.find(event => !event.reversed);
-    summary.append(el("p", `前回の記録　${dayLabel(last.date)} ・ ${HAND_METHODS[last.method]}`, "hc-quiet"));
+    summary.append(el("p", `前回の記録　${handoverLabel(last)}`, "hc-quiet"));
     if (!last.same_schedule) summary.append(el("p", "渡した記録の後に予定が変わりました。", "hc-caution"));
   } else summary.append(el("p", "この月に渡した記録は見つかりません。", "hc-quiet"));
   view.replaceChildren(summary);
@@ -171,6 +171,7 @@ function buildRecipientOutput(view, target, data, reopen) {
     }));
   }
   if (handovers.length) view.append(handoverHistory(target, handovers, locked, reset, view, data.partial === true));
+  if (handovers.some(event => !event.reversed)) view.append(recipientCommunications(target, {month, heading: "相手の確認"}));
 }
 
 function handoverEditor(target, fields, locked, reload, onEdit) {
@@ -202,12 +203,13 @@ function handoverEditor(target, fields, locked, reload, onEdit) {
   return root;
 }
 
+// A schedule that covers a patient outside the launch scope comes without the method and the time of the record.
+const handoverLabel = row => [dayLabel(row.date), HAND_METHODS[row.method]].filter(Boolean).join(" ・ ");
 function handoverHistory(target, rows, locked, reload, owner, readOnly = false) {
   const heading = el("h3", `渡した履歴（${rows.length}件）`);
   const list = outputList(rows, row => {
-    const label = `${dayLabel(row.date)} ・ ${HAND_METHODS[row.method]}`;
-    const when = `記録日時　${postTime(row.at)}`;
-    const entry = el("div", null, "handover-entry", el("h4", label), el("p", when, "hc-quiet"));
+    const entry = el("div", null, "handover-entry", el("h4", handoverLabel(row)));
+    if (row.at != null) entry.append(el("p", `記録日時　${postTime(row.at)}`, "hc-quiet"));
     if (row.reversed) entry.append(chip("打ち消し済み", "muted"));
     else if (!readOnly) {
       const task = recordActions("渡した記録の打ち消し", reload);

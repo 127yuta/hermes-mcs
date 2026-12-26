@@ -9,18 +9,9 @@ A resident whose MCS room lies outside the session's rooms is only counted (``ou
 and outside is shown from the inside ones, never as complete. A count that
 could not be read (no link, room on hold, room not in the snapshot, no item table) is ``None``, never 0.
 """
-import re
-
 import homecare_facilities
 import homecare_links
 import patient_board
-
-_SPACE = re.compile(r"[\s\u3000]+")
-
-
-def _surname(name):
-    parts = _SPACE.split((name or "").strip(), maxsplit=1)
-    return parts[0] if len(parts) == 2 and parts[1] else None
 
 
 def _merge_days(boards):
@@ -148,14 +139,11 @@ def facility_board(view, hc_db, facility_id, allowed, *, now=None, patient_ids=N
         raise ValueError("bad_request")
     found, rows, outside, hidden = _resident_rows(view, hc_db, allowed, now=now, patient_ids=patient_ids,
                                                   launch_patients=launch_patients, facility_id=facility_id)
-    surnames = {}
-    for row in rows:
-        key = _surname(row["name"]) or row["name"]
-        surnames[key] = surnames.get(key, 0) + 1
+    same = homecare_facilities.shared_surnames(rows)
     for row in rows:
         # Residents who share a family name always carry their room beside the name.
-        same = surnames[_surname(row["name"]) or row["name"]] > 1
-        row["display_name"] = f"{row['name']}（{row['room_label'] or '居室未登録'}）" if same else row["name"]
+        row["display_name"] = (f"{row['name']}（{row['room_label'] or '居室未登録'}）" if row["patient_id"] in same
+                               else row["name"])
     units = [dict(unit) for unit in hc_db.execute(
         "SELECT unit_id,name,sort_order,active FROM facility_units WHERE facility_id=? "
         "ORDER BY sort_order IS NULL,sort_order,name,unit_id", (facility_id,))]

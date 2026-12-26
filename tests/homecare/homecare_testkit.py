@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import homecare_absences
+import homecare_api
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_links as links
@@ -50,6 +51,21 @@ def connect(path):
     return homecare_store.connect(path, REGISTRY.modules)
 
 
+def through(module, stem, folder, *, before=False):
+    """``module`` with its migrations up to ``stem`` (or up to the one before it), copied into ``folder``."""
+    entries = homecare_store._compiled_migrations(module.migrations)
+    last = [name.split("_", 1)[1] for _number, name, _sql, _digest in entries].index(stem + ".sql") + (not before)
+    folder.mkdir()
+    for _number, name, sql, _digest in entries[:last]:
+        (folder / name).write_text(sql, encoding="utf-8")
+    return replace(module, migrations=folder)
+
+
+def pharmacy_before_core_coverages(folder):
+    """The pharmacy as an older core runs with it: ``coverages_to_core`` writes the core's patient_coverages (#1186)."""
+    return through(REGISTRY.modules[1], "coverages_to_core", folder / "pharmacy-before-coverages", before=True)
+
+
 def first_staff(db, **values):
     return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"], **values},
                           actor=None, registry=REGISTRY)
@@ -70,6 +86,22 @@ def staff_and_patient(db, *, name="合成 薬剤師", qualifications=("pharmacy.
     actor = first_staff(db, name=name, qualifications=list(qualifications))["staff_id"]
     pid = records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     return actor, pid
+
+
+def confirm_place(db, actor, target, day, position=(139.79, 35.69)):
+    """Register the entrance of a home (``p-ID``) or a facility (``f-ID``) as the map screen does."""
+    place = {"actor": actor, "date": day, "population": "patients", "target": target}
+    shown = homecare_api.write(db, "route.location", place, registry=REGISTRY, allowed=None)
+    homecare_api.write(db, "route.location.save", {**place, "position": list(position), "purpose": "entrance",
+                                                   "confirmed": True, "expected_version": shown["version"]},
+                       registry=REGISTRY, allowed=None)
+
+
+def day_route(db, actor, day, *, allowed=None, **values):
+    """One staff member's route before any travel time is entered: ``choices`` are the stops of the day."""
+    return homecare_api.write(db, "route.plan", {"actor": actor, "staff": actor, "date": day,
+                                                 "options": {"mode": "manual"}, **values},
+                              registry=REGISTRY, allowed=allowed)
 
 
 def old_row(db, table, **values):

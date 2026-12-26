@@ -36,12 +36,14 @@ from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
 from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, source_rows, tiered_summary
 from patient_context_view import SECTION_LABELS, observed_revisions
+from patient_brief import BOARD_SECTIONS
 from patient_context import extract_context
 import notify_views
 import original_source_keys
 
 # The patient views the chat cards open, including the source-bound measurement view.
-PANEL_LABELS = {"summary": "記録のまとめ", **notify_views.CONTEXT_SECTIONS,
+PANEL_LABELS = {"summary": "記録のまとめ", "background": notify_views.CONTEXT_SECTIONS["background"],
+                **BOARD_SECTIONS, **notify_views.CONTEXT_SECTIONS,
                 "signals": "未解消のシグナル"}
 CONTEXT_PANELS = frozenset(PANEL_LABELS) - {"summary", "signals"}
 
@@ -1388,7 +1390,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
              for item in result.get("items") or [] if item.get("project_id", project) == project]
     return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
-        **({"measurements": result["measurements"]} if "measurements" in result else {}),
+        **{key: result[key] for key in (*patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
         "items": items}
 
 

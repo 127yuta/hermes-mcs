@@ -252,6 +252,19 @@ async function checkSummaryScreen() {
     assert.equal(more().hidden, false);
     await more().onclick();
     assert.equal(slots()[0].getAttribute("aria-current"), "true");
+    // The first read's failure is hidden, not removed, once a retry succeeds. The focus is dropped at once or at the next drawing.
+    for (const dropped of [true, false]) {
+      sandbox.api = async () => {throw new Error("合成の失敗");};
+      await run("showSummaries()");
+      const problem = find(panel, cls("read-problem"));
+      sandbox.api = async () => {
+        if (dropped) document.activeElement = document.body;
+        return {items: [record], next_cursor: null};
+      };
+      await problem.querySelector("button").onclick();
+      assert.equal(find(panel, cls("summary-status")).hidden, true);
+      assert.equal(document.activeElement, find(panel, cls("summary-mode-box")), "the focus stays with the summaries now shown");
+    }
     sandbox.api = async kind => kind === "search-all" ? sandbox.searchAnswer : ({items: [morning], next_cursor: null});
     await run("showSummaries()");
     const brief = find(panel, cls("summary-brief"));
@@ -1056,10 +1069,12 @@ async function checkPatientScope() {
   assert.match(outside.textContent, /集計されていません/);
   const visit = patient => ({visit_id: patient, patient_id: patient, patient_name: "合成患者" + patient, round_id: 12, staff_id: 8, status: "planned"});
   const visits = [visit(1), visit(2)];
-  const board = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+  // The server already dropped patient 2 and marked the round, which holds a visit outside the scope, as split.
+  const board = run("dayBoard")("2026-06-16", {items: [visits[0]]},
+    {items: [{round_id: 12, visits: [visits[0]], partial: true, split: true, visits_digest: null}]});
   assert.match(content(board), /一部の患者だけ/);
   assert.match(content(board), /合成患者1/);
-  assert.doesNotMatch(content(board), /合成患者2/);
+  assert.equal(board.querySelector(".round-card"), null);
   assert.equal(board.querySelectorAll(".visit-card").length, 1);
   assert.equal(board.querySelectorAll(".visit-move-toggle").length, 0);
   const notices = new Element("div");
@@ -1107,7 +1122,9 @@ async function checkPatientScope() {
     assert.deepEqual(changes, [["patients", undefined]]);
     assert.equal(run("chatSavedPosts.size"), 0);
     assert.notEqual(run("chatScopeSig()"), signature);
-    const fresh = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+    // The server reads the day again for the changed scope: only patient 2 is left, and the round stays split.
+    const fresh = run("dayBoard")("2026-06-16", {items: [visits[1]]},
+      {items: [{round_id: 12, visits: [visits[1]], partial: true, split: true, visits_digest: null}]});
     assert.doesNotMatch(content(fresh), /合成患者1/);
     assert.match(content(fresh), /合成患者2/);
     run("hc.patient = 2");

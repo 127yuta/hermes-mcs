@@ -1,7 +1,6 @@
 "use strict";
 // Office settings editor, audit history and non-secret JSON export.
 // Server checks admin/resident permissions, types, ranges and optimistic versions on every write.
-const SETTING_MODULE_LABELS = {core: "共通設定", pharmacy: "薬局設定"};
 const TASK_DUE_SETTING = "core.tasks.default_due_days";
 const SETTING_ENUM_LABELS = {
   read_only: "閲覧のみ",
@@ -14,6 +13,7 @@ const SETTING_ENUM_LABELS = {
 function formatSettingValue(value, meta = null) {
   if (value == null || value === "") return "未設定";
   if (typeof value === "boolean") return value ? "有効" : "無効";
+  if (meta?.format === "visit_kinds") return value.split(",").map(kindLabel).join("・");
   if (meta?.type === "enum" && Object.hasOwn(SETTING_ENUM_LABELS, value)) return SETTING_ENUM_LABELS[value];
   return String(value);
 }
@@ -46,6 +46,12 @@ function settingControl(key, meta, disabled) {
     else if (meta.nullable) attrs.placeholder = "未設定";
     else attrs.required = true;
     control = el("input", null, "", attrs);
+  } else if (meta.format === "visit_kinds") {
+    // An errand (集金 and the like) never asks for a contact, so there is nothing to choose.
+    const held = (meta.value || "").split(","), kinds = Object.fromEntries(Object.entries(plannedVisitKinds()).filter(([kind]) => !kind.includes(".task.")));
+    control = el("fieldset", null, "hc-field hc-checks", {id, name: key, disabled, "aria-label": meta.label},
+      Object.entries(kinds).map(([kind, label]) => el("label", null, "",
+        el("input", null, "", {type: "checkbox", value: kind, checked: held.includes(kind)}), el("span", label))));
   } else if (meta.format === "date") {
     control = el("input", null, "", {id, name: key, type: "date", value: meta.value || "", disabled});
   } else if (meta.multiline) {
@@ -60,6 +66,10 @@ function settingControl(key, meta, disabled) {
 function readSettingControl(control, meta) {
   if (control.validity?.badInput) return {ok: false, message: meta.format === "date" ? "日付を最後まで入力してください。" : "数値を最後まで入力してください。"};
   if (meta.invalid && control.value === "") return {ok: true, unchanged: true};
+  if (meta.format === "visit_kinds") {
+    const chosen = [...control.querySelectorAll("input")].filter(box => box.checked).map(box => box.value).join(",");
+    return meta.invalid && !chosen ? {ok: true, unchanged: true} : {ok: true, value: chosen};
+  }
   if (meta.type === "bool") return {ok: true, value: meta.invalid ? control.value === "true" : Boolean(control.checked)};
   if (meta.type === "int" || meta.type === "number") {
     const raw = control.value.trim();
@@ -230,8 +240,9 @@ async function showOfficeSettings(savedKey = null) {
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
   const history = isAdmin ? null : {admin_required: true};
   const settings = data.settings;
+  hc.meta.visit_default = data.visit_default;
   let written = null;
-  const reload = () => leaveEditors(form, () => showOfficeSettings(written));
+  const reload = () => leaveEditors(form, () => showOfficeSettings(written), {also: calendar});
   const actions = recordActions("事業所の設定", reload);
   const form = el("form", null, "settings-form", actions.box, {noValidate: true});
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
@@ -311,7 +322,8 @@ async function showOfficeSettings(savedKey = null) {
       row.append(hint);
       list.append(row);
     }
-    cards.push(card(SETTING_MODULE_LABELS[mod] || mod, [list], {wide: true}));
+    const label = hc.meta.modules?.find(({name}) => name === mod)?.label || "その他の";
+    cards.push(card(label + "設定", [list], {wide: true}));
   }
 
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
@@ -333,6 +345,9 @@ async function showOfficeSettings(savedKey = null) {
       if (unset) unset.checked = false;
       if (meta.invalid) control.value = "";
       else if (meta.type === "bool") control.checked = Boolean(meta.value);
+      else if (meta.format === "visit_kinds") {
+        for (const box of control.querySelectorAll("input")) box.checked = (meta.value || "").split(",").includes(box.value);
+      }
       else control.value = meta.value == null ? "" : String(meta.value);
       control.setCustomValidity?.("");
     }
@@ -398,7 +413,8 @@ async function showOfficeSettings(savedKey = null) {
     if (current() && feedback.textContent && document.activeElement === document.body) feedback.focus();
   };
 
-  const sections = [form, settingsHistoryCard(history, settings, current)];
+  const calendar = officeCalendarCard(current, isAdmin);
+  const sections = [form, calendar, officeTagCard(current, isAdmin), documentAdaptationsCard(current, isAdmin), settingsHistoryCard(history, settings, current)];
   // An occupation's own cards of this page, for the modules whose settings the office has.
   for (const name of byModule.keys()) sections.push(...hc.modules[name]?.officeSettings?.(settings, current) || []);
   if (localAIAllowed()) {

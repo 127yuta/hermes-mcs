@@ -32,7 +32,7 @@ def _scalar(db, sql, params=()):
     return row[0] if row else 0
 
 
-def _visit_stats(db, today):
+def _visit_stats(db, registry, today):
     """今日・今週・今月の訪問の数。状態別・種類別・緊急と取消しの分。"""
     day = today.isoformat()
     week_start, week_end = _week(today)
@@ -57,7 +57,7 @@ def _visit_stats(db, today):
         if row["status"] != "done":
             continue
         by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
-        if "emergency" in row["kind"]:
+        if row["kind"] in registry.urgent_kinds:
             emergency += 1
     done_month = sum(1 for row in month_rows if row["status"] == "done")
     cancelled_month = sum(1 for row in month_rows if row["status"] == "cancelled")
@@ -297,7 +297,7 @@ def overview(db, registry, today=None, *, now_hhmm=None):
     effective_hhmm = observed.strftime("%H:%M") if now_hhmm is None else now_hhmm
     parts = _module_parts(db, registry, day)
     return {"date": day.isoformat(),
-            "visits": _visit_stats(db, day),
+            "visits": _visit_stats(db, registry, day),
             "staff_load": _staff_load(db, registry, day),
             "patients": _patient_stats(db, day, parts["patients"]),
             "records": _record_stats(db, day, parts["records"]),

@@ -1,36 +1,67 @@
 """台帳のお知らせ: 保存する記録ではなく、台帳の今の状態から読むたびに計算する。確認済みの事実だけを残す。"""
 from __future__ import annotations
 
-import sqlite3
 import time
 
+from homecare_modules import UNNAMED_VISIT, read_hook
+import homecare_received_documents as received
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
 from homecare_visits import CARE_VISITS, site_today
+import homecare_workflows
 from mcs_util import positive
 
 # The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
 RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない", "priority": "high"},
-         "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"}}
+         "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"},
+         "core.visit_contact": {"label": "訪問前の連絡の確定が記録されていない", "priority": "normal"}}
+# Rules of the declared workflows (#1190), by what homecare_workflows.alerts found. They exist, on the screen too, only
+# while an enabled module declares a workflow.
+WORKFLOW_RULES = {"core.workflow_overdue": {"label": "工程の期限を過ぎている", "priority": "high"},
+                  "core.workflow_soon": {"label": "工程の期限が近い", "priority": "normal"},
+                  "core.workflow_missing": {"label": "月ごとの工程の記録が見つからない", "priority": "normal"}}
+# Rules of the received documents' periods (#1181), in the same way only while a module declares a kind of them.
+RECEIVED_RULES = {"core.received_expired": {"label": "受け取った文書の有効期間が過ぎている", "priority": "high"},
+                  "core.received_soon": {"label": "受け取った文書の有効期間の終わりが近い", "priority": "normal"}}
+
+
+def _core_rules(registry):
+    return {**RULES, **(WORKFLOW_RULES if getattr(registry, "workflows", None) else {}),
+            **(RECEIVED_RULES if getattr(registry, "received_kinds", None) else {})}
 
 
 def _overdue(db, registry, today):
     """Planned visits whose day has passed, one notice per visit."""
-    visit_kinds = getattr(registry, "visit_kinds", {}) if registry is not None else {}
+    named = getattr(registry, "visit_kind_label", None) or (lambda kind: UNNAMED_VISIT)
     rows = db.execute(
         "SELECT visit_id, patient_id, kind, visit_date FROM visits WHERE status='planned' AND visit_date<?",
         (today,)).fetchall()
     return [{"rule": "core.overdue_visit", "module": "core", "patient_id": row["patient_id"],
              "key": f"visit:{row['visit_id']}", "visit_id": row["visit_id"],
-             "due": row["visit_date"], "detail": f"{visit_kinds.get(row['kind'], '訪問')}の予定が残っています"}
+             "due": row["visit_date"], "detail": f"{named(row['kind'])}の予定が残っています"}
             for row in rows]
+
+
+def _visit_contacts(db, today):
+    """One notice per visit whose contact deadline has passed. Its key names the appointment, not the state: a call
+    without an answer changes the state but not what is still to be settled, and a moved visit is another matter."""
+    import homecare_contacts  # 連絡の記録がお知らせを読むので、ここで読み込む
+    return [{"rule": "core.visit_contact", "module": "core", "patient_id": row["patient_id"],
+             "key": f"visit:{row['visit_id']}/{row['visit_date']}/{row['start_time'] or ''}", "visit_id": row["visit_id"],
+             "due": row["visit_date"], "detail": homecare_contacts.PENDING_TEXTS[row["contact"]["state"]]}
+            for row in homecare_contacts.overdue_visits(db, today)]
+
+
+def _visit_modules(registry):
+    """The occupation modules with visit kinds. With two or more, core.no_next_visit is one notice per module."""
+    # core.other is the overflow kind, not a care relationship: it suppresses the notice but never creates affinity.
+    reg_modules = getattr(registry, "modules", ()) if registry is not None else ()
+    return [module for module in reg_modules if module.visit_kinds and module.name != "core"]
 
 
 def _no_next(db, registry, today, actives):
     """Active patients without a next planned visit, counted per module's visit-kind prefix."""
-    # core.other is the overflow kind, not a care relationship: it suppresses the notice but never creates affinity.
-    reg_modules = getattr(registry, "modules", ()) if registry is not None else ()
-    modules = [module for module in reg_modules if module.visit_kinds and module.name != "core"]
+    modules = _visit_modules(registry)
     single = len(modules) <= 1
     # Only the kinds each patient has and has planned from today on are read, never every visit row.
     planned = db.execute(f"SELECT DISTINCT patient_id, kind FROM {CARE_VISITS} WHERE status='planned' AND visit_date>=?",
@@ -57,6 +88,25 @@ def _no_next(db, registry, today, actives):
     return out
 
 
+def _workflows(db, registry, today):
+    """One notice per workflow deadline or missing month; its key names the state and the deadline it is about, so an
+    acknowledgement ends when the workflow moves on. The deadline is in ``detail``: ``due`` is shown as a visit's day."""
+    return [{"rule": f"core.workflow_{row['standing']}", "module": "core", "patient_id": row["patient_id"],
+             "key": (f"workflow:{row['workflow_id']}/{row['version']}" if row["workflow_id"]
+                     else f"workflow:{row['patient_id']}/{row['kind']}/{row['period']}"),
+             "visit_id": None, "due": "", "detail": row["text"]}
+            for row in homecare_workflows.alerts(db, registry, today)]
+
+
+def _received(db, registry, today):
+    """One notice per received document in force whose period has ended or is near its end. Its key names the
+    reversal that put the document back in force, so an acknowledgement from before the newer version does not hide it."""
+    return [{"rule": f"core.received_{row['standing']}", "module": "core", "patient_id": row["patient_id"],
+             "key": f"received:{row['receipt_id']}" + (f"/{row['restored_by']}" if row["restored_by"] else ""),
+             "visit_id": None, "due": "", "detail": row["text"]}
+            for row in received.alerts(db, registry, today)]
+
+
 def _declared_rule(code, meta):
     """A module's rule is declared as its label alone or as a label with a weight; the code stands in for no label."""
     meta = meta if isinstance(meta, dict) else {"label": meta}
@@ -67,28 +117,66 @@ def _declared_rule(code, meta):
 
 def _module_rules(registry):
     """Rule metadata declared by core and enabled modules."""
-    rules = {code: {"label": rule["label"], "priority": rule["priority"]} for code, rule in RULES.items()}
+    rules = {code: {"label": rule["label"], "priority": rule["priority"]} for code, rule in _core_rules(registry).items()}
     for module in registry.modules if registry is not None else ():
         rules.update((code, _declared_rule(code, meta)) for code, meta in module.notices.items())
     return rules
 
 
-def _module_notices(db, registry, today):
-    """Collect notices from occupation modules' hooks; a failed hook is named in the returned
-    ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike."""
-    if registry is None:
-        return [], []
-    out, unavailable = [], []
-    for module in registry.modules:
-        hook = getattr(module.api, "notices", None)
+def _module_reads(db, registry, today, name):
+    """Each enabled module that has the hook ``name``, with its rows, or None when the read failed."""
+    for module in registry.modules if registry is not None else ():
+        hook = getattr(module.api, name, None)
         if hook is None:
             continue
-        try:
-            items = hook(db, today)
-        except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
-            items = None
+        items = read_hook(hook, db, today)
+        yield module, items if isinstance(items, (list, tuple)) else None
+
+
+def _replaced(item):
+    """The (rule, key) of each core notice this module row stands in for; empty for a row that replaces none."""
+    covered, patient = item.get("supersedes"), f"patient:{item['patient_id']}"
+    return {(covered, patient), (covered, f"{patient}/{item['module']}")} if covered in RULES else set()
+
+
+def answered_ids(row):
+    """The ids of the notices one of ``compute``'s rows speaks for: its own, and those it replaces."""
+    return {row["notice_id"]} | {f"core:{rule}:{key}" for rule, key in _replaced(row)}
+
+
+def standing_ids(db, registry, today, ids, *, unavailable):
+    """The ids among ``ids`` whose condition holds on ``today``: those shown and those a shown row replaces.
+
+    The key of core.no_next_visit names a module only while several have visit kinds. An id kept from before that
+    number changed is judged by what it said, so the change of modules alone never makes its notice look gone."""
+    shown = {ident for row in compute(db, registry, today, unavailable=unavailable) for ident in answered_ids(row)}
+    prefix, modules = "core:core.no_next_visit:patient:", {module.name for module in _visit_modules(registry)}
+
+    def other_form(ident):
+        if not ident.startswith(prefix):
+            return False
+        patient, _, module = ident.removeprefix(prefix).partition("/")
+        if module:  # 無効になった職種の分は読めないので、消えたとみなさない
+            return module not in modules or len(modules) == 1 and prefix + patient in shown
+        # 訪問の履歴がない患者には職種ごとのお知らせが出ないので、予定がないことを台帳で確かめる。
+        return len(modules) > 1 and (any(row.startswith(f"{prefix}{patient}/") for row in shown) or db.execute(
+            "SELECT 1 FROM patients p WHERE patient_id=? AND status='active' AND NOT EXISTS (SELECT 1 FROM "
+            f"{CARE_VISITS} v WHERE v.patient_id=p.patient_id AND v.status='planned' AND v.visit_date>=?)",
+            (int(patient), today)).fetchone() is not None)
+
+    return {ident for ident in ids if ident in shown or other_form(ident)}
+
+
+def _module_notices(db, registry, today):
+    """Collect notices from occupation modules' hooks; a failed hook is named in the returned
+    ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike.
+
+    The third value holds the core notices the kept rows already answer, as (rule, key): a row that names
+    ``supersedes`` replaces that patient's own notice of the core rule, never another module's part of it."""
+    out, unavailable, answered = [], [], set()
+    for module, items in _module_reads(db, registry, today, "notices"):
         problem = {"module": module.name, "label": module.label}
-        if not isinstance(items, (list, tuple)):
+        if items is None:
             unavailable.append(problem)
             continue
         previous = len(out)
@@ -125,10 +213,26 @@ def _module_notices(db, registry, today):
                 "label": label,
                 "notice_id": f"{module.name}:{rule}:{key}",
             })
+            if (covered := item.get("supersedes")) in RULES:
+                out[-1]["supersedes"] = covered  # the screen offers what it offers on the replaced notice
+                answered |= _replaced(out[-1])
         if len(out) - previous != len(items):
             # Keep usable entries, but never claim a complete count after discarding malformed rows.
             unavailable.append(problem)
-    return out, unavailable
+    return out, unavailable, answered
+
+
+def _module_tallies(db, registry, today, failed):
+    """What modules count beside their notices: a label and its patients. An unreadable one joins ``failed``."""
+    out = []
+    for module, items in _module_reads(db, registry, today, "notice_tallies"):
+        if items is None:
+            problem = {"module": module.name, "label": module.label}
+            if problem not in failed:
+                failed.append(problem)
+            continue
+        out.extend(items)
+    return out
 
 
 def compute(db, registry=None, today=None, *, unavailable=None):
@@ -139,14 +243,16 @@ def compute(db, registry=None, today=None, *, unavailable=None):
     today = today or site_today()
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
-    rows = _overdue(db, registry, today) + _no_next(db, registry, today, actives)
+    rows = (_overdue(db, registry, today) + _no_next(db, registry, today, actives) + _workflows(db, registry, today)
+            + _received(db, registry, today) + _visit_contacts(db, today))
+    core_rules = _core_rules(registry)
     for row in rows:
-        rule = RULES[row["rule"]]
+        rule = core_rules[row["rule"]]
         row["priority"] = rule["priority"]
         row["label"] = rule["label"]
         row["notice_id"] = f"{row['module']}:{row['rule']}:{row['key']}"
-    module_rows, failed = _module_notices(db, registry, today)
-    rows.extend(module_rows)
+    module_rows, failed, answered = _module_notices(db, registry, today)
+    rows = [row for row in rows if (row["rule"], row["key"]) not in answered] + module_rows
     if unavailable is not None:
         unavailable.extend(failed)
     return rows
@@ -167,16 +273,21 @@ def listing(db, registry, today, *, include_acked=False, patients=None):
     """Notices for the screen: live ones minus suppressed, with counts by weight.
 
     ``patients`` limits the rows to those patients (None includes all, empty none) (#1206).
-    A module whose read failed is named in ``unavailable`` — never folded into zero."""
+    A module whose read failed is named in ``unavailable`` — never folded into zero. ``tallies``, when any module
+    has one, lists the patients it counts beside its notices; they are in no other count."""
     failed = []
     rows = compute(db, registry, today, unavailable=failed)
     if patients is not None:
         rows = [row for row in rows if row["patient_id"] in patients]
+    tallies = [{"label": tally["label"], "patients": [dict(row) for row in tally["patients"]
+                                                      if patients is None or row["patient_id"] in patients]}
+               for tally in _module_tallies(db, registry, today, failed)]
+    tallied = [row for tally in tallies for row in tally["patients"]]
     acks = live_acks(db, today)
     names = {row["patient_id"]: row["name"] for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE patient_id IN (%s)"
-        % ",".join(str(int(pid)) for pid in sorted({row["patient_id"] for row in rows}) or [0])).fetchall()}
-    for row in rows:
+        % ",".join(str(int(pid)) for pid in sorted({row["patient_id"] for row in rows + tallied}) or [0])).fetchall()}
+    for row in rows + tallied:
         row["patient"] = names.get(row["patient_id"], "")
     items, acked = [], []
     for row in rows:
@@ -193,6 +304,8 @@ def listing(db, registry, today, *, include_acked=False, patients=None):
               "rules": rules}
     if include_acked:
         result["acked_items"] = acked
+    if tallied:
+        result["tallies"] = [tally for tally in tallies if tally["patients"]]
     if failed:
         result["unavailable"] = failed
     return result

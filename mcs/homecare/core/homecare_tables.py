@@ -30,8 +30,13 @@ TABLES = {
     "facilities": Table(MUTABLE_ROOT, audit="audited as facility.*"),
     "facility_contacts": Table(MUTABLE_ROOT, audit="audited as facility_contact.*"),
     "organizations": Table(MUTABLE_ROOT, audit="audited as organization.*"),
+    "tags": Table(MUTABLE_ROOT, audit="audited as tag.*"),
     "organization_contacts": Table(MUTABLE_ROOT, audit="audited as organization_contact.*"),
     "patient_absences": Table(MUTABLE_ROOT, audit="audited as absence.*"),
+    # 保険の別（#1186）。
+    "patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.* (<module>.coverage.* through a module's route)",
+                               allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                               note="keeps the columns of the module table its rows were copied from, which recorded no timestamps"),
     "patient_allergies": Table(MUTABLE_ROOT, audit="audited as allergy.*"),
     "patient_conditions": Table(MUTABLE_ROOT, audit="audited as condition.*"),
     "patient_keypersons": Table(MUTABLE_ROOT, audit="audited as keyperson.*"),
@@ -59,6 +64,27 @@ TABLES = {
     "external_visits": Table(MUTABLE_ROOT, audit="audited as external_visit.*",
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
+    # 事業所の休業日・祝日と、年ごとの登録確認（#1178）。
+    "office_calendar": Table(MUTABLE_ROOT, audit="audited as office_calendar.save and .remove"),
+    "office_calendar_years": Table(MUTABLE_ROOT, audit="audited as office_calendar.confirm_year and .unconfirm_year"),
+    # 文書の表し方の改善候補（#1113）と、その根拠にした修正の記録の番号。
+    "document_adaptation_proposals": Table(MUTABLE_ROOT, audit="audited as document_adaptation.*"),
+    "document_adaptation_evidence": Table(CHILD),
+    # 承認した表し方を生成に使う規則の版（#1114）。
+    "document_adaptation_rules": Table(APPEND_ONLY),
+    # 利用者ごとの工程（#1190）と、状態を変えた記録。
+    "patient_workflows": Table(MUTABLE_ROOT, audit="audited as workflow.start and .advance"),
+    "patient_workflow_events": Table(APPEND_ONLY),
+    # 他の事業所から受け取った文書の写しの受領（#1181）。
+    "received_documents": Table(APPEND_ONLY),
+    # そのうち指示書だけが持つ項目（#1182）。
+    "received_orders": Table(APPEND_ONLY),
+    # 連絡した事実の記録（#655）。誤りは打ち消しの行で直す。
+    "contact_logs": Table(APPEND_ONLY),
+    # 施設・関係機関へ伝えた事実と、その人が確かめた事実の記録（#1185）。誤りは打ち消しの行で直す。
+    "communications": Table(APPEND_ONLY),
+    "communication_confirmations": Table(APPEND_ONLY),
+    "contact_log_visits": Table(APPEND_ONLY),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -76,6 +102,8 @@ TABLES = {
     # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
     "document_versions": Table(APPEND_ONLY),
     "document_provisions": Table(APPEND_ONLY),
+    # How each inference candidate ended at confirmation, without any text (#1111).
+    "document_feedback": Table(APPEND_ONLY),
     "visit_carryovers": Table(APPEND_ONLY),
     "visit_carryover_marks": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
@@ -105,6 +133,7 @@ TABLES = {
     "patient_files": Table(CHILD),
     "patient_meeting_staff": Table(CHILD),
     "patient_profiles": Table(CHILD),
+    "patient_tags": Table(CHILD),
     "report_favorites": Table(CHILD),
     "schedule_check_dismissals": Table(CHILD),
     "schedule_output_summaries": Table(CHILD),
@@ -123,6 +152,7 @@ TABLES = {
     "tenant_task_comments": Table(CHILD),
     "visit_memos": Table(CHILD),
     "visit_series_exceptions": Table(CHILD),
+    "visit_staff": Table(CHILD),
     # Derived or operational state: rebuildable or transient, carrying no audit contract.
     "patient_locations": Table(PROJECTION),
     "facility_locations": Table(PROJECTION),
@@ -166,6 +196,18 @@ BACKUP_TABLES = {
     "audio_consents": 64,
     "visit_audio": 65,
     "visit_audio_refusals": 65,
+    "patient_workflows": 70,
+    "patient_workflow_events": 70,
+    "received_documents": 73,
+    "received_orders": 74,
+    "contact_logs": 75,
+    "communications": 76,
+    "communication_confirmations": 76,
+    "tags": 77,
+    "patient_tags": 77,
+    "visit_staff": 78,
+    "patient_coverages": 79,
+    "contact_log_visits": 80,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -173,10 +215,11 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions", "document_sessions", "documents",
+    "developer_links", "developer_sessions", "document_adaptation_evidence",
+    "document_adaptation_proposals", "document_adaptation_rules", "document_feedback", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
-    "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",
+    "notification_sync_state", "office_calendar", "office_calendar_years", "organization_contacts", "organizations", "output_event_chain",
     "output_events",
     "patient_allergies", "patient_allergy_none", "patient_conditions", "patient_files",
     "patient_keypersons", "patient_mcs_link_sources", "patient_meeting_staff", "patient_meetings",

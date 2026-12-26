@@ -517,6 +517,17 @@ async function checkMcsData() {
   ]});
   assert.match(content(singleRoom).replace(/\s+/g, " "), /条件.*36\.4 ℃.*朝.*投稿を開く/);
 
+  // 患者の状態: each row shows its state word, its fields and the way to the original post.
+  const stateRow = (id, state, label, quote) => ({group: "食事・水分", state, state_label: label, quotes: [quote],
+    attributes: id === 9 ? ["食形態 合成軟菜"] : [], source: `観察 ${id}`, message_id: id, project_id: 101});
+  const statePanel = run("renderPanel")({title: "患者の状態", items: [{group: "食事・水分 · 最終報告", text: "旧形式の行"}], states: [
+    stateRow(9, "latest", "最終報告", "本日、全量"), stateRow(8, "time_unknown", "時点不明", "先週、半量")]});
+  assert.match(content(statePanel).replace(/\s+/g, " "), /食事・水分.*最終報告.*本日、全量.*食形態 合成軟菜.*観察 9.*時点不明.*先週、半量.*観察 8/);
+  assert.doesNotMatch(content(statePanel), /旧形式の行/);
+  assert.equal(statePanel.querySelectorAll("h3").length, 1);
+  assert.deepEqual(statePanel.querySelectorAll("button").map(b => b.getAttribute("aria-label")),
+    ["投稿を開く（投稿 9）", "投稿を開く（投稿 8）"]);
+
   // 8. MCS登録データ: separate record, states, compact rows and 他N件.
   const registered = data => content(run("renderRegistered")(data));
   assert.match(registered({state: "unavailable", collection_enabled: true}), /チャットの投稿とは別の記録[\s\S]*読み取れません/);
@@ -1594,7 +1605,7 @@ async function checkScreenRegistryAndHash() {
   sandbox.api = async kind => {
     startupReads.push(kind);
     if (kind === "session") return {homecare: true, resident: false, user: null};
-    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}, code_labels: {"core.visit.status": {done: "合成の語"}}};
     if (kind === "hc/facilities") return new Promise(resolve => {finishPlaces = resolve;});
     return {items: [], next_cursor: null, replies: []};
   };
@@ -1605,6 +1616,8 @@ async function checkScreenRegistryAndHash() {
   assert.ok(startupReads.includes("chats") && startupReads.indexOf("chats") < startupReads.indexOf("hc/facilities"));
   finishPlaces({items: [{name: "合成施設", facility_id: 401}]});
   await openingDeck;
+  assert.equal(run("Object.values(VISIT_STATUS).join()"), "予定,合成の語,中止", "the server's visit words replace the page's");
+  run('VISIT_STATUS.done = "実施"');
   assert.ok([...byId("hc-scope").options].some(option => option.value === "facility:401"));
   assert.equal(run("hc.scope"), "all");
 

@@ -125,7 +125,7 @@ function prioritizeRouteVisit(checks, patient, previous) {
 }
 
 function routeUrgentPicker(changed) {
-  const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, disabled: true, required: true, inputMode: "numeric"});
+  const minutes = el("input", null, "", {type: "number", value: visitDefault().minutes, min: 1, max: 600, disabled: true, required: true, inputMode: "numeric"});
   const summary = el("summary", "緊急訪問を追加");
   const reminder = el("p", null, "suggest-urgent-name", {hidden: true});
   const patient = scheduledPatientPicker("緊急訪問の患者", {changed: id => {
@@ -247,7 +247,7 @@ function routeFixes(plan, request) {
   if (!plan.blocked) return {urgent: null, rows: []};
   const urgent = plan.excluded.find(row => row.visit_id === plan.urgent_visit_id) || null;
   const rows = plan.excluded.filter(row => row !== urgent && (request.unassigned_ids.includes(row.visit_id) ||
-    (row.visit_id > 0 ? !["started", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
+    (row.visit_id > 0 ? !["started", "in_progress", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
   return {urgent, rows: urgent ? [urgent, ...rows] : rows};
 }
 
@@ -443,7 +443,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
   person.value = String([staff, hc.actor, people[0].staff_id].find(id => people.some(p => p.staff_id === id)));
   const today = siteToday(), day = el("input", null, "", {type: "date", required: true, min: today, value: date < today ? today : date});
   const number = (value, min, max) => el("input", null, "", {type: "number", min, max, value, required: true, inputMode: "numeric"});
-  const minutes = number(60, 1, 600), lead = number(2, 1, 7), buffer = number(5, 0, 60);
+  const minutes = number(visitDefault().minutes, 1, 600), lead = number(2, 1, 7), buffer = number(5, 0, 60);
   const criteria = el("details", null, "map-times", el("summary", "候補日の条件・予備時間"),
     el("div", null, "map-tools", mapField("薬切れ見込みの何日前", lead), mapField("新規の訪問時間（分）", minutes),
       mapField("1件の予備時間（分）", buffer)), el("p", "駐車場からの往復の徒歩は、予備時間とは別に計算します。", "hc-quiet"));
@@ -563,7 +563,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
     const departure = el("div", null, "map-tools", mapField("出発地", from), mapField("移動時間", mode));
     const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, departure,
       travel, timing.timing, el("label", null, "hc-field hc-check", flexible, el("span", "未連絡の予定は時刻を組み直す")),
-      el("p", "連絡済み・実施済み・開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
+      el("p", "連絡済み・実施済み・進行の記録がある予定、開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
       picker?.reminder, el("div", null, "map-buttons", make));
     const guard = guardForm(controls, "訪問ルートの案", dirty => {
       // Added activities are displayed as rows, not form fields.

@@ -41,7 +41,7 @@
 
 1. **issue を作る**: テンプレート（不具合・機能/改善）を選ぶと `要トリアージ` と仮の種別ラベル（`bug` または `enhancement`）が付きます。患者名・投稿本文・秘密値は記載せず、実データのログ・画面・スクリーンショット・添付ファイルは匿名化したものも含め掲載しません。再現例は完全合成にしてください。白紙の issue は作れません。脆弱性・秘密情報・データ取扱いの問題は issue にせず、非公開の脆弱性報告（`SECURITY.md`「報告」）を使います。
 2. **振り分ける**: `bug` は不具合、`enhancement` は新しい機能、既存機能の改善は `improvement` です。種別が違う場合は現在の種別ラベルだけを外して正しいものに付け替え、他の軸のラベルは残します。版（`版未定`を含め1つ）・領域・必要な対応を選び、分類が終わってから `要トリアージ` を外します。大きな計画は `roadmap` の issue の子 issue（sub-issue）にします。
-3. **PR を出す**: まとまった作業は下の「実装グループ」で進め、グループ用の worktree で書きます（worktree の手順は `AGENTS.md`「コマンド」）。テンプレートの「概要・関連・取り込み先・利用者への影響・更新時の操作・検証」を埋めます。default branch 向けで issue 全体を解決する場合だけ本文に `Closes #番号`、補助PR・一部対応は `Related: #番号` を書きます。版のラベルを1つ付けます。領域と size は自動で付きます。
+3. **PR を出す**: 版に向けた実装は下の「実装グループ」で進め、PR は版ごとに1本だけ作ります。それ以外の修正は main 向けの PR にします。テンプレートの「概要・関連・取り込み先・利用者への影響・更新時の操作・検証」を埋めます。default branch 向けで issue 全体を解決する場合だけ本文に `Closes #番号`、補助PR・一部対応は `Related: #番号` を書きます。版のラベルを1つ付けます。領域と size は自動で付きます。
    push はまとめます。手元で `make lint`・`python3 ci/gates.py` を通し、いま分かっている直しを1つの push に入れてから出します。同じブランチへ続けて push すると前の CI が取り消され、使ったランナー時間が無駄になります（量は [VERSION_MAINTENANCE.md](VERSION_MAINTENANCE.md)「CI の消費を測る」のコマンドで分かります）。
 4. **merge・リリース**: default branch 向けの解決キーワード付きPRをそこへmergeすると、対応するissueが自動で閉じます。別branch向けの補助PRではキーワードが無視され、自動で閉じません。リリースは `release-mcs` skill と [RELEASE_NOTES.md](RELEASE_NOTES.md) の手順に従います。
 5. **配備**: `要実機作業`・`要再起動` の付いた変更は、配備のあとに gateway・LINE WORKS アダプターの再起動まで済んだか確認します。
@@ -58,34 +58,41 @@
 
 ## 実装グループ（グループごとの worktree とブランチ）
 
-まとまった作業は「実装グループ」に分け、グループごとに1本の PR で main にマージします。
-main へのマージ回数を減らすと、ほかの PR で main の取り込みに伴う CI の再実行が減り、待ち時間を短くできます。
+版に向けた実装は「実装グループ」に分け、版ごとの集約ブランチ `release/<版>` にまとめます。
+CI は、版の実装が揃ってから1回でまとめて実行します（所有者 2026-12-26。全リポジトリ共通の方法です）。
 
+- **集約ブランチ**: 実装する版を名前に入れた `release/<版>`（例: `release/1.6.0`）を `origin/main` から1本作ります。
 - **グループの単位**: 1つの目的で、ふつう1つの領域に収まる作業です。例: 通知UIの残り、患者コンテキストの再構成、自動化基盤。
-  版のラベル（`v1.2.0` など）に合わせて区切ると、リリース単位とも揃います。
-- **ブランチと worktree**: グループごとに `group/<名前>`（英小文字とハイフン。例: `group/notify-ui`）を `origin/main` から作り、
-  専用の worktree（Mac は `~/.mcs-wt/group-<名前>`）で作業します。開始と同時に、そのブランチから main への PR を1本開きます（下書きにしない）。
-  本文の先頭にグループの目的と、入れる作業のチェックリストを書きます。
+- **ブランチと worktree**: グループごとに `group/<名前>`（英小文字とハイフン。例: `group/v160-contact-logs`）を `origin/release/<版>` から作り、
+  専用の worktree（Mac は `~/.mcs-wt/group-<名前>`）で作業します。グループごとの PR は作りません。PR を作ると、そのたびに CI が動くためです。
+- **並行して進めるとき**: 同じファイルを同時に編集する作業は並行させません。`changes/*.json` は作業ごとに作ります。
+  migration の番号は合流の順に付け直し、欠番を作りません。
+- **`release/<版>` への合流**: 次の条件を満たしたら、担当エージェントが merge commit で合流し、push します。
+  1. 書き手とは別のモデル・別の会話による独立レビューで承認され、承認された SHA と合流する SHA が同じである。
+  2. 静的検査（`make lint`・`python3 ci/gates.py`・`python3 ci/mine_gates.py --check`・`python3 ci/local_chat_script_manifest.py`・`python3 scripts/development/release_notes.py check`）が、合流後の内容でも通る。
+  3. 画面を変えた場合は、変更前後の実画面を合成データで比べてある。
+- **一括CI**: 版の実装が揃ったら `main` の変更を `release/<版>` に取り込み、`release/<版>` から main への PR を1本作って CI を実行します（下書きにしない）。
+  失敗は `release/<版>` で直し、失敗した分を再検証します。CI を実行するまでは、pytest と画面の自動試験を「未実行」と報告します。
+- **main への取り込み**: main へのマージは Yusukeさんの承認を得てから、merge commit で行います。tag・Release・配備にも別の承認が必要です。
+  終わったらブランチと worktree を消します。
+- **対象にしないもの**: `即時適用` の修正、1本で済む小さな修正、`担当:*` ラベルの Issue から AI が作る PR（`AUTOMATION.md`）は、これまでどおり main 向けの PR にします。
 - **main の自動取り込み**を使うときは、取り込み順が決まった PR に所有者が `main-sync:priority` を付けます。
   ラベルを付けただけでは同期も CI も始まりません。次の main への push を待つか、所有者が main で [`main-sync`](AUTOMATION.md#main-の取り込みと生成表main-sync) を手動で実行します。
   同じリポジトリから main に向けて開いた PR のうち、このラベルが付いたものが対象です。下書きは除きます。
   `main-sync` は1回の実行につき PR 番号の小さい順に最大2件を選びます。
   そのうち main より遅れているブランチだけに main を取り込み、更新後のコミットで CI を実行します。
-- **グループ内の積み方**: 1人（1エージェント）で順に進めるときは、グループの worktree に直接 commit して push します。
-  並行して進めるときは、作業ごとに `group/<名前>` から作業ブランチを切って別の worktree で書き、`group/<名前>` 向けの PR にします。
-  作業ブランチの PR は、CI が通れば、そのグループを担当するエージェントが `group/<名前>` へマージしてかまいません（所有者 2026-11-17 承認。main へのマージは含みません）。
-  同じファイルを同時に編集する作業は、同じグループの中でも並行させません。`changes/*.json` は作業ごとに作ります。
-- **main への取り込み**: グループの PR が CI を通り、チェックリストが終わったら Yusukeさんが main にマージします。
-  マージは merge commit で行い、グループ内の commit を残します。終わったらブランチと worktree を消します。
-- **大きくしすぎない歯止め**: グループの PR は、開いてから **1週間以内**か、変更が**おおむね2,000行・10作業**に達したところで、途中でも main に入れます。
-  未完成の機能は、設定の既定を無効にしておくなど、入れても挙動が変わらない形にします。同時に開くグループは**3本まで**にします。
-  main の取り込みが衝突したら、その日のうちに `git merge origin/main` で解消します（rebase や force-push はしません）。
-- **グループにしないもの**: `即時適用` の修正、1本で済む小さな修正、`担当:*` ラベルの Issue から AI が作る PR（`AUTOMATION.md`）は、これまでどおり main 向けの PR にします。
 
-根拠: [DORA: Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)（作業ブランチは短く、同時に開くブランチは3本以下、少なくとも1日1回は統合）、
-[Martin Fowler: Patterns for Managing Source Code Branches](https://martinfowler.com/articles/branching-patterns.html)（統合の間隔が長いほど衝突の解消が重くなる）、
-[pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
-グループでまとめると統合までに時間がかかるため、期間と規模に上限を設け、main との差分を早めに確認して衝突を見つけます。
+この方法では CI の回数が減る代わりに、試験で見つかる不具合が最後に集まります。
+そのため、合流のたびに独立レビューと静的検査を行い、最後の CI の後に修正の期間を見込みます。
+
+### worktree の作成と片付け
+
+```bash
+git fetch origin
+git worktree add -b <branch> ~/.mcs-wt/<名前> origin/main  # 既存ブランチは: git worktree add ~/.mcs-wt/<名前> <branch>
+git worktree remove ~/.mcs-wt/<名前>  # merge 後。未commit変更があれば止まるので確かめてから
+git worktree prune  # 手で消したフォルダの登録を掃除
+```
 
 ## ローカルとリモートの定期統合（consolidation）
 

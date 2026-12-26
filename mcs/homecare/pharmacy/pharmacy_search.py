@@ -54,7 +54,7 @@ def _adopted(search):
 
 
 def _coverage(search):
-    for row in search.patient_rows("pharmacy_patient_coverages", "x.coverage_id,x.kind,x.care_level,x.started_on,x.ended_on,"
+    for row in search.patient_rows("patient_coverages", "x.coverage_id,x.kind,x.care_level,x.started_on,x.ended_on,"
                                    "x.confirmed_on,x.cert_valid_until,x.confirmed_method,x.note"):
         search.patient_item("coverage", row, pharmacy_coverages.KINDS.get(row["kind"], "保険の記録"),
                             row["care_level"], row["started_on"], row["ended_on"], row["cert_valid_until"],

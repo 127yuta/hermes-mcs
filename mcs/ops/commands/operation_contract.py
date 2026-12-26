@@ -669,6 +669,29 @@ def _v_patient_notify_level(req: dict, base: set) -> str | None:
         return "bad_review_after_days"
     return None
 
+
+NOTIFY_LEVEL_BATCH_MAX = 100
+
+
+def _v_patient_notify_level_batch(req: dict, base: set) -> str | None:
+    """The single change's rules for many rooms. ``project_id`` is the first one; each pins the change it saw."""
+    entries = req.get("entries")
+    if not isinstance(entries, list) or not entries or len(entries) > NOTIFY_LEVEL_BATCH_MAX:
+        return "bad_entries"
+    projects = set()
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != {"project_id", "expected_change_id"}
+                or not positive(entry["project_id"])
+                or type(entry["expected_change_id"]) is not int or entry["expected_change_id"] < 0):
+            return "bad_entry"
+        if entry["project_id"] in projects:
+            return "duplicate_entry"
+        projects.add(entry["project_id"])
+    if entries[0]["project_id"] != req["project_id"]:
+        return "bad_entries"
+    return _v_patient_notify_level({key: value for key, value in req.items() if key != "entries"}, base)
+
+
 def _v_previsit(req: dict, base: set) -> str | None:
     command = req.get("cmd")
     if command == "ops.previsit_assignment_set":
@@ -797,6 +820,7 @@ _OPS_VALIDATORS = {
     "ops.previsit_assignment_revoke": _v_previsit,
     "ops.previsit_visit_date_set": _v_previsit,
     "ops.patient_notify_level_set": _v_patient_notify_level,
+    "ops.patient_notify_level_batch": _v_patient_notify_level_batch,
 }
 
 

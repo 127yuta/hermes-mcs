@@ -10,7 +10,8 @@ const {direct} = require("../registry");
 // Daily screens: patients are named by name (an ID only tells two same-named patients apart), unfinished reads say so,
 // notices needing action are not buried, the list's place survives a return, and one name per recorded state.
 async function checkDailyWorkUx() {
-  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api;
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api,
+    previousOpen = sandbox.openLinkedMessage;
   residentSession();
   run('hc.enabled = true; hc.todayKind = ""; hc.actor = 1; hc.scope = "all"; hc.todayPlaces = new Map()');
   const item = id => ({item_id: id.repeat(32), kind: "task", project_id: 1, message_id: 100, patient_name: "合成 花子",
@@ -121,6 +122,29 @@ async function checkDailyWorkUx() {
     await button(partialCard, "もう一度読み込む").onclick(); await tick();
     assert.equal(partialBand.hidden, true);
     assert.match(content(partialCard), /未確認のお知らせはありません/);
+    // What a module counts beside its notices shows without any notice, by person, and is never one more notice.
+    const person = (id, extra = {}) => ({patient_id: id, patient: "合成患者" + id, ...extra});
+    notices = {items: [], acked_items: [], tallies: [
+      {label: "処方の記録", patients: [person(1, {recorded: false}), person(1, {recorded: false}), person(2, {recorded: true})]},
+      {label: "処方の記録がない", patients: [person(3), person(4)]},
+      {label: "全員の記録", patients: [person(5, {recorded: true})]}]};
+    await run("showToday()"); await tick(); await tick();
+    const counted = byId("panel-view").querySelector(".hc-notices");
+    assert.match(content(counted), /台帳のお知らせ 0件[\s\S]*処方の記録 3件中1件[\s\S]*処方の記録がない 2人[\s\S]*全員の記録 1件中1件[\s\S]*未確認のお知らせはありません/);
+    assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
+    assert.equal(counted.querySelectorAll(".notice-row").length, 0);
+    const folds = counted.querySelectorAll(".notice-group");
+    assert.equal(folds.length, 2, "nothing is left to open once every record is found");
+    assert.equal(folds[0].querySelectorAll("button").length, 1, "one line per patient still waiting");
+    const openPatient = sandbox.openPatient, chosen = [];
+    try {
+      sandbox.openPatient = (id, options) => chosen.push([id, options.back.screen]);
+      button(folds[1], "合成患者4（患者ID 4）").onclick();
+    } finally {sandbox.openPatient = openPatient;}
+    assert.deepEqual(chosen, [[4, "today"]]);
+    folds[1].open = true; folds[1].ontoggle();
+    await run("loadNotices")(counted);
+    assert.equal(counted.querySelectorAll(".notice-group")[1].open, true, "a redraw keeps what was opened");
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");
@@ -198,7 +222,7 @@ async function checkDailyWorkUx() {
       ["確認済み", "担当あり", "まとめへ移動済み", "MCSの外で対応済み", "未確認"]);
   } finally {
     sandbox.api = previousApi;
-    delete sandbox.openLinkedMessage;
+    sandbox.openLinkedMessage = previousOpen;
     run('hc.resident = false; hc.user = null; hc.enabled = false; hc.actor = null; hc.todayPlaces = new Map()');
   }
   // The day's staff filter starts on the operator when they have something that day, and a choice carries to the next day.
@@ -297,9 +321,20 @@ async function checkNoticeReason() {
     assert.equal(review.collect(problems).note, "合成の理由");
   } finally {sandbox.reviewAction = saved;}
   const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
-  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const hc = vm.runInContext("hc", sandbox), {actor, readOnly} = hc;
   try {
-    hc.actor = 1;
+    Object.assign(hc, {actor: 1, readOnly: false});
+    sandbox.reviewAction = options => options;
+    for (const [visit_id, label] of [[null, "見込み日"], [7, "予定日"]]) {
+      const dated = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", visit_id, due: "2030-03-01"};
+      assert.match(content(sandbox.noticeRow(new Element("section"), dated, false)), new RegExp(label));
+      assert.equal(sandbox.noticeReview(dated, "合成 患者", false).fields[2][0], label);
+    }
+    for (const [extra, offered] of [[{rule: "core.no_next_visit"}, true], [{rule: "pharmacy.rx_overdue"}, false],
+      [{rule: "pharmacy.rx_without_visit", supersedes: "core.no_next_visit"}, true]]) {
+      const planned = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ...extra};
+      assert.equal(Boolean(button(sandbox.noticeRow(new Element("section"), planned, false), "訪問を予定する")), offered);
+    }
     const row = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ack: {ack_id: 17}};
     const choice = {notice_id: row.notice_id, until: "2030-03-01", note: ""};
     sandbox.reviewAction = async () => choice;
@@ -323,7 +358,7 @@ async function checkNoticeReason() {
       assert.equal(control.disabled, true);
       assert.equal(document.activeElement, button(line, "お知らせを読み直す"));
     }
-  } finally {Object.assign(sandbox, previous); hc.actor = actor;}
+  } finally {Object.assign(sandbox, previous); Object.assign(hc, {actor, readOnly});}
 }
 
 function checkReviewKeyboard() {
@@ -1260,6 +1295,14 @@ async function checkAdminUx() {
       staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 45, week_target: 40}],
                    over_weekly_guide: [{staff_id: 1, name: "合成 薬剤師", week_count: 41}]}}));
     const button = label => cards.querySelectorAll("button").find(node => (node["aria-label"] || node.textContent).startsWith(label));
+    const counted = /「今日」の「連絡が未確定の訪問」に出る分も含みます/, meta = run("hc").meta, enabled = run("hc").enabled;
+    try {
+      const shown = (purposes, open) => {
+        Object.assign(run("hc"), {enabled: true, meta: {...meta, contact_purposes: purposes}});
+        return counted.test(content(run("el")("div", null, "", ...run("overviewCards")({notices: {open}}))));
+      };
+      assert.deepEqual([shown({}, 4), shown({}, 0), shown(undefined, 4)], [true, false, false]);
+    } finally {Object.assign(run("hc"), {meta, enabled});}
     // A patient count opens the list of the same patients, each opening that patient's page.
     const listOf = summary => cards.querySelectorAll("details").find(node => node.querySelector("summary").textContent === summary);
     button("次の訪問予定がない患者の一覧").onclick();
@@ -1285,8 +1328,9 @@ async function checkAdminUx() {
     assert.match(load, /週40件を超えた職員　合成 薬剤師（職員ID 1）41件/);
     const model = run("hc"), original = model.meta;
     try {
-      model.meta = {visit_kinds: {"synthetic.visit": "合成の定期訪問"}};
+      model.meta = {visit_kinds: {"synthetic.visit": "合成の定期訪問"}, visit_kind_labels: {"synthetic.off": "無効な職種の訪問"}};
       const description = kinds => text(run("staffOverview")({items: [], weekly_guide_kinds: kinds, over_weekly_guide: []}, "2027-01-03"));
+      assert.match(description(["synthetic.off"]), /「無効な職種の訪問」/, "a module that is off keeps the names of its kinds");
       const current = description(["synthetic.visit"]);
       assert.match(current, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)/);
       assert.match(current, /週40件の確認は「合成の定期訪問」が対象です/);
@@ -1460,8 +1504,46 @@ async function checkRoundBatches() {
   }
 }
 
+// The closing names contacts without a recorded reply and who follows up; a ledger it could not read is not zero.
+async function checkClosingContacts() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction}, staff = run("hc.staff"), scope = run("hc.scope");
+  const payload = {command_id: "synthetic", close_date: "2026-11-21", input_hash: "input", project_ids: null};
+  let contacts, review;
+  sandbox.opsPost = async () => ({payload, payload_hash: "hash", closing: {counts: {}, input_hash: "input", uncounted_count: 0,
+    ...(contacts ? {contacts} : {})}});
+  sandbox.reviewAction = async shown => {review = shown; return null;};
+  const shown = async value => {
+    contacts = value;
+    review = undefined;
+    await run('submitClosing(el("button", "今日を締める"), el("span"))');
+    assert.ok(review, "the closing reaches its review");
+    return review.fields.find(([name]) => name === "返事の記録がない連絡")?.[1];
+  };
+  try {
+    run('hc.scope = "all"; hc.staff = [{staff_id: 2, name: "合成 担当", active: 1}]');
+    assert.equal(await shown({total: 3, by_staff: [{staff_id: 2, count: 1}, {staff_id: null, count: 1}]}),
+      "3件（合成 担当 1件、担当未定 1件、ほか 1件）");
+    assert.match(review.description, /返事の記録がない連絡は、締めには記録せず「今日」に残ります/);
+    assert.doesNotMatch(review.description, /全体/);
+    run('hc.scope = "mine"');
+    await shown({total: 1, by_staff: []});
+    assert.match(review.description, /「今日」に残ります（患者の範囲を「全体」にすると見られます）。/);
+    assert.equal(await shown({total: null, by_staff: []}), "未取得");
+    assert.doesNotMatch(review.description, /返事の記録がない連絡/, "an unread ledger does not claim that contacts remain");
+    assert.equal(await shown({total: 0, by_staff: []}), "0件");
+    assert.doesNotMatch(review.description, /返事の記録がない連絡/);
+    assert.equal(await shown(null), undefined, "a launch without the care ledger says nothing about contacts");
+  } finally {
+    Object.assign(sandbox, previous);
+    sandbox.savedStaff = staff; run("hc.staff = savedStaff"); delete sandbox.savedStaff;
+    run("hc").scope = scope;
+  }
+}
+
 async function checkTodayApprovalAndReceipt() {
   await checkRoundBatches();
+  await checkClosingContacts();
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
   const payload = {command_id: "synthetic", project_id: 4, message_id: 9, state: "confirmed"};

@@ -35,13 +35,13 @@ def histories(db, patients):
         "c.care_level AS current_level,c.cert_valid_until AS current_limit,"
         "f.withdrawn_at AS certificate_withdrawn,g.withdrawn_at AS share_withdrawn "
         "FROM pharmacy_care_reviews r "
-        "LEFT JOIN pharmacy_patient_coverages c ON c.coverage_id=r.coverage_id AND c.patient_id=r.patient_id "
+        "LEFT JOIN patient_coverages c ON c.coverage_id=r.coverage_id AND c.patient_id=r.patient_id "
         "LEFT JOIN patient_files f ON f.file_id=r.certificate_id AND f.patient_id=r.patient_id "
         "LEFT JOIN patient_files g ON g.file_id=r.share_card_id AND g.patient_id=r.patient_id "
         f"WHERE r.patient_id IN ({marks}) ORDER BY r.review_id DESC", args)
     for row in rows:
         result[row["patient_id"]].append(dict(row))
-    for row in db.execute("SELECT patient_id,started_on,ended_on FROM pharmacy_patient_coverages "
+    for row in db.execute("SELECT patient_id,started_on,ended_on FROM patient_coverages "
                           f"WHERE kind='medical' AND patient_id IN ({marks})", args):
         result[row["patient_id"]].medical.append((row["started_on"], row["ended_on"]))
     return result

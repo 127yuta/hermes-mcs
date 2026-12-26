@@ -11,10 +11,13 @@ Object.assign(HC_ERRORS, {
   already_confirmed: "すでに確定済みです。最新の記録を確認してください。",
   not_confirmed: "まだ確定していません。最新の記録を確認してください。",
   already_ended: "この期間はすでに終わっています。",
+  bad_transition: "いまの状態からは記録できません。最新の状態を確認してください。",
+  episode_closed: "この訪問の進みは終わっています。最新の記録を確認してください。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   copy_not_allowed: "別の患者の処方や、患者の取り違えで取り消した処方からは作れません。",
   stale_client: "画面が古い版です。再読み込みしてからやり直してください。",
+  supply_adjustment_exists: "この見込み日はすでに直されています。画面を読み直してください。",
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
@@ -384,9 +387,12 @@ hc.modules.pharmacy = {
     open: pharmacyVisitRun,
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
     onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
-      el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current)) : null,
+      el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current), visitSupplyDays(row, current)) : null,
   },
+  previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
+  dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),
+  routeSuggestions: pharmacyRouteSuggestions,
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
@@ -430,6 +436,7 @@ hc.modules.pharmacy = {
   checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。職員の週の回数と、医療保険の患者の週の回数は日曜〜土曜で数えます。保険が医療以外か未登録の「回数の例外」の患者は、月曜〜日曜で数えます。期間の端にかかる週は、期間内の訪問だけを数えます。月をまたぐ週は、期間を広げて確かめてください。`;},
   // The register section: prescriptions as rows that open to their edit form, newest first.
   registerProfile: true,
+  showsCoverages: true,
   patient(patientId, current, readPart = api, patient = null) {
     const previsit = previsitReview(patientId, current, readPart);
     const timeline = drugTimeline(patientId, current, readPart);

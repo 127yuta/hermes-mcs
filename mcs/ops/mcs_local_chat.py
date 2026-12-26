@@ -111,7 +111,9 @@ REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
                "api/ops/notification-retire.confirm": local_chat_notifications.confirm,
                "api/ops/notify-level.preview": local_chat_requests.notify_level_preview,
-               "api/ops/notify-level.confirm": local_chat_requests.confirm}
+               "api/ops/notify-level.confirm": local_chat_requests.confirm,
+               "api/ops/notify-level-batch.preview": local_chat_requests.notify_level_batch_preview,
+               "api/ops/notify-level-batch.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 # How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
 # generation), so a read still running after this is stuck behind a cold disk or a broken room; answering
@@ -404,7 +406,8 @@ def _row_id(raw):
     return _whole(raw, 1, 2**63 - 1)
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE,
+             homecare_registry=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
         raise ValueError("bad_arguments")
@@ -554,7 +557,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
                                                 schedule_patients=inside,
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
-                                                station=station)
+                                                station=station, registry=homecare_registry)
         if route == "followups":
             import followup_items
             if badge == "counts":
@@ -1603,7 +1606,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             else:
                 result = response(self.server.snapshot, allowed, route, query,
                                   homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                                  patient_ids=patients, launch_scope=self.server.allowed)
+                                  patient_ids=patients, launch_scope=self.server.allowed,
+                                  homecare_registry=getattr(self.server, "homecare_registry", None))
             if route == "people" and hasattr(self.server, "patient_import"):
                 result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:
@@ -1907,7 +1911,7 @@ def main(argv=None):
     if args.route_settings and not args.homecare_db:
         parser.guidance_error("--route-settings には --homecare-db が必要です。")
     try:
-        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings, server=True)
+        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
     except (OSError, ValueError, SystemExit):
         routes = None
         print("訪問ルートの設定を確認できません。移動時間は手入力してください。", file=sys.stderr)
