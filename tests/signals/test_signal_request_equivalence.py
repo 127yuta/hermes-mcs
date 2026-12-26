@@ -1,4 +1,4 @@
-"""Pin the pharmacy results of the unanswered-request and inquiry detectors (synthetic data only).
+"""Pin that the shared unanswered-request and inquiry detectors keep the pharmacy results (synthetic data only).
 
 The ``original_*`` functions are the bodies before the occupation became an argument.
 """
@@ -141,7 +141,7 @@ def _seed(db):
     """Every target, action, reply, author and age in rooms of their own, plus the edge posts."""
     mid = 0
 
-    def post(requests, *, org, age=5, reply=None, in_thread=True, meds=()):
+    def post(requests, *, org, age=5.0, reply=None, in_thread=True, meds=()):
         nonlocal mid
         mid += 1
         _msg(db, mid, pid=mid, ts=NOW - age * DAY, chash=f"h{mid}", body="合成の投稿です。",
@@ -230,3 +230,32 @@ def test_no_other_occupation_is_registered():
     """The shared detectors run for the pharmacy only until an occupation module turns its own on."""
     assert [name for name, _ in mcs_signals.DETECTORS if name.endswith("_unanswered")] == [
         "pharmacist_request_unanswered", "pharmacist_inquiry_unanswered"]
+
+
+def test_the_occupation_is_an_argument_of_the_shared_detectors(led):
+    """Type, wording, targets, condition and the awaited replier all come from the caller."""
+    for mid, org, to in ((1, "合成医院", "看護師"), (2, "合成医院", "薬剤師"), (3, OWN, "看護師"), (4, OWN, "医師"),
+                         (5, OWN, "看護師")):
+        _msg(led.db, mid, pid=mid, ts=NOW - 5 * DAY, chash=f"h{mid}", prof="医師", org=org)
+        led.db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES('extract_llm',?,?,?)",
+                       (mid, json.dumps({"requests": [{"to": to, "action": "創部の観察"}]}),
+                        json.dumps({VERSION_KEY: CURRENT_VERSION, "hash": f"h{mid}"})))
+    # a later nurse post answers room 5; the physician's later post in room 3 does not
+    _msg(led.db, 13, pid=3, ts=NOW - 4 * DAY, chash="h13", prof="医師", org=OWN)
+    _msg(led.db, 15, pid=5, ts=NOW - 4 * DAY, chash="h15", prof="看護師", org=OWN)
+    led.db.commit()
+    th = signal_policy.resolved_thresholds(led.db)
+    cfg = {"self_organizations": [OWN], "self_professions": ["看護師"]}
+    [(key, request)] = signal_detectors._unanswered_request(
+        led.db, NOW, th, cfg, None, signal_type="synthetic_request", occupation="看護師",
+        words=own_target_words(cfg, led.db))
+    assert (key, request["type"]) == ("synthetic_request:1:1", "synthetic_request")
+    assert request["note"].startswith("看護師宛の依頼・相談の言及（「創部の観察」）")
+    [(key, inquiry)] = signal_detectors._unanswered_inquiry(
+        led.db, NOW, th, cfg, None, signal_type="synthetic_inquiry", sender="診療所", addressee="看護師",
+        targets=frozenset(("看護師",)), is_inquiry=lambda action, _quote, _meds: "観察" in action)
+    assert (key, inquiry["type"]) == ("synthetic_inquiry:3:3", "synthetic_inquiry")
+    assert inquiry["note"].startswith("診療所から看護師への照会・提案の言及（「創部の観察」）")
+    assert not list(signal_detectors._unanswered_inquiry(
+        led.db, NOW, th, cfg, None, signal_type="synthetic_inquiry", sender="診療所", addressee="看護師",
+        targets=frozenset(("看護師",)), is_inquiry=lambda *_: False))

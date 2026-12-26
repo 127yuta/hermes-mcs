@@ -497,19 +497,19 @@ def _transition_reconciliation(db, now, th, sig_cfg, reads=None):
 # A bare 薬 match would sweep in task-like free-text targets (「薬の
 # 確認」), so own-office matching is restricted to the centralized
 # profession/facility words and exact request_targets in addressee.py.
-def _pharmacist_request(db, now, th, sig_cfg, reads=None):
-    """extract_llm requests addressed to the pharmacy (a pharmacist-role
-    target or configured request_targets) whose mention passed the
-    response window with no visible responder post — 'no response could
-    be confirmed on the record', never 'ignored'. Response = a post by
-    self_professions/self_organizations or a registered request, plus —
+def _unanswered_request(db, now, th, sig_cfg, reads, *, signal_type, occupation, words):
+    """extract_llm requests addressed to one occupation of the own office
+    (``words``, the targets that count as addressed to it) whose mention
+    passed the response window with no visible responder post — 'no
+    response could be confirmed on the record', never 'ignored'.
+    ``occupation`` only names the addressee in the note. Response = a post
+    by self_professions/self_organizations or a registered request, plus —
     only with signals.self_reaction_response === true — the user's own
     承知/完了 stamp on the request post."""
     orgs, profs, _targets = self_sets(sig_cfg, db)
     self_reaction = (isinstance(sig_cfg, dict)
                      and sig_cfg.get("self_reaction_response") is True)
-    target = target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
-                        own_target_words(sig_cfg, db))
+    target = target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')", words)
     # Empty/不明 targets never count as own-office-addressed.
     rows = _request_rows(
         db, now - th["fyi_max_age_d"] * DAY_S,
@@ -530,13 +530,21 @@ def _pharmacist_request(db, now, th, sig_cfg, reads=None):
         acts = [a for a in acts if isinstance(a, str) and a]
         if not acts:
             continue                 # an action-less request is too thin
-        yield _key("pharmacist_request_unanswered", pid, mid), {
-            "type": "pharmacist_request_unanswered", "project_id": pid,
+        yield _key(signal_type, pid, mid), {
+            "type": signal_type, "project_id": pid,
             "evidence": {"message_ids": [mid], "request_actions": acts},
             "context": {"days_unanswered": days},
-            "note": f"薬剤師宛の依頼・相談の言及（「{'」「'.join(acts)}」）"
+            "note": f"{occupation}宛の依頼・相談の言及（「{'」「'.join(acts)}」）"
                     f"から{th['request_response_days']}日以上経過し、記録上"
                     "の応答を確認できませんでした"}
+
+
+def _pharmacist_request(db, now, th, sig_cfg, reads=None):
+    """The pharmacist case of _unanswered_request. The target words follow
+    the configured/fetched own professions, not the 薬剤師 of the note."""
+    yield from _unanswered_request(
+        db, now, th, sig_cfg, reads, signal_type="pharmacist_request_unanswered",
+        occupation="薬剤師", words=own_target_words(sig_cfg, db))
 
 
 def _rx_request_visibility(db, now, th, sig_cfg, reads=None):
@@ -642,10 +650,10 @@ def _medication_inquiry(action, quote, med_names):
             or any(_names_medicine(text, name) for name in med_names))
 
 
-def _inquiry_replied(db, pid, mid, ts, orgs):
-    """A later post by a physician anywhere in the room (own organization
-    included), or in the same thread by another sender of a known
-    organization outside the own ones."""
+def _inquiry_replied(db, pid, mid, ts, orgs, addressee="医師"):
+    """A later post by the addressed profession (a physician by default)
+    anywhere in the room (own organization included), or in the same
+    thread by another sender of a known organization outside the own ones."""
     other, other_params = _self_author_pred(orgs, "reply")
     return db.execute(
         "SELECT 1 FROM messages reply, messages m WHERE m.message_id=? "
@@ -656,20 +664,23 @@ def _inquiry_replied(db, pid, mid, ts, orgs):
         "OR (reply.parent_id=COALESCE(m.parent_id,m.message_id) "
         "AND reply.sender_id IS NOT m.sender_id "
         "AND TRIM(COALESCE(reply.organization,''))<>''" + other + ")) LIMIT 1",
-        (mid, pid, ts, "医師", *other_params)).fetchone() is not None
+        (mid, pid, ts, addressee, *other_params)).fetchone() is not None
 
 
-def _pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
-    """Medication inquiries and proposals posted by a configured own
-    organization to a physician, with no later reply in the thread by
-    someone else and no later physician post in the room — 'a reply
-    could not be confirmed on the record' (phone/fax replies are
-    outside the record). Without self_organizations nothing fires:
-    the pharmacy's own posts cannot be told apart."""
+def _unanswered_inquiry(db, now, th, sig_cfg, reads, *, signal_type, sender, addressee,
+                        targets, is_inquiry):
+    """Inquiries and proposals posted by a configured own organization to
+    ``addressee`` (a request whose whole target is in ``targets`` and whose
+    action, quote and medicine names satisfy ``is_inquiry``), with no later
+    reply in the thread by someone else and no later post by the addressee
+    in the room — 'a reply could not be confirmed on the record' (phone/fax
+    replies are outside the record). ``sender`` only names the own office in
+    the note. Without self_organizations nothing fires: the office's own
+    posts cannot be told apart."""
     orgs, _, _ = self_sets(sig_cfg, db)
     if not orgs:
         return
-    # The exact PHYSICIAN_TARGETS check below is the whole target filter;
+    # The exact ``targets`` check below is the whole target filter;
     # own-office words are not consulted for outgoing inquiries.
     own, own_params = _self_post_pred((), orgs, "m")
     rows = _request_rows(
@@ -683,22 +694,31 @@ def _pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
         project_ids=reads.project_ids if reads is not None else None)
     groups = {}
     for pid, mid, ts, target, act, quote, meds in rows:
-        if not isinstance(target, str) or target.strip() not in PHYSICIAN_TARGETS:
+        if not isinstance(target, str) or target.strip() not in targets:
             continue
-        if _medication_inquiry(act, quote, _med_names(meds)):
+        if is_inquiry(act, quote, _med_names(meds)):
             groups.setdefault((pid, mid, ts), []).append(act)
     for (pid, mid, ts), acts in groups.items():
         acts = [a for a in acts if isinstance(a, str) and a]
-        if not acts or _inquiry_replied(db, pid, mid, ts, orgs):
+        if not acts or _inquiry_replied(db, pid, mid, ts, orgs, addressee):
             continue
         days = int((now - ts) / DAY_S)
-        yield _key("pharmacist_inquiry_unanswered", pid, mid), {
-            "type": "pharmacist_inquiry_unanswered", "project_id": pid,
+        yield _key(signal_type, pid, mid), {
+            "type": signal_type, "project_id": pid,
             "evidence": {"message_ids": [mid], "request_actions": acts},
             "context": {"days_unanswered": days},
-            "note": f"薬局から医師への照会・提案の言及（「{'」「'.join(acts)}」）から"
+            "note": f"{sender}から{addressee}への照会・提案の言及（「{'」「'.join(acts)}」）から"
                     f"{th['request_response_days']}日以上経過し、記録上の返答を確認できませんでした"
                     "（電話・FAXなど記録外の返答は含みません。MCSの外で対応済みなら記録できます）"}
+
+
+def _pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
+    """The pharmacy case of _unanswered_inquiry: medication inquiries and
+    proposals to a physician."""
+    yield from _unanswered_inquiry(
+        db, now, th, sig_cfg, reads, signal_type="pharmacist_inquiry_unanswered",
+        sender="薬局", addressee="医師", targets=PHYSICIAN_TARGETS,
+        is_inquiry=_medication_inquiry)
 
 
 # body phrases that flag adherence/management difficulty even when the
