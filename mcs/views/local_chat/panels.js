@@ -153,7 +153,10 @@ function renderMeasurementsTable(title, rows) {
   });
   return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
-function renderPanel(view, onPage) {
+// How much of a card is on screen, in the same words for every heading of the visit check.
+const shownCount = (total, shown) => `対象${total}件・表示${shown}件・残り${total - shown}件`;
+// ``openRow`` opens a row's post where no room is selected, as on the patient sheet; the chat opens it in its own room.
+function renderPanel(view, onPage, openRow = null) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
   // earlier replacement, before construction begins.
   disconnectRegisteredObservers(true);
@@ -177,7 +180,7 @@ function renderPanel(view, onPage) {
     let group;
     for (const item of view.states?.length ? view.states : view.items || []) {
       if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
-      box.append(panelItem(item));
+      box.append(panelItem(item, openRow));
     }
   }
   if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
@@ -195,7 +198,7 @@ function renderPanel(view, onPage) {
 }
 // Tones of 患者の状態 (docs/specs/local-chat-vocabulary.md); the word itself always comes from the server.
 const itemStateTones = {conflicting: "warn", unconfirmed: "warn", time_unknown: "muted", plan: "planned", history: "muted"};
-function panelItem(item) {
+function panelItem(item, openRow = null) {
   const row = el("div", null, "panel-item");
   if (item.state_label) row.append(chip(item.state_label, itemStateTones[item.state]));
   if (item.quotes?.length) for (const quote of item.quotes) row.append(el("blockquote", quote));
@@ -204,7 +207,7 @@ function panelItem(item) {
   if (!item.source && !item.message_id) return row;
   const meta = el("div", null, "panel-item-meta");
   if (item.source) meta.append(el("small", item.source));
-  if (item.message_id) meta.append(openPostButton(item.message_id, item));
+  if (item.message_id) meta.append(openPostButton(item.message_id, item, "", openRow));
   row.append(meta);
   return row;
 }
@@ -249,12 +252,19 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   }
   finally {if (state.postLookup === lookup) stopPostLookup();}
 }
-function openPostButton(message, hit = null, room = "") {
+// Only a row of a paired channel names its room.
+const rowPost = row => [row.project_id, row.message_id].filter(Boolean).join("-");
+function openPostButton(message, hit = null, room = "", openRow = null) {
   const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
   const open = el("button", room || label, "text-button"), project = state.project;
   const page = isOcrHit(hit) && hit.page ? `、${hit.page}ページ` : "";
   open.type = "button";
   open.setAttribute("aria-label", `${room ? room + "の" : ""}${label}（投稿 ${message}${page}）`);
+  if (openRow) {
+    open.dataset.post = rowPost(hit);
+    open.onclick = () => openRow(hit);
+    return open;
+  }
   open.setAttribute("aria-controls", "detail");
   open.setAttribute("aria-expanded", "false");
   open.onclick = () => {

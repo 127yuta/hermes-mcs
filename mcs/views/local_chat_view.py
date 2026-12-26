@@ -1390,7 +1390,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
              for item in result.get("items") or [] if item.get("project_id", project) == project]
     return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
-        **{key: result[key] for key in patient_channel_view.ROW_FIELDS if key in result},
+        **{key: result[key] for key in (*patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
         "items": items}
 
 

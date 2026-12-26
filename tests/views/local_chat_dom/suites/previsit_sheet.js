@@ -1,0 +1,239 @@
+"use strict";
+// 訪問前の確認 (#927): one order for the MCS snapshot and the ledger, read side by side.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, content, button, settle} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+
+const LINK = {project_id: 11, kind: "patient_room", since: 1768006800,
+  since_visit: {visit_id: 4, visit_date: "2026-01-10", kind: "care", start_time: "10:00", actual_start_time: null}};
+const row = (id, at, text) => ({message_id: id, posted_at_ts: at, quotes: [text], source: `01/12 #${id}`, group: ""});
+const card = (key, items, more = {}) => ({key, title: `合成 — ${key}`, items, notes: [], page: 0, pages: 1,
+  total: items.length, shown: items.length, empty: "この範囲で該当する記録は見つかりません", ...more});
+function brief(link = LINK, sections = null, generation = "a") {
+  return {patient_id: 7, mcs: link, data: {since: link.since, snapshot: {generation_id: generation, generated_at: 1768300000},
+    sections: sections || [
+      card("previsit", [row(90, 1, "載せない節")]),
+      card("changes", [row(31, LINK.since + 60, "合成の変化")], {pages: 2, total: 9, head: ["全9件中 1〜1件目"]}),
+      card("replies", [row(21, LINK.since - 60, "前からの依頼"), row(22, LINK.since + 60, "電話済み・返答待ちの依頼"),
+        row(23, null, "時刻のない依頼")]),
+      card("signals", [])]}};
+}
+async function withCheck(check) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), host = document.createElement("div");
+  const kept = Object.fromEntries(["meta", "scope", "scopeResolved", "enabled", "patient", "actor", "user", "readOnly"].map(key => [key, hc[key]]));
+  const stubs = {api: sandbox.api, openLinkedMessage: sandbox.openLinkedMessage};
+  const calls = [], opened = [], answers = {
+    "hc/sheet-brief": () => brief(),
+    "hc/visit-carryovers": () => ({items: [
+      {patient_id: 7, state: "open", from_visit_id: 4, from_visit_date: "2026-01-10", body: "合成の申し送り"},
+      {patient_id: 7, state: "checked", from_visit_id: 4, from_visit_date: "2026-01-10", body: "閉じた申し送り"}]})};
+  document.body.append(host);
+  try {
+    Object.assign(hc, {enabled: true, scope: "all", actor: 1, user: null, patient: 7,
+      meta: {modules: [], visit_kinds: {care: "訪問"}, visit_purposes: {sample: "合成"}}});
+    run("stopPatientReads()");
+    document.activeElement = null;
+    sandbox.openLinkedMessage = async (...args) => {opened.push(args);};
+    sandbox.api = async (kind, params) => {
+      calls.push([kind, params]);
+      if (!answers[kind]) throw new Error(`unexpected ${kind}`);
+      return answers[kind](params);
+    };
+    const show = async ({project = 11, visit = null, open = true} = {}) => {
+      const box = run("previsitCheck")({patient_id: 7, name: "合成 花子"}, visit, project, () => true);
+      host.replaceChildren(box);
+      if (open || box.open) {box.open = true; await box.ontoggle(); await settle();}
+      return box;
+    };
+    await check({run, hc, answers, calls, opened, show});
+  } finally {
+    host.remove();
+    hc.previsitPlace = null;
+    Object.assign(sandbox, stubs);
+    Object.assign(hc, kept);
+  }
+}
+
+const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
+  const visit = {visit_id: 9, patient_id: 7, visit_date: "2026-01-20", start_time: "13:00", kind: "care"};
+  const box = await show({visit, open: false});
+  assert.deepEqual(calls, [], "nothing is read until the reader opens it");
+  box.open = true; await box.ontoggle(); await settle();
+  await box.ontoggle();
+  assert.deepEqual(calls.map(([kind]) => kind).sort(), ["hc/sheet-brief", "hc/visit-carryovers"]);
+  const text = content(box);
+  assert.match(text, /合成 花子（患者ID 7）[\s\S]*1\/20[\s\S]*13:00[\s\S]*2026年1月10日\(土\) 10:00（予定時刻を起点） ・ 訪問[\s\S]*時点[\s\S]*台帳の読取り/);
+  assert.match(text, /要確認・食い違い[\s\S]*前回からの変化[\s\S]*前回の持越し/);
+  assert.match(text, /対象3件・表示3件・残り0件/);
+  assert.match(text, /対象9件・表示1件・残り8件/);
+  assert.doesNotMatch(text, /全9件中|載せない節|閉じた申し送り/);
+  assert.match(text, /前回の訪問より後の依頼[\s\S]*電話済み・返答待ちの依頼[\s\S]*前回の訪問より前からの依頼[\s\S]*前からの依頼[\s\S]*投稿日時未確認の依頼[\s\S]*時刻のない依頼/);
+  assert.match(text, /申し送り　対象1件・表示1件・残り0件[\s\S]*合成の申し送り/);
+  const actual = {...LINK, since_visit: {...LINK.since_visit, actual_start_time: "10:05"}};
+  answers["hc/sheet-brief"] = () => brief(actual);
+  assert.match(content(await show()), /10:05 ・ 訪問/);
+  answers["hc/sheet-brief"] = () => brief({...LINK, since_visit: {...LINK.since_visit, start_time: null}});
+  assert.match(content(await show()), /時刻の記録なし・当日0時を起点/);
+});
+
+const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answers}) => {
+  const alone = await show({project: null});
+  assert.match(content(alone), /予定なし[\s\S]*未連携または閲覧範囲外[\s\S]*変化と連絡は確認していません[\s\S]*MCS の記録は未確認です/);
+  assert.doesNotMatch(content(alone), /前回なし|見つかりません/, "an unlinked room is neither a first visit nor no change");
+  assert.match(content(alone), /合成の申し送り/);
+  assert.ok(!calls.some(([kind]) => kind === "hc/sheet-brief"));
+  const first = {project_id: 11, kind: "patient_room", since: null};
+  answers["hc/sheet-brief"] = () => brief(first);
+  const box = await show();
+  assert.match(content(box), /前回なし（直近7日）/);
+  assert.doesNotMatch(content(box), /前回の訪問より/);
+  // A visit that does not know its room asks for the current one.
+  answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: first});
+  assert.match(content(await show({project: undefined})), /合成の変化/);
+});
+
+const checkPrevisitFailuresStayApart = () => withCheck(async ({show, answers}) => {
+  const good = answers["hc/visit-carryovers"];
+  answers["hc/sheet-brief"] = () => {throw new Error("合成の失敗");};
+  answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: LINK});
+  const box = await show();
+  assert.match(content(box), /MCS の記録を確認できませんでした[\s\S]*MCS の記録は未確認です[\s\S]*合成の申し送り/);
+  answers["hc/sheet-brief"] = () => brief();
+  await button(box.querySelector(".sheet-brief"), "もう一度読み込む").onclick(); await settle();
+  assert.match(content(box), /合成の変化/);
+  assert.doesNotMatch(content(box), /未確認です/);
+  answers["hc/visit-carryovers"] = () => {throw new Error("合成の失敗");};
+  const other = await show();
+  assert.match(content(other), /合成の変化[\s\S]*申し送りを読み込めませんでした/);
+  answers["hc/visit-carryovers"] = good;
+  // Unread attachments, a corrected post and a post that arrived late are all named; a shared room says so.
+  const group = {...LINK, kind: "facility_group", residents: 2};
+  answers["hc/sheet-brief"] = () => brief(group, [card("replies", []), card("signals", []), card("changes", [
+    {...row(41, LINK.since + 1, "合成の訂正"), group: "訂正された報告"}, {...row(42, LINK.since - 1, "合成の遅着"), group: "後から取得した記録"}],
+  {notes: ["添付 1件（解析失敗 1件）"]})]);
+  assert.match(content(await show()), /共有しています[\s\S]*訂正された報告[\s\S]*合成の訂正[\s\S]*後から取得した記録[\s\S]*合成の遅着[\s\S]*解析失敗 1件/);
+});
+
+const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show, answers}) => {
+  answers["hc/sheet-brief"] = ({section, page}) => !section ? brief() : {...brief(), data: {...brief().data, sections: undefined, section,
+    panel: card(section, [row(32, LINK.since + 90, "2ページ目の変化")], {page, pages: 2, total: 9})}};
+  const leave = async box => {
+    await button(box, "次のページ").onclick(); await settle();
+    const post = box.querySelector('[data-post="32"]');
+    assert.equal(post.getAttribute("aria-controls"), null, "it leaves the sheet instead of opening the chat's detail");
+    await post.onclick();
+  };
+  await leave(await show());
+  const [project, message, from] = opened[0];
+  assert.deepEqual([project, message, from.patient, from.room.project_id], [11, 32, 7, 11]);
+  const back = await show({open: false});
+  assert.match(content(back), /2ページ目の変化/);
+  assert.equal(document.activeElement, back.querySelector('[data-post="32"]'));
+  assert.equal(document.activeElement.scrollOptions.block, "center");
+  assert.equal((await show({open: false})).open, undefined, "the place is used once");
+  // Another room answers now: the page and the row of the old one do not come back.
+  await leave(await show());
+  const moved = {...LINK, project_id: 12};
+  answers["hc/sheet-brief"] = () => brief(moved, [card("changes", [row(51, LINK.since + 1, "新しい部屋の変化")], {pages: 2})]);
+  calls.length = 0;
+  const other = await show({project: 12, open: false});
+  assert.match(content(other), /新しい部屋の変化/);
+  assert.doesNotMatch(content(other), /2ページ目の変化|合成の変化/);
+  assert.equal(calls.filter(([kind]) => kind === "hc/sheet-brief").length, 1);
+  // A room that leaves the range while its rows are on screen takes them along instead of opening a post.
+  answers["hc/sheet-brief"] = () => brief();
+  const shown = await show(), post = shown.querySelector('[data-post="31"]'), count = opened.length;
+  Object.assign(hc, {scope: "mine", scopeResolved: {patients: [7], projects: []}});
+  await post.onclick();
+  assert.equal(opened.length, count);
+  assert.doesNotMatch(content(shown), /合成の変化|前からの依頼/);
+  // Nor does a place survive a change of range or a visit to another patient.
+  hc.scope = "all";
+  await (await show()).querySelector('[data-post="31"]').onclick();
+  hc.scopeResolved = {patients: [], projects: []};
+  assert.equal((await show({open: false})).open, undefined);
+  await (await show()).querySelector('[data-post="31"]').onclick();
+  run("previsitCheck")({patient_id: 8, name: "合成 太郎"}, null, null, () => true);
+  assert.equal(hc.previsitPlace, null);
+});
+
+const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const source = {prescription_id: 3, issued_on: "2026-01-15", institution: "合成A院", department: "", version: 1};
+  const sheet = {patient_id: 7, prescription_diff: {state: "first", items: [], evidence: [source], unchosen: null},
+    carryover: {state: "none", items: [], evidence: []}, expected_next: null};
+  const residual = (key, more = {}) => ({item_key: key, patient_id: 7, drug_name: `合成薬${key}`, quantity: key, unit: "錠", visit_date: "2026-01-10", ...more});
+  answers["hc/pharmacy/previsit-sheet"] = () => ({sheet});
+  answers["hc/pharmacy/expected-next"] = () => ({expected: null, correctable: []});
+  answers["hc/pharmacy/residuals"] = () => ({items: [1, 2, 3, 4, 5, 6].map(key => residual(key))
+    .concat(residual(7, {taken_at: "2026-01-11T10:00"}), residual(8, {recounted_on: "2026-01-12"})), more: false});
+  const box = await show({project: null}), text = content(box);
+  assert.match(text, /要確認・食い違い[\s\S]*処方を前回と比べられません[\s\S]*前回からの変化[\s\S]*処方と残薬[\s\S]*前回の処方がないため、まだ比較できません[\s\S]*前回の持越し[\s\S]*確定した訪問の記録がまだありません/);
+  assert.match(text, /対象6件・表示5件・残り1件/);
+  assert.doesNotMatch(text, /合成薬7|合成薬8|見込み日を直す/);
+  assert.equal(calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length, 1, "the parts share one read");
+  sheet.prescription_diff = {state: "ok", items: ["今回の処方に記載なし 合成薬B"], evidence: [source, {...source, prescription_id: 1}], unchosen: null};
+  const compared = content(await show());
+  assert.match(compared, /処方の違い　対象1件・表示1件・残り0件[\s\S]*今回の処方に記載なし 合成薬B/);
+  assert.doesNotMatch(compared, /処方を前回と比べられません|中止/);
+  answers["hc/pharmacy/previsit-sheet"] = () => ({sheet: {...sheet, patient_id: 8}});
+  const wrong = content(await show());
+  assert.match(wrong, /合成の変化[\s\S]*処方の違いを読み込めませんでした/);
+  assert.doesNotMatch(wrong, /合成薬B/);
+  // The counts cover every page, even when the first one has nothing left at hand.
+  const pages = [Array.from({length: 50}, (_, index) => residual(100 + index, {taken_at: "2026-01-11T10:00"})),
+    Array.from({length: 7}, (_, index) => residual(index + 1))];
+  const offsets = [];
+  answers["hc/pharmacy/residuals"] = ({offset}) => {
+    offsets.push(offset);
+    return {items: pages[offset ? 1 : 0], more: !offset};
+  };
+  const all = content(await show());
+  assert.deepEqual(offsets, [0, 50]);
+  assert.match(all, /対象7件・表示5件・残り2件/);
+  assert.doesNotMatch(all, /手元に残る薬の記録は見つかりません/);
+});
+
+// The place lasts for the room of the opened post and the way back, not for a later visit to the chart.
+const checkPrevisitPlaceEndsElsewhere = () => withCheck(async ({run, hc, answers, show}) => {
+  const names = ["showPatientsScreen", "loadPatients", "loadHcPatients", "renderScreenNav", "writeScreenHash"];
+  const stubs = Object.fromEntries(names.map(name => [name, sandbox[name]]));
+  const before = Object.fromEntries(["mode", "patientView", "patientSection", "infoProject", "calendarMonth", "chartOrigin", "notice", "page"]
+    .map(key => [key, hc[key]]));
+  const state = run("state"), {project, patients} = state, listKind = document.body.dataset.listKind;
+  const go = options => run("setScreen")("patients", options);
+  const leave = async () => {
+    await (await show()).querySelector('[data-post="31"]').onclick();
+    assert.equal(hc.previsitPlace.patient, 7);
+  };
+  try {
+    for (const name of names) sandbox[name] = async () => {};
+    hc.page = null;
+    await leave();
+    const {patient, valid} = hc.previsitPlace;
+    await go({view: "mcs", project: 11, linked: run("linkedRoom")(patient, LINK), openRoom: true});
+    await go({patient, fromPatient: true});
+    assert.ok(hc.previsitPlace && valid(), "the room of the post and the same patient keep the place");
+    for (const elsewhere of [{directory: true}, {patient: 8}, {view: "mcs", project: 12, openRoom: true}]) {
+      await leave();
+      await go(elsewhere);
+      await go({patient: 7});
+      assert.equal(hc.previsitPlace, null, JSON.stringify(elsewhere));
+    }
+  } finally {
+    Object.assign(sandbox, stubs);
+    Object.assign(hc, before);
+    Object.assign(state, {project, patients});
+    if (hc.mode) run("shell").setMode(hc.mode, hc.mode === "patients" ? hc.patientView : "");
+    if (listKind === undefined) delete document.body.dataset.listKind; else document.body.dataset.listKind = listKind;
+  }
+});
+
+module.exports = [
+  collected("previsit check order and counts", checkPrevisitOrder),
+  collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
+  collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
+  collected("previsit check return", checkPrevisitReturn),
+  collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
+  whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
+];

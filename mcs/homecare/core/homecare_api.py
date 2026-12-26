@@ -2979,6 +2979,9 @@ READS, WRITES, _WRITE_ROW_REFS, _DIRECT_OR_NO_PATIENT_WRITES, ERRORS = homecare_
 
 
 
+_SINCE_VISIT = ("visit_id", "visit_date", "kind", "start_time", "actual_start_time")
+
+
 def _sheet_channel(db, patient_id, rooms, recent, allowed):
     """Use only the verified rooms and count changes from the last visit that took place."""
     scope = {row["project_id"]: row for row in rooms}
@@ -2986,7 +2989,9 @@ def _sheet_channel(db, patient_id, rooms, recent, allowed):
     channel.pop("decision_projects", None)  # Historical IDs are only for the unlink confirmation.
     if project not in scope and not channel.get("on_hold"):
         return {"project_id": None, "patient_name": None, "since": None, "kind": None}
-    return {"project_id": project, "since": visits.started_at(recent[0]) if recent else None,
+    # The visit ``since`` counts from, so a reader can name it and say whether its time was recorded or only planned.
+    since_visit = {"since_visit": {key: recent[0][key] for key in _SINCE_VISIT}} if recent else {}
+    return {"project_id": project, "since": visits.started_at(recent[0]) if recent else None, **since_visit,
             **_link_shape(db, link), **channel}
 
 

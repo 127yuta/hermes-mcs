@@ -1085,7 +1085,7 @@ function patientScopeDenied(error) {
 function invalidatePatient() {
   closePrintSheet();
   hcViewReads.cancel();
-  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = hc.chartOrigin = null;
+  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = hc.chartOrigin = hc.previsitPlace = null;
   stopPatientReads();
   hc.patient = null; closeDetail(); markPatient(null);
   shell.heading("患者を確認できません");
@@ -1099,6 +1099,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   // Keep the selection within this patient's tabs, outside the URL and other charts.
   if (workTarget?.patient === patientId && workTarget.current()) current.workTarget = workTarget;
   if (patientId !== hc.patient) hc.chartOrigin = null;
+  keepPrevisitPlace(patientId);
   if (tab === "visits" && !section) {
     const origin = patientChartOrigin(patientId);
     const target = current.workTarget;
@@ -2719,6 +2720,7 @@ function setScreen(key, options = {}) {
     }
   }
   hc.chartOrigin = key === "patients" && options.chartOrigin?.screen === hc.mode ? options.chartOrigin : null;
+  keepPrevisitPlace(key === "patients" ? options.linked?.patient ?? options.patient : null);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   const previousPatient = hc.patient;
   const leavingChats = hc.mode === "chats" && key !== "chats";
@@ -2875,6 +2877,10 @@ function openMcs(projectId, linked = null) {
 function openPatient(patientId, {back, ...options} = {}) {
   if (back) options.chartOrigin = {...back, patientId, current: careScopeGuard()};
   return setScreen("patients", {...options, patient: patientId, fromPatient: true});
+}
+// The place in 訪問前の確認 lasts for one trip: the opened post's room and back to the same patient.
+function keepPrevisitPlace(patientId) {
+  if (hc.previsitPlace?.patient !== patientId) hc.previsitPlace = null;
 }
 function patientChartOrigin(patientId) {
   const origin = hc.chartOrigin;

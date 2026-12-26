@@ -263,7 +263,8 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
 def patient_context_list(db, project_id, section, *, cfg, since, now, role="", page=0, first_view=False,
                          intervention_history=False, intervention_cursor=None, measurement=None,
                          keep_message_id=False, since_label="前回の表示依頼", evidence=None, talk=None, care=None):
-    """``keep_message_id`` keeps each row's source post id for a reader that links rows to posts; chat cards drop it.
+    """``keep_message_id`` keeps each row's source post id and post time, and adds the counts of all rows (``total``)
+    and of this page (``shown``), for a reader that links rows to posts; chat cards carry none of them.
     ``since_label`` names what ``since`` is in the 前回から変わったこと header. ``evidence`` is this patient's
     ``patient_context_view.evidence`` already read on the same connection and snapshot, for a reader that
     projects several sections from one reading; without it each call reads its own. ``talk`` (the
@@ -397,6 +398,10 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
             return None
         return at.astimezone(JST) if at.tzinfo else at
 
+    def posted_ts(item):
+        at = posted_at(item)
+        return at and (at if at.tzinfo else at.replace(tzinfo=JST)).timestamp()
+
     def when(item):
         at = posted_at(item)
         return stamp(at) if at else (item.get("at") or "投稿日時未確認")
@@ -477,6 +482,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
             else:
                 rows.append({"group": item_group, "project_id": project_id, "message_id": item.get("message_id"),
                              "source_key": item.get("source_key"),
+                             **({"posted_at_ts": posted_ts(item)} if keep_message_id else {}),
                              **{key: item[key] for key in ("parent_message_id", "attachment_id", "page", "source_artifact_id") if key in item},
                              "quotes": quotes, "source": source, "date": date, "source_rest": rest,
                              **({"url": link} if link else {})})
@@ -770,5 +776,6 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                       else "解析が完了していないため、該当する記録の有無は未確認です"
                       if analysis_incomplete(ev) else "この範囲で該当する記録は見つかりません"),
             "page": page, "pages": pages,
+            **({"total": len(rows), "shown": len(shown)} if keep_message_id else {}),
             **({"intervention_next_cursor": view["interventions"]["next_cursor"]}
                if section == "previsit" and intervention_history else {})}

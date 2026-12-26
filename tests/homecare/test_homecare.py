@@ -1786,7 +1786,9 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
     assert sheet["recent_visits"][0]["visit_id"] == done["record"]["visit_id"]
     assert sheet["modules"]["pharmacy"]["prescriptions"][0]["lines"][0]["drug_name"] == "合成錠A"
     # 2026-11-01 with no start time: from the start of that day in Japan.
-    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800, "kind": "patient_room"}
+    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800, "kind": "patient_room",
+                            "since_visit": {"visit_id": done["record"]["visit_id"], "visit_date": "2026-11-01",
+                                            "kind": "pharmacy.home_visit", "start_time": None, "actual_start_time": None}}
     outside = homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
     assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None, "kind": None}
