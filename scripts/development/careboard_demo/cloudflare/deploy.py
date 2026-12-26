@@ -172,14 +172,16 @@ def _fetch(url):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay)
     request = urllib.request.Request(url, headers={"User-Agent": AGENT})
     try:
-        with opener.open(request, timeout=30) as reply:
-            answer = reply
-            body = reply.read(site_layout.LIMIT_BYTES + 1)
-    except urllib.error.HTTPError as problem:
-        answer, body = problem, b""
+        try:
+            reply = opener.open(request, timeout=30)
+        except urllib.error.HTTPError as problem:
+            reply = problem
+        with reply:
+            # The manual also verifies the deployed 404 page against the reviewed HTML.
+            body = reply.read(site_layout.LIMIT_BYTES + 1) if reply.status in (200, 404) else b""
+            return reply.status, {name.lower(): value for name, value in reply.headers.items()}, body
     except HTTPException:
         raise OSError("interrupted") from None
-    return answer.status, {name.lower(): value for name, value in answer.headers.items()}, body
 
 
 def _checkout():

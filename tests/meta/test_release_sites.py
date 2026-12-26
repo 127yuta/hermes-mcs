@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2]), *sys.path]):
@@ -92,7 +93,7 @@ class LaunchTest(unittest.TestCase):
         self.markers = {OLD: "cb-" + demo.site_layout.site_digest(self.legacy)[:16]}
         self.files = {OLD: {"version.json": data(self.legacy)}}
         self.clock, self.writes, self.checks, self.rehearsals = 0, [], [], []
-        self.fail = self.after = self.unavailable = None
+        self.failure_target = self.after = self.unavailable = None
         self.tools = demo.Tools(self.api, self.fetch, self.wrangler, self.node,
                                 lambda site: (site / "index.html").read_bytes() == TAG.encode() and not (site / "worker.js").exists(),
                                 lambda: (COMMIT, INPUTS), lambda: self.clock, self.sleep)
@@ -127,7 +128,7 @@ class LaunchTest(unittest.TestCase):
 
     def node(self, script, *args):
         self.checks.append(script)
-        return int(self.fail == "browser" and script == "smoke.mjs")
+        return int(self.failure_target == "browser" and script == "smoke.mjs")
 
     def wrangler(self, folder, *args, dry_run=False):
         worker = json.loads((folder / "wrangler.jsonc").read_bytes())["name"]
@@ -146,7 +147,7 @@ class LaunchTest(unittest.TestCase):
             self.rehearsals.append(worker)
             return demo.Reply(0, [])
         self.writes.append(worker)
-        if self.fail == worker:
+        if self.failure_target == worker:
             return demo.Reply(None, [])
         self.markers[worker] = args[args.index("--tag") + 1]
         site = folder / "site"
@@ -279,11 +280,11 @@ class LaunchTest(unittest.TestCase):
 
     def test_a_failed_browser_check_holds_back_the_manual_then_resumes_without_redeploying(self):
         self.step("prepare")
-        self.fail = "browser"
+        self.failure_target = "browser"
         with self.assertRaisesRegex(demo.Stop, "smoke"):
             self.step("publish")
         self.assertEqual(self.writes, [NEW])
-        self.fail = None
+        self.failure_target = None
         self.step("publish")
         self.assertEqual(self.writes, [NEW, BOOK])
 
@@ -310,10 +311,10 @@ class LaunchTest(unittest.TestCase):
 
     def test_a_timeout_cannot_be_replayed_just_because_a_check_found_no_version(self):
         self.step("prepare")
-        self.fail = BOOK
+        self.failure_target = BOOK
         with self.assertRaisesRegex(demo.Stop, "first_delivery"):
             self.step("publish")
-        self.fail = None
+        self.failure_target = None
         with self.assertRaisesRegex(manual.Refused, "unresolved"):
             self.step("publish")
         self.assertEqual(self.writes, [NEW, BOOK])
@@ -349,6 +350,18 @@ class LaunchTest(unittest.TestCase):
         with self.assertRaisesRegex(manual.Refused, "manual content"):
             self.step("check")
         self.assertEqual(self.writes, [NEW, BOOK])
+
+    def test_real_fetch_preserves_the_bounded_body_of_the_manual_not_found_page(self):
+        url = launch._url(BOOK) + "not-a-manual-page/"
+        page = b"<p>404</p>"
+        with patch.object(demo.urllib.request, "build_opener") as factory, patch.object(demo.site_layout, "LIMIT_BYTES", len(page)):
+            for body in (page, page + b"extra bytes"):
+                stream = BytesIO(body)
+                factory.return_value.open.side_effect = HTTPError(url, 404, "Not Found", {"Content-Type": "text/html"}, stream)
+                status, headers, content = demo.real_tools().fetch(url)
+                self.assertEqual((status, headers["content-type"], content), (404, "text/html", body[:len(page) + 1]))
+                self.assertTrue(stream.closed)
+        self.assertFalse(self.writes)
 
     def test_first_delivery_also_rechecks_the_archive_and_each_past_change_page(self):
         self.step("prepare")

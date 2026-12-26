@@ -15,6 +15,7 @@
     "scripts/development/manual_site/",
     "scripts/development/release_sites.py",
     "scripts/development/release_site_bundle.py",
+    "scripts/development/careboard_demo/cloudflare/deploy.py",
     "ci/published_release.py",
     "ci/pr_branch_sync.py",
     ".github/workflows/careboard-demo.yml",
