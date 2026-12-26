@@ -139,7 +139,7 @@ const outstandingOriginOf = visit => outstandingOrigin?.visit === visit.visit_id
 function outstandingReturn(visit) {
   const origin = outstandingOriginOf(visit);
   if (!origin) return null;
-  return el("button", "未集金の一覧に戻る", "text-button", {type: "button", onclick: async () => {
+  return el("button", (origin.task === "work" ? "訪問業務" : "未集金") + "の一覧に戻る", "text-button", {type: "button", onclick: async () => {
     outstandingResume = origin;
     // Keeping an unsaved entry cancels the move, and with it the wish to reopen the list.
     if (await setScreen("visits", {date: origin.date}) === false) outstandingResume = null;
@@ -387,7 +387,17 @@ function outstandingVisitTasks(date) {
     results.replaceChildren();
     if (!current()) return;
     describe();
-    if (task.value === "work") return outstandingWork(results, date, staff, current, load);
+    // Back from a visit opened here, the list's own heading takes focus once.
+    const landed = () => {
+      if (!resume || !current()) return;
+      resume = null;
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: "center"});
+    };
+    if (task.value === "work") {
+      await outstandingWork(results, date, staff, current, load);
+      return landed();
+    }
     const params = scopeParams({through: date, staff, task: task.value, method: task.value === "collection" ? method.value : ""});
     const page = async offset => {
       const data = await api("hc/pharmacy/outstanding-visits", {...params, offset});
@@ -405,11 +415,7 @@ function outstandingVisitTasks(date) {
     } catch (error) {
       if (current()) results.replaceChildren(readProblem("未完了の用件を取得できませんでした。", error, load));
     }
-    if (resume && current()) {
-      resume = null;
-      heading.focus({preventScroll: true});
-      heading.scrollIntoView({block: "center"});
-    }
+    landed();
   };
   payment.hidden = task.value !== "collection";
   task.onchange = () => {payment.hidden = task.value !== "collection"; load();};
@@ -451,7 +457,7 @@ async function outstandingWork(results, through, staff, current, reload) {
     await reload();
     if (results.isConnected) results.focus();
   };
-  const work = el("div"), missing = el("div");
+  const work = el("div"), missing = el("div", null, "unrecorded-visits");
   results.tabIndex = -1;
   results.replaceChildren(work, missing);
   work.append(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
@@ -489,7 +495,7 @@ function unrecordedVisitRow(row, origin) {
   return el("li", null, "outstanding-visit",
     el("small", visitWhen(row) + "　" + kindLabel(row.kind) + "　" + (row.staff_name || "担当未定")),
     el("button", visitIdentity(row), "text-button", {type: "button", onclick: () => openVisitTasks(row, origin)}),
-    el("span", row.missing.map(visitWorkKind).join("・") + " 確定の記録なし"));
+    el("div", row.missing.map(visitWorkKind).join("・") + " 確定の記録なし"));
 }
 
 function visitWorkRow(row, current, reload) {

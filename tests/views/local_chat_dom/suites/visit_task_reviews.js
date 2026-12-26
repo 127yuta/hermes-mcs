@@ -148,6 +148,18 @@ async function checkOutstandingVisitList() {
     broken = true;
     task.onchange(); await settle();
     assert.match(content(box), /合成の入力[\s\S]*薬歴・報告書の記録を確認できない訪問を取得できませんでした/, "one failed list leaves the other");
+    // A visit without records leads back to this same list, by its own name.
+    broken = false;
+    task.onchange(); await settle();
+    button(box, run("visitIdentity")(visit)).onclick();
+    const workBack = run("outstandingReturn")({...visit, visit_id: 33});
+    assert.equal(workBack.textContent, "訪問業務の一覧に戻る");
+    await workBack.onclick();
+    const workAgain = run("outstandingVisitTasks")("2026-12-21");
+    workAgain.pick("all", "全員");
+    await workAgain.box.ontoggle();
+    assert.equal(workAgain.box.querySelectorAll("select")[0].value, "work");
+    assert.equal(document.activeElement, workAgain.box.querySelector("summary"));
     sandbox.api = payments;
     task.value = "collection"; task.onchange(); await settle();
     // Open one visit, then come back to the same list with the same filters.

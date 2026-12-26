@@ -985,6 +985,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .outstanding-visits summary.button { white-space: normal; min-height: var(--size-44); }
 .outstanding-visit button { min-height: var(--size-44); text-align: left; }
 .outstanding-visit small { color: var(--ink-2); }
+.unrecorded-visits > .read-problem { margin-top: var(--space-10); }
 .care-records .outstanding-visit .visit-marks { margin-block: var(--space-2); }
 .work-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
