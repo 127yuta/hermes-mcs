@@ -63,11 +63,19 @@ async function checkVisitRun() {
     const form = box.querySelector("form");
     form.refreshActor();
     assert.equal(form.hidden, false);
+    // Submit the same valid visit twice so missing input cannot mask a missing permission check.
+    const sequence = [];
+    sandbox.reviewAction = async () => {sequence.push("review"); return true;};
+    sandbox.hcPost = async (op, body) => {sequence.push(op); sent = body; throw new Error("合成の失敗");};
+    form.querySelector('[name="staff_id"]').value = "1";
+    form.querySelector('[name="actual_start_time"]').value = "09:30";
+    updated({visit_id: 5, version: 4, visit_tasks: {}});
     hc.meta.write_level = "clinical_draft";
     form.refreshActor();
     assert.equal(form.hidden, true);
+    assert.equal(form.querySelector('[name="staff_id"]').value, "1");
     await form.onsubmit({preventDefault() {}});
-    assert.equal(sent, undefined);
+    assert.deepEqual(sequence, [], "draft access must reach neither review nor submission");
     assert.equal(run("canChangeDoneVisit('other')"), true);
     hc.meta.write_level = "read_only";
     assert.equal(run("canChangeDoneVisit('other')"), false);
@@ -77,12 +85,9 @@ async function checkVisitRun() {
     assert.equal(run("canChangeDoneVisit('care')"), false);
     hc.meta.write_level = "clinical_confirm";
     form.refreshActor();
-    form.querySelector('[name="staff_id"]').value = "1";
-    form.querySelector('[name="actual_start_time"]').value = "09:30";
-    updated({visit_id: 5, version: 4, visit_tasks: {}});
-    sandbox.reviewAction = async () => true;
-    sandbox.hcPost = async (op, body) => {sent = body; throw new Error("合成の失敗");};
     await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(sequence, ["review", "visit.update"]);
+    assert.deepEqual([sent.id, sent.values.staff_id, sent.values.status], [5, 1, "done"]);
     assert.equal(sent.expected_version, 4);
     assert.equal(sent.values.actual_start_time, "09:30");
     assert.equal(form.querySelector('[name="actual_start_time"]').value, "09:30");
