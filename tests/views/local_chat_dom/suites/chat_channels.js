@@ -374,7 +374,7 @@ async function checkChatFlowFromFacilityRounds() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, opsPost: sandbox.opsPost, actor: run("hc.actor"),
-    readOnly: run("hc.readOnly"), resident: run("hc.resident")};
+    readOnly: run("hc.readOnly"), resident: run("hc.resident"), scopeResolved: run("hc.scopeResolved")};
   const date = run("siteToday()");
   const visit = (id, patient, name, room) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: null,
     staff_id: 7, staff_name: "合成 職員7", status: "planned", kind: null, visit_date: date, round_id: 1, room_label: room});
@@ -495,7 +495,8 @@ async function checkChatFlowFromFacilityRounds() {
     sandbox.api = saved.api;
     sandbox.hcPost = saved.hcPost;
     sandbox.opsPost = saved.opsPost;
-    run(`closeChatFlow({restore: false}); chatFlow = null; chatFlowEnded = null; chatPeopleCache = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}; hc.scope = "all"; hc.scopeResolved = null`);
+    run(`closeChatFlow({restore: false}); chatFlow = null; chatFlowEnded = null; chatPeopleCache = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}; hc.scope = "all"`);
+    run("hc").scopeResolved = saved.scopeResolved;
     sandbox.location.hash = "";
     await run('setScreen("patients", {view: "mcs"})');
   }
