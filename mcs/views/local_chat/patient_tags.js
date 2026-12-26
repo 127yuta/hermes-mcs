@@ -12,12 +12,17 @@ const validPatientTags = (data, patientId) => data?.patient_id === patientId && 
 function patientTagEditor(patientId, saved, current) {
   const editor = el("div");
   const active = () => current() && editor.isConnected;
+  // Reading again removes the control that was pressed. Focus moves to the new choices, or to the next retry.
+  async function reload() {
+    await load();
+    if (active() && document.activeElement === document.body) editor.querySelector("input, button")?.focus();
+  }
   async function load() {
     editor.replaceChildren(el("p", "タグを読み込んでいます…", "hc-quiet is-loading", {role: "status"}));
     const data = await api("hc/patient-tags", {patient: patientId}).catch(() => null);
     if (!active()) return;
     if (!validPatientTags(data, patientId)) {
-      editor.replaceChildren(readProblem("タグを読み込めませんでした。", null, load));
+      editor.replaceChildren(readProblem("タグを読み込めませんでした。", null, reload));
       return;
     }
     editor.replaceChildren(form(data));
@@ -33,7 +38,7 @@ function patientTagEditor(patientId, saved, current) {
     const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
     const save = el("button", "保存", "button button-primary", {type: "submit"});
     const node = el("form", null, "hc-form", set, save, message), reset = guardForm(node, "タグ");
-    const tell = text => {message.textContent = text; message.focus();};
+    const tell = text => {delete message.dataset.tone; message.textContent = text; message.focus();};
     node.onsubmit = async event => {
       event.preventDefault();
       if (save.disabled) return;
@@ -41,6 +46,7 @@ function patientTagEditor(patientId, saved, current) {
       if (chosen.length > data.limit) return tell(`タグは${data.limit}個までです。`);
       save.disabled = true; set.inert = true;
       node.setAttribute("aria-busy", "true");
+      message.dataset.tone = "draft";
       message.textContent = "保存しています…";
       let record;
       try {
@@ -52,7 +58,7 @@ function patientTagEditor(patientId, saved, current) {
         // The choices may be out of date or already stored. Only a fresh read can be saved again.
         if (["version_conflict", "outcome_unknown"].includes(error.code)) {
           message.append(el("button", "タグを読み直す", "text-button",
-            {type: "button", onclick: () => leaveEditors(node, load, {reloading: true}).catch(fail)}));
+            {type: "button", onclick: () => leaveEditors(node, reload, {reloading: true}).catch(fail)}));
         } else {save.disabled = false; set.inert = false;}
         return;
       }
@@ -74,7 +80,7 @@ function carePeriod(patient) {
 }
 function patientTagCard(patient, current) {
   if (!Array.isArray(patient.tags)) return null;
-  const marks = el("div");
+  const marks = el("div", null, "patient-tag-marks");
   const draw = tags => marks.replaceChildren(tagChips(tags) || chip("タグ未登録", "muted"));
   draw(patient.tags);
   const period = carePeriod(patient);
@@ -106,8 +112,9 @@ function visitTagLine(visit, current) {
 // The office's list. Everyone reads it; only an administrator adds, renames or stops a tag.
 function officeTagCard(current, editable) {
   const body = el("div", null, "hc-section-body");
+  const changers = new Map();
   let turn = 0;
-  const add = editable ? sectionAdder("＋ タグを追加", saved => tagForm(null, saved), () => load()) : null;
+  const add = editable ? sectionAdder("＋ タグを追加", saved => tagForm(null, saved), () => reloadFor()) : null;
   const box = card("患者のタグ", [
     el("p", "短い印です。患者ごとの事情は備考や注意事項に書いてください。", "hc-quiet"),
     ...(add ? [add.area] : []), body], {wide: true, actions: add ? [add.button] : []});
@@ -126,10 +133,17 @@ function officeTagCard(current, editable) {
     const item = el("li", null, "", el("span", null, "chips", chip(tag.name), tag.active ? null : chip("無効", "muted"),
       el("span", `${TAG_CATEGORIES[tag.category] || "その他"}・${TAG_VISIBILITIES[tag.visibility] || "出す範囲不明"}`, "hc-quiet")));
     if (!editable) return item;
-    const edit = sectionAdder("変更", saved => tagForm(tag, saved), () => load());
+    const edit = sectionAdder("変更", saved => tagForm(tag, saved), () => reloadFor(tag.tag_id));
     edit.button.setAttribute("aria-label", `変更　${tag.name}`);
+    changers.set(tag.tag_id, edit.button);
     item.append(edit.button, edit.area);
     return item;
+  }
+  // A save removes the form that was used. Focus returns to the button that opened it.
+  async function reloadFor(tagId = null) {
+    await load();
+    const at = document.activeElement, opener = tagId === null ? add.button : changers.get(tagId);
+    if (opener?.isConnected && (at === document.body || add.area.contains(at))) opener.focus();
   }
   async function load() {
     const seq = ++turn, data = await api("hc/tags").catch(() => null);

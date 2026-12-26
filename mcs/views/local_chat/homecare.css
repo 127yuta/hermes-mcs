@@ -837,19 +837,27 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sheet-overview > .sheet-loading { display: grid; align-content: center; gap: var(--space-10); min-height: 6.5rem; }
 .sheet-loading .skel-line { max-width: 26rem; }
 .sheet-loading .skel-line-short { max-width: 18rem; }
+/* Fill the last row whether the overview has two, three or four columns. */
 @container sheet-overview (min-width: 866px) {
+  .sheet-overview > .sheet-loading:nth-child(2) { grid-column: span 2; }
+}
+@container sheet-overview (min-width: 866px) and (max-width: 1154px) {
+  .sheet-overview > .card:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
+}
+@container sheet-overview (min-width: 1155px) {
   .sheet-overview > .sheet-loading { grid-column: span 2; }
 }
 .sheet-overview .card-actions { align-items: center; gap: var(--space-2); }
 .sheet-overview .text-button { min-height: var(--size-36); padding: 3px 5px; }
 .sheet-overview :is(.hc-quiet, .kv) { margin-block: 0; }
 .sheet-overview > .card > .kv { gap: 3px var(--space-8); grid-template-columns: minmax(4rem, max-content) minmax(0, 1fr); }
+.sheet-overview .patient-tag-marks ~ * { margin-top: var(--space-6); }
 @container sheet-card (max-width: 16rem) {
   .sheet-overview > .card > .kv { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .sheet-overview > .card > .kv dt { margin-top: var(--space-6); }
 }
 @container sheet-overview (min-width: 577px) and (max-width: 865px) {
-  .sheet-overview > .card:last-child { grid-column: 1 / -1; }
+  .sheet-overview > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 .sheet-related, .sheet-tools {
   display: grid; align-items: start; min-width: 0; gap: var(--space-8); grid-template-columns: minmax(0, 1fr);
