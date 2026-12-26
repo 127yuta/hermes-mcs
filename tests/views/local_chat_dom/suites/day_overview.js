@@ -27,7 +27,7 @@ async function checkTodayVisitLine() {
   let schedule = {visits: [visit(1, "23:59"), visit(2, "23:58")], events: []};
   try {
     Object.assign(home, {enabled: true, actor: 1, scope: "mine", scopeResolved: {patients: [1], projects: []}, todayKind: "", user: null,
-      resident: false, todayPlaces: new Map()});
+      resident: false, todayPlaces: new Map(), meta: {...home.meta, visit_kinds: {}, modules: []}});
     run("Date.now = () => Date.UTC(2026, 5, 16, 2, 0)");
     sandbox.setScreen = (key, options) => {moves.push([key, options.date]); targets.push(options.todayTarget);};
     sandbox.api = async (kind, params) => {
@@ -46,7 +46,7 @@ async function checkTodayVisitLine() {
     assert.match(content(shortcut), /今日の訪問 残り 1件\s+次は 23:59\s+合成 患者1さん/, "only the current scope is counted");
     assert.doesNotMatch(content(line()), /患者2/);
     assert.deepEqual(reads.filter(([kind]) => kind === "hc/schedule"), [["hc/schedule", run("siteToday()")]], "one read for the day");
-    assert.deepEqual(days, [{date: "2026-06-16", view: "overview", scope: "mine", actor: 1}]);
+    assert.deepEqual(days, [{date: "2026-06-16", view: "board", scope: "mine", actor: 1}]);
     line().querySelector("button").onclick();
     assert.deepEqual(moves, [["visits", run("siteToday()")]]);
     assert.equal(targets[0].next.visit_id, 1);
@@ -102,7 +102,7 @@ async function checkTodayOperator() {
     sandbox.AbortController = AbortController;
     run("Date.now = () => Date.UTC(2026, 5, 16, 0)");
     Object.assign(home, {enabled: true, mode: "today", actor: null, scope: "all", scopeResolved: null,
-      todayKind: "", user: null, resident: false, todayPlaces: new Map()});
+      todayKind: "", user: null, resident: false, todayPlaces: new Map(), meta: {...home.meta, visit_kinds: {}, modules: []}});
     sandbox.api = async (kind, params, {signal} = {}) => {
       if (kind === "hc/schedule") return new Promise(resolve => schedules.push({resolve, signal}));
       if (kind !== "followups") return {items: [], acked_items: [], counts: {}};
