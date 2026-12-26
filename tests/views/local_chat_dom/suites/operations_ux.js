@@ -10,7 +10,8 @@ const {direct} = require("../registry");
 // Daily screens: patients are named by name (an ID only tells two same-named patients apart), unfinished reads say so,
 // notices needing action are not buried, the list's place survives a return, and one name per recorded state.
 async function checkDailyWorkUx() {
-  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api;
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api,
+    previousOpen = sandbox.openLinkedMessage;
   residentSession();
   run('hc.enabled = true; hc.todayKind = ""; hc.actor = 1; hc.scope = "all"; hc.todayPlaces = new Map()');
   const item = id => ({item_id: id.repeat(32), kind: "task", project_id: 1, message_id: 100, patient_name: "合成 花子",
@@ -221,7 +222,7 @@ async function checkDailyWorkUx() {
       ["確認済み", "担当あり", "まとめへ移動済み", "MCSの外で対応済み", "未確認"]);
   } finally {
     sandbox.api = previousApi;
-    delete sandbox.openLinkedMessage;
+    sandbox.openLinkedMessage = previousOpen;
     run('hc.resident = false; hc.user = null; hc.enabled = false; hc.actor = null; hc.todayPlaces = new Map()');
   }
   // The day's staff filter starts on the operator when they have something that day, and a choice carries to the next day.

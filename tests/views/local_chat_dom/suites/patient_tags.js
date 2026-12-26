@@ -114,7 +114,7 @@ async function checkRefusedSave() {
     await button(form, "タグを読み直す").onclick(); await settle();
     assert.equal(document.activeElement, box.querySelector("input"), "the focus continues at the new choices");
     assert.equal(h.asked.length, 3);
-    assert.equal(button(box, "保存").disabled, false);
+    assert.ok(!button(box, "保存").disabled);
   });
 }
 

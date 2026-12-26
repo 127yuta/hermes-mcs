@@ -784,6 +784,7 @@ async function checkVisitPlanFromDirectory() {
   const replies = require("../../../fixtures/urgent_plan_replies.json");
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home);
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost}, focused = document.activeElement, submitted = [], asked = [];
+  const plain = value => JSON.parse(JSON.stringify(value));
   const {proposal} = replies.preview, input = value => ({value, validity: {valid: true}}), form = new Element("form");
   const [target] = proposal.items;
   let answer = replies.preview;
@@ -793,7 +794,7 @@ async function checkVisitPlanFromDirectory() {
       assert.equal(kind, "hc/patients"); assert.equal(params.directory, "1");
       return replies.directory;
     };
-    sandbox.hcPost = async (op, body) => {asked.push([op, body.patient_ids]); return answer;};
+    sandbox.hcPost = async (op, body) => {asked.push([op, plain(body.patient_ids)]); return answer;};
     const {box} = run("visitPlanner")({day: input(proposal.day), time: input("09:00"), kind: input(proposal.kind),
       minutes: input(String(proposal.visit_minutes)), save: {submit: decision => submitted.push(decision)}, form,
       current: () => true, reload() {}});
@@ -807,7 +808,7 @@ async function checkVisitPlanFromDirectory() {
     assert.deepEqual(asked, [["visit-proposal.preview", ids]]);
     assert.doesNotMatch(content(result), /情報が変わりました/);
     button(result, "登録内容を確認").click();
-    assert.deepEqual(submitted.map(({op, body}) => [op, body.proposal]), [["visit-proposal.confirm", proposal]]);
+    assert.deepEqual(submitted.map(({op, body}) => [op, plain(body.proposal)]), [["visit-proposal.confirm", proposal]]);
     // Someone else changed the patient after the list was read.
     const patients = {...proposal.versions.patients, [target.patient_id]: proposal.versions.patients[target.patient_id] + 1};
     answer = {proposal: {...proposal, versions: {...proposal.versions, patients}}};
