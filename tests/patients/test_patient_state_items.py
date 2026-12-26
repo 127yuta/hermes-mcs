@@ -42,6 +42,10 @@ def _by_post(rows):
     "長女より、先週の記録では食事は半量だったとのこと。",
     "本日、長女より先週の記録では食事は半量と報告あり。",
     "先週の記録を本日引用: 食事は半量。",
+    # The day it was passed on comes after the time it is about.
+    "先週の記録では食事は半量だったと本日長女より連絡あり。",
+    "先週の看護記録では食事は半量だったとのこと、本日長女より電話あり。",
+    "先週の記録では食事は半量だったと昨日長女より連絡あり。",
 ])
 def test_a_family_quote_of_last_week_never_becomes_the_latest_state(quoted):
     rows = _by_post(_rows(_fact(1, "nutrition", quoted), _fact(2, "nutrition", "本日、食事は全量摂取。"),
@@ -50,6 +54,70 @@ def test_a_family_quote_of_last_week_never_becomes_the_latest_state(quoted):
     assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == ("time_unknown", None, "先週")
     assert rows[1]["source_kind"] == "quoted" and rows[1]["profession"] == "家族"
     assert rows[1]["recorded_at"] == T0   # when it was recorded stays apart from when it was observed
+
+
+@pytest.mark.parametrize("told", [
+    "長女より、先週は半量だったと本日電話あり。",
+    "先週は半量だったと本日の訪問時に長女より聞く。",
+    "先週は半量だったと長女が本日話された。",
+    "先週は半量だったと本日聴取。",
+    "本日電話あり。先週は半量だったとのこと。",
+])
+def test_the_day_of_a_phone_call_is_not_the_day_it_describes(told):
+    rows = _by_post(_rows(_fact(1, "nutrition", told, reported="family"), _fact(2, "nutrition", "本日、食事は全量摂取。")))
+    assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == ("time_unknown", None, "先週")
+    assert rows[1]["source_kind"] == "hearsay"
+    assert (rows[2]["state"], rows[2]["observed_day"]) == ("latest", "2026-10-15")
+
+
+def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
+    body = "先週は食事は半量だったと本日長女より連絡あり。"
+    row, = _rows(_fact(1, "nutrition", "食事は半量だった", body=body), bodies={1: body})
+    assert (row["state"], row["observed_day"], row["observed_text"]) == ("time_unknown", None, "先週")
+
+
+@pytest.mark.parametrize("category,text", [
+    ("excretion", "本日、排便が3日ないと報告あり。"),
+    ("excretion", "本日、2日ぶりに排便ありと報告。"),
+    ("excretion", "本日、2日の便秘と記録に記載。"),
+    ("medication_management", "本日、残薬は5日分と記録。"),
+    ("medication_management", "本日、薬は14日分処方と報告あり。"),
+    ("medication_management", "本日、前回処方分の残薬が5錠。"),
+    ("nutrition", "本日、食事は1/2量摂取と記載あり。"),
+    ("nutrition", "本日、昼食は3/4摂取との記録。"),
+    ("nutrition", "本日の食事は1/2。"),
+    ("nutrition", "本日、食事は全量。10日の報告書を参照。"),
+    ("nutrition", "本日も食事は全量で前回同様。"),
+    ("nutrition", "本日、食事は前回と同じく全量。"),
+    ("nutrition", "本日の食事は前回通り全量。"),
+    ("nutrition", "本日、先週と変わらず食事は全量。"),
+    ("nutrition", "本日、食事は前回の記録と比べ増加。"),
+    # Content after the call, or a statement of its own, is today's.
+    ("nutrition", "先週は半量だったが本日電話で確認すると全量とのこと。"),
+    ("nutrition", "先週は半量、本日確認したところ全量。"),
+    ("nutrition", "先週は半量だったが本日は全量と報告あり。"),
+])
+def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, text):
+    today = _fact(2, category, text)
+    for bodies in ({2: text}, {}):   # an attachment has no post body
+        row, = _rows(today, bodies=bodies)
+        assert (row["state"], row["observed_day"], row["observed_text"]) == ("latest", "2026-10-15", None)
+        assert row["source_kind"] != "quoted"
+    # Beside a record of three days ago it keeps its day, and the older one is not the last report.
+    rows = _by_post(_rows(_fact(1, category, "本日、変わりなし。", day=-3), today))
+    assert rows[2]["observed_day"] == "2026-10-15" and rows[1]["state"] != "latest"
+
+
+@pytest.mark.parametrize("text,cue", [
+    ("10/5付の報告では食事は半量。", "10/5付"),
+    ("3/4の記録では食事は半量。", "3/4"),
+    ("5日の訪問看護の記録に食事は半量とあり。", "5日"),
+    ("以前の記録では食事は半量だったと本日連絡あり。", "以前"),
+])
+def test_the_written_day_of_a_cited_record_is_still_an_earlier_time(text, cue):
+    row, = _rows(_fact(1, "nutrition", text))
+    assert (row["state"], row["observed_day"], row["observed_text"]) == ("time_unknown", None, cue)
+    assert row["source_kind"] == "quoted"
 
 
 def test_the_record_a_quote_comes_from_is_read_from_its_own_sentence():
@@ -226,6 +294,16 @@ def test_without_a_published_reading_the_source_records_are_listed(ledger_db, mo
     assert {row["message_id"] for row in panel["states"]} == {1, 2}
     assert all(row["state"] is None and row["state_label"] is None for row in panel["states"])
     assert "観察 日付不明" not in panel["states"][0]["source"]   # not read is not an unknown date
+    assert panel["head"][0].startswith("状態のまとめを表示できない")
+
+
+def test_a_reading_that_cannot_be_projected_falls_back_to_the_source_records(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    broken = {**ev, "context_facts": [{k: v for k, v in fact.items() if k != "id"} for fact in ev["context_facts"]]}
+    panel = _panel(ledger_db, evidence=broken)
+    assert {row["message_id"] for row in panel["states"]} == {1, 2}
+    assert all(row["state"] is None for row in panel["states"])
     assert panel["head"][0].startswith("状態のまとめを表示できない")
 
 

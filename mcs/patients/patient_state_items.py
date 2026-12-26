@@ -33,13 +33,37 @@ EXPECTED = tuple(key for key in ITEMS if key != "unknown_wish")
 STATES = ("conflicting", "ongoing", "latest", "ended", "unconfirmed", "time_unknown", "plan", "history")
 _DATE_KEYS = frozenset({"measured_on", "observed_on", "onset", "last_confirmed_on", "valid_period", "due_text"})
 
-_DAY = r"(?:[0-9０-９]{1,2}[/／月][0-9０-９]{1,2}日?|[0-9０-９]{1,2}日)付?"
-_RECORD = r"の?[^。、\s]{0,8}?(?:記録|記載|報告書?|申し送り|日誌|ノート)"
 _EARLIER = r"先々週|先週|先々月|先月|前々回|前回"
-_QUOTED_RECORD = re.compile(rf"(?:{_EARLIER}|{_DAY}|以前|過去)の{_RECORD}")
-# 「先週から」 is a continuation and 「前回より」「前回と比べ」 a comparison: neither dates the report.
-_PAST = re.compile(rf"(?:{_EARLIER})(?!から|より|比|と(?:比|同)|の[^、。\s]{{0,8}}(?:より|と(?:比|同)))|{_DAY}(?={_RECORD})")
-_NOW = re.compile(r"(?:本日|今日|今朝|現在)(?!(?:に|、|\s)*(?:引用|転記|確認|共有|報告))")
+_NUM = r"[0-9０-９]"
+# 「前回同様」「先週と変わらず」「前回処方分」 and 「1/2量」 name no time at all; both this view and the shared
+# projection would read them as one, so they are masked before either looks for a time.
+_NOT_A_TIME = re.compile(
+    rf"(?:{_EARLIER})と?同じく?|(?:{_EARLIER})(?=(?:の[^、。\s]{{0,8}}?)?(?:と(?:比|同|変わ|変化)|に(?:比|続|引)|同様|同じ|並み|通り|どおり"
+    r"|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下|高|軽))|の?(?:処方|受診|訪問)[^、。\s]{0,2}(?:分|薬|後|以降))"
+    rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2２]|[12１２][/／][3３]|[13１３][/／][4４]|[1-4１-４][/／][5５])(?!{_NUM}|[/／日])"
+    r"(?:(?=の?(?:量|程度|ほど|くらい|ぐらい|以上|以下|摂取|錠|包))|(?<=[食事量菜]は...)(?=[。、）\s]|$))")
+# A day dates a record only when it is written as that record's own day (「5日の記録では」「10/5付の報告に」),
+# never as an amount or a duration near the word 記録 (「3日ないと報告」「5日分と記録」).
+_MONTH_DAY = rf"(?:[0０]?[1-9１-９]|[1１][0-2０-２])[/／月](?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日?"
+_DAY = rf"(?<![0-9０-９/／.．月年\-])(?:{_MONTH_DAY}|(?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日)(?!{_NUM})"
+_RECORD = r"(?:記録|記載|報告書?|申し送り|日誌|ノート)"
+_CITED = (r"(?:で(?!き)|に(?!比|同|続|準|記入|添付)|によ|(?:より|から)(?:引用|転記|抜粋)|上|[:：「『]"
+          r"|を(?:本日|今日|\s)*(?:引用|転記|確認|共有|報告))")
+_QUOTED_RECORD = re.compile(rf"(?:(?:{_EARLIER}|以前|過去)の|{_DAY}(?:付の?|の))[一-龯ァ-ヶー]{{0,8}}の?{_RECORD}{_CITED}")
+# 「先週から」 is a continuation and 「前回より」 a comparison: neither dates the report.
+_PAST = re.compile(rf"(?:{_EARLIER})(?!から|より|比)")
+_CITED_TIME = re.compile(rf"{_EARLIER}|以前|過去|{_DAY}付?")
+_NOW = re.compile(r"本日|今日|今朝|現在|昨日|明日")
+_TELL = r"電話|TEL|メール|FAX|連絡|聴取|聞|伺|話|報告|情報|相談"
+_PASS_ON = r"引用|転記|確認|共有"
+_TELLER = rf"[ごお]?(?:{FAMILY_PERSON}|[一-龯ァ-ヶーの]{{1,12}})(?:さん|様)?(?:より|から|が|は|に)[、\s]*"
+# The day someone passed the words on is not the day they describe: 「…だったと本日電話あり」,
+# 「…とのこと、本日長女より連絡あり」 (nothing but the telling follows), 「…の記録を本日引用」.
+_TOLD = re.compile(rf"(?:(?<![日週月回朝在])と|って|旨|とのこと)[、\s]*(?:{_TELLER})?(?P<now>{_NOW.pattern})(?!は|も)"
+                   rf"[^。、と]{{0,20}}?(?:(?P<tell>{_TELL})|{_PASS_ON})")
+_ONLY_TOLD = re.compile(rf"(?:に|は|の|、|\s)*(?:{_TELLER})?(?=[^。]*(?:{_TELL}|{_PASS_ON}))"
+                        rf"(?:{_TELL}|{_PASS_ON}|訪問|来局|来所|受診|面談|時|際|提供|受け|頂|取|とのこと|こと|くださ|いただ"
+                        r"|あり|ある|あっ|まし|ます|され|[いうえおきくけしすせたてでにをがのっだりる、\s（）()」』:：])*$")
 _SENTENCE_END = "。！？!?\n"
 _PATIENT_SAID = re.compile(r"(?:ご本人|本人|患者(?:さん|様)?|利用者(?:さん|様)?)(?:より|から|は|が)?[^。\n]{0,40}?"
                            r"(?:[」』]\s*と|と(?:話|言|訴|おっしゃ|の発言|の訴え))")
@@ -62,29 +86,68 @@ def _sentence(fact, body):
     return quote, body[left:span[0]], body[span[1]:min(ends, default=len(body))]
 
 
+def _masked(text):
+    """The text without the words that look like a time and are not one, at the same positions."""
+    return _NOT_A_TIME.sub(lambda m: "＊" * len(m.group()), text)
+
+
+def _timed(fact):
+    """The fact without what the shared reading took from words that name no time.
+
+    Its quote is read with and without them, and only the axes that differ are replaced, so
+    what the reading took from the rest of the source (person, polarity) stays."""
+    quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
+    masked = _masked(quote)
+    if not temporal or temporal.get("corrections") or masked == quote:
+        return fact
+    alone = {**fact, "evidence_span": [0, len(quote)]}
+    before, after = (patient_context_projection.annotate(alone, text) for text in (quote, masked))
+    return {**fact, "temporal": {**temporal, **{k: v for k, v in after.items() if v != before[k]}}}
+
+
+def _is_telling(text, now):
+    """Whether this time word is only when the statement was passed on."""
+    if any(told.start("now") == now.start() for told in _TOLD.finditer(text)):
+        return True
+    if re.match(r"引用|転記", text[now.end():]) or (
+            re.search(rf"{_RECORD}を[、\s]*$", text[:now.start()]) and re.match(_PASS_ON, text[now.end():])):
+        return True
+    end = min((at for mark in _SENTENCE_END if (at := text.find(mark, now.end())) >= 0), default=len(text))
+    return bool(_ONLY_TOLD.match(text[now.end():end]))
+
+
 def past_reference(fact, body=None):
     """The words that place a report at an undated earlier time (「先週」「5日の記録」), or None.
 
     The time word nearest the statement decides: its own quote first, then the words before
-    it in the same sentence, then those after it. A written calendar date stays a date."""
+    it in the same sentence, then those after it. The day it was merely passed on does not
+    count, and a written calendar date stays a date."""
     temporal = fact.get("temporal") or {}
-    if temporal.get("corrections") or temporal.get("event_day") not in (None, temporal.get("posted_day")):
+    quote, before, after = _sentence(fact, body)
+    if temporal.get("corrections") or (temporal.get("event_day") not in (None, temporal.get("posted_day"))
+                                       and not re.search(r"昨日|明日", quote)):
         return None
-    for text in _sentence(fact, body):
-        cues = [(m.start(), m.group()) for m in _PAST.finditer(text)]
-        cues += [(m.start(), None) for m in _NOW.finditer(text)]
-        if cues:
-            return max(cues, key=lambda cue: cue[0])[1]
+    text = _masked(before + quote + after)
+    cues = {m.start(): m.group() for m in _PAST.finditer(text)}
+    cues.update((m.start(), _CITED_TIME.match(text, m.start()).group()) for m in _QUOTED_RECORD.finditer(text))
+    cues.update((m.start(), None) for m in _NOW.finditer(text) if not _is_telling(text, m))
+    start, end = len(before), len(before) + len(quote)
+    for low, high in ((start, end), (0, start), (end, len(text))):
+        within = [at for at in cues if low <= at < high]
+        if within:
+            return cues[max(within)]
     return None
 
 
 def _source_kind(fact, body):
-    text = "".join(_sentence(fact, body)[i] for i in (1, 0, 2))
+    quote, before, after = _sentence(fact, body)
+    text = _masked(before + quote + after)
     if _QUOTED_RECORD.search(text):
         return "quoted"
     if _PATIENT_SAID.search(text):
         return "patient_said"
-    return "hearsay" if _HEARSAY.search(text) else "direct"
+    told = any(m["tell"] for m in _TOLD.finditer(text))
+    return "hearsay" if told or _HEARSAY.search(text) else "direct"
 
 
 def _subject(fact):
@@ -218,6 +281,7 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=())
     A report that quotes an earlier record is history to the shared projection, so the day it was
     posted never stands in for the day it was observed."""
     bodies, professions = bodies or {}, professions or {}
+    facts = [_timed(fact) for fact in facts]
     past = {fact["id"]: past_reference(fact, bodies.get(fact.get("message_id"))) for fact in facts}
     facts = [{**fact, "historical": True} if past[fact["id"]] else fact for fact in facts]
     projection = patient_context_projection.project(facts, dependency_losses=dependency_losses)
