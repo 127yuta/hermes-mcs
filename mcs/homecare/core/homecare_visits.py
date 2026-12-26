@@ -97,6 +97,21 @@ def visit_row(row):
     return {**row, "purposes": json.loads(row["purposes"]) if "purposes" in row.keys() else []}
 
 
+def progress(db, registry, visit_ids):
+    """What the enabled modules recorded about visits under way. No key: the visit's module records none."""
+    ids, found = [key for key in visit_ids if key > 0], {}  # a route draft numbers its unsaved visits below zero
+    for module in registry.modules:
+        read = getattr(module.api, "visit_progress", None)
+        if read is not None and ids:
+            found.update(read(db, ids))
+    return found
+
+
+def under_way(record):
+    """Whether a planned visit's progress forbids moving it automatically. Only no record or "planned" allows it."""
+    return record is not None and record["phase"] != "planned"
+
+
 def purpose_labels(registry, purposes):
     """Ordered report labels from either a stored JSON array or a decoded visit."""
     codes = json.loads(purposes) if isinstance(purposes, str) else purposes
@@ -460,7 +475,7 @@ def day_overview(db, visit_date, *, patients):
     """Only the visits, names and identities needed by the ticking next-visit shortcut."""
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     return [dict(row) for row in db.execute(
-        "SELECT v.visit_date, v.visit_id, v.patient_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
+        "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
         "CASE WHEN v.status='planned' THEN p.name END AS patient_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) WHERE v.visit_date=? AND v.status!='cancelled'"
         f"{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
