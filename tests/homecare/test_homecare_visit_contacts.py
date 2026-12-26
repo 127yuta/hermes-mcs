@@ -297,13 +297,14 @@ def test_a_reassigned_round_needs_a_new_contact(world):
     assert {_state(db, visit) for visit in _shown_round(db)["visits"]} == {"changed"}
 
 
-@pytest.mark.parametrize("change", ["start_time", "staff_id"])
-def test_a_plan_moved_by_a_route_or_a_reassignment_needs_a_new_contact(world, change):
+@pytest.mark.parametrize("batch, change", [("core.route", "start_time"), ("core.reassign", "start_time"),
+                                           ("core.reassign", "staff_id")])
+def test_a_plan_moved_by_a_route_or_a_reassignment_needs_a_new_contact(world, batch, change):
     db, actor, patient, _ = world
     visit = _visit(db, actor, patient)
     _contact(db, actor, visit)
     second = kit.staff(db, actor, name="合成 交代", codes=("pharmacy.pharmacist",))["staff_id"]
-    batches.apply(db, REGISTRY, "core.reassign", [{
+    batches.apply(db, REGISTRY, batch, [{
         "op": "update", "visit_id": visit["visit_id"], "expected_version": visits.visit(db, visit["visit_id"])["version"],
         "values": {change: {"start_time": "10:30", "staff_id": second}[change]}}], actor=actor)
     assert _state(db, visit) == "changed"
