@@ -318,11 +318,9 @@ class Registry:
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
                      "transitions", "code_labels"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
-        # Stage 1 of #1019: an enabled module's importers run through its api, and only one may be enabled.
+        # The derive stage runs an enabled module's importers through its api (#1019).
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
             raise ValueError("a module declares importers without api.run_importer")
-        if len(self.importers) > 1:
-            raise ValueError("only one importer may be enabled")
         self.report_words = tuple(word for module in self.modules for word in module.report_words)
         self._report_words = {kind: module.report_words for module in modules for kind in module.visit_kinds}
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
