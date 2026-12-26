@@ -38,6 +38,7 @@
 | `document_open_settings` | 文書の種別ごとに、新規作成を許可する自モジュールの真偽設定を指定する。指定がない種別には設定による制限がない。`meta.open_documents` は新規作成できる種別だけを返し、該当がなければ省略する。保存済みの文書を読むための `documents` は残る |
 | `documents` | 型付き文書種別の宣言（#1101）。`homecare_document_contract.Schema` の並びで、種別は `<module>.` の名前空間を持ち、版ごとの項目・生成方式・確認条件・対象は文書契約（`homecare-document-contract.md`）のとおり。`drafters`・`outputs` の符号宣言とは別に、文書の構造と版を担う |
 | `event_kinds` | 訪問以外の予定の種類 |
+| `meeting_kinds` | 患者の会議の種類。種類ごとの項目は `api.MEETING_FORMS` に置く（「会議の種類ごとの項目」を参照） |
 | `unavailable_events` | `event_kinds` のうち、その時間は訪問に出られない予定として警告に使う種類 |
 | `system_actors` | 定期ジョブや取込など、人でない実行者の符号と `SystemActor`（表示名と、書いてよい監査の種類。`.` で終わる符号はその下の種類すべて） |
 | `settings` | システム設定のキーと宣言（表示名・型・既定値・範囲・権限の印。形は `homecare_settings.py` の説明のとおり）。core の設定は `CORE_SCHEMA`、薬局は `pharmacy_settings.py` |
@@ -94,6 +95,28 @@
 - 実施済みの訪問は、予定の開始時刻（`start_time`）とは別に、実際の開始（`actual_start_time`）・実際の終了（`actual_end_time`）・終了は翌日（`actual_end_next_day`）を持てる（`ACTUAL_FIELDS`）。時刻は `HH:MM` か未入力、印は 0・1 か未入力である。終了には開始が要り、印がなければ開始より後、印があれば開始より前の時刻とする。実施済みでない訪問は3欄を持たない。
 - 3欄は訪問の版つき更新と監査の経路だけで書く。入口は `visit.update` と、巡回の実施（`round.complete`）の `actuals` の2つで、どちらも同じ検査を通る。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
 - 集計・帳票・点検の日付は開始日（`visit_date`）のままで、帳票の列に3欄は出さない。
+
+## 会議の種類ごとの項目
+
+患者の会議（`patient_meetings`）の日時・場所・出席者などは core が持つ。モジュールは `meeting_kinds` で宣言した種類に、自分の表へ保存する項目を足せる（#1183）。
+
+`api.MEETING_FORMS` に、会議の種類から `homecare_modules.MeetingForm` への対応を置く。自分の `meeting_kinds` にない種類や形の違う宣言は、`Registry` が拒む。
+
+| 項目 | 内容 |
+| --- | --- |
+| `fields` | 画面に出す項目（`MeetingField`）の並び。`key`・`label`・`type`（`text`・`textarea`・`date`・`time`・`select`・`checkbox`）・`options`（`select` の選択肢）・`limit`（`text`・`textarea` の上限。1〜2000字で必須）・`required` を持つ。`checkbox` は必須にできない |
+| `clean(db, values)` | 保存する値を返す。`values` には宣言した項目がすべて入り、型・選択肢・上限・必須は core が検査済みである。モジュール独自の誤りは、項目の `key` を挙げた `InvalidFields` で拒む |
+| `save_tx(db, meeting_id, row, *, actor)` | 自分の表へ保存し、自分の名前空間の監査を残す。会議の行と同じ transaction で呼ばれ、どちらかが失敗すれば両方とも保存しない |
+| `load(db, meeting_ids)` | 記録がある会議だけを `{会議の番号: {key: 値}}` で返す。宣言した項目をすべて入れる。値は文字で、未入力は空文字、`checkbox` は真偽とする。モジュールが無効のときも呼ぶので、自分の表がなければ空を返す |
+
+- 1つの会議が持つ値は項目ごとに1つである。
+- 書込みは `meeting.create`・`meeting.update` の `values.module_values` で送る。省いた更新では保存済みの項目を変えず、一部だけ送ると残りの項目は保存済みの値のままになる。項目の宣言がない種類に送ると `invalid_fields` で拒む。項目の誤りは `<種類>.<key>` の名前で返す。
+- 必須の検査は `module_values` を送ったときに行う。訪問予定の画面からの会議の登録は項目を送らないので、あとから会議の編集で入力する。
+- 版は会議の `version` を共用し、モジュールの項目だけの変更でも上げる。
+- モジュールの記録がある会議の種類は変えられず、`invalid_fields`（`kind`）で拒む。モジュールが無効のときも同じである。
+- 読取りの `meetings` と `meetings-on` は、記録がある会議にだけ `module_part` を付ける。`load` は種類ごとに1回呼ぶ。失敗したときや形が違うときは `module_part_unavailable` を付け、画面は読み込めなかったことを示して、その項目を編集の対象にしない。
+- 無効にしたモジュールの種類の会議には、core の項目だけを返す。記録は残る。
+- 宣言したモジュールがなければ `meta` に `meeting_forms` は出ず、画面も変わらない。薬局は宣言していない。
 
 ## 期限と営業日
 
