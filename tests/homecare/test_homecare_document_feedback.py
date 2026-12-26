@@ -97,7 +97,7 @@ def test_a_held_candidate_is_bound_with_its_reason_and_a_dropped_one_is_not(worl
 
 # ---- 記録しない場面 ----
 
-@pytest.mark.parametrize("prepare", ["rules_only", "another_staff", "expired", "unreadable"])
+@pytest.mark.parametrize("prepare", ["rules_only", "another_staff", "expired"])
 def test_without_a_usable_suggestion_the_confirmation_passes_and_records_nothing(world, prepare):
     db, actor, _visit, document_id = world
     confirmer = actor
@@ -109,10 +109,22 @@ def test_without_a_usable_suggestion_the_confirmation_passes_and_records_nothing
         suggest(db, actor, document_id)
     if prepare == "another_staff":
         confirmer = new_staff(db, actor)
-    elif prepare == "unreadable":
-        db.execute("UPDATE document_sessions SET binding_json=json_set(binding_json,'$.candidates',json('[1]'))")
     save(db, actor, document_id, {"memo": "合成の所見", "assessment": CANDIDATE})
     assert confirm(db, confirmer, document_id)["status"] == "confirmed"
+    assert rows(db) == []
+
+
+@pytest.mark.parametrize("candidates", [
+    [1], {"assessment": {}}, {"assessment": {"digest": 1}},
+    *({name: {"digest": "0" * 64}} for name in ("", "a" * 64, "\0", "\ud800")),
+], ids=["list", "no_digest", "digest_type", "empty_name", "long_name", "nul_name", "surrogate_name"])
+def test_a_broken_binding_never_blocks_the_confirmation(world, candidates):
+    db, actor, _visit, document_id = world
+    suggest(db, actor, document_id)
+    binding = json.loads(last_session(db)["binding_json"]) | {"candidates": candidates}
+    db.execute("UPDATE document_sessions SET binding_json=?", (json.dumps(binding),))
+    save(db, actor, document_id, {"memo": "合成の所見", "assessment": CANDIDATE})
+    assert confirm(db, actor, document_id)["status"] == "confirmed"
     assert rows(db) == []
 
 

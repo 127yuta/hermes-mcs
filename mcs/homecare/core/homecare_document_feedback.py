@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 import homecare_document_context as context
+import homecare_document_contract as contract
 import homecare_store
 
 ACCEPTED, EDITED, REJECTED = "accepted", "edited", "rejected"
@@ -35,14 +36,18 @@ def bind_candidates(db, session_id, candidates, held):
 
 
 def _bound_digests(text):
-    """束縛に残した候補の digest（{項目: digest}）。候補の無い生成では None、形の壊れたものは空。"""
+    """束縛に残した候補の digest（{項目: digest}）。候補の無い生成では None、形の壊れたものは空。
+
+    項目名も様式の規則で確かめる。合わない名前は記録の表に入らず、確定ごと取り消されるため。"""
     try:
         stored = json.loads(text)
         if "candidates" not in stored:
             return None
-        return {item: found["digest"] for item, found in stored["candidates"].items()}
+        digests = {item: found["digest"] for item, found in stored["candidates"].items()}
     except (AttributeError, KeyError, TypeError, ValueError):
         return {}
+    readable = all(contract.SYMBOL.fullmatch(item) and isinstance(digest, str) for item, digest in digests.items())
+    return digests if readable else {}
 
 
 def _last_suggestion(db, document_id, since):

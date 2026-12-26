@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 
 # 項目ID・種別の名前面はモジュール契約（docs/specs/homecare-module-contract.md）と同じ形。
-_SYMBOL = re.compile(r"[a-z][a-z0-9_]{0,62}")
+SYMBOL = re.compile(r"[a-z][a-z0-9_]{0,62}")
 # 種別は `<module>.<name>` の名前空間つき。名前空間の検査は Registry（A03）が行うので、ここでは形だけを見る。
 _KIND = re.compile(r"[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}")
 
@@ -166,7 +166,7 @@ def validate_subject(subject):
 def _check_field(kind, version, seen, f):
     if not isinstance(f, Field):
         raise ContractError("invalid_field", f"{kind} v{version}: {type(f).__name__}")
-    if not isinstance(f.item, str) or not _SYMBOL.fullmatch(f.item):
+    if not isinstance(f.item, str) or not SYMBOL.fullmatch(f.item):
         raise ContractError("invalid_item_id", f"{kind} v{version}: {f.item!r}")
     if f.item in seen:
         raise ContractError("duplicate_item", f"{kind} v{version}: {f.item}")
@@ -220,7 +220,7 @@ def _check_audiences(schema, declared):
         if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[1], tuple):
             raise ContractError("invalid_audience", f"{where}: 関係と項目の組の対でない")
         relation, items = pair
-        if not isinstance(relation, str) or not _SYMBOL.fullmatch(relation):
+        if not isinstance(relation, str) or not SYMBOL.fullmatch(relation):
             raise ContractError("invalid_audience", f"{where}: 関係の符号の形が違う")
         if relation in seen:
             raise ContractError("invalid_audience", f"{where}: {relation} が重複している")
