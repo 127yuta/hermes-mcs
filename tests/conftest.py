@@ -240,6 +240,8 @@ def _install(module, name: str, replacement) -> None:
 
 
 _reset_environment()
+# mkdtemp() above cached the original parent before TMPDIR was isolated.
+_install(tempfile, "tempdir", os.environ["TMPDIR"])
 # A stable name for tests that inspect the guards; several conftest.py
 # files (root, tests/, integration/) may share the bare "conftest" name.
 sys.modules.setdefault("mcs_test_guard", sys.modules[__name__])

@@ -47,6 +47,9 @@ python3 ci/mine_gates.py --check
 bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と pytest のスモークテストをまとめて実行する
 ```
 
+- 単発の合成ベンチマークは `scripts/run_tests.sh --synthetic-benchmark /絶対パス/bench.py` で実行する。
+  一時DBや中間ファイルは実行ごとに削除される作業ディレクトリか `TMPDIR` に置き、必要な測定結果だけを外に保存する。
+  このモードでは pytest の通信・プロセス制限は働かない。外部接続をスタブ化したスクリプトだけに使い、pytest は通常の経路で実行する。
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。
 - テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクは偽の失敗を出すので使わず、APFS かデフォルトの tmpdir にする（理由は `docs/development/DEVELOPMENT.md`）。
 - ユーザー指示（2026-10-31）により、失敗項目を直して再検証が通れば合格扱いとし、全体 suite・全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（条件と記録方法は `docs/development/RELEASE_NOTES.md`「失敗項目の再検証と受入」）。
