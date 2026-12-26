@@ -36,15 +36,16 @@ class Kind:
     op: str | None         # the only write it may adopt; None is shown and never adopted
     target_id: str = ""    # evidence key naming the record the write changes
     same_post: bool = False  # adoption re-reads the post and refuses an edited one
+    sole_room: bool = False  # made only from a room of one patient, and adopted only while it still is
 
 
 KINDS = {
     VISIT_DONE: Kind("実施の候補", "visit.update", "visit_id"),
     VISIT_CANCELLED: Kind("中止の候補", "visit.update", "visit_id"),
-    ABSENCE_START: Kind("入院の候補", "absence.start", same_post=True),
-    ABSENCE_END: Kind("退院の候補", "absence.end", "absence_id", same_post=True),
-    ABSENCE_PLANNED: Kind("入院・退院の予定", None),
-    RESIDENCY_END: Kind("退去の候補", "residency.end", "residency_id", same_post=True),
+    ABSENCE_START: Kind("入院の候補", "absence.start", same_post=True, sole_room=True),
+    ABSENCE_END: Kind("退院の候補", "absence.end", "absence_id", same_post=True, sole_room=True),
+    ABSENCE_PLANNED: Kind("入院・退院の予定", None, sole_room=True),
+    RESIDENCY_END: Kind("退去の候補", "residency.end", "residency_id", same_post=True, sole_room=True),
 }
 
 # The record a write changes: the key it is shown under and its read. The patient must be the candidate's own.
@@ -141,7 +142,8 @@ def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, befo
         item["payload"] = json.loads(row["payload_json"])
         item["evidence"] = json.loads(row["evidence_json"])
         payload = item["payload"]
-        target = _TARGETS.get(payload.get("op")) if isinstance(payload, dict) else None
+        op = payload.get("op") if isinstance(payload, dict) else None
+        target = _TARGETS.get(op) if isinstance(op, str) else None  # a staff proposal can hold any JSON here
         body = payload.get("body") if target else None
         if isinstance(body, dict) and type(body.get("id")) is int and 0 < body["id"] < 2**63:
             record = db.execute(target[1], (body["id"],)).fetchone()
@@ -153,6 +155,8 @@ def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, befo
 
 def source_current(kind, patient_id, evidence, rooms):
     """Whether the post a declared kind rests on is still in one of the patient's own rooms."""
+    if KINDS[kind].sole_room:
+        rooms = homecare_links.sole_channels(rooms)
     keys = ["post_id", "project_id", *filter(None, [KINDS[kind].target_id])]
     return (isinstance(evidence, dict) and all(positive(evidence.get(key)) for key in keys)
             and evidence["project_id"] in rooms.get(patient_id, ()))

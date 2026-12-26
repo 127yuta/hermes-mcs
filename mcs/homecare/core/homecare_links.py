@@ -3,7 +3,7 @@
 The links are kept as an append-only history and shared by every profession module."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import time
 
@@ -233,6 +233,12 @@ def personal_channels(rows, *, allowed=None):
         if row["kind"] == "patient_room" and (allowed is None or row["project_id"] in allowed):
             channels.setdefault(row["patient_id"], []).append(row["project_id"])
     return channels
+
+
+def sole_channels(channels):
+    """``personal_channels`` without a room linked to two patients: its posts cannot say whom they are about."""
+    owners = Counter(project for projects in channels.values() for project in set(projects))
+    return {pid: own for pid, projects in channels.items() if (own := [p for p in projects if owners[p] == 1])}
 
 
 def projects_of(db, patient_id):

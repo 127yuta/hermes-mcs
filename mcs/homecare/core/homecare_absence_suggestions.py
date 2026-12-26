@@ -8,7 +8,6 @@ from __future__ import annotations
 import calendar
 import re
 import unicodedata
-from collections import Counter
 from datetime import date, timedelta
 
 import homecare_absences
@@ -26,21 +25,27 @@ _CONFERENCE = re.compile("カンファ|共同指導|会議")
 _PAST = re.compile("以前|過去|昔|当時|昨年|去年|一昨年|先々月|(?:年|か月|ヶ月|カ月|ケ月|箇月)(?:ほど|くらい|ぐらい)?前|既往|昭和|平成|令和")
 _WRITTEN = re.compile(r"(?<!\d)(?:(\d{4})[年/.-])?(\d{1,2})(?:月(?:(\d{1,2})日)?|/(\d{1,2}))(?!\d)")
 
-# Moving out is not an extracted event. A post counts only as a plain report, with none of the words that could make
-# it a plan, a denial, a question or someone else's move anywhere in it.
-_MOVED = re.compile(r"(?:退去|転居)(?:を)?(?:され|し|致し|いたし|と(?:なり|成り)|に(?:なり|成り))(?:まし)?た(?![いらめ])")
+# Moving out is not an extracted event. Every sentence reporting one has to be a plain report from end to end, naming
+# no one or the patient ("本人"), and no word of the post may make it a plan, a denial, a question or another's move.
+_MOVED = re.compile(r"(?:退去|転居)(?:を)?(?:され|し|致し|いたし|と(?:なり|成り)|に(?:なり|成り))(?:まし)?た")
+_WHEN = (r"(?:\d{4}[年/.-])?\d{1,2}(?:月\d{1,2}日|[/.-]\d{1,2}|月|日)(?:\([月火水木金土日]\))?|"
+         r"本日|今日|昨日|一昨日|先日|先週|今朝|昨夜|先ほど|このたび|この度|午前中?|午後")
+_PLACE = r"(?:(?!さん|くん|ちゃん|先生)[^、,がはもとのをへに様氏君「」()]){0,20}(?:施設|ホーム|ハウス|住宅|苑|荘|園|自宅|居室|部屋|病院)"
+_PATIENT = re.compile(r"[・\-*■●]?(?:ご?本人(?:様|さん)?[はが]?、?)?")
+_PART = re.compile(rf"(?:{_WHEN})(?:に|は|付けで|付で|をもって)?、?|{_PLACE}(?:を|から|より|へ|に)、?|"
+                   r"(?:入院|転院|退院|退去|転居)(?:し|され|のため|に伴い|により)、?")
+_REPORT = re.compile(rf"{_MOVED.pattern}(?:ので、?(?:ご報告|ご連絡|お知らせ)(?:し|致し|いたし)ます)?")
 _MOVED_ON = re.compile(r"(\d{4})[年/.-](\d{1,2})[月/.-](\d{1,2})日?に(?:退去|転居)")
 _NOT_A_MOVE = re.compile(
-    "ない|なく|なかった|ません|未定|未確認|不明|予定|検討|希望|相談|見込|つもり|可能性|かも|もし|場合|たら|れば|"
-    "家族|父|母|夫|妻|息子|娘|長男|長女|次男|次女|兄|弟|姉|妹|嫁|婿|孫|親|叔|伯|甥|姪|職員|スタッフ|"
-    "入居者|利用者|他の|ほかの|別の|隣|カンファ|会議|訂正|誤り|取り消|取消|[?？「」『』]|でしょうか|とのこと|そうです|と聞")
+    "ない|なく|なかった|ません|未定|未確認|確認中|不明|予定|検討|希望|相談|見込|つもり|可能性|かも|もし|場合|たら|れば|"
+    "家族|父|母|夫|妻|奥様|奥さん|主人|旦那|配偶|息子|娘|お子|子ども|子供|長男|長女|次男|次女|兄|弟|姉|妹|嫁|婿|孫|"
+    "親|叔|伯|甥|姪|友人|知人|同室|同居|職員|スタッフ|入居者|利用者|他の|ほかの|別の|隣|の方|方が|の件|"
+    "(?:ケアマネ|主治医|医師|看護師|担当)[^。\n]{0,10}(?:が|は|について)|"
+    "カンファ|会議|訂正|誤り|取り消|取消|[?？「」『』]|でしょうか|とのこと|そうです|と聞")
 
 
 def _own_rooms(db, allowed):
-    """Each patient's own rooms; a room linked to two patients cannot say whom a post is about."""
-    rooms = homecare_links.personal_channels(homecare_links.current_rows(db), allowed=allowed)
-    owners = Counter(project for projects in rooms.values() for project in projects)
-    return {pid: own for pid, projects in rooms.items() if (own := [p for p in projects if owners[p] == 1])}
+    return homecare_links.sole_channels(homecare_links.personal_channels(homecare_links.current_rows(db), allowed=allowed))
 
 
 def observe(db, care_events, *, upto_day, post_days=None, patient_ids=None, allowed=None):
@@ -103,10 +108,23 @@ def _mentions(post):
     return found
 
 
+def _plain_report(sentence):
+    """Whether only the patient, days and places come before the move; each part is taken once, without backtracking."""
+    at = _PATIENT.match(sentence).end()
+    while not _REPORT.fullmatch(sentence, at):
+        part = _PART.match(sentence, at)
+        if part is None:
+            return False
+        at = part.end()
+    return True
+
+
 def _moved_out(post):
     """``(reported, day)``: whether the post plainly reports the patient's move, and the full date written for it."""
     text = unicodedata.normalize("NFKC", post.get("text") or "")
-    if not _MOVED.search(text) or _NOT_A_MOVE.search(text) or not _written_near(text, post["date"]):
+    reports = [re.sub(r"\s", "", sentence) for sentence in re.split(r"[。!\n]", text) if _MOVED.search(sentence)]
+    if (not reports or not all(map(_plain_report, reports)) or _NOT_A_MOVE.search(text)
+            or not _written_near(text, post["date"])):
         return False, None
     try:
         days = {date(*map(int, parts)).isoformat() for parts in _MOVED_ON.findall(text)}

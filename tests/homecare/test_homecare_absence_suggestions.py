@@ -180,6 +180,27 @@ def test_an_adoption_stops_when_the_post_is_no_longer_the_one_read(world, change
     assert not _absences(db) and _items(db)[0]["status"] == "pending"
 
 
+def test_an_adoption_stops_when_the_room_came_to_be_shared_by_two_patients(world):
+    db, actor, _ = world
+    _, room = _generate(world, _post(7, _event("本人は2026年12月9日に入院しました。", event_day="2026-12-09")))
+    other = homecare_testkit.patient(db, actor)["patient_id"]
+    db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,'link',?,0)",
+               (other, ROOM, actor))
+    item, = _items(db)
+    assert item["source_current"] is False
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _accept(world, item, room)
+    assert not _absences(db)
+
+
+@pytest.mark.parametrize("op", [["x"], {"x": 1}, 1, None])
+def test_a_proposal_with_an_unusable_op_does_not_break_the_list(world, op):
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        suggestions.propose_tx(db, "synthetic", pid, {"op": op, "body": {}}, {}, "synthetic-odd-op", actor=actor)
+    assert [item["payload"]["op"] for item in _items(db)] == [op]
+
+
 def test_a_discharge_ends_only_the_period_and_version_it_was_made_from(world):
     db, _, _ = world
     event = _event("本人は2026年12月10日に退院しました。", "discharge", event_day="2026-12-10")
@@ -206,7 +227,7 @@ def test_a_discharge_is_refused_after_the_period_was_corrected(world):
 
 
 def test_a_plan_is_shown_but_can_never_become_a_period(world):
-    db, _, pid = world
+    db, actor, pid = world
     _, room = _generate(world, _post(3, _event("本人は12月20日に入院予定です。", status="planned")))
     item, = _items(db)
     assert item["kind"] == suggestions.ABSENCE_PLANNED and item["payload"] == {}
@@ -215,7 +236,7 @@ def test_a_plan_is_shown_but_can_never_become_a_period(world):
         _accept(world, item, room, overrides={"values": values})
     with homecare_store.transaction(db):
         suggestions.propose_tx(db, suggestions.ABSENCE_PLANNED, pid, {"op": "absence.start", "body": {"values": values}},
-                               item["evidence"], "synthetic-planned-write")
+                               item["evidence"], "synthetic-planned-write", actor=actor)
     forged = next(row for row in _items(db) if row["payload"])
     with pytest.raises(homecare_store.Conflict):
         _accept(world, forged, room)
@@ -233,13 +254,15 @@ def test_a_rejected_candidate_is_not_offered_again(world):
 
 def _resident(world, started_on="2026-11-01"):
     db, actor, pid = world
-    home = homecare_facilities.create_facility(db, {"name": "合成ホーム", "kind": "group_home"}, actor=actor)
+    home = homecare_facilities.create_facility(db, {"name": "合成ホーム", "kind_code": "group_home"}, actor=actor)
     return _write(world, "residency.start", values={"patient_id": pid, "facility_id": home["facility_id"],
                                                      "started_on": started_on})["record"]
 
 
 @pytest.mark.parametrize("text,day", [
-    ("本日、施設を退去されました。", None), ("2026年12月9日に退去しました。", "2026-12-09"), ("ご自宅へ転居となりました。", None)])
+    ("本日、施設を退去されました。", None), ("2026年12月9日に退去しました。", "2026-12-09"), ("ご自宅へ転居となりました。", None),
+    ("お世話になっております。\nご本人様は12月9日に合成ホームを退去され、ご自宅へ転居されました。よろしくお願いします。", None),
+    ("本人が退去しましたので、ご報告いたします。", None)])
 def test_a_plain_report_of_a_move_offers_the_end_of_the_stay(world, text, day):
     db, _, _ = world
     stay = _resident(world)
@@ -254,7 +277,11 @@ def test_a_plain_report_of_a_move_offers_the_end_of_the_stay(world, text, day):
 
 @pytest.mark.parametrize("text", [
     "退去の予定です。", "退去していません。", "長男が転居しました。", "退去しました。ご家族より連絡がありました。", "退去しましたら連絡します。",
-    "隣の方が退去しました。", "昨年に転居しました。", "2020年3月1日に退去しました。", "退去について検討しています。", "転居先を確認しました。"])
+    "隣の方が退去しました。", "昨年に転居しました。", "2020年3月1日に退去しました。", "退去について検討しています。", "転居先を確認しました。",
+    "奥様が施設を退去されました。", "ご主人が退去されました。", "旦那さんが転居しました。", "同室の方が退去されました。",
+    "ケアマネが転居しました。", "主治医が転居されました", "退去されたか確認中です。", "先月退去された方の件", "合成様が退去されました。",
+    "合成さんと施設を退去しました。", "奥様の件です。施設を退去されました。", "ケアマネについてです。転居されました。",
+    "退去しました。友達が転居しました。", "退去しましたが戻りました。"])
 def test_a_plan_a_denial_or_another_persons_move_offers_nothing(world, text):
     _resident(world)
     assert _generate(world, _post(5, text=text))[0]["made"] == 0
