@@ -275,6 +275,29 @@ def test_comm_concentration_compares_each_profession_in_both_windows(led):
     assert sig["context"]["new_professions"] == ["医師", "薬剤師"]
 
 
+def test_comm_concentration_records_read_failure_before_malformed_profession(led):
+    _msg(led.db, 1, ts=NOW - 10 * DAY)
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    led.db.execute("UPDATE messages SET profession=x'58' WHERE message_id=1")
+    led.db.execute("UPDATE messages SET profession=CAST(x'FF' AS TEXT) WHERE message_id=100")
+
+    def evaluate():
+        return mcs_signals.evaluate(led, {"signals": {"notify": True}}, now=NOW,
+                                    detector_names=["comm_concentration"])
+
+    # A bad TEXT read takes precedence over splitting a BLOB. Repair each in turn.
+    for mid, error in ((100, "OperationalError"), (1, "TypeError")):
+        result = evaluate()
+        assert result["errors"] == [f"comm_concentration:{error}"]
+        assert mcs_signals._eval_state(led.db)[1]["errors"] == result["errors"]
+        assert result["opened"] == result["resolved"] == result["notify_enqueued"] == 0
+        led.db.execute("UPDATE messages SET profession='看護師' WHERE message_id=?", (mid,))
+    result = evaluate()
+    assert not result["errors"]
+    assert result["opened"] == result["notify_enqueued"] == 1
+
+
 @pytest.mark.parametrize("gap", ["job", "head_failed", "head_stalled", "partial_body", "reply_gap"])
 def test_posting_silence_excludes_recorded_acquisition_gaps(led, gap):
     mid = 4000

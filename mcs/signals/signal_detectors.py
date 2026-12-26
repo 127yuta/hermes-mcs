@@ -156,18 +156,21 @@ def concentration_baselines(db, project_ids, now, th):
     rows = db.execute(
         "SELECT project_id,posted_at_ts FROM messages WHERE project_id IN (" + marks + ") "
         "AND posted_at_ts>=? AND posted_at_ts<? AND body_state IS NOT 'deleted'",
-        (*pids, end - baseline_s, end)).fetchall()
-    totals = {pid: 0 for pid in pids}
-    counts = {pid: [0] * full_windows for pid in pids}
-    for row in rows:
-        pid, posted = row["project_id"], row["posted_at_ts"]
-        if type(posted) not in (int, float):
-            continue
-        totals[pid] += 1
-        if full_windows:
-            bucket = int((posted - window_start) // window_s)
-            if 0 <= bucket < full_windows:
-                counts[pid][bucket] += 1
+        (*pids, end - baseline_s, end))
+    try:
+        totals = {pid: 0 for pid in pids}
+        counts = {pid: [0] * full_windows for pid in pids}
+        for row in rows:
+            pid, posted = row["project_id"], row["posted_at_ts"]
+            if type(posted) not in (int, float):
+                continue
+            totals[pid] += 1
+            if full_windows:
+                bucket = int((posted - window_start) // window_s)
+                if 0 <= bucket < full_windows:
+                    counts[pid][bucket] += 1
+    finally:
+        rows.close()
     out = {}
     for pid in pids:
         expected = (_median(counts[pid]) if full_windows
@@ -200,15 +203,25 @@ def _profession_expansions(db, project_ids, now, th):
         "SELECT project_id,profession,posted_at_ts FROM messages WHERE project_id IN (" + marks + ") "
         "AND posted_at_ts>=? AND posted_at_ts<? AND body_state IS NOT 'deleted' "
         "AND profession IS NOT NULL AND TRIM(profession)<>''",
-        (*pids, end - baseline_s, now)).fetchall()
-    baseline = {pid: set() for pid in pids}
-    current = {pid: set() for pid in pids}
-    for row in rows:
-        if type(row["posted_at_ts"]) not in (int, float):
-            continue
-        target = current if row["posted_at_ts"] >= end else baseline
-        target[row["project_id"]].update(
-            " ".join(name.split()) for name in row["profession"].split(",") if name.strip())
+        (*pids, end - baseline_s, now))
+    try:
+        baseline = {pid: set() for pid in pids}
+        current = {pid: set() for pid in pids}
+        for row in rows:
+            try:
+                if type(row["posted_at_ts"]) not in (int, float):
+                    continue
+                target = current if row["posted_at_ts"] >= end else baseline
+                target[row["project_id"]].update(
+                    " ".join(name.split()) for name in row["profession"].split(",") if name.strip())
+            except TypeError:
+                # As with fetchall(), a later read failure takes precedence
+                # over a malformed profession (e.g. a BLOB instead of text).
+                for _ in rows:
+                    pass
+                raise
+    finally:
+        rows.close()
     return {pid: sorted(current[pid] - baseline[pid]) if baseline[pid] else []
             for pid in pids}
 
