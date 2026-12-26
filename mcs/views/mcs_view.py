@@ -490,6 +490,8 @@ class View:
             return pcv.care_events(self.db, pid, cfg=load_config())
         # current publication settings gate the published context, not the flag stored at generation
         cfg = load_config()
+        if view == "participants":
+            return pcv.participants(self.db, pid)
         ev = pcv.evidence(self.db, pid, cfg=cfg)
         now = self.meta["generated_at"]
         care = pcv.care_events(self.db, pid, cfg=cfg) if view in (
@@ -499,7 +501,6 @@ class View:
             return pcv.timeline(ev, documents=documents, pumps=pumps, care=care)
         return {
             "background": lambda: pcv.role_order(pcv.background(ev, care=care), role),
-            "participants": lambda: pcv.participants(self.db, pid),
             "changes": lambda: pcv.changes(self.db, ev, since if since is not None else pcv.first_changes_baseline(now)),
             "previsit": lambda: pcv.previsit(self.db, ev, now, care=care),
             "observations": lambda: pcv.observations(self.db, ev, cfg=cfg),
