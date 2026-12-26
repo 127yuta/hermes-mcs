@@ -371,6 +371,8 @@ async function checkConversationDraft() {
 module.exports = [
   whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
   whenPharmacy(collected("visit progress, missing fields and protected writes", checkPharmacyRun)),
+  whenPharmacy(collected("a lost answer is read back before anything is sent again", checkLostRunAnswer)),
+  collected("the next visit of today for the same staff member", checkNextVisit),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
@@ -541,6 +543,104 @@ async function checkRunResiduals() {
   } finally {discardRunEditors(box); box.remove(); hc.actor = actor; Object.assign(sandbox, old);}
 }
 
+async function checkNextVisit() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), before = {...hc};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, host = document.createElement("div");
+  document.body.append(host);
+  const date = run("siteToday()"), moves = [];
+  const visit = (id, start, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 " + id, visit_date: date,
+    start_time: start, staff_id: 1, kind: "care", status: "planned", version: 1, created_at: 10, ...attrs});
+  const done = visit(5, "10:00", {status: "done", version: 2});
+  let answer, reads = 0;
+  const show = async (rows, record = done) => {
+    answer = rows;
+    const box = run("visitRunNext")(record, () => true);
+    host.replaceChildren(...[box].filter(Boolean));
+    await settle();
+    return content(host);
+  };
+  try {
+    Object.assign(hc, {actor: 1, scope: "all", staff: [{staff_id: 1, name: "合成 一", active: true}]});
+    sandbox.setScreen = (screen, options) => moves.push([screen, options]);
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/schedule");
+      assert.equal(params.view, "overview"); assert.equal(params.date, date);
+      reads++;
+      if (answer instanceof Error) throw answer;
+      return {visits: answer};
+    };
+    const text = await show([visit(1, "09:00"), done, visit(2, "10:30", {staff_id: 2}), visit(3, "10:40", {status: "done"}),
+      visit(4, "11:00"), visit(6, null)]);
+    assert.match(text, /次の訪問\s+11:00\s+合成 4（患者ID 4）/);
+    assert.equal(host.querySelectorAll("button").length, 1);
+    host.querySelector("button").onclick();
+    assert.equal(moves[0][0], "visits");
+    assert.equal(moves[0][1].todayTarget.next.visit_id, 4);
+    assert.ok(moves[0][1].todayTarget.current());
+    assert.doesNotMatch(JSON.stringify(moves[0]), /合成/);
+    assert.match(await show([done, visit(7, "10:00")]), /合成 7/, "another resident at the same time comes next");
+    assert.match(await show([visit(1, "09:00"), done, visit(6, null)]), /時刻未定\s+合成 6/);
+    assert.match(await show([visit(1, "09:00"), done]), /合成 1/, "an earlier visit still planned is not lost");
+    assert.match(await show([done]), /残っていません/);
+    assert.match(await show(new Error("合成の失敗")), /読み込めませんでした/);
+    answer = [visit(4, "11:00")];
+    await button(host, "もう一度読み込む").onclick();
+    await settle();
+    assert.match(content(host), /合成 4/);
+    const count = reads;
+    assert.equal(await show([], {...done, visit_date: "2020-01-01"}), "");
+    assert.equal(reads, count, "another day has no next visit to look for");
+  } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
+}
+
+async function checkLostRunAnswer() {
+  const sample = require("../../../fixtures/visit_run_reply.json");
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, visitReceipts: sandbox.visitReceipts, visitProposals: sandbox.visitProposals};
+  const row = {...sample.visit, visit_date: "2026-12-23", staff_id: 1}, host = document.createElement("div");
+  document.body.append(host);
+  const lost = () => Object.assign(new Error("保存結果を確認できませんでした。"), {code: "outcome_unknown"});
+  let run, writes, after;
+  const open = async () => {
+    run = {...sample, episode: {...sample.episode, phase: "departed"}};
+    writes = [];
+    const stops = [];
+    const flow = await sandbox.pharmacyVisitRun(row, () => true, text => stops.push(text));
+    const section = document.createElement("div");
+    section.className = "visit-run-stage";
+    section.append(flow.stage("onsite", () => {}));
+    host.replaceChildren(section);
+    flow.shown("onsite", section);
+    await button(host, "到着を記録").onclick();
+    return stops;
+  };
+  try {
+    hc.actor = 1;
+    sandbox.visitReceipts = sandbox.visitProposals = () => document.createElement("div");
+    sandbox.api = async () => {if (run instanceof Error) throw run; return run;};
+    sandbox.hcPost = async (op, body) => {writes.push(body); run = after(run); throw lost();};
+    const arrived = data => ({...data, episode: {...data.episode, version: 5, phase: "onsite"}});
+    after = arrived;
+    assert.deepEqual(await open(), [], "the read shows that it was stored");
+    assert.match(content(host), /保存しました.*到着を記録済み/s);
+    assert.equal(writes.length, 1);
+    after = data => data;
+    assert.deepEqual(await open(), []);
+    assert.match(content(host), /保存できていません。もう一度お試しください/);
+    after = arrived;
+    await button(host, "到着を記録").onclick();
+    assert.equal(writes[1].expected_episode_version, 4, "the second try carries the same version");
+    assert.match(content(host), /到着を記録済み/);
+    for (const change of [data => ({...data, episode: {...data.episode, version: 5, phase: "blocked"}}), () => new Error("合成の切断")]) {
+      after = change;
+      const stops = await open();
+      assert.equal(stops.length, 1);
+      assert.match(stops[0], /保存結果を確認できませんでした/);
+      assert.equal(writes.length, 1);
+    }
+  } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
+}
+
 async function checkPharmacyRun() {
   const sample = require("../../../fixtures/visit_run_reply.json");
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
@@ -551,9 +651,9 @@ async function checkPharmacyRun() {
   const host = document.createElement("div");
   document.body.append(host);
   const row = {...sample.visit, patient_id: 7, visit_date: "2026-12-23", staff_id: 1};
-  let run = sample, writes = [], failure, release, receiptChanged;
+  let run = sample, writes = [], reloads = [], failure, release, receiptChanged;
   const open = async () => {
-    const start = sandbox.visitRunButton(row, () => {}, {name: "合成 花子", project_id: 17});
+    const start = sandbox.visitRunButton(row, unchanged => reloads.push(unchanged), {name: "合成 花子", project_id: 17});
     host.replaceChildren(start);
     await start.onclick();
     return host.querySelector(".visit-run");
@@ -680,7 +780,9 @@ async function checkPharmacyRun() {
     failure = "version_conflict";
     await submit(doctor.closest("form"));
     assert.match(content(host), /開き直して/);
+    const read = reloads.length;
     await tap("閉じる");
+    assert.deepEqual(reloads.slice(read), [true], "the row that still shows the old progress is read again");
     run = {...sample, episode: {...sample.episode, phase: "departed"}};
     await open();
     assert.match(document.activeElement.textContent, /2 .*同行/);

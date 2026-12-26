@@ -6,6 +6,7 @@ import homecare_profiles
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
+import pharmacy_episodes as episodes
 import pharmacy_prescriptions as prescriptions
 
 CHANNELS = ("fax", "original", "visit_physician", "visit_family", "office", "other")
@@ -164,6 +165,11 @@ def change_tx(db, op, body, *, actor):
                 db.execute("UPDATE pharmacy_rx_receipts SET reception_source=1 WHERE receipt_id=?", (earliest[0],))
                 extra["next_source_id"] = earliest[0]
             _set_reception(db, old, earliest[1] if earliest else None, actor, now)
+    if op != "receipt.instruction" and before["visit_id"] is not None:
+        received, linked = db.execute("SELECT count(*),count(prescription_id) FROM pharmacy_rx_receipts "
+                                      "WHERE visit_id=? AND cancelled_at IS NULL", (before["visit_id"],)).fetchone()
+        if received:  # cancelling the only receipt says nothing about whether an entry is still to come
+            episodes.settle_entry_work(db, before["visit_id"], waiting=linked < received, actor=actor)
     after = _get(db, ident)
     audit(db, actor, "pharmacy." + op, ident, before, {**after, **extra})
     return after

@@ -794,6 +794,32 @@ function visitTimesSetup(run) {
   hc.meta = {qualifications: {}, roles: {}, event_kinds: {}, visit_kinds: {"core.other": "合成の訪問", "pharmacy.home_visit": "合成の薬局訪問"}};
   return () => Object.assign(hc, before);
 }
+function checkVisitProgressLabels() {
+  const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
+  const today = run("siteToday()"), later = run("shiftDay")(today, 1);
+  const row = {visit_id: 5, patient_id: 3, patient_name: "合成 三", visit_date: today, kind: "core.other", status: "planned",
+    staff_id: 2, start_time: "10:00", version: 1};
+  const words = /移動中|訪問中|中断|進み不明|進行の記録なし/g;
+  const card = values => content(sandbox.visitCard({...row, ...values})).match(words);
+  try {
+    for (const [phase, label] of [["departed", "移動中"], ["onsite", "訪問中"], ["blocked", "中断"],
+      ["cancelled", "進み不明"], ["visit_finished", "進み不明"], ["constructor", "進み不明"], ["planned", "進行の記録なし"]]) {
+      assert.deepEqual([...card({progress: {phase, version: 2}})], [label]);
+    }
+    assert.deepEqual([...card({progress: null})], ["進行の記録なし"]);
+    assert.equal(card({progress: null, visit_date: later}), null, "a later day has nothing to record yet");
+    assert.equal(card({}), null, "a visit whose module records no progress says nothing");
+    assert.equal(card({progress: {phase: "onsite"}, status: "done"}), null);
+    const grid = rows => content(sandbox.timeGrid(today, rows, [], [])).match(words);
+    assert.deepEqual([...grid([{...row, progress: {phase: "departed"}}, {...row, visit_id: 6, progress: null},
+      {...row, visit_id: 7, progress: {phase: "planned"}}])], ["移動中"]);
+    const people = ["onsite", "planned", null].map((phase, index) => ({...row, visit_id: 10 + index, patient_id: 10 + index,
+      progress: phase && {phase}}));
+    const round = {round_id: 1, facility_id: 1, facility_name: "合成施設", round_date: today, start_time: "10:00", staff_id: 2,
+      status: "planned", version: 1, partial: true, visits: people};
+    assert.deepEqual([...content(sandbox.roundCard(round)).match(words)], ["訪問中"], "a round's row shows only what was recorded");
+  } finally {restore();}
+}
 async function checkVisitCompletionPending() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc");
   const before = {...home}, original = {api: sandbox.api, visitReceipts: sandbox.visitReceipts, visitProposals: sandbox.visitProposals,
@@ -3647,6 +3673,7 @@ module.exports = [
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("visit completion pending with unchanged defaults", checkVisitCompletionPending),
+  collected("recorded visit progress labels", checkVisitProgressLabels),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("選択した訪問から記録を開始する", checkRecordFromSchedule)),
   whenPharmacy(collected("調剤から新しい訪問を予定して同じ指図へ戻る", checkScheduleFromOrder)),
