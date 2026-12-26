@@ -78,6 +78,7 @@ function visitRunButton(visit, reload, patient = null) {
       state,
       el("button", "閉じる", "text-button", {type: "button", onclick: () => close(false)}));
     if (details.children.length > 1) head.append(details);
+    if (!row.manual_destination) head.append(visitTagLine(row, current));
     const body = el("div", null, "visit-run-body");
     const foot = el("div", null, "visit-run-foot");
     root.append(head, body, foot);

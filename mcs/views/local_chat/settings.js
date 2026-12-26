@@ -400,7 +400,7 @@ async function showOfficeSettings(savedKey = null) {
   };
 
   const calendar = officeCalendarCard(current, isAdmin);
-  const sections = [form, calendar, documentAdaptationsCard(current, isAdmin), settingsHistoryCard(history, settings, current)];
+  const sections = [form, calendar, officeTagCard(current, isAdmin), documentAdaptationsCard(current, isAdmin), settingsHistoryCard(history, settings, current)];
   // An occupation's own cards of this page, for the modules whose settings the office has.
   for (const name of byModule.keys()) sections.push(...hc.modules[name]?.officeSettings?.(settings, current) || []);
   if (localAIAllowed()) {

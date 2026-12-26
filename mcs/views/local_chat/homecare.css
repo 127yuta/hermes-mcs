@@ -4389,7 +4389,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .visit-choices { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-block: var(--space-8); }
 .visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
 .visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }
-.visit-run-head details { grid-column: 1 / -1; }
+.visit-run-head :is(details, .visit-run-tags) { grid-column: 1 / -1; }
+.visit-run-tags:not(:empty) { margin-top: var(--space-4); }
 .dispensing-board { --control: var(--size-44); container: dispensing / inline-size; overflow-wrap: anywhere; }
 .dispensing-layout, .dispensing-columns, .dispensing-detail:not(:empty),
 .dispensing-detail .record-actions { display: grid; gap: var(--space-12); align-items: start; grid-template-columns: minmax(0, 1fr); }

@@ -275,7 +275,7 @@ function sheetOverview(data, current) {
   const contactCard = card("連絡と訪問先", contacts, {actions: [
     !contacts.length ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
   ].filter(Boolean)});
-  overview.append(contactCard);
+  overview.append(...[contactCard, patientTagCard(patient, current)].filter(Boolean));
   grid.append(overview);
   jump("連絡先", contactCard);
   return {grid, overview, go, jump};

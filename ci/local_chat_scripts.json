@@ -108,6 +108,7 @@
     "helpSequence",
     "hideConnectionBand",
     "holdFocus",
+    "holdReadPlace",
     "icon",
     "itemRow",
     "jstDayStart",
@@ -148,6 +149,7 @@
     "survivingListRow",
     "tabbedPanels",
     "tabs",
+    "tagChips",
     "timeFormats",
     "visibleListAnchor",
     "waitingBand",
@@ -1083,6 +1085,7 @@
      "chooseOperator",
      "hc",
      "hcPost",
+     "longDay",
      "qualificationLabel",
      "sectionAdder",
      "showNotice"
@@ -2045,6 +2048,9 @@
      "setScreen",
      "siteToday",
      "visitWhen"
+    ],
+    "patient_tags.js": [
+     "visitTagLine"
     ],
     "patient_sheet.js": [
      "readSheetBrief",
@@ -3068,6 +3074,9 @@
      "recordActions",
      "setScreen",
      "siteToday"
+    ],
+    "patient_tags.js": [
+     "officeTagCard"
     ]
    },
    "needs_at_load": {
@@ -3627,7 +3636,8 @@
      "icon",
      "readProblem",
      "reviewAction",
-     "tabs"
+     "tabs",
+     "tagChips"
     ],
     "app.js": [
      "acquisitionLabel",
@@ -3852,6 +3862,8 @@
     "LEGACY_MODE_MAP",
     "LOOKUPS",
     "LOOKUP_FAILED",
+    "OUTPUT_FAILED",
+    "OUTPUT_UNKNOWN",
     "PARTICIPATION_PAGE_SIZE",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
@@ -3914,6 +3926,7 @@
     "extraScreenMenu",
     "facilityOptionsRevision",
     "facilityScopeChoices",
+    "failureTexts",
     "focusOperator",
     "focusPatientTab",
     "followupTotal",
@@ -4250,6 +4263,50 @@
    }
   },
   {
+   "name": "patient_tags.js",
+   "provides": [
+    "TAG_CATEGORIES",
+    "TAG_NAME_FIELD",
+    "TAG_VISIBILITIES",
+    "carePeriod",
+    "officeTagCard",
+    "patientTagCard",
+    "patientTagEditor",
+    "validPatientTags",
+    "visitTagLine"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "chip",
+     "el",
+     "fail",
+     "kv",
+     "readProblem",
+     "tagChips"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "guardForm",
+     "leaveEditors",
+     "preserveEditors",
+     "recordForm",
+     "restrictToActor"
+    ],
+    "homecare.js": [
+     "adder",
+     "hcPost",
+     "loadHcPatients",
+     "longDay",
+     "sectionAdder"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_sheet.js",
    "provides": [
     "LATEST_POSTS",
@@ -4383,6 +4440,9 @@
      "visitWhen",
      "withPhone"
     ],
+    "patient_tags.js": [
+     "patientTagCard"
+    ],
     "patient_register.js": [
      "keypersonContact"
     ],
@@ -4400,6 +4460,8 @@
   {
    "name": "patient_register.js",
    "provides": [
+    "CARE_DATES",
+    "NULLABLE_PATIENT_FIELDS",
     "compareBasicInfo",
     "confirmPatientDifferences",
     "contactChange",

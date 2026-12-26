@@ -251,11 +251,12 @@ function registerIndex(groups, workSection = "") {
   return page;
 }
 // Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
+const CARE_DATES = ["care_started_on", "care_ended_on"], NULLABLE_PATIENT_FIELDS = ["birth_date", "sex", ...CARE_DATES];
 function patientFields(row) {
   if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
   const values = {};
   for (const [key, , type, options] of PATIENT_FORM) {
-    const value = row[key] === null && (key === "birth_date" || key === "sex") ? "" : row[key];
+    const value = row[key] === null && NULLABLE_PATIENT_FIELDS.includes(key) || row[key] === undefined && CARE_DATES.includes(key) ? "" : row[key];
     if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
     values[key] = value.replace(/\r\n?/g, "\n");
   }
@@ -309,7 +310,7 @@ async function compareBasicInfo(record, draft, active) {
   }
   const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
   if (!values || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, sex: saved.sex || null, patient_id: id, version: patient.version}, saved, values};
+  return {record: {...saved, ...Object.fromEntries(NULLABLE_PATIENT_FIELDS.map(key => [key, saved[key] || null])), patient_id: id, version: patient.version}, saved, values};
 }
 
 async function confirmPatientDifferences(record, {node, values, choices}, title) {
