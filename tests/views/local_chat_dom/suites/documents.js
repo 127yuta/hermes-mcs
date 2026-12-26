@@ -2371,7 +2371,8 @@ async function checkPeriodDocumentsStartFromTheirPeriod() {
 }
 
 // The period lives only in the list that was started with it. An answer that arrives after the patient, the operator or
-// the range changed draws nothing, and the list the screen makes next knows neither the period nor its candidates.
+// the range changed draws nothing. The next list is made here by the test without a period, so this only shows that the
+// list itself keeps none: no screen holds a chosen period yet, and the one that will must be tested from its own entry.
 async function checkPeriodStartLeavesNothingBehind() {
   await withList(async h => {
     const opened = [];

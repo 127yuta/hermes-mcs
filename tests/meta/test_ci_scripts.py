@@ -685,16 +685,22 @@ def test_homecare_core_neutral_gate_refuses_an_occupation_import(monkeypatch, tm
     gates = _load("ci_gates_homecare_core", "ci/gates.py")
     assert gates.GATES["homecare_core_neutral"] is gates.gate_homecare_core_neutral
     monkeypatch.setattr(gates, "MCS", tmp_path)
-    for name, text in {"core/homecare_store.py": "import homecare_catalog\nimport homecare_modules\n",
+    for name, text in {"core/homecare_store.py": "import homecare_backup_tables\nimport homecare_catalog\nimport homecare_modules\n",
                        "nursing/nursing_module.py": "import homecare_store\n",
                        "eval/homecare_bench.py": "import nursing_module\n",
-                       "homecare_catalog.py": "import nursing_module\n"}.items():
+                       "nursing/reports/nursing_monthly.py": "import homecare_store\n",
+                       "homecare_backup_tables.py": "import nursing_module\n",
+                       "homecare_catalog.py": "import nursing_module\n",
+                       "homecare_shortcut.py": "import nursing_module\n"}.items():
         path = tmp_path / "homecare" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     assert gates.gate_homecare_core_neutral() == []
     (tmp_path / "homecare/core/homecare_visits.py").write_text(
-        "import homecare_store, nursing_module\n\n\ndef late():\n    from nursing_module import MODULE\n", encoding="utf-8")
+        "import homecare_store, nursing_module\n\n\ndef late():\n    from nursing_module import MODULE\n"
+        "    import homecare_shortcut\n    import nursing_monthly\n", encoding="utf-8")
     assert gates.gate_homecare_core_neutral() == [
         "homecare/core/homecare_visits.py:1 imports occupation module nursing_module",
-        "homecare/core/homecare_visits.py:5 imports occupation module nursing_module"]
+        "homecare/core/homecare_visits.py:5 imports occupation module nursing_module",
+        "homecare/core/homecare_visits.py:6 imports occupation module homecare_shortcut",
+        "homecare/core/homecare_visits.py:7 imports occupation module nursing_monthly"]

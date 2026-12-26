@@ -1,4 +1,7 @@
-"""The fixed list of home-care modules this code ships; the only place the core meets the modules' code."""
+"""The fixed list of home-care modules this code ships.
+
+The core meets the modules' code only here and in ``homecare_backup_tables`` (their table declarations alone).
+"""
 from __future__ import annotations
 
 from homecare_modules import Registry

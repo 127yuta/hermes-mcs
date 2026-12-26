@@ -944,11 +944,19 @@ def gate_no_eval_import() -> list[str]:
     return bad
 
 
+# The files directly under mcs/homecare/ that may join the core to the occupations' code.
+_HOMECARE_BRIDGES = {"homecare_catalog.py", "homecare_backup_tables.py"}
+
+
 def gate_homecare_core_neutral() -> list[str]:
-    """The home-care core never imports an occupation's module (mcs/homecare/<module>/);
-    it meets them only through the Registry that homecare_catalog builds."""
+    """The home-care core never imports an occupation's module (mcs/homecare/<module>/, at any depth).
+
+    It meets them only through _HOMECARE_BRIDGES; any other file outside core/ and eval/ counts as an
+    occupation's (gate_no_eval_import covers eval/). Only import statements written in core/ are read:
+    neither importlib nor an import made by a module elsewhere in mcs/ is followed."""
     homecare = MCS / "homecare"
-    names = {p.stem for p in homecare.glob("*/*.py") if p.parent.name not in {"core", "eval"}}
+    names = {p.stem for p in _py_files(homecare)
+             if p.relative_to(homecare).parts[0] not in {"core", "eval", *_HOMECARE_BRIDGES}}
     return [f"{path.relative_to(MCS)}:{line} imports occupation module {name}"
             for path in _py_files(homecare / "core") for line, name in _imports_among(path, names)]
 
