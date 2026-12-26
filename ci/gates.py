@@ -912,6 +912,22 @@ _EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval", MCS / "homeca
 _EVAL_IMPORT_OPERATOR_DIR = MCS / "ops" / "setup"
 
 
+def _imports_among(path: Path, names: set[str]) -> list[tuple[int, str]]:
+    """The absolute imports in path of a module in names, as (line, dotted name)."""
+    try:
+        imported = _source(path).nodes(ast.Import)
+    except (SyntaxError, UnicodeDecodeError):
+        return []
+    hits = []
+    for node in imported:
+        if isinstance(node, ast.Import):
+            hits.extend((node.lineno, a.name) for a in node.names if a.name.split(".")[0] in names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module.split(".")[0] in names:
+                hits.append((node.lineno, node.module))
+    return hits
+
+
 def gate_no_eval_import() -> list[str]:
     """Scheduled jobs and runtime code never import evaluation modules;
     only the eval packages and operator-run setup commands do."""
@@ -923,20 +939,18 @@ def gate_no_eval_import() -> list[str]:
             if ("__pycache__" in path.parts or any(d in path.parents for d in _EVAL_DIRS)
                     or _EVAL_IMPORT_OPERATOR_DIR in path.parents):
                 continue
-            try:
-                imported = _source(path).nodes(ast.Import)
-            except (SyntaxError, UnicodeDecodeError):
-                continue
-            for node in imported:
-                if isinstance(node, ast.Import):
-                    hit = [a.name for a in node.names if a.name.split(".")[0] in names]
-                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                    hit = [node.module] if node.module.split(".")[0] in names else []
-                else:
-                    continue
-                for name in hit:
-                    bad.append(f"{path.relative_to(ROOT)}:{node.lineno} imports eval module {name}")
+            bad.extend(f"{path.relative_to(ROOT)}:{line} imports eval module {name}"
+                       for line, name in _imports_among(path, names))
     return bad
+
+
+def gate_homecare_core_neutral() -> list[str]:
+    """The home-care core never imports an occupation's module (mcs/homecare/<module>/);
+    it meets them only through the Registry that homecare_catalog builds."""
+    homecare = MCS / "homecare"
+    names = {p.stem for p in homecare.glob("*/*.py") if p.parent.name not in {"core", "eval"}}
+    return [f"{path.relative_to(MCS)}:{line} imports occupation module {name}"
+            for path in _py_files(homecare / "core") for line, name in _imports_among(path, names)]
 
 
 # Every agent session loads the whole file, so it holds rules and points to
@@ -969,6 +983,7 @@ GATES = {
     "repo_layout": gate_repo_layout,
     "docstring_summary": gate_docstring_summary,
     "no_eval_import": gate_no_eval_import,
+    "homecare_core_neutral": gate_homecare_core_neutral,
     "agents_size": gate_agents_size,
 }
 

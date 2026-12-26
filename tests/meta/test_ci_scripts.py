@@ -679,3 +679,22 @@ def test_agents_size_gate_counts_bytes_and_fails_closed(monkeypatch, tmp_path):
     (tmp_path / "AGENTS.md").write_text(text + "x", encoding="utf-8")
     assert "16385 bytes" in gates.gate_agents_size()[0]
     assert gates.GATES["agents_size"] is gates.gate_agents_size
+
+
+def test_homecare_core_neutral_gate_refuses_an_occupation_import(monkeypatch, tmp_path):
+    gates = _load("ci_gates_homecare_core", "ci/gates.py")
+    assert gates.GATES["homecare_core_neutral"] is gates.gate_homecare_core_neutral
+    monkeypatch.setattr(gates, "MCS", tmp_path)
+    for name, text in {"core/homecare_store.py": "import homecare_catalog\nimport homecare_modules\n",
+                       "nursing/nursing_module.py": "import homecare_store\n",
+                       "eval/homecare_bench.py": "import nursing_module\n",
+                       "homecare_catalog.py": "import nursing_module\n"}.items():
+        path = tmp_path / "homecare" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    assert gates.gate_homecare_core_neutral() == []
+    (tmp_path / "homecare/core/homecare_visits.py").write_text(
+        "import homecare_store, nursing_module\n\n\ndef late():\n    from nursing_module import MODULE\n", encoding="utf-8")
+    assert gates.gate_homecare_core_neutral() == [
+        "homecare/core/homecare_visits.py:1 imports occupation module nursing_module",
+        "homecare/core/homecare_visits.py:5 imports occupation module nursing_module"]
