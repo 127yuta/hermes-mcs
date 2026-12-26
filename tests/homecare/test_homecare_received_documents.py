@@ -1,5 +1,6 @@
 """受け取った文書の台帳（#1181）: 版・打ち消し・名前の写し・期限の知らせ・患者の範囲 — 完全合成の職種モジュールで確かめる。"""
 from contextlib import closing
+import json
 import sqlite3
 
 import pytest
@@ -137,12 +138,15 @@ def test_the_table_itself_refuses_a_change_and_a_second_successor(world, sql):
         db.execute(sql)
 
 
-def test_the_audit_names_the_receipt_without_the_note(world):
+def test_the_audit_names_the_filled_items_without_their_free_text(world):
     db, actor, patient, _outside, office = world
-    _reverse(db, actor, _receive(db, actor, patient, office, note="監査に出さないメモ"))
+    _reverse(db, actor, _receive(db, actor, patient, office, document_version="監査に出さない版", note="監査に出さないメモ"))
     rows = db.execute("SELECT * FROM audit_events WHERE kind LIKE 'received_document.%' ORDER BY event_id").fetchall()
     assert [homecare_history.kind_label(row["kind"]) for row in rows] == ["受け取った文書の記録", "受け取った文書の記録の打ち消し"]
-    assert not any("監査に出さない" in row["after_json"] for row in rows)
+    assert not any("監査に出さない" in row["after_json"] or office["name"] in row["after_json"] for row in rows)
+    after = json.loads(rows[0]["after_json"])
+    assert after["items"] == ["document_version", "note"]
+    assert (after["patient_id"], after["kind"], after["received_on"]) == (patient, "care.plan_copy", "2026-06-01")
 
 
 # ---- what is refused ----

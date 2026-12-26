@@ -4,7 +4,6 @@ import sqlite3
 from urllib.parse import parse_qs
 import time
 import uuid
-from collections import Counter
 from datetime import datetime, timedelta
 
 import closing_view
@@ -61,9 +60,8 @@ def _contact_summary(current):
     contacts = current.get("contacts")
     if contacts is None:
         return {}
-    by_staff = Counter(row["next_staff_id"] for row in contacts["rows"])
     return {"contacts": {"total": contacts["total"],
-                         "by_staff": [{"staff_id": staff, "count": n} for staff, n in by_staff.items()]}}
+                         "by_staff": [{"staff_id": staff, "count": n} for staff, n in contacts["by_staff"].items()]}}
 
 
 def preview(handler, body):

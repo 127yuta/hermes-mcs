@@ -8,6 +8,7 @@ import time
 import pytest
 
 import closing_view
+import homecare_contacts
 import homecare_keypersons
 import homecare_links
 import homecare_records
@@ -107,13 +108,24 @@ def test_a_closing_counts_only_contacts_in_its_scope_and_never_calls_an_unread_l
     assert answer["contacts"] == {"total": None, "by_staff": []} and answer["counts"]["unconfirmed"] == 1
 
 
+def test_each_staff_member_count_includes_the_contacts_beyond_the_list_limit(env, day, world, monkeypatch):
+    patient, colleague, family = world
+    monkeypatch.setattr(homecare_contacts, "FOLLOWUPS_SHOWN", 1)
+    for staff in (colleague, None, colleague):
+        _contact(env, patient, family, **({"next_staff_id": staff} if staff else {}))
+    contacts = _closing(env, day)["closing"]["contacts"]
+    assert contacts["total"] == 3
+    assert {row["staff_id"]: row["count"] for row in contacts["by_staff"]} == {colleague: 2, None: 1}
+
+
 def test_rows_beyond_the_reader_limit_are_counted_and_no_ledger_adds_nothing(env, day):
     item = dict.fromkeys(("contact_id", "thread_id", "patient_id", "result", "contacted_at", "next_staff_id",
                           "next_staff_name", "due_date", "due_time", "overdue"))
     with closing(sqlite3.connect(env.live)) as db:
         db.row_factory = sqlite3.Row
         shown = closing_view.closing_input(
-            db, day, contacts=lambda: {"state": "ok", "items": [{**item, "memo": "合成のメモ"}], "omitted": 4})
+            db, day, contacts=lambda: {"state": "ok", "items": [{**item, "memo": "合成のメモ"}], "omitted": 4,
+                                      "by_staff": {None: 5}})
         plain = closing_view.closing_input(db, day)
-    assert shown["contacts"] == {"rows": [item], "total": 5}
+    assert shown["contacts"] == {"rows": [item], "total": 5, "by_staff": {None: 5}}
     assert "contacts" not in plain and plain["input_hash"] == shown["input_hash"]

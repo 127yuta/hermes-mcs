@@ -27,7 +27,7 @@ function facilitySheetView(data, place, retry) {
   const rows = scopedRows(data.items, "patient"), hidden = data.items.length - rows.length;
   if (data.unavailable.length) box.append(readProblem(`${data.unavailable.map(row => row.label).join("、")}の項目を読み込めませんでした。`, null, retry));
   box.append(el("p", `入居者 ${rows.length}人`, "hc-quiet", {role: "status"}));
-  if (data.outside) box.append(el("p", `MCS表示範囲外　${data.outside}人`, "hc-quiet"));
+  if (data.outside) box.append(el("p", "MCSの表示範囲の外に、表示していない入居者がいます。", "hc-quiet"));
   if (hidden) box.append(el("p", `選択中の範囲の外の入居者　${hidden}人`, "hc-quiet"));
   if (!data.modules.length && !data.unavailable.length) box.append(el("p", "表示できる項目はありません。", "hc-quiet"));
   else if (rows.length) box.append(el("ul", null, "facility-rows", ...rows.map(row => facilitySheetResident(row, data, place))));

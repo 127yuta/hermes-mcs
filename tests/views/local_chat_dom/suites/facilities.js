@@ -601,7 +601,7 @@ async function checkFacilitySheet() {
   const focused = document.activeElement;
   const item = values => ({label: "合成の変更点", value: "合成錠A 1錠 → 2錠", started_on: "2026-12-15", caution: "", basis: [], ...values});
   const row = (patient_id, display_name, modules) => ({patient_id, display_name, unit_id: 5, room_label: "201", round_order: 1, modules});
-  const page = {day: "2026-12-20", facility: {facility_id: 2, name: "見本ホーム"}, unit_id: null, outside: 1,
+  const page = {day: "2026-12-20", facility: {facility_id: 2, name: "見本ホーム"}, unit_id: null, outside: true,
     modules: [{module: "first", label: "合成職種A"}, {module: "second", label: "合成職種B"}], unavailable: [], items: [
       row(11, "合成 花子（201・ゴウセイ ハナコ）", {first: [item()], second: [item({value: "合成職種Bの項目", started_on: null})]}),
       row(12, "見本 太郎", {first: [item({value: "比べられません。", started_on: null, caution: "確かめてください。"})]})]};
@@ -616,7 +616,7 @@ async function checkFacilitySheet() {
     await settle();
     assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: run("siteToday()")}]);
     const text = content(box);
-    assert.match(text, /入居者 2人[\s\S]*MCS表示範囲外　1人/);
+    assert.match(text, /入居者 2人[\s\S]*MCSの表示範囲の外に、表示していない入居者がいます。/);
     assert.match(text, /合成 花子（201・ゴウセイ ハナコ）[\s\S]*北棟　201[\s\S]*合成職種A[\s\S]*合成錠A 1錠 → 2錠[\s\S]*開始日 2026年12月15日[\s\S]*合成職種B[\s\S]*合成職種Bの項目/);
     assert.match(text, /見本 太郎[\s\S]*比べられません。[\s\S]*確かめてください。[\s\S]*合成職種B[\s\S]*項目はありません。/);
     box.querySelectorAll(".resident-name")[1].onclick();
@@ -1385,7 +1385,7 @@ async function checkFacilityBoard() {
   // Back to 申し送り項目: its day, unit, scroll and focus return with the first read, and with that read only.
   {
     const before = sandbox.api, asked = [], left = {day: "2026-11-19", unit: "5"};
-    const sheetPage = {day: left.day, facility: {facility_id: 2, name: "見本ホーム"}, unit_id: 5, outside: 0,
+    const sheetPage = {day: left.day, facility: {facility_id: 2, name: "見本ホーム"}, unit_id: 5, outside: false,
       modules: [{module: "first", label: "合成職種A"}], unavailable: [], items: [11, 12].map(patient_id => (
         {patient_id, display_name: `合成 ${patient_id}`, unit_id: 5, room_label: "201", round_order: 1, modules: {}}))};
     let answers;

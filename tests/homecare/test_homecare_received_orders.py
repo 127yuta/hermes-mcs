@@ -1,5 +1,6 @@
 """指示書の型（#1182）: 有効期間の上限・医師名・1取引での保存・職種ごとの項目 — 完全合成の2つの職種モジュールで確かめる。"""
 from contextlib import closing
+import json
 import sqlite3
 from types import SimpleNamespace
 
@@ -126,6 +127,13 @@ def test_the_last_day_itself_is_still_valid(today, standing):
 
 
 # ---- recording an order ----
+
+def test_the_audit_says_that_a_physician_was_named_without_the_name(world):
+    _receive(world, physician_name="合成 監査に出さない医師")
+    (after,) = [row[0] for row in world.db.execute(
+        "SELECT after_json FROM audit_events WHERE kind='received_document.record'")]
+    assert "監査に出さない" not in after and json.loads(after)["items"] == ["physician_name"]
+
 
 def test_an_order_keeps_its_physician_and_a_letter_has_none(world):
     order = _receive(world)

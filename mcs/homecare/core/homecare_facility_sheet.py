@@ -59,7 +59,8 @@ def _display_names(rows):
 def compose(db, registry, facility_id, unit_id, day, patients=None):
     """The residents of ``day`` in round order with each module's items; the hooks run once for all of them.
 
-    ``patients`` is the launch scope (None includes the whole office). A resident outside it is only counted."""
+    ``patients`` is the launch scope (None includes the whole office). ``outside`` says only that a
+    resident outside it lives there: neither who nor how many."""
     facility = facilities.require_facility(db, facility_id)
     if unit_id is not None and db.execute("SELECT 1 FROM facility_units WHERE facility_id=? AND unit_id=?",
                                           (facility_id, unit_id)).fetchone() is None:
@@ -81,7 +82,7 @@ def compose(db, registry, facility_id, unit_id, day, patients=None):
             found[module.name] = items
     names = _display_names(rows)
     return {"day": day, "facility": {"facility_id": facility["facility_id"], "name": facility["name"]},
-            "unit_id": unit_id, "modules": modules, "unavailable": unavailable, "outside": len(residents) - len(rows),
+            "unit_id": unit_id, "modules": modules, "unavailable": unavailable, "outside": len(residents) > len(rows),
             "items": [{"patient_id": row["patient_id"], "display_name": names[row["patient_id"]],
                        "unit_id": row["unit_id"], "room_label": row["room_label"], "round_order": row["round_order"],
                        "modules": {name: items[row["patient_id"]] for name, items in found.items()
