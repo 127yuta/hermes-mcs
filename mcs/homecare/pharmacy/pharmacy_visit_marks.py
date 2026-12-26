@@ -5,6 +5,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_visit_history as history
 import homecare_visits as visits
+import pharmacy_episodes as episodes
 import pharmacy_visit_report as visit_report
 
 # A visit can have reports for several recipients. Each mark says whether a record exists.
@@ -36,6 +37,35 @@ def read(db, params, ctx):
     if len(items) != len(ids):
         raise ValueError("not_found")
     return {"items": items}
+
+
+def unrecorded(db, *, through, patient_ids=None, assignee=None, limit=episodes.PAGE_SIZE):
+    """Finished visits up to ``through`` without a confirmed drug history or report, newest first.
+
+    Derived from the records at read time and never stored. A step that already has a work item is that item's to show."""
+    clause, args = links.patients_clause(patient_ids, "v.patient_id")
+    if assignee == "none":
+        clause += " AND v.staff_id IS NULL"
+    elif assignee is not None:
+        clause += " AND v.staff_id=?"
+        args = (*args, assignee)
+    tracked = ("NOT EXISTS (SELECT 1 FROM pharmacy_visit_episodes e JOIN pharmacy_work_items x USING(episode_id) "
+               "WHERE e.visit_id=v.visit_id AND x.kind='{}' AND x.status!='cancelled')")
+    rows = [dict(row) for row in db.execute(
+        "SELECT * FROM (SELECT v.visit_id,v.patient_id,p.name AS patient_name,v.visit_date,v.start_time,v.kind,v.staff_id,"
+        "s.name AS staff_name,"
+        "v.visit_id NOT IN (SELECT visit_id FROM pharmacy_visit_records WHERE status='confirmed') AND "
+        f"{tracked.format('drug_history')} AS drug_history,"
+        f"v.visit_id NOT IN (SELECT r.visit_id FROM {visit_report.report_rows(db)} d "
+        "JOIN pharmacy_visit_records r ON r.record_id=d.record_id AND r.patient_id=d.patient_id WHERE d.status='confirmed') AND "
+        f"{tracked.format('report')} AS report "
+        "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
+        f"WHERE v.status='done' AND v.visit_date<=? AND v.kind IN ({','.join('?' * len(episodes.EPISODE_KINDS))}){clause}) "
+        "WHERE drug_history OR report ORDER BY visit_date DESC,visit_id DESC LIMIT ?",
+        (through, *episodes.EPISODE_KINDS, *args, limit + 1))]
+    for row in rows:
+        row["missing"] = [kind for kind in ("drug_history", "report") if row.pop(kind)]
+    return {"items": rows[:limit], "more": len(rows) > limit}
 
 
 def missing(db, params, ctx):

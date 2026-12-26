@@ -131,11 +131,13 @@ async function checkOutstandingVisitList() {
       assert.equal(params.assignee, 1);
       assert.equal(params.through, "2026-12-21");
       return {items: [{...visit, title: "合成の入力", work_item_id: 8, assignee_name: "合成 一",
-        due_date: null, status: "open"}], more: false};
+        due_date: null, status: "open"}], more: false,
+      unrecorded: {items: [{...visit, visit_id: 33, missing: ["drug_history", "report"]}], more: true}};
     };
     home.readOnly = false;
     task.value = "work"; task.onchange(); await settle();
     assert.match(content(box), /合成の入力/);
+    assert.match(content(box), /確定した薬歴・報告書を確認できない訪問[\s\S]*ほかにもあります[\s\S]*薬歴・報告書 確定の記録なし/);
     assert.ok(button(box, "担当を割り当てる") && button(box, "済みにする") && button(box, "中断する"));
     sandbox.api = payments;
     task.value = "collection"; task.onchange(); await settle();
