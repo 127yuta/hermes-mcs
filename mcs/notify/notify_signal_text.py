@@ -57,15 +57,21 @@ def signal_state_suffix(sig: dict) -> str:
 
 def patient_heading(db, pid) -> str:
     """患者名（施設）、または識別子を付けたグループ名を返す。"""
+    return _patient_heading_and_group(db, pid)[0]
+
+
+def _patient_heading_and_group(db, pid) -> tuple[str, bool, str]:
+    """同じ部屋の行から見出し、グループ判定、表示用のグループ名を返す。"""
     if not positive(pid):
-        return ""
+        return "", False, ""
     r = project_identity(db, pid, extra="station_name")
     if r and r["group"]:
         group = r["group_name"]
-        return f"{group} #{pid}" if group else f"project {pid}"
+        heading = f"{group} #{pid}" if group else f"project {pid}"
+        return heading, True, group
     name = ((r["patient_name"] or "").strip() if r else "")
     if not name:
-        return f"project {pid}"
+        return f"project {pid}", False, ""
     out = name
     station = (r["extra"] or "").strip()
     if station:
@@ -73,7 +79,7 @@ def patient_heading(db, pid) -> str:
     if db.execute("SELECT 1 FROM patients WHERE patient_name=? AND "
                   "project_id!=? LIMIT 1", (r["patient_name"], pid)).fetchone():
         out += f" #{str(pid)[-4:]}"
-    return out
+    return out, False, ""
 
 
 def signal_evidence_id(sig) -> int | None:
