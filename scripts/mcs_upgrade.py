@@ -578,6 +578,28 @@ def _offer_api_keys(env, repo):
           "~/.local/bin/mcs setup api-keys を実行してください。起動コマンドがない場合は担当者に導入状態の確認を依頼してください。")
 
 
+def _blocked_update_guidance(blockers, *, target_standalone):
+    """Point to the first prerequisite, including when the selected updater is too old."""
+    if "update_in_progress_or_interrupted" in blockers:
+        return "更新が進行中、または中断しています。少し待ってから mcs recover で確認してください。"
+    if "restore_consent_pending" in blockers:
+        return ("データを戻す前の人による確認が必要です。承認待ちの間は通知が出ないため、"
+                "data/restore_report.json の report_id・backup_sha256・backup_schema を担当者と確認してください。")
+    if "legacy_source_manual" in blockers:
+        return ("現在の版には更新機能がありません。docs/guides/UPGRADE_AGENT.md の §8 で"
+                "対象の版と手動更新の手順を確認してください。")
+    if "provider_update_bridge_required" in blockers:
+        return ("提供元の設定を引き継げることを確認できません。設定をそのまま残し、"
+                "docs/guides/UPGRADE_AGENT.md の §3 で現在の版と橋渡し版の要否を確認してください。")
+    if "standalone_external_apply" in blockers:
+        if target_standalone:
+            return ("--target-standalone を指定しても、この版への更新は開始できません。"
+                    "同じ操作を繰り返さず、docs/guides/UPGRADE_AGENT.md の §3 で現在の版と移行先を確認してください。")
+        return ("MCS単独で使っています。docs/guides/UPGRADE_AGENT.md の §2 に従い、移行先から取り出した "
+                "mcs_upgrade.py で --target-standalone を plan の前に付けて計画を確認してください。")
+    return "担当者に mcs doctor と mcs update plan での確認を依頼してください。"
+
+
 def interactive_update(cmd, env, repo, *, installed=False):
     """Explain the target updater's plan before an explicit local update."""
     print("手順 2/3: この Mac を更新できるか確認しています。")
@@ -593,18 +615,8 @@ def interactive_update(cmd, env, repo, *, installed=False):
         return 0
     if route not in ("apply", "reinstall") or report.get("blockers"):
         print("この状態では更新を開始できません。現在の設定とデータは変更していません。")
-        if "update_in_progress_or_interrupted" in report.get("blockers", []):
-            print("更新が進行中、または中断しています。少し待ってから mcs recover で確認してください。")
-        elif "standalone_external_apply" in report.get("blockers", []):
-            print("MCS単独で使っています。docs/guides/UPGRADE_AGENT.md の §2 に従い、移行先から取り出した "
-                  "mcs_upgrade.py で --target-standalone を plan の前に付けて計画を確認してください。")
-        elif "restore_consent_pending" in report.get("blockers", []):
-            print("データを戻す前の人による確認が必要です。承認待ちの間は通知が出ないため、data/restore_report.json の report_id・backup_sha256・backup_schema を担当者と確認してください。")
-        elif "provider_update_bridge_required" in report.get("blockers", []):
-            print("現在の版から提供元の設定を引き継げることを確認できません。設定は変更せず、"
-                  "docs/guides/UPGRADE_AGENT.md の §3 で移行元の版と橋渡し版の要否を確認してください。")
-        else:
-            print("担当者に mcs doctor と mcs update plan での確認を依頼してください。")
+        print(_blocked_update_guidance(report.get("blockers") or (),
+                                       target_standalone=not installed and env.get("MCS_UPDATE_TARGET_STANDALONE") == "1"))
         return 1
     print("確認できました。更新中は収集や通知が一時的に止まる場合があります。")
     if route == "reinstall":

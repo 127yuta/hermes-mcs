@@ -1831,6 +1831,22 @@ def test_upgrade_guide_points_to_the_right_plan_when_blocked(monkeypatch, capsys
     assert "UPGRADE_AGENT.md" in output and guidance in output
 
 
+@pytest.mark.parametrize(("blockers", "guidance"), [
+    (["standalone_external_apply"], "繰り返さず"),
+    (["standalone_external_apply", "provider_update_bridge_required"], "橋渡し版"),
+    (["provider_update_bridge_required", "legacy_source_manual"], "§8"),
+    (["standalone_external_apply", "restore_consent_pending"], "restore_report.json"),
+])
+def test_upgrade_guide_does_not_repeat_a_refused_standalone_route(monkeypatch, capsys, tmp_path, blockers, guidance):
+    launcher = _launcher()
+    monkeypatch.setattr(launcher, "_update_plan", lambda *a, **kw: {"route": "blocked", "blockers": blockers})
+    monkeypatch.setattr(launcher, "_run_updater", lambda *a, **kw: pytest.fail("unexpected apply"))
+    assert launcher.interactive_update([], {"MCS_UPDATE_TARGET_STANDALONE": "1"}, tmp_path) == 1
+    output = capsys.readouterr().out
+    assert guidance in output
+    assert "付けて計画を確認" not in output
+
+
 def test_updater_bad_arguments_explain_help_in_japanese(capsys):
     with pytest.raises(SystemExit) as stopped:
         mcs_update._build_parser().parse_args(["--unknown-synthetic-flag"])
