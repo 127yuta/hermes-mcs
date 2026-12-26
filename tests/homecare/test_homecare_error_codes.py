@@ -20,6 +20,8 @@ WITHHELD = frozenset({
     "enrollment_login_mismatch", "enrollment_login_unset", "enrollment_not_first", "enrollment_staff_invalid",
     "passkey_invalid", "passkey_limit", "passkey_recent_login", "passkey_required", "unknown_device",
     # configuration and local data
+    # The office report marks cooperating pharmacy statistics as unavailable.
+    "invalid_cooperation_history",
     "bad_route_data", "unknown_importer", "unknown_module", "unknown_system_actor",
 })
 
@@ -66,6 +68,10 @@ def test_every_raised_code_is_shown_or_withheld_on_purpose():
 def test_the_withheld_list_names_only_codes_still_raised_and_not_shown():
     assert not WITHHELD - _raised().keys()
     assert not WITHHELD & _shown()
+
+
+def test_browser_error_body_withholds_invalid_cooperation_history():
+    assert homecare_api.error_body(ValueError("invalid_cooperation_history")) == {"error": "bad_request"}
 
 
 def test_the_scan_sees_both_branches_and_qualified_names():
