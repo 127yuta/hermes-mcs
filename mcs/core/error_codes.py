@@ -186,7 +186,8 @@ SHARED_ERROR_CODES = frozenset({
 
 
 HOMECARE_ERROR_CODES = frozenset({
-    "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "episode_closed", "route_busy",
+    "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "episode_closed",
+    "invalid_cooperation_history", "route_busy",
     "route_plan_expired", "route_timeout", "urgent_already_booked", "visit_settled", "visit_warnings_changed",
 })
 UPDATE_ERROR_CODES = frozenset({
