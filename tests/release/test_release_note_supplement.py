@@ -164,13 +164,23 @@ class SupplementTest(unittest.TestCase):
             self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
 
     def test_152_updates_retain_approval_and_manual_upgrade_requirements(self):
-        draft = ("- 共通の操作：反映には ケアボードの再起動が必要です。"
+        first = ("- 共通の操作：反映には ケアボードの再起動が必要です。"
                  "v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。登録した開発者のみ。")
-        self.assertEqual(notes._candidate_prose(draft, "1.5.2"),
-                         "- 共通の操作：反映には まちそいの再起動が必要です。"
-                         "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
-                         "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。登録した開発者のみ。")
-        self.assertEqual(notes._candidate_prose(draft, "1.5.1"), draft)
+        prior = ("- 共通の操作：反映には まちそいの再起動が必要です。"
+                 "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                 "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。登録した開発者のみ。")
+        corrected = ("- 共通の操作：反映には まちそいの再起動が必要です。"
+                     "v1.2.0〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                     "v1.0.3〜v1.1.2からは直接更新できません。"
+                     "[経由する版と更新を中止する条件](https://github.com/127yuta/hermes-mcs/"
+                     "blob/v1.5.2/docs/guides/UPGRADE_AGENT.md#settings-upgrade-route)を確認してください。"
+                     "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。登録した開発者のみ。")
+        for draft in (first, prior, corrected):
+            self.assertEqual(notes._candidate_prose(draft, "1.5.2"), corrected)
+            for version in ("1.5.1", "1.5.3"):
+                self.assertEqual(notes._candidate_prose(draft, version), draft)
+        other = prior.replace("共通の操作", "別の操作")
+        self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
         header = "- **在宅台帳も更新前の状態に戻せるように変更**\n  "
         lost = "更新後に入力した記録は台帳から失われます。"
         original = header + "台帳の形式が変わる更新も、元の版へ戻せます。" + lost

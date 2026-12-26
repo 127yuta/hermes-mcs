@@ -462,9 +462,16 @@ def _candidate_prose(block, candidate):
         return block.replace("UPGRADE_AGENT.md)の「2. 起動役の取得と計画」にあるコマンド",
                              "UPGRADE_AGENT.md#update-plan)の§2にあるコマンド", 1)
     if block.startswith("- 共通の操作：反映には "):
-        return block.replace("v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。",
-                             "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
-                             "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。", 1)
+        route = (f"https://github.com{_repository_path(candidate)}/blob/v{candidate}"
+                 "/docs/guides/UPGRADE_AGENT.md#settings-upgrade-route")
+        manual = "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。"
+        for earlier in ("v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。",
+                        "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。" + manual):
+            if earlier in block:
+                return block.replace(earlier,
+                                     "v1.2.0〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                                     "v1.0.3〜v1.1.2からは直接更新できません。"
+                                     f"[経由する版と更新を中止する条件]({route})を確認してください。" + manual, 1)
     return block
 
 
