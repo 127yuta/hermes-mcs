@@ -1223,6 +1223,10 @@ async function checkRowAfterVisitDone() {
     assert.equal(run("visitMoveWrap")(visit, () => {}).querySelector(".visit-run-start"), null);
     await button(wrap.querySelector(".visit-run"), "閉じる").onclick();
     assert.equal(reads, 1, "closing still reads the day");
+    // The input beside it held the reading back: the row offers to read again, never to start the visit again.
+    assert.doesNotMatch(content(wrap), /訪問を始める/);
+    await button(wrap, "訪問予定を読み直す").onclick();
+    assert.equal(reads, 2);
     // The same in the patient's own list of visits.
     let recorded;
     sandbox.visitRunButton = (row, reload, patient, done) => {recorded = done; return null;};

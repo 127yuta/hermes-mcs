@@ -20,7 +20,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
     const current = () => root.isConnected && sameVisit();
-    let completing = false, needsReadBack = false, unchanged = false, settling = null;
+    let completing = false, needsReadBack = false, unchanged = false, completed = false, settling = null;
     root.outdated = outdated;
     const readBack = async (asked = false) => {
       if (!start.isConnected) return;
@@ -61,6 +61,11 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         start.textContent = "保存結果を確認中…";
         start.onclick = () => !start.disabled && readBack(true);
         return completing ? undefined : readBack();
+      }
+      // Input kept elsewhere can hold the reading back. A visit that is done is then read again from here, not started again.
+      if (completed) {
+        start.textContent = "訪問予定を読み直す";
+        start.onclick = () => !start.disabled && readBack(true);
       }
       start.focus();
       if (row.version !== startVersion) return reload();
@@ -200,6 +205,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           if (tasks) section.append(tasks);
           const finished = ({record, run}) => {
             row.version = record.version;
+            completed = true;
             for (const other of stages) if (other.section !== section) other.section.remove();
             section.hidden = false;
             state.textContent = headingText + "実施済み";
