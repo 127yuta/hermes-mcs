@@ -1171,7 +1171,10 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
     button.onclick = () => changeVisit(visit, button, status, reload);
     wrap.append(button, status);
   }
-  appendVisitShortcuts(wrap, visit, link, visitRunButton(visit, reload));
+  // The same row stays in place when only its recorded progress changed.
+  const date = visit.visit_date;
+  appendVisitShortcuts(wrap, visit, link, visitRunButton(visit, unchanged => !unchanged ? reload() :
+    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, visit: dayVisitRef(visit)}})));
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.
