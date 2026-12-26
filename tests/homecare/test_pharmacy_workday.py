@@ -437,7 +437,8 @@ def test_a_b_a_prescriptions_keep_the_partner_the_starts_and_each_sources_dates(
     assert (review["comparison_state"], review["previous"]["prescription_id"]) == ("ok", a1["prescription_id"])
     diff = w.read("pharmacy/previsit-sheet", patient=w.pid)["sheet"]["prescription_diff"]
     assert [row["prescription_id"] for row in diff["evidence"]] == [a2["prescription_id"], a1["prescription_id"]]
-    assert diff["unchosen"] is None and not any("合成薬D" in text for text in diff["items"])
+    # B院の薬は差に混ざらない。開始日は比較の項目ではなく、下の服用期間に出る。
+    assert (diff["state"], diff["items"], diff["unchosen"]) == ("no_change", [], None)
 
     timeline = w.read("pharmacy/drug-timeline", patient=w.pid, **{"from": "2026-11-28", "to": "2026-12-31"})["timeline"]
     bars = {(row["name"], item["prescription_id"]): (item["start"], item["end"])
