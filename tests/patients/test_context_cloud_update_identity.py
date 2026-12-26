@@ -12,6 +12,7 @@ import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_request_guard
+import cloud_usage_accounting
 import cloud_usage_tally
 import extract_llm as worker
 import ledger as ledger_module
@@ -73,7 +74,6 @@ def real_cloud(runtime, cloud, monkeypatch):
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(worker.cloud_backlog, 'request_slot', lambda *_args: nullcontext(True))
     monkeypatch.setattr(worker.cloud_backlog, 'owner_alive', lambda: True)
     clock.wall = stamp(f'{price_window()[0]}T12:00:00')
@@ -81,7 +81,7 @@ def real_cloud(runtime, cloud, monkeypatch):
                                perf_counter=lambda: clock.mono,
                                sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
     for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
-                   cloud_usage_tally, anthropic_client,
+                   cloud_usage_accounting, cloud_usage_tally, anthropic_client,
                    ledger_module, ledger_cloud_usage_guard, ledger_jobs, ledger_outbox,
                    cloud_circuit, semantic_jev_window, semantic_job_assessment, semantic_job_summary,
                    semantic_jev, semantic_runtime, semantic_store, state):
