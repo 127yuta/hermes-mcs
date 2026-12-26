@@ -29,6 +29,8 @@ _SPLIT_MODULES = (
     'mcs/core/provider_settings_files.py', 'mcs/core/provider_settings_model.py',
     'mcs/core/provider_settings_read.py', 'mcs/core/provider_settings_write.py',
 )
+_MIGRATION_UNVERIFIED = {'error': 'UpdateError', 'reason': 'provider_settings_migration_unverified'}
+_SECOND_STOP_FAILED = {'error': 'UpdateError', 'reason': 'synthetic second stop failure'}
 
 
 def _git(repo, *args):
@@ -101,7 +103,7 @@ def _legacy_entry(tmp_path, monkeypatch, checkout):
 _CHILD = r'''
 import hashlib,json,os,sys
 from pathlib import Path
-source,repo,home,case,previous,target=sys.argv[1:]
+source,repo,home,case,previous,target,*cli=sys.argv[1:]
 sys.path.insert(0,source)
 sys.path.insert(0,str(Path(source)/'mcs'))
 import _mcs_path
@@ -200,11 +202,29 @@ if case.startswith('early_'):
     update._reinstall=migration._reinstall=forbidden
     update._use_migrated_runtime=migration._use_migrated_runtime=forbidden
 try:
-    result=update.cmd_post_merge()
-except Exception as exc:
-    result='error:'+type(exc).__name__
-print(json.dumps({'result':result,'events':events}))
+    result=update.main(cli) if cli else update.cmd_post_merge()
+except update.UpdateError as exc:
+    result={'error':type(exc).__name__,'reason':str(exc)}
+else:
+    assert type(result) is int
+outcome=json.dumps({'result':result,'events':events})
+print(outcome)
+if cli:
+    Path(home,'synthetic-outcome.json').write_text(outcome)
+    sys.exit(0 if result == 0 else 1)
 '''
+
+
+def _active_owner(runtime):
+    digest = hashlib.sha256(os.fsencode(os.path.realpath(runtime))).hexdigest()
+    control = runtime / '.mcs-release-control' / digest
+    # Both directories must pass the private-mode check before the gate looks for the owner.
+    control.parent.mkdir(mode=0o700)
+    control.mkdir(mode=0o700)
+    owner = control / 'release-owner.json'
+    owner.write_text('{}')
+    owner.chmod(0o600)
+    return owner
 
 
 def _run_child(fixture, case, *, locked=True):
@@ -283,11 +303,7 @@ def _run_child(fixture, case, *, locked=True):
             value['applying']['reinstall'] = True
             update_journal.save_state(path, value)
         if case == 'active_owner':
-            digest = hashlib.sha256(os.fsencode(os.path.realpath(runtime))).hexdigest()
-            control = runtime / '.mcs-release-control' / digest
-            control.mkdir(mode=0o700, parents=True)
-            (control / 'release-owner.json').write_text('{}')
-            (control / 'release-owner.json').chmod(0o600)
+            _active_owner(runtime)
         result = subprocess.run([sys.executable, '-c', textwrap.dedent(_CHILD), str(_SOURCE),
                                  str(fixture['repo']), str(runtime), case,
                                  previous, fixture['target']],
@@ -342,8 +358,14 @@ def test_legacy_entry_migrates_with_split_reader_layout(legacy_entry):
 def test_legacy_entry_refuses_before_initial_publication(legacy_entry, case):
     before = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_child(legacy_entry, case, locked=case != 'unlocked')
-    assert outcome['result'] != 0
-    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+    if case == 'active_owner':
+        assert outcome['result'] == 2
+    elif case == 'stop_unverified':
+        assert outcome['result'] == {'error': 'UpdateError', 'reason': 'synthetic stop failure'}
+    else:
+        assert outcome['result'] == _MIGRATION_UNVERIFIED
+    stop_attempted = case in ('marker_swap', 'journal_swap', 'stop_unverified')
+    assert outcome['events'] == (['quiesce:hermes'] if stop_attempted else [])
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
     assert not (legacy_entry['data'] / 'provider_settings').exists()
@@ -354,9 +376,7 @@ def test_legacy_entry_refuses_before_initial_publication(legacy_entry, case):
 def test_legacy_entry_rejects_bad_evidence_before_runtime_effects(legacy_entry, case):
     before = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_child(legacy_entry, case)
-    assert outcome['result'] != 0
-    assert 'forbidden-runtime-effect' not in outcome['events']
-    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+    assert outcome == {'result': _MIGRATION_UNVERIFIED, 'events': []}
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
     assert not (legacy_entry['data'] / 'provider_settings').exists()
@@ -378,7 +398,7 @@ def test_legacy_entry_reinstall_journals_then_migrates_before_services(legacy_en
 def test_legacy_entry_failed_second_stop_keeps_settings_unpublished(legacy_entry):
     before = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_child(legacy_entry, 'reinstall_second_stop_failure')
-    assert outcome['result'] != 0
+    assert outcome['result'] == _SECOND_STOP_FAILED
     assert outcome['events'] == ['quiesce:hermes', 'verify-install', 'runtime-plan', 'reinstall',
                                  'use-migrated-runtime', 'quiesce:hermes']
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
@@ -394,7 +414,7 @@ def test_legacy_entry_failed_second_stop_keeps_settings_unpublished(legacy_entry
 @pytest.mark.parametrize('value', ['changed', 'unknown'])
 def test_legacy_entry_mode_change_keeps_services_stopped(legacy_entry, phase, value):
     outcome = _run_child(legacy_entry, f'mode_{phase}_{value}')
-    assert outcome['result'] != 0
+    assert outcome['result'] == _MIGRATION_UNVERIFIED
     assert 'mode-changed' in outcome['events']
     assert ('quiesce:hermes' in outcome['events']) == (phase != 'selected')
     assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
@@ -440,7 +460,7 @@ def test_split_parent_without_requirement_adopted_only_for_reviewed_source(legac
         assert authority['version'] == 3 and state['applying'] is None
         assert json.loads((root / 'config.json').read_text())['provider_settings'] == providers
     else:
-        assert outcome['result'] != 0 and not outcome['events']
+        assert outcome == {'result': _MIGRATION_UNVERIFIED, 'events': []}
         assert authority['version'] == 2 and 'provider_settings_migration_required' not in state['applying']
 
 
@@ -451,7 +471,7 @@ def test_split_parent_crash_keeps_requirement_for_manual_recovery(legacy_entry):
     state['stages'].insert(0, {'stage': 'merge', 'at': 0})
     update_journal.save_state(path, state)
     outcome = _run_child(legacy_entry, 'v2_reviewed_second_stop_failure')
-    assert outcome['result'] != 0 and 'services' not in outcome['events']
+    assert outcome == {'result': _SECOND_STOP_FAILED, 'events': ['quiesce:hermes', 'quiesce:hermes']}
     assert legacy_entry['marker'].is_file()
     assert update_journal.load_state(path)['applying']['provider_settings_migration_required'] is True
     authority = legacy_entry['data'] / '.provider-settings-authority.json'
@@ -512,8 +532,7 @@ def test_recover_split_parent_interrupted_before_postmerge(legacy_entry, case):
         assert outcome['events'][-3:] == ['services', 'restart', 'restart-services']
         assert authority['version'] == 3
     else:
-        assert outcome['result'] != 0
-        assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+        _assert_recovery_blocked(outcome)
         assert legacy_entry['marker'].is_file() and authority['version'] == 2
         assert update_journal.load_state(path) == state
 
@@ -603,13 +622,11 @@ if case in ('commit_before','commit_after'):
         events.append('commit-interrupted')
         raise ValueError('synthetic interrupted commit')
     provider_settings.consolidate_locked=interrupted_commit
-try:
-    if case=='default_recovery':result=update.recover_interrupted()
-    elif case=='stale_recovery':result=update.recover_interrupted(if_stale=True)
-    elif case in ('reinstall_done','runtime_reinstall_done'):result=update.main(['reinstall-done'])
-    else:result=update.main(['recover'])
-except Exception as exc:
-    result='error:'+type(exc).__name__
+if case=='default_recovery':result=update.recover_interrupted()
+elif case=='stale_recovery':result=update.recover_interrupted(if_stale=True)
+elif case in ('reinstall_done','runtime_reinstall_done'):result=update.main(['reinstall-done'])
+else:result=update.main(['recover'])
+assert type(result) is int
 print(json.dumps({'result':result,'events':events,'reports':reports,'notices':notices}))
 '''
 
@@ -632,6 +649,22 @@ def _run_recovery(fixture, case):
     return json.loads(result.stdout.splitlines()[-1])
 
 
+def _assert_recovery_blocked(outcome, *, stop_failed=False):
+    assert outcome['result'] == 1
+    assert outcome['events'] and outcome['events'][-1] == 'quiesce:hermes'
+    assert not {'services', 'restart', 'restart-services'}.intersection(outcome['events'])
+    assert outcome['reports']
+    report = outcome['reports'][-1]
+    assert report['result'] == 'provider_migration_recovery_blocked'
+    if stop_failed:
+        assert report['writers_stopped'] is False
+        assert report['failure_type'] == 'UpdateError'
+        assert report['failure_detail'] == 'synthetic unverified stop'
+    else:
+        assert report['writers_stopped'] is True
+        assert 'failure_type' not in report and 'failure_detail' not in report
+
+
 def _set_recovery_required(fixture, value):
     path = fixture['data'] / 'update_state.json'
     state = update_journal.load_state(path)
@@ -648,12 +681,7 @@ def test_forward_recovery_unpublished_provider_settings_remains_held(legacy_entr
     before_config = (legacy_entry['runtime'] / 'config.json').read_bytes()
     before_state = (legacy_entry['data'] / 'update_state.json').read_bytes()
     outcome = _run_recovery(legacy_entry, case)
-    assert outcome['result'] != 0
-    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
-    if case == 'stop_unknown':
-        assert outcome['result'] == 1
-        assert outcome['reports'][-1]['result'] == 'provider_migration_recovery_blocked'
-        assert outcome['reports'][-1]['writers_stopped'] is False
+    _assert_recovery_blocked(outcome, stop_failed=case == 'stop_unknown')
     assert legacy_entry['marker'].is_file()
     assert (legacy_entry['data'] / 'update_state.json').read_bytes() == before_state
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before_config
@@ -687,8 +715,8 @@ def test_forward_recovery_interrupted_commit_retries_safely(legacy_entry, point)
     _set_recovery_required(legacy_entry, True)
     before = (legacy_entry['data'] / 'update_state.json').read_bytes()
     outcome = _run_recovery(legacy_entry, 'commit_' + point)
-    assert outcome['result'] != 0 and 'commit-interrupted' in outcome['events']
-    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+    _assert_recovery_blocked(outcome)
+    assert 'commit-interrupted' in outcome['events']
     assert legacy_entry['marker'].is_file()
     assert (legacy_entry['data'] / 'update_state.json').read_bytes() == before
     authority = legacy_entry['data'] / '.provider-settings-authority.json'
@@ -721,9 +749,8 @@ def test_forward_recovery_invalid_field_holds_even_after_split(legacy_entry):
     before = authority.read_bytes()
     before_state = (legacy_entry['data'] / 'update_state.json').read_bytes()
     outcome = _run_recovery(legacy_entry, 'invalid_split')
-    assert outcome['result'] != 0
+    _assert_recovery_blocked(outcome)
     assert outcome['events'] == ['quiesce:hermes']
-    assert outcome['reports'][-1]['writers_stopped'] is True
     assert legacy_entry['marker'].is_file() and authority.read_bytes() == before
     assert (legacy_entry['data'] / 'update_state.json').read_bytes() == before_state
 
@@ -747,10 +774,8 @@ def test_forward_recovery_without_manual_intent_keeps_unpublished_hold(legacy_en
     before_state = (legacy_entry['data'] / 'update_state.json').read_bytes()
     before_config = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_recovery(legacy_entry, case)
-    assert outcome['result'] == 1
+    _assert_recovery_blocked(outcome)
     assert outcome['events'] == ['quiesce:hermes']
-    assert outcome['reports'][-1]['result'] == 'provider_migration_recovery_blocked'
-    assert outcome['reports'][-1]['writers_stopped'] is True
     assert legacy_entry['marker'].is_file()
     assert (legacy_entry['data'] / 'update_state.json').read_bytes() == before_state
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before_config
@@ -802,24 +827,18 @@ def test_forward_recovery_pending_provider_settings_stays_held(legacy_entry):
     before_partial = partial.read_bytes()
     before = (legacy_entry['data'] / 'update_state.json').read_bytes()
     outcome = _run_recovery(legacy_entry, 'pending')
-    assert outcome['result'] != 0
-    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+    _assert_recovery_blocked(outcome)
+    assert outcome['events'] == ['quiesce:hermes']
     assert legacy_entry['marker'].is_file() and pending.is_file() and partial.read_bytes() == before_partial
     assert (legacy_entry['data'] / 'update_state.json').read_bytes() == before
 
 
 def test_forward_recovery_rejects_active_release_owner(legacy_entry):
     _set_recovery_required(legacy_entry, True)
-    runtime = legacy_entry['runtime']
-    digest = hashlib.sha256(os.fsencode(os.path.realpath(runtime))).hexdigest()
-    control = runtime / '.mcs-release-control' / digest
-    control.mkdir(mode=0o700, parents=True)
-    owner = control / 'release-owner.json'
-    owner.write_text('{}')
-    owner.chmod(0o600)
+    owner = _active_owner(legacy_entry['runtime'])
     before = (legacy_entry['data'] / 'update_state.json').read_bytes()
     outcome = _run_recovery(legacy_entry, 'active_owner')
-    assert outcome['result'] != 0 and outcome['events'] == []
+    assert outcome == {'result': 2, 'events': [], 'reports': [], 'notices': []}
     assert legacy_entry['marker'].is_file() and owner.read_text() == '{}'
     assert (legacy_entry['data'] / 'update_state.json').read_bytes() == before
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
@@ -918,11 +937,7 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(extract
     # Only argv is redirected to the child driver so OS/service effects can be stubbed.
     real_popen = subprocess.Popen
     spawned = []
-    child_script = _CHILD.replace('result=update.cmd_post_merge()', "result=update.main(['--post-merge'])")
-    child_script = child_script.replace("print(json.dumps({'result':result,'events':events}))",
-                                        "Path(home,'synthetic-events.json').write_text(json.dumps(events))\n"
-                                        "print(json.dumps({'result':result,'events':events}))\n"
-                                        "sys.exit(0 if result == 0 else 1)")
+
     def run_driver(argv, **kwargs):
         if len(argv) == 3 and argv[1] == str(repo / 'mcs/ops/mcs_update.py') and argv[2] == '--post-merge':
             spawned.append(tuple(kwargs.get('pass_fds', ())))
@@ -933,8 +948,8 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(extract
             env.update(HOME=str(runtime), MCS_ROOT=str(runtime), MCS_UPDATE_REPO=str(repo),
                        MCS_TEST_SANDBOX='1', PYTHONDONTWRITEBYTECODE='1')
             kwargs['env'] = env
-            argv = [sys.executable, '-c', textwrap.dedent(child_script), str(repo), str(repo), str(runtime),
-                    child_case, previous, target]
+            argv = [sys.executable, '-c', textwrap.dedent(_CHILD), str(repo), str(repo), str(runtime),
+                    child_case, previous, target, argv[2]]
         return real_popen(argv, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', run_driver)
 
@@ -943,6 +958,7 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(extract
     assert len(spawned) == 1
     assert _git(repo, 'rev-parse', 'HEAD') == target
     final = update_journal.load_state(data / 'update_state.json')
+    child = json.loads((runtime / 'synthetic-outcome.json').read_text())
     if child_case not in ('success', 'v2_options'):
         # The selected-source failure is before quiesce and before the first
         # settings mutation. Without a mutation marker the parent must roll
@@ -950,15 +966,14 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(extract
         assert result == 1
         assert parent_effects == ['rollback', 'restart']
         assert not legacy_entry['marker'].exists() and final['applying'] is None
-        assert 'mode-changed' in json.loads((runtime / 'synthetic-events.json').read_text())
+        assert child == {'result': _MIGRATION_UNVERIFIED, 'events': ['mode-changed']}
         assert not (data / '.provider-settings-authority.json').exists()
         return
     assert result == 0, final
     if child_case == 'v2_options':
         assert not options.exists()
         assert json.loads((runtime / 'config.json').read_text())['install_args'] == ['--no-llm']
-    assert json.loads((runtime / 'synthetic-events.json').read_text()) == [
-        'quiesce:hermes', 'quiesce:hermes', 'services', 'restart']
+    assert child == {'result': 0, 'events': ['quiesce:hermes', 'quiesce:hermes', 'services', 'restart']}
     assert set(json.loads((runtime / 'config.json').read_text())['provider_settings']) == {'anthropic', 'openai', 'jev'}
     assert not list((data / 'provider_settings').glob('*.json'))
     assert final['applying'] is None and final['applied'][-1]['sha'] == target
