@@ -2195,9 +2195,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .hc-link-confirm { display: flex; align-items: end; gap: var(--space-12); flex-wrap: wrap; margin-block: var(--space-10); }
 .hc-link-confirm label { display: grid; flex: 1 1 240px; gap: var(--space-4); font-size: var(--fs-sm); }
 .hc-link-confirm :is(button, input) { min-height: var(--size-44); }
-.hc-link-unmatched { margin-top: var(--space-12); border-top: 1px solid var(--line); }
-.hc-link-unmatched summary { padding-block: var(--space-10); font-weight: 550; color: var(--ink-2); }
-.hc-link-unmatched p { margin-block: var(--space-4); }
+.hc-link-pick { display: flex; align-items: center; gap: var(--space-10); min-height: var(--size-44); cursor: pointer; }
+.hc-link-pick input { flex: none; width: var(--size-24); height: var(--size-24); }
+.hc-link-accept { flex: 1 1 100%; min-width: 0; }
 @media (max-width: 1100px) {
   .rows.hc-link-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
   .rows.hc-link-table, .rows.hc-link-table tbody { display: block; }

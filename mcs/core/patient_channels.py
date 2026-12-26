@@ -68,13 +68,19 @@ def eligible(row):
 
 def charts(rows):
     """Return unambiguous current charts (medical first) and the number awaiting identification."""
+    identified, waiting = identify(rows)
+    return identified, len(waiting)
+
+
+def identify(rows):
+    """The unambiguous current charts, and ``(project_ids, reason)`` for each group awaiting identification."""
     candidates = defaultdict(list)
-    deferred = 0
+    waiting = []
     for row in rows:
         if not eligible(row):
             continue
         if not valid_id(row.get("karte_id")) or not valid_id(row.get("project_id")):
-            deferred += 1
+            waiting.append(([row["project_id"]] if valid_id(row.get("project_id")) else [], "no_chart"))
             continue
         candidates[row["karte_id"]].append(row)
     identified = {}
@@ -83,10 +89,11 @@ def charts(rows):
         names = {patient_name_key(row["patient_name"]) for row in members
                  if isinstance(row.get("patient_name"), str) and row["patient_name"].strip()}
         if len(kinds) != len(members) or len(names) > 1:
-            deferred += 1
+            waiting.append(([row["project_id"] for row in members],
+                            "duplicate_rooms" if len(kinds) != len(members) else "names_differ"))
             continue
         identified[karte_id] = sorted(members, key=lambda row: ROOM_TYPES.index(row["project_type"]))
-    return identified, deferred
+    return identified, waiting
 
 
 def discrepancies(known, rows, *, identified=None):

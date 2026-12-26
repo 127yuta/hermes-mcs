@@ -186,8 +186,8 @@ SHARED_ERROR_CODES = frozenset({
 
 
 HOMECARE_ERROR_CODES = frozenset({
-    "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "episode_closed", "invalid_period",
-    "route_busy", "route_plan_expired", "route_timeout", "urgent_already_booked", "visit_settled", "visit_warnings_changed",
+    "bad_project_ids", "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "episode_closed", "invalid_period",
+    "notify_level_changed", "route_busy", "route_plan_expired", "route_timeout", "urgent_already_booked", "visit_settled", "visit_warnings_changed",
 })
 UPDATE_ERROR_CODES = frozenset({
     "agreed_on_required", "agreed_with_required", "developer_login_invalid", "model_lock_missing",

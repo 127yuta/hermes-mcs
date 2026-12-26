@@ -398,6 +398,20 @@ def available_rooms(db, mcs_patients, taken):
     return rooms
 
 
+def attach_reasons(rooms, scope, deferrals):
+    """Put each deferral's reason on the room it concerns. Those that cannot be linked now are returned apart."""
+    offered = {project: room for room in rooms for project in room.get("project_ids", [room["project_id"]])}
+    waiting = []
+    for row in deferrals:
+        ids = row["project_ids"]
+        free = {id(offered[project]): offered[project] for project in ids if project in offered}
+        for room in free.values():
+            room["reason"] = row["reason"]
+        if ids and not free:
+            waiting.append({**row, "patient_name": channel_name(scope, ids)})
+    return waiting
+
+
 def candidate_index(rooms, taken):
     """Fold each free room name once, retaining source order and all same-name candidates."""
     result = defaultdict(list)
