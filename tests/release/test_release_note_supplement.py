@@ -181,6 +181,9 @@ class SupplementTest(unittest.TestCase):
         revised = notes._candidate_prose(draft, "1.5.2")
         for term in ("互換性のない変更", "開発者を登録", "自動適用", "人が承認", "v2.0.0", "例外としてv1.5.2"):
             self.assertIn(term, revised)
+        # After an update, the application omits the pre-update notice.
+        self.assertIn("mcs update developers add --chat", revised)
+        self.assertNotIn("更新前にご確認ください", revised)
         self.assertEqual(notes._candidate_prose(revised, "1.5.2"), revised)
         for version in ("1.5.1", "1.5.3"):
             self.assertEqual(notes._candidate_prose(draft, version), draft)
