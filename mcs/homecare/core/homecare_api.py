@@ -1020,15 +1020,16 @@ def _read_patients(db, params, ctx):
     if params.get("scope", "all") != "all":
         scope, actor = _ledger_scope(params)
         visible = homecare_scope.scope_patients(db, scope, actor=actor)
-    summary = choices or params.get("directory") == "1"
-    rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id,
+    fields = (records.IDENTITY_FIELDS if choices else
+              records.DIRECTORY_FIELDS if params.get("directory") == "1" else None)
+    rows = records.patient_rows(db, query=params.get("q", ""), fields=fields, patient_id=patient_id,
                                 partial_id=partial_id == "1")
     # The register keeps the same identity columns as a picker for linking. An
     # out-of-scope patient never gains a full record just by omitting "directory".
     inside = links.in_scope_patient_ids(db, ctx.allowed)
     if inside is not None:
         rows = ({**row, "in_launch_scope": True} if row["patient_id"] in inside else
-                {**{key: row[key] for key in records.DIRECTORY_FIELDS}, "in_launch_scope": False}
+                {**{key: row[key] for key in records.IDENTITY_FIELDS}, "in_launch_scope": False}
                 for row in rows)
     eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
                 and (not unlinked or row["patient_id"] not in linked))

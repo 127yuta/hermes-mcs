@@ -591,16 +591,21 @@ def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):
     return summary
 
 
-DIRECTORY_FIELDS = ("patient_id", "name", "kana", "status")
+# Who a patient is: all a picker or a patient outside the launch scope ever gets.
+IDENTITY_FIELDS = ("patient_id", "name", "kana", "status")
+# The directory adds the version a screen compares with the one a visit proposal was made from.
+DIRECTORY_FIELDS = (*IDENTITY_FIELDS, "version")
 
 
-def patient_rows(db, *, query="", choices=False, patient_id=None, partial_id=False):
-    """Iterate in directory order. A picker never needs contact or clinical details."""
+def patient_rows(db, *, query="", fields=None, patient_id=None, partial_id=False):
+    """Iterate in directory order, with ``fields`` alone or the full record.
+
+    A picker never needs contact or clinical details."""
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
     if patient_id is not None and patient_id >= 2**63:
         raise ValueError("bad_request")
-    columns = ", ".join(DIRECTORY_FIELDS) if choices else "*"
+    columns = ", ".join(fields) if fields else "*"
     clause = " WHERE patient_id=?" if patient_id is not None else ""
     rows = db.execute(f"SELECT {columns} FROM patients{clause} ORDER BY status='ended', kana, name, patient_id",
                       (patient_id,) if patient_id is not None else ())

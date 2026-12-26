@@ -670,6 +670,7 @@ def test_patient_rows_annotate_launch_scope_only_in_restricted_launches(world):
     assert by_id[inside]["phone"] and by_id[inside]["next_visit"]
     for params in ({}, {"directory": "1"}, {"choices": "1"}):
         limited = {row["patient_id"]: row for row in _read(db, "patients", params, {11})["items"]}
+        assert ("version" in limited[inside]) is (params != {"choices": "1"})
         for pid in (outside, unlinked):
             row = limited[pid]
             assert row["in_launch_scope"] is False and not row.get("next_visit")

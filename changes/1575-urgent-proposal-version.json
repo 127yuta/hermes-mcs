@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "急な訪問の予定案から登録へ進めない問題を修正",
+  "summary": "「急な訪問」で「予定案を表示」を押すと、情報が変わっていなくても「患者または職員の情報が変わりました」と出て登録へ進めない問題を直しました。患者や職員の情報が実際に変わったときは、これまでどおり止まります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者一覧（patients?directory=1）の応答に、予定案との照合に使う version を足しました。",
+    "起動範囲の外の患者と、患者を選ぶ候補（choices=1）に返す項目は変わりません。"
+  ],
+  "refs": [
+    "#1575",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/homecare/core/homecare_api.py"
+  ]
+}
