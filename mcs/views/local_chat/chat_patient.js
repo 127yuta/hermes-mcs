@@ -33,7 +33,7 @@ async function openChatReview(cs, opener, restore = {}) {
   const ids = [...(cs.unit || [])], room = {project_id: ids[0], kind: "patient_room"};
   if (ids.length > 1) room.project_ids = ids;
   const ctx = {cs, opener, room, patient: restore.patient, filter: restore.filter || "timeline", anchor: restore.anchor,
-    groups: restore.groups || new Set()};
+    expanded: restore.expanded || new Set()};
   const active = () => !closingSession && hc.enabled && hc.mode === "chats" && hc.view === screen &&
     scope === chatScopeSig() && generation === state.generation && opener.isConnected && column === cs.el &&
     chatColumnState.get(cs.key) === cs && chatWorkspace.columns.includes(cs.key) && !cs.stale &&
@@ -53,7 +53,7 @@ async function openChatReview(cs, opener, restore = {}) {
   ctx.current = () => state.detailPatient === ctx && active();
   ctx.refresh = () => {
     if (!active()) return;
-    return openChatReview(cs, opener, {patient: ctx.patient, filter: ctx.filter, anchor: ctx.anchor, groups: ctx.groups});
+    return openChatReview(cs, opener, {patient: ctx.patient, filter: ctx.filter, anchor: ctx.anchor, expanded: ctx.expanded});
   };
   const linked = candidate => ctx.current() && candidate?.kind === room.kind && sameChannel(candidate, room);
   const get = (kind, params, signal) => patientApi(kind, scopeParams({patient: ctx.patient, ...params}), signal);
@@ -170,6 +170,14 @@ function reviewPostSummary(row) {
     el("blockquote", quote));
   return excerpt;
 }
+// Keep only disclosure keys for this review. Returning from a source re-reads the patient's current records.
+function restoreReviewDisclosure(ctx, box, key) {
+  box.open = ctx.expanded.has(key) || Boolean(ctx.returnButton && box.contains(ctx.returnButton));
+  box.ontoggle = () => {
+    if (!box.isConnected) return;
+    if (box.open) ctx.expanded.add(key); else ctx.expanded.delete(key);
+  };
+}
 function reviewPostEntry(ctx, group, row) {
   const attachment = row.source_kind === "attachment_ocr";
   const key = [group.key, row.project_id, row.message_id, row.id].join("-");
@@ -177,7 +185,9 @@ function reviewPostEntry(ctx, group, row) {
     el("strong", row.text_kind === "action" ? "依頼" : group.label),
     el("span", reviewContext(row), "review-context"),
     reviewSource(ctx, row, key, attachment ? "元の投稿" : "原文"));
-  const entry = el("article", null, "review-entry review-post-entry", top, reviewPostSummary(row));
+  const summary = reviewPostSummary(row);
+  if (summary?.matches("details")) restoreReviewDisclosure(ctx, summary, "excerpt-" + key);
+  const entry = el("article", null, "review-entry review-post-entry", top, summary);
   // A request is a recorded action. It is never formatted as a direct quotation.
   const meta = el("small", row.source, "review-origin");
   entry.append(meta);
@@ -192,7 +202,7 @@ function reviewPostEntry(ctx, group, row) {
         el("span", fmt(event.posted_at_ts) + (event.same_time_unordered ? " ・ 同時刻" : "")),
         reviewSource(ctx, reply, key + "-reply-" + reply.message_id, state + "の投稿")));
     }
-    if (ctx.returnButton && list.contains(ctx.returnButton)) list.open = true;
+    restoreReviewDisclosure(ctx, list, "replies-" + key);
     entry.append(list);
   }
   return entry;
@@ -297,11 +307,7 @@ function reviewGroups(ctx, review, target) {
     }
     for (const row of group.items) body.append(reviewPostEntry(ctx, group, row));
     if (group.truncated) body.append(el("p", "最新" + group.items.length + "件を表示", "hc-quiet"));
-    box.open = ctx.groups.has(group.key) || Boolean(ctx.returnButton && box.contains(ctx.returnButton));
-    box.ontoggle = () => {
-      if (!box.isConnected) return;
-      if (box.open) ctx.groups.add(group.key); else ctx.groups.delete(group.key);
-    };
+    restoreReviewDisclosure(ctx, box, "group-" + group.key);
     target.append(box);
   }
 }

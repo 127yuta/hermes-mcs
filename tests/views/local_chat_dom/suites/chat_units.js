@@ -719,6 +719,9 @@ async function checkChatPatientReview() {
     const group = detail.querySelector(".review-group");
     group.open = true;
     group.ontoggle();
+    const excerpt = group.querySelector(".review-excerpt");
+    excerpt.open = true;
+    excerpt.ontoggle();
     await group.querySelector(".chat-review-source").onclick();
     assert.deepEqual(evidence.map(item => item.part), ["evidence", "attachments"]);
     assert.equal(evidence[0].project, 102);
@@ -746,6 +749,10 @@ async function checkChatPatientReview() {
     a1Run("chatRestoreLayout({focus:false})");
     assert.equal(calls.at(-1).patient, 31, "return is pinned to the original ledger patient");
     assert.equal(document.activeElement, detail.querySelector(".chat-review-source"));
+    const returned = detail.querySelector(".review-excerpt");
+    assert.ok(returned.open, "the excerpt stays open when the reader returns to this entry");
+    returned.open = false;
+    returned.ontoggle();
     const reply = detail.querySelector(".review-replies");
     reply.open = true;
     await reply.querySelector(".chat-review-source").onclick();
@@ -754,6 +761,7 @@ async function checkChatPatientReview() {
     await a1Flush();
     const restored = detail.querySelector(".review-replies");
     assert.ok(restored.open);
+    assert.ok(!detail.querySelector(".review-excerpt").open, "a closed excerpt stays closed after reading a reply");
     assert.equal(document.activeElement, restored.querySelector(".chat-review-source"));
     linkedId = 42;
     await detail.querySelector(".chat-review-source").onclick();
