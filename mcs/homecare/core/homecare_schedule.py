@@ -7,6 +7,7 @@ import time
 
 import homecare_absences
 import homecare_availability
+import homecare_constraints as constraints
 import homecare_facilities as facilities
 import homecare_links as links
 import homecare_preferences
@@ -152,6 +153,18 @@ def visits_for_day(db, day):
 def for_day(db, day):
     """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
     return {"visits": visits_for_day(db, day), "events": events_for_day(db, day)}
+
+
+def weekday_set(text):
+    """The numbers of a stored weekday list; nothing registered is an empty set."""
+    return frozenset(int(day) for day in (text or "").split(",") if day)
+
+
+def wish(preference):
+    """A patient's stored preferences as the constraint check reads them."""
+    start, end = preference["preferred_start"], preference["preferred_end"]
+    return constraints.Wish(weekday_set(preference["preferred_weekdays"]),
+                            _minutes_of(start) * 60 if start else None, _minutes_of(end) * 60 if end else None)
 
 
 def _previous_or_first(day):
@@ -485,7 +498,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     hours = homecare_availability.working_hours(db, staff_ids, needed)
     working = {}
     for staff_id, row in hours.items():
-        days = {int(d) for d in row["weekdays"].split(",") if d != ""}
+        days = weekday_set(row["weekdays"])
         working[staff_id] = [current.isoformat() for current in dates if current.weekday() in days]
     calendar = _busy_calendar(db, registry, working, include_done=include_done, moving_visit=moving_visit)
     out = {}
