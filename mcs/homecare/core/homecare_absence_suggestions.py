@@ -30,9 +30,13 @@ _WRITTEN = re.compile(r"(?<!\d)(?:(\d{4})[年/.-])?(\d{1,2})(?:月(?:(\d{1,2})�
 _MOVED = re.compile(r"(?:退去|転居)(?:を)?(?:され|し|致し|いたし|と(?:なり|成り)|に(?:なり|成り))(?:まし)?た")
 _WHEN = (r"(?:\d{4}[年/.-])?\d{1,2}(?:月\d{1,2}日|[/.-]\d{1,2}|月|日)(?:\([月火水木金土日]\))?|"
          r"本日|今日|昨日|一昨日|先日|先週|今朝|昨夜|先ほど|このたび|この度|午前中?|午後")
-_PLACE = r"(?:(?!さん|くん|ちゃん|先生)[^、,がはもとのをへに様氏君「」()]){0,20}(?:施設|ホーム|ハウス|住宅|苑|荘|園|自宅|居室|部屋|病院)"
+_FACILITY = "施設|ホーム|ハウス|住宅|苑|荘|園"
+_PLACES = f"{_FACILITY}|自宅|居室|部屋|病院"
+# A name never runs past "<place>から", so that a move between two places keeps the one it started from.
+_PLACE = (rf"(?:(?!さん|くん|ちゃん|先生|(?:{_PLACES})(?:から|より))[^、,がはもとのをへに様氏君「」()]){{0,20}}"
+          rf"(?P<place>{_PLACES})")
 _PATIENT = re.compile(r"[・\-*■●]?(?:ご?本人(?:様|さん)?[はが]?、?)?")
-_PART = re.compile(rf"(?:{_WHEN})(?:に|は|付けで|付で|をもって)?、?|{_PLACE}(?:を|から|より|へ|に)、?|"
+_PART = re.compile(rf"(?:{_WHEN})(?:に|は|付けで|付で|をもって)?、?|{_PLACE}(?P<side>を|から|より|へ|に)、?|"
                    r"(?:入院|転院|退院|退去|転居)(?:し|され|のため|に伴い|により)、?")
 _REPORT = re.compile(rf"{_MOVED.pattern}(?:ので、?(?:ご報告|ご連絡|お知らせ)(?:し|致し|いたし)ます)?")
 _MOVED_ON = re.compile(r"(\d{4})[年/.-](\d{1,2})[月/.-](\d{1,2})日?に(?:退去|転居)")
@@ -109,14 +113,26 @@ def _mentions(post):
 
 
 def _plain_report(sentence):
-    """Whether only the patient, days and places come before the move; each part is taken once, without backtracking."""
-    at = _PATIENT.match(sentence).end()
+    """Whether only the patient, days and places come before the move, and those places say that a facility was left.
+
+    Each part is taken once, without backtracking."""
+    at, left, reached = _PATIENT.match(sentence).end(), set(), set()
     while not _REPORT.fullmatch(sentence, at):
         part = _PART.match(sentence, at)
         if part is None:
             return False
+        if part["place"]:
+            (reached if part["side"] in ("へ", "に") else left).add(part["place"])
         at = part.end()
-    return True
+    return _leaves_a_facility(sentence, left, reached)
+
+
+def _leaves_a_facility(sentence, left, reached):
+    """An arrival, a change of rooms and a hospital or a home that was left are not the end of a stay in a facility."""
+    facilities = set(_FACILITY.split("|"))
+    if not left <= facilities or reached & {"居室", "部屋"}:
+        return False
+    return bool(left) or "退去" in sentence or reached == {"自宅"}
 
 
 def _moved_out(post):

@@ -262,7 +262,8 @@ def _resident(world, started_on="2026-11-01"):
 @pytest.mark.parametrize("text,day", [
     ("本日、施設を退去されました。", None), ("2026年12月9日に退去しました。", "2026-12-09"), ("ご自宅へ転居となりました。", None),
     ("お世話になっております。\nご本人様は12月9日に合成ホームを退去され、ご自宅へ転居されました。よろしくお願いします。", None),
-    ("本人が退去しましたので、ご報告いたします。", None)])
+    ("本人が退去しましたので、ご報告いたします。", None), ("合成ホームから合成苑へ転居されました。", None),
+    ("ひより苑を退去しました。", None)])
 def test_a_plain_report_of_a_move_offers_the_end_of_the_stay(world, text, day):
     db, _, _ = world
     stay = _resident(world)
@@ -281,14 +282,17 @@ def test_a_plain_report_of_a_move_offers_the_end_of_the_stay(world, text, day):
     "奥様が施設を退去されました。", "ご主人が退去されました。", "旦那さんが転居しました。", "同室の方が退去されました。",
     "ケアマネが転居しました。", "主治医が転居されました", "退去されたか確認中です。", "先月退去された方の件", "合成様が退去されました。",
     "合成さんと施設を退去しました。", "奥様の件です。施設を退去されました。", "ケアマネについてです。転居されました。",
-    "退去しました。友達が転居しました。", "退去しましたが戻りました。"])
-def test_a_plan_a_denial_or_another_persons_move_offers_nothing(world, text):
+    "退去しました。友達が転居しました。", "退去しましたが戻りました。",
+    "ご自宅から施設へ転居されました。", "12月5日に施設へ転居されました。", "本日、合成ホームへ転居されました。",
+    "2階居室から1階居室へ転居されました。", "居室を転居しました。", "病院を退去しました。",
+    "ご自宅を退去し、施設へ転居されました。", "退去し、1階居室へ転居されました。", "本日転居されました。"])
+def test_a_plan_a_denial_an_arrival_or_another_persons_move_offers_nothing(world, text):
     _resident(world)
     assert _generate(world, _post(5, text=text))[0]["made"] == 0
 
 
 def test_a_move_without_a_recorded_stay_or_on_its_first_day_offers_nothing(world):
-    post = _post(5, text="施設へ転居されました。")
+    post = _post(5, text="施設を退去されました。")
     assert _generate(world, post)[0]["made"] == 0
     _resident(world, started_on=DAY)
     assert _generate(world, post)[0]["made"] == 0
