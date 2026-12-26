@@ -632,6 +632,13 @@ def test_old_ledger_without_documents_keeps_legacy_counts(tmp_path, monkeypatch)
     assert reports["提供までの平均日数"] == (2.0, "日")
 
 
+def test_a_ledger_missing_some_pharmacy_tables_is_unread_not_empty(tmp_path, monkeypatch):
+    """薬局の表が1つもない台帳だけが「該当なし」。一部だけが無いときは、読めなかった節として名前を出す（#1011）。"""
+    result = build_mutated(tmp_path, monkeypatch,
+                           mutate_homecare=lambda db: db.execute("DROP TABLE pharmacy_visit_record_revisions"))
+    assert result["selected"]["missing"] == ["記録・報告書"]
+
+
 def test_a_second_modules_visits_are_sorted_by_its_declaration(tmp_path, monkeypatch):
     import homecare_catalog
     import homecare_modules

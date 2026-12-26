@@ -5,6 +5,7 @@ including when a table is absent, so the numbers and keys on the screens do not 
 """
 from collections import Counter, defaultdict
 from datetime import date
+from functools import wraps
 import json
 
 import homecare_coverages
@@ -323,7 +324,22 @@ def prescriptions(r, db):
           ("患者あたりの異なる薬品名", average([len(v) for v in patients.values()]), "種類"))
 
 
+def _with_tables(hook, db_at=1):
+    """``hook``, answering None (no section, no day) on a ledger where the pharmacy has never been enabled.
+
+    Only the absence of every pharmacy table means that. A ledger missing some of them still raises, so a damaged
+    or unreadable ledger is reported as unread and never as having nothing."""
+    @wraps(hook)
+    def answer(*args):
+        held = args[db_at].execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name GLOB 'pharmacy_*' LIMIT 1")
+        return hook(*args) if held.fetchone() is not None else None
+    return answer
+
+
 # The dated office report's hooks (office_report_homecare): whole sections and the parts of shared sections.
-office_report = {"prescriptions": prescriptions, "documents": documents, "current_documents": current_documents,
-                 "cooperation": cooperation, "coverage_rows": coverage_rows, "expected_next": expected_next,
+# ``coverage_rows`` reads the core's table and must answer without the pharmacy's; ``confirmed_records_by_staff``
+# tells an absent table by itself.
+office_report = {"prescriptions": _with_tables(prescriptions), "documents": _with_tables(documents),
+                 "current_documents": _with_tables(current_documents), "cooperation": _with_tables(cooperation),
+                 "coverage_rows": coverage_rows, "expected_next": _with_tables(expected_next, db_at=0),
                  "confirmed_records_by_staff": confirmed_records_by_staff}
