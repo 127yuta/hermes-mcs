@@ -152,6 +152,55 @@ async function checkOfficeSystem() {
   assert.match(text, /運用記録: 正常/);
   assert.doesNotMatch(text, /合成 花子/);
 }
+// The dates beside a patient (#625): every kind in the directory, one leading date for the narrow lists.
+async function checkPatientOutlook(rows) {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const list = byId("patients"), sort = byId("patient-sort"), kind = document.body.dataset.listKind;
+  sandbox.savedOutlook = {api: sandbox.api, meta: run("hc.meta"), sort: sort.value};
+  try {
+    run(`hc.meta = Object.assign({}, hc.meta, {outlook_kinds: {"pharmacy.rx_expected": "次回処方の見込み",
+      "pharmacy.runout": "薬が切れる見込み", "pharmacy.rx_last": "直近の処方"}})`);
+    const dated = {...rows[0], outlook: [{kind: "pharmacy.rx_last", date: "2026-11-20", recorded: true},
+      {kind: "pharmacy.rx_expected", date: "2026-12-18", more: 1, adjusted: "薬剤師が補正"}]};
+    const marked = {...rows[1], outlook: [{kind: "pharmacy.rx_expected", date: "2026-12-18"},
+      {kind: "pharmacy.runout", date: "2026-12-20", mark: "次の訪問より前"}]};
+    const leads = person => sandbox.patientChoice(person, true).querySelectorAll(".outlook-lead");
+    const all = sandbox.patientChoice(dated, true).querySelector(".patient-outlook");
+    assert.equal(all.children.length, 3);
+    assert.match(content(all), /次回処方の見込み[\s\S]*12\/18[\s\S]*ほか1件[\s\S]*薬剤師が補正/);
+    assert.match(content(all), /薬が切れる見込み[\s\S]*日付なし[\s\S]*直近の処方[\s\S]*11\/20/);
+    assert.equal(leads(dated).length, 1);
+    assert.match(content(leads(dated)[0]), /次回処方の見込み/, "a recorded date never leads");
+    assert.match(content(leads(marked)[0]), /薬が切れる見込み[\s\S]*次の訪問より前/, "the marked date leads");
+    assert.equal(sandbox.patientChoice(rows[1], true).querySelector(".patient-outlook"), null);
+    sandbox.api = async () => ({items: [dated, rows[1], rows[3]], outlook_unavailable: ["薬局"]});
+    sort.value = "outlook";
+    await run("loadHcPatients()");
+    assert.equal(byId("directory-count").textContent, "3人（日付なし 2人）");
+    assert.match(content(list), /薬局の見込み日を確認できない/);
+    const options = ["name", "outlook", "next_visit", "no_visit"].map(value => {
+      const option = document.createElement("option"); option.value = value; return option;
+    });
+    sort.append(...options);
+    const hidden = () => options.map(option => Boolean(option.hidden));
+    document.body.dataset.listKind = "unified";
+    run('syncPatientSort("unified")');
+    assert.deepEqual(hidden(), [false, false, false, false]);
+    assert.equal(sort.value, "outlook");
+    run('syncPatientSort("mcs")');
+    assert.deepEqual(hidden(), [false, true, true, true]);
+    assert.equal(sort.value, "activity", "the MCS list never asks for an order it does not have");
+    run('hc.meta = Object.assign({}, hc.meta, {outlook_kinds: {}}); syncPatientSort("unified")');
+    assert.deepEqual(hidden(), [false, true, false, false]);
+    for (const option of options) option.remove();
+  } finally {
+    sandbox.api = sandbox.savedOutlook.api;
+    run("hc.meta = savedOutlook.meta");
+    sort.value = sandbox.savedOutlook.sort;
+    if (kind === undefined) delete document.body.dataset.listKind; else document.body.dataset.listKind = kind;
+    delete sandbox.savedOutlook;
+  }
+}
 async function checkPatientDirectory() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.mode = "patients"; hc.patientView = "unified"; hc.scope = "all"; hc.patient = null');
@@ -231,6 +280,8 @@ async function checkPatientDirectory() {
   assert.doesNotMatch(activity(0), /確認 0件/);
   assert.match(activity(null), /確認件数不明[\s\S]*最終投稿/);
   assert.match(activity(2), /確認 2件[\s\S]*最終投稿/);
+  await checkPatientOutlook(rows);
+  await run("loadHcPatients()");
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
