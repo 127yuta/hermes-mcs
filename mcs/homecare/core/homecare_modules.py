@@ -81,6 +81,61 @@ class CountRule:
 
 
 @dataclass(frozen=True)
+class DueRule:
+    """When the record of the next step is due while a workflow is in one state (#1190).
+
+    Either ``days`` calendar days after the day the state was entered, or ``month_day`` (31 is the last day) of the
+    month ``months_after`` the month a monthly workflow is for. A deadline on a day the office is closed stays
+    (``keep``) or moves to the business day ``before`` or ``after`` it."""
+    days: int | None = None
+    month_day: int | None = None
+    months_after: int = 0
+    closed: str = "keep"
+
+    def __post_init__(self):
+        by_days = type(self.days) is int and 0 <= self.days <= 3660 and self.month_day is None and self.months_after == 0
+        by_month = (self.days is None and type(self.month_day) is int and 1 <= self.month_day <= 31
+                    and type(self.months_after) is int and 0 <= self.months_after <= 12)
+        if not (by_days or by_month) or self.closed not in ("keep", "before", "after"):
+            raise ValueError("malformed due rule")
+
+
+@dataclass(frozen=True)
+class Workflow:
+    """A course of steps the core keeps for one patient, such as how far a care plan has come (#1190).
+
+    ``states`` names every state; ``transitions`` has the shape ``homecare_states`` documents, and a state without a
+    target ends the round, after which the next round may start. ``period`` is ``once``, or ``month`` for one that is
+    expected every month. ``due`` gives the deadline of a state, and ``warn_days`` business days before it the
+    deadline is called near. ``requires`` lists the qualifications that may move a patient into a state."""
+    label: str
+    states: dict[str, str]
+    transitions: dict[str, frozenset[str]]
+    initial: str
+    period: str = "once"
+    due: dict[str, DueRule] = field(default_factory=dict)
+    warn_days: int = 0
+    requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if (not all(isinstance(part, dict) for part in (self.states, self.transitions, self.due, self.requires))
+                or not isinstance(self.label, str) or not self.label
+                or not all(isinstance(state, str) and _LIMIT.fullmatch(state) and isinstance(label, str) and label
+                           for state, label in self.states.items())
+                or not homecare_states.well_formed(self.transitions) or set(self.transitions) != set(self.states)
+                or self.initial not in self.states or self.period not in ("once", "month")
+                or type(self.warn_days) is not int or not 0 <= self.warn_days <= 60):
+            raise ValueError("malformed workflow")
+        # An ended round has no next step, so a deadline there would stay overdue for ever.
+        if any(not isinstance(rule, DueRule) or not self.transitions.get(state)
+               or rule.month_day is not None and self.period != "month" for state, rule in self.due.items()):
+            raise ValueError("malformed workflow deadline")
+        if any(state not in self.states or not isinstance(codes, tuple) or not codes
+               for state, codes in self.requires.items()):
+            raise ValueError("malformed workflow qualification")
+
+
+@dataclass(frozen=True)
 class RecordRetention:
     """How long one kind of record is to be kept after it is completed (#1191). It is shown, never acted on.
 
@@ -186,6 +241,8 @@ class Module:
     audit_nouns: dict[str, str] = field(default_factory=dict)
     # The module's imports use only the patient's rooms staff have confirmed, so the patient page asks for the rest.
     room_confirmation: bool = False
+    # Courses of steps the core keeps per patient: "<name>.<workflow>" -> declaration (#1190).
+    workflows: dict[str, Workflow] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -194,6 +251,7 @@ class Module:
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
+                    self.workflows,
                     self.audit_kinds, {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
@@ -242,6 +300,13 @@ class Module:
                 raise ValueError(f"{self.name} requires its own setting of 1 to 100 years that may be unset: {kind}")
         if not all(homecare_states.well_formed(table) for table in self.transitions.values()):
             raise ValueError(f"{self.name} declares a malformed state table")
+        for kind, flow in self.workflows.items():
+            # A finding of the schedule checks is named by the kind, in a part of up to 32 characters.
+            if (not isinstance(flow, Workflow) or not _LIMIT.fullmatch(kind.removeprefix(self.name + "."))
+                    or len(kind) > 32):
+                raise ValueError(f"{self.name} declares a malformed workflow: {kind}")
+            if kind in self.transitions:
+                raise ValueError(f"{self.name} declares the states of a workflow twice: {kind}")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
@@ -342,6 +407,10 @@ class Registry:
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
                      "transitions", "code_labels"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
+        # A workflow is started and advanced only while its module is enabled; what is stored stays readable.
+        self.workflows = {kind: flow for module in self.modules for kind, flow in module.workflows.items()}
+        self.known_workflows = {kind: flow for module in self.bundled for kind, flow in module.workflows.items()}
+        self.transitions.update((kind, flow.transitions) for kind, flow in self.workflows.items())
         # The derive stage runs an enabled module's importers through its api (#1019).
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
             raise ValueError("a module declares importers without api.run_importer")
@@ -350,9 +419,10 @@ class Registry:
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for module in self.modules:
             employed = {*CORE.qualifications, *module.employed_qualifications()}
-            for codes in (*(role.requires for role in module.roles.values()), *module.done_requires.values()):
+            for codes in (*(role.requires for role in module.roles.values()), *module.done_requires.values(),
+                          *(codes for flow in module.workflows.values() for codes in flow.requires.values())):
                 if not set(codes) <= employed:
-                    raise ValueError("a role or visit kind requires an unknown qualification")
+                    raise ValueError("a role, visit kind or workflow requires an unknown qualification")
         # Typed document declarations (#1101): one contract for every module this edition ships, so a confirmed
         # document keeps its reading even when its module is later disabled — disabling never deletes data.
         # Confirmation may name only a qualification or role some bundled module declares.
@@ -487,6 +557,8 @@ class Registry:
                 **({"known_reports": {code: self._report_names(report) for code, report in self.known_reports.items()}}
                    if self.known_reports else {}),
                 **({"record_retention": retention} if retention else {}),
+                **({"workflows": {kind: flow.label for kind, flow in self.known_workflows.items()}}
+                   if self.known_workflows else {}),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,

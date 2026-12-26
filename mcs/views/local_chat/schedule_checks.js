@@ -8,7 +8,8 @@ const CHECK_RULES = {
   availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当が未定",
   availability_outside_preferred_day: "希望曜日以外の訪問", availability_before_preferred_hours: "希望時間より早い訪問",
   availability_after_preferred_hours: "希望時間より遅い訪問",
-  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定"
+  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定",
+  workflow_overdue: "工程の期限を過ぎている", workflow_soon: "工程の期限が近い", workflow_missing: "今月の工程の記録が見つからない"
 };
 
 // An occupation module's finding kinds are labelled by its declaration (meta.check_rules) and explained by its own script.
@@ -54,6 +55,9 @@ function checkExplanation(item, data) {
     case "staff_event_overlap": return commitmentTimes(item);
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
     case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
+    case "workflow_overdue":
+    case "workflow_soon":
+    case "workflow_missing": return d.text;
     case "no_start_time": return "訪問時間の重なりを判定できません。";
     default: return moduleCheckExplanation(item, data) || countExplanation(item.detail);
   }

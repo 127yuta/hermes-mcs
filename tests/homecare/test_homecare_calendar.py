@@ -95,6 +95,17 @@ def test_a_count_never_leaves_the_loaded_range():
             calendar.business_days_before(date(2027, 1, 5), n, _calendar())
 
 
+def test_a_day_the_office_is_closed_moves_to_the_nearest_business_day():
+    ends = _calendar(confirmed=(2026,))
+    move = calendar.on_business_day
+    assert move(date(2026, 12, 28), "before", ends) == calendar.Deadline(date(2026, 12, 28), False)  # open: it stays
+    assert move(date(2026, 12, 30), "before", ends) == calendar.Deadline(date(2026, 12, 28), False)
+    assert move(date(2026, 12, 30), "after", ends) == calendar.Deadline(date(2027, 1, 4), True)  # 2027 is unconfirmed
+    assert move(date(2027, 1, 16), "after", ends) == calendar.Deadline(date(2027, 1, 16), True)  # a Saturday, but open
+    with pytest.raises(ValueError, match="direction"):
+        move(date(2026, 12, 30), "keep", ends)
+
+
 def test_a_registered_day_is_read_back_loaded_and_audited(db, staff):
     admin, _plain = staff
     saved = _save(db, admin, "2027-01-16", kind="open", name=" 臨時 ")
