@@ -73,7 +73,9 @@
     list.scrollTop = 0;
   }
 
+  let composing = false;
   function openSearch() {
+    composing = false;
     input.value = "";
     find();
     finder.showModal();
@@ -95,7 +97,6 @@
         openSearch();
       }
     });
-    let composing = false;
     input.addEventListener("compositionstart", () => { composing = true; });
     input.addEventListener("compositionend", () => {
       composing = false;
@@ -105,7 +106,7 @@
       if (!composing && !event.isComposing) find();
     });
     input.addEventListener("keydown", event => {
-      if (event.isComposing) return;
+      if (composing || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         finder.close();
