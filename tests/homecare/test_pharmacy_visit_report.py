@@ -1041,6 +1041,38 @@ def test_a_held_excerpt_adopted_during_the_first_generation_was_compared_with_no
     assert world.generate(document)["values"]["guidance"] == HELD_SOURCE
 
 
+@pytest.mark.parametrize("first", [True, False])
+def test_saving_the_same_held_excerpt_right_after_the_generation_is_audited_and_used(world, first):
+    """見比べた版を示せなかった採用を、作り直さずに同じ文で保存し直したら、監査に残し、次の作成で使う。"""
+    if first:
+        visit = world.visit()
+        world.record(visit, guidance=HELD_SOURCE)
+        document = world.open(visit, "caremanager")
+    else:
+        _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+        corrected_guidance(world, record, "家族の話\n合成の説明。用紙を整理。")
+    saved_while_generating(world, document, HELD)
+    saved = world.save(document, {"guidance_excerpt": HELD})
+    assert saved["problems"] == ["selection_changed"]
+    assert world.save_event() == {"version": saved["version"], "items": [], "resaved": ["guidance_excerpt"]}
+    shown = world.generate(document)
+    assert (shown["values"]["guidance"], shown["problems"]) == (HELD, [])
+
+
+def test_a_choice_without_a_source_row_is_never_marked_as_uncompared(world):
+    """載せない処方の選択は見比べる行を持たない。作成の途中で変えても、同じ値の保存を採り直しと扱わない。"""
+    dropped = world.rx("2026-12-01")
+    _, _, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    chosen = {"prescription_excluded": [str(dropped["prescription_id"])]}
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    world.save(document, chosen)
+    done = pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+    assert done["problems"] == ["selection_changed"]
+    assert world.save(document, chosen)["problems"] == ["selection_changed"]
+    assert "resaved" not in world.save_event()
+
+
 def test_a_passing_excerpt_changed_while_generating_keeps_its_behaviour_after_a_correction(world):
     """照合が通る短縮文は見比べた版に依らない。途中で変えた値を戻せば、作り直しを求めない。"""
     _, record, document = drafted(world, "caremanager", guidance="合成の説明。用紙を整理。")
