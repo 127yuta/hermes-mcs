@@ -552,7 +552,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const columns = ["訪問日", "種類・状態・職員", "目的", "結果", "次回", ...showMarks ? ["印"] : []];
   const {table, body} = rowTable(columns);
   table.classList.add("visit-records");
-  let landing = null;
+  let landing = null, nextLine = nextVisitLine(data, patient.status);
   const summaries = new Map();
   const carryoverChanged = item => summaries.get(item.from_visit_id)?.(item);
   const visitRow = visit => {
@@ -591,6 +591,19 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       if (item.state !== "open") actions.get(item.carryover_id)?.remove();
       next.textContent = carryoverSummary(visit);
     });
+    // The next visit and the marks are the server's to say. Only these are read again, so the open editor stays.
+    const readAfterDone = async row => {
+      const day = await page(api, {patient: patientId, on: visit.visit_date}).catch(() => null);
+      if (!current()) return;
+      const line = nextVisitLine(day || {}, patient.status);
+      nextLine.after(line);
+      nextLine.remove();
+      nextLine = line;
+      if (showMarks && needsMarks(shown)) {
+        row.children[5].replaceChildren(visitHistoryMarks(day?.items?.find(item => item.visit_id === visit.visit_id)?.marks));
+        row.children[5].classList.remove("hc-none");
+      }
+    };
     const cells = [key, details, purpose, outcome(), next];
     if (showMarks) cells.push(needsMarks(visit) ? visitHistoryMarks(visit.marks) : "");
     const pair = expandRow(cells,
@@ -634,6 +647,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           fill();
           row.children[3].textContent = outcome();
           row.children[3].classList.remove("hc-none");
+          return readAfterDone(row);
         });
         if (run) editor.prepend(run);
         const visitFlow = visitWork()?.visitFlow;
@@ -667,7 +681,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     if (missing) heading.textContent += "　印が欠けている訪問だけ";
     tools.append(toggle);
   }
-  box.replaceChildren(nextVisitLine(data, patient.status), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
+  box.replaceChildren(nextLine, visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
     historyPages(body, data, visitRow, offset => page(api, {...params, offset}), "以前の訪問を表示", current, reload));
   if (target) {
     const openVisit = () => {

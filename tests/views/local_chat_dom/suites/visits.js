@@ -1229,12 +1229,23 @@ async function checkRowAfterVisitDone() {
     const planned = {...visit, status: "planned", version: 3, actual_start_time: null, actual_end_time: null,
       contact: {state: "confirmed", recorded: true}}, box = document.createElement("div");
     await run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => true, true, planned.visit_date,
-      async () => {}, async () => ({items: [planned], more: false, next_visit: null}), {visit: 71, date: planned.visit_date});
+      async () => {}, async () => ({items: [planned], more: false, next_visit: {visit_date: planned.visit_date, start_time: "10:00"}}),
+      {visit: 71, date: planned.visit_date});
     const row = box.querySelector(".hc-open"), edit = box.querySelector(".visit-edit");
     assert.match(content(row), /連絡済み[\s\S]*予定/);
-    recorded({...planned, status: "done", version: 4, actual_start_time: "10:05", actual_end_time: "10:40"});
+    assert.match(content(box.querySelector(".visit-next")), /10:00/);
+    const done = {...planned, status: "done", version: 4, actual_start_time: "10:05", actual_end_time: "10:40"};
+    sandbox.api = withoutTags(async (route, params) => {
+      assert.deepEqual([route, params.patient, params.on], ["hc/visits", 7, planned.visit_date]);
+      return {items: [done], more: false, next_visit: {visit_date: "2099-04-09", start_time: "14:30"}};
+    });
+    await recorded(done);
+    assert.match(content(box.querySelector(".visit-next")), /14:30/, "the visit just done is no longer the next one");
     assert.match(content(row), /実際 10:05〜10:40[\s\S]*実施[\s\S]*結果は未記入/);
-    assert.doesNotMatch(content(row), /予定|連絡済み/);
+    assert.doesNotMatch(content(row.children[0]) + content(row.children[1]), /予定|連絡済み/);
+    sandbox.api = withoutTags(async () => {throw new Error("synthetic");});
+    await recorded(done);
+    assert.match(content(box.querySelector(".visit-next")), /確認できませんでした/, "a failed read never keeps the visit just done as the next");
     assert.equal(box.querySelector(".visit-edit"), edit, "the open editor stays");
     assert.deepEqual([planned.status, planned.version], ["planned", 3], "the edit form still refuses to overwrite the later version");
   } finally {
