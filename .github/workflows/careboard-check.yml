@@ -99,6 +99,14 @@ jobs:
       - name: Test the browser scripts without a browser
         if: matrix.check == 'head'
         run: node --test scripts/development/careboard_demo/*.test.mjs scripts/development/careboard_demo/cloudflare/*.test.mjs
+      - name: Test and build the candidate manual
+        if: matrix.check == 'head'
+        working-directory: scripts/development/manual_site
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          node build.mjs --source "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/manual-site"
       - name: Exercise this candidate
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.check != 'stable' }}
         uses: ./.github/actions/careboard-run

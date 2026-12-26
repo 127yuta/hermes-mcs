@@ -35,12 +35,15 @@ AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ�
    eval "$(/opt/homebrew/bin/brew shellenv)"
    ```
 
-4. 次の2行でソフトを取得し、作業用のフォルダに移ります。このフォルダは運用中も使うので、移動・削除しないでください。
+4. [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.2を取得し、作業用のフォルダに移る例です。このフォルダは運用中も使うので、移動・削除しないでください。
 
    ```sh
-   git clone https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs
-   cd ~/hermes-mcs
+   git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+     cd ~/hermes-mcs &&
+     git tag --list --points-at HEAD
    ```
+
+   `v1.5.2` が表示されたら次に進みます。取得に失敗した場合や、別の版が表示された場合はここで止め、管理担当者に確認してください。
 
 5. **次のうち1つだけ選びます。** まず1行目の `--preflight` で、Macの設定を変えずに必要なものがそろっているか確認します。不足があれば解消してから、同じ組の2行目で導入します。
 
@@ -172,6 +175,11 @@ AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ�
 CSDCの案内を表示する設定にしていると、初期設定と診断が済んだ後に状態監視の[登録手順](SDC_SELF_MONITORING.md)へ進めます。案内の表示は後から `mcs setup features`（PATH未設定なら `~/.local/bin/mcs setup features`）で変更できます。
 
 ## 4. 更新する
+
+**v1.5.2へ更新する場合**は、[現在の版に応じた手順](UPGRADE_AGENT.md#v152-へ更新するとき)を開いてください。v1.1.2以前の版では、途中の版を経由できるか、手動更新が必要かを先に確認します。
+Macで計画を確認し、再導入が必要なら前回の設定を引き継ぎます。まちそいから更新を予約できるのは、v1.5.2を導入した後です。
+
+### 導入済みの更新プログラムを使える場合
 
 対応する更新プログラムを導入済みのstandalone、またはv1.0.25以降のHermes連携のMacで次を実行します。standaloneの旧版は、この案内を読むだけでは新しい更新経路に対応しません。
 

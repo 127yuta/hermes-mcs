@@ -3,6 +3,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_duties
 import homecare_identities
 import homecare_records as records
 import homecare_store
@@ -109,6 +110,47 @@ def test_staff_api_returns_identities_and_write_validates_admin(db):
     with pytest.raises(ValueError, match="admin_required"):
         homecare_api.write(db, "identity.end", {"actor": person["staff_id"], "id": answer["record"]["identity_id"]},
                            registry=REGISTRY, allowed=None, mcs_patients=list)
+
+
+def test_staff_read_groups_each_history_once_and_preserves_login_visibility(db):
+    def read(actor=None):
+        params = {} if actor is None else {"actor": str(actor)}
+        return homecare_api.read(db, "staff", params, registry=REGISTRY)["items"]
+
+    assert read() == []
+    admin = _admin(db)["staff_id"]
+    first, second, inactive = [
+        records.create(db, "staff", {"name": "合成 職員", "active": i < 3, "tailscale_login": f"user{i}@example.invalid"},
+                       actor=admin, registry=REGISTRY)["staff_id"]
+        for i in range(1, 4)
+    ]
+    ended = homecare_identities.create(db, first, "mcs_sender", "1", actor=admin)
+    ended = homecare_identities.end(db, ended["identity_id"], actor=admin)
+    other = homecare_identities.create(db, second, "mcs_sender", "1", actor=admin)
+    newest = homecare_identities.create(db, first, "mcs_sender", "2", actor=admin)
+    early = homecare_duties.create(db, first, 0, 480, actor=admin)
+    past = homecare_duties.create(db, first, 480, 600, actor=admin)
+    homecare_duties.end(db, past["duty_id"], actor=admin)
+    late = homecare_duties.create(db, first, 1200, 60, actor=admin)
+
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        rows = read(first)
+    finally:
+        db.set_trace_callback(None)
+    # One read each for the actor, register, qualifications, identity history and active duties.
+    assert sum(q.lstrip().upper().startswith("SELECT") for q in queries) <= 5
+    assert [row["staff_id"] for row in rows] == [admin, first, second, inactive]
+    assert rows[0]["qualifications"] == ["pharmacy.pharmacist"]
+    assert rows[1]["qualifications"] == []
+    assert [row["identities"] for row in rows] == [[], [newest, ended], [other], []]
+    assert [row["duties"] for row in rows] == [[], [early, late], [], []]
+    assert [row["tailscale_login"] for row in rows if "tailscale_login" in row] == ["user1@example.invalid"]
+    assert read() == read(admin)
+    assert read(admin)[2]["tailscale_login"] == "user2@example.invalid"
+    with pytest.raises(ValueError, match="actor_required"):
+        read(inactive)
 
 
 def test_identity_candidates_come_from_mcs_roster_and_observed_chat_actions(tmp_path):

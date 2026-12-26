@@ -57,8 +57,12 @@ def _populate(path):
         for i in range(8):
             post(f"同時刻の投稿{i}", at=1_700_000_000)
             post(f"時刻なしの投稿{i}", at=None)
-        post("未取得の断片", state="snippet")
-        post("", state="full")
+        post("未取得の断片", pid=2, state="snippet")
+        post("", pid=2, state="full")
+        post(None, pid=5, state="full")
+        post(None, pid=5, state="deleted")
+        post("状態不明", pid=30, state=None)
+        post(None, pid=40, state="snippet")
         post(f"閲覧終了の部屋 {RARE}", pid=40)
         with store.db:
             store.db.executemany(
@@ -105,7 +109,8 @@ def _tampered(snapshot, path, script):
 
 
 def _without_index(snapshot, path):
-    return _tampered(snapshot, path, "".join(f"DROP TABLE IF EXISTS {table};" for table in INDEX_TABLES))
+    return _tampered(snapshot, path, "DROP INDEX IF EXISTS search_unavailable_body;" +
+                     "".join(f"DROP TABLE IF EXISTS {table};" for table in INDEX_TABLES))
 
 
 def _answers(path, queries=QUERIES, scopes=(None, frozenset({2, 5, 30, 40}), frozenset()), limits=(2, 50)):
@@ -137,6 +142,13 @@ def test_search_answers_do_not_depend_on_the_index(published, tmp_path):
     assert '"truncated": true' in without["同時刻の投稿", None, 2]
 
 
+def test_coverage_only_counts_unavailable_bodies_in_visible_rooms(published):
+    with closing(View(published[1])) as view:
+        for scope, count in ((None, 3), ({2, 40}, 1), ({5, 30}, 2), ({40}, 0), (set(), 0)):
+            result = local_chat_view.search_all(view, scope, "どこにもない語句")
+            assert result["coverage"]["body_unavailable"] == count
+
+
 def test_a_rare_word_reads_only_a_few_posts(published, monkeypatch):
     """Work, not time: the scan folds every post and takes over 100,000 SQLite steps here."""
     folded, steps = [], []
@@ -145,13 +157,12 @@ def test_a_rare_word_reads_only_a_few_posts(published, monkeypatch):
     # search_all installs its own progress handler, so the steps are counted inside it.
     monkeypatch.setattr(sql_deadline, "stop_at", lambda db, *_a, **_k: db.set_progress_handler(
         lambda: steps.append(1) and None, 100))
-    # The coverage counts read every post in both cases and are not what this budget is about.
-    monkeypatch.setattr(local_chat_view, "_search_all_coverage", lambda *_a: {})
     with closing(View(published[1])) as view:
         for ranked in (None, care_search.Results(RARE, group="chat", limit=50)):
             folded.clear()
             steps.clear()
-            local_chat_view.search_all(view, None, RARE, ranked=ranked)
+            answer = local_chat_view.search_all(view, None, RARE, ranked=ranked)
+            assert answer["coverage"]["body_unavailable"] == 3
             assert len(folded) < 200
             assert len(steps) * 100 < 20_000
 
@@ -279,6 +290,9 @@ def _prepare(source, path, deadline=None, before=()):
             state = db.execute("SELECT state FROM search_text_index WHERE singleton=1").fetchone()
         tables = [table for table in INDEX_TABLES if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()]
+        coverage_index = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' "
+                                    "AND name='search_unavailable_body'").fetchone()
+        assert bool(coverage_index) == bool(state and state[0] == "built")
         return (state[0] if state else None), tables
 
 

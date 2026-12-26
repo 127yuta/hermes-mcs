@@ -55,7 +55,8 @@ class AcceptanceTest(unittest.TestCase):
         # The first leaves a sound file with broken references; the second leaves empty screens.
         scenarios = (DEMO / "scenarios.py").read_text(encoding="utf-8")
         for damage, expected in (("DELETE FROM staff WHERE staff_id=2", {item["name"] for item in acceptance.CASES}),
-                                 ("DELETE FROM visits", {"standard", "midnight", "memo-fix", "linked-story"})):
+                                 ("DELETE FROM visits", {"standard", "midnight", "memo-fix", "linked-story", "route-week"}),
+                                 ("DELETE FROM staff_availability WHERE staff_id=2", {"route-week"})):
             with self.subTest(damage=damage):
                 damaged = scenarios + f"""
 _populate = populate

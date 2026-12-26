@@ -64,16 +64,31 @@ class GitHubError(Exception):
     """A `gh api` call that GitHub refused; the message is GitHub's."""
 
 
-def gh_api(*args: str, token: str | None = None) -> object:
+def gh_api(*args: str, token: str | None = None, allow_missing: bool = False) -> object:
     env = {**os.environ, "GH_TOKEN": token} if token else None
-    result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, env=env)
+    flags = ["--include"] if allow_missing else []
+    result = subprocess.run(["gh", "api", *flags, *args], capture_output=True, text=True, env=env)
+    body = result.stdout
+    if allow_missing:
+        # Only an explicit 404 can be skipped when testing for a published tag.
+        head, separator, body = body.partition("\n\n")
+        status = head.partition("\n")[0].split()
+        if not separator or len(status) < 2 or not status[0].startswith("HTTP/"):
+            raise GitHubError("unconfirmed HTTP status")
+        if status[1] == "404" and result.returncode == 1:
+            return None
+        if status[1] != "200" or result.returncode or not body.strip():
+            raise GitHubError("unconfirmed resource")
     if result.returncode:
         try:
-            message = json.loads(result.stdout).get("message") or ""
+            message = json.loads(body).get("message") or ""
         except (ValueError, AttributeError):
             message = ""
         raise GitHubError(message or result.stderr.strip() or "gh api failed")
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    data = json.loads(body) if body.strip() else None
+    if allow_missing and data is None:
+        raise GitHubError("empty response")
+    return data
 
 
 def failure_body(base: str, base_sha: str, message: str) -> str:

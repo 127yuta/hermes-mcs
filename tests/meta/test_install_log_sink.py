@@ -113,6 +113,8 @@ def test_installer_names_retire_drifted_and_resumes_after_it(tmp_path):
 
 @pytest.mark.parametrize('kind', ['llama', 'recovery'])
 def test_installer_template_prefix_uses_verified_private_helper(tmp_path, kind):
+    # tempfile can put consecutive underscores in the test home on either platform.
+    tmp_path = tmp_path / 'mcs-test-home-__fixture'
     result, home, data, _ = stage(tmp_path)
     assert result.returncode == 0, result.stderr
     import run_log_install
@@ -138,13 +140,21 @@ def test_installer_template_prefix_uses_verified_private_helper(tmp_path, kind):
         'RECOVERY_PYTHON': sys.executable, 'RUN_LOG_HELPER': helper,
         'RECOVERY_DIR': str(home / '.mcs-recovery'), 'MCS_DATA': str(data),
         'RUNTIME_HOME': str(home / 'runtime'), 'LLAMA_BIN': '/synthetic/llama-server',
-        'MODEL_FILE': '/synthetic/model.gguf', 'LLAMA_PLIST': str(output)[:-4],
+        'MODEL_FILE': '/synthetic/model.gguf', 'MODEL_NAME': 'demo-model',
+        'LLAMA_PLIST': str(output)[:-4],
         'WATCH_PLIST': str(output)[:-4], 'RECOVERY_TEMPLATE': str(target)}
     rendered = subprocess.run(['/bin/sh', '-eu', '-c', command], env=environment,
                               capture_output=True, text=True, timeout=10)
     assert rendered.returncode == 0, rendered.stderr
     raw = output.read_bytes()
-    assert b'__' not in raw
-    args = plistlib.loads(raw)['ProgramArguments']
+    # Ignore only the two variable input paths when looking for leftover template markers.
+    masked = raw.replace(os.fsencode(sys.executable), b'$PYTHON').replace(os.fsencode(tmp_path), b'$TMP')
+    assert b'__' not in masked
+    plist = plistlib.loads(raw)
+    args = plist['ProgramArguments']
     assert args[:7] == [sys.executable, '-I', helper, 'exec', '--data-dir', str(data), '--']
-    assert args[7] == ('/synthetic/llama-server' if kind == 'llama' else sys.executable)
+    if kind == 'llama':
+        assert args[7:12] == ['/synthetic/llama-server', '-m', '/synthetic/model.gguf', '--alias', 'demo-model']
+        assert plist['WorkingDirectory'] == str(home / 'runtime')
+    else:
+        assert args[7:] == [sys.executable, str(home / '.mcs-recovery/mcs_recover.py'), '--if-stale']

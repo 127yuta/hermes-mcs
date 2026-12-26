@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "職員一覧を開くときの読み込みを軽く",
+  "summary": "職員の資格、連携履歴、当番をまとめて読み込むようにしました。職員が増えても、一覧を開くために台帳へ問い合わせる回数は増えません。",
+  "upgrade": "追加操作は不要です。ログイン名を確認できる範囲、連携履歴の並び、有効な当番だけを表示する条件は変わりません。",
+  "details": [
+    "職員ごとの照会をやめ、同じ時点の職員情報、資格、連携履歴、当番を職員IDでまとめます。連携を解除して別の職員に引き継いだ場合も、履歴はそれぞれの職員に残ります。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_records.py", "mcs/homecare/core/homecare_api.py", "tests/homecare/test_staff_identities.py"]
+}

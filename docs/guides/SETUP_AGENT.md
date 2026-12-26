@@ -144,7 +144,7 @@ Path B は `~/.mcs/venv/bin/python3`）。`HERMES_HOME`を変更した場合は�
 | # | チェック | コマンド | 合格条件 |
 |---|---|---|---|
 | 1 | macOS である | `uname -s` | `Darwin` |
-| 2 | 現 checkout のルート | `ls ./install.sh`。無ければ既存 clone 先へ移動する。新規取得が必要なら `git clone https://github.com/127yuta/hermes-mcs.git` → `cd hermes-mcs`（git が無ければ先に `xcode-select --install`） | ルートの `./install.sh` が存在 |
+| 2 | 現 checkout のルート | `ls ./install.sh`。無ければ既存 clone 先へ移動する。新規取得の承認があれば、職場の指定と正式公開を確認し、対象のタグを指定する。v1.5.2の例は `git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git` → `cd hermes-mcs` → `git tag --list --points-at HEAD`（git が無ければ先に `xcode-select --install`） | ルートに `./install.sh` が存在し、新規取得時は対象のタグが表示される |
 | 3 | 前提一式（読取り専用の予備確認） | `./install.sh --preflight` | exit 0・最終行 `事前確認: 導入を妨げる問題 0件、注意 N件`。mode未指定のため新規導入ではstandaloneとして確認される。Path A/Bを選んだ後は、そのmodeで再確認する |
 | 4 | 既存の MCS 設定 | `ls ~/.mcs/config.json 2>/dev/null` | 有無だけでは初期設定の完了を判断しない。既存値を表示せず、保持して不足項目を確認する |
 

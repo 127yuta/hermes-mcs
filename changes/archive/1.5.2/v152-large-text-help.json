@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "横向きのスマホで上部の案内を閉じやすく",
+  "summary": "文字を拡大しても、開いた解説が「？」に重ならず、もう一度押して閉じられるようにしました。体験版では「試し方」と「初期化」の文字が重なる場合に、2つの操作を次の行に移します。",
+  "upgrade": "追加操作は不要です。説明が長いときは、枠の中をスクロールして読めます。",
+  "details": [
+    "解説、作成、操作者のメニューは下部ナビの上に収めます。スマホを横向きにして文字を200％に拡大したときの開閉と、体験版の操作欄の検査を追加しました。"
+  ],
+  "refs": ["mcs/views/local_chat/style.css", "scripts/development/careboard_demo/demo.css", "scripts/development/careboard_demo/exercise.mjs"]
+}

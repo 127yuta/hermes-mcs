@@ -7,6 +7,8 @@
 - 読み込んだ見本データと道路地図は端末に残し、次に開くときに使います。入力した内容は含みません。初回アクセス、別端末、強制再読み込み、ブラウザーのサイトデータ削除後は再取得します。消すときは、ブラウザーの設定でこのサイトのデータを削除してください。
 - MCSへの接続、スタンプ送信、外部通知、AI処理、録音、ファイルのやりとりは使えません。ログインが必要な訪問記録、報告書、文書の確定も使えません。
 
+v1.5.2では正式リリース時に[体験版と利用者マニュアルを一緒に公開](../../../docs/development/RELEASE_SITES.md)します。公開後は[マニュアルの練習手順](../../../docs/guides/manual/practice.md)に沿って患者登録と訪問メモの保存を試せます。
+
 ## 北九州市内の訪問先と地図
 
 全7区に各10人の個人宅と、3施設に各10人の入居者を用意しています。患者100人に処方履歴が各3件あり、今日から10日間、毎日10人の訪問予定があります。薬局、患者、施設、処方は架空です。
@@ -36,15 +38,17 @@
 | 場所 | 中身 | ブラウザーでの扱い |
 | --- | --- | --- |
 | `index.html`、`version.json`、`NOTICE.txt` | 入口、版の記録、出典 | 毎回、更新を確認する |
-| `assets/ui`、`assets/shell`、`assets/worker` | 本体の画面、体験版の案内、Worker | 内容が同じ間は再取得しない |
-| `assets/runtime` | Pyodideと標準ライブラリ | 内容が同じ間は再取得しない |
-| `assets/office` | 本体のPython、SQL、処方の辞書 | 内容が同じ間は再取得しない |
+| `assets/ui`、`assets/shell`、`assets/worker` | 本体の画面、体験版の案内、Worker | HTTPキャッシュを使う |
+| `assets/runtime` | Pyodideと標準ライブラリ | HTTPキャッシュを使う |
+| `assets/office` | 本体のPython、SQL、処方の辞書 | HTTPキャッシュを使う |
 | `assets/seed`、`assets/map` | 合成の会話台帳、道路データ | 端末に保存し、使う前に毎回照合する |
-| `assets/manifest` | `assets/` にあるファイルの一覧と照合値 | 内容が同じ間は再取得しない |
+| `assets/manifest` | `assets/` にあるファイルの一覧と照合値 | HTTPキャッシュを使う |
 
 `assets/` のURLには、内容から計算したSHA-256が入ります。画面だけを更新したときは、合成データと地図のURLは変わりません。タグとコミットは `version.json` だけに書きます。置き場所と応答ヘッダーは [site_layout.py](site_layout.py) が決めます。
 
-端末に保存するのは、配布した合成データと道路データだけです。[asset_store.js](asset_store.js) が大きさとSHA-256を確かめ、合わないものは取り直します。保存できない環境でも、通常の読み込みで動きます。古い版が消えて読み込めないときは、再読み込みを案内します。
+ブラウザーのHTTPキャッシュにファイルが残っていれば、同じURLからの再取得を省けます。空き容量やファイルの大きさによっては、内容が同じでも再取得します。起動時の通信量を抑えるため、PyodideのWebAssemblyファイルはgzipで圧縮して配布します。WorkerがサイズとSHA-256を確認してから展開します。
+
+体験版が端末のCache Storageに保存するのは、配布した合成データと道路データだけです。[asset_store.js](asset_store.js) が大きさとSHA-256を確かめ、合わないものは取り直します。保存できない環境でも、通常の読み込みで動きます。古い版が消えて読み込めないときは、再読み込みを案内します。
 
 ### 使える操作
 
@@ -72,11 +76,12 @@ Pythonの処理は、読み込むモジュール、台帳の移行用SQL、処�
 
 ## 本番コードの変更を検査する
 
-[careboard-check](../../../.github/workflows/careboard-check.yml) は、`main` 宛てでも `group/*` 宛てでも、PRを統合したときのコードで動かします。実行したコミットと選んだ理由をActionsのSummaryで確認できます。PRからは公開しません。
+[careboard-check](../../../.github/workflows/careboard-check.yml) は、版ごとに作る最終PRの統合候補を検査します。`head` では体験版と併せてマニュアルのテストと生成も行います。実行したコミットと検査範囲の理由はActionsのSummaryで確認できます。PRからは公開しません。
 
 | 対象の変更 | 検査内容 |
 | --- | --- |
 | 本番画面、業務処理、SQLなど | 統合候補を小さな合成地図で起動し、登録や保存を操作する |
+| マニュアルの章と画面例のPNG、リポジトリ直下の `README.md` と `SECURITY.md`、変更履歴、[検査対象の導入・更新手順書](ci_selection.py) | マニュアルを検査・生成し、体験版では小さな合成地図を使って登録や保存を試す |
 | 地図やルート | 統合候補を北九州市の実地図で起動する |
 | 生成処理、合成データ、依存ファイル、関連するCI | 統合候補と最新の正式版を実地図で別々に生成し、画面の操作、実際のHTTP配信、更新時の転送量を検査する |
 | 変更範囲を特定できない場合 | 生成処理の変更と同じ検査を行う |
@@ -123,12 +128,12 @@ node "$demo/smoke.mjs" "$temporary/site"
 | `smoke.mjs --base-path /hermes-mcs/` | サイトの途中の階層に置いたときの動作を確かめる |
 | `smoke.mjs --url URL` | 公開中のページを操作する |
 
-`wrangler dev` での確認には、版を固定したツールを入れます。Cloudflareへのログインは不要です。
+Cloudflare での配信を手元で確かめるには、Node.js 22.19.0 以降を使い、次の手順で版を固定したツールを入れます。`--server cf` は [Cloudflare CLI](https://developers.cloudflare.com/cf/) の `cf deploy --dry-run` で作ったファイルを、ローカルの Miniflare で配信します。ログインは不要で、公開先も変わりません。
 
 ```bash
 (cd "$demo/cloudflare" && npm ci --ignore-scripts --no-audit --no-fund)
-node "$demo/http_check.mjs" --server wrangler --site "$temporary/site"
-node "$demo/smoke.mjs" "$temporary/site" --server wrangler
+node "$demo/http_check.mjs" --server cf --site "$temporary/site"
+node "$demo/smoke.mjs" "$temporary/site" --server cf
 ```
 
 配布用の圧縮処理はCIでPython 3.14.11とzlib 1.3.1に固定しています。手元で再現性を比較するときは、`--timings` の `compression` に記録された版をそろえてください。

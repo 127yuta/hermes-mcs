@@ -20,8 +20,8 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 ## 絶対ルール
 
 - push・PR・merge・tag・Release 公開・配備・常駐サービスの再起動・本番DBや実データの変更は、ユーザーが明示した範囲だけ行う。
-  この文書はそれらの承認にならない。worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
-  例外は1つだけ: 実装を依頼された版では、独立レビューと静的検査を通したグループを担当エージェントが `release/<版>` へ合流・push し、最後に main 向けの PR を1本作ってよい（所有者 2026-12-26。main への merge は含まない。`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
+  worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
+  実装を依頼された版では、`release/<版>` の作成、独立レビューと静的検査を通した変更の合流、静的検査後の push、最後の main 向け PR 1本の作成まで進めてよい（所有者 2026-12-26）。main への merge・tag・公開・配備・本番変更・force push は別に明示承認が必要。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
   standalone のトークンは root 配下の私有JSON（優先）か `.env`（0600）だけから読み、SDK は関数内で import し、proxy 環境変数は起動時に除去する。
@@ -55,7 +55,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
   版に向けた実装は `release/<版>` に集め、CI は完成後に1回実行する（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
   置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
-  `main` は worktree に取り出さず、`origin/main`（別ブランチ向けの補助PRはその base のブランチ）から新しいブランチを作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
+  `main` は worktree に取り出さず、版ブランチは `origin/main`、グループのブランチは `release/<版>` から作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
   作成・削除のコマンドは `docs/development/GITHUB_WORKFLOW.md`「worktree の作成と片付け」。
 
 - 導入先 `~/.mcs`（`MCS_ROOT`）は稼働中の checkout で、原本DB・設定を持つ。開発・検証は worktree で行い、そこの未commit変更を巻き込まない。

@@ -19,7 +19,7 @@ class PreviousPrescription(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
-        homecare_store._migrate(self.db, REGISTRY.modules)
+        homecare_store._migrate(self.db, homecare_store._migration_plan(REGISTRY.modules))
         self.actor = records.create(self.db, "staff", {"name": "合成担当A"}, actor=None, registry=REGISTRY)["staff_id"]
         self.other = records.create(self.db, "staff", {"name": "合成担当B"}, actor=self.actor, registry=REGISTRY)["staff_id"]
         patient = records.create(self.db, "patient", {"name": "合成患者", "phone": "0"}, actor=self.actor, registry=REGISTRY)

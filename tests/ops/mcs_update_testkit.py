@@ -18,6 +18,7 @@ import owned_process
 import update_discovery
 import runtime_inspection
 from dataclasses import replace
+import hashlib
 import json
 import os
 import sqlite3
@@ -32,6 +33,23 @@ from ops_testkit import _git, _make_repo, _mk_schema
 
 _HANG_EXCS = [subprocess.TimeoutExpired(["launchctl"], 30),
               FileNotFoundError("launchctl")]
+
+
+def _blob_id(content):
+    return hashlib.sha1(f"blob {len(content)}\0".encode() + content,
+                        usedforsecurity=False).hexdigest()
+
+
+def _batch_response(blobs, request):
+    """Encode synthetic cat-file --batch records, including binary and duplicate blobs."""
+    assert request.endswith(b"\n")
+    result = bytearray()
+    for oid in request.decode("ascii").splitlines():
+        blob = blobs[oid]
+        result.extend(f"{oid} blob {len(blob)}\n".encode())
+        result.extend(blob)
+        result.extend(b"\n")
+    return bytes(result)
 
 
 def _standalone_heartbeat(updater, **updates):

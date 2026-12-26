@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import heapq
 import math
 import re
@@ -156,6 +157,13 @@ class Query:
         self.phrase = "".join(self.terms)
         self.kana = tuple(map(patient_name_key, self.terms))
         self.name = "".join(self.kana)
+        # The same patients and senders occur on many posts. Never retain names beyond this read.
+        self._short_name = lru_cache(maxsize=1024)(patient_name_key)
+
+    def _name_key(self, name):
+        if type(name) is str and len(name) <= QUERY_LIMIT:
+            return self._short_name(name)
+        return patient_name_key(name)
 
     def snippet(self, text):
         """Use the same matching rules to select and quote the visible evidence."""
@@ -164,30 +172,32 @@ class Query:
     def match_detail(self, title, text, *names):
         """A full patient name is not a request for every chart detail, even when a name part
         also happens to match a unit, condition or field label."""
-        if any(self.name == patient_name_key(name) for name in names):
+        if any(self.name == self._name_key(name) for name in names):
             return None
         match = self.match(title, text, names=names)
         return match if match and match[1] != "name" else None
 
     def match(self, title, text, *, names=(), ids=(), identity=False):
         """Return a score and its explanation, or None. Identity numbers are exact matches only."""
-        numbers = {str(n) for n in ids if n is not None}
+        numbers = {str(n) for n in ids if n is not None} if ids else ()
         if len(self.terms) == 1 and self.phrase in numbers:
             return 110, "id"
         if self.prepare:
             # Keep source-specific comparison keys out of both excerpts and the public fields.
             title, text = self.prepare(title), self.prepare(text)
-        heading = (patient_name_key(title) if identity else search_fold(title)) or ""
-        phrase = self.name if identity else self.phrase
-        if phrase == heading:
-            return 105 if identity else 100, "exact"
-        if heading.startswith(phrase):
-            return 96 if identity else 92, "prefix"
-        if phrase in heading:
-            return 93 if identity else 88, "title"
+        heading = ""
         head_terms = self.kana if identity else self.terms
-        if heading and all(term in heading for term in head_terms):
-            return 84, "title"
+        if isinstance(title, str) and title:
+            heading = self._name_key(title) if identity else search_fold(title)
+            phrase = self.name if identity else self.phrase
+            if phrase == heading:
+                return 105 if identity else 100, "exact"
+            if heading.startswith(phrase):
+                return 96 if identity else 92, "prefix"
+            if phrase in heading:
+                return 93 if identity else 88, "title"
+            if all(term in heading for term in head_terms):
+                return 84, "title"
         body = body_key(text)
         if self.phrase == body:
             return 80, "exact"
@@ -197,7 +207,11 @@ class Query:
             return 68, "text"
         if body and len(self.terms) > 1 and all(term in body for term in self.terms):
             return 62, "words"
-        name_keys = tuple(patient_name_key(n) for n in names if isinstance(n, str) and n)
+        keys = (self._name_key(n) for n in names if isinstance(n, str) and n)
+        # For a single term the ID, heading and body have already been checked in full.
+        if len(self.terms) == 1 and not identity:
+            return (40, "name") if any(self.name in name for name in keys) else None
+        name_keys = tuple(keys)
         if not all(term in body or term in numbers or h in heading or any(k in name for name in name_keys)
                    for term, h, k in zip(self.terms, head_terms, self.kana)):
             return None
@@ -249,9 +263,11 @@ class Results:
         if match:
             self.keep(source, match, title=title, text=text, at=at, matcher=matcher, **fields)
 
-    def keep(self, source, match, *, title="", text="", at=None, matcher=None, highlight=None, **fields):
+    def keep(self, source, match, *, title="", text="", at=None, matcher=None, highlight=None,
+             load_fields=None, **fields):
         """Keep the best matching records for this source; ties preserve the source's stable order.
 
+        ``load_fields`` copies metadata only for a row entering the heap, never retaining its cursor.
         ``highlight`` is for a source with its own comparison: its ``spans(text, fold)`` are the parts it hit."""
         heap = self._heaps.setdefault(source, [])
         self._counts[source] += 1
@@ -261,6 +277,8 @@ class Results:
         key = (date, score) if self.newest else (score, date)
         if len(heap) >= self.limit and key <= heap[0][0]:
             return
+        if load_fields is not None:
+            fields.update(load_fields())
         item = dict(fields, source=source, title=title or "", reason=reason)
         if at is not None:
             item["at"] = at

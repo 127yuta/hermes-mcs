@@ -728,6 +728,7 @@
     "applyPatientFilters",
     "clearSearchError",
     "closeAccountMenu",
+    "closeCreateMenu",
     "closeDetailsMenu",
     "closeOtherMenu",
     "closeViewerMenu",
@@ -1044,6 +1045,7 @@
     "guardPageLeave",
     "halfWidthNumber",
     "hasEditors",
+    "hasSameStaffName",
     "leaveEditors",
     "newRequestKey",
     "pageDrafts",
@@ -2562,6 +2564,7 @@
     "installStaff",
     "localAIAllowed",
     "loginSettings",
+    "operatorLabel",
     "renderAuditLog",
     "renderStaffDirectory",
     "renderStaffWorkspace",
@@ -2603,12 +2606,12 @@
      "directoryResults",
      "formProblems",
      "guardForm",
+     "hasSameStaffName",
      "leaveEditors",
      "preserveEditors",
      "recordForm",
      "recordTasks",
-     "staffLoginIssue",
-     "staffOptionLabel"
+     "staffLoginIssue"
     ],
     "organizations.js": [
      "renderOrganizationDirectory"
@@ -3093,6 +3096,7 @@
     "newsBody",
     "newsChanges",
     "newsEntry",
+    "newsLine",
     "newsRelease",
     "newsSection",
     "newsText",
@@ -4155,6 +4159,7 @@
     "chooseOperator",
     "clipped",
     "closePrintSheet",
+    "compactAppBar",
     "confirmedTimeLabel",
     "conflictingEvent",
     "continuePatientRows",
@@ -4194,6 +4199,7 @@
     "historyPages",
     "initHomecare",
     "installAccountMenu",
+    "installBarHelp",
     "installScope",
     "invalidateNavBadges",
     "invalidatePatient",
@@ -4247,6 +4253,7 @@
     "pendingBadges",
     "personText",
     "pickList",
+    "placeScopePicker",
     "plannedVisitKinds",
     "preparePatientScreen",
     "previousDirectoryEntry",
@@ -4420,6 +4427,9 @@
     ],
     "boot.js": [
      "clearSearchError",
+     "closeAccountMenu",
+     "closeCreateMenu",
+     "closeDetailsMenu",
      "livePatientSearch"
     ],
     "today.js": [
@@ -4434,7 +4444,6 @@
      "leaveEditors",
      "preserveEditors",
      "restrictToActor",
-     "staffOptionLabel",
      "trackEditor"
     ],
     "patient_profile.js": [
@@ -4464,6 +4473,7 @@
     "staff.js": [
      "installStaff",
      "localAIAllowed",
+     "operatorLabel",
      "showDeviceGuide"
     ],
     "schedule.js": [
@@ -8557,6 +8567,7 @@
     "chatReviewMatches",
     "openChatReview",
     "renderChatReview",
+    "restoreReviewDisclosure",
     "reviewContext",
     "reviewCoverage",
     "reviewGroups",
@@ -8608,6 +8619,7 @@
     "chat.js": [
      "chatColumnShown",
      "chatColumnState",
+     "chatFocusHead",
      "chatOpenTurn",
      "chatQueueSideRead",
      "chatScopeSig",
