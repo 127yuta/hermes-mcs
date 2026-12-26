@@ -387,6 +387,7 @@ hc.modules.pharmacy = {
       el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current)) : null,
   },
   visitWork: pharmacyVisitWork,
+  routeSuggestions: pharmacyRouteSuggestions,
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",

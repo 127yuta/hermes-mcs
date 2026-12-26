@@ -32,6 +32,17 @@ MODULE = Module(
                  "pharmacy.delivery": "配薬のみ", **TASKS,
                  "pharmacy.task.bereavement": "集金のみ（ご逝去後）"},
     urgent_kinds=("pharmacy.emergency_visit", "pharmacy.emergency_joint"),
+    regular_kinds=("pharmacy.home_visit",),
+    # Every care visit but a bare delivery is expected to leave a visit record; errands (TASKS) never are.
+    record_kinds=("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.physician_joint",
+                  "pharmacy.emergency_joint", "pharmacy.multi_staff", "pharmacy.transition_initial",
+                  "pharmacy.online", "pharmacy.leftover_check"),
+    # Declared ahead of what produces them: the notice rules (#627) and the outlook dates (#625).
+    notices={"pharmacy.rx_overdue": {"label": "見込み日を過ぎて処方の記録がない", "priority": "high"},
+             "pharmacy.runout_before_visit": {"label": "次の訪問より前に薬が切れる見込み", "priority": "high"},
+             "pharmacy.rx_without_visit": {"label": "処方のあとの訪問の予定がない", "priority": "high"}},
+    outlook_kinds={"pharmacy.rx_expected": "次回処方の見込み", "pharmacy.runout": "薬が切れる見込み",
+                   "pharmacy.rx_last": "直近の処方"},
     visit_purposes={
         "pharmacy.purpose.routine": "定期の確認（服薬・残薬・保管・体調）",
         "pharmacy.purpose.rx_change": "処方変更後の確認",
@@ -71,6 +82,7 @@ MODULE = Module(
                  "pharmacy.care_plan": pharmacy_care_plans.TRANSITIONS,
                  "pharmacy.episode": pharmacy_episodes.EPISODE_TRANSITIONS,
                  "pharmacy.work_item": pharmacy_episodes.WORK_ITEM_TRANSITIONS},
+    code_labels={"pharmacy.prescription.void_kind": pharmacy_prescriptions.VOID_KINDS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",

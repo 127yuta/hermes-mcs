@@ -1686,6 +1686,19 @@
    "needs_at_load": {}
   },
   {
+   "name": "state_actions.js",
+   "provides": [
+    "canChange",
+    "codeLabels"
+   ],
+   "needs": {
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_visits.js",
    "provides": [
     "carryoverActions",
@@ -1745,6 +1758,9 @@
     ],
     "visit_transcript.js": [
      "visitVoice"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -1841,6 +1857,9 @@
     "visit_transcript.js": [
      "visitVoiceBorrow"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "patient_visits.js": [
      "visitPurposeText"
     ],
@@ -1848,6 +1867,7 @@
      "visitWork"
     ],
     "homecare.js": [
+     "VISIT_STATUS",
      "careScopeGuard",
      "hc",
      "hcPost",
@@ -2315,6 +2335,9 @@
     "record_forms.js": [
      "directoryKey",
      "staffLabel"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "office_screens.js": [
      "officePage",
@@ -2790,7 +2813,6 @@
    "provides": [
     "HAND_METHODS",
     "MONTH_FLAGS",
-    "MONTH_VISIT_STATUS",
     "OUTPUT_RECIPIENTS",
     "buildCsv",
     "csvCell",
@@ -2835,6 +2857,7 @@
      "recipientPicker"
     ],
     "homecare.js": [
+     "VISIT_STATUS",
      "applyScope",
      "dayLabel",
      "downloadBlob",
@@ -2966,6 +2989,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "VISIT_STATUS",
      "dayLabel",
      "dayOf",
      "downloadBlob",
@@ -3198,7 +3222,6 @@
      "siteToday"
     ],
     "pharmacy_routes.js": [
-     "pharmacyRouteSuggestions",
      "routePharmacists"
     ]
    },
@@ -3375,6 +3398,9 @@
     ],
     "absences.js": [
      "ABSENCE_KINDS"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -5314,7 +5340,6 @@
     "RX_DIFF_EXCLUDED",
     "RX_DIFF_FIELDS",
     "RX_MOBILE_NOTE",
-    "RX_VOID_KINDS",
     "rxAdministration",
     "rxAsNeeded",
     "rxComparisonLabel",
@@ -5346,6 +5371,7 @@
     "rxUsageDetails",
     "rxVisitCandidates",
     "rxVoidForm",
+    "rxVoidKinds",
     "scheduleDayButton"
    ],
    "needs": {
@@ -5365,6 +5391,10 @@
      "preserveEditors",
      "recordTasks",
      "staffLabel"
+    ],
+    "state_actions.js": [
+     "canChange",
+     "codeLabels"
     ],
     "staff.js": [
      "staffRef"
@@ -5566,6 +5596,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "VISIT_STATUS",
      "dayLabel",
      "dayOf",
      "hc",
@@ -6202,6 +6233,9 @@
      "visitActualText",
      "visitActualValues"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -6438,6 +6472,9 @@
      "recordTasks",
      "restrictToActor"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -6515,6 +6552,9 @@
      "recordTasks",
      "restrictToActor",
      "visitActualText"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "staff.js": [
      "staffRef"
@@ -6798,6 +6838,9 @@
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"
     ],
+    "pharmacy_routes.js": [
+     "pharmacyRouteSuggestions"
+    ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"
     ],
@@ -6833,6 +6876,9 @@
     ],
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"
+    ],
+    "pharmacy_routes.js": [
+     "pharmacyRouteSuggestions"
     ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"

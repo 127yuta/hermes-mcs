@@ -64,6 +64,11 @@ async function checkOfficeSystem() {
   const statsPage = document.getElementById("panel-view");
   const overview = statsPage.querySelectorAll(".overview-table")[0];
   assert.deepEqual(overview.querySelectorAll("th").slice(0, 4).map(cell => cell.textContent), ["期間", "実施", "予定", "中止"]);
+  const doneWord = run("VISIT_STATUS.done");
+  try {
+    run('VISIT_STATUS.done = "合成の語"');
+    assert.equal(run("visitsOverview")({}).querySelectorAll("th")[1].textContent, "合成の語");
+  } finally {run("VISIT_STATUS").done = doneWord;}
   assert.deepEqual(overview.querySelectorAll("tr")[1].querySelectorAll("td").map(cell => cell.textContent), ["2", "3", "1"]);
   assert.equal(statsPage.querySelector(".chat-statistics").hidden, true);
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[1].onclick();

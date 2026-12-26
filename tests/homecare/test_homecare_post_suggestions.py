@@ -4,6 +4,7 @@ import json
 import pytest
 
 import homecare_catalog
+import homecare_modules
 import homecare_post_suggestions as post_suggestions
 import homecare_records
 import homecare_store
@@ -249,3 +250,61 @@ def test_a_visit_report_never_proposes_an_errand_as_done(world):
     assert (result["overdue"], result["examined"], result["made"]) == (1, 1, 1)
     row, = db.execute("SELECT evidence_json FROM suggestions").fetchall()
     assert json.loads(row["evidence_json"])["visit_id"] == visit["visit_id"]
+
+
+# --- the words of the visit's own occupation (#1176) --------------------------------------------------------------
+
+def _nursing(words=("看護",)):
+    return homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.home_visit": "合成の訪問"},
+                                   report_words=words)
+
+
+def _generate_for(world, registry, kind, room_posts):
+    """The counts for one overdue visit of ``kind`` in a linked room, generated under ``registry``."""
+    db, actor, pid = world
+    every = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], _nursing()])
+    with homecare_store.transaction(db):
+        visits.create_tx(db, every, {"patient_id": pid, "visit_date": "2026-01-08", "kind": kind, "staff_id": actor},
+                         actor=actor)
+    _link(db, pid, actor)
+    return post_suggestions.generate(db, registry, upto_day="2026-01-10", room_posts=room_posts, actor=actor)
+
+
+def _made_from(world, registry, kind, text):
+    posts = {"state": "ok", "posts": [{"id": 1, "date": "2026-01-08", "text": text}]}
+    result = _generate_for(world, registry, kind, lambda *a: posts)
+    assert result["overdue"] == result["examined"] == 1
+    return result["made"]
+
+
+def _assert_not_a_target(world, registry, kind):
+    result = _generate_for(world, registry, kind, lambda *a: pytest.fail("the room was read"))
+    assert set(result.values()) == {0}, result
+
+
+@pytest.mark.parametrize("kind, text, made", [
+    ("nursing.home_visit", "薬剤師が服薬の確認を実施しました", 0),
+    ("nursing.home_visit", "訪問看護を実施しました", 1),
+    ("pharmacy.home_visit", "訪問看護を実施しました", 0),
+    ("pharmacy.home_visit", "薬剤師が実施しました", 1),
+    ("core.other", "訪問看護を実施しました", 1),
+    ("core.other", "合成の訪問を実施しました", 0),
+])
+def test_a_post_reports_only_the_visits_of_the_occupation_it_names(world, kind, text, made):
+    registry = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], _nursing()])
+    assert _made_from(world, registry, kind, text) == made
+
+
+def test_an_occupation_without_words_gets_no_suggestion(world):
+    _assert_not_a_target(world, homecare_modules.Registry([_nursing(words=())]), "nursing.home_visit")
+
+
+def test_a_core_visit_still_takes_any_post_when_no_module_declares_words(world):
+    assert _made_from(world, homecare_modules.Registry([_nursing(words=())]), "core.other",
+                      "合成の訪問を実施しました") == 1
+
+
+def test_a_disabled_modules_visit_gets_no_suggestion(world):
+    pharmacy = homecare_catalog.AVAILABLE["pharmacy"]
+    registry = homecare_modules.Registry([_nursing()], bundled=[pharmacy, _nursing()])
+    _assert_not_a_target(world, registry, "pharmacy.home_visit")

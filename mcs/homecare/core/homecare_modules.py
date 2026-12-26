@@ -71,7 +71,8 @@ class Module:
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Forward-compatible declaration slots of the module contract. The core owns their common handling;
     # a module supplies only namespaced codes and labels while the individual feature issues fill in behavior.
-    notices: dict[str, str] = field(default_factory=dict)
+    # A notice rule is its label, or {"label", "priority"} when its weight is not the default (homecare_notices).
+    notices: dict[str, str | dict[str, str]] = field(default_factory=dict)
     schedule_checks: dict[str, str] = field(default_factory=dict)
     importers: dict[str, str] = field(default_factory=dict)
     suggesters: dict[str, str] = field(default_factory=dict)
@@ -82,6 +83,7 @@ class Module:
     meeting_kinds: dict[str, str] = field(default_factory=dict)
     # Words in room posts that count as this occupation's own visit reports (#706);
     # posts without them never become suggestions — wrong guesses are worse than none.
+    # They speak only for this module's own visit_kinds (Registry.report_words_for).
     report_words: tuple[str, ...] = ()
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
@@ -111,6 +113,12 @@ class Module:
     urgent_kinds: tuple[str, ...] = ()
     # Creation only. Existing documents keep their schema and lifecycle after the switch is turned off.
     document_open_settings: dict[str, str] = field(default_factory=dict)
+    # How the office report sorts visit_kinds, with urgent_kinds: the routine visits, and the visits a clinical
+    # record is expected for. Naming a kind here says nothing about who may record it (done_requires).
+    regular_kinds: tuple[str, ...] = ()
+    record_kinds: tuple[str, ...] = ()
+    # Display names of codes the module's records store: "<name>.<record>.<column>" -> code -> label (#934).
+    code_labels: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -118,7 +126,7 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions)
+                    self.settings, self.transitions, self.code_labels)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -136,6 +144,10 @@ class Module:
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
         if not set(self.urgent_kinds) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} marks an undeclared kind as urgent")
+        if not {*self.regular_kinds, *self.record_kinds} <= set(self.visit_kinds):
+            raise ValueError(f"{self.name} classifies a visit kind it does not declare")
+        if set(self.regular_kinds) & set(self.urgent_kinds):
+            raise ValueError(f"{self.name} marks a kind as both regular and urgent")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
@@ -179,7 +191,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                              "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
                              "core.audio_retention": SystemActor("録音の保存期限",
                                                                  ("audio.delete", "audio.purged", "settings.update"))},
-              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
+              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
+              code_labels={"core.visit.status": homecare_states.VISIT_LABELS})
 
 
 def _is_drafter(drafter):
@@ -224,7 +237,7 @@ class Registry:
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
-                     "transitions"):
+                     "transitions", "code_labels"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
         # Stage 1 of #1019: an enabled module's importers run through its api, and only one may be enabled.
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
@@ -232,6 +245,7 @@ class Registry:
         if len(self.importers) > 1:
             raise ValueError("only one importer may be enabled")
         self.report_words = tuple(word for module in self.modules for word in module.report_words)
+        self._report_words = {kind: module.report_words for module in modules for kind in module.visit_kinds}
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):
@@ -308,6 +322,15 @@ class Registry:
                 if name not in document_checks.CORE_CHECKS and name not in own:
                     raise ValueError(f"{schema.kind} names an unregistered check: {name}")
 
+    def report_words_for(self, kind):
+        """The words that make a room post a report of a visit of ``kind``: its own module's, never another's.
+
+        An empty tuple means no post can be read as one: the module declares no words, or is not enabled. A core
+        kind belongs to no occupation, so every module's words count; ``None`` means there are none to ask for."""
+        if kind in CORE.visit_kinds:
+            return self.report_words or None
+        return self._report_words.get(kind, ())
+
     def document_schema(self, kind, version):
         """The schema for writing a document: known to the contract and declared by an enabled module."""
         schema = self.document_contract.schema(kind, version)
@@ -336,7 +359,10 @@ class Registry:
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,
+                "transitions": {record: homecare_states.described(table) for record, table in self.transitions.items()},
+                "code_labels": self.code_labels,
                 "documents": self._document_kinds(),
+                "document_subjects": self._document_subjects(),
                 "unavailable_events": sorted(self.unavailable_events)}
 
     def _document_kinds(self):
@@ -346,6 +372,14 @@ class Registry:
             for schema in module.documents:
                 kinds.setdefault(schema.kind, set()).add(schema.version)
         return {kind: sorted(versions) for kind, versions in sorted(kinds.items())}
+
+    def _document_subjects(self):
+        """What each of those kinds is about, as its newest version declares it: the version a new document uses."""
+        newest = {}
+        for schema in sorted((schema for module in self.modules for schema in module.documents),
+                             key=lambda schema: (schema.kind, schema.version)):
+            newest[schema.kind] = list(schema.subjects)
+        return newest
 
     def system_actor(self, code, kind):
         """The label of a declared non-human actor whose declaration covers ``kind``; nothing else may write it."""

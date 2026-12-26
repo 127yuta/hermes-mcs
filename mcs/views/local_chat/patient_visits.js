@@ -380,6 +380,8 @@ function nextCarryoverForm(visit, saved) {
 function patientVisitForm(patient, record, saved, date = "", options = {}) {
   const kinds = {...(options.kinds || (record?.round_id || record?.series_id ? plannedVisitKinds() : hc.meta.visit_kinds))};
   if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${record.kind}（現在の種類）`;
+  const states = Object.fromEntries(Object.entries(VISIT_STATUS).filter(([state]) =>
+    !record || state === record.status || canChange("core.visit", record.status, state)));
   const kind = !record && Object.keys(kinds).length === 1 ? Object.keys(kinds)[0] : "";
   const spec = [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
     visitTimeSpec, ["planned_minutes", "予定の所要時間（分）", "number"],
@@ -388,7 +390,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     ["cause", "きっかけ", "select", {"": "未記入", ...hc.meta.visit_causes}],
     ["cause_ref", "関連する記録（訪問は visit:番号、処方の変更は prescription:番号）", "text"],
     ["request_on", "要請を受けた日", "date"], ["request_note", "要請の内容（200字）", "textarea"],
-    ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
+    ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", states], ...VISIT_ACTUAL_SPEC,
     ["outcome", "結果（1行・100字）", "text"],
     ["note", "記録・申し送り", "textarea"]];
   let reviewed, taskValues, purposes;

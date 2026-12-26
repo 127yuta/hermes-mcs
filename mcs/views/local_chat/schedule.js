@@ -290,8 +290,8 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
     const owner = detailed ? (who === "none" ? "担当未定" : name) : "全員";
     const caption = owner + "の訪問件数・7日間";
     strip.setAttribute("aria-label", caption);
-    const counts = [["planned", "予定"], ["done", "実施"]];
-    if (busy ? hasCancelled : rows.some(day => day.cancelled)) counts.push(["cancelled", "中止"]);
+    const counts = ["planned", "done"].map(status => [status, VISIT_STATUS[status]]);
+    if (busy ? hasCancelled : rows.some(day => day.cancelled)) counts.push(["cancelled", VISIT_STATUS.cancelled]);
     const keyLabel = detailed ? (who === "none" ? "未定" : who === hc.actor ? "自分" : "担当") : "全員";
     labels.replaceChildren(el("span", keyLabel), ...counts.map(([, word]) => el("span", word)));
     const sums = counts.map(() => 0);
@@ -795,7 +795,9 @@ function roundCard(round, date = round.round_date) {
     return result;
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
-  actions.controls.append(el("div", null, "schedule-buttons", complete, cancel), kept, edit, roundAdder(round, send));
+  // The round changes its planned visits together, so its buttons follow the visits' table.
+  actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? complete : null,
+    canChange("core.visit", "planned", "cancelled") ? cancel : null), kept, edit, roundAdder(round, send));
   box.append(actions.box);
   return box;
 }
