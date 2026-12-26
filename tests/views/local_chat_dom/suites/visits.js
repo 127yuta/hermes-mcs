@@ -784,7 +784,7 @@ function checkVisitProgressLabels() {
     const people = ["onsite", "planned", null].map((phase, index) => ({...row, visit_id: 10 + index, patient_id: 10 + index,
       progress: phase && {phase}}));
     const round = {round_id: 1, facility_id: 1, facility_name: "合成施設", round_date: today, start_time: "10:00", staff_id: 2,
-      status: "planned", version: 1, visits: people};
+      status: "planned", version: 1, partial: true, visits: people};
     assert.deepEqual([...content(sandbox.roundCard(round)).match(words)], ["訪問中"], "a round's row shows only what was recorded");
   } finally {restore();}
 }
