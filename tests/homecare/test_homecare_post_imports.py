@@ -2,6 +2,8 @@
 from contextlib import closing
 from dataclasses import replace
 import json
+import sqlite3
+import time
 
 import pytest
 
@@ -11,6 +13,8 @@ import homecare_post_imports as post_imports
 import homecare_records
 import homecare_store
 import ledger as mcs_ledger
+from run_stage_budget import _run_stage
+import sql_deadline
 
 NOW = 1700000000
 SQL = """
@@ -271,6 +275,51 @@ def test_a_post_that_cannot_be_applied_is_kept_without_its_writes(world):
     assert world.orders() == [(patient, 2, None)]
     failure, = world.db.execute("SELECT after_json FROM audit_events WHERE kind='nursing.post.apply_failed'")
     assert json.loads(failure[0]) == {"patient_id": patient, "error": "ValueError", "match_state": "unlinked"}
+
+
+def test_a_scan_the_run_deadline_interrupts_leaves_its_posts_to_the_next_run(world, monkeypatch):
+    patient = world.patient(22)
+    world.post(1)
+    world.post(2, "雑談")
+    world.post(3, "合成の返事", parent=2)        # its parent is looked up in the MCS ledger while the post is handled
+    world.post(4)
+    clock, stop_at = [1000.0], sql_deadline.stop_at
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sql_deadline, "stop_at", lambda db, deadline, *, clock: stop_at(db, deadline, steps=1, clock=clock))
+
+    def slow_parse(body):
+        if body == "合成の返事":
+            clock[0] += 60                      # the deadline passes just before that lookup
+        return parse(body)
+
+    result = {"errors": []}
+    assert _run_stage(result, "import", 1030.0, world.scan, spec=replace(SPEC, parse=slow_parse),
+                      stop_sql=world.ledger) is None
+    assert result["deferred_stages"] == ["import"] and result["errors"] == ["deadline_deferred:import"]
+    assert world.events() == world.orders() == world.pending() == world.audits() == []
+    assert world.db.execute("SELECT COUNT(*) FROM nursing_posts_state").fetchone()[0] == 0
+    assert not world.db.in_transaction
+
+    outcome = _run_stage({"errors": []}, "import", clock[0] + 30, world.scan, stop_sql=world.ledger)
+    assert (outcome["imported"], outcome["last_message_id"], outcome["left"]) == (3, 4, 0)
+    assert world.events() == [(1, patient, "linked"), (3, patient, "linked"), (4, patient, "linked")]
+
+
+@pytest.mark.parametrize("error", [ValueError("合成の不備"), sqlite3.OperationalError("合成の失敗")])
+def test_a_post_that_fails_for_another_reason_does_not_stop_the_later_ones(world, error):
+    patient = world.patient(22)
+    world.post(1, "合成の集計")
+    world.post(2)
+
+    def failing_parse(body):
+        if body == "合成の集計":
+            raise error
+        return parse(body)
+
+    outcome = world.scan(spec=replace(SPEC, parse=failing_parse))
+    assert (outcome["imported"], outcome["last_message_id"], outcome["left"]) == (1, 2, 0)
+    assert world.events() == [(2, patient, "linked")]
+    assert [kind for kind, _ in world.audits()].count("nursing.post.import_failed") == 1
 
 
 @pytest.mark.parametrize("field", ["events", "waiting_events", "pending_messages", "import_state"])

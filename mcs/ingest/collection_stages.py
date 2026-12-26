@@ -24,6 +24,7 @@ import job_ops
 import mcs_download
 import message_observations
 import session_recovery
+import sql_deadline
 import stamp_read
 
 BACKFILL_MAX_PAGES = 3        # per patient, per run — newest-first walk
@@ -988,7 +989,7 @@ def _refresh_stamp_card(ledger, cfg, target, stats, **scope):
             ledger, cfg, target["project_id"], target["message_id"], **scope)
         stats["card_updates"] = stats.get("card_updates", 0) + len(planned or [])
     except Exception as e:
-        if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+        if sql_deadline.interrupted(e):
             raise  # the run deadline stopped it: the stage defers
         stats["errors"].append({"message_id": target["message_id"],
                                 "kind": f"card_rerender:{type(e).__name__}"})

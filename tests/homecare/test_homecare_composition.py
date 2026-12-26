@@ -679,6 +679,21 @@ def test_an_import_that_uses_up_its_time_leaves_the_next_one_its_share(tmp_path,
     assert 1015 <= clock[0] < 1020
 
 
+@pytest.mark.parametrize("others", [(), ("clinic",)])
+def test_an_import_is_timed_against_the_work_deadline_not_its_share(tmp_path, monkeypatch, others):
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def overrunning(code, ledger_db, homecare_db, registry, *, limit):
+        clock[0] += 40                          # 10 s past the 30 s all imports have; the next one is not started
+        return {"imported": 1}
+
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        "nursing": overrunning, **{name: recording_import([]) for name in others}})
+    assert result.get("deferred_stages", []) == [f"derive_homecare_cooperation.{name}.posts" for name in others]
+    assert (result["run"]["elapsed_s"], result["run"]["overshoot_s"]) == (490, 10)
+
+
 def test_the_whole_derive_stage_runs_several_imports(tmp_path, monkeypatch):
     import drug_map
     import extract
