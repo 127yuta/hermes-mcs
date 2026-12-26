@@ -2,9 +2,7 @@
 import os
 import stat
 import sys
-import tempfile
 import types
-from pathlib import Path
 
 import pytest
 
@@ -309,14 +307,14 @@ def test_native_intake_stop_writes_marker():
             os.unlink(MARKER_PATH)
 
 
-def test_native_restart_bootstraps_stopped_and_removes_marker():
+def test_native_restart_bootstraps_stopped_and_removes_marker(tmp_path):
     from update_lifecycle_context import MARKER_PATH, _write_marker
     os.makedirs(os.path.dirname(MARKER_PATH), exist_ok=True)
     drain, state = make_drain()
     running(state, LABELS[0], 101, 1000.5)
     services = drain.services()
     drain.stopper(services[0])
-    agents = Path(tempfile.mkdtemp())
+    agents = tmp_path
     (agents / (LABELS[0] + '.plist')).write_text('plist')
     bootstrapped = []
 
@@ -368,12 +366,12 @@ def test_native_restart_uses_persisted_stopped_labels_in_later_process(tmp_path)
     assert bootstrapped and not state_path.exists()
 
 
-def test_native_restart_fail_closed():
+def test_native_restart_fail_closed(tmp_path):
     drain, state = make_drain()
     running(state, LABELS[0], 101, 1000.5)
     services = drain.services()
     drain.stopper(services[0])
-    agents = Path(tempfile.mkdtemp())
+    agents = tmp_path
     # plist欠落 → 拒否
     restart = native_restart_same_version(
         drain, agents_dir=str(agents), run=lambda argv: _R(0))
