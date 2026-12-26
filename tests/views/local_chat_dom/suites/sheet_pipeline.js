@@ -26,6 +26,24 @@ async function checkMonthlyErrandCount() {
   }
 }
 
+// A visit that needs no contact is not shown as one whose record is missing, on the screen or in the CSV.
+function checkMonthlyContactWords() {
+  const run = code => vm.runInContext(code, sandbox);
+  const visit = (visit_id, contact) => ({visit_id, date: "2026-11-0" + visit_id, status: "done", kind: "合成の訪問", staff: "合成 甲",
+    staff_id: 1, start_time: "10:00", ...contact});
+  const patient = {patient_id: 1, name: "合成 花子", planned: 0, done: 4, cancelled: 0, visits: [
+    visit(1, {contact_recorded: true, contact_required: true}), visit(2, {contact_recorded: false, contact_required: true}),
+    visit(3, {contact_recorded: false, contact_required: false}), visit(4, {contact_recorded: true, contact_required: false})]};
+  const words = ["連絡の記録あり", "連絡の記録なし", "連絡不要", "連絡の記録あり"];
+  const review = {month: "2026-11", anomalies: [], patients: [patient]}, rows = run("monthlyReviewCsvRows");
+  assert.deepEqual([...rows(review, true)].map(row => row.at(-1)), ["訪問前の連絡", ...words]);
+  assert.doesNotMatch(JSON.stringify(rows(review)), /連絡/, "the column is added only when it is chosen");
+  const details = run("monthlyPatient")(patient, new Map());
+  details.open = true;
+  details.ontoggle();
+  assert.deepEqual([...details.querySelectorAll(".month-visit")].map(line => content(line).match(/連絡の記録あり|連絡の記録なし|連絡不要/)[0]), words);
+}
+
 // The sheet names only what a person has to look at, and never asks when no module declares a keeping period.
 async function checkRecordRetention() {
   const hc = vm.runInContext("hc", sandbox), before = {patient: hc.patient, patientApi: sandbox.patientApi};
@@ -992,6 +1010,7 @@ module.exports = [
   collected("a closed review returns the focus", checkClosedReviewReturnsFocus),
   collected("workflows of one patient", checkPatientWorkflows),
   collected("documents received for one patient", checkReceivedDocuments),
+  collected("the contact words of a month", checkMonthlyContactWords),
   collected("what was handed over and its confirmation", checkCommunications),
   collected("orders received for one patient", checkReceivedOrders),
   collected("pipeline carried on adoption", checkPipelineCarried),

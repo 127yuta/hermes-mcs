@@ -15,7 +15,7 @@ function buildCsv(rows) {
   return "\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\r\n");
 }
 
-const contactRecordLabel = visit => visit.contact_recorded ? "連絡の記録あり" : "連絡の記録なし";
+const contactRecordLabel = visit => visit.contact_recorded ? "連絡の記録あり" : visit.contact_required === false ? "連絡不要" : "連絡の記録なし";
 function monthlyReviewCsvRows(review, contacts = false) {
   const flags = new Map();
   for (const item of review.anomalies || []) {

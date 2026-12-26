@@ -379,11 +379,6 @@ def attach_visit_contacts(db, rows):
     return rows
 
 
-def recorded_visits(db, visit_ids):
-    """The visits that have a contact record not taken back."""
-    return set(_linked(db, visit_ids))
-
-
 def pending_visits(db, first_day, last_day, *, patients=None):
     """The planned visits of the days whose contact is not confirmed, in time order.
 

@@ -341,10 +341,11 @@ async function checkSettingsHistory() {
   // The kinds of visit are ticked by name, and kept as one value.
   const kinds = vm.runInContext(`(() => {
     const saved = hc.meta, meta = {type: "str", format: "visit_kinds", label: "連絡不要の種類", value: "one"};
-    hc.meta = {...saved, visit_kinds: {one: "合成の訪問", two: "合成の配達"}, manual_destinations: []};
+    hc.meta = {...saved, visit_kinds: {one: "合成の訪問", "sample.task.cash": "合成の集金", two: "合成の配達"}, manual_destinations: []};
     try {
       const control = settingControl("kinds", meta, false), boxes = [...control.querySelectorAll("input")];
       const first = readSettingControl(control, meta).value;
+      if (boxes.length !== 2) throw new Error("an errand never asks for a contact, so it is not offered");
       boxes[1].checked = true;
       return [first, readSettingControl(control, meta).value, formatSettingValue("one,two", meta)];
     } finally {hc.meta = saved;}
