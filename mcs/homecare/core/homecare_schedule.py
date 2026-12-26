@@ -212,24 +212,40 @@ def visit_conflicts(db, registry, staff_id, day, start_time, minutes, *, events_
 
 
 def event_warnings(db, registry, visit, *, check_visits=False):
-    """Conflicts with staff events, meetings and optionally other visits. These never refuse a write."""
-    if visit["status"] != "planned" or visit["staff_id"] is None:
+    """Conflicts with staff events, meetings and optionally other visits. These never refuse a write.
+
+    Everyone who goes is checked by the same rules. A companion's warning has a code of its own and names the person."""
+    if visit["status"] != "planned":
+        return []
+    warnings = _person_warnings(db, registry, visit, check_visits)
+    for person in visit.get("companions", ()):
+        who, own = f"同行の職員（{person['name']}）", {**visit, "staff_id": person["staff_id"]}
+        for row in _person_warnings(db, registry, own, check_visits, prefix="companion", who=who):
+            if "event_id" in row:  # a screen words only the event of the visit's own staff member itself
+                row["label"] = f"{who}の予定「{row['title']}」（{row['label']}）と重なります"
+            warnings.append({**row, "staff_id": person["staff_id"]})
+    return warnings
+
+
+def _person_warnings(db, registry, visit, check_visits, *, prefix="staff", who="担当職員"):
+    """The conflicts of the one staff member in ``visit``."""
+    if visit["staff_id"] is None:
         return []
     staff, day, start = visit["staff_id"], visit["visit_date"], visit["start_time"]
     minutes, busy = _stop_calendar(db, visit, check_visits) if start else (None, [])
     if minutes == 0:  # A round without any remaining planned visits.
         return []
-    warnings = [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
+    warnings = [{"code": f"{prefix}_unavailable", "event_id": row["event_id"], "kind": row["kind"],
                  "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"],
                  **({"event_date": row["event_date"]} if row["event_date"] != day else {})}
                 for row in visit_conflicts(db, registry, staff, day, start, minutes)]
     if start and meeting_conflicts(db, staff, day, start, minutes):
-        warnings.append({"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"})
+        warnings.append({"code": f"{prefix}_meeting_overlap", "label": f"{who}の会議と重なります"})
     if busy:
         begin = _minutes_of(start)
         if any(begin < end and other < begin + minutes for other, end in busy):
             # A booking may be outside the launch scope. Never describe the other patient or the booked time.
-            warnings.append({"code": "staff_visit_overlap", "label": "担当職員の別の訪問と重なります"})
+            warnings.append({"code": f"{prefix}_visit_overlap", "label": f"{who}の別の訪問と重なります"})
     return warnings
 
 
@@ -254,7 +270,7 @@ def event_conflicts(db, registry, event_row, *, patients=None):
                 overlaps.update(row["visit_id"] for row in group)
     scope, args = links.patients_clause(patients, "v.patient_id")
     rows = db.execute("SELECT v.visit_id,v.kind,v.visit_date,v.start_time,v.planned_minutes,p.name AS patient_name "
-                      "FROM visits v JOIN patients p USING(patient_id) "
+                      f"FROM {homecare_visits.STAFF_VISITS} v JOIN patients p USING(patient_id) "
                       "WHERE v.staff_id=? AND v.visit_date BETWEEN ? AND ? AND v.status='planned' " + scope +
                       " ORDER BY v.visit_date,v.start_time IS NULL,v.start_time,v.visit_id", (staff, since, day, *args))
     return [dict(row) for row in rows if row["visit_id"] in overlaps or (row["visit_date"] == day and not row["start_time"])]
@@ -384,7 +400,7 @@ def _timed_bookings(db, staff_ids, day, *, include_done=False, at=None, through=
     rows = db.execute(
         "SELECT v.staff_id,v.visit_id,v.patient_id,v.visit_date,v.kind,v.status,p.status AS patient_status,v.start_time,v.planned_minutes,v.round_id,"
         "r.facility_id,v.actual_start_time,v.actual_end_time,v.actual_end_next_day "
-        "FROM visits v JOIN patients p USING(patient_id) "
+        f"FROM {homecare_visits.STAFF_VISITS} v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
         f" WHERE v.staff_id IN ({marks}) AND v.visit_date BETWEEN ? AND ? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
         " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"

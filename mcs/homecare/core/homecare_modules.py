@@ -273,6 +273,8 @@ class Module:
     external_visit_kinds: dict[str, str] = field(default_factory=dict)
     # Documents of other offices whose received copies the core keeps: "<name>.<kind>" -> declaration (#1181).
     received_kinds: dict[str, ReceivedKind] = field(default_factory=dict)
+    # Qualifications of the staff who go along (#1188): on a done visit of a kind listed here, each of them holds one.
+    companion_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -304,7 +306,7 @@ class Module:
             raise ValueError(f"{self.name} classifies a visit kind it does not declare")
         if set(self.regular_kinds) & set(self.urgent_kinds):
             raise ValueError(f"{self.name} marks a kind as both regular and urgent")
-        if not set(self.done_requires) <= set(self.visit_kinds):
+        if not {*self.done_requires, *self.companion_requires} <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
         if (not isinstance(self.shared_qualifications, tuple)
                 or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
@@ -446,6 +448,8 @@ class Registry:
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
+        self.companion_requires = {kind: codes for module in self.modules
+                                   for kind, codes in module.companion_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
                      "transitions", "code_labels"):
@@ -469,6 +473,7 @@ class Registry:
         for module in self.modules:
             employed = {*CORE.qualifications, *module.employed_qualifications()}
             for codes in (*(role.requires for role in module.roles.values()), *module.done_requires.values(),
+                          *module.companion_requires.values(),
                           *(codes for flow in module.workflows.values() for codes in flow.requires.values())):
                 if not set(codes) <= employed:
                     raise ValueError("a role, visit kind or workflow requires an unknown qualification")

@@ -27,12 +27,14 @@ _PRINT = re.compile(r"([0-9a-f]{16})?")
 
 
 def _load(db, start, end):
+    """The period's visits once per person: under its own staff member, then under each who goes along."""
     rows = db.execute(
         "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.created_at,v.round_id,v.planned_minutes,"
-        "p.name AS patient_name,s.name AS staff_name,r.facility_id FROM visits v JOIN patients p USING(patient_id) "
+        "v.companion,p.name AS patient_name,s.name AS staff_name,r.facility_id "
+        f"FROM {homecare_visits.STAFF_VISITS} v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT + " "
         "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "
-        "ORDER BY visit_date,start_time,visit_id", (start, end))
+        "ORDER BY visit_date,start_time,visit_id,v.companion,v.staff_id", (start, end))
     return [dict(row) for row in rows]
 
 
@@ -162,7 +164,10 @@ def _stop_findings(db, registry, stop, findings, patient_ids, window=None, *,
     if not row:
         return
     visit_id, staff, day = row["visit_id"], row["staff_id"], row["visit_date"]
-    slot = {"visit_id": visit_id}
+    slot, target = {"visit_id": visit_id}, visit_id
+    if row["companion"]:
+        # The same visit can collide with the plans of each who goes, so theirs is a finding of its own.
+        slot["staff_id"], target = staff, f"{visit_id}:{staff}"
     if window:
         slot["stop_window"] = list(window)
         start, minutes = row["start_time"], window[1] - window[0]
@@ -178,11 +183,11 @@ def _stop_findings(db, registry, stop, findings, patient_ids, window=None, *,
         conflicts = [c for c in conflicts if c["all_day"]]
         meetings = [m for m in meetings if not (m["start_time"] and m["end_time"])]
     if conflicts:
-        _finding(findings, "staff_event_overlap", f"event:{visit_id}", stop,
+        _finding(findings, "staff_event_overlap", f"event:{target}", stop,
                  {**slot, "events": [c["event_id"] for c in conflicts], **_commitment_times(conflicts, "event_date", day)},
                  dependencies=[(c["event_id"], c["version"]) for c in conflicts])
     if meetings:
-        _finding(findings, "staff_meeting_overlap", f"meeting:{visit_id}", stop,
+        _finding(findings, "staff_meeting_overlap", f"meeting:{target}", stop,
                  {**slot, **_commitment_times(meetings, "meeting_date", day),
                   "travel": [[m["travel_before"], m["travel_after"]] for m in meetings]},
                  dependencies=[(m["meeting_id"], m["version"]) for m in meetings])
@@ -313,11 +318,13 @@ def _workflow_findings(db, registry, start, end, findings):
 
 def run(db, registry, start, end, *, patient_ids=None):
     """選択期間の予定と職種別の判定を、同じ表示範囲・確認記録で照合する。"""
-    rows = _load(db, start, end)
-    visits = [row for row in rows if row["status"] == "planned"]
+    attended = _load(db, start, end)
+    booked = [row for row in attended if row["status"] == "planned"]
+    # Only the time and load of each person use the rows of those who go along. Everything else counts a visit once.
+    rows, visits = ([row for row in part if not row["companion"]] for part in (attended, booked))
     findings = []
-    timed = _staff_overlaps(findings, [row for row in visits if row["start_time"]], schedule.VisitRules(db))
-    untimed = list(_untimed_stops(visits))
+    timed = _staff_overlaps(findings, [row for row in booked if row["start_time"]], schedule.VisitRules(db))
+    untimed = list(_untimed_stops(booked))
     stop_staff = {v["staff_id"] for _, _, stop in timed for v in stop
                   if patient_ids is None or v["patient_id"] in patient_ids}
     stop_staff.update(v["staff_id"] for stop in untimed for v in stop
@@ -336,7 +343,7 @@ def run(db, registry, start, end, *, patient_ids=None):
         absences_by_patient = _prefetch_absences(db, target_patients, start, end)
         staff_availabilities = availability.all_staff(db)
         # Count across all patients' planned visits, independent of patient_ids scope.
-        planned_counts = _planned_counts(visits)
+        planned_counts = _planned_counts(booked)
         prefs_by_patient = preferences.for_patients(db, target_patients)
         for row in target_visits:
             _visit_findings(db, row, findings, absences_by_patient=absences_by_patient,

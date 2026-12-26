@@ -106,6 +106,7 @@ def _job(db, group, weekday, draft, companions, rules, protected):
     # Moving some of the people met at one stop would silently split it.
     locked = bool(start and (confirmed or protected.intersection(ids) or draft and (
         not draft["flexible"] or first["round_id"] or len(group) > 1 or companions or ids[0] < 0
+        or first.get("companions")  # those who go along have plans this route does not know
         or first["kind"] == draft["joint"])))
     lower, upper, wishes = _wishes(db, group, weekday, stay.shares)
     outside = False

@@ -3,6 +3,7 @@ import datetime
 
 import homecare_records as records
 from homecare_store import Conflict, audit, in_values
+from homecare_visits import STAFF_VISITS
 
 DEFAULTS = {"weekdays": "0,1,2,3,4", "start_time": "09:00", "end_time": "18:00", "daily_target": 8}
 
@@ -70,9 +71,9 @@ def set_tx(db, staff_id, values, *, expected_version, actor):
 
 
 def planned_count(db, staff_id, day, *, excluding=None):
-    """One planned visit outside a round, or one round with at least one planned visit."""
+    """One planned visit outside a round, or one round with at least one planned visit, going along included."""
     return db.execute(
-        "SELECT COUNT(*) - COUNT(round_id) + COUNT(DISTINCT round_id) AS n FROM visits "
+        f"SELECT COUNT(*) - COUNT(round_id) + COUNT(DISTINCT round_id) AS n FROM {STAFF_VISITS} "
         "WHERE staff_id=? AND visit_date=? AND status='planned' AND visit_id IS NOT ?",
         (staff_id, day, excluding)).fetchone()["n"]
 

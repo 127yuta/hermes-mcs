@@ -138,6 +138,7 @@ TABLES = {
     "tenant_task_comments": Table(CHILD),
     "visit_memos": Table(CHILD),
     "visit_series_exceptions": Table(CHILD),
+    "visit_staff": Table(CHILD),
     # Derived or operational state: rebuildable or transient, carrying no audit contract.
     "patient_locations": Table(PROJECTION),
     "facility_locations": Table(PROJECTION),
@@ -184,6 +185,7 @@ BACKUP_TABLES = {
     "patient_workflows": 70,
     "patient_workflow_events": 70,
     "received_documents": 73,
+    "visit_staff": 74,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

@@ -79,11 +79,14 @@ def visited(db, patients, first, last):
 
 
 def unassigned(db, patients, day, registry):
-    """Offer only stops the planner can route, both for display and for a submitted selection."""
+    """Offer only stops the planner can route, both for display and for a submitted selection.
+
+    A visit others go along on is assigned by hand: the proposal knows one person's calendar."""
     clause, args = links.patients_clause(patients, "v.patient_id")
     rows = [visits.visit_row(r) for r in db.execute(
         "SELECT v.*,p.name AS patient_name FROM visits v JOIN patients p USING(patient_id) "
-        "WHERE v.visit_date=? AND v.staff_id IS NULL AND v.status='planned' AND v.round_id IS NULL" + clause +
+        "WHERE v.visit_date=? AND v.staff_id IS NULL AND v.status='planned' AND v.round_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM visit_staff c WHERE c.visit_id=v.visit_id)" + clause +
         " ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (day, *args))
         if r["kind"] in registry.visit_kinds and r["kind"] not in registry.manual_destinations]
     # A visit someone has already set out for is assigned by hand, never by a proposal.
@@ -155,7 +158,8 @@ def last_stop(db, visible, staff, day, now, registry):
         return None
     row = db.execute(
         "SELECT v.visit_id,v.patient_id,v.version,p.name,p.status,v.kind,v.actual_end_next_day,"
-        "COALESCE(v.actual_end_time,v.actual_start_time,v.start_time) AS finished FROM visits v JOIN patients p USING(patient_id) "
+        "COALESCE(v.actual_end_time,v.actual_start_time,v.start_time) AS finished "
+        f"FROM {visits.STAFF_VISITS} v JOIN patients p USING(patient_id) "
         "WHERE v.staff_id=? AND v.visit_date=? AND v.status='done' "
         "ORDER BY COALESCE(v.actual_end_next_day,0) DESC,finished DESC,v.updated_at DESC,v.visit_id DESC LIMIT 1",
         (staff, day)).fetchone()

@@ -550,14 +550,14 @@ def staff_list(db):
 
 
 def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):
-    """Counts of remaining visits, open tasks, care-team roles, duties and identities before deactivation."""
+    """Counts of remaining visits (going along included), open tasks, care-team roles, duties and identities before deactivation."""
     if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
         raise ValueError("not_found")
+    from homecare_visits import STAFF_VISITS, site_today
     if today is None:
-        from homecare_visits import site_today
         today = site_today()
     upcoming_visits = db.execute(
-        "SELECT COUNT(*) FROM visits WHERE staff_id=? AND status='planned' AND visit_date>=?",
+        f"SELECT COUNT(*) FROM {STAFF_VISITS} WHERE staff_id=? AND status='planned' AND visit_date>=?",
         (staff_id, today),
     ).fetchone()[0]
     has_tasks = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenant_tasks'").fetchone()
