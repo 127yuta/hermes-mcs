@@ -705,7 +705,7 @@ function noticeRow(card, row, undo) {
       focusOperator();
       return;
     }
-    const choice = await noticeReview(row, patient, undo);
+    const choice = await (card.review = noticeReview(row, patient, undo));
     if (!choice || !line.isConnected || actor !== hc.actor || scope !== hc.scope || card.saving) return;
     card.saving = true;
     outcome.textContent = "記録しています…";
@@ -857,6 +857,15 @@ function noticeTallies(card, tallies) {
   });
 }
 
+// The notices do not wait for the first answer of the open contacts above: drawn before it, they are drawn once more without
+// the visits it names. Never under a dialog, a form or a record in progress; a visit is then named twice until the next read.
+async function leaveOutListed(card, data, {showAcked, message, listed, current}) {
+  await card.visitContacts?.loaded;
+  await card.review;
+  if (!current() || !card.isConnected || card.saving || card.querySelector("form") || !data.items.some(listed)) return;
+  await loadNotices(card, {showAcked, message, from: card, read: async () => data});
+}
+
 async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
   const reads = card.noticeReads ||= panelReads(screenSignal);
   const {current, signal} = reads.begin();
@@ -874,12 +883,14 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     card.replaceChildren(...nodes);
   };
   try {
-    const [data] = await Promise.all([read("hc/notices", {acked: "1"}, {signal}), card.visitContacts?.loaded]);
+    // A list being read again is waited for: the visits it named before may have moved.
+    const contacts = card.visitContacts;
+    const [data] = await Promise.all([read("hc/notices", {acked: "1"}, {signal}), contacts?.listed && contacts.loaded]);
     if (!current()) return;
     if (!Array.isArray(data.items) || !Array.isArray(data.acked_items)) throw new Error("invalid_notices");
     // A visit in the list of open contacts above is not named twice. Without that list its notice stays.
-    const listed = card.visitContacts?.listed;
-    const items = scopedRows(data.items, "patient").filter(row => row.rule !== "core.visit_contact" || !listed?.has(row.visit_id));
+    const listed = row => row.rule === "core.visit_contact" && Boolean(contacts?.listed?.has(row.visit_id));
+    const items = scopedRows(data.items, "patient").filter(row => !listed(row));
     const acked = scopedRows(data.acked_items, "patient");
     const total = items.length;
     const high = items.filter(row => row.priority === "high");
@@ -920,6 +931,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     if (total) card.append(...noticeGroups(card, rows));
     else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
     if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;
+    if (contacts && !contacts.listed) void leaveOutListed(card, data, {showAcked, message, listed, current});
     return total;
   } catch {
     if (!current()) return;

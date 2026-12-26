@@ -325,14 +325,18 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
 }
 
 // 「今日」 shows one visit's contact in several lists: saved in one of them, it is read again in all of them.
-// A list with an unsaved form keeps it and says that it is not the latest.
+// A list with an unsaved form keeps it and says that it is not the latest. What it lists is then unknown to the notices,
+// and reading it again reads them all, so that a visit it no longer names is not missing from both.
 function rereadVisitContacts() {
   const lists = hc.page?.querySelectorAll(".contact-followups, .hc-notices, .today-visit-line") || [];
-  return Promise.all([...lists].map(box => preserveEditors(box, box.reread, box.readName) || box.reread()));
+  return Promise.all([...lists].map(box => {
+    if (!preserveEditors(box, rereadVisitContacts, box.readName)) return box.reread();
+    box.listed = null;
+  }));
 }
 
 // 「今日」: today's and tomorrow's visits whose contact is not settled, one line for a round. Hidden while there is none.
-// ``listed`` holds the visits it shows once ``loaded`` settles, for the notices to leave out; null while they are unknown.
+// ``listed`` holds the visits it shows once ``loaded`` settles, for the notices to leave out; null while unknown.
 function visitContactPanel(screenSignal, read) {
   const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
   const entry = rows => {
