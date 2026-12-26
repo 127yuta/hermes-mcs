@@ -3153,6 +3153,244 @@ async function checkVisitReportSetGuardsPendingConfirmation() {
   });
 }
 
+// A scope change can ask about another recipient's unsaved provision while the drafts are still being checked.
+async function checkVisitReportSetScopeReview() {
+  for (const overlap of [false, true]) await withReportMaker(async h => {
+    h.status = [setRow(), setRow({document_id: 15, recipient_kind: "caremanager", organization_id: 6}),
+      setRow({document_id: 14, status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""})];
+    const box = await reportSet(), sheet = box.querySelector(".document-provision-sheet");
+    const hc = run("hc"), page = hc.page, select = document.getElementById("hc-scope"), previous = select.value;
+    const read = sandbox.api, decisions = [];
+    let finish;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/scope") return {scope: params.scope, patients: [3], projects: []};
+      const answer = await read(path, params);
+      if (path === "hc/document-review" && params.id === 16 && !finish) await new Promise(resolve => {finish = resolve;});
+      return answer;
+    };
+    h.review = review => review.owner === box ? false : new Promise(resolve => decisions.push(resolve));
+    try {
+      hc.page = box;
+      sheet.open = true;
+      await sheet.ontoggle();
+      const method = named(sheet, "method");
+      method.value = "hand";
+      method.dispatchEvent({type: "input", bubbles: true});
+      const confirm = button(box, "2通をまとめて確定"), tools = box.querySelector(".visit-report-set-tools");
+      const checking = confirm.onclick();
+      await settle();
+      assert.ok(finish && tools.inert);
+      const earlier = overlap && run('applyScope("home")');
+      if (earlier) await settle();
+      const switching = run('applyScope("mine")');
+      await settle();
+      assert.equal(h.reviews.at(-1).title, "未保存の入力があります");
+      if (earlier) {
+        decisions.shift()(false);
+        assert.equal(await earlier, false);
+      }
+      finish();
+      await checking;
+      assert.equal(h.reviews.length, overlap ? 2 : 1, "a late batch review must not interrupt a pending scope decision");
+      assert.equal(tools.inert, false);
+      const note = confirm.nextElementSibling;
+      assert.match(content(note), /確定していません。もう一度押してください/);
+      assert.equal(note.getAttribute("role"), "status");
+      assert.ok(note.id);
+      assert.equal(confirm.getAttribute("aria-describedby"), note.id);
+      decisions.shift()(false);
+      assert.equal(await switching, false);
+      assert.equal(document.activeElement, method);
+      assert.equal(method.value, "hand");
+      assert.ok(run("hasEditors")(box));
+      assert.equal(h.posts.length, 0);
+      const checks = () => h.reads.filter(([path]) => path === "hc/document-review").map(([, params]) => params.id);
+      assert.deepEqual(checks(), [16, 15]);
+      h.issues[16] = [{kind: "amount", item: "observed", found: "合成の指摘", against: "合成の記載", start: 0, end: 7}];
+      let decide;
+      h.review = () => new Promise(resolve => {decide = resolve;});
+      h.write = (op, body) => ({record: {document_id: body.id, status: "confirmed"}});
+      const retry = confirm.onclick();
+      await settle();
+      assert.doesNotMatch(content(box), /確定していません。もう一度押してください/);
+      assert.equal(confirm.getAttribute("aria-describedby"), null);
+      assert.deepEqual(checks(), [16, 15, 16, 15]);
+      assert.equal(h.reviews.at(-1).title, "2通をこの内容で確定しますか");
+      assert.match(content(h.reviews.at(-1).controls[0]), /合成の指摘/);
+      assert.equal(h.posts.length, 0);
+      decide(true);
+      await retry;
+      assert.deepEqual(h.posts.map(([op, body]) => [op, body.id]), [["document.confirm", 16], ["document.confirm", 15]]);
+      assert.equal(tools.inert, false);
+    } finally {
+      hc.page = page;
+      select.value = previous;
+      box.remove();
+    }
+  });
+}
+
+// Picking the displayed scope again overtakes a lookup. Startup and automatic revalidation are not picks.
+async function checkVisitReportSetScopeReselection() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = await reportSet(), field = document.createElement("input");
+    const hc = run("hc"), before = {...hc}, select = document.getElementById("hc-scope");
+    const {value, onchange, children} = select, {hash} = sandbox.location, read = sandbox.api;
+    const {activeElement} = document;
+    try {
+      hc.page = box;
+      hc.enabled = true;
+      sandbox.location.hash = "";
+      assert.ok(await run("loadScopeBar({items: []})"));
+      box.append(field);
+      run("trackEditor")(field, true, "提供の記録");
+      for (const source of ["initial", "refresh", "picker"]) {
+        h.reviews.length = 0;
+        let finish, decide;
+        sandbox.api = async (path, params) => {
+          if (path === "hc/scope") return {scope: params.scope, patients: [3], projects: []};
+          if (path === "hc/document-review") await new Promise(resolve => {finish = resolve;});
+          return read(path, params);
+        };
+        h.review = review => review.owner === box ? false : new Promise(resolve => {decide = resolve;});
+        const checking = button(box, "1通をまとめて確定").onclick();
+        await settle();
+        let switching;
+        if (source === "picker") {
+          select.value = "home";
+          const pending = select.onchange();
+          select.value = "all";
+          switching = select.onchange();
+          await pending;
+        } else switching = source === "initial" ? run('applyScope("home", {initial: true})') : run('applyScope("all")');
+        await settle();
+        assert.equal(h.reviews[0].title, "未保存の入力があります");
+        finish();
+        await checking;
+        decide(false);
+        await switching;
+        assert.deepEqual(h.reviews.map(review => review.title), source === "picker" ? ["未保存の入力があります"] :
+          ["未保存の入力があります", "1通をこの内容で確定しますか"], source);
+        assert.equal(document.activeElement, field);
+        assert.deepEqual(h.posts, []);
+        assert.deepEqual(h.screens, []);
+      }
+    } finally {
+      Object.assign(hc, before);
+      sandbox.location.hash = hash;
+      document.activeElement = activeElement;
+      select.replaceChildren(...children);
+      Object.assign(select, {value, onchange});
+      box.remove();
+    }
+  });
+}
+
+// A separate, confirmed paper can finish recording a provision on either side of the draft check.
+async function checkVisitReportSetScopeHint() {
+  for (const mode of ["before", "after", "heading", "operator"]) await withReportMaker(async h => {
+    const delivered = setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""});
+    h.status = [delivered, setRow({document_id: 15, recipient_kind: "caremanager", organization_id: 6})];
+    h.drafts[16] = {...delivered, header: {recipient: {organization: delivered.recipient}}};
+    const read = sandbox.api, hc = run("hc"), {page} = hc, {activeElement} = document;
+    const select = document.getElementById("hc-scope"), previous = select.value;
+    let redraw, checked, decide;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/document-version") return {record: synthetic({...h.drafts[params.id], current: true})};
+      if (path === "hc/scope") return {scope: params.scope, patients: [3], projects: []};
+      const answer = await read(path, params);
+      if (path === "hc/document-review" && params.id === 15 && !checked) await new Promise(resolve => {checked = resolve;});
+      if (path === "hc/pharmacy/report-status" && delivered.provided_on && mode === "before" && !redraw) {
+        await new Promise(resolve => {redraw = resolve;});
+      }
+      return answer;
+    };
+    const results = madeAnswer({record_id: 70}).record.results;
+    Object.assign(results[0], {state: "kept", status: "confirmed"});
+    const box = run("visitReportResults")(3, results, h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+    const set = box.querySelector(".visit-report-set"), tools = set.querySelector(".visit-report-set-tools");
+    const confirm = () => button(set, "1通をまとめて確定");
+    const notes = () => [...tools.children].filter(node => node.className === "state-note");
+    try {
+      hc.page = box;
+      document.body.append(box);
+      button(box, "書面を開く").onclick();
+      await settle();
+      const first = confirm(), sheet = box.querySelector(".document-editor").querySelector(".document-provision-sheet");
+      let checking;
+      if (mode !== "before") checking = first.onclick();
+      h.write = (op, body) => {
+        delivered.provided_on = body.values.provided_on;
+        return {record: {document_id: body.id, confirmed_version: body.confirmed_version}};
+      };
+      sheet.open = true;
+      named(sheet, "method").value = "hand";
+      await sheet.querySelector("form").onsubmit({preventDefault() {}});
+      if (mode === "before") checking = first.onclick();
+      const memo = named(sheet, "note");
+      memo.value = "合成の書きかけ";
+      memo.dispatchEvent({type: "input", bubbles: true});
+      h.review = review => review.owner === set ? false : new Promise(resolve => {decide = resolve;});
+      const switching = run('applyScope("mine")');
+      await settle();
+      assert.equal(h.reviews.at(-1).title, "未保存の入力があります");
+      if (mode === "before") {
+        redraw();
+        await settle();
+        assert.notEqual(confirm(), first);
+      }
+      checked();
+      await checking;
+      await settle();
+      decide(false);
+      await switching;
+      assert.deepEqual(h.reviews.map(r => r.title), ["提供したことを記録しますか", "未保存の入力があります"]);
+      assert.match(content(set), /提供した（/);
+      const current = confirm(), hint = current.nextElementSibling;
+      assert.notEqual(current, first);
+      assert.equal(notes().length, 1, mode);
+      assert.ok(notes()[0] === hint, "the hint belongs immediately after the current button");
+      assert.equal(hint.textContent, "確定していません。もう一度押してください。");
+      assert.equal(hint.getAttribute("role"), "status");
+      assert.ok(hint.id && current.getAttribute("aria-describedby") === hint.id);
+      assert.equal(first.getAttribute("aria-describedby"), null);
+      assert.equal(document.activeElement, memo);
+      await set.refresh();
+      assert.equal(current.nextElementSibling, hint);
+      if (mode === "heading") {
+        h.drafts[15] = {digest: "同じ版の別の見出し"};
+        await set.refresh();
+        assert.equal(confirm(), current);
+      } else if (mode === "operator") {
+        hc.staff[1].qualifications = ["pharmacy.pharmacist"];
+        hc.actor = 2;
+        const stale = set.refreshActor();
+        hc.actor = 1;
+        await set.refreshActor();
+        await stale;
+      } else {
+        const start = h.reads.length;
+        await current.onclick();
+        assert.deepEqual(h.reads.slice(start).map(([path, params]) => [path, params.id]),
+          [["hc/document", 15], ["hc/document-review", 15]]);
+        assert.equal(h.reviews.at(-1).title, "1通をこの内容で確定しますか");
+      }
+      await set.refresh();
+      assert.equal(notes().length, 0, mode);
+      assert.equal(current.getAttribute("aria-describedby"), null);
+      assert.equal(memo.value, "合成の書きかけ");
+      assert.ok(run("hasEditors")(sheet));
+      assert.deepEqual(h.posts.map(([op, body]) => [op, body.id]), [["document.provided", 16]]);
+    } finally {
+      hc.page = page;
+      select.value = previous;
+      document.activeElement = activeElement;
+      box.remove();
+    }
+  });
+}
+
 async function checkVisitReportSetReadsBackConfirmation() {
   await withReportMaker(async h => {
     for (const outcome of ["draft", "confirmed", "edited"]) {
@@ -3761,6 +3999,9 @@ module.exports = [
   whenPharmacy(each(checkConfirmationRetryUpdatesTheOtherEditor)),
   whenPharmacy(each(checkVisitReportConfirmationIsExclusive)),
   whenPharmacy(each(checkVisitReportSetGuardsPendingConfirmation)),
+  whenPharmacy(each(checkVisitReportSetScopeReview)),
+  whenPharmacy(each(checkVisitReportSetScopeReselection)),
+  whenPharmacy(each(checkVisitReportSetScopeHint)),
   whenPharmacy(each(checkVisitReportSetReadsBackConfirmation)),
   whenPharmacy(each(checkVisitReportSetRechecksEachDraft)),
   whenPharmacy(each(checkVisitReportSetLatestHeadingAndNotes)),

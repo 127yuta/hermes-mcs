@@ -1831,7 +1831,7 @@ async function loadScopeBar(facilities = null) {
   const options = scopeChoices(facilities?.items || []);
   select.replaceChildren(...options);
   syncScopeName(options.some(option => option.value === requested) ? requested : "");
-  if (!options.some(option => option.value === requested) || !await applyScope(requested)) {
+  if (!options.some(option => option.value === requested) || !await applyScope(requested, {initial: true})) {
     // A missing option (including an unavailable ledger or staff session) must not
     // turn a narrowed deep link into an all-patient view.
     const missing = new Option("範囲を選択", ""); missing.disabled = true;
@@ -1854,14 +1854,24 @@ async function loadScopeBar(facilities = null) {
   }
   if (unavailable) scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
   select.onchange = async () => {
-    if (!await applyScope(select.value)) return;
+    if (!await applyScope(select.value, {fromPicker: true})) return;
     await setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView, section: hc.patientSection} : {});
   };
   return true;
 }
+// A later scope request can overtake an earlier leave review. Each review owns only its own lifetime.
+const scopeLeaveReviews = new Set();
+function scopeLeavePending(control) {
+  for (const {page, current} of scopeLeaveReviews) {
+    if (page === hc.page && page.contains(control) && current()) return true;
+  }
+  return false;
+}
 // Resolve before changing the displayed scope. A late lookup or a failed read
 // cannot relabel a previous list. The outside count is advisory and never blocks navigation.
-async function applyScope(scope) {
+async function applyScope(scope, {initial = false, fromPicker = false} = {}) {
+  // The picker can return to the displayed scope while a previous lookup is still pending.
+  const changing = !initial && (fromPicker || scope !== hc.scope);
   const request = ++scopeRequest, assignments = assignmentRead, select = $("hc-scope");
   let resolved = null;
   if (scope !== "all") {
@@ -1879,11 +1889,15 @@ async function applyScope(scope) {
   if (request !== scopeRequest) return false;
   if (hasEditors(hc.page)) {
     select.value = hc.scope;
-    const proceed = await leaveEditors(hc.page, () => true);
-    if (request !== scopeRequest) return false;
-    if (!proceed) {scopeNote(); return false;}
+    const review = {page: hc.page, current: hcViewReads.follow(careScopeGuard())};
+    if (changing) scopeLeaveReviews.add(review);
+    try {
+      const proceed = await leaveEditors(review.page, () => true);
+      if (request !== scopeRequest) return false;
+      if (!proceed) {scopeNote(); return false;}
+    } finally {scopeLeaveReviews.delete(review);}
   }
-  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope);
+  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope, {initial, fromPicker});
   installScope(scope, resolved);
   return true;
 }
