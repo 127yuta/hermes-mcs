@@ -27,7 +27,7 @@ const TRANSCRIPT_SIGN_IN = "会話の文字と音声は、職員認証でサイ�
 const TRANSCRIPT_MARK = {drug: "薬", number: "数", date: "日付"};
 const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDIO_RATE)));
 
-// The one sound playing on the page. A new one stops the last; nothing of it outlives the stop.
+// Only one statement plays at a time. Stopping it invalidates pending reads and timers.
 const transcriptPlayer = {
   turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null, check: null,
   stop() {
@@ -249,7 +249,55 @@ function visitTranscript(visit, patient) {
     return li;
   }
 
+  // The details whose closure hides this button, or null if it is already hidden.
+  function playbackPanels(play) {
+    if (!audioShown(play) || document.visibilityState === "hidden") return null;
+    const panels = [];
+    for (let node = play; node.parentElement; node = node.parentElement) {
+      const panel = node.parentElement;
+      if (!panel.matches("details")) continue;
+      // Only the first summary among direct children stays visible when folded.
+      if (node.matches("summary") && [...panel.children].find(child => child.matches("summary")) === node) continue;
+      if (!panel.open) return null;
+      panels.push(panel);
+    }
+    return panels;
+  }
+
+  function watchPlayback(play, turn) {
+    let panels = [];
+    const observer = typeof MutationObserver === "function" ? new MutationObserver(check) : null;
+    function toggle() {check();}
+    function release() {
+      if (observer) observer.disconnect();
+      else for (const panel of panels) panel.removeEventListener("toggle", toggle);
+      panels = [];
+    }
+    // A screen change or clip response may run first. Drain pending changes before rebinding.
+    // We only watch open panels, so adding a missing open means one folded and reopened.
+    function check(records = observer?.takeRecords() || []) {
+      if (turn !== transcriptPlayer.turn) return false;
+      const next = playbackPanels(play);
+      if (!next || records.some(record => record.oldValue === null && next.includes(record.target))) {
+        transcriptPlayer.stop();
+        return false;
+      }
+      // A visit run can borrow the same live controls and move them to another part of the page.
+      if (next.length !== panels.length || next.some((panel, i) => panel !== panels[i])) {
+        release();
+        panels = next;
+        for (const panel of panels) {
+          if (observer) observer.observe(panel, {attributeFilter: ["open"], attributeOldValue: true});
+          else panel.addEventListener("toggle", toggle);
+        }
+      }
+      return true;
+    }
+    return {check, release};
+  }
+
   async function listen(item, segment, play) {
+    if (!playbackPanels(play)) return;
     const label = play.textContent;
     if (transcriptPlayer.owner === play) return transcriptPlayer.stop();
     transcriptPlayer.stop();
@@ -257,15 +305,14 @@ function visitTranscript(visit, patient) {
     const context = new AudioContext();
     const turn = transcriptPlayer.turn;
     const controller = new AbortController();
-    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, onStop: () => {
+    const {check, release} = watchPlayback(play, turn);
+    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, onStop: () => {
+      release();
       if (play.isConnected) play.textContent = label;
     }});
-    // Leaving the screen, opening another patient or another visit row removes this list; the sound stops with it.
-    // Closing the visit row or the visit run only hides it: the same rule as recording (audioShown) stops the sound.
-    // Asked when the screen changes (a closed row, a closed visit run, another patient), and every second.
-    transcriptPlayer.check = () => {if (!audioShown(play)) transcriptPlayer.stop();};
-    audioWatch(transcriptPlayer.check, true);
-    transcriptPlayer.watch = setInterval(transcriptPlayer.check, 1000);
+    if (!check()) return;
+    audioWatch(check, true);
+    transcriptPlayer.watch = setInterval(check, 1000);
     document.addEventListener("visibilitychange", transcriptAway);
     globalThis.addEventListener?.("pagehide", transcriptAway);
     play.textContent = "止める";
@@ -273,11 +320,11 @@ function visitTranscript(visit, patient) {
       segment: segment.n, offset}), {signal: controller.signal});
     try {
       await audioWithin(Promise.resolve(context.resume?.()));
+      if (!check()) return;
       let at = 0, pending = fetchClip(0);
       for (;;) {
         const clip = await pending;
-        if (turn !== transcriptPlayer.turn) return;
-        if (!audioShown(play)) return transcriptPlayer.stop();
+        if (!check()) return;
         const samples = transcriptSamples(clip.pcm);
         const buffer = context.createBuffer(1, samples.length, clip.sample_rate);
         buffer.getChannelData(0).set(samples);
@@ -294,8 +341,7 @@ function visitTranscript(visit, patient) {
         }
         // The next 10 seconds are asked for shortly before these end, so at most two are held at once.
         await transcriptWait((at - context.currentTime - 2) * 1000);
-        if (turn !== transcriptPlayer.turn) return;
-        if (!audioShown(play)) return transcriptPlayer.stop();
+        if (!check()) return;
         pending = fetchClip(clip.next_offset);
       }
     } catch (error) {

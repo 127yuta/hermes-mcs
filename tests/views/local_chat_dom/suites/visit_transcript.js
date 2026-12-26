@@ -72,7 +72,12 @@ function fakeAudio(log) {
   return made;
 }
 const pcm = samples => Buffer.from(new Int16Array(samples).buffer).toString("base64");
-// The board: one visit, its recordings and statements, and 10-second clips of a statement.
+/**
+ * One visit, its recordings and statements, and 10-second clips that can arrive after a stop.
+ * @param {object[]} reads
+ * @param {{recordings?: ReturnType<typeof recording>[], segments?: typeof SEGMENTS, refused?: string|null,
+ *   clip?: ((query: {offset: number}) => object)|null}} [options]
+ */
 function fakeBoard(reads, {recordings = [recording()], segments = SEGMENTS, refused = null, clip = null} = {}) {
   sandbox.api = async (path, query, options) => {
     reads.push({path, query: {...query}, signal: options?.signal});
@@ -432,6 +437,81 @@ async function checkTranscriptLeavesWithVisit() {
   } finally {restore(saved, reads);}
 }
 
+async function checkFoldingStopsOnlyItsStatement() {
+  const saved = keep(), reads = [], log = [], original = sandbox.MutationObserver;
+  const entry = document.createElement("details"), other = document.createElement("details");
+  try {
+    // Hold open changes until delivery, or until playback checks before the observer runs.
+    let observer;
+    sandbox.MutationObserver = class {
+      constructor(callback) {observer = this; this.callback = callback;}
+      panels = new Set();
+      records = [];
+      observe(node, options) {
+        assert.deepEqual([...options.attributeFilter], ["open"]);
+        assert.equal(options.attributeOldValue, true);
+        this.panels.add(node);
+      }
+      takeRecords() {return this.records.splice(0);}
+      disconnect() {this.panels.clear(); this.records.length = 0;}
+    };
+    const made = fakeAudio(log);
+    fakeBoard(reads, {clip: query => ({sample_rate: 16000, pcm: pcm(160000), next_offset: query.offset ? null : 160000})});
+    const {box} = await shown(saved);
+    document.body.append(entry, other);
+    entry.open = true;
+    entry.append(box);
+    const play = button(box, "02:14 から聞く");
+    play.onclick();
+    await settle();
+    const oldCheck = run("transcriptPlayer.check"), first = reads.at(-1);
+    entry.open = false;
+    if (observer?.panels.has(entry)) observer.callback([{target: entry, oldValue: ""}]);
+    entry.open = true;
+    await runTimers();
+    const starts = log.filter(line => line.startsWith("start ")).length;
+    const stops = log.filter(line => line === "source.stop").length;
+    assert.deepEqual([reads.filter(r => r.path === "hc/audio-clip").length, starts, stops],
+      [1, 1, 1], "folding stops the sound and its next read");
+    assert.ok(first.signal.aborted);
+    assert.equal(play.textContent, "02:14 から聞く");
+    assert.equal(observer.panels.size, 0);
+
+    // Only the first direct summary stays visible. Neither a hidden button nor an old check can replace its sound.
+    const head = document.createElement("summary"), later = document.createElement("summary");
+    entry.append(document.createElement("span"), head, later);
+    later.append(box);
+    entry.open = false;
+    const visible = await shown(saved);
+    head.append(visible.box);
+    let finish;
+    fakeBoard(reads, {clip: () => new Promise(resolve => {finish = resolve;})});
+    const listen = button(visible.box, "00:00 から聞く");
+    const playing = listen.onclick();
+    await settle();
+    play.onclick();
+    oldCheck();
+    assert.equal(made.contexts.length, 2);
+    assert.equal(listen.textContent, "止める");
+    assert.equal(observer.panels.size, 0);
+    // Move the live list, then close and reopen its new panel before the response runs.
+    other.open = true;
+    other.append(visible.box);
+    run("audioRecheck()");
+    assert.deepEqual([...observer.panels], [other]);
+    finish({sample_rate: 16000, pcm: pcm(1600), next_offset: null});
+    observer.records.push({target: other, oldValue: ""}, {target: other, oldValue: null});
+    await playing;
+    assert.equal(made.sources.length, 1, "the late sound never starts");
+    assert.equal(listen.textContent, "00:00 から聞く");
+    assert.equal(observer.panels.size, 0);
+  } finally {
+    if (original === undefined) delete sandbox.MutationObserver; else sandbox.MutationObserver = original;
+    entry.remove(); other.remove();
+    restore(saved, reads);
+  }
+}
+
 module.exports = [
   collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
@@ -440,4 +520,5 @@ module.exports = [
   collected("V6-4 checkSoundThatMayNotBeHeard", checkSoundThatMayNotBeHeard),
   collected("V6-5 checkOpenBringsOneStatementIntoView", checkOpenBringsOneStatementIntoView),
   collected("S9-13 checkOnlyTheLatestPointerDraws", checkOnlyTheLatestPointerDraws),
+  collected("V6-7 checkFoldingStopsOnlyItsStatement", checkFoldingStopsOnlyItsStatement),
 ];
