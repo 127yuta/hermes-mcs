@@ -505,15 +505,21 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
     // The short form still tells an unread panel from an empty one.
     empty: common.has(view.empty) ? "未確認" : view.empty,
     items: open ? view.items : view.items.map(item => ({...item, message_id: null}))});
-  const placed = view => ({...view, title: places[view.key].title,
-    // The counts replace the panel's own 全N件中 line.
-    head: [...(Number.isSafeInteger(view.total) && Number.isSafeInteger(view.shown) ? [shownCount(view.total, view.shown)] : []),
-      ...(view.head || []).filter(line => !/全\d+件中 /.test(line))],
+  // Nothing found in an unfinished reading is not a count of zero.
+  const counted = (view, {empty}) => {
+    if (!view.items.length && /未確認|確認でき/.test(empty)) return /未確認/.test(view.empty) ? [] : ["有無は未確認です。"];
+    // A panel of several pages says itself which rows this page holds.
+    const range = view.head?.map(line => /^全(\d+)件中 (.+)$/.exec(line)).find(Boolean);
+    if (range) return [`${range[2]} / ${range[1]}件`];
+    return Number.isSafeInteger(view.total) && Number.isSafeInteger(view.shown) ? [shownCount(view.total, view.shown)] : [];
+  };
+  const placed = (view, read) => ({...view, title: places[view.key].title,
+    head: [...counted(view, read), ...(view.head || []).filter(line => !/全\d+件中 /.test(line))],
     items: view.key === "replies" && data.since != null ? requestsBySince(view.items, data.since) : view.items});
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(
-      renderPanel(places ? placed(trimmed(view)) : trimmed(view), page => turn(target, page), opener(view)));
+      renderPanel(places ? placed(trimmed(view), view) : trimmed(view), page => turn(target, page), opener(view)));
     const turn = async (target, page) => {
       target.dataset.page = page;
       const next = await readSheetBrief(patientId, link.project_id, section.key, page);
@@ -522,7 +528,8 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
           !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
           next.data.panel?.page !== page || !validPanel(next.data.panel)) {
         delete target.dataset.page;
-        target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null, retry));
+        target.replaceChildren(el("h2", places ? places[section.key].title : trimmed(section).title),
+          readProblem("MCS の記録の続きを確認できませんでした。", null, retry));
         return;
       }
       show(target, {...next.data.panel, key: section.key});
@@ -620,11 +627,12 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       await sheetBrief(status, link || {project_id: project}, active, id,
         {project, result: link && {...result, data: {...data, sections}}}, {places, retry,
           pages: same && back.generation === data?.snapshot?.generation_id ? {[back.section]: back.page} : {},
-          open: (row, view) => {
+          // The place is kept once unsaved input is settled: a reader who stays here has not left.
+          open: (row, view) => leaveEditors(hc.page, () => {
             hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id,
               section: view.key, page: view.page || 0, post: rowPost(row)};
             return openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}).catch(fail);
-          }});
+          })});
       return same;
     };
     const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active)).filter(Boolean);

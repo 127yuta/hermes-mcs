@@ -143,7 +143,7 @@ def _empty_list(*_args, **_kwargs):
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
          professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None,
-         actor_context=None):
+         actor_context=None, care_events=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it. ``actor_context`` is the caller's sign-in as the server
@@ -176,7 +176,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
                                             professional_posts=professional_posts, sheet_reader=sheet_reader,
-                                            actor_context=actor_context)
+                                            actor_context=actor_context, care_events=care_events)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -280,6 +280,7 @@ def _read_suggestions(db, params, ctx):
     for item in items:
         if item["kind"] in suggestions.KINDS:
             item["source_current"] = suggestions.source_current(item["kind"], item["patient_id"], item["evidence"], current)
+    suggestions.mark_post_state(items, ctx.care_events)
     return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
             "retention_days": suggestions.RETENTION_DAYS,
             "kinds": {kind: declared.label for kind, declared in suggestions.KINDS.items()},

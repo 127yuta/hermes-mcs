@@ -162,6 +162,21 @@ def source_current(kind, patient_id, evidence, rooms):
             and evidence["project_id"] in rooms.get(patient_id, ()))
 
 
+def mark_post_state(items, care_events):
+    """Set ``post_state`` on the candidates ``check_adoption`` would refuse for their post: ``changed`` when it is no
+    longer the text they were made from, ``unreadable`` when its present text cannot be read (deleted, not full)."""
+    posts = {item["suggestion_id"]: (item["evidence"]["project_id"], item["evidence"]["post_id"]) for item in items
+             if item["kind"] in KINDS and KINDS[item["kind"]].same_post and item.get("source_current")}
+    if not posts:
+        return
+    current = care_events.content_hashes(set(posts.values())) if care_events else {}
+    for item in items:
+        if item["suggestion_id"] in posts:
+            found = current.get(posts[item["suggestion_id"]])
+            if not found or found != item["evidence"].get("content_hash"):
+                item["post_state"] = "changed" if found else "unreadable"
+
+
 def check_adoption(db, row, payload, op, body, *, allowed, care_events):
     """Refuse an adoption whose patient, record, version or post is no longer the candidate's.
 

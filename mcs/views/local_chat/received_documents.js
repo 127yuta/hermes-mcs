@@ -75,9 +75,10 @@ function receivedDocumentEditor(patient, saved, current, reload, previous = null
   return editor;
 }
 
-function receivedDocumentEntry(patient, row, current, reload) {
+function receivedDocumentEntry(patient, row, current, reload, followed) {
   const title = receivedTitle(row), marks = [RECEIVED_STATE[row.state], RECEIVED_STANDING[row.standing]].filter(Boolean);
   const node = el("article", null, "contact-entry", el("h4", null, "", el("span", title), ...marks.map(mark => chip(...mark))));
+  node.dataset.receipt = String(row.receipt_id);
   node.append(kv([["受け取った日", longDay(row.received_on)], ["相手", row.organization_name],
     ["指示した医師", row.physician_name], ["文書の日付", row.issued_on && longDay(row.issued_on)], ["有効期間", receivedPeriod(row)],
     ["ファイル", row.file && row.file.title + (row.file.withdrawn ? "（取り下げ済み）" : "")], ["メモ", row.note],
@@ -87,7 +88,7 @@ function receivedDocumentEntry(patient, row, current, reload) {
   if (row.file && !row.file.withdrawn && canOpenPatientFiles()) actions.controls.append(fileViewer(patient, row.file));
   let next = null;
   if (row.state === "current" && row.enabled) {
-    next = adder("新しい版を受け取った", () => receivedDocumentEditor(patient, reload, current, reload, row));
+    next = adder("新しい版を受け取った", () => receivedDocumentEditor(patient, followed, current, reload, row));
     const undo = el("button", "この記録を打ち消す", "text-button", {type: "button", "aria-label": `${title}の記録を打ち消す`});
     undo.onclick = () => actions.submit({op: "received-document.reverse", body: {id: row.receipt_id},
       verify: ({record}) => record?.patient_id === patient.patient_id && record.reverses === row.receipt_id,
@@ -118,7 +119,18 @@ function receivedDocumentsSection(patient, current) {
       box.replaceChildren(readProblem("受け取った文書を読み込めませんでした。", failure, reload)); return;
     }
     add.button.hidden = !Object.keys(data.kinds || {}).length;
-    const entry = row => receivedDocumentEntry(patient, row, current, reload);
+    // The form goes with the version it followed: the focus continues at the new one.
+    const followed = async ({receipt_id: id}) => {
+      const held = document.activeElement === document.body || box.contains(document.activeElement);
+      await reload();
+      const title = held && current() && box.querySelector(`[data-receipt="${id}"]`)?.querySelector("h4");
+      if (!title) return;
+      title.tabIndex = -1;
+      title.focus({preventScroll: true});
+      // The closed form was longer than what replaced it, so the new version can be above the view.
+      title.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    const entry = row => receivedDocumentEntry(patient, row, current, reload, followed);
     const now = data.items.filter(row => row.state === "current"), past = data.items.filter(row => row.state !== "current");
     const nodes = now.map(entry);
     if (!now.length) nodes.push(el("p", past.length ? "今の版の記録はありません。" : "記録はありません。", "hc-quiet"));

@@ -295,7 +295,8 @@ async function submitClosing(button, status) {
       ...closingFields(closing.counts), ["未集計", `${closing.uncounted_count}室`],
       ...(contacts ? [["返事の記録がない連絡", closingContacts(contacts)]] : [])],
       description: "表示範囲の絞り込みは適用されません。処理時点の確認状況を記録します。未確認の投稿は翌日に引き継ぎます。" +
-        (contacts?.total > 0 ? "返事の記録がない連絡は、締めには記録せず「今日」に残ります。" : "") +
+        (contacts?.total > 0 ? `返事の記録がない連絡は、締めには記録せず「今日」に残ります${
+          hc.scope === "all" ? "" : "（患者の範囲を「全体」にすると見られます）"}。` : "") +
         "対応の完了を示すものではありません。",
       accept: "今日の締めを記録"});
   };
@@ -1281,7 +1282,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const current = hcTurn(), {signal} = current;
   // A patient opened from the board comes back to the board's own line, not to a notice.
   const boardTarget = noticeTarget?.row ? noticeTarget : null;
-  if (boardTarget) noticeTarget = null;
+  const contactTarget = noticeTarget?.contact ? noticeTarget : null;
+  if (boardTarget || contactTarget) noticeTarget = null;
   shell.heading("今日の対応");
   clearTodayNames();
   // The label callbacks refer to the rows and their DOM. Do not keep them after leaving Today.
@@ -1310,7 +1312,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const controls = el("div", null, "today-controls");
   host.append(queue);
   queue.append(toolbar, controls);
-  if (contactsEnabled()) queue.before(contactFollowups(signal, header.read));
+  if (contactTarget) place.opened = null;
+  const contacts = contactsEnabled() ? contactFollowups(signal, header.read) : null;
+  if (contacts) queue.before(contacts);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
   let board = null;
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
@@ -1320,9 +1324,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   }
   host.prepend(staleBand());
   hcMain(host);
-  visits?.read();
   // Each part of the board reads on its own; none of them holds the queue back.
-  board?.start();
+  const above = [visits?.read(), board?.start()];
+  // Back from a waiting contact: its line takes focus once, after the lists above it can no longer push it out of view.
+  if (contacts && contactTarget) Promise.all([contacts.loaded, ...above]).then(() => {
+    if (current() && awaitingChartReturn(contactTarget)) contacts.returnTo(contactTarget.contact);
+  });
   // Main navigation puts focus on the page heading just after the screen starts loading.
   const initialFocus = focusHeading ? $("patient-name") : document.activeElement;
   // Focus a person moved while the screen was loading is left where they put it.

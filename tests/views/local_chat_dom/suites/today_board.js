@@ -378,7 +378,40 @@ async function checkTodayWalkthrough() {
   });
 }
 
+// The way back from a waiting contact leads to its own line, never to the ledger's notices.
+async function checkContactReturn() {
+  await withBoard(async h => {
+    h.home.meta.contact_purposes = {};
+    const contact = id => ({thread_id: id, contact_id: id, patient_id: id, patient: "合成 患者" + id, purpose_label: "合成の用件",
+      recipient_name: "合成 家族", result_label: "不在", contacted_at: "2026-06-15T09:00", next_staff_id: null, due_date: "", overdue: false});
+    let items = [contact(1), contact(2)];
+    h.answers["hc/contact-followups"] = () => ({items, omitted: 0});
+    const box = () => h.home.page.querySelector(".contact-followups");
+    const names = () => box().querySelectorAll(".notice-patient"), origin = () => h.moves.at(-1)[1].chartOrigin;
+    await h.open();
+    names()[1].onclick();
+    assert.deepEqual([origin().screen, origin().contact], ["today", 2]);
+    await h.open({noticeTarget: origin()});
+    assert.equal(document.activeElement, names()[1]);
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+    items = [contact(1)];
+    await h.open({noticeTarget: origin()});
+    assert.match(document.activeElement.textContent, /連絡の返事待ち 1件/, "without the line, its list's heading");
+    items = [];
+    await h.open({noticeTarget: origin()});
+    assert.equal(document.activeElement, document.getElementById("patient-name"));
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+    // Focus the reader has already moved is left alone.
+    items = [contact(1), contact(2)];
+    const reading = h.run("showToday")({focusHeading: true, noticeTarget: origin()}), field = document.createElement("input");
+    document.activeElement = field;
+    await reading; await settle();
+    assert.equal(document.activeElement, field);
+  });
+}
+
 module.exports = [
+  collected("today board return to a waiting contact", checkContactReturn),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
   whenPharmacy(collected("today board return waits for the lists above", checkBoardReturnWaitsForListsAbove)),

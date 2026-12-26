@@ -496,7 +496,8 @@ def care_event_reader(db, snapshot, allowed, *, record_access=None):
     """The MCS-side reader for #568: verified care events of the patients' own rooms, from the published snapshot.
 
     ``read(rooms, since, until)`` answers every patient of ``rooms`` with a state and the posts naming a stay; a room
-    that cannot be read in full is 'partial' or 'missing', never empty. ``content_hash`` is a post's present version."""
+    that cannot be read in full is 'partial' or 'missing', never empty. ``content_hash`` is a post's present version,
+    ``content_hashes`` those of several ``(project, message)`` pairs, without the ones that cannot be read."""
     def read_room(mcs, project, start, end, own):
         import care_event_sources
         from mcs_util import load_config
@@ -566,20 +567,26 @@ def care_event_reader(db, snapshot, allowed, *, record_access=None):
             return {patient: {"state": "missing", "posts": []} for patient in rooms}
         return found
 
-    def content_hash(project, message):
-        if allowed is not None and project not in allowed:
-            return None
+    def content_hashes(posts):
+        found = {}
         try:
             with closing(View(snapshot)) as view:
-                if project in homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed):
-                    return None
-                row = view.db.execute("SELECT content_hash FROM messages WHERE project_id=? AND message_id=? "
-                                      "AND body_state='full'", (project, message)).fetchone()
-                return row[0] if row else None
+                unavailable = homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed)
+                for project, message in posts:
+                    if project in unavailable or allowed is not None and project not in allowed:
+                        continue
+                    row = view.db.execute("SELECT content_hash FROM messages WHERE project_id=? AND message_id=? "
+                                          "AND body_state='full'", (project, message)).fetchone()
+                    if row:
+                        found[project, message] = row[0]
         except _CARE_EVENT_ERRORS:
-            return None
+            return {}
+        return found
 
-    return SimpleNamespace(read=read, content_hash=content_hash)
+    def content_hash(project, message):
+        return content_hashes([(project, message)]).get((project, message))
+
+    return SimpleNamespace(read=read, content_hash=content_hash, content_hashes=content_hashes)
 
 
 def identity_candidates(snapshot):
@@ -1289,7 +1296,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      mcs_activity=lambda project_ids=None: mcs_activity(
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
-                                     due_snoozes=due_snoozes, actor_context=actor_context)
+                                     due_snoozes=due_snoozes, actor_context=actor_context,
+                                     care_events=care_event_reader(db, server.snapshot, server.allowed))
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
             sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),

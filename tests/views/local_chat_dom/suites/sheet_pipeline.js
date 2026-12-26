@@ -584,14 +584,33 @@ async function checkReceivedOrders() {
     assert.equal(posts[0][0], "received-document.record");
     assert.equal(posts[0][1].physician_name, "合成 医師");
 
-    pick("care.letter");
-    form.dispatchEvent({type: "input", target: input("kind")});
+    const change = kind => {pick(kind); form.dispatchEvent({type: "input", target: input("kind")});};
+    await refused("2026-06-10", "2026-06-24");
+    change("care.letter");
+    assert.doesNotMatch(content(period), /までの日付/, "how long the period may be follows the kind");
+    change("care.order");
+    await refused("2026-06-10", "2026-06-09");
+    change("care.letter");
+    assert.match(content(period), /開始と同じ日か、それより後の日付/, "an end before its start is wrong for every kind");
+    change("care.order");
+    fields = ["issued_on", "valid_from"];
+    await refused("", "2026-06-24");
+    fields = ["valid_until"];
+    change("care.letter");
     assert.doesNotMatch(said("issued_on"), /確かめてください/, "what was refused for an order is not asked of another kind");
     assert.equal(doctor.hidden, true);
     assert.deepEqual(asks(), ["false", "false", "false", "false"]);
     assert.doesNotMatch(content(period), /14日/);
     await refused("2026-06-10", "2026-06-09");
     assert.equal(posts.at(-1)[1].physician_name, "", "a name typed for an order is not sent with another kind");
+    // A saved form goes, and the focus it held continues at what replaced it.
+    const store = id => {sandbox.hcPost = async (_op, data) => {
+      document.activeElement = document.body;
+      return {record: {...data.values, receipt_id: id, version: 1}};
+    };};
+    store(5);
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(document.activeElement, button(box, "＋ 受け取りを記録"));
 
     button(box, "新しい版を受け取った").onclick();
     await settle();
@@ -599,6 +618,12 @@ async function checkReceivedOrders() {
     assert.equal(next.querySelector('[name="physician_name"]').value, "合成 医師");
     assert.equal(next.querySelector('[name="valid_until"]').getAttribute("aria-required"), "true");
     assert.equal(next.querySelector('[name="valid_until"]').value, "", "the period of the new version is entered anew");
+    const newer = {...order, receipt_id: 2, document_version: "第2版", supersedes: 1};
+    sandbox.api = async () => ({...page, items: [newer, {...order, state: "superseded"}]});
+    store(2);
+    await next.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(document.activeElement.tagName, "h4");
+    assert.match(content(document.activeElement), /第2版/, "the focus continues at the new version");
   } finally {
     view.replaceChildren();
     Object.assign(hc, before);
@@ -875,6 +900,35 @@ async function checkReviewClosesWithOwner() {
   }
 }
 
+// Reading before a review takes the focus off the pressed button; leaving the review gives it back.
+async function checkClosedReviewReturnsFocus() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), {actor} = hc;
+  const saved = sandbox.reviewAction, focused = document.activeElement, field = document.createElement("input");
+  const actions = run("recordActions")("合成の操作", async () => {}), press = document.createElement("button");
+  actions.controls.append(press);
+  document.body.append(actions.box, field);
+  let request = {op: "synthetic", body: {}, review: {title: "合成の確認", fields: []}}, after = document.body;
+  const decide = async () => {
+    press.focus();
+    await actions.submit(async () => {document.activeElement = document.body; return request;});
+  };
+  try {
+    hc.actor = 1;
+    sandbox.reviewAction = async () => {document.activeElement = after; return null;};
+    await decide();
+    assert.equal(document.activeElement, press);
+    after = field;
+    await decide();
+    assert.equal(document.activeElement, field, "a reader who has moved on is left alone");
+    request = {notice: "合成の案内"};
+    await decide();
+    assert.equal(document.activeElement, press);
+  } finally {
+    actions.box.remove(); field.remove();
+    sandbox.reviewAction = saved; hc.actor = actor; document.activeElement = focused;
+  }
+}
+
 async function checkLookupsKeepCounts() {
   const run = code => vm.runInContext(code, sandbox);
   const saved = {fetch: sandbox.fetch, navBadgesStale: sandbox.navBadgesStale}, home = run("hc"), before = {...home};
@@ -935,6 +989,7 @@ module.exports = [
   collected("errands beside the month counts", checkMonthlyErrandCount),
   collected("records past their keeping period", checkRecordRetention),
   collected("a retry in a redrawn part", checkRetryInRedrawnPart),
+  collected("a closed review returns the focus", checkClosedReviewReturnsFocus),
   collected("workflows of one patient", checkPatientWorkflows),
   collected("documents received for one patient", checkReceivedDocuments),
   collected("what was handed over and its confirmation", checkCommunications),

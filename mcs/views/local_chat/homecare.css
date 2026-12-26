@@ -575,6 +575,12 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 .hc-acked-notices { padding: var(--space-6) var(--space-10) var(--space-10); background: var(--bg-soft); border-radius: var(--radius-sm); margin-block: var(--space-10); }
 .hc-acked-notices li:first-child { border-top: none; }
+/* Three actions beside the text would stack higher than it: they share one line below it. */
+@container ledger-notices (width >= 25rem) {
+  .notice-row:has(> .notice-actions > :nth-child(3)) { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-6); }
+  .notice-actions:has(> :nth-child(3)) { flex-flow: row wrap; align-items: center; justify-content: end; }
+  .notice-actions:has(> :nth-child(3)) > .notice-plan { margin-inline-end: auto; padding-inline: 0; }
+}
 @container ledger-notices (width < 25rem) {
   .notice-row { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-6); padding-block: 5px var(--space-10); }
   .notice-actions { flex-flow: row wrap; align-items: center; justify-content: end; }
@@ -1362,6 +1368,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .ledger-entry > .hc-expand > summary { min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); cursor: pointer; }
 .contact-form .record-operations { margin-top: 0; }
 .contact-form .record-actions, .contact-text-panel, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
+/* The whole text is read before it is used, so the field grows with it. */
+.contact-output .copy-selectable { width: 100%; field-sizing: content; }
 .contact-form .record-actions > .button, .contact-output > .button { justify-self: start; }
 .absence-entry h5 { margin: var(--space-16) 0 var(--space-4); font-size: var(--fs-sm); }
 .absence-entry .record-result { white-space: pre-line; }

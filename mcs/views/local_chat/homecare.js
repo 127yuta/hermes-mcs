@@ -171,7 +171,8 @@ function showNotice(text, tone = "warn", action = null) {
 const qualificationLabel = code => hc.meta.qualifications[code] || hc.meta.qualification_labels?.[code] || code;
 // Without the office's own minutes, 60 is only a guide. The server applies the same order.
 const visitDefault = () => hc.meta?.visit_default || {minutes: 60, source: "provisional"};
-const kindLabel = kind => hc.meta.visit_kinds[kind] || kind;
+// A kind of a module that is off now has no name here; its code is never shown.
+const kindLabel = kind => hc.meta.visit_kinds[kind] || (kind && "訪問");
 // These appointments share a destination or start from a previously agreed care plan.
 function plannedVisitKinds() {
   const manual = new Set(hc.meta.manual_destinations || []);
@@ -292,7 +293,11 @@ function recordActions(label, reload, refreshScope = null) {
     const allowed = () => !guard || guard();
     if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
-    const actor = hc.actor;
+    const actor = hc.actor, pressed = document.activeElement;
+    // Reading before the review, and a closed review, can leave the focus on the page.
+    const resume = () => {
+      if (document.activeElement === document.body && pressed?.isConnected) pressed.focus({preventScroll: true});
+    };
     busy = true;
     try {
       let request = decision;
@@ -311,6 +316,7 @@ function recordActions(label, reload, refreshScope = null) {
         message.textContent = request.notice || "";
         if (request.notice) {
           if (request.stale) {controls.disabled = true; readBack();}
+          else resume();
           return;
         }
       }
@@ -325,7 +331,7 @@ function recordActions(label, reload, refreshScope = null) {
         if (asked.reason && refused.reason) asked.reason = {...asked.reason, value: refused.reason};
       }
       const choice = await reviewAction(asked);
-      if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
+      if (!choice && box.isConnected && actor === hc.actor) {request.cancelFocus?.focus(); resume();}
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
       const blocked = request.blocked?.();
@@ -503,7 +509,11 @@ function sectionAdder(label, makeForm, reload) {
     const opened = ++generation;
     return makeForm(async record => {
       const refreshed = await reload(record);
-      if (opened === generation && refreshed !== false) add.close();
+      if (opened !== generation || refreshed === false) return;
+      // Saving took the focus off the form that goes now. A reader who has moved on is left alone.
+      const held = document.activeElement === document.body || add.area.contains(document.activeElement);
+      add.close();
+      if (held) add.button.focus({preventScroll: true});
     });
   });
   return add;

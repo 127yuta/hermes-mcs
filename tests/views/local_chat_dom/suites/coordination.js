@@ -434,11 +434,16 @@ async function checkStaySuggestions() {
     assert.match(decided[1], /確かめること：持参薬、処方の変更、次の訪問の予定/);
     assert.doesNotMatch(decided[0], /確かめること/);
     for (const [item, why] of [[plan, "a plan"], [{...end, absence: {...absence, version: 5}}, "a corrected period"],
-      [{...end, absence: undefined}, "a missing period"], [{...start, source_current: false}, "an unlinked room"]]) {
+      [{...end, absence: undefined}, "a missing period"], [{...start, source_current: false}, "an unlinked room"],
+      [{...start, post_state: "changed"}, "an edited post"], [{...start, post_state: "unreadable"}, "a deleted post"]]) {
       const shown = draw(item);
       assert.equal(button(shown, "変更内容を確認"), null, `${why} cannot be adopted`);
       assert.ok(button(shown, "不採用の理由を選ぶ"), `${why} can still be put away`);
     }
+    assert.match(content(draw({...start, post_state: "changed"})), /元の投稿が変わりました/);
+    const unreadable = content(draw({...start, post_state: "unreadable"}));
+    assert.match(unreadable, /元の投稿の現在の内容を確認できません/);
+    assert.doesNotMatch(unreadable, /変わりました/, "a post that cannot be read is not called edited");
     assert.match(content(draw(plan)), /期間は登録されません/);
     assert.match(content(run("suggestionReport")({made: 1, overdue: 2, examined: 2, no_room: 0, missing: 0,
       absences: {made: 2, examined: 4, missing: 1}})), /新しい候補 3件.*1人の部屋/s);
