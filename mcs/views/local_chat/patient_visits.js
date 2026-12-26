@@ -16,7 +16,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
     flow.remove();
     flow = updated;
   }
-  let generation = 0, read, date = aim?.date || "", pending = aim, missing = false;
+  let generation = 0, read, date = aim?.date || "", pending = aim, missing = false, adding = null, planDay = "", calendar = null;
   // A new appointment is a navigation target only after it is found on its saved day.
   const followCreated = record => {
     const source = current.workTarget;
@@ -52,10 +52,12 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
       }
     }
     await read();
+    calendar?.refresh();
     if (current()) await loadHcPatients();
   };
-  const section = registerSection(title, (box, refresh, first) => {
+  const section = registerSection(title, (box, refresh, first, added) => {
     read = refresh;
+    adding = added;
     const turn = ++generation;
     const visit = pending;
     // The visit stays the target until a drawing of its day lands (a failed read keeps it for the retry).
@@ -66,8 +68,34 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
   }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async record => {
     followCreated(record);
     await added();
+    calendar?.refresh();
     if (current()) await loadHcPatients();
-  }, date)});
+  }, planDay || date)});
+  if (standalone) {
+    const planOn = day => leaveEditors(adding.area, () => {
+      adding.close();
+      planDay = day;
+      adding.button.onclick();
+      planDay = "";
+      // The form opens below the calendar, so the focus goes to it.
+      adding.area.querySelector('[name="visit_date"]')?.focus();
+    }).catch(fail);
+    const showOn = async day => {
+      const body = section.querySelector(".hc-section-body");
+      await filter(body, day, false);
+      if (!current()) return;
+      body.tabIndex = -1;
+      body.focus({preventScroll: true});
+      body.scrollIntoView({block: "start"});
+    };
+    calendar = patientCalendar(patient.patient_id, current, {aim: aim?.date,
+      open: !aim && Boolean(globalThis.matchMedia?.("(min-width: 900px)")?.matches),
+      dayActions: (day, marks) => [el("div", null, "hc-inline",
+        el("button", "この日に訪問を予定する", "button", {type: "button", onclick: () => planOn(day)}),
+        marks.some(mark => mark.kind.startsWith("core.visit.")) ?
+          el("button", "この日の訪問を見る", "text-button", {type: "button", onclick: () => showOn(day).catch(fail)}) : null)]});
+    section.firstElementChild.after(calendar);
+  }
   if (flow) section.firstElementChild.after(flow);
   if (!standalone) current.refreshVisitFlows = () => {
     for (const editor of section.querySelectorAll(".visit-edit")) editor.refreshFlow?.();

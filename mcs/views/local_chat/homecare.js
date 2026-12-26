@@ -3,7 +3,7 @@
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
 const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null, day: null, mode: "patients", patientView: "unified", patientSection: null, infoProject: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null, officeWide: false,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
-  modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
+  modules: {}, calendarMonth: null, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 // The server's names (meta.code_labels) replace these once the page has read them.
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 // Shared wording for collaboration tasks and the corresponding visit work states.
@@ -189,6 +189,8 @@ const dayOf = date => new Date(`${date}T00:00:00Z`);
 // The office works in Japan time; dates are calendar days, so they are computed in UTC to avoid the browser's zone.
 const siteDateTime = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const siteToday = () => siteDateTime().slice(0, 10);
+// A month of the patient calendar as the address carries it.
+const CALENDAR_MONTH = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/;
 const shiftDay = (date, days) => {const day = dayOf(date); day.setUTCDate(day.getUTCDate() + days); return day.toISOString().slice(0, 10);};
 function monthDates(date, step = 0) {
   const day = dayOf(date);
@@ -341,7 +343,7 @@ function recordActions(label, reload, refreshScope = null) {
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
           "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
-          error.code === "invalid_fields" && error.fields.includes("expected_digest");
+          error.code === "invalid_fields" && error.fields.includes("expected_digest") || Boolean(request.isStale?.(error));
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
@@ -1088,6 +1090,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   if (patientId == null) stopPatientReads();
   else startPatientReads({defer: patientId !== hc.patient});
   hc.patient = patientId; hc.patientSection = null; hc.infoProject = null; closeDetail(); markPatient(patientId);
+  if (tab !== "visits" || hc.calendarMonth?.patient !== patientId) hc.calendarMonth = null;
   scroller().scrollTop = 0;
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
@@ -1484,7 +1487,11 @@ function currentScreenHash() {
   params.set("screen", hc.mode);
   if (hc.scope !== "all") params.set("scope", hc.scope);
   if (hc.mode === "patients") {
-    if (hc.patientView !== "mcs" && hc.patient != null) params.set("patient", String(hc.patient));
+    if (hc.patientView !== "mcs" && hc.patient != null) {
+      params.set("patient", String(hc.patient));
+      // Only a month chosen on the calendar names its tab, so a reload shows the same months.
+      if (hc.calendarMonth?.patient === hc.patient) {params.set("tab", "visits"); params.set("month", hc.calendarMonth.month);}
+    }
     if (hc.patientSection) params.set("section", hc.patientSection);
     if (hc.patientSection === "info" && hc.infoProject != null) params.set("project", String(hc.infoProject));
     if (hc.patientView === "mcs" && state.project != null) {
@@ -1556,6 +1563,10 @@ function hashScreenRequest(params = hashParams()) {
   if (station) options.station = station.slice(0, 120);
   const date = params.get("date");
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
+  const month = params.get("month");
+  if (patients && options.view === "unified" && options.patient != null && params.get("tab") === "visits" && CALENDAR_MONTH.test(month || "")) {
+    Object.assign(options, {tab: "visits", month});
+  }
   const section = params.get("section");
   if (section) options.section = section;
   if (options.screen === "chats") {
@@ -2627,6 +2638,7 @@ function preparePatientScreen(options) {
     (info || ["links", "board"].includes(options.section)) ? options.section : null;
   hc.patient = reading || options.invalidTarget ? null : options.patient ?? null;
   hc.infoProject = info && !options.invalidTarget ? options.project : null;
+  hc.calendarMonth = hc.patient != null && options.month ? {patient: hc.patient, month: options.month} : null;
   if (options.openRoom || options.item) state.panel = "";
   if ("filter" in options) $("patient-filter").value = options.filter || "";
   if ("station" in options) $("patient-station").value = options.station || "";

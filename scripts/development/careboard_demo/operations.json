@@ -47,6 +47,7 @@
     "GET api/hc/link-candidates",
     "GET api/hc/linked",
     "GET api/hc/map-status",
+    "GET api/hc/marks",
     "GET api/hc/mcs-context",
     "GET api/hc/meetings",
     "GET api/hc/meetings-on",

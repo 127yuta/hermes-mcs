@@ -1,4 +1,106 @@
 "use strict";
+// A pharmacist's own day in place of a calculated one. It is never overwritten: the saved day is taken back first.
+const SUPPLY_DATES = {next: "次回処方の見込み", runout: "薬が切れる見込み"};
+const SUPPLY_STALE = "処方か補正が変わりました。保存していません。画面を読み直してください。";
+const canCorrectSupply = () => canConfirmClinical() && rxProfession();
+const supplySource = source => [`${longDay(source.issued_on)}の処方`, source.institution || "処方元の記録なし", source.department]
+  .filter(Boolean).join("　");
+const supplyDay = day => day ? longDay(day) : "計算できません";
+const supplyStale = error => ["supply_adjustment_exists", "already_cancelled"].includes(error.code) ||
+  error.code === "invalid_fields" && error.fields.includes("basis_prescription_id");
+function supplyCorrections(patientId, sources, reload, day = "") {
+  if (!sources?.length || hc.patient !== patientId) return null;
+  const node = el("div", null, "supply-corrections"), guard = () => {
+    const same = patientWriteGuard(patientId);
+    return () => same() && canCorrectSupply();
+  };
+  const undo = recordActions("見込み日の補正", reload);
+  for (const source of sources) {
+    for (const [kind, label] of Object.entries(SUPPLY_DATES)) {
+      const {correction, calculated} = source.dates[kind];
+      if (!correction) continue;
+      const clear = el("button", "補正を取り消す", "text-button", {type: "button", "aria-label": `${label}（${supplySource(source)}）の補正を取り消す`});
+      clear.onclick = () => undo.submit({op: "pharmacy/supply.clear",
+        body: {id: correction.adjustment_id, expected_version: correction.version},
+        review: {title: "補正を取り消しますか？", accept: "補正を取り消す", fields: [rxPatient(patientId), ["処方", supplySource(source)],
+          [label, longDay(correction.adjusted_on)], ["理由", correction.reason], ["取り消した後", `計算日　${supplyDay(calculated)}`]]},
+        verify: ({record}) => record?.adjustment_id === correction.adjustment_id && record.cancelled_at != null,
+        saved: "補正を取り消しました。", staleNotice: SUPPLY_STALE, isStale: supplyStale}, {guard: guard()});
+      undo.controls.append(el("div", null, "supply-corrected", el("strong", `${label}　${longDay(correction.adjusted_on)}（補正）`),
+        el("span", `${supplySource(source)}　計算日 ${supplyDay(calculated)}`), el("span", `理由　${correction.reason}`), clear));
+    }
+  }
+  if (undo.controls.children.length) node.append(undo.box);
+  const open = source => Object.keys(SUPPLY_DATES).some(kind => !source.dates[kind].correction);
+  if (sources.some(open)) {
+    const add = adder("見込み日を直す", () => supplyForm(patientId, sources, reload, day, guard()));
+    node.append(add.button, add.area);
+  }
+  return restrictToActor(node, canCorrectSupply);
+}
+function supplyForm(patientId, sources, reload, day, guard) {
+  const form = el("form", null, "period-form supply-form", {noValidate: true}), issues = formProblems(form);
+  const {box, controls, message, submit} = recordActions("見込み日を直す", () => leaveEditors(form, reload));
+  const several = sources.length > 1;
+  const spec = [["kind", "直す日（必須）", "select", SUPPLY_DATES],
+    ["basis", "もとにする処方（必須）", "select", {...(several ? {"": "処方を選択"} : {}),
+      ...Object.fromEntries(sources.map(source => [source.prescription_id, supplySource(source)]))}],
+    ["date", "新しい日付（必須）", "date"], ["reason", "理由（必須・200字まで）", "textarea"]];
+  const only = !several && Object.keys(SUPPLY_DATES).find(kind => !sources[0].dates[kind].correction);
+  const initial = {kind: only || "next", basis: several ? "" : sources[0].prescription_id, date: day, reason: ""};
+  const inputs = {}, fields = el("div", null, "period-fields"), now = el("p", "", "hc-quiet", {role: "status"});
+  for (const item of spec) {
+    const group = field(item, initial[item[0]], "supply");
+    inputs[item[0]] = group.querySelector(`[name="${item[0]}"]`);
+    fields.append(group);
+  }
+  inputs.reason.rows = 2; inputs.reason.maxLength = 200;
+  const chosen = () => {
+    const source = sources.find(row => String(row.prescription_id) === inputs.basis.value);
+    return {source, held: source?.dates[inputs.kind.value]};
+  };
+  const show = () => {
+    const {held} = chosen();
+    now.textContent = !held ? "" : held.correction ? `${longDay(held.correction.adjusted_on)}に補正済みです。先に補正を取り消してください。` :
+      `いまの計算日　${supplyDay(held.calculated)}`;
+  };
+  inputs.kind.addEventListener("change", show);
+  inputs.basis.addEventListener("change", show);
+  show();
+  controls.append(fields, now, el("button", "内容を確認", "button button-primary", {type: "submit"}));
+  form.append(rxPatientHeading(patientId), issues.summary, box);
+  form.focusEntry = () => inputs[several ? "basis" : "kind"].focus();
+  const reset = guardForm(form, "見込み日を直す");
+  form.onsubmit = event => {
+    event.preventDefault();
+    message.textContent = "";
+    const {source, held} = chosen(), problems = [];
+    const kind = inputs.kind.value, date = inputs.date.value, reason = inputs.reason.value.trim();
+    if (!source) problems.push({input: inputs.basis, text: "もとにする処方を選んでください。"});
+    if (held?.correction) problems.push({input: inputs.kind, text: "補正済みです。先に補正を取り消してください。"});
+    if (inputs.date.validity?.badInput || !/^\d{4}-\d\d-\d\d$/.test(date)) problems.push({input: inputs.date, text: "日付を年・月・日まで入力してください。"});
+    if (!reason) problems.push({input: inputs.reason, text: "理由を入力してください。"});
+    if (issues.show(problems)) return;
+    return submit({op: "pharmacy/supply.adjust",
+      body: {patient: patientId, kind, date, reason, basis_prescription: source.prescription_id, expected_basis_version: source.version},
+      review: {title: "見込み日を直しますか？", accept: "見込み日を直す", fields: [rxPatient(patientId), ["処方", supplySource(source)],
+        ["直す日", SUPPLY_DATES[kind]], ["いまの計算日", supplyDay(held.calculated)], ["新しい日付", longDay(date)], ["理由", reason]]},
+      verify: ({record}) => record?.patient_id === patientId && record.kind === kind && record.adjusted_on === date &&
+        record.basis_prescription_id === source.prescription_id && record.cancelled_at == null,
+      clearDraft: reset, saved: "見込み日を直しました。", staleNotice: SUPPLY_STALE, isStale: supplyStale}, {guard});
+  };
+  return form;
+}
+// The chosen day of the patient calendar. Nothing is read for an operator who cannot correct a day.
+function supplyDayActions(patientId, day, current, changed) {
+  if (!canCorrectSupply()) return null;
+  return pharmacyPart("見込み日の補正", current, async () => {
+    const data = await api("hc/pharmacy/expected-next", {patient_id: patientId});
+    if (!Array.isArray(data?.correctable)) throw new Error();
+    return data.correctable;
+  }, sources => supplyCorrections(patientId, sources, changed, day) ||
+    el("p", "直せる見込み日はありません。", "hc-quiet")).box;
+}
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
 function previsitReview(patientId, current, readPart = api) {
@@ -9,8 +111,9 @@ function previsitReview(patientId, current, readPart = api) {
       // A failed trend read is kept apart from "no trend": the calculation still shows, with a way to read again.
       readPart("hc/pharmacy/expected-next", {patient_id: patientId}).catch(error => ({failed: error})),
     ]);
-    return {...sheetData, expected_width: expectedData?.expected ?? null, expected_failed: expectedData?.failed ?? null};
-  }, ({sheet, expected_width: expectedWidth, expected_failed: expectedFailed}, reload) => {
+    return {...sheetData, expected_width: expectedData?.expected ?? null, expected_failed: expectedData?.failed ?? null,
+      correctable: expectedData?.correctable};
+  }, ({sheet, expected_width: expectedWidth, expected_failed: expectedFailed, correctable}, reload) => {
     const diff = sheet.prescription_diff, carry = sheet.carryover;
     const area = el("div", null, "previsit-material");
     const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
@@ -55,6 +158,8 @@ function previsitReview(patientId, current, readPart = api) {
     next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
       el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
     if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。", expectedFailed, reload));
+    const corrections = supplyCorrections(patientId, correctable, reload);
+    if (corrections) next.append(corrections);
     const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
     const [source] = carry.evidence;
     if (source) {

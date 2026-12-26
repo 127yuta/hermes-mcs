@@ -297,7 +297,7 @@ def test_editing_out_the_last_period_detaches_only_its_corrections(world):
     edit(3)
     assert dates() == ("2028-02-29", "2028-02-29")
     edit(None)
-    supply.clear(db, adjustments["合成A院", "next"]["adjustment_id"], actor=actor, registry=REGISTRY)
+    supply.clear(db, adjustments["合成A院", "next"]["adjustment_id"], expected_version=1, actor=actor, registry=REGISTRY)
     edit(3)
     assert dates() == ("2028-03-03", "2028-02-29")
 
@@ -342,13 +342,13 @@ def test_clearing_keeps_the_row_and_reverts_the_reading(world):
     adjustment = supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
                                     "reason": "合成の事情", "basis_prescription_id": rx["prescription_id"]},
                                actor=actor, registry=REGISTRY)
-    cleared = supply.clear(db, adjustment["adjustment_id"], actor=actor, registry=REGISTRY)
+    cleared = supply.clear(db, adjustment["adjustment_id"], expected_version=1, actor=actor, registry=REGISTRY)
     assert cleared["cancelled_at"] is not None and cleared["cancelled_by"] == actor
     assert expected.expected_with_width(db, pid)["expected"] == "2026-01-15"
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
     assert kinds == ["pharmacy.supply.adjust", "pharmacy.supply.clear"]
     with pytest.raises(homecare_store.Conflict, match="already_cancelled"):
-        supply.clear(db, adjustment["adjustment_id"], actor=actor, registry=REGISTRY)
+        supply.clear(db, adjustment["adjustment_id"], expected_version=1, actor=actor, registry=REGISTRY)
 
 
 def test_a_second_active_adjustment_of_the_same_kind_is_refused(world):
@@ -517,7 +517,8 @@ def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
     rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
                                    "lines": [line("合成薬", days=14, started_on="2026-01-01")]}, actor=actor)
     written = pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "next", "date": "2026-01-20",
-                                                       "reason": "合成の事情", "basis_prescription": str(rx["prescription_id"])},
+                                                       "reason": "合成の事情", "basis_prescription": str(rx["prescription_id"]),
+                                                       "expected_basis_version": rx["version"]},
                                  actor=actor, registry=REGISTRY)
     record = written["record"]
     assert record["adjusted_on"] == "2026-01-20" and record["basis_prescription_id"] == rx["prescription_id"]
@@ -525,11 +526,13 @@ def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
     # パディングのない日付は CHECK 制約の IntegrityError ではなく InvalidFields として拒否される
     with pytest.raises(homecare_records.InvalidFields) as refused:
         pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "runout", "date": "2026-1-5",
-                                                 "reason": "合成", "basis_prescription": str(rx["prescription_id"])},
+                                                 "reason": "合成", "basis_prescription": str(rx["prescription_id"]),
+                                                 "expected_basis_version": rx["version"]},
                            actor=actor, registry=REGISTRY)
     assert refused.value.fields == ["adjusted_on"]
     pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "runout", "date": "2026-01-05",
-                                             "reason": "合成", "basis_prescription": str(rx["prescription_id"])},
+                                             "reason": "合成", "basis_prescription": str(rx["prescription_id"]),
+                                             "expected_basis_version": rx["version"]},
                        actor=actor, registry=REGISTRY)
     # 薬剤師でなければ API 経路でも拒否される
     office = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": []},
@@ -538,10 +541,13 @@ def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
                                       "lines": [line("合成薬", days=14, started_on="2026-02-01")]}, actor=actor)
     with pytest.raises(ValueError, match="pharmacist_required"):
         pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "next", "date": "2026-02-20",
-                                                 "reason": "合成", "basis_prescription": str(other["prescription_id"])},
+                                                 "reason": "合成", "basis_prescription": str(other["prescription_id"]),
+                                                 "expected_basis_version": other["version"]},
                            actor=office, registry=REGISTRY)
     # 取消しも API 経路で行に残る
-    cleared = pharmacy_api.write(db, "supply.clear", {"id": str(record["adjustment_id"])}, actor=actor, registry=REGISTRY)
+    cleared = pharmacy_api.write(db, "supply.clear", {"id": str(record["adjustment_id"]),
+                                                      "expected_version": record["version"]},
+                                 actor=actor, registry=REGISTRY)
     assert cleared["record"]["cancelled_at"] is not None
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
     assert kinds == ["pharmacy.supply.adjust", "pharmacy.supply.adjust", "pharmacy.supply.clear"]
@@ -574,7 +580,7 @@ def test_next_correction_survives_another_sources_interval_without_end(world):
     supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-01-19",
                        "reason": "合成の残数", "basis_prescription_id": first["prescription_id"]},
                   actor=actor, registry=REGISTRY)
-    supply.clear(db, reading["human_adjustment"]["adjustment_id"], actor=actor, registry=REGISTRY)
+    supply.clear(db, reading["human_adjustment"]["adjustment_id"], expected_version=1, actor=actor, registry=REGISTRY)
     runout = expected.expected_with_width(db, pid)
     assert runout["expected"] is None and runout["first_runout"]["date"] == "2026-01-19"
     assert runout["first_runout"]["human_adjustment"]["calculated"] is None

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from homecare_records import InvalidFields, calendar_date, get as records_get, text_field
+from homecare_records import InvalidFields, calendar_date, get as records_get, require_same_version, text_field
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
 import pharmacy_expected as expected
@@ -23,12 +23,13 @@ def _clean_kind(kind):
     return kind
 
 
-def adjust_tx(db, values, *, actor, registry):
+def adjust_tx(db, values, *, actor, registry, expected_basis_version=None):
     """A pharmacist's correction of one expectation inside a caller's transaction.
 
     ``values``: patient_id, kind ('next' | 'runout'), adjusted_on, reason, basis_prescription_id.
     One active adjustment per patient, kind and source: a second one is refused until the first is cleared,
-    so the audit always reads which correction replaced which — never a silent overwrite."""
+    so the audit always reads which correction replaced which — never a silent overwrite.
+    ``expected_basis_version`` is the version of the prescription the screen showed; the route always sends one."""
     if not db.in_transaction:
         raise RuntimeError("supply adjust outside transaction")
     require_pharmacist(db, actor, registry)
@@ -41,7 +42,10 @@ def adjust_tx(db, values, *, actor, registry):
     kind = _clean_kind(values["kind"])
     patient = records_get(db, "patient", values["patient_id"])
     basis = prescriptions.prescription(db, values["basis_prescription_id"])
-    if (basis["patient_id"] != patient["patient_id"] or basis["voided_at"] is not None
+    if basis["patient_id"] != patient["patient_id"]:
+        raise InvalidFields(["basis_prescription_id"])
+    require_same_version(basis, expected_basis_version, optional=True)
+    if (basis["voided_at"] is not None
             or basis["prescription_kind"] == "temporary"
             or expected.expected_after(basis["lines"], basis["issued_on"]) is None):
         raise InvalidFields(["basis_prescription_id"])
@@ -80,13 +84,13 @@ def adjust_tx(db, values, *, actor, registry):
     return created
 
 
-def adjust(db, values, *, actor, registry):
+def adjust(db, values, *, actor, registry, expected_basis_version=None):
     from homecare_store import transaction
     with transaction(db):
-        return adjust_tx(db, values, actor=actor, registry=registry)
+        return adjust_tx(db, values, actor=actor, registry=registry, expected_basis_version=expected_basis_version)
 
 
-def clear_tx(db, adjustment_id, *, actor, registry):
+def clear_tx(db, adjustment_id, *, expected_version, actor, registry):
     """Cancel one adjustment: the row stays with who and when, and stops applying from that moment."""
     if not db.in_transaction:
         raise RuntimeError("supply clear outside transaction")
@@ -96,6 +100,7 @@ def clear_tx(db, adjustment_id, *, actor, registry):
         raise ValueError("not_found")
     if row["cancelled_at"] is not None:
         raise Conflict("already_cancelled")
+    require_same_version(row, expected_version)
     before = dict(row)
     now = time.time()
     db.execute("UPDATE pharmacy_supply_adjustments SET cancelled_at=?, cancelled_by=?, version=version+1,"
@@ -105,10 +110,10 @@ def clear_tx(db, adjustment_id, *, actor, registry):
     return after
 
 
-def clear(db, adjustment_id, *, actor, registry):
+def clear(db, adjustment_id, *, expected_version, actor, registry):
     from homecare_store import transaction
     with transaction(db):
-        return clear_tx(db, adjustment_id, actor=actor, registry=registry)
+        return clear_tx(db, adjustment_id, expected_version=expected_version, actor=actor, registry=registry)
 
 
 def get_adjustment(db, adjustment_id):
