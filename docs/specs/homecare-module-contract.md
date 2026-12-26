@@ -82,7 +82,7 @@
 core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
 
 - 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` に加えて read は `subject`、write は `level` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
-- 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。dispatcher が持つのは、body の形の検査・スナップショット・起動の範囲の検査・`level` の検査・`request_key` による再送の扱い・モジュールへの委譲・未登録の `bad_request` である。
+- 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。core の新しい機能の経路は `homecare_api.py` に書かず、機能別の経路モジュールで宣言する。モジュールは `READS`・`WRITES`・`ROW_REFS`・`DIRECT`・`ERRORS` を公開し、`homecare_routes_extensions.MODULES` に1行足すと `homecare_api` の表へ合流する。同じ名前を二重に登録すると import 時に止まる。dispatcher が持つのは、body の形の検査・スナップショット・起動の範囲の検査・`level` の検査・`request_key` による再送の扱い・モジュールへの委譲・未登録の `bad_request` である。
 - `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。通常、トランザクションは handler か業務関数が開く。制限起動で `transactional` が真の write だけは、範囲の検査と書込みの間に連携の解除が入らないように dispatcher が先に開き、handler のトランザクションはそこへ join する。通信やファイル出力はトランザクションの内側に入れない。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理と、トランザクションの外で通信やファイルの処理をする経路は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
 - 経路と宣言の一覧は `homecare_registry.describe` で機械検査できる。一覧の正本はこの出力で、この文書には写さない。対象は JSON の read/write 経路で、患者ファイルの閲覧（`file`）は対象外: バイナリ応答で、閲覧の監査書込みが済まない限り実体を返さない安全ゲートなので、常にロールバックする read_snapshot の内側には置けず、dispatcher の専用分岐のままにする。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
 - 関数内 import は循環回避が必要なものだけ残す（`pharmacy_module` はモジュール宣言が api を読むので関数内のまま）。
@@ -127,8 +127,8 @@ write の op は、患者の見つけ方で分類する。分類の表はコー�
 
 | 分類 | 検査 | 表 |
 | --- | --- | --- |
-| 記録の id で患者を指す | id の行の患者を dispatcher が検査する | core と薬局の `_WRITE_ROW_REFS` |
-| 患者を直接指すか、患者に触れない | body と `values` の `patient`・`patient_id`・`patient_ids` を dispatcher が検査する。それ以外の指し方をする op は handler が検査する | core は `_DIRECT_OR_NO_PATIENT_WRITES`、薬局はテストの表 |
+| 記録の id で患者を指す | id の行の患者を dispatcher が検査する | core と薬局の `_WRITE_ROW_REFS`（経路モジュールは `ROW_REFS`） |
+| 患者を直接指すか、患者に触れない | body と `values` の `patient`・`patient_id`・`patient_ids` を dispatcher が検査する。それ以外の指し方をする op は handler が検査する | core は `_DIRECT_OR_NO_PATIENT_WRITES`（経路モジュールは `DIRECT`）、薬局はテストの表 |
 | 患者と部屋の対応付け | handler が部屋を検査する | core の `_LINK_WRITES` |
 | 事業所全体の行を書き換える | 制限起動では必ず拒む | 薬局の `_OFFICE_WIDE_WRITES` |
 
