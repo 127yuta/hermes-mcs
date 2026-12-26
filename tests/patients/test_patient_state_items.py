@@ -1,5 +1,6 @@
 """患者の状態の投影: 時点・話者・状態を根拠だけから決め、古い記録を現在の状態に混ぜない（完全合成）。"""
 from contextlib import closing
+from itertools import product
 import json
 
 import pytest
@@ -18,6 +19,9 @@ from test_read_model import _artifact, _db, _hash_of
 T0 = 1_792_000_000   # 2026-10-15 JST
 DAY = 86400
 DRUG = (("drug_name", "合成薬A"),)
+DRUG_B = (("drug_name", "合成薬B"),)
+PAIN = (("symptom", "腰痛"),)
+STANDING = {"latest", "ongoing", "ended"}   # the words that state what is known now
 
 
 def _fact(mid, category, text, *, day=0, reported="patient", details=(), body=None):
@@ -51,7 +55,8 @@ def test_a_family_quote_of_last_week_never_becomes_the_latest_state(quoted):
     rows = _by_post(_rows(_fact(1, "nutrition", quoted), _fact(2, "nutrition", "本日、食事は全量摂取。"),
                           professions={1: "家族", 2: "看護師"}))
     assert (rows[2]["state"], rows[2]["observed_day"], rows[2]["profession"]) == ("latest", "2026-10-15", "看護師")
-    assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == ("time_unknown", None, "先週")
+    assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == (
+        "time_unknown", None, None if "本日" in quoted else "先週")   # which day is meant is not guessed
     assert rows[1]["source_kind"] == "quoted" and rows[1]["profession"] == "家族"
     assert rows[1]["recorded_at"] == T0   # when it was recorded stays apart from when it was observed
 
@@ -65,7 +70,7 @@ def test_a_family_quote_of_last_week_never_becomes_the_latest_state(quoted):
 ])
 def test_the_day_of_a_phone_call_is_not_the_day_it_describes(told):
     rows = _by_post(_rows(_fact(1, "nutrition", told, reported="family"), _fact(2, "nutrition", "本日、食事は全量摂取。")))
-    assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == ("time_unknown", None, "先週")
+    assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == ("time_unknown", None, None)
     assert rows[1]["source_kind"] == "hearsay"
     assert (rows[2]["state"], rows[2]["observed_day"]) == ("latest", "2026-10-15")
 
@@ -73,7 +78,7 @@ def test_the_day_of_a_phone_call_is_not_the_day_it_describes(told):
 def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     body = "先週は食事は半量だったと本日長女より連絡あり。"
     row, = _rows(_fact(1, "nutrition", "食事は半量だった", body=body), bodies={1: body})
-    assert (row["state"], row["observed_day"], row["observed_text"]) == ("time_unknown", None, "先週")
+    assert (row["state"], row["observed_day"], row["observed_text"]) == ("time_unknown", None, None)
 
 
 @pytest.mark.parametrize("category,text", [
@@ -82,29 +87,40 @@ def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     ("excretion", "本日、2日の便秘と記録に記載。"),
     ("medication_management", "本日、残薬は5日分と記録。"),
     ("medication_management", "本日、薬は14日分処方と報告あり。"),
-    ("medication_management", "本日、前回処方分の残薬が5錠。"),
     ("nutrition", "本日、食事は1/2量摂取と記載あり。"),
     ("nutrition", "本日、昼食は3/4摂取との記録。"),
-    ("nutrition", "本日の食事は1/2。"),
-    ("nutrition", "本日、食事は全量。10日の報告書を参照。"),
     ("nutrition", "本日も食事は全量で前回同様。"),
     ("nutrition", "本日、食事は前回と同じく全量。"),
     ("nutrition", "本日の食事は前回通り全量。"),
     ("nutrition", "本日、先週と変わらず食事は全量。"),
-    ("nutrition", "本日、食事は前回の記録と比べ増加。"),
-    # Content after the call, or a statement of its own, is today's.
-    ("nutrition", "先週は半量だったが本日電話で確認すると全量とのこと。"),
-    ("nutrition", "先週は半量、本日確認したところ全量。"),
-    ("nutrition", "先週は半量だったが本日は全量と報告あり。"),
-    # Compared with the last visit, in the same clause as today.
     ("nutrition", "本日、前回訪問時より食事量は増加。"),
     ("nutrition", "本日、前回訪問時と同様に全量摂取。"),
     ("nutrition", "本日の食事量は前回訪問時と変わらない。"),
     ("nutrition", "本日、前回訪問時と比べ食事量は増加。"),
+])
+def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, text):
+    today = _fact(2, category, text)
+    for bodies in ({2: text}, {}):   # an attachment has no post body
+        row, = _rows(today, bodies=bodies)
+        assert (row["state"], row["observed_day"], row["observed_text"]) == ("latest", "2026-10-15", None)
+        assert row["source_kind"] != "quoted"
+    # Beside a record of three days ago it keeps its day, and the older one is not the last report.
+    rows = _by_post(_rows(_fact(1, category, "本日、変わりなし。", day=-3), today))
+    assert rows[2]["observed_day"] == "2026-10-15" and rows[2]["state"] != "time_unknown"
+    assert rows[1]["state"] != "latest"
+
+
+@pytest.mark.parametrize("category,text", [
+    ("medication_management", "本日、前回処方分の残薬が5錠。"),
+    ("nutrition", "本日の食事は1/2。"),
+    ("nutrition", "本日、食事は全量。10日の報告書を参照。"),
+    ("nutrition", "本日、食事は前回の記録と比べ増加。"),
     ("nutrition", "本日の食事は前回の半分。"),
     ("excretion", "本日、前回の排便から3日空いている。"),
     ("medication_management", "本日、前回の残薬と合わせて管理している。"),
-    # Today's observation has its own clause; the earlier time comes after it.
+    ("nutrition", "先週は半量だったが本日電話で確認すると全量とのこと。"),
+    ("nutrition", "先週は半量、本日確認したところ全量。"),
+    ("nutrition", "先週は半量だったが本日は全量と報告あり。"),
     ("nutrition", "本日は全量摂取、先週は半量。"),
     ("nutrition", "本日は全量だが先週は半量。"),
     ("nutrition", "本日昼食8割摂取、前回は5割。"),
@@ -118,16 +134,11 @@ def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     ("excretion", "本日、排便あり。前回は3日前。"),
     ("excretion", "本日、排便あり（前回は10/12）。"),
 ])
-def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, text):
-    today = _fact(2, category, text)
-    for bodies in ({2: text}, {}):   # an attachment has no post body
-        row, = _rows(today, bodies=bodies)
-        assert (row["state"], row["observed_day"], row["observed_text"]) == ("latest", "2026-10-15", None)
-        assert row["source_kind"] != "quoted"
-    # Beside a record of three days ago it keeps its day, and the older one is not the last report.
-    rows = _by_post(_rows(_fact(1, category, "本日、変わりなし。", day=-3), today))
-    assert rows[2]["observed_day"] == "2026-10-15" and rows[2]["state"] != "time_unknown"
-    assert rows[1]["state"] != "latest"
+def test_a_report_that_names_today_and_an_earlier_time_is_shown_as_written_without_a_day(category, text):
+    for bodies in ({2: text}, {}):
+        rows = _by_post(_rows(_fact(1, category, "本日、変わりなし。", day=-3), _fact(2, category, text), bodies=bodies))
+        assert (rows[2]["state"], rows[2]["observed_day"], rows[2]["text"]) == ("time_unknown", None, text)
+        assert rows[1]["state"] == "unconfirmed"   # the older record is not the last report either
 
 
 @pytest.mark.parametrize("text", [
@@ -156,29 +167,98 @@ def test_a_visit_or_an_errand_today_does_not_make_last_week_today(text):
     for bodies in ({2: text}, {}):
         rows = _by_post(_rows(_fact(1, "nutrition", "本日、食事は半量。", day=-3), _fact(2, "nutrition", text), bodies=bodies))
         assert (rows[2]["state"], rows[2]["observed_day"]) == ("time_unknown", None)
-        assert rows[2]["observed_text"] in ("先週", "前回")
-
-
-@pytest.mark.parametrize("text,state", [
-    ("本日、合成薬Aを中止しました（前回受診で指示）。", "ended"),
-    ("本日、合成薬Aを中止しました。前回受診で指示。", "ended"),
-    ("本日も合成薬Aを服用中、前回訪問時から変更なし。", "latest"),
-    ("本日、合成薬Aを服用しています（前回は飲み忘れ）。", "latest"),
-])
-def test_an_aside_about_the_last_visit_leaves_todays_medication_record_standing(text, state):
-    rows = _by_post(_rows(_fact(1, "medications", "本日、合成薬Aを服用しています。", day=-3, details=DRUG),
-                          _fact(2, "medications", text, details=DRUG)))
-    assert (rows[2]["state"], rows[2]["observed_day"], rows[2]["text"]) == (state, "2026-10-15", text)
-    assert rows[1]["state"] == "history"
+        assert rows[2]["observed_text"] is None and rows[1]["state"] == "unconfirmed"
 
 
 @pytest.mark.parametrize("text", [
+    "本日、合成薬Aを中止しました（前回受診で指示）。",
+    "本日、合成薬Aを中止しました。前回受診で指示。",
+    "本日も合成薬Aを服用中、前回訪問時から変更なし。",
+    "本日、合成薬Aを服用しています（前回は飲み忘れ）。",
     "本日、合成薬Bを中止、合成薬Aは先週中止。",
     "本日、前回の受診で合成薬Aを中止したと報告あり。",
 ])
-def test_the_clause_that_names_the_drug_decides_its_time(text):
-    row, = _rows(_fact(1, "medications", text, details=DRUG))
-    assert (row["state"], row["observed_day"]) == ("time_unknown", None)
+def test_an_undecided_medication_report_leaves_the_older_one_unconfirmed(text):
+    rows = _by_post(_rows(_fact(1, "medications", "本日、合成薬Aを服用しています。", day=-3, details=DRUG),
+                          _fact(2, "medications", text, details=DRUG)))
+    assert (rows[2]["state"], rows[2]["observed_day"], rows[2]["text"]) == ("time_unknown", None, text)
+    assert rows[1]["state"] == "unconfirmed"
+
+
+@pytest.mark.parametrize("category,details,text,cue", [
+    ("symptoms", PAIN, "腰痛は、先週消失", "先週"),
+    ("symptoms", PAIN, "3日前に腰痛は消失しました。", "3日前"),
+    ("symptoms", PAIN, "10/5に腰痛は消失。", "10/5"),
+    ("symptoms", PAIN, "先週から続いていた腰痛は本日消失。", None),
+    ("medications", DRUG_B, "合成薬Bは、先週中止", "先週"),
+    ("medications", DRUG_B, "本日、合成薬Aを服用中、合成薬Bは、先週中止", None),
+    ("nutrition", (), "本日は食欲良好。先週は転倒あり", None),
+])
+def test_an_end_or_another_topic_of_last_week_is_never_stated_as_now(category, details, text, cue):
+    row, = _rows(_fact(1, category, text, details=details))
+    assert (row["state"], row["observed_day"], row["observed_text"]) == ("time_unknown", None, cue)
+
+
+# One reading for every word order and every way of passing the words on.
+EARLIER = ("先週", "前回", "先日", "以前", "3日前", "10/5")
+TOLD = ("本日長女より電話あり", "本日の訪問時に聴取", "本日、佐藤さんが話された", "本日共有", "昨日長女より連絡あり", "")
+ORDERS = ("{e}は{fact}だったと{t}。", "{e}は{fact}、{t}。", "{e}は{fact}とのこと、{t}。", "{t}、{e}{fact}。", "{t}。{e}は{fact}。",
+          "{name}{link}、{e}{said}、{t}。", "{fact}（{e}）{t}。", "{fact}と{t}、{e}のこと。", "本日は変わりなし、{e}は{fact}、{t}。")
+
+
+@pytest.mark.parametrize("category,details,parts,today", [
+    ("nutrition", (), ("食事", "は", "半量"), "本日、食事は全量摂取。"),
+    ("symptoms", PAIN, ("腰痛", "は", "消失"), "本日、腰痛あり。"),
+    ("symptoms", PAIN, ("腰痛", "が", "続いている"), "本日、腰痛なし。"),
+    ("medications", DRUG, ("合成薬A", "を", "中止"), "本日、合成薬Aを服用しています。"),
+    ("medications", DRUG, ("合成薬A", "を", "服用中"), "本日、合成薬Aを中止しました。"),
+])
+def test_no_word_order_or_telling_turns_an_earlier_time_into_now(category, details, parts, today):
+    name, link, said = parts
+    for order, earlier, told in product(ORDERS, EARLIER, TOLD):
+        text = order.format(e=earlier, t=told, fact="".join(parts), name=name, link=link, said=said)
+        for reported, hour in (("patient", 0), ("family", 0.1)):   # 0.1 day: posted after the direct record
+            quoted = _fact(1, category, text, day=hour, reported=reported, details=details)
+            rows = _by_post(_rows(quoted, _fact(2, category, today, day=0.05, details=details)))
+            assert rows[1]["state"] not in STANDING, text
+            assert rows[2]["state"] in STANDING, text   # the direct record of the same day stands
+            rows = _by_post(_rows(_fact(3, category, today, day=-3, details=details), quoted))
+            assert rows[3]["state"] == "unconfirmed", text
+
+
+@pytest.mark.parametrize("category,key,mine,other,standing,undecided", [
+    ("medications", "drug_name", "合成薬A", "合成薬B", "本日、合成薬Aを服用しています。", "合成薬Bは、先週中止"),
+    ("symptoms", "symptom", "腰痛", "頭痛", "本日、腰痛あり。", "頭痛は、先週消失"),
+])
+def test_an_undecided_record_lowers_only_the_name_it_may_be_about(category, key, mine, other, standing, undecided):
+    old = _fact(1, category, standing, day=-3, details=((key, mine),))
+    rows = _by_post(_rows(old, _fact(2, category, undecided, details=((key, other),))))
+    assert rows[1]["state"] == "latest" and rows[2]["state"] == "time_unknown"
+    # One that names nothing may be about any name.
+    item = "medication_management" if category == "medications" else "course"
+    rows = _by_post(_rows(old, _fact(2, item, "痛みと薬は先週までとのこと。")))
+    assert rows[1]["state"] == "unconfirmed"
+
+
+@pytest.mark.parametrize("category,key,text,states_by_name", [
+    ("symptoms", "symptom", "本日、頭痛あり、腰痛が続いている。", {"頭痛": "latest", "腰痛": "ongoing"}),
+    ("symptoms", "symptom", "本日、頭痛は消失、腰痛が続いている。", {"腰痛": "ongoing"}),
+    ("medications", "drug_name", "本日、合成薬Aを服用中、合成薬Bを中止しました。", {"合成薬A": "unconfirmed", "合成薬B": "ended"}),
+])
+def test_the_state_of_one_name_is_not_given_to_another(category, key, text, states_by_name):
+    for name, state in states_by_name.items():
+        row, = _rows(_fact(1, category, text, details=((key, name),)))
+        assert row["state"] == state, name
+
+
+def test_an_observation_day_after_the_post_is_never_the_last_report():
+    wish = _fact(1, "preferences", "2026-10-20 家族は支援に不安がある。", reported="family")
+    undated_post = context_projection.with_temporal(
+        {**_fact(2, "preferences", "2026-10-10 本人は自宅療養を希望。"), "posted_at_ts": None}, "2026-10-10 本人は自宅療養を希望。")
+    rows = _by_post(_rows(wish, undated_post, _fact(3, "symptoms", "本日、腰痛あり。", details=PAIN)))
+    # One odd record neither becomes the last report nor takes the other states away.
+    assert (rows[1]["item"], rows[1]["state"]) == ("family_wish", "unconfirmed")
+    assert rows[2]["state"] == "unconfirmed" and rows[3]["state"] == "latest"
 
 
 def test_a_newer_dated_record_that_settles_nothing_still_ends_the_older_last_report():
@@ -200,7 +280,7 @@ def test_a_corrected_record_with_an_aside_is_still_found_by_its_own_words():
     ("10/5付の報告では食事は半量。", "10/5付"),
     ("3/4の記録では食事は半量。", "3/4"),
     ("5日の訪問看護の記録に食事は半量とあり。", "5日"),
-    ("以前の記録では食事は半量だったと本日連絡あり。", "以前"),
+    ("以前の記録では食事は半量だった。", "以前"),
 ])
 def test_the_written_day_of_a_cited_record_is_still_an_earlier_time(text, cue):
     row, = _rows(_fact(1, "nutrition", text))
@@ -219,7 +299,6 @@ def test_the_record_a_quote_comes_from_is_read_from_its_own_sentence():
 @pytest.mark.parametrize("text,state", [
     ("先週から食事は半量が続いている。", "ongoing"),
     ("前回より食事量は増え、本日は全量。", "latest"),
-    ("先週は半量だったが本日は全量。", "latest"),
     ("2026年10月10日の記録では食事は半量。", "history"),
 ])
 def test_a_continuation_a_comparison_and_a_written_date_keep_their_own_time(text, state):

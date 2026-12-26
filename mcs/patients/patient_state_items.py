@@ -33,57 +33,35 @@ EXPECTED = tuple(key for key in ITEMS if key != "unknown_wish")
 STATES = ("conflicting", "ongoing", "latest", "ended", "unconfirmed", "time_unknown", "plan", "history")
 _DATE_KEYS = frozenset({"measured_on", "observed_on", "onset", "last_confirmed_on", "valid_period", "due_text"})
 
-_EARLIER = r"先々週|先週|先々月|先月|前々回|前回"
 _NUM = r"[0-9０-９]"
-# 「前回同様」「先週と変わらず」「前回処方分」 and 「1/2量」 name no time at all; both this view and the shared
-# projection would read them as one, so they are masked before either looks for a time.
+_EARLIER = (r"先々週|先週|先々月|先月|前々回|前回|前週|前月|前日|前夜|以前|過去|先日|一昨年|昨年|去年|一昨日|おととい|昨夜|昨晩|当時"
+            r"|(?:[0-9０-９一二三四五六七八九十]+|数)(?:日|週間?|[かヶカヵ]月|年)(?:ほど|くらい)?前")
+_CONTINUES = r"続いて(?:いる|いま(?!せん)|おり|る)|続く(?!よう|なら|場合|と)|持続(?:中|して(?:いる|いま(?!せん)|おり))|継続中|今も"
+# 「前回同様」「先週と変わらず」「前回より増加」 compare, 「先週から続いている」 continues and 「1/2量」 is an amount.
+# None is a time, but the shared reading would take them as one. Any form not listed here stays a time.
 _NOT_A_TIME = re.compile(
-    rf"(?:{_EARLIER})と?同じく?|(?:{_EARLIER})(?=(?:の[^、。\sはがもを]{{0,8}}?|(?:訪問|受診|来局|往診|測定|排便|排尿)[時日]?)?(?:と(?:比|同(?![行居席伴])|変わ|変化|合わせ|違|異な)|に(?:比|続|引)|同様|同じ|並み|通り|どおり"
-    r"|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下|高|軽)|から(?:の?(?:変|著変)|[^、。\s]{0,4}(?:空い|空き|ぶり))"
-    r"|の(?:半分|[0-9０-９]割)(?=[、。]|程度|ほど|くらい|以下|$))|の?(?:処方|受診|訪問)[^、。\s]{0,2}(?:分|薬|後(?!に)|以降))"
-    rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2２]|[12１２][/／][3３]|[13１３][/／][4４]|[1-4１-４][/／][5５])(?!{_NUM}|[/／日])"
-    r"(?:(?=の?(?:量|程度|ほど|くらい|ぐらい|以上|以下|摂取|錠|包))|(?<=[食事量菜]は...)(?=[。、）\s]|$))")
-# A day dates a record only when it is written as that record's own day (「5日の記録では」「10/5付の報告に」),
-# never as an amount or a duration near the word 記録 (「3日ないと報告」「5日分と記録」).
-_MONTH_DAY = rf"(?:[0０]?[1-9１-９]|[1１][0-2０-２])[/／月](?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日?"
-_DAY = rf"(?<![0-9０-９/／.．月年\-])(?:{_MONTH_DAY}|(?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日)(?!{_NUM})"
+    rf"(?:{_EARLIER}|昨日)(?:(?:訪問|受診|測定)[時日]?)?"
+    r"(?:と(?:比べ|比較|同じ|同様|同程度|変わ|変化)|に比べ|同様|同じ|並み|通り|どおり|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下))"
+    rf"|(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))"
+    rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2-5２-５]|[2２][/／][3３5５]|[3３][/／][4４5５]|[4４][/／][5５])"
+    r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
+# A written day without its year. A bare 「5日」 is one only where it cannot be an amount (「3日ない」「5日分」「2日に1回」).
 _RECORD = r"(?:記録|記載|報告書?|申し送り|日誌|ノート)"
-_CITED = (r"(?:で(?!き)|に(?!比|同|続|準|記入|添付)|によ|(?:より|から)(?:引用|転記|抜粋)|上|[:：「『]"
-          r"|を(?:本日|今日|\s)*(?:引用|転記|確認|共有|報告))")
-_QUOTED_RECORD = re.compile(rf"(?:(?:{_EARLIER}|以前|過去)の|{_DAY}(?:付の?|の))[一-龯ァ-ヶー]{{0,8}}の?{_RECORD}{_CITED}")
-# 「先週から」 is a continuation and 「前回より」 a comparison: neither dates the report.
-_PAST = re.compile(rf"(?:{_EARLIER})(?!から|より|比)")
-# A clause that only says nothing changed since then (「前回訪問時から変更なし」).
-_UNCHANGED = re.compile(rf"(?:{_EARLIER})[^、。\s]{{0,8}}?(?:から|より|と)(?:の|は|も|特に)?(?:著変|変更|変化|変わり)(?:は|も)?(?:な[しく]|無し|ない|ありません)")
-_CITED_TIME = re.compile(rf"{_EARLIER}|以前|過去|{_DAY}付?")
-_NOW = re.compile(r"本日|今日|今朝|現在|昨日|明日")
-_TELL = r"電話|TEL|メール|FAX|連絡|聴取|聞|伺|話|報告|情報|相談"
-_PASS_ON = r"引用|転記|確認|共有"
-_TELLER = rf"[ごお]?(?:{FAMILY_PERSON}|[一-龯ァ-ヶーの]{{1,12}})(?:さん|様)?(?:より|から|が|は|に)[、\s]*"
-# The day someone passed the words on is not the day they describe: 「…だったと本日電話あり」,
-# 「…とのこと、本日長女より連絡あり」 (nothing but the telling follows), 「…の記録を本日引用」.
-_TOLD = re.compile(rf"(?:(?<![日週月回朝在])と|って|旨|とのこと)[、\s]*(?:{_TELLER})?(?P<now>{_NOW.pattern})(?!は|も)"
-                   rf"[^。、と]{{0,20}}?(?:(?P<tell>{_TELL})|{_PASS_ON})")
-_ONLY_TOLD = re.compile(rf"(?:に|は|の|、|\s)*(?:{_TELLER})?(?=[^。]*(?:{_TELL}|{_PASS_ON}))"
-                        rf"(?:{_TELL}|{_PASS_ON}|訪問|来局|来所|受診|面談|時|際|提供|受け|頂|取|とのこと|こと|くださ|いただ"
-                        r"|あり|ある|あっ|まし|ます|され|[いうえおきくけしすせたてでにをがのっだりる、\s（）()」』:：])*$")
-_ASIDE = "＃"
+_MONTH_DAY = rf"(?:[0０]?[1-9１-９]|[1１][0-2０-２])[/／月](?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日?"
+_DAY = (rf"(?<![0-9０-９/／.．月年\-])(?:{_MONTH_DAY}(?!{_NUM}|[/／])"
+        rf"|(?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日(?=付|は|に(?!\s*{_NUM})|の[一-龯ァ-ヶー]{{0,8}}の?{_RECORD}))")
+_PAST = re.compile(_EARLIER)
+_WRITTEN_DAY = re.compile(rf"{_DAY}(?:付)?|(?<!{_NUM}){_NUM}{{1,2}}月(?=に|は|頃|上旬|中旬|下旬|末)|(?<![（(])[月火水木金土日]曜")
+_NOW = re.compile(r"本日|今日|今朝|現在|今は")
+_QUOTED_RECORD = re.compile(rf"(?:(?:{_EARLIER})の|{_DAY}(?:付の?|の))[一-龯ァ-ヶー]{{0,8}}の?{_RECORD}")
 _SENTENCE_END = "。！？!?\n"
-_BREAK = re.compile(rf"[、。，,（）()！？!?\s」』]|(?<=[だたるいすん])が|けれども?|けど|ところ|すると|(?:(?<=[でして])|(?<=[^よ]り))(?={_EARLIER})")
-# Words that report the patient's own state. Only these make a clause today's observation, so a clause
-# this list does not know (a visit, the weather, a delivery) never turns last week into today.
-_FINDING = r"排便|排尿|便秘|下痢|発熱|嘔吐|嘔気|吐き気|むせ|ふらつき|転倒|疼痛|腰痛|頭痛|痛み|浮腫|むくみ|かゆみ|しびれ|咳|飲み忘れ|残薬|食欲|不眠"
-_OBSERVED = re.compile(rf"全量|半量|少量|多量|完食|摂取(?!量|状況)|[0-9０-９]+(?:割|％|%|錠|包|kg|ｋｇ|ml|mL|cc)|良好|不良|変わりな|異常な"
-                       r"|(?:増加|減少|低下|改善|悪化)(?:し|傾向|あり|$)|(?:服用|内服|中止|開始|再開|継続|休薬|増量|減量)(?:中|し|でき|な[しくい]|と(?!の|は)|$)"
-                       rf"|(?:{_FINDING})(?:が|は|も)?(?:[0-9０-９]|あり(?!方)|あっ|ある|な[しくい]|見られ|みられ|続|$)|眠れ(?:て|た|な|ず)")
-# Handing something over, explaining or asking is about the visit, whatever words it carries.
-_ERRAND = re.compile(rf"説明|指導|依頼|予定|渡し|配薬|配達|届け|受け取|処方|かどうか|(?<!と)(?:{_TELL}|確認)")
 _PATIENT_SAID = re.compile(r"(?:ご本人|本人|患者(?:さん|様)?|利用者(?:さん|様)?)(?:より|から|は|が)?[^。\n]{0,40}?"
                            r"(?:[」』]\s*と|と(?:話|言|訴|おっしゃ|の発言|の訴え))")
-_HEARSAY = re.compile(r"とのこと|だそう|そうです|によると|によれば|と(?:聞|伺|言|話|訴)|(?:より|から)[^。\n]{0,30}?(?:報告|連絡|聴取|聞|伺)"
-                      rf"|(?:{FAMILY_PERSON})(?:さん|様)?より")
+_TELL = r"電話|TEL|メール|FAX|連絡|報告|相談|聴取|聞|伺|話"
+_HEARSAY = re.compile(rf"とのこと|だそう|そうです|によると|によれば|と(?:言|訴|[^。、\n]{{0,20}}?(?:{_TELL}))"
+                      rf"|(?:より|から)[^。\n]{{0,30}}?(?:{_TELL})|(?:{FAMILY_PERSON})(?:さん|様)?より")
 _INFERRED = re.compile(r"疑い|かもしれ|可能性|思われ|推測|推定|だろう|でしょう|様子(?:です)?[。]?$|ようです|ようだ")
-_NOT_CONTINUING = re.compile(r"続い(?:て(?:い)?(?:ない|ません|なかった)|ておら)")
+_NAME_KEYS = ("drug_name", "symptom", "observation_name")
 _CORRECTING = re.compile(r"訂正|撤回|誤り|誤記")
 
 
@@ -104,39 +82,13 @@ def _masked(text):
     return _NOT_A_TIME.sub(lambda m: "＊" * len(m.group()), text)
 
 
-def _present(fact):
-    """The fact's quote without the times that are not its own.
-
-    A clause about 「先週」「前回」 is an aside when the same quote already reports today in a
-    clause of its own (「本日は全量、先週は半量」, 「本日、中止（前回受診で指示）」). It is not one when
-    today's clause holds no observation (「本日訪問」), when both stand in one clause, when it
-    cites a record, or when only that clause names the drug or symptom the fact is about."""
-    quote = fact.get("evidence") or fact.get("quote") or ""
-    text = _masked(quote)
-    names = [d["value"] for d in fact.get("details") or ()
-             if d.get("key") in ("drug_name", "symptom", "observation_name") and d.get("value") in quote]
-    cited = {m.start() for m in _QUOTED_RECORD.finditer(text)}
-    todays = [m for m in _NOW.finditer(text) if not _is_telling(text, m)]
-    breaks = list(_BREAK.finditer(text))
-    for past in sorted((*_PAST.finditer(text), *_UNCHANGED.finditer(quote)), key=re.Match.start):
-        start = max((b.end() for b in breaks if b.end() <= past.start()), default=0)
-        stop = min((b.start() for b in breaks if b.start() >= past.end()), default=len(text))
-        now = next((m for m in reversed(todays) if m.end() <= start), None)
-        if past.start() in cited or now is None or any(name not in quote[:start] for name in names):
-            continue
-        if any(_OBSERVED.search(clause) and not _ERRAND.search(clause)
-               for clause in _BREAK.split(text[now.end():start])):
-            text = text[:past.start()] + _ASIDE * (stop - past.start()) + text[stop:]
-    return text
-
-
 def _timed(fact):
-    """The fact without what the shared reading took from words that name no time.
+    """The fact with the time axes read without the words that name no time.
 
-    Its quote is read with and without them, and only the axes that differ are replaced, so
-    what the reading took from the rest of the source (person, polarity) stays."""
+    Only the axes that differ are replaced, so what the shared reading took from the rest
+    of the source (person, polarity) stays."""
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
-    masked = _present(fact)
+    masked = _masked(quote)
     if not temporal or temporal.get("corrections") or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}
@@ -144,57 +96,25 @@ def _timed(fact):
     return {**fact, "temporal": {**temporal, **{k: v for k, v in after.items() if v != before[k]}}}
 
 
-def _projected(facts):
-    """The facts as the shared projection reads them: without the asides about an earlier time.
-
-    A quote that another report corrects keeps its own words, which are what binds the two."""
-    named = {ref["quote"] for fact in facts for ref in (fact.get("temporal") or {}).get("corrections", ())}
-    read = []
-    for fact in facts:
-        quote, text = fact.get("evidence") or "", _present(fact)
-        if (_ASIDE in text and _ASIDE not in quote and quote not in named
-                and not (fact.get("temporal") or {}).get("corrections")):
-            spans = re.finditer(rf"[、，,\s]?[（(]?{_ASIDE}+[）)]?", text)
-            cut = {at for span in spans for at in range(*span.span())}
-            fact = {**fact, "evidence": "".join(c for at, c in enumerate(quote) if at not in cut)}
-        read.append(fact)
-    return read
-
-
-def _is_telling(text, now):
-    """Whether this time word is only when the statement was passed on."""
-    if any(told.start("now") == now.start() for told in _TOLD.finditer(text)):
-        return True
-    if re.match(r"引用|転記", text[now.end():]) or (
-            re.search(rf"{_RECORD}を[、\s]*$", text[:now.start()]) and re.match(_PASS_ON, text[now.end():])):
-        return True
-    end = min((at for mark in _SENTENCE_END if (at := text.find(mark, now.end())) >= 0), default=len(text))
-    return bool(_ONLY_TOLD.match(text[now.end():end]))
-
-
 def past_reference(fact, body=None):
-    """The words that place a report at an undated earlier time (「先週」「5日の記録」), or None.
+    """None, or the words of the undated earlier time this report's sentence names (「先週」「5日」).
 
-    An aside about an earlier time never does (``_present``). Otherwise the time word
-    nearest the statement decides: its own quote first, then the words before
-    it in the same sentence, then those after it. The day it was merely passed on does not
-    count, and a written calendar date stays a date."""
+    The words are empty when the sentence also names today: which of the two the report is about
+    is not guessed from word order or from who passed it on."""
     temporal = fact.get("temporal") or {}
     quote, before, after = _sentence(fact, body)
-    if temporal.get("corrections") or (temporal.get("event_day") not in (None, temporal.get("posted_day"))
-                                       and not re.search(r"昨日|明日", quote)):
-        return None
+    offset = (fact.get("evidence_span") or [0])[0]
+    for ref in temporal.get("corrections", ()):   # the words of the record being corrected
+        left, right = (at - offset for at in ref["span"])
+        quote = quote[:left] + "＊" * (right - left) + quote[right:]
     text = _masked(before + quote + after)
-    text = text[:len(before)] + _present(fact) + text[len(before) + len(quote):]
-    cues = {m.start(): m.group() for m in _PAST.finditer(text)}
-    cues.update((m.start(), _CITED_TIME.match(text, m.start()).group()) for m in _QUOTED_RECORD.finditer(text))
-    cues.update((m.start(), None) for m in _NOW.finditer(text) if not _is_telling(text, m))
-    start, end = len(before), len(before) + len(quote)
-    for low, high in ((start, end), (0, start), (end, len(text))):
-        within = [at for at in cues if low <= at < high]
-        if within:
-            return cues[max(within)]
-    return None
+    cues = [m.group() for m in _PAST.finditer(text)]
+    if temporal.get("period") not in ("planned", "conditional"):
+        cues += [m.group() for m in _WRITTEN_DAY.finditer(text)]
+    today = _NOW.search(text)
+    if not cues and today and "昨日" in text:
+        cues = ["昨日"]
+    return None if not cues else "" if today else cues[0]
 
 
 def _source_kind(fact, body):
@@ -204,8 +124,7 @@ def _source_kind(fact, body):
         return "quoted"
     if _PATIENT_SAID.search(text):
         return "patient_said"
-    told = any(m["tell"] for m in _TOLD.finditer(text))
-    return "hearsay" if told or _HEARSAY.search(text) else "direct"
+    return "hearsay" if _HEARSAY.search(text) else "direct"
 
 
 def _subject(fact):
@@ -224,30 +143,43 @@ def _day(temporal):
     return temporal.get("event_day") or temporal.get("as_of_day")
 
 
+def _names(fact):
+    return {d["value"] for d in fact.get("details") or () if d.get("key") in _NAME_KEYS and d.get("value")}
+
+
+def _continuing(fact):
+    """Whether the words say that this record's own drug or symptom, not another one, goes on."""
+    t, text = fact.get("temporal") or {}, fact.get("evidence") or ""
+    if not t.get("ongoing") or t.get("negated") is True:
+        return False
+    return any(re.search(rf"{name}(?:[はがも]、)?[^、。\n]*?(?:{_CONTINUES})|(?:{_CONTINUES})[^、。\n]*?{name}", text)
+               for name in map(re.escape, _names(fact) or {""}))
+
+
 def _state(fact, bucket, past):
     """One state word from the source's own time, polarity and relation, never from elapsed days."""
     t = fact.get("temporal") or {}
-    day = _day(t)
+    day, posted = _day(t), t.get("posted_day")
     if bucket == "conflict":
         return "conflicting"
-    if past:
+    if past is not None:
         return "time_unknown"
     if bucket == "plan" or not t.get("unknown") and t.get("period") in ("planned", "conditional"):
         return "plan"
-    if bucket == "history" and t.get("subject") in ("family", "other") and not fact.get("historical"):
-        # The projection keeps every other person's record out of the patient's current state.
-        # Its own time still decides whether that person's report is a past one.
-        earlier = day and t.get("posted_day") and day < t["posted_day"] and not t.get("ongoing")
-        bucket = ("unknown" if t.get("unknown") or not day else
-                  "history" if t.get("period") != "current" or earlier else "current")
     if day is None:
         return "time_unknown"
+    if posted is None or max(day, t.get("event_day") or day) > posted:
+        return "unconfirmed"   # nothing can have been observed after it was posted
+    if bucket == "history" and t.get("subject") in ("family", "other"):
+        # The projection keeps every other person's record out of the patient's current state.
+        # Its own time still decides whether that person's report is a past one.
+        bucket = ("unknown" if t.get("unknown") else
+                  "history" if t.get("period") != "current" or day < posted and not t.get("ongoing") else "current")
     if bucket != "current":
         return "history" if bucket == "history" else "unconfirmed"
     if t.get("resolution") is True or t.get("use_state") == "stopped":
         return "ended"
-    continuing = t.get("ongoing") and t.get("negated") is not True and not _NOT_CONTINUING.search(fact.get("evidence") or "")
-    return "ongoing" if continuing else "latest"
+    return "ongoing" if _continuing(fact) else "latest"
 
 
 def _values(details):
@@ -271,12 +203,12 @@ def _item_keys(fact, subject):
 def _row(fact, *, body, profession, state, past):
     t = fact.get("temporal") or {}
     quote = fact.get("evidence") or fact.get("quote") or fact.get("text") or ""
-    day = None if past else _day(t)
+    day = _day(t) if past is None else None
     return {"state": state, "text": quote, "values": _values(fact.get("details") or []),
             "subject": _subject(fact), "profession": profession, "source_kind": _source_kind(fact, body),
             "observed_day": day, "observed_from": (t.get("event_day") if t.get("ongoing") and day
                                                    and (t.get("event_day") or day) < day else None),
-            "observed_text": past, "recorded_at": fact.get("posted_at_ts"),
+            "observed_text": past or None, "recorded_at": fact.get("posted_at_ts"),
             "certainty": "inferred" if _INFERRED.search(quote) else "stated",
             "fact_id": fact.get("id"), "message_id": fact.get("message_id") or None,
             "content_hash": fact.get("content_hash"), "source": fact.get("source", "chat"),
@@ -294,7 +226,7 @@ def _settle(reports, bound):
     matters, categories = {}, {}
     for report in reports:
         fact = report["fact"]
-        report["day"] = None if report["past"] else _day(fact.get("temporal") or {})
+        report["day"] = _day(fact.get("temporal") or {}) if report["past"] is None else None
         report["matter"] = patient_context_projection.dependency_entity(fact)
         subject = _subject(fact)
         matters.setdefault((fact["category"], report["matter"], subject), []).append(report)
@@ -305,8 +237,8 @@ def _settle(reports, bound):
         # A newer dated record that settles nothing still keeps an older one from being the last report.
         newest, last = max(((r["day"], r["state"]) for r in rows
                             if r["day"] and r["state"] not in ("plan", "time_unknown")
-                            and r["day"] <= (r["fact"]["temporal"].get("posted_day") or r["day"])),
-                           key=lambda pair: pair[0], default=(None, None))
+                            and r["day"] <= (r["fact"]["temporal"].get("posted_day") or "")),
+                           key=lambda pair: pair[0], default=("", None))
         corrections = [c for who in {subject, "unknown"} for c in categories.get((category, who), ())
                        if c["matter"] in (None, matter)]
         same_day = [r for r in rows if r["state"] in ("history", "unconfirmed")]
@@ -317,6 +249,30 @@ def _settle(reports, bound):
                     row["state"] = "unconfirmed"
             elif report["state"] == "latest" and report["day"] < newest:
                 report["state"] = "unconfirmed" if last == "unconfirmed" else "history"
+
+
+def _doubt(reports):
+    """Leave a state unconfirmed when a record posted on a later day may be about the same matter and
+    settles nothing (its time, relation or content is undecided).
+
+    Within one item, two records are about different matters only when both name a drug or symptom
+    and the names differ. A quote posted on the day of a direct observation does not lower it."""
+    open_reports = [r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")]
+    doubted = []
+    for report in reports:
+        if report["state"] not in ("latest", "ongoing", "ended"):
+            continue
+        names = _names(report["fact"])
+        for later in open_reports:
+            fact = later["fact"]
+            posted = (fact.get("temporal") or {}).get("posted_day")
+            if (posted is None or posted > report["day"]) and later["keys"] & report["keys"]:
+                theirs = _names(fact)
+                if not names or not theirs or names & theirs or any(n in (fact.get("evidence") or "") for n in names):
+                    doubted.append(report)
+                    break
+    for report in doubted:
+        report["state"] = "unconfirmed"
 
 
 def _merge(rows):
@@ -345,15 +301,16 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=())
     bodies, professions = bodies or {}, professions or {}
     facts = [_timed(fact) for fact in facts]
     past = {fact["id"]: past_reference(fact, bodies.get(fact.get("message_id"))) for fact in facts}
-    facts = [{**fact, "historical": True} if past[fact["id"]] else fact for fact in facts]
-    projection = patient_context_projection.project(_projected(facts), dependency_losses=dependency_losses)
+    facts = [{**fact, "historical": True} if past[fact["id"]] is not None else fact for fact in facts]
+    projection = patient_context_projection.project(facts, dependency_losses=dependency_losses)
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     revisions = [r for r in projection["relations"] if r["type"] in ("corrects", "retracts")]
     replaced = {relation["target_fact_id"] for relation in revisions}
-    reports = [{"fact": fact, "past": past[fact["id"]],
+    reports = [{"fact": fact, "past": past[fact["id"]], "keys": set(_item_keys(fact, _subject(fact))),
                 "state": _state(fact, buckets[fact["id"]], past[fact["id"]])}
                for fact in facts if fact["id"] not in replaced]
     _settle(reports, {relation["source_fact_id"] for relation in revisions})
+    _doubt(reports)
     rows = []
     for report in reports:
         fact, mid = report["fact"], report["fact"].get("message_id")
