@@ -2444,15 +2444,18 @@ def _write_output(db, body, op, ctx):
 
 def _write_staff_event_create(db, body, op, ctx):
     actor = body.get("actor")
-    created = homecare_schedule.create(db, ctx.registry, body.get("values"), actor=actor)
-    return {"record": created, "warnings": _visit_warnings(db, ctx, created)}
+    with transaction(db):
+        created = homecare_schedule.create_tx(db, ctx.registry, body.get("values"), actor=actor)
+        return {"record": created, "warnings": _visit_warnings(db, ctx, created)}
 
 
 def _write_staff_event_update(db, body, op, ctx):
     actor = body.get("actor")
-    updated = homecare_schedule.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                                       expected_version=body.get("expected_version"), actor=actor)
-    return {"record": updated, "warnings": _visit_warnings(db, ctx, updated)}
+    event_id = _id(body.get("id"))
+    with transaction(db):
+        updated = homecare_schedule.update_tx(db, ctx.registry, event_id, body.get("values"),
+                                              expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated, "warnings": _visit_warnings(db, ctx, updated)}
 
 
 def _write_staff_event_delete(db, body, op, ctx):
