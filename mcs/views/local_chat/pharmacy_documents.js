@@ -64,7 +64,8 @@ function visitReportExcludedInput(entry, value, id, record) {
 
 documentKinds["pharmacy.visit_report"] = {
   confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。"},
-  suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist"},
+  suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist", label: "短縮案",
+    clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
   inputs: {prescription_excluded: visitReportExcludedInput},
   evidence: {"pharmacy.visit_day": {label: "訪問", open: visitReportOpenVisit},
     "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>

@@ -581,6 +581,166 @@ async function checkReportSuggestionNonBlockingCancelAndStates() {
   }
 }
 
+// The shared candidate part, on a synthetic kind: an item kept off paper and one with an input of its own.
+const OFF_PAPER = {item: "kept", label: "残す文", group: "", type: "multiline", required: false, choices: [], max_length: 200,
+  method: "llm_candidate", paper: "none"};
+const ON_PAPER = {item: "summary", label: "まとめ", group: "", type: "multiline", required: false, choices: [], max_length: 200,
+  method: "llm_candidate", paper: "row"};
+async function withCandidates(test) {
+  const kinds = run("documentKinds"), before = kinds[KIND], staff = run("hc.staff");
+  kinds[KIND] = {suggestion: {purpose: "nursing.summary", qualification: "nursing.synthetic"}};
+  try {
+    await withEditor(async h => {
+      run('hc.staff = [{staff_id: 1, qualifications: ["nursing.synthetic"]}]; hc.meta.ready_inferences = ["nursing.summary"]');
+      h.record = synthetic({form: [...FORM, OFF_PAPER, ON_PAPER]});
+      h.answers = [h.record];
+      const read = sandbox.api;
+      sandbox.api = async (path, params) => path === "hc/inference-run" ?
+        h.poll || {state: "done", request: 4, run: "sample", value: {document: h.record, candidate_state: "ok", ...h.value}} :
+        read(path, params);
+      h.write = async op => op === "document.suggest" ? {state: "running", request: 4, run: "sample"} : {record: h.answers[0]};
+      await test(h);
+    });
+  } finally {
+    if (before === undefined) delete kinds[KIND]; else kinds[KIND] = before;
+    sandbox.savedStaff = staff;
+    run("hc.staff = savedStaff");
+  }
+}
+const heldBack = (value, reason) => ({value, reason});
+
+// A held candidate says why, is never chosen in advance, and is saved only when the person picks it.
+async function checkHeldCandidateIsAdoptedOrPassed() {
+  await withCandidates(async h => {
+    h.value = {candidates: {}, held: {kept: heldBack("合成の保留。", "ambiguous_source")}, dropped: {summary: "not_in_source"}};
+    const box = await open(h);
+    await button(box, "候補を作る").onclick();
+    await settle();
+    assert.match(content(box), /使う候補を欄ごとに選んでください。確かめられない候補 1件は出していません。/);
+    assert.match(content(box), /合成の保留。[\s\S]*元の記録の2か所以上に同じ文があります。/);
+    assert.doesNotMatch(content(box), /ambiguous_source|not_in_source/);
+    const select = named(box, "kept");
+    assert.equal(select.value, "");
+    assert.deepEqual(select.options.map(option => option.textContent), ["変更しない", "原文と見比べて採用する"]);
+    await button(box, "選択をまとめて保存").onclick();
+    assert.deepEqual(h.posts.map(([op]) => op), ["document.suggest"], "passing it over saves nothing");
+    select.value = "shorten";
+    await button(box, "選択をまとめて保存").onclick();
+    assert.deepEqual(h.posts.slice(1), [["document.save", {id: 12, expected_version: 2, values: {kept: "合成の保留。"}}],
+      ["document.generate", {id: 12}]]);
+    box.remove();
+    // A reason this screen does not know still reads as unverified, without its code.
+    h.value = {candidates: {}, held: {kept: heldBack("合成の保留。", "nursing_hold")}};
+    const other = await open(h);
+    await button(other, "候補を作る").onclick();
+    await settle();
+    assert.match(content(other), /元の記録と照合しきれませんでした。/);
+    assert.doesNotMatch(content(other), /nursing_hold/);
+    other.remove();
+  });
+}
+
+// A candidate for an item with an input goes into that input as unsaved text; the person saves it as any other input.
+async function checkCandidateIsCopiedIntoItsInput() {
+  await withCandidates(async h => {
+    h.value = {candidates: {summary: "合成のまとめ。"}, held: {}};
+    const box = await open(h);
+    await button(box, "候補を作る").onclick();
+    await settle();
+    const copy = button(box, "入力欄に写す");
+    assert.equal(named(box, "summary").value, "", "nothing is written before the press");
+    type(box, "summary", "合成の手入力");
+    copy.onclick();
+    assert.equal(named(box, "summary").value, "合成の手入力", "typed text is never replaced");
+    assert.match(content(box), /「まとめ」に入力した文があります。/);
+    type(box, "summary", "");
+    copy.onclick();
+    assert.equal(named(box, "summary").value, "合成のまとめ。");
+    assert.equal(document.activeElement, named(box, "summary"));
+    assert.equal(box.querySelector("form").dataset.unsaved, "true");
+    assert.ok(button(box, "確定する").disabled, "an unsaved candidate cannot be confirmed");
+    assert.equal(h.posts.length, 1);
+    h.answers = [{...h.record, version: 3, values: {...h.record.values, summary: "合成のまとめ。"}}];
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.deepEqual(h.posts.slice(1), [["document.save", {id: 12, expected_version: 2, values: {summary: "合成のまとめ。"}}]]);
+    box.remove();
+
+    h.answers = [h.record];
+    h.value = {candidates: {}, held: {summary: heldBack("合成の保留。", "partial_sentence")}};
+    const held = await open(h);
+    await button(held, "候補を作る").onclick();
+    await settle();
+    assert.match(content(held), /文の一部だけか、すぐ後ろに注記があります。/);
+    button(held, "原文と見比べて入力欄に写す").onclick();
+    assert.equal(named(held, "summary").value, "合成の保留。");
+    held.remove();
+    // Someone who may not ask for candidates is shown none.
+    run("hc.staff = [{staff_id: 1, qualifications: []}]");
+    const reader = await open(h);
+    assert.equal(button(reader, "候補を作る"), null);
+    reader.remove();
+  });
+}
+
+// Candidates made from an older version are dropped, held ones included.
+async function checkCandidatesOfAnOlderVersionAreDropped() {
+  await withCandidates(async h => {
+    h.value = {candidates: {summary: "合成の旧案。"}, held: {kept: heldBack("合成の旧い保留。", "label_before")}};
+    const box = await open(h);
+    h.answers = [{...h.record, version: 3}];
+    await button(box, "候補を作る").onclick();
+    await settle();
+    assert.match(content(box), /文書が変わりました。候補を作り直してください。/);
+    assert.doesNotMatch(content(box), /合成の旧/);
+    assert.equal(button(box, "入力欄に写す"), null);
+    assert.equal(named(box, "kept"), null);
+    box.remove();
+  });
+}
+
+// Escape stops the request and returns to its button; Enter in a field never submits the form; confirming returns the
+// focus to the heading.
+async function checkCandidateKeyboard() {
+  await withCandidates(async h => {
+    let release;
+    h.poll = new Promise(resolve => {release = resolve;});
+    const box = await open(h);
+    const request = button(box, "候補を作る"), stop = button(box, "やめる");
+    const press = (target, key, extra = {}) => {
+      const event = Object.assign(new sandbox.Event("keydown", {bubbles: true, cancelable: true}), {key}, extra);
+      target.dispatchEvent(event);
+      return event;
+    };
+    assert.equal(press(request, "Escape").defaultPrevented, false, "nothing runs: Escape is left to the page");
+    request.focus();
+    const pending = request.onclick();
+    await settle();
+    assert.equal(document.activeElement, stop);
+    press(stop, "Escape", {isComposing: true});
+    assert.equal(stop.hidden, false);
+    assert.equal(press(stop, "Escape").defaultPrevented, true);
+    assert.equal(document.activeElement, request);
+    assert.equal(stop.hidden, true);
+    assert.match(content(box), /候補の作成をやめました。/);
+    release({state: "gone"});
+    await pending;
+    assert.deepEqual(h.posts.at(-1), ["inference.cancel", {patient: 3, run: "sample"}]);
+
+    let stopped = false;
+    box.querySelector("form").onsubmit({preventDefault() {stopped = true;}});
+    assert.ok(stopped);
+    assert.ok(!h.posts.some(([op]) => op === "document.save"));
+
+    const confirmed = {...h.record, version: 3, status: "confirmed", confirmed_version: 1};
+    h.write = async () => {h.answers = [confirmed]; return {record: confirmed};};
+    await button(box, "確定する").onclick();
+    await settle();
+    assert.equal(document.activeElement, box.querySelector("h3"));
+    box.remove();
+  });
+}
+
 async function checkEditorKeepsQualifiedItemsToQualifiedStaff() {
   const savedStaff = run("hc.staff");
   const item = {item: "message", label: "一番伝えたいこと", group: "", type: "multiline", required: false, choices: [],
@@ -3576,6 +3736,10 @@ module.exports = [
   whenPharmacy(each(checkReportSuggestion)),
   whenPharmacy(each(checkReportSuggestionRetryAndBatch)),
   whenPharmacy(each(checkReportSuggestionNonBlockingCancelAndStates)),
+  each(checkHeldCandidateIsAdoptedOrPassed),
+  each(checkCandidateIsCopiedIntoItsInput),
+  each(checkCandidatesOfAnOlderVersionAreDropped),
+  each(checkCandidateKeyboard),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),
   each(checkEditorKeepsInputOnConflict),
