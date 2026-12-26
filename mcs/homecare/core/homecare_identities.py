@@ -72,14 +72,6 @@ def staff_for(db, kind, external_id):
     return None if row is None else row["staff_id"]
 
 
-def identities_of(db, staff_id, *, active_only=False):
-    """A staff member's identity rows, newest first."""
-    sql = "SELECT * FROM staff_identities WHERE staff_id=?"
-    if active_only:
-        sql += " AND ended_at IS NULL"
-    return [dict(row) for row in db.execute(sql + " ORDER BY identity_id DESC", (staff_id,))]
-
-
 def actor_key(actor):
     """Canonical ``(kind, external_id)`` of a notification actor string, or None."""
     if not isinstance(actor, str):

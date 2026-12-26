@@ -65,9 +65,16 @@ async function checkChatColumnWidth() {
 
   // Arrow keys step the width inside the clamp; the column and the grip follow.
   const key = name => grip.listeners.keydown({key: name, preventDefault() {}});
+  const measure = feedEl.getBoundingClientRect;
+  feedEl.getBoundingClientRect = () => ({width: 974});
+  key("ArrowRight");
+  assert.equal(run('chatColumnState.get("feed").width'), null, "widening a large automatic column never shrinks it");
+  assert.ok(!feedEl.classList.contains("chat-col-sized"));
+  feedEl.getBoundingClientRect = measure;
   key("ArrowRight");
   assert.equal(run('chatColumnState.get("feed").width'), 384, "a step widens from the default");
   assert.equal(feedEl.style.flexBasis, "384px", "the column width applies");
+  assert.ok(feedEl.classList.contains("chat-col-sized"), "only unsized columns can fill spare desktop width");
   assert.equal(grip.getAttribute("aria-valuenow"), "384", "the grip reports the width");
   key("ArrowLeft"); key("ArrowLeft");
   assert.equal(run('chatColumnState.get("feed").width'), 336, "steps run both ways");
@@ -79,6 +86,7 @@ async function checkChatColumnWidth() {
   await run('setScreen("chats")');
   const back = byId("timeline").querySelector(".chat-feed");
   assert.equal(back.style.flexBasis, "280px", "the width reapplies on remount");
+  assert.ok(back.classList.contains("chat-col-sized"), "the remounted column still respects its width");
   assert.equal(back.querySelector(".chat-col-grip").getAttribute("aria-valuenow"), "280", "the grip follows on remount");
   await run('setScreen("patients", {view: "mcs"})');
 }

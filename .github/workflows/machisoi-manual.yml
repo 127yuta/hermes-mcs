@@ -1,0 +1,137 @@
+name: machisoi-manual
+
+# First publication is a separate, manual operation. Both triggers below only update an existing site.
+on:
+  workflow_run:
+    workflows: [release-publish]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 登録に成功した release-publish の実行 ID
+        type: string
+        required: true
+
+permissions: {}
+
+env:
+  MACHISOI_MANUAL_PUBLIC: ${{ vars.MACHISOI_MANUAL_PUBLIC }}
+  PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+  PUBLISHER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+
+jobs:
+  build:
+    if: >-
+      vars.MACHISOI_MANUAL_PUBLIC == 'on' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release-publish.yml'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      plan: ${{ steps.prepare.outputs.plan }}
+      digest: ${{ steps.verify.outputs.digest }}
+      artifact: ${{ steps.site.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Identify the publisher and its only registration record
+        id: identify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/development/manual_site/publish.py identify
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.identify.outputs.run_id }}
+          artifact-ids: ${{ steps.identify.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/manual-record
+      - name: Match the registration to the latest stable release and select its documents
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHER: ${{ steps.identify.outputs.publisher }}
+        run: python3 -IB scripts/development/manual_site/publish.py prepare
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: steps.prepare.outputs.plan
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Test and build with the trusted main generator and its locked marked
+        if: steps.prepare.outputs.plan
+        working-directory: scripts/development/manual_site
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
+          COMMIT: ${{ steps.prepare.outputs.commit }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          node build.mjs --source "$RUNNER_TEMP/manual-source" --out "$RUNNER_TEMP/manual-stage/site" --tag "$TAG" --commit "$COMMIT"
+      - name: Verify the generated version and bind the entire site to the plan
+        id: verify
+        if: steps.prepare.outputs.plan
+        env:
+          PLAN: ${{ steps.prepare.outputs.plan }}
+        run: python3 -IB scripts/development/manual_site/publish.py verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        id: site
+        if: steps.verify.outputs.digest
+        with:
+          name: machisoi-manual-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/manual-stage/site
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    needs: build
+    if: >-
+      vars.MACHISOI_MANUAL_PUBLIC == 'on' && github.ref == 'refs/heads/main' &&
+      needs.build.result == 'success' && needs.build.outputs.artifact && needs.build.outputs.digest
+    # Only validated candidates share the queue. A skipped upstream run cannot replace one.
+    concurrency:
+      group: machisoi-manual-public
+      cancel-in-progress: false
+      queue: max
+    environment: machisoi-manual-public
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install the pinned Cloudflare CLI from the existing lock
+        working-directory: scripts/development/careboard_demo/cloudflare
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/manual-stage/site
+      - name: Recheck the release and the existing manual before switching traffic
+        env:
+          PLAN: ${{ needs.build.outputs.plan }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.MACHISOI_MANUAL_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MACHISOI_MANUAL_CLOUDFLARE_API_TOKEN }}
+        run: python3 -IB scripts/development/manual_site/publish.py deploy

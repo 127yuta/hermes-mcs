@@ -118,7 +118,7 @@ function options() {
   }});
   const {server} = values;
   const basePath = values["base-path"] === undefined ? undefined : siteBase(values["base-path"]);
-  if (server ? positionals.length || !["node", "wrangler"].includes(server) || !values.site || (server === "wrangler" && basePath && basePath !== "/")
+  if (server ? positionals.length || !["node", "cf"].includes(server) || !values.site || (server === "cf" && basePath && basePath !== "/")
     : positionals.length !== 1 || values["base-path"] !== undefined) throw new Error("Usage");
   if (!server) new URL(positionals[0]);
   return {server, site: values.site, basePath, url: positionals[0]};
@@ -138,7 +138,7 @@ async function main() {
   if (server === "node") {
     const {home, close} = await startServer(site, {basePath: parsed.basePath});
     running = {url: home, stop: close};
-  } else if (server === "wrangler") {
+  } else if (server === "cf") {
     running = await (await import("./cloudflare/local.mjs")).serve(parsed.site);
   }
   try {

@@ -52,13 +52,6 @@ def end(db, duty_id, *, actor, expected_version=None):
         return dict(after)
 
 
-def duties_of(db, staff_id) -> list:
-    """Active duty windows of one staff member, in registration order."""
-    return [dict(row) for row in db.execute(
-        "SELECT * FROM staff_duties WHERE staff_id=? AND ended_at IS NULL ORDER BY duty_id",
-        (staff_id,))]
-
-
 def _covers(row, minute) -> bool:
     start, end = row["start_min"], row["end_min"]
     if start < end:

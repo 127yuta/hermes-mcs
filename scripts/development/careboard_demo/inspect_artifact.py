@@ -133,8 +133,21 @@ def _check_stdlib(parts):
         bundle_contract.check_stdlib(archive)
 
 
+def _check_wasm(parts):
+    runtime = parts.folders["runtime"]
+    if site_layout.PACKED_WASM in runtime:
+        blocks = _expand(runtime[site_layout.PACKED_WASM], LIMIT_BYTES)
+        header = next(blocks, b"")[:8]
+        for _ in blocks:  # Check the rest of the member, including the trailer.
+            pass
+    else:
+        header = runtime[site_layout.WASM][:8]
+    if header != b"\0asm\x01\0\0\0":
+        raise ValueError("wasm_header")
+
+
 CHECKS = {
-    "office": _check_office, "stdlib": _check_stdlib, "map": _check_map,
+    "office": _check_office, "stdlib": _check_stdlib, "wasm": _check_wasm, "map": _check_map,
     "seed": lambda parts: synthetic_seed.verify_public_seed(b"".join(_expand(parts.files["seed"], _MAX_SEED))),
     "ui_references": lambda parts: ui_assets.check_references(
         parts.page, parts.folders["ui"], {name: data for name, data in parts.top.items() if name != "NOTICE.txt"}),

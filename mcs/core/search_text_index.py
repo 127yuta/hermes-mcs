@@ -20,6 +20,8 @@ from snapshot_access import snapshot_meta, table_exists
 
 # The rows the cross-patient search reads (alias ``m``). Building and reading share one condition.
 SEARCHABLE_POST_SQL = "m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != ''"
+# An empty full body has been read. A NULL body or an unknown state leaves a gap.
+UNAVAILABLE_BODY_SQL = "body_state IS NOT 'deleted' AND (body_state IS NOT 'full' OR body_text IS NULL)"
 
 # Raise when the tables, the tokenizer or the text given to it changes.
 _FORMAT = 2
@@ -164,6 +166,10 @@ def build(dst: sqlite3.Connection, deadline: float | None) -> bool:
             if key:
                 keyed.add((project_id, key))
         dst.executemany("INSERT OR IGNORE INTO search_name_keys(project_id,name_key) VALUES(?,?)", sorted(keyed))
+        check_time()
+        # The coverage count runs even for a search that found no matching posts.
+        dst.execute("CREATE INDEX IF NOT EXISTS search_unavailable_body ON messages(project_id) "
+                    f"WHERE {UNAVAILABLE_BODY_SQL}")
         _insert_state(dst, "built", generation_id, started, marker_format=_FORMAT, fold=_fold_id())
         check_time()
         dst.commit()

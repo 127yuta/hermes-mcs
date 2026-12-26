@@ -17,7 +17,7 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 class AudioConsentRollback(unittest.TestCase):
     def setUp(self):
         self.db, self.newer = self.ledger(), self.ledger()
-        homecare_store._migrate(self.db, REGISTRY.modules)
+        homecare_store._migrate(self.db, homecare_store._migration_plan(REGISTRY.modules))
         self.actor = records.create(self.db, "staff", {"name": "合成職員", "qualifications": ["pharmacy.pharmacist"]},
                                     actor=None, registry=REGISTRY)["staff_id"]
         self.patient = self.add_patient(self.db)

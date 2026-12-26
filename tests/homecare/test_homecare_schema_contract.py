@@ -91,7 +91,14 @@ def test_fresh_install_and_stepwise_upgrade_produce_the_same_schema(tmp_path):
 
 # Every released ledger upgrades in one step, all or nothing.
 
-RELEASED_COUNTS = {"v1.5.0": {"core": 50, "pharmacy": 27}, "v1.5.1": {"core": 55, "pharmacy": 30}}
+# One example per distinct set of released files. Patch versions in each range have the same schema.
+RELEASED_COUNTS = {
+    "v1.3.0–v1.3.2": {"core": 3, "pharmacy": 1},
+    "v1.3.3–v1.3.6": {"core": 4, "pharmacy": 1},
+    "v1.4.0–v1.4.3": {"core": 14, "pharmacy": 2},
+    "v1.5.0": {"core": 50, "pharmacy": 27},
+    "v1.5.1": {"core": 55, "pharmacy": 30},
+}
 
 
 @pytest.mark.parametrize("release", RELEASED_COUNTS)
@@ -106,10 +113,22 @@ def test_a_released_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path, 
     path = tmp_path / "upgraded.db"
     db = homecare_store.connect(path, released)
     try:
+        db.execute("INSERT INTO patients(name,phone,created_at,updated_at) VALUES('合成 患者','000',1,1)")
+        db.execute("INSERT INTO pharmacy_prescriptions(patient_id,issued_on,created_at,updated_at) "
+                   "VALUES(1,'2026-12-01',1,1)")
+        db.execute("INSERT INTO pharmacy_prescription_lines(prescription_id,position,drug_name,days) "
+                   "VALUES(1,1,'合成薬',7)")
         released_shape = contract.schema_dump(db)
         released_rows = db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0]
     finally:
         db.close()
+
+    def check_history(db):
+        rows = db.execute("SELECT p.name,r.issued_on,l.drug_name,l.days FROM patients p "
+                          "JOIN pharmacy_prescriptions r USING(patient_id) "
+                          "JOIN pharmacy_prescription_lines l USING(prescription_id)")
+        assert [tuple(row) for row in rows] == [("合成 患者", "2026-12-01", "合成薬", 7)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
     # A failure after the real pending migrations leaves the released ledger as it was.
     last = REGISTRY.modules[-1]
@@ -122,6 +141,7 @@ def test_a_released_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path, 
     try:
         assert contract.schema_dump(db) == released_shape
         assert db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == released_rows
+        check_history(db)
     finally:
         db.close()
 
@@ -129,6 +149,7 @@ def test_a_released_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path, 
         db = homecare_store.connect(path, REGISTRY.modules)
         try:
             assert contract.schema_dump(db) == fresh_shape
+            check_history(db)
             assert db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == sum(
                 len(homecare_store._compiled_migrations(module.migrations)) for module in REGISTRY.modules)
         finally:

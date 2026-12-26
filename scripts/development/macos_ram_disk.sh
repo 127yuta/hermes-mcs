@@ -22,7 +22,7 @@ name=mcs-tests-$$
 mount=/Volumes/$name
 [[ ! -e $mount && ! -L $mount ]] || degrade "$mount already exists"
 
-# 8 GiB with four shard processes sharing one volume: product disk guards read
+# 8 GiB shared by all shards on this runner: product disk guards read
 # the volume's real free space (attachments want 2.5 GiB free, the health
 # report warns below 4.5 GiB), matching the /dev/shm sizing in run_tests.sh.
 device=$(hdiutil attach -nomount ram://16777216 2>/dev/null) || degrade "RAM device attachment failed"

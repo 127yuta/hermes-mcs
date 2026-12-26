@@ -102,6 +102,25 @@ const fetch = (() => {
       active?.focus({preventScroll: true});
     }
   }
+  // On phones the document itself scrolls to a prescription several screens down.
+  // Use the board's measured sticky heading so neither the patient's name nor the
+  // selected section ends up under a second, fixed layer. Reading mode can hide it.
+  const heading = byId("page-head");
+  if (heading && globalThis.ResizeObserver && globalThis.matchMedia) {
+    const site = bar.parentElement;
+    const compact = matchMedia("(max-width: 699px), (max-height: 600px)");
+    const placeBar = () => {
+      const parent = compact.matches && heading.offsetHeight ? heading : site;
+      if (bar.parentElement === parent) return;
+      const active = bar.contains(document.activeElement) ? document.activeElement : null;
+      parent.prepend(bar);
+      syncFloating();
+      active?.focus({preventScroll: true});
+    };
+    compact.addEventListener("change", placeBar);
+    new ResizeObserver(placeBar).observe(heading);
+    placeBar();
+  }
   if (bar && typeof IntersectionObserver === "function") {
     new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1];

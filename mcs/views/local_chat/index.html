@@ -161,21 +161,26 @@
         <span>まちそい</span>
         <span class="brand-tagline">一人の暮らしに、まちで寄り添う。</span>
       </a>
-      <button type="button" id="open-search-all" class="bar-search" hidden aria-label="全体検索" aria-haspopup="dialog"
+      <button type="button" id="open-search-all" class="bar-search" hidden tabindex="0" aria-label="全体検索" aria-haspopup="dialog"
               aria-keyshortcuts="Control+k Meta+k" title="全体検索（⌘K / Ctrl+K）">
         <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span>
       </button>
       <div id="hc-tools" class="hc-tools" hidden>
         <nav id="hc-modes" class="hc-modes" aria-label="主な画面"></nav>
-        <div id="hc-create" class="hc-create" role="group" aria-label="事業所内の新規作成" hidden>
-          <button id="create-message" type="button" aria-label="連絡を書く" aria-haspopup="dialog" title="連絡を書く">
-            <svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span>連絡</span>
-          </button>
-          <button id="create-task" type="button" aria-label="タスクを作成" aria-haspopup="dialog" title="タスクを作成">
-            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>タスク</span>
-          </button>
-        </div>
-        <button id="notif-bell" class="notif-bell" type="button" hidden aria-label="通知を開く" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-drawer">
+        <details id="hc-create" class="hc-create" hidden>
+          <summary aria-label="連絡・タスクを作成" title="連絡・タスクを作成">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+          </summary>
+          <div class="hc-create-menu" role="group" aria-label="事業所内の新規作成">
+            <button id="create-message" type="button" tabindex="0" aria-haspopup="dialog">
+              <svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>連絡を書く
+            </button>
+            <button id="create-task" type="button" tabindex="0" aria-haspopup="dialog">
+              <svg class="icon" aria-hidden="true"><use href="#i-task"/></svg>タスクを作成
+            </button>
+          </div>
+        </details>
+        <button id="notif-bell" class="notif-bell" type="button" hidden tabindex="0" aria-label="通知を開く" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-drawer">
           <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
           <span id="notif-badge" class="notif-badge" hidden>0</span>
         </button>
@@ -190,23 +195,29 @@
             </span>
           </label>
         </div>
-        <details id="hc-account" class="hc-account" hidden>
-          <summary class="hc-account-summary" aria-label="操作者と設定">
-            <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
-            <span id="hc-account-name">操作者</span>
-            <svg class="icon account-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
-          </summary>
-          <div class="hc-account-menu" role="group" aria-label="操作者と設定のメニュー">
-            <div id="hc-current-staff" class="account-identity" hidden></div>
-            <label class="hc-actor"><span>操作者</span><select id="hc-actor"></select></label>
-            <div class="account-menu-divider" aria-hidden="true"></div>
-            <button id="account-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>設定</button>
-            <button id="account-local-ai" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>LLM稼働状況</button>
-            <button id="account-system" type="button"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg>システムの状態</button>
-            <button id="account-login" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>ログイン設定</button>
-            <button id="account-logout" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>ログアウト</button>
-          </div>
-        </details>
+        <div id="hc-profile" class="hc-profile">
+          <span id="hc-bar-help" class="hc-bar-help" hidden></span>
+          <details id="hc-account" class="hc-account" hidden>
+            <summary class="hc-account-summary" aria-label="操作者と設定">
+              <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
+              <span class="account-context">
+                <span id="hc-account-name">操作者</span>
+                <span id="hc-account-scope" hidden></span>
+              </span>
+              <svg class="icon account-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </summary>
+            <div class="hc-account-menu" role="group" aria-label="操作者と設定のメニュー">
+              <div id="hc-current-staff" class="account-identity" hidden></div>
+              <label class="hc-actor"><span>操作者</span><select id="hc-actor"></select></label>
+              <div class="account-menu-divider" aria-hidden="true"></div>
+              <button id="account-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>設定</button>
+              <button id="account-local-ai" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>LLM稼働状況</button>
+              <button id="account-system" type="button"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg>システムの状態</button>
+              <button id="account-login" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>ログイン設定</button>
+              <button id="account-logout" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>ログアウト</button>
+            </div>
+          </details>
+        </div>
       </div>
       <span id="local-badge" class="local-badge" hidden>この端末のみ</span>
       <details id="viewer-tools" class="viewer-account" hidden>

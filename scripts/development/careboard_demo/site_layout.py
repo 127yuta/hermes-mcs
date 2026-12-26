@@ -12,12 +12,13 @@ FORMAT = "site-v2"
 UNPLACED = "-"
 UI, SHELL, WORKER = (f"assets/{role}/{UNPLACED}/" for role in ("ui", "shell", "worker"))
 MANIFEST = f"assets/manifest/{UNPLACED}.json"
+WASM = "pyodide.asm.wasm"
+PACKED_WASM = WASM + ".gz"
 FOLDERS = {
     "ui": None,  # follows the release's own references
     "shell": frozenset(("demo.js", "demo.css", "demo.svg")),
     "worker": frozenset(("worker.js", "asset_store.js", "request_gate.js", "operations.js")),
-    "runtime": frozenset(("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-lock.json",
-                          "python_stdlib.zip")),
+    "runtime": frozenset(("pyodide.mjs", "pyodide.asm.mjs", WASM, "pyodide-lock.json", "python_stdlib.zip")),
 }
 SUFFIXES = {"office": ".zip", "seed": ".sqlite.gz", "map": ".sqlite.gz"}
 # Names a document-relative UI asset can never take.
@@ -91,6 +92,9 @@ def _check(parts):
     if parts.folders.keys() != FOLDERS.keys() or parts.files.keys() != SUFFIXES.keys():
         raise LayoutError("roles")
     for role, names in FOLDERS.items():
+        # Older sites contain the upstream file. Accept exactly one representation.
+        if role == "runtime" and PACKED_WASM in parts.folders[role]:
+            names = names - {WASM} | {PACKED_WASM}
         if (names is not None and parts.folders[role].keys() != names) or not parts.folders[role]:
             raise LayoutError("folder:" + role)
     if "NOTICE.txt" not in parts.top:
@@ -245,6 +249,6 @@ def generator_inputs(repo: Path, commit: str) -> str:
         attributes, path = entry.split("\t", 1)
         mode, _, blob = attributes.split()
         name = path.removeprefix(demo)
-        if name == "cloudflare/wrangler.jsonc" or not any(fnmatchcase(name, skip) for skip in _NOT_INPUTS):
+        if name == "cloudflare/cloudflare.config.ts" or not any(fnmatchcase(name, skip) for skip in _NOT_INPUTS):
             rows.append((mode, blob, path))
     return digest(canonical(rows))

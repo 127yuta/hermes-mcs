@@ -21,8 +21,8 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 ## 絶対ルール
 
 - push・PR・merge・tag・Release 公開・配備・常駐サービスの再起動・本番DBや実データの変更は、ユーザーが明示した範囲だけ行う。
-  この文書はそれらの承認にならない。worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
-  例外は1つだけ: 実装グループの作業PRは、CI が通れば担当エージェントが `group/<名前>` へマージしてよい（所有者 2026-11-17。main・release・その他のブランチへの merge は含まない。`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
+  worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
+  実装を依頼された版では、`release/<版>` の作成、独立レビューと静的検査を通した変更の合流、静的検査後の push、最後の main 向け PR 1本の作成まで進めてよい（所有者 2026-12-26）。main への merge・tag・公開・配備・本番変更・force push は別に明示承認が必要。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
   standalone のトークンは root 配下の私有JSON（優先）か `.env`（0600）だけから読み、SDK は関数内で import し、proxy 環境変数は起動時に除去する。
@@ -55,15 +55,17 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクでは mtime が秒精度に丸まり、provider_settings・update 系のテストが 100 件規模で偽の失敗を出す（2026-12-18に実測）。高速化の tmpdir を使うなら APFS かデフォルトの tmpdir のままにする。
 - ユーザー指示（2026-10-31）により、失敗項目を修正して再検証が通れば、既存結果と合わせて全体を合格扱いとし、全体 suite・同一SHAの全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（記録方法は `docs/development/RELEASE_NOTES.md`）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-  まとまった作業は実装グループ（`group/<名前>` ブランチとその worktree、main 向けの PR 1本）にまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
+  版に向けた実装は `release/<版>` に集め、CI は完成後に1回実行する（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
   置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
-  `main` は worktree に取り出さず、`origin/main`（別ブランチ向けの補助PRはその base のブランチ）から新しいブランチを作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
+  `main` は worktree に取り出さず、版ブランチは `origin/main`、グループのブランチは `release/<版>` から作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
 
   ```bash
+  # version は対象版、group_name は作業名。既存のブランチや worktree は再利用する。
   git fetch origin
-  git worktree add -b <branch> ~/.mcs-wt/<名前> origin/main  # 既存ブランチは: git worktree add ~/.mcs-wt/<名前> <branch>
-  git worktree remove ~/.mcs-wt/<名前>  # merge 後。未commit変更があれば止まるので確かめてから
+  git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" origin/main
+  git worktree add -b "group/${group_name:?}" "$HOME/.mcs-wt/$group_name" "release/$version"
+  git worktree remove "$HOME/.mcs-wt/$group_name"  # merge 後。未commit変更があれば止まるので確かめてから
   git worktree prune  # 手で消したフォルダの登録を掃除
   ```
 

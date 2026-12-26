@@ -53,24 +53,46 @@ def test_dated_rechecks_keep_each_models_original_billing_rules(model, prefix, o
 def test_sol62_recheck_aligns_its_deadline_and_keeps_the_older_table():
     model = openai_client.SOL62_MODEL
     first, current = "openai-gpt-6.2-sol-2026-12-14", "openai-gpt-6.2-sol-2026-12-17"
-    for day, version in ((14, first), (16, first), (17, current), (31, current)):
+    for day, version in ((14, first), (16, first), (17, current), (25, current)):
         assert accounting.current_price_version(model, _at(2026, 12, day)) == version
         assert accounting.pricing_valid(_at(2026, 12, day), model=model)
     older, after = (accounting._price_definition(model, version) for version in (first, current))
     assert (older["price_checked_on"], older["price_valid_until"]) == ("2026-12-14", "2027-01-13")
     assert (after["price_checked_on"], after["price_valid_until"]) == ("2026-12-17", "2027-01-15")
-    luna = accounting._price_definition(openai_client.MODEL, openai_client.PRICE_VERSION)
+    luna = accounting._price_definition(openai_client.MODEL, "openai-gpt-6-luna-2026-12-16")
     assert after["price_valid_until"] == luna["price_valid_until"]
-    assert accounting.pricing_valid(_at(2027, 1, 14), model=model)
-    assert not accounting.pricing_valid(_at(2027, 1, 16), model=model)
     for field in ("prices", "long_input_threshold", "max_tokens", "legacy_reservation"):
         assert older[field] == after[field]
+
+
+@pytest.mark.parametrize("model,prefix,previous_day", [
+    (anthropic_client.MODEL, "anthropic-haiku-5-5", "16"),
+    (anthropic_client.SONNET_MODEL, "anthropic-sonnet-5-5", "16"),
+    (anthropic_client.SONNET56_MODEL, "anthropic-sonnet-5-6", "22"),
+    (openai_client.MODEL, "openai-gpt-6-luna", "16"),
+    (openai_client.SOL_MODEL, "openai-gpt-6.1-sol", "16"),
+    (openai_client.SOL62_MODEL, "openai-gpt-6.2-sol", "17"),
+])
+def test_december_26_recheck_starts_at_jst_midnight_without_repricing(model, prefix, previous_day):
+    transition = datetime(2026, 12, 26, tzinfo=accounting.JST).timestamp()
+    older = f"{prefix}-2026-12-{previous_day}"
+    latest = f"{prefix}-2026-12-26"
+    assert accounting.current_price_version(model, transition - 1) == older
+    assert accounting.current_price_version(model, transition) == latest
+    before = accounting._price_definition(model, older)
+    after = accounting._price_definition(model, latest)
+    assert before["price_valid_until"] == "2027-01-15"
+    assert (after["price_checked_on"], after["price_valid_until"]) == ("2026-12-26", "2027-01-25")
+    for field in ("prices", "long_input_threshold", "max_tokens", "legacy_reservation", "validate_usage"):
+        assert before[field] == after[field]
+    assert accounting.pricing_valid(_at(2027, 1, 25), model=model)
+    assert not accounting.pricing_valid(_at(2027, 1, 26), model=model)
 
 
 def test_haiku_stored_usage_keeps_its_cost_across_rechecks():
     model = anthropic_client.MODEL
     usage = {"input_tokens": 1000, "output_tokens": 100}
-    for day in ("2026-10-26", "2026-11-15", "2026-11-24", "2026-12-05", "2026-12-16"):
+    for day in ("2026-10-26", "2026-11-15", "2026-11-24", "2026-12-05", "2026-12-16", "2026-12-26"):
         assert accounting.usage_cost(usage, model=model, price_version="anthropic-haiku-5-5-" + day) == Decimal("0.00015")
     assert not accounting.pricing_valid(_at(2026, 10, 1), model=model)
 
@@ -111,6 +133,7 @@ def test_notice_follows_the_configured_model_whose_table_runs_out_first():
     models = cloud_profile_contract.configured_models(cfg, settings)
     assert models == sorted({openai_client.SOL_MODEL, openai_client.MODEL}), "the backlog profile uses Luna"
     for year, month, day, expires in ((2026, 12, 4, "2026-12-24"), (2026, 12, 5, "2027-01-04"),
-                                      (2026, 12, 15, "2027-01-04"), (2026, 12, 16, "2027-01-15")):
+                                      (2026, 12, 15, "2027-01-04"), (2026, 12, 16, "2027-01-15"),
+                                      (2026, 12, 25, "2027-01-15"), (2026, 12, 26, "2027-01-25")):
         info = cloud_profile_contract.earliest_price_info(cfg, settings, now=_at(year, month, day))
         assert (info["price_model"], info["price_valid_until"]) == (openai_client.MODEL, expires)
