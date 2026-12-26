@@ -54,6 +54,7 @@ import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_memo_draft
 import pharmacy_notices
+import pharmacy_outlook
 import pharmacy_report_shorten
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
@@ -127,6 +128,16 @@ def notices(db, today):
 def notice_tallies(db, today):
     """The patients the enabled forecast rules leave out of the notices, by reason."""
     return pharmacy_notices.tallies(db, today)
+
+
+def outlook(db, patient_ids, today):
+    """The pharmacy's dates beside each patient's next visit on the patient list (#625)."""
+    return pharmacy_outlook.rows(db, patient_ids, today)
+
+
+def calendar_marks(db, patient_id, start, end):
+    """The prescription days and the forecasts of one patient's month calendar (#628)."""
+    return pharmacy_outlook.calendar(db, patient_id, start, end, visits.site_today())
 
 
 def route_rules():
@@ -255,7 +266,9 @@ def _read_expected_next(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"expected": pharmacy_expected.expected_with_width(db, _id(patient_id))}
+    patient_id = _id(patient_id)
+    return {"expected": pharmacy_expected.expected_with_width(db, patient_id),
+            "correctable": pharmacy_expected.correctable(db, patient_id)}
 
 
 def _pharmacy_visit(db, params, ctx):
@@ -1509,15 +1522,19 @@ def _write_receipt(db, body, op, ctx):
 
 
 def _write_supply_adjust(db, body, op, ctx):
+    if type(body.get("expected_basis_version")) is not int:
+        raise InvalidFields(["expected_basis_version"])
     return {"record": pharmacy_supply.adjust(db, {"patient_id": _id(body.get("patient")),
                                                   "kind": body.get("kind"), "adjusted_on": body.get("date"),
                                                   "reason": body.get("reason"),
                                                   "basis_prescription_id": _id(body.get("basis_prescription"))},
-                                             actor=ctx.actor, registry=ctx.registry)}
+                                             actor=ctx.actor, registry=ctx.registry,
+                                             expected_basis_version=body["expected_basis_version"])}
 
 
 def _write_supply_clear(db, body, op, ctx):
-    return {"record": pharmacy_supply.clear(db, _id(body.get("id")), actor=ctx.actor, registry=ctx.registry)}
+    return {"record": pharmacy_supply.clear(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                            actor=ctx.actor, registry=ctx.registry)}
 
 
 def _write_source_merge(db, body, op, ctx):

@@ -31,6 +31,7 @@
   <script src="patient_files.js" defer></script>
   <script src="patient_workflows.js" defer></script>
   <script src="state_actions.js" defer></script>
+  <script src="month_calendar.js" defer></script>
   <script src="patient_visits.js" defer></script>
   <script src="visit_run.js" defer></script>
   <script src="facility_residents.js" defer></script>
@@ -245,7 +246,7 @@
         <details id="patient-filters" class="patient-filters">
           <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span class="filter-label"><span>並べ替え・</span>絞込み</span><span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
           <div class="filter-fields">
-            <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">確認項目の多い順</option><option value="name">名前順</option></select></label>
+            <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">確認項目の多い順</option><option value="name">名前順</option><option value="outlook" hidden>見込み日が近い順</option><option value="next_visit" hidden>次の訪問が近い順</option><option value="no_visit" hidden>次の訪問がない順</option></select></label>
             <label><span>絞り込み</span><select id="patient-filter"><option value="">すべて</option><option value="waiting">確認項目あり</option><option value="mine">自分の担当</option><option value="unlinked">患者情報と未連携</option><option value="summary_missing">まとめなし</option><option value="summary_stale">まとめが古い</option></select></label>
             <label><span>ステーション</span><input id="patient-station" maxlength="120" autocomplete="off" enterkeyhint="done" placeholder="ステーション名"></label>
             <button id="reset-filters" type="button" class="text-button">条件をリセット</button>

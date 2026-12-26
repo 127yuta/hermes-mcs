@@ -404,7 +404,8 @@ def _row_id(raw):
     return _whole(raw, 1, 2**63 - 1)
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE,
+             homecare_registry=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
         raise ValueError("bad_arguments")
@@ -554,7 +555,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
                                                 schedule_patients=inside,
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
-                                                station=station)
+                                                station=station, registry=homecare_registry)
         if route == "followups":
             import followup_items
             if badge == "counts":
@@ -1603,7 +1604,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             else:
                 result = response(self.server.snapshot, allowed, route, query,
                                   homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                                  patient_ids=patients, launch_scope=self.server.allowed)
+                                  patient_ids=patients, launch_scope=self.server.allowed,
+                                  homecare_registry=getattr(self.server, "homecare_registry", None))
             if route == "people" and hasattr(self.server, "patient_import"):
                 result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:

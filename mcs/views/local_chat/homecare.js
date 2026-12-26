@@ -3,7 +3,7 @@
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
 const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null, day: null, mode: "patients", patientView: "unified", patientSection: null, infoProject: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null, officeWide: false,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
-  modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
+  modules: {}, calendarMonth: null, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 // The server's names (meta.code_labels) replace these once the page has read them.
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 // Shared wording for collaboration tasks and the corresponding visit work states.
@@ -188,6 +188,8 @@ const dayOf = date => new Date(`${date}T00:00:00Z`);
 // The office works in Japan time; dates are calendar days, so they are computed in UTC to avoid the browser's zone.
 const siteDateTime = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const siteToday = () => siteDateTime().slice(0, 10);
+// A month of the patient calendar as the address carries it.
+const CALENDAR_MONTH = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/;
 const shiftDay = (date, days) => {const day = dayOf(date); day.setUTCDate(day.getUTCDate() + days); return day.toISOString().slice(0, 10);};
 function monthDates(date, step = 0) {
   const day = dayOf(date);
@@ -340,7 +342,7 @@ function recordActions(label, reload, refreshScope = null) {
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
           "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
-          error.code === "invalid_fields" && error.fields.includes("expected_digest");
+          error.code === "invalid_fields" && error.fields.includes("expected_digest") || Boolean(request.isStale?.(error));
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
@@ -616,6 +618,22 @@ function directoryState(person) {
   if (person.mcs_state === "on_hold") return "held";
   return person.project_id == null ? "ledger" : "both";
 }
+// The dates the modules gave a patient. Narrow lists keep one of them: the marked forecast, or else the nearest.
+function patientOutlook(rows) {
+  const forecasts = rows.filter(row => !row.recorded).sort((a, b) => !a.mark - !b.mark || a.date.localeCompare(b.date));
+  return el("span", null, "patient-outlook", ...Object.entries(hc.meta?.outlook_kinds || {}).map(([kind, label]) => {
+    const row = rows.find(item => item.kind === kind);
+    const cell = el("span", null, "outlook-date" + (row && row === forecasts[0] ? " outlook-lead" : ""), el("span", label), " ");
+    if (!row) cell.append(el("span", "日付なし"));
+    else {
+      cell.append(el("strong", dayLabel(row.date)));
+      if (row.more) cell.append(" ", el("span", `ほか${row.more}件`));
+      if (row.adjusted) cell.append(" ", el("span", row.adjusted));
+      if (row.mark) cell.append(" ", chip(row.mark, "warn"));
+    }
+    return cell;
+  }));
+}
 function patientChoice(person, unified, onChoose) {
   const id = person.patient_id, picked = id != null ? id === hc.patient : person.project_id === hc.infoProject;
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
@@ -650,6 +668,7 @@ function patientChoice(person, unified, onChoose) {
   const destination = hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報";
   const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
+  if (person.outlook?.length) button.append(patientOutlook(person.outlook));
   button.onclick = () => {
     onChoose?.();
     const opening = id == null ? openRoomInfo(person)
@@ -778,8 +797,11 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   function updateCount(which) {
     const prefix = which === "all" ? "" : DIRECTORY_STATES[which] + "　";
     const label = confirmed ? "検索結果　" : text ? "一覧内　" : "";
-    const visible = groups.get(which)?.length || 0;
-    count.textContent = `${label}${prefix}${visible}人`;
+    const people = groups.get(which) || [], visible = people.length, sort = $("patient-sort").value;
+    // Those without the date of this order stand at the end. Say how many, so a date is not taken for everyone's.
+    const undated = !unified ? 0 : sort === "outlook" ? people.filter(person => !person.outlook?.some(row => !row.recorded)).length
+      : sort === "next_visit" ? people.filter(person => !person.next_visit).length : 0;
+    count.textContent = `${label}${prefix}${visible}人${undated ? `（日付なし ${undated}人）` : ""}`;
     $("patient-count").textContent = String(visible);
   }
   // A submit still checks the live directory. Keep the current index and focus only
@@ -897,7 +919,8 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
 }
 // Each caller chooses its own search terms. A form on an open patient
 // must never inherit a filter entered in the sidebar.
-async function readPatientRows({unified = false, q = "", partialId = false, onImport = null, onMcsUnavailable = null, filters = null} = {}) {
+async function readPatientRows({unified = false, q = "", partialId = false, onImport = null, onMcsUnavailable = null,
+  onOutlookUnavailable = null, filters = null} = {}) {
   const params = unified ? {q} : {q, directory: "1"};
   if (unified && filters) {
     if (filters.sort !== "name") params.sort = filters.sort;
@@ -912,6 +935,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
     return scopedRows(data.items, "patient");
   }
   onImport?.(data.patient_import);
+  onOutlookUnavailable?.(data.outlook_unavailable || []);
   // A shared MCS room may include patients outside the selected unit.
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
@@ -953,9 +977,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
       return false;
     }
-    let imported, mcsUnavailable = false;
+    let imported, mcsUnavailable = false, undated = [];
     const reading = readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
-      onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;}});
+      onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;},
+      onOutlookUnavailable: labels => {undated = labels;}});
     if (unified) hc.peopleRead = reading;
     const rows = await reading;
     if (request !== hc.request) return;
@@ -971,6 +996,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     }
     $("patients").querySelector(".directory-import")?.remove();
     $("patients").querySelector(".directory-mcs-state")?.remove();
+    $("patients").querySelector(".directory-outlook-state")?.remove();
+    if (undated.length) {
+      $("patients").prepend(el("p", `${undated.join("・")}の見込み日を確認できないため、一部を表示していません。`, "state-note directory-outlook-state", {role: "status"}));
+    }
     if (mcsUnavailable) {
       $("patients").prepend(el("p", "MCSの部屋を確認できないため、連携の状態は台帳の記録だけをもとに表示しています。", "state-note directory-mcs-state", {role: "status"}));
     }
@@ -1053,6 +1082,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   if (patientId == null) stopPatientReads();
   else startPatientReads({defer: patientId !== hc.patient});
   hc.patient = patientId; hc.patientSection = null; hc.infoProject = null; closeDetail(); markPatient(patientId);
+  if (tab !== "visits" || hc.calendarMonth?.patient !== patientId) hc.calendarMonth = null;
   scroller().scrollTop = 0;
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
@@ -1449,7 +1479,11 @@ function currentScreenHash() {
   params.set("screen", hc.mode);
   if (hc.scope !== "all") params.set("scope", hc.scope);
   if (hc.mode === "patients") {
-    if (hc.patientView !== "mcs" && hc.patient != null) params.set("patient", String(hc.patient));
+    if (hc.patientView !== "mcs" && hc.patient != null) {
+      params.set("patient", String(hc.patient));
+      // Only a month chosen on the calendar names its tab, so a reload shows the same months.
+      if (hc.calendarMonth?.patient === hc.patient) {params.set("tab", "visits"); params.set("month", hc.calendarMonth.month);}
+    }
     if (hc.patientSection) params.set("section", hc.patientSection);
     if (hc.patientSection === "info" && hc.infoProject != null) params.set("project", String(hc.infoProject));
     if (hc.patientView === "mcs" && state.project != null) {
@@ -1521,6 +1555,10 @@ function hashScreenRequest(params = hashParams()) {
   if (station) options.station = station.slice(0, 120);
   const date = params.get("date");
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
+  const month = params.get("month");
+  if (patients && options.view === "unified" && options.patient != null && params.get("tab") === "visits" && CALENDAR_MONTH.test(month || "")) {
+    Object.assign(options, {tab: "visits", month});
+  }
   const section = params.get("section");
   if (section) options.section = section;
   if (options.screen === "chats") {
@@ -2592,12 +2630,25 @@ function preparePatientScreen(options) {
     (info || ["links", "board"].includes(options.section)) ? options.section : null;
   hc.patient = reading || options.invalidTarget ? null : options.patient ?? null;
   hc.infoProject = info && !options.invalidTarget ? options.project : null;
+  hc.calendarMonth = hc.patient != null && options.month ? {patient: hc.patient, month: options.month} : null;
   if (options.openRoom || options.item) state.panel = "";
   if ("filter" in options) $("patient-filter").value = options.filter || "";
   if ("station" in options) $("patient-station").value = options.station || "";
   for (const option of $("patient-filter").options || []) {
     if (option.value === "mine") option.hidden = !hc.user;
     if (option.value === "unlinked") option.hidden = !hc.enabled;
+  }
+}
+// The MCS list has no dates of the ledger to order by, and only a module gives forecasts.
+function syncPatientSort(kind) {
+  const pick = $("patient-sort"), dates = ["outlook", "next_visit", "no_visit"];
+  for (const option of pick.options || []) {
+    if (dates.includes(option.value)) {
+      option.hidden = kind !== "unified" || option.value === "outlook" && !Object.keys(hc.meta?.outlook_kinds || {}).length;
+    }
+  }
+  if (document.body.dataset.listKind !== kind && ["activity", "name", ...(kind === "mcs" ? dates : [])].includes(pick.value)) {
+    pick.value = kind === "unified" ? "name" : "activity";
   }
 }
 function setScreen(key, options = {}) {
@@ -2649,10 +2700,7 @@ function setScreen(key, options = {}) {
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
     $("patients").removeAttribute("aria-busy");
   } else markPatient(hc.patient);
-  const sortPick = $("patient-sort");
-  if (document.body.dataset.listKind !== kind && ["activity", "name"].includes(sortPick.value)) {
-    sortPick.value = kind === "unified" ? "name" : "activity";
-  }
+  syncPatientSort(kind);
   document.body.dataset.listKind = kind;
   const search = $("patient-search");
   clearSearchError(search);
