@@ -280,6 +280,9 @@
 - **土日も体験版で訪問ルートを試算**
   架空の薬剤師の勤務曜日を調整しました。導入先の勤務曜日は変わりません。
 
+- **チャットから「処方・経過」を開く**
+  患者の列を追加すると、その列の読み込みが済んでから「処方・経過」を押せます。ほかの列は引き続き使えます。
+
 ### 不具合修正
 
 - **処方の訂正後に、古い指図の取り消しや残薬の二重控除を防止**
@@ -4351,6 +4354,11 @@
 - GitHubで「Latest」が以前の版に付いたままでも、体験版とマニュアルは正式公開された版をバージョン番号順に確かめます。タグだけの版や下書き、プレリリースは選びません。
 - すでに一致するサイトは再配備しません。マニュアルの自動更新には引き続き中央登録の成功と変更できない正式リリースが必要です。
 - 根拠: docs/guides/manual/、docs/screenshots/careboard/、scripts/development/manual_site/、scripts/development/release_sites.py、scripts/development/release_site_bundle.py、scripts/development/careboard_demo/cloudflare/deploy.py、ci/published_release.py、ci/pr_branch_sync.py、.github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml
+
+#### 患者の列を読み込んでから「処方・経過」を開けるように修正
+
+- 「経過」と表示される場合も同じ動作です。患者の列が古くなった場合も、現在の表示対象を確認できるまで詳細を開けません。
+- 根拠: mcs/views/local_chat/chat.js、mcs/views/local_chat/chat_patient.js
 
 </details>
 
