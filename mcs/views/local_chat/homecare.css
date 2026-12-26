@@ -4630,3 +4630,41 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .today-board:has(> .today-board-part:not([hidden]) + .today-board-part) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .today-board-finished { grid-column: 1 / -1; }
 }
+
+/* The month calendar: a letter names each mark, its outline tells a visit, a recorded day and a forecast apart. */
+.patient-calendar > summary { min-height: var(--size-44); align-items: center; }
+.calendar-moves { display: flex; flex-wrap: wrap; gap: var(--space-8); }
+.calendar-moves .button, .calendar-chosen :is(.button, .text-button) { min-height: var(--size-44); }
+.calendar-months { display: grid; gap: var(--space-16); grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); align-items: start; }
+.month-grid { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.month-grid caption { padding-block: var(--space-4); text-align: start; font-weight: 700; }
+.month-grid th { padding: var(--space-4) 0; color: var(--ink-2); font-size: var(--fs-xs); font-weight: 600; text-align: center; }
+.month-grid td { height: var(--size-48); padding: 0; border: 1px solid var(--line); vertical-align: top; }
+.month-grid td.is-blank { background: var(--bg-soft); }
+.month-grid td[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.calendar-day { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; height: 100%; min-height: calc(var(--size-32) * 2); padding: var(--space-2); border: 0; border-radius: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.calendar-day:hover { background: var(--accent-soft); }
+.calendar-day:focus-visible { outline-offset: -3px; }
+.calendar-number { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; line-height: 1.3; }
+.is-today .calendar-number { font-weight: 700; }
+.calendar-today { color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 700; line-height: 1.2; }
+.calendar-signs { display: flex; flex-wrap: wrap; gap: var(--space-2); max-width: 100%; }
+.calendar-sign { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: var(--space-16); border: 1px solid var(--line-strong); border-radius: var(--radius-4); background: var(--bg); color: var(--ink); font-size: var(--fs-xs); font-weight: 600; line-height: 1.4; }
+.calendar-sign.is-visit { border-radius: var(--radius-pill); }
+.calendar-sign.is-planned { border-color: var(--planned-ink); background: var(--planned-bg); color: var(--planned-ink); }
+.calendar-sign.is-done { border-color: var(--done-ink); background: var(--done-bg); color: var(--done-ink); }
+.calendar-sign.is-cancelled { border-color: var(--cancelled-ink); background: var(--cancelled-bg); color: var(--cancelled-ink); }
+.calendar-sign.is-forecast { border-style: dashed; border-color: var(--info-ink); color: var(--info-ink); }
+.calendar-more { font-size: var(--fs-xs); line-height: 1.4; }
+.calendar-legend, .calendar-list { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); padding: 0; list-style: none; font-size: var(--fs-sm); }
+.calendar-list { flex-direction: column; }
+.calendar-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-6); min-width: 0; overflow-wrap: anywhere; }
+.calendar-legend:empty { display: none; }
+.calendar-chosen { padding: var(--space-12); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.calendar-chosen h4 { margin: 0 0 var(--space-6); }
+.supply-corrections, .supply-corrected { display: grid; gap: var(--space-6); justify-items: start; min-width: 0; }
+.supply-corrections[hidden] { display: none; }
+.supply-corrected + .supply-corrected { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--line); }
+.supply-corrections .hc-adder, .supply-form { width: 100%; min-width: 0; }
+.supply-corrections .hc-adder[hidden] { display: none; }
+.supply-corrections :is(.button, .text-button) { min-height: var(--size-44); }

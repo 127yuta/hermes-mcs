@@ -480,6 +480,7 @@
     "clearPostSearch",
     "disconnectRegisteredObservers",
     "isOcrHit",
+    "itemStateTones",
     "loadMain",
     "loadPanel",
     "loadSearch",
@@ -1765,6 +1766,49 @@
    "needs_at_load": {}
   },
   {
+   "name": "month_calendar.js",
+   "provides": [
+    "CALENDAR_SIGNS",
+    "CALENDAR_VISIT",
+    "calendarEnd",
+    "calendarGroups",
+    "calendarMark",
+    "calendarMonthOf",
+    "calendarSign",
+    "calendarStart",
+    "calendarTitle",
+    "monthCalendar",
+    "patientCalendar",
+    "sameDayOfMonth",
+    "shiftMonth"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "patientApi"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "CALENDAR_MONTH",
+     "WEEKDAYS",
+     "dayOf",
+     "hc",
+     "ledgerPatientScreen",
+     "longDay",
+     "shiftDay",
+     "siteToday",
+     "writeScreenHash"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_visits.js",
    "provides": [
     "carryoverActions",
@@ -1827,6 +1871,9 @@
     ],
     "state_actions.js": [
      "canChange"
+    ],
+    "month_calendar.js": [
+     "patientCalendar"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -3747,6 +3794,7 @@
    "name": "homecare.js",
    "provides": [
     "BOARD_LABELS",
+    "CALENDAR_MONTH",
     "CONTACTS",
     "COUNTS_KEPT",
     "DIRECTORY_CHUNK",
@@ -3876,6 +3924,7 @@
     "patientFilter",
     "patientHeading",
     "patientListTransition",
+    "patientOutlook",
     "patientRef",
     "patientScopeDenied",
     "patientTabs",
@@ -3940,6 +3989,7 @@
     "showRoomInfo",
     "siteDateTime",
     "siteToday",
+    "syncPatientSort",
     "syncScopeName",
     "telLink",
     "unlinkedPatientsCard",
@@ -6085,8 +6135,17 @@
   {
    "name": "pharmacy_previsit.js",
    "provides": [
+    "SUPPLY_DATES",
+    "SUPPLY_STALE",
+    "canCorrectSupply",
     "pharmacyRunDiff",
-    "previsitReview"
+    "previsitReview",
+    "supplyCorrections",
+    "supplyDay",
+    "supplyDayActions",
+    "supplyForm",
+    "supplySource",
+    "supplyStale"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6098,13 +6157,31 @@
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "field",
+     "formProblems",
+     "guardForm",
+     "leaveEditors",
+     "restrictToActor"
+    ],
     "homecare.js": [
      "VISIT_STATUS",
+     "adder",
+     "hc",
+     "longDay",
+     "patientWriteGuard",
+     "recordActions",
      "visitWhen"
     ],
     "pharmacy_parts.js": [
      "pharmacyEvidence",
      "pharmacyPart"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxPatientHeading",
+     "rxProfession"
     ],
     "pharmacy_history.js": [
      "RX_DIFF_EXCLUDED",
@@ -7040,7 +7117,8 @@
      "pharmacyRequirements"
     ],
     "pharmacy_previsit.js": [
-     "previsitReview"
+     "previsitReview",
+     "supplyDayActions"
     ],
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"
