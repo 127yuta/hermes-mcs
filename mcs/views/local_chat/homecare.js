@@ -4,6 +4,7 @@
 const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null, day: null, mode: "patients", patientView: "unified", patientSection: null, infoProject: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null, officeWide: false,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
+// The server's names (meta.code_labels) replace these once the page has read them.
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 // Shared wording for collaboration tasks and the corresponding visit work states.
 const TASK_STATUSES = {open: "未着手", in_progress: "進行中", done: "完了", cancelled: "取消"};
@@ -2887,6 +2888,7 @@ async function initHomecare() {
     ]);
     if (closingSession) return;
     hc.meta = meta;
+    Object.assign(VISIT_STATUS, meta.code_labels?.["core.visit.status"]);
     installStaff(staff.items);
     const startupHash = startupHashParams();
     const setupStaff = !hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") &&

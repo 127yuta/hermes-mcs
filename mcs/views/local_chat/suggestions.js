@@ -56,6 +56,10 @@ function suggestionIssue(item, source) {
   if (item.payload?.op === "visit.update" && (!item.visit || item.visit.version !== body.expected_version)) {
     return "候補の対象になった訪問が変わっています。最新の内容を確認してください。";
   }
+  if (item.payload?.op === "visit.update" && body.values?.status && body.values.status !== item.visit.status &&
+      !canChange("core.visit", item.visit.status, body.values.status)) {
+    return "現在の訪問の状態からは、候補の状態へ変更できません。";
+  }
   if (!item.payload?.op || !Object.keys(body.values || {}).length) return "反映する変更内容を確認できません。";
   if (body.values?.patient_id && body.values.patient_id !== item.patient_id) return "訪問先と候補の患者が一致しません。";
   return "";
@@ -102,8 +106,8 @@ function suggestionRow(item, reasons, current, reload, decided) {
   const accept = el("button", "変更内容を確認", "button button-primary", {type: "button"});
   const reject = el("button", "不採用の理由を選ぶ", "button", {type: "button"});
   const base = () => scopeParams({id: item.suggestion_id, expected_version: item.version, patient_version: item.patient_version});
-  if (!issue) task.controls.append(accept);
-  task.controls.append(reject);
+  if (!issue && canChange("core.suggestion", item.status, "adopted")) task.controls.append(accept);
+  if (canChange("core.suggestion", item.status, "rejected")) task.controls.append(reject);
   task.controls.classList.add("decision-actions");
   row.append(task.box);
   accept.onclick = () => task.submit(async () => {
