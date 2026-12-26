@@ -114,7 +114,7 @@ CORE_SCHEMA = {
     "core.visit_contact.exempt_kinds": {
         "label": "訪問前の連絡が要らない訪問の種類", "type": "str", "default": "", "max_length": 500,
         "format": "visit_kinds",
-        "description": "選んだ種類の訪問は「連絡不要」とし、お知らせと予定チェックに出しません。",
+        "description": "選んだ種類の訪問は「連絡不要」とし、お知らせと予定チェックに出しません。集金や契約などの用件は、選ばなくても連絡不要です。",
         "admin_only": True, "implemented": True,
     },
     "core.schedule.default_visit_minutes": {

@@ -309,6 +309,56 @@ async function checkVisitPanel({host}) {
   assert.match(content(box), /連絡の記録なし/);
 }
 
+// A long list says how much is left, in visits, and keeps what was opened when it is read again.
+async function checkVisitPanelRest({host}) {
+  const single = Array.from({length: 21}, (_, index) => ({...VISIT, visit_id: 100 + index, patient_id: 100 + index, patient_name: "合成 患者" + index}));
+  const round = [1, 2, 3].map(index => ({...VISIT, visit_id: 200 + index, patient_id: 200 + index, round_id: 8, facility_name: "合成施設"}));
+  sandbox.api = async () => ({items: [...single, ...round]});
+  const box = sandbox.visitContactPanel(null, sandbox.api), lines = () => box.querySelectorAll(".notice-row");
+  host.append(box);
+  await settle();
+  assert.match(content(box), /連絡が未確定の訪問 24件/, "the heading counts every visit");
+  assert.equal(lines().length, 20);
+  assert.deepEqual([box.listed.size, box.listed.has(203)], [24, true], "a visit behind the button is still in this list");
+  const more = button(box, "続きを表示（残り4件）");
+  more.onclick();
+  assert.equal(lines().length, 22);
+  assert.equal(more.hidden, true);
+  assert.equal(document.activeElement.closest(".notice-row"), lines()[20], "the keyboard goes on from the first new line");
+  await box.reread();
+  await settle();
+  assert.equal(lines().length, 22);
+}
+
+// Under way, a call without an answer is kept and said, and the question before completing stays.
+async function checkVisitRunMissed({hc, host}) {
+  let now = {...VISIT, contact: {state: "none", recorded: false, ask_before_done: true}};
+  const read = sandbox.api;
+  sandbox.api = async (kind, ...rest) => kind === "hc/visits" ? {items: [now]} : read(kind, ...rest);
+  hc.meta.contact_skip_reasons = {urgent: "急な訪問"};
+  const run = vm.runInContext("visitRunContact", sandbox)({...now}, () => true);
+  host.append(run.box, run.reason);
+  const save = async (state, press) => {
+    sandbox.hcPost = async (op, body, options) => {
+      now = {...now, version: now.version + 1, contact: {state, recorded: true, ask_before_done: state !== "confirmed"}};
+      const answer = {record: {call_id: 41, visits: [now]}};
+      assert.ok(options.verify(answer), op);
+      return answer;
+    };
+    await button(run.box, "連絡を記録").onclick();
+    await settle();
+    await press(run.box.querySelector("form"));
+    await settle();
+  };
+  await save("in_progress", form => button(form, "不在").onclick());
+  assert.match(content(run.box), /連絡を記録しました。訪問前の連絡の確定は記録されていません。/);
+  assert.equal(document.activeElement, button(run.box, "連絡を記録"));
+  assert.ok(host.querySelector('[name="contact_skip"]'), "the reason is still asked");
+  await save("confirmed", form => {button(form, "連絡がついた").onclick(); return button(form, "この日時で確定").onclick();});
+  assert.equal(content(run.box).trim(), "訪問前の連絡を記録しました。");
+  assert.equal(host.querySelector('[name="contact_skip"]'), null);
+}
+
 // A lost answer leaves nothing to press but reading again: the same call is not recorded twice from one form.
 async function checkVisitLostAnswer({host, posts}) {
   let saves = 0;
@@ -327,6 +377,7 @@ async function checkVisitLostAnswer({host, posts}) {
 }
 
 // One visit is in the notices, the open visits and the matters without a reply: saved in one, all are read again.
+// The notices stand alone here, as while the open visits are unknown; beside them they leave the visit out (today_board).
 async function checkVisitEverywhere({hc, host}) {
   let settled = false, visitReads = 0;
   const read = sandbox.api, post = sandbox.hcPost;
@@ -409,6 +460,8 @@ module.exports = [
   collected("one call for a round", withContacts(checkVisitRound)),
   collected("the words of a visit's contact", withContacts(checkVisitWords)),
   collected("the visits whose contact is open", withContacts(checkVisitPanel)),
+  collected("the rest of the visits whose contact is open", withContacts(checkVisitPanelRest)),
+  collected("a call without an answer during a visit", withContacts(checkVisitRunMissed)),
   collected("a visit's contact whose answer was lost", withContacts(checkVisitLostAnswer)),
   collected("a visit's contact in every list of today", withContacts(checkVisitEverywhere)),
   collected("a visit's contact on a narrow screen", withContacts(checkVisitNarrow)),

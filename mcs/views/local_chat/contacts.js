@@ -190,6 +190,7 @@ function contactAdder(label, patient, {threadId = null, notice = null, current, 
 
 // How a date is moved is the schedule's: it lends its preview and its questions here when it loads.
 const visitContactPlan = {};
+const VISIT_CONTACT_LINES = 20;
 const VISIT_CONTACT_OPEN = ["absent", "voicemail", "callback"];
 
 function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, reload, current}) {
@@ -324,22 +325,29 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
 }
 
 // 「今日」 shows one visit's contact in several lists: saved in one of them, it is read again in all of them.
-// A list with an unsaved form keeps it and says that it is not the latest.
+// A list with an unsaved form keeps it and says that it is not the latest. What it lists is then unknown to the notices,
+// and reading it again reads them all, so that a visit it no longer names is not missing from both.
 function rereadVisitContacts() {
   const lists = hc.page?.querySelectorAll(".contact-followups, .hc-notices, .today-visit-line") || [];
-  return Promise.all([...lists].map(box => preserveEditors(box, box.reread, box.readName) || box.reread()));
+  return Promise.all([...lists].map(box => {
+    if (!preserveEditors(box, rereadVisitContacts, box.readName)) return box.reread();
+    box.listed = null;
+  }));
 }
 
 // 「今日」: today's and tomorrow's visits whose contact is not settled, one line for a round. Hidden while there is none.
-function visitContactPanel(screenSignal, read) {
+// ``listed`` holds the visits it shows once ``loaded`` settles, for the notices to leave out; null while unknown.
+// ``back`` is the visit whose patient was opened from here: its line is drawn even when it is further down the list.
+function visitContactPanel(screenSignal, read, back = null) {
   const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
+  let place = () => null;
   const entry = rows => {
     const [visit] = rows, round = rows.length > 1, when = `${dayLabel(visit.visit_date)} ${visit.start_time || "時刻未定"}`;
     const name = round ? `${visit.facility_name}　巡回 ${rows.length}人` : contactPerson(visit);
     const states = new Map(rows.map(row => visitContactState({...row, status: "planned"})).filter(Boolean).map(state => [state[0], state]));
     const open = el("button", name, "text-button notice-patient", {type: "button", onclick: () => round ?
       setScreen("visits", {date: visit.visit_date}) : scopeAllowsPatient(visit.patient_id) && openPatient(visit.patient_id,
-        {back: {screen: "today"}, tab: "visits", section: {visit: visit.visit_id, date: visit.visit_date}})});
+        {back: {screen: "today", visitContact: visit.visit_id}, tab: "visits", section: {visit: visit.visit_id, date: visit.visit_date}})});
     const line = el("li", null, "notice-row", el("div", null, "notice-info",
       el("div", null, "notice-title", [...states.values()].map(state => chip(...state)), open),
       el("p", `${when}　${kindLabel(visit.kind)}　担当 ${visit.staff_name || "未定"}`),
@@ -349,6 +357,21 @@ function visitContactPanel(screenSignal, read) {
     if (add) line.append(el("div", null, "notice-actions", add.button), add.area);
     Object.assign(line, {threadId: visit.visit_id, resume: add?.button || open});
     return line;
+  };
+  // What was opened stays open when a record draws the list again. The rest is counted in visits, as the heading is.
+  let shown = VISIT_CONTACT_LINES;
+  const listOf = groups => {
+    const list = el("ul", null, "hc-notice-list"), more = el("button", null, "text-button output-more", {type: "button"});
+    const draw = () => {
+      const lines = groups.slice(list.children.length, shown).map(entry), left = groups.slice(shown).flat().length;
+      list.append(...lines);
+      more.hidden = !left;
+      more.textContent = `続きを表示（残り${left}件）`;
+      return lines;
+    };
+    more.onclick = () => {shown += VISIT_CONTACT_LINES; draw()[0].querySelector("button").focus();};
+    draw();
+    return [list, more];
   };
   async function load(from = read) {
     const {signal, current} = reads.begin();
@@ -361,19 +384,25 @@ function visitContactPanel(screenSignal, read) {
         const key = row.round_id ? `round:${row.round_id}` : row.visit_id;
         groups.set(key, [...groups.get(key) || [], row]);
       }
-      const heading = el("h3", `今日・明日の連絡が未確定の訪問 ${[...groups.values()].flat().length}件`, "", {tabIndex: -1});
-      redrawContacts(box, ".notice-row", [el("div", null, "card-head", heading),
-        el("ul", null, "hc-notice-list", [...groups.values()].map(entry))], () => groups.size ? heading : $("patient-name"));
+      const visits = [...groups.values()].flat(), line = [...groups.values()].findIndex(rows => rows.some(row => row.visit_id === back));
+      while (shown <= line) shown += VISIT_CONTACT_LINES;
+      const heading = el("h3", `今日・明日の連絡が未確定の訪問 ${visits.length}件`, "", {tabIndex: -1});
+      place = () => groups.size ? heading : $("patient-name");
+      redrawContacts(box, ".notice-row", [el("div", null, "card-head", heading), ...listOf([...groups.values()])], place);
+      box.listed = new Set(visits.map(visit => visit.visit_id));
       box.hidden = !groups.size;
     } catch (error) {
       if (!current()) return;
-      redrawContacts(box, ".notice-row", [readProblem("訪問前の連絡を読み込めませんでした。", error, load)], () => box.querySelector("button"));
+      box.listed = null;
+      place = () => box.querySelector("button");
+      // The notices name these visits meanwhile, so they are read again with this list.
+      redrawContacts(box, ".notice-row", [readProblem("訪問前の連絡を読み込めませんでした。", error, rereadVisitContacts)], place);
       box.hidden = false;
     }
   }
   // Never joins a read begun before the save.
-  Object.assign(box, {readName: "訪問前の連絡", reread: () => load(api)});
-  void load();
+  Object.assign(box, {readName: "訪問前の連絡", listed: null, reread: () => box.loaded = load(api), returnTo: contactReturn(box, () => place())});
+  box.loaded = load();
   return box;
 }
 
@@ -403,6 +432,12 @@ function redrawContacts(box, lines, nodes, fallback) {
   if (resume) resume.focus();
   else fallback()?.focus({preventScroll: true});
 }
+// Back from the patient opened from a line: the same line takes focus, or ``fallback`` without it.
+const contactReturn = (box, fallback) => thread => {
+  const line = [...box.querySelectorAll(".notice-row")].find(row => row.threadId === thread);
+  if (box.hidden) fallback()?.focus({preventScroll: true});
+  else focusReadingStart(line ? line.querySelector(".notice-patient") : fallback(), line);
+};
 // Who follows up, as the closing names them: staff of one name carry their IDs, and nobody is said to be nobody.
 const contactStaff = row => row.next_staff_id ? staffLabel(row.next_staff_id) : "担当未定";
 
@@ -424,7 +459,7 @@ function contactFollowups(screenSignal, read = api) {
     if (row.others) {
       const day = el("button", "訪問予定を開く", "button", {type: "button", onclick: () => setScreen("visits", {date: row.visit_date})});
       line.append(el("div", null, "notice-actions", day));
-      Object.assign(line, {threadId: row.thread_id, resume: day});
+      line.resume = day;
     } else if (canWriteNonclinical()) {
       const current = () => line.isConnected;
       const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
@@ -456,12 +491,7 @@ function contactFollowups(screenSignal, read = api) {
       box.hidden = false;
     }
   }
-  Object.assign(box, {readName: "連絡の返事待ち", reread: () => load(api)});
-  box.returnTo = thread => {
-    const line = [...box.querySelectorAll(".notice-row")].find(row => row.threadId === thread);
-    if (box.hidden) place()?.focus({preventScroll: true});
-    else focusReadingStart(line ? line.querySelector(".notice-patient") : place(), line);
-  };
+  Object.assign(box, {readName: "連絡の返事待ち", reread: () => load(api), returnTo: contactReturn(box, () => place())});
   box.loaded = load();
   return box;
 }

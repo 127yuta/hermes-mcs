@@ -1023,6 +1023,65 @@ async function checkDayAfterVisitRun() {
     Object.assign(sandbox, previous); Object.assign(home, before); document.activeElement = focused;
   }
 }
+// A contact saved from a visit's card draws the day again and goes back to that visit, on any date.
+async function checkDayAfterVisitContact() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, focused = document.activeElement;
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, changeScheduleDay: sandbox.changeScheduleDay}, date = "2026-06-16";
+  const page = () => document.getElementById("panel-view");
+  const visit = {visit_id: 5, patient_id: 3, patient_name: "合成 三", visit_date: date, kind: "core.other", status: "planned", staff_id: 1,
+    staff_name: "合成 一", start_time: "10:00", version: 1, created_at: 123, round_id: null, contact: {state: "none", recorded: false}};
+  const called = {...visit, version: 2, contact: {state: "in_progress", recorded: true}};
+  let rows;
+  const missed = async after => {
+    rows = [visit];
+    await run("showDay")(date);
+    const wrap = page().querySelector(".visit-wrap");
+    await button(wrap, "連絡を記録").onclick();
+    await settle();
+    rows = after;
+    await button(wrap.querySelector("form"), "不在").onclick();
+    await settle();
+    return document.activeElement;
+  };
+  try {
+    Object.assign(home, {enabled: true, routes: false, readOnly: false, actor: 1, scope: "all", mode: "visits", notice: null,
+      csrf: "synthetic", dayStaff: {actor: 1, key: 1}, modules: {}, staff: [{staff_id: 1, name: "合成 一", active: true}],
+      meta: {modules: [], qualifications: {}, roles: {}, visit_kinds: {"core.other": "合成の訪問"}, event_kinds: {}, contact_purposes: {},
+        write_level: "nonclinical_write"}});
+    sandbox.api = withoutTags(async kind => {
+      if (kind === "hc/schedule") {
+        // Replacing the rows removes the focused button, and a browser then puts the focus on the page.
+        document.activeElement = document.body;
+        return {visits: rows, events: []};
+      }
+      if (kind === "hc/visits") return {items: [visit]};
+      if (kind === "hc/patient-contacts") return {items: [], omitted: 0,
+        recipients: [{kind: "patient", id: 3, name: "合成 三", phone: "", hours: "", group: "general"}],
+        choices: {channels: {phone: "電話"}, directions: {out: "こちらから", in: "相手から"}, open_results: ["absent", "voicemail", "callback"],
+          results: {reached: "伝えた", absent: "不在", voicemail: "留守電", callback: "折り返し待ち"}, decisions: {}}};
+      if (kind === "hc/rounds" || kind === "hc/meetings-on") return {items: []};
+      return {days: Array.from({length: 7}, (_, i) => ({date: `2026-06-${16 + i}`, planned: 1, done: 0, cancelled: 0}))};
+    });
+    sandbox.hcPost = async (op, body, {verify}) => {
+      assert.deepEqual([op, body.values.result], ["visit-contact.record", "absent"]);
+      const answer = {record: {call_id: 1, visits: [called]}};
+      assert.ok(verify(answer));
+      return answer;
+    };
+    const row = await missed([called]);
+    assert.equal(row, page().querySelector(".day-planned-target"));
+    assert.equal(row.dataset.visitId, "5");
+    assert.match(content(await missed([{...called, version: 3}])), /連絡を記録した訪問を現在の一覧で確認できません/,
+      "a visit changed meanwhile is not called the one this contact changed");
+    // A visit called off or moved to another day is no longer on this day: nothing is looked for.
+    const asked = [];
+    sandbox.changeScheduleDay = (day, options) => {asked.push([day, options.savedTarget?.source, options.savedTarget?.visit.version]);};
+    for (const answer of [called, {...called, status: "cancelled"}, {...called, visit_date: "2026-06-18"}]) run("visitContactSaved")(visit, answer);
+    assert.deepEqual(asked, [[date, "contact", 2], [date, undefined, undefined], [date, undefined, undefined]]);
+  } finally {
+    Object.assign(sandbox, previous); Object.assign(home, before); document.activeElement = focused;
+  }
+}
 async function checkVisitCompletionPending() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc");
   const before = {...home}, original = {api: sandbox.api, visitReceipts: sandbox.visitReceipts, visitProposals: sandbox.visitProposals,
@@ -3939,6 +3998,7 @@ module.exports = [
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("visit completion pending with unchanged defaults", checkVisitCompletionPending),
   collected("the day after a visit whose progress changed is closed", checkDayAfterVisitRun),
+  collected("the day after a contact is recorded from a visit", checkDayAfterVisitContact),
   collected("recorded visit progress labels", checkVisitProgressLabels),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("選択した訪問から記録を開始する", checkRecordFromSchedule)),

@@ -47,7 +47,8 @@ function settingControl(key, meta, disabled) {
     else attrs.required = true;
     control = el("input", null, "", attrs);
   } else if (meta.format === "visit_kinds") {
-    const held = (meta.value || "").split(","), kinds = plannedVisitKinds();
+    // An errand (集金 and the like) never asks for a contact, so there is nothing to choose.
+    const held = (meta.value || "").split(","), kinds = Object.fromEntries(Object.entries(plannedVisitKinds()).filter(([kind]) => !kind.includes(".task.")));
     control = el("fieldset", null, "hc-field hc-checks", {id, name: key, disabled, "aria-label": meta.label},
       Object.entries(kinds).map(([kind, label]) => el("label", null, "",
         el("input", null, "", {type: "checkbox", value: kind, checked: held.includes(kind)}), el("span", label))));

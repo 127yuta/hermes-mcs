@@ -410,8 +410,132 @@ async function checkContactReturn() {
   });
 }
 
+// So does the way back from a visit whose contact is open, also when it is further down than the first lines.
+async function checkOpenContactReturn() {
+  await withBoard(async h => {
+    h.home.meta.contact_purposes = {};
+    const open = id => visit(id, {start_time: "10:00", contact: {state: "none", recorded: false}});
+    let items = Array.from({length: 25}, (_, index) => open(index + 1));
+    h.answers["hc/visit-contacts"] = () => ({items});
+    const box = () => h.home.page.querySelectorAll(".contact-followups").find(node => !node.matches(".contact-replies"));
+    const names = () => box().querySelectorAll(".notice-patient"), origin = () => h.moves.at(-1)[1].chartOrigin;
+    await h.open();
+    assert.equal(names().length, 20);
+    button(box(), "続きを表示（残り5件）").onclick();
+    names()[22].onclick();
+    assert.deepEqual([origin().screen, origin().visitContact], ["today", 23]);
+    await h.open({noticeTarget: origin()});
+    assert.equal(names().length, 25);
+    assert.equal(document.activeElement, names()[22]);
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+    items = [open(1)];
+    await h.open({noticeTarget: origin()});
+    assert.match(document.activeElement.textContent, /連絡が未確定の訪問 1件/, "without the line, its list's heading");
+    items = [];
+    await h.open({noticeTarget: origin()});
+    assert.equal(document.activeElement, document.getElementById("patient-name"));
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+  });
+}
+
+// A visit whose contact is open is named once, in the list above the notices, and never in neither of the two.
+async function checkOpenContactsNamedOnce() {
+  await withBoard(async h => {
+    Object.assign(h.home.meta, {contact_purposes: {}});
+    const contact = {state: "none", recorded: false}, member = {contact, round_id: 8, facility_name: "合成施設"};
+    const notice = (id, due) => ({notice_id: "core:core.visit_contact:visit:" + id, rule: "core.visit_contact", priority: "normal",
+      label: "訪問前の連絡の確定が記録されていない", detail: "訪問前の連絡の記録がありません", patient_id: id, patient: "合成 患者" + id, visit_id: id, due});
+    h.answers["hc/notices"] = () => ({acked_items: [{...notice(4, DAY), ack: {ack_id: 1, note: "合成の理由"}}], items: [notice(1, DAY), notice(2, DAY),
+      notice(3, DAY), notice(9, "2026-06-18"),
+      {notice_id: "core:core.no_next_visit:patient:1", rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない", patient_id: 1, patient: "合成 患者1"}]});
+    const answered = () => ({items: [visit(1, {contact}), visit(2, member), visit(3, member), visit(4, {contact})]});
+    h.answers["hc/visit-contacts"] = answered;
+    const panel = () => h.home.page.querySelectorAll(".contact-followups").find(box => !box.matches(".contact-replies"));
+    const notices = () => h.home.page.querySelector(".hc-notices");
+    const named = () => notices().querySelectorAll(".notice-row").map(row => row.noticeId);
+    const kept = ["core:core.no_next_visit:patient:1", "core:core.visit_contact:visit:9"];
+    await h.open();
+    assert.match(content(panel()), /連絡が未確定の訪問 4件/, "an acknowledged notice does not take its visit off the list");
+    assert.deepEqual([...named()], kept, "a later day is only in the notices");
+    assert.match(content(notices()), /台帳のお知らせ 2件[^]*確認済みのお知らせ 1件/);
+    // Without the list, every notice stays; read again, the two are in step.
+    h.answers["hc/visit-contacts"] = () => {throw new Error("合成の失敗");};
+    await h.open();
+    assert.match(content(panel()), /訪問前の連絡を読み込めませんでした/);
+    assert.match(content(notices()), /台帳のお知らせ 5件/);
+    h.answers["hc/visit-contacts"] = answered;
+    await button(panel(), "もう一度読み込む").onclick(); await settle();
+    assert.match(content(panel()), /連絡が未確定の訪問 4件/);
+    assert.deepEqual([...named()], kept);
+    // A list kept for its unsaved form no longer tells what it names. Reading it again reads the notices too.
+    const track = h.run("trackEditor"), draft = document.createElement("input"), moved = [...kept, "core:core.visit_contact:visit:1"].sort();
+    panel().append(draft);
+    track(draft, true, "連絡を記録");
+    try {
+      h.answers["hc/visit-contacts"] = () => ({items: answered().items.slice(1)});
+      await h.run("rereadVisitContacts")(); await settle();
+      assert.match(content(panel()), /訪問前の連絡の再表示を保留しています/);
+      assert.match(content(notices()), /台帳のお知らせ 5件/, "a visit moved to a later day is in the notices meanwhile");
+    } finally {track(draft, false);}
+    await button(panel(), "訪問前の連絡を読み直す").onclick(); await settle();
+    assert.match(content(panel()), /連絡が未確定の訪問 3件/);
+    assert.deepEqual([...named()].sort(), moved, "it left the list and stays in the notices");
+  });
+}
+
+// A slow list of open contacts does not hold the notices back, and its answer does not take away what is being recorded.
+async function checkNoticesBeforeContacts() {
+  await withBoard(async h => {
+    Object.assign(h.home.meta, {contact_purposes: {}});
+    const notice = {notice_id: "core:core.visit_contact:visit:1", rule: "core.visit_contact", priority: "normal", label: "訪問前の連絡の確定が記録されていない",
+      patient_id: 1, patient: "合成 患者1", visit_id: 1, due: DAY};
+    const high = {notice_id: "core:core.no_next_visit:patient:2", rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない",
+      patient_id: 2, patient: "合成 患者2"};
+    h.answers["hc/notices"] = () => ({acked_items: [], items: [notice, high]});
+    let release;
+    h.answers["hc/visit-contacts"] = () => new Promise(resolve => {
+      release = () => resolve({items: [visit(1, {contact: {state: "none", recorded: false}})]});
+    });
+    const card = () => h.home.page.querySelector(".hc-notices"), rows = () => card().querySelectorAll(".notice-row");
+    const early = () => {
+      assert.match(content(h.home.page.querySelector(".today-notice-band")), /要対応のお知らせ 1件/);
+      assert.equal(rows().length, 2, "the notices are drawn before the list answers");
+    };
+    await h.open();
+    early();
+    const count = h.reads("hc/notices").length;
+    release(); await settle();
+    assert.deepEqual(rows().map(row => row.noticeId), [high.notice_id]);
+    assert.equal(h.reads("hc/notices").length, count, "without asking the server again");
+    // The dialog's own line stays until the dialog is answered.
+    const review = sandbox.noticeReview;
+    let answer;
+    sandbox.noticeReview = () => new Promise(resolve => {answer = resolve;});
+    try {
+      await h.open();
+      early();
+      const line = rows().find(row => row.noticeId === notice.notice_id);
+      line.querySelector(".notice-action").onclick();
+      release(); await settle();
+      assert.ok(rows().includes(line));
+      answer(null); await settle();
+      assert.deepEqual(rows().map(row => row.noticeId), [high.notice_id]);
+    } finally {sandbox.noticeReview = review;}
+    // So does a form opened in the notices.
+    await h.open();
+    early();
+    const form = document.createElement("form");
+    rows()[0].append(form);
+    release(); await settle();
+    assert.ok(card().contains(form));
+  });
+}
+
 module.exports = [
+  collected("today names an open contact once", checkOpenContactsNamedOnce),
+  collected("today notices before the open contacts", checkNoticesBeforeContacts),
   collected("today board return to a waiting contact", checkContactReturn),
+  collected("today board return to an open contact", checkOpenContactReturn),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
   whenPharmacy(collected("today board return waits for the lists above", checkBoardReturnWaitsForListsAbove)),

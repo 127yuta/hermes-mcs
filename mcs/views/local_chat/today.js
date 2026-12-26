@@ -705,7 +705,7 @@ function noticeRow(card, row, undo) {
       focusOperator();
       return;
     }
-    const choice = await noticeReview(row, patient, undo);
+    const choice = await (card.review = noticeReview(row, patient, undo));
     if (!choice || !line.isConnected || actor !== hc.actor || scope !== hc.scope || card.saving) return;
     card.saving = true;
     outcome.textContent = "記録しています…";
@@ -857,6 +857,15 @@ function noticeTallies(card, tallies) {
   });
 }
 
+// The notices do not wait for the first answer of the open contacts above: drawn before it, they are drawn once more without
+// the visits it names. Never under a dialog, a form or a record in progress; a visit is then named twice until the next read.
+async function leaveOutListed(card, data, {showAcked, message, listed, current}) {
+  await card.visitContacts?.loaded;
+  await card.review;
+  if (!current() || !card.isConnected || card.saving || card.querySelector("form") || !data.items.some(listed)) return;
+  await loadNotices(card, {showAcked, message, from: card, read: async () => data});
+}
+
 async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
   const reads = card.noticeReads ||= panelReads(screenSignal);
   const {current, signal} = reads.begin();
@@ -874,10 +883,15 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     card.replaceChildren(...nodes);
   };
   try {
-    const data = await read("hc/notices", {acked: "1"}, {signal});
+    // A list being read again is waited for: the visits it named before may have moved.
+    const contacts = card.visitContacts;
+    const [data] = await Promise.all([read("hc/notices", {acked: "1"}, {signal}), contacts?.listed && contacts.loaded]);
     if (!current()) return;
     if (!Array.isArray(data.items) || !Array.isArray(data.acked_items)) throw new Error("invalid_notices");
-    const items = scopedRows(data.items, "patient"), acked = scopedRows(data.acked_items, "patient");
+    // A visit in the list of open contacts above is not named twice. Without that list its notice stays.
+    const listed = row => row.rule === "core.visit_contact" && Boolean(contacts?.listed?.has(row.visit_id));
+    const items = scopedRows(data.items, "patient").filter(row => !listed(row));
+    const acked = scopedRows(data.acked_items, "patient");
     const total = items.length;
     const high = items.filter(row => row.priority === "high");
     const rows = [...high, ...items.filter(row => row.priority !== "high")];
@@ -917,6 +931,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     if (total) card.append(...noticeGroups(card, rows));
     else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
     if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;
+    if (contacts && !contacts.listed) void leaveOutListed(card, data, {showAcked, message, listed, current});
     return total;
   } catch {
     if (!current()) return;
@@ -933,10 +948,11 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
   }
 }
 
-function noticesCard({highCount, toQueue, signal, read}) {
+function noticesCard({highCount, toQueue, signal, read, visitContacts = null}) {
   const card = el("section", null, "card hc-notices");
   card.highCount = highCount;
   card.toQueue = toQueue;
+  card.visitContacts = visitContacts;
   card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
   // A record made elsewhere on this screen. One being saved here reads the list again by itself.
   Object.assign(card, {readName: "台帳のお知らせ", reread: () => card.saving || loadNotices(card, {from: card})});
@@ -1286,7 +1302,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const current = hcTurn(), {signal} = current;
   // A patient opened from the board comes back to the board's own line, not to a notice.
   const boardTarget = noticeTarget?.row ? noticeTarget : null;
-  const contactTarget = noticeTarget?.contact ? noticeTarget : null;
+  const contactTarget = noticeTarget?.contact || noticeTarget?.visitContact ? noticeTarget : null;
   if (boardTarget || contactTarget) noticeTarget = null;
   shell.heading("今日の対応");
   clearTodayNames();
@@ -1322,17 +1338,19 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
   let board = null;
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
+  const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read, contactTarget?.visitContact) : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
-    host.prepend(visits.line, board.box, ...(contactsEnabled() ? [visitContactPanel(signal, header.read)] : []));
+    host.prepend(visits.line, board.box, ...(visitContacts ? [visitContacts] : []));
   }
   host.prepend(staleBand());
   hcMain(host);
   // Each part of the board reads on its own; none of them holds the queue back.
   const above = [visits?.read(), board?.start()];
   // Back from a waiting contact: its line takes focus once, after the lists above it can no longer push it out of view.
-  if (contacts && contactTarget) Promise.all([contacts.loaded, ...above]).then(() => {
-    if (current() && awaitingChartReturn(contactTarget)) contacts.returnTo(contactTarget.contact);
+  const returned = contactTarget?.visitContact ? visitContacts : contacts;
+  if (returned && contactTarget) Promise.all([returned.loaded, visitContacts?.loaded, ...above]).then(() => {
+    if (current() && awaitingChartReturn(contactTarget)) returned.returnTo(contactTarget.visitContact || contactTarget.contact);
   });
   // Main navigation puts focus on the page heading just after the screen starts loading.
   const initialFocus = focusHeading ? $("patient-name") : document.activeElement;
@@ -1458,7 +1476,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       heading.tabIndex = -1;
       focusReadingStart(heading, queue);
     };
-    notices = noticesCard({highCount, toQueue, signal, read: header.read});
+    notices = noticesCard({highCount, toQueue, signal, read: header.read, visitContacts});
     controls.append(jump, band);
     host.append(notices);
   }

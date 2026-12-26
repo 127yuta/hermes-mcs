@@ -845,6 +845,7 @@
     "focusReturnedNotice",
     "itemFields",
     "itemKindLabel",
+    "leaveOutListed",
     "loadNotices",
     "nameTodayLine",
     "noteTodayNames",
@@ -1773,6 +1774,7 @@
    "name": "contacts.js",
    "provides": [
     "CONTACT_KINDS",
+    "VISIT_CONTACT_LINES",
     "VISIT_CONTACT_OPEN",
     "contactAdder",
     "contactChoices",
@@ -1785,6 +1787,7 @@
     "contactMatter",
     "contactPerson",
     "contactReader",
+    "contactReturn",
     "contactStaff",
     "contactText",
     "contactTextPanel",

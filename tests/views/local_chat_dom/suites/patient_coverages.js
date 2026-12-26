@@ -56,6 +56,12 @@ const withSection = check => async () => {
     Object.assign(hc, before);
   }
 };
+// A read that answers only when it is told to.
+function heldReads(h) {
+  const waiting = [];
+  sandbox.api = () => new Promise(resolve => {waiting.push(() => resolve(h.page));});
+  return async () => {waiting.shift()(); await settle();};
+}
 const ENTRY = {kind: "care", care_level: "要介護1", started_on: "2026-01-01", ended_on: "", cert_valid_until: "",
   confirmed_on: "2026-01-01", confirmed_method: "card", note: "合成のメモ"};
 
@@ -147,7 +153,29 @@ async function checkOneCardPerOffice() {
   } finally {h.restore();}
 }
 
+// Only the first read has nothing to show yet. After a save the list stays until its new content is read.
+async function checkLoadingIsSaidOnce(h) {
+  const LOADING = /医療保険・介護保険を読み込んでいます/, answerNext = heldReads(h), {host} = h;
+  await h.open();
+  assert.match(content(host), LOADING);
+  assert.doesNotMatch(content(host), /未登録/, "an unread list is not an empty one");
+  await answerNext();
+  assert.doesNotMatch(content(host), LOADING);
+  await button(host, ADD).onclick();
+  h.fill(host.querySelector("form"), ENTRY);
+  h.stored = period({note: ENTRY.note});
+  const saving = h.submit(host.querySelector("form"));
+  await settle();
+  assert.equal(h.posts.length, 1);
+  assert.doesNotMatch(content(host), LOADING, "the list is read again without the first message");
+  await answerNext();
+  await saving;
+  assert.doesNotMatch(content(host), LOADING);
+  assert.match(content(host.querySelector(".period-current")), /介護保険 ・ 要介護1/);
+}
+
 module.exports = [
+  collected("checkCoverageLoadingIsSaidOnce", withSection(checkLoadingIsSaidOnce)),
   collected("checkCoverageRegisterAndCorrect", withSection(checkRegisterAndCorrect)),
   collected("checkCoverageRefusalsKeepInput", withSection(checkRefusalsKeepInput)),
   collected("checkCoverageKnownOverlapIsNotSent", withSection(checkKnownOverlapIsNotSent)),

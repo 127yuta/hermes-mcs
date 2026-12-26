@@ -1180,7 +1180,7 @@ async function changeVisit(visit, button, status, reload) {
 function visitContactSaved(visit, row) {
   showNotice("訪問前の連絡を記録しました。", "done");
   const date = visit.visit_date, stays = row.status === "planned" && row.visit_date === date;
-  return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, visit: dayVisitRef({...visit, ...row})}} : {});
+  return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, source: "contact", visit: dayVisitRef({...visit, ...row})}} : {});
 }
 function appendVisitShortcuts(parent, visit, link, start = null) {
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
@@ -1631,7 +1631,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const retry = () => changeScheduleDay(date);
   const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" : visitTarget?.source === "progress" ? "閉じた訪問" :
-    visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : visitTarget?.source === "next" ? "次の訪問" : "「今日の対応」で選んだ訪問予定";
+    visitTarget?.source === "contact" ? "連絡を記録した訪問" : visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : visitTarget?.source === "next" ? "次の訪問" : "「今日の対応」で選んだ訪問予定";
   list.setAttribute("aria-label", "この日の訪問・会議と職員の予定");
   // Meetings do not depend on the visits below: a day whose visits cannot be shown still lists them.
   board.showMeetings = rows => list.append(...rows.map(meetingCard));
@@ -1671,7 +1671,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
     const {source, next, allStaff} = visitTarget;
-    const visit = next && (["saved", "checks", "progress"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
+    const visit = next && (["saved", "checks", "progress", "contact"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
     // Closing a visit is no request to see another list, so a row that is gone leaves the filter alone.
     if (who !== "all" && (visit || source !== "progress")) {
       who = !visit || allStaff ? "all" : visitIncludes(visit, who) ? who : visit.staff_id ?? "none";

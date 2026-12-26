@@ -272,9 +272,10 @@ def test_a_round_call_is_recorded_and_taken_back_for_everyone_or_no_one(world):
     assert waiting["others"] == 2
     with pytest.raises(ValueError, match="project_not_allowed"):
         _write(db, actor, "contact.reverse", allowed={13}, id=call, reason="誤り")
-    assert contacts.recorded_visits(db, [visit["visit_id"] for visit in row["visits"]])
+    ids = [visit["visit_id"] for visit in row["visits"]]
+    assert all(found["recorded"] for found in contacts.visit_contacts(db, ids).values())
     _write(db, actor, "contact.reverse", id=call, reason="誤り")
-    assert not contacts.recorded_visits(db, [visit["visit_id"] for visit in row["visits"]])
+    assert not any(found["recorded"] for found in contacts.visit_contacts(db, ids).values())
 
 
 @pytest.mark.parametrize("decision", ["changed", "declined"])
@@ -396,3 +397,19 @@ def test_the_month_says_which_visits_have_a_record_without_reopening_its_review(
     (person,) = after["patients"]
     assert {row["visit_id"]: row["contact_recorded"] for row in person["visits"]} == {
         recorded["visit_id"]: True, bare["visit_id"]: False}
+
+
+def test_the_month_does_not_ask_for_a_contact_of_a_kind_that_needs_none(world):
+    db, actor, patient, _ = world
+    asked = _visit(db, actor, patient)
+    delivery, called = (_visit(db, actor, patient, kind="pharmacy.delivery", visit_date=day) for day in (TOMORROW, LATER))
+    errand = _visit(db, actor, patient, kind="pharmacy.task.collection")
+    _contact(db, actor, called, "absent", "")
+    before = monthly.review(db, REGISTRY, "2026-12")["hash"]
+    _setting(db, actor, "exempt_kinds", "pharmacy.delivery")
+    after = monthly.review(db, REGISTRY, "2026-12")
+    assert after["hash"] == before, "設定を変えても、月の確認はやり直しにならない"
+    (person,) = after["patients"]
+    assert {row["visit_id"]: (row["contact_recorded"], row["contact_required"]) for row in person["visits"]} == {
+        asked["visit_id"]: (False, True), delivery["visit_id"]: (False, False), called["visit_id"]: (True, False),
+        errand["visit_id"]: (False, False)}
