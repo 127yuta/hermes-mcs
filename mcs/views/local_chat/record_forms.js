@@ -452,11 +452,12 @@ function recordIssueText(error, key, input, label) {
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
-  // Without a start date the server compares the end with the first visit.
-  if (key === "care_ended_on" && !input.closest("form").querySelector('[name="care_started_on"]')?.value) {
-    return "終了日は初回の訪問日以降の日付を選んでください。";
+  // A whole date is refused for its order: against the start or, without one, the first visit. A date field can also hold
+  // a year of five or six digits, which the server refuses as a date; that falls through to the wording for dates.
+  if (key === "care_ended_on" && input.type === "date" && /^\d{4}-\d\d-\d\d$/.test(input.value)) {
+    return `${label}は${input.closest("form").querySelector('[name="care_started_on"]')?.value ? "開始日" : "初回の訪問日"}以降の日付を選んでください。`;
   }
-  if (input.type === "date" && ["end_date", "ended_on", "care_ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
   if (input.type === "date" && !input.value && !input.validity?.badInput) return `${label}を入力してください。`;
   if (key === "valid_until") return periodEndIssue(input, label);
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;

@@ -404,6 +404,12 @@ async function checkRecordProblems() {
     assert.equal(early(), "終了日は初回の訪問日以降の日付を選んでください。");
     field("care_started_on").value = "2026-01-10";
     assert.equal(early(), "終了日は開始日以降の日付を選んでください。");
+    // A year typed with too many digits is refused as a date, with or without a start.
+    field("care_ended_on").value = "20260-01-05";
+    for (const start of ["2026-01-10", ""]) {
+      field("care_started_on").value = start;
+      assert.equal(early(), "終了日の年・月・日を確かめてください。");
+    }
     field("care_ended_on").value = field("care_started_on").value = "";
     assert.match(issue("cause", "合成の原因", "hc-allergy-cause-1"), /同じ原因の記録がすでにあります/);
     assert.match(issue("cause", "あ".repeat(101), "hc-allergy-cause-1"), /長さと内容/);
