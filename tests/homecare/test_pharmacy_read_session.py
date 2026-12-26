@@ -53,8 +53,18 @@ def world(db, tmp_path, monkeypatch):
     monkeypatch.setattr(products, "_lookup", lambda codes: {code: ITEM for code in codes if code == "690000001"})
     monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
     clock = Clock()
-    return {"db": db, "admin": admin, "clerk": clerk, "patient": patient, "other": other, "path": tmp_path,
-            "store": read_session.Store(clock=clock), "clock": clock}
+    store = read_session.Store(clock=clock)
+    try:
+        yield {"db": db, "admin": admin, "clerk": clerk, "patient": patient, "other": other, "path": tmp_path,
+               "store": store, "clock": clock}
+    finally:
+        # 固定時計では期限が来ない。タイマーが再設定されないよう、先に両職員の分を捨てる。
+        store.discard_staff(admin)
+        store.discard_staff(clerk)
+        timer = store._timer
+        if timer is not None and timer.is_alive():
+            timer.cancel()
+            timer.join()
 
 
 def _held(usages):
