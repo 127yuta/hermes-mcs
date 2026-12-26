@@ -16,12 +16,15 @@ def _row(patient, kind, dates, adjusted="", date=None, **marks):
             "adjusted": adjusted, **marks}
 
 
-def _others(width, issued, lead):
-    """The other sources whose supply still counts beside the leading prescription's.
+def _others(width, issued, correction=None):
+    """The sources whose supply still counts beside the leading one: the corrected source, else the calculation's.
 
+    A correction names its source's newest prescription, which need not be the one its longest supply came from.
     A course already over by the newest issue day is followed by that prescription, not overdue."""
-    return [item for item in width["by_source"]
-            if item["basis"]["prescription_id"] != lead and item["expected"] > issued]
+    lead = correction["source_key"] if correction else next(
+        item["key"] for item in width["by_source"]
+        if item["basis"]["prescription_id"] == width["basis"]["prescription_id"])
+    return [item for item in width["by_source"] if item["key"] != lead and item["expected"] > issued]
 
 
 def _next(patient, width, issued):
@@ -29,9 +32,8 @@ def _next(patient, width, issued):
     lead = expected.leading_date(width)
     if not lead:
         return []
-    correction, basis = width.get("human_adjustment"), width["basis"]
-    others = _others(width, issued, correction["basis_prescription_id"] if correction else basis["prescription_id"])
-    dates = [lead, *(item["expected"] for item in others)]
+    correction = width.get("human_adjustment")
+    dates = [lead, *(item["expected"] for item in _others(width, issued, correction))]
     if correction:
         return [_row(patient, "pharmacy.rx_expected", dates, "薬剤師が補正", lead)]
     bent = min(dates) == lead != width["expected"]
@@ -46,7 +48,7 @@ def _runout(patient, width, issued, noticed):
         if first.get("human_adjustment"):  # it answers for every source
             adjusted = "薬剤師が補正"
         else:
-            dates += [day for item in _others(width, issued, width["basis"]["prescription_id"])
+            dates += [day for item in _others(width, issued)
                       if (day := item["basis"]["first_runout"]["date"]) > issued]
     if noticed and (not dates or noticed < min(dates)):
         dates, adjusted = [noticed, *dates], ""

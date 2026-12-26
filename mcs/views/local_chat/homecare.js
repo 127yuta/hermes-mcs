@@ -619,12 +619,17 @@ function directoryState(person) {
   return person.project_id == null ? "ledger" : "both";
 }
 // The dates the modules gave a patient. Narrow lists keep one of them: the marked forecast, or else the nearest.
-function patientOutlook(rows) {
+// In the order of these dates the nearest one placed the row, so it stays beside a later marked one.
+// While a module is unreadable, a date that is not here may still exist.
+function patientOutlook(rows, unreadable) {
   const forecasts = rows.filter(row => !row.recorded).sort((a, b) => !a.mark - !b.mark || a.date.localeCompare(b.date));
+  const leads = forecasts.slice(0, 1);
+  if ($("patient-sort").value === "outlook") leads.push(...forecasts.filter(row => row.date < leads[0].date)
+    .sort((a, b) => a.date.localeCompare(b.date)).slice(0, 1));
   return el("span", null, "patient-outlook", ...Object.entries(hc.meta?.outlook_kinds || {}).map(([kind, label]) => {
     const row = rows.find(item => item.kind === kind);
-    const cell = el("span", null, "outlook-date" + (row && row === forecasts[0] ? " outlook-lead" : ""), el("span", label), " ");
-    if (!row) cell.append(el("span", "日付なし"));
+    const cell = el("span", null, "outlook-date" + (leads.includes(row) ? " outlook-lead" : ""), el("span", label), " ");
+    if (!row) cell.append(el("span", unreadable ? "確認できません" : "日付なし"));
     else {
       cell.append(el("strong", dayLabel(row.date)));
       if (row.more) cell.append(" ", el("span", `ほか${row.more}件`));
@@ -634,7 +639,7 @@ function patientOutlook(rows) {
     return cell;
   }));
 }
-function patientChoice(person, unified, onChoose) {
+function patientChoice(person, unified, onChoose, outlookUnreadable = false) {
   const id = person.patient_id, picked = id != null ? id === hc.patient : person.project_id === hc.infoProject;
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
   button.type = "button";
@@ -668,7 +673,7 @@ function patientChoice(person, unified, onChoose) {
   const destination = hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報";
   const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
-  if (person.outlook?.length) button.append(patientOutlook(person.outlook));
+  if (person.outlook?.length) button.append(patientOutlook(person.outlook, outlookUnreadable));
   button.onclick = () => {
     onChoose?.();
     const opening = id == null ? openRoomInfo(person)
@@ -763,7 +768,7 @@ function directoryReturnNote(position, clearFilter) {
   if (clearFilter) note.append(el("button", "連携状態を「すべて」にして移動", "button", {type: "button", onclick: clearFilter}));
   return note;
 }
-function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null} = {}) {
+function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null, outlookUnreadable = false} = {}) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
@@ -783,7 +788,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     }
   }
   groupRows();
-  const entry = person => patientChoice(person, unified, choose);
+  const entry = person => patientChoice(person, unified, choose, outlookUnreadable);
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
@@ -799,16 +804,18 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     const label = confirmed ? "検索結果　" : text ? "一覧内　" : "";
     const people = groups.get(which) || [], visible = people.length, sort = $("patient-sort").value;
     // Those without the date of this order stand at the end. Say how many, so a date is not taken for everyone's.
-    const undated = !unified ? 0 : sort === "outlook" ? people.filter(person => !person.outlook?.some(row => !row.recorded)).length
+    // A failed read is not a missing date: without every module's answer there is no such number.
+    const undated = !unified ? 0 : sort === "outlook" ? outlookUnreadable ? 0 : people.filter(person => !person.outlook?.some(row => !row.recorded)).length
       : sort === "next_visit" ? people.filter(person => !person.next_visit).length : 0;
+    count.classList.toggle("has-undated", undated > 0);
     count.textContent = `${label}${prefix}${visible}人${undated ? `（日付なし ${undated}人）` : ""}`;
     $("patient-count").textContent = String(visible);
   }
   // A submit still checks the live directory. Keep the current index and focus only
   // when the entire answer (including links and visits) matches the preview in order.
-  function confirm(value, result) {
+  function confirm(value, result, unreadable) {
     // A constrained scope can lose members outside the submitted result.
-    if (!index || !current() || hc.scope !== "all" || !directory.sameReader() ||
+    if (!index || !current() || unreadable !== outlookUnreadable || hc.scope !== "all" || !directory.sameReader() ||
         !directory.matches(value) || result.length !== rows.length || JSON.stringify(result) !== JSON.stringify(rows)) return false;
     confirmed = true;
     updateCount(directory.filter());
@@ -986,13 +993,13 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     if (request !== hc.request) return;
     const typed = search.value.trim();
     if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
-    if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
+    if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows, undated.length > 0)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
       const resume = returning?.() ? position : null;
       const unchanged = typed === initial && partialPatientId(typed) === initialPartial;
       renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || resume?.filter,
-        position: unchanged ? resume : null});
+        position: unchanged ? resume : null, outlookUnreadable: undated.length > 0});
     }
     $("patients").querySelector(".directory-import")?.remove();
     $("patients").querySelector(".directory-mcs-state")?.remove();
@@ -2644,7 +2651,9 @@ function syncPatientSort(kind) {
   const pick = $("patient-sort"), dates = ["outlook", "next_visit", "no_visit"];
   for (const option of pick.options || []) {
     if (dates.includes(option.value)) {
-      option.hidden = kind !== "unified" || option.value === "outlook" && !Object.keys(hc.meta?.outlook_kinds || {}).length;
+      // Disabled as well: a browser's own picker may still list a hidden option.
+      option.hidden = option.disabled = kind !== "unified" ||
+        option.value === "outlook" && !Object.keys(hc.meta?.outlook_kinds || {}).length;
     }
   }
   if (document.body.dataset.listKind !== kind && ["activity", "name", ...(kind === "mcs" ? dates : [])].includes(pick.value)) {

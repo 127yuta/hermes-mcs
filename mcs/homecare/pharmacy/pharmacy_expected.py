@@ -280,7 +280,8 @@ def _live_adjustments(adjustment_rows, prescriptions):
     its source. A newer prescription does not rewrite anything — the row simply stops applying at read time.
     The source is re-resolved from the live prescriptions rather than the stored ``source_id``: when two
     institutions merge, their prescriptions become one series, and a newer prescription of the merged
-    series then ends the correction — the stored key documents where the correction was written."""
+    series then ends the correction — the stored key documents where the correction was written.
+    Each row carries that live series as ``source_key``, the ``key`` of the same source in ``by_source``."""
     by_id = {row["prescription_id"]: row for row in prescriptions}
     newest = {}
     for row in prescriptions:  # ordered ascending — the last of each group is its newest
@@ -293,7 +294,7 @@ def _live_adjustments(adjustment_rows, prescriptions):
         # An edit may have removed the last countable line. A different source's
         # calculable supply must not revive a correction with no basis of its own.
         if expected_after(basis["lines"], basis["issued_on"]) is not None:
-            live.append(adjustment)
+            live.append({**dict(adjustment), "source_key": _source_group_key(basis)})
     return live
 
 
@@ -313,7 +314,8 @@ def _apply_adjustments(result, adjustments):
             continue
         adjustment = live[0]
         correction = {"adjustment_id": adjustment["adjustment_id"], "kind": adjustment["kind"],
-                      "reason": adjustment["reason"], "basis_prescription_id": adjustment["basis_prescription_id"]}
+                      "reason": adjustment["reason"], "basis_prescription_id": adjustment["basis_prescription_id"],
+                      "source_key": adjustment["source_key"]}
         if kind == "next":
             correction["calculated"] = result["expected"]
             result["expected"] = adjustment["adjusted_on"]

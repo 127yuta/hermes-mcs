@@ -98,6 +98,18 @@ def test_a_pharmacists_correction_leads_and_a_voided_prescription_gives_no_date(
     assert _dates(db, pid) == {}
 
 
+def test_a_corrected_source_is_not_counted_again_as_another_one(world):
+    """補正は処方元の最新の処方に付き、計算の基は同じ処方元の最も長い処方になる。"""
+    db, actor, pid = world
+    _issue(db, actor, pid, "2026-12-10", 28)
+    newest = _issue(db, actor, pid, "2026-12-10", 7)["prescription_id"]
+    pharmacy_supply.adjust(db, {"patient_id": pid, "basis_prescription_id": newest, "kind": "next",
+                                "adjusted_on": "2026-12-28", "reason": "残薬があった"}, actor=actor, registry=REGISTRY)
+    assert _dates(db, pid)[EXPECTED] == {"date": "2026-12-28", "adjusted": "薬剤師が補正"}
+    _issue(db, actor, pid, "2026-12-10", 14, hospital="別の合成医院")
+    assert _dates(db, pid)[EXPECTED] == {"date": "2026-12-28", "more": 1, "adjusted": "薬剤師が補正"}
+
+
 def test_the_mark_comes_from_the_notice_rule_and_only_while_it_is_enabled(world):
     db, actor, pid = world
     _issue(db, actor, pid, "2026-12-08", 14)  # 薬切れの見込み 12/22
@@ -211,6 +223,25 @@ def test_the_core_takes_only_declared_kinds_of_the_patients_it_asked_about(world
     assert unavailable == ["訪問看護"]
     silent = replace(module, api=SimpleNamespace())
     assert outlook.for_patients(db, homecare_modules.Registry([silent]), [pid], TODAY) == ({}, [])
+
+
+def test_the_handler_answers_with_the_dates_over_its_read_only_connection(world, view, tmp_path):
+    db, actor, pid = world
+    _issue(db, actor, pid, "2026-12-08", 14)
+    _visit(db, actor, pid, "2026-12-24")
+    _enable_runout(db)
+    handler = mcs_local_chat.ChatHandler.__new__(mcs_local_chat.ChatHandler)
+    handler.server = SimpleNamespace(snapshot=view.path, allowed=None, homecare=tmp_path / "homecare.db",
+                                     homecare_registry=REGISTRY)
+    handler.user, handler._recorded = None, lambda *_args, **_options: True
+    sent = []
+    handler._json = lambda *args: sent.append(args)
+    handler._mcs("people", "sort=outlook")
+    [(status, page)] = sent
+    assert status == 200 and "outlook_unavailable" not in page
+    row = page["items"][0]
+    assert row["patient_id"] == pid and {item["kind"] for item in row["outlook"]} == {EXPECTED, RUNOUT, LAST}
+    assert next(item for item in row["outlook"] if item["kind"] == RUNOUT)["mark"] == "次の訪問より前"
 
 
 def test_the_room_list_refuses_the_orders_of_the_ledger(world, view, tmp_path):
