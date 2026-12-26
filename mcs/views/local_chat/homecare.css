@@ -4693,3 +4693,6 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .previsit-part > h4 { font-size: var(--fs-lg); }
 .previsit-check .text-button { min-height: var(--control); }
 .previsit-residuals p { overflow-wrap: anywhere; }
+.previsit-lines { display: grid; min-width: 0; gap: var(--space-6); }
+.previsit-parts .brief-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+.previsit-parts .brief-item > h2 { margin: 0 0 var(--space-6); font-size: var(--fs); }

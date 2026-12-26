@@ -339,7 +339,7 @@ function pharmacyPrevisit(patientId, current) {
     el("p", "処方を前回と比べられません。理由は「処方と残薬」にあります。", "hc-caution"));
   const medicines = pharmacyPart("処方の違い", current, read, (data, reload) => {
     const diff = data.sheet.prescription_diff, count = diff.items.length;
-    return el("div", null, "", compared(diff) ? el("p", `処方の違い　${shownCount(count, count)}`, "hc-quiet") : null,
+    return el("div", null, "previsit-lines", compared(diff) ? el("p", `処方の違い　${shownCount(count, count)}`, "hc-quiet") : null,
       el("div", null, "previsit-material", previsitChange(patientId, diff, reload), previsitNext(data, reload)));
   });
   const residuals = pharmacyPart("残薬の記録", current, () => previsitResiduals(patientId, current), items => {

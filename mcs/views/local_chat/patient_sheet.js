@@ -450,9 +450,9 @@ function requestsBySince(items, since) {
 async function sheetBrief(box, link, current, patientId, pending, {open = null, places = null, pages = {},
   retry = () => current() && openPatientTab(patientId, "sheet")} = {}) {
   const clear = () => {
-    for (const {target} of Object.values(places || {})) {
-      delete target.dataset.page;
-      target.replaceChildren(el("p", "MCS の記録は未確認です。", "hc-quiet"));
+    for (const place of Object.values(places || {})) {
+      delete place.target.dataset.page;
+      previsitWaiting(place, "MCS の記録は未確認です。");
     }
   };
   const unconfirmed = () => {
@@ -534,6 +534,11 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
 }
 
 // ---------- 訪問前の確認 ----------
+// A panel without its rows still says which one it is.
+function previsitWaiting(place, text) {
+  place.target.replaceChildren(el("h2", place.title), el("p", text, "hc-quiet"));
+  return place;
+}
 function previsitBaseline({since, since_visit: visit}) {
   if (since == null) return "前回なし（直近7日）";
   if (!visit) return postTime(since);
@@ -549,7 +554,7 @@ async function openCarryovers(patientId, visit = null) {
     (!visit || item.from_visit_id !== visit.visit_id && item.from_visit_date < visit.visit_date));
 }
 function previsitCarryovers(patientId, visit, current) {
-  const box = el("div");
+  const box = el("div", null, "previsit-lines");
   const load = async () => {
     box.replaceChildren(el("p", "申し送りを読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
@@ -575,7 +580,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
   const load = async () => {
     const readAt = Date.now() / 1000;
     const head = el("div"), notices = el("div"), status = el("div", null, "sheet-brief");
-    const place = title => ({title, target: el("div", null, "brief-item", el("p", "読み込んでいます…", "hc-quiet"))});
+    const place = title => previsitWaiting({title, target: el("div", null, "brief-item")}, "読み込んでいます…");
     const places = {signals: place("未解消のシグナル"), replies: place("連絡・返答の確認"), changes: place("MCSの投稿・記録")};
     const part = (title, ...nodes) => el("section", null, "previsit-part", el("h4", title), ...nodes);
     const heading = (mcs, room, at) => head.replaceChildren(kv([
@@ -585,7 +590,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       ["MCSの記録", at == null ? room : `${postTime(at)} 時点`], ["台帳の読取り", postTime(readAt)]]));
     const unread = (text, node) => {
       heading(null, text);
-      for (const {target} of Object.values(places)) target.replaceChildren(el("p", "MCS の記録は未確認です。", "hc-quiet"));
+      for (const place of Object.values(places)) previsitWaiting(place, "MCS の記録は未確認です。");
       status.replaceChildren(node);
     };
     const readMcs = async () => {
