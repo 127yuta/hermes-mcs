@@ -379,6 +379,9 @@ function registerView(patientId, data, current) {
     const entry = hc.modules[module.name];
     return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null)];
   });
+  // A module that shows the insurance periods in its own card keeps the only entry to them.
+  const coverages = hc.meta.modules.some(({name}) => hc.modules[name]?.showsCoverages) ? [] :
+    [coverageSection(data.patient, current, readPart)];
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   basic.dataset.registerSection = "basic";
@@ -395,7 +398,7 @@ function registerView(patientId, data, current) {
   meetings.dataset.registerSection = "meetings";
   visits.card.dataset.registerSection = "visits";
   return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, organizations, ...(received ? [received] : []), communications, link]],
+    ["本人・連携", [basic, keypersonBody, team, organizations, ...coverages, ...(received ? [received] : []), communications, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,

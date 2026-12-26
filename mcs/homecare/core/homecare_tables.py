@@ -34,7 +34,7 @@ TABLES = {
     "organization_contacts": Table(MUTABLE_ROOT, audit="audited as organization_contact.*"),
     "patient_absences": Table(MUTABLE_ROOT, audit="audited as absence.*"),
     # 保険の別（#1186）。
-    "patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*, or <module>.coverage.* through a module's route",
+    "patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.* (<module>.coverage.* through a module's route)",
                                allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                note="keeps the columns of the module table its rows were copied from, which recorded no timestamps"),
     "patient_allergies": Table(MUTABLE_ROOT, audit="audited as allergy.*"),

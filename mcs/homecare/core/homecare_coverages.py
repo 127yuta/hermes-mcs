@@ -1,6 +1,6 @@
 """患者の保険の別（医療・介護）。期間は重ならず、続いているのは1つだけ。未登録は未登録のまま出し、決め込まない。
 
-監査の種類は ``audit_kind`` に ``.create``・``.update`` を付ける。職種の経路は、その職種の符号を渡す。"""
+監査の種類は ``coverage.create``・``coverage.update``。職種の経路は、代わりに使うその職種の符号を ``audit_kind`` で渡す。"""
 from __future__ import annotations
 
 from homecare_records import InvalidFields, calendar_date, require_actor
@@ -111,7 +111,7 @@ def on_day_of(db, patient_ids, day):
     return found
 
 
-def create_tx(db, values, *, actor, audit_kind="coverage"):
+def create_tx(db, values, *, actor, audit_kind=None):
     """The checked write inside a caller's transaction; overlapping or doubling periods are refused."""
     _require_writable(db)
     require_actor(db, actor)
@@ -125,17 +125,18 @@ def create_tx(db, values, *, actor, audit_kind="coverage"):
     coverage_id = db.execute(
         f"INSERT INTO patient_coverages({','.join(row)}) VALUES({','.join('?' * len(row))})",
         tuple(row.values())).lastrowid
-    audit(db, actor, f"{audit_kind}.create", coverage_id, None, {"patient_id": row["patient_id"], "kind": row["kind"]})
+    audit(db, actor, f"{audit_kind}.create" if audit_kind else "coverage.create", coverage_id, None,
+          {"patient_id": row["patient_id"], "kind": row["kind"]})
     return coverage(db, coverage_id)
 
 
-def create(db, values, *, actor, audit_kind="coverage"):
+def create(db, values, *, actor, audit_kind=None):
     """Register one coverage period; clerk-level staff may register it."""
     with transaction(db):
         return create_tx(db, values, actor=actor, audit_kind=audit_kind)
 
 
-def update_tx(db, coverage_id, values, *, expected_version, actor, audit_kind="coverage"):
+def update_tx(db, coverage_id, values, *, expected_version, actor, audit_kind=None):
     """The checked update inside a caller's transaction; the optimistic-lock version guards it."""
     _require_writable(db)
     require_actor(db, actor)
@@ -154,11 +155,11 @@ def update_tx(db, coverage_id, values, *, expected_version, actor, audit_kind="c
          row["confirmed_on"], row["confirmed_method"], row["note"], coverage_id, expected_version)).rowcount
     if not changed:
         raise Conflict("version_conflict")
-    audit(db, actor, f"{audit_kind}.update", coverage_id, before, row)
+    audit(db, actor, f"{audit_kind}.update" if audit_kind else "coverage.update", coverage_id, before, row)
     return coverage(db, coverage_id)
 
 
-def update(db, coverage_id, values, *, expected_version, actor, audit_kind="coverage"):
+def update(db, coverage_id, values, *, expected_version, actor, audit_kind=None):
     """Correct one coverage period, ending it by setting its end date."""
     with transaction(db):
         return update_tx(db, coverage_id, values, expected_version=expected_version, actor=actor,
