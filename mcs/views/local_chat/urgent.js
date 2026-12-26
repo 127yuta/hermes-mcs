@@ -117,6 +117,12 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   // The read of a proposal and the plan on the screen are followed apart. Only the plan it was drawn from can be registered.
   const reads = sectionRuntime({turn: 0}, "turn");
   let edition = 0;
+  // A natively disabled button would drop the keyboard focus to the page while the plan is being made.
+  const waiting = on => {
+    for (const name of ["aria-disabled", "aria-busy"]) if (on) plan.setAttribute(name, "true"); else plan.removeAttribute(name);
+  };
+  // The result grows with each outcome, and focusing what already has the focus does not scroll to it.
+  const reveal = node => node.scrollIntoView({block: "nearest"});
   const withdraw = () => {edition++; reads.cancel(); result.replaceChildren();};
   // With an operator the selection is an ordinary unsaved form. Without one it is held as a page draft instead, so
   // choosing the operator, which rebuilds this screen, neither asks to discard the patients nor loses them.
@@ -127,7 +133,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       values: [day, time, minutes, kind, staff].map(input => input.value)} : null);
   };
   const reset = () => {
-    plan.disabled = !hc.actor;
+    plan.disabled = !hc.actor; waiting(false);
     if (!hc.actor) progress.textContent = "予定案を作成するには画面上部で操作者を選んでください。";
     else if (result.firstChild || progress.textContent) progress.textContent = "条件を変更しました。最新の予定案を表示してください。";
     withdraw();
@@ -170,6 +176,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     box.scrollIntoView({block: "start"});
   };
   const propose = async () => {
+    if (plan.getAttribute("aria-disabled") === "true") return;
     if (!hc.actor) {reset(); focusOperator(); return;}
     withdraw();
     const who = hc.staff.find(row => row.staff_id === Number(staff.value) && row.active);
@@ -186,8 +193,11 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     const shown = edition;
     const valid = () => shown === edition && current() && hc.scope === scope && hc.actor === actor;
     const read = reads.begin(valid);
-    plan.disabled = true;
+    waiting(true);
+    // The retry inside the result has just been cleared with it, so the focus is put here for either button.
+    plan.focus({preventScroll: true});
     progress.textContent = "予定案を作成しています…";
+    reveal(progress);
     try {
       const data = await hcPost("visit-proposal.preview", scopeParams(values), {quiet: true});
       if (!read.current()) return;
@@ -211,6 +221,8 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
           confirm.onclick = () => {
             if (!valid()) return;
             save.submit({op: "visit-proposal.confirm", body: scopeParams({proposal}), review: review.decision,
+              // The controls are off while this is sent, so the focus waits on the progress, which scrolls into view.
+              hold: () => {save.message.focus(); return () => reveal(save.message);},
               onResult: data => {
                 trackEditor(form, false);
                 save.controls.disabled = true;
@@ -219,7 +231,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
                   onclick: () => setScreen("visits", {date: proposal.day})});
                 const again = el("button", "続けて空きを探す", "button", {type: "button", onclick: reload});
                 save.message.replaceChildren(done, el("div", null, "urgent-actions", view, again));
-                save.message.focus();
+                save.message.focus(); reveal(save.message);
               }});
           };
           result.append(confirm);
@@ -230,7 +242,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       progress.textContent = "";
       result.replaceChildren(readProblem("予定案を取得できませんでした。登録はしていません。", error, propose));
     } finally {
-      if (read.current()) plan.disabled = false;
+      if (read.current()) waiting(false);
     }
     if (read.current()) result.focus();
   };

@@ -21,7 +21,7 @@
 .check-nav { margin: var(--space-14) 0 var(--space-12); }
 .check-nav button { flex: 1; gap: var(--space-8); padding-inline: var(--space-6); }
 .check-nav b { font-variant-numeric: tabular-nums; }
-.check-nav button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.check-nav .button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .check-filter :is(input, select) { flex: 1 1 230px; min-width: 0; max-width: 100%; }
 .check-count { margin-block: var(--space-6); }
 .check-list { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: var(--space-12); }
@@ -96,6 +96,7 @@
 .urgent-person .hc-quiet { display: block; margin: 0; }
 .urgent-plan > summary { min-height: var(--control); padding-block: var(--space-8); font-size: var(--fs-lg); font-weight: 700; }
 .urgent-plan > .hc-field { margin-block: var(--space-8); max-width: 440px; }
+.urgent-plan > .button[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .urgent-chosen:not(:empty) { margin-bottom: var(--space-12); }
 .urgent-chosen > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   padding: var(--space-6) 0; gap: 0 var(--space-6); border-top: 1px solid var(--line); }

@@ -313,7 +313,8 @@ async function checkLookupsKeepCounts() {
       await run("hcPost")(op, {}, {quiet: true, signal});
       assert.equal(signals.get("api/hc/" + op), signal, op);
     }
-    for (const op of ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]) await run("hcPost")(op, {});
+    const previews = ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"];
+    for (const op of previews) await run("hcPost")(op, {});
     assert.equal(stale, 0, "a lookup leaves the pending counts alone");
     for (const op of ["visit.update", "route.apply", "route.location.save"]) {
       await run("hcPost")(op, {}, {signal});
@@ -321,6 +322,17 @@ async function checkLookupsKeepCounts() {
       assert.equal(signals.get("api/hc/" + op), undefined, op + " must receive a receipt even after a map closes");
     }
     assert.equal(stale, 3, "a write reads them again");
+    // #1575: a refusal without a text of its own, then an answer that cannot be read.
+    const failures = [[reply({error: "synthetic_refusal"}, false), "synthetic_refusal", /保存できませんでした/],
+      [reply({}), "outcome_unknown", /保存結果を確認できませんでした/]];
+    for (const [failed, code, saving] of failures) {
+      sandbox.fetch = async () => failed;
+      for (const op of ["route.map", ...previews]) {
+        await assert.rejects(run("hcPost")(op, {}), error => error.code === code && !/保存/.test(error.message) &&
+          /読み込めませんでした/.test(error.message), op);
+      }
+      await assert.rejects(run("hcPost")("visit.update", {}), error => error.code === code && saving.test(error.message));
+    }
   } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
 }
 
