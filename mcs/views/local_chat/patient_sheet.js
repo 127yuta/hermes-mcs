@@ -534,8 +534,6 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
 }
 
 // ---------- 訪問前の確認 ----------
-// Where the reader left the check to open a post. Only the place is kept: coming back reads the contents again.
-let previsitPlace = null;
 function previsitBaseline({since, since_visit: visit}) {
   if (since == null) return "前回なし（直近7日）";
   if (!visit) return postTime(since);
@@ -569,8 +567,9 @@ function previsitCarryovers(patientId, visit, current) {
 // The MCS snapshot and the ledger are read side by side, so a failed one leaves the other on screen. Read on opening.
 // ``project`` is the linked room, null for none, undefined when the caller does not know.
 function previsitCheck(patient, visit, project, current, label = "訪問前の確認") {
-  const id = patient.patient_id, back = previsitPlace?.patient === id && previsitPlace.valid() ? previsitPlace : null;
-  previsitPlace = null;
+  // Where the reader left the check to open a post. Only the place is kept: coming back reads the contents again.
+  const id = patient.patient_id, place = hc.previsitPlace, back = place?.patient === id && place.valid() ? place : null;
+  hc.previsitPlace = null;
   const box = el("details", null, "hc-details previsit-check", el("summary", label));
   const active = () => current() && box.isConnected;
   const load = async () => {
@@ -616,7 +615,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         {project, result: link && {...result, data: {...data, sections}}}, {places, retry,
           pages: same && back.generation === data?.snapshot?.generation_id ? {[back.section]: back.page} : {},
           open: (row, view) => {
-            previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id,
+            hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id,
               section: view.key, page: view.page || 0, post: rowPost(row)};
             return openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}).catch(fail);
           }});

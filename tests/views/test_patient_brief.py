@@ -1,6 +1,7 @@
 """Synthetic visit-sheet reads: scoped, read-only, one snapshot."""
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -131,3 +132,24 @@ def test_a_later_page_keeps_the_count_of_the_whole_section(snapshot):
             assert panel["shown"] == len(panel["items"]) <= panel["total"]
     finally:
         view.close()
+
+
+def test_requests_carry_the_post_time_that_splits_them_at_the_last_visit(tmp_path):
+    import ledger
+    from extract_testkit import _hash, _message
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+
+    posted = {1: "2026-01-10T09:00:00+09:00", 2: "2026-01-10T11:00:00+09:00"}
+    since = datetime.fromisoformat("2026-01-10T10:00:00+09:00").timestamp()
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        for mid, at in posted.items():
+            store.save_messages([_message(mid, body=f"合成依頼{mid}をお願いします。", posted_at=at)])
+            store.artifact_add("extract_v1", json.dumps({"requests": [{"kind": "rule", "ctx": f"合成依頼{mid}"}]}),
+                               project_id=1, message_id=mid, meta={"hash": _hash(store, mid), VERSION_KEY: CURRENT_VERSION})
+        rows = patient_brief.section(store.db, 1, "replies", cfg={}, now=since + 86400, since=since)["items"]
+    finally:
+        store.close()
+    times = {row["message_id"]: row["posted_at_ts"] for row in rows}
+    assert times == {mid: datetime.fromisoformat(at).timestamp() for mid, at in posted.items()}
+    assert times[1] < since < times[2]

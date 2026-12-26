@@ -48,7 +48,7 @@ async function withCheck(check) {
     await check({run, hc, answers, calls, opened, show});
   } finally {
     host.remove();
-    run("previsitPlace = null");
+    hc.previsitPlace = null;
     Object.assign(sandbox, stubs);
     Object.assign(hc, kept);
   }
@@ -154,7 +154,7 @@ const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show
   assert.equal((await show({open: false})).open, undefined);
   await (await show()).querySelector('[data-post="31"]').onclick();
   run("previsitCheck")({patient_id: 8, name: "合成 太郎"}, null, null, () => true);
-  assert.equal(run("previsitPlace"), null);
+  assert.equal(hc.previsitPlace, null);
 });
 
 const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answers}) => {
@@ -180,6 +180,52 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   const wrong = content(await show());
   assert.match(wrong, /合成の変化[\s\S]*処方の違いを読み込めませんでした/);
   assert.doesNotMatch(wrong, /合成薬B/);
+  // The counts cover every page, even when the first one has nothing left at hand.
+  const pages = [Array.from({length: 50}, (_, index) => residual(100 + index, {taken_at: "2026-01-11T10:00"})),
+    Array.from({length: 7}, (_, index) => residual(index + 1))];
+  const offsets = [];
+  answers["hc/pharmacy/residuals"] = ({offset}) => {
+    offsets.push(offset);
+    return {items: pages[offset ? 1 : 0], more: !offset};
+  };
+  const all = content(await show());
+  assert.deepEqual(offsets, [0, 50]);
+  assert.match(all, /対象7件・表示5件・残り2件/);
+  assert.doesNotMatch(all, /手元に残る薬の記録は見つかりません/);
+});
+
+// The place lasts for the room of the opened post and the way back, not for a later visit to the chart.
+const checkPrevisitPlaceEndsElsewhere = () => withCheck(async ({run, hc, answers, show}) => {
+  const names = ["showPatientsScreen", "loadPatients", "loadHcPatients", "renderScreenNav", "writeScreenHash"];
+  const stubs = Object.fromEntries(names.map(name => [name, sandbox[name]]));
+  const before = Object.fromEntries(["mode", "patientView", "patientSection", "infoProject", "calendarMonth", "chartOrigin", "notice", "page"]
+    .map(key => [key, hc[key]]));
+  const state = run("state"), project = state.project, listKind = document.body.dataset.listKind;
+  const go = options => run("setScreen")("patients", options);
+  const leave = async () => {
+    await (await show()).querySelector('[data-post="31"]').onclick();
+    assert.equal(hc.previsitPlace.patient, 7);
+  };
+  try {
+    for (const name of names) sandbox[name] = async () => {};
+    hc.page = null;
+    await leave();
+    const {patient, valid} = hc.previsitPlace;
+    await go({view: "mcs", project: 11, linked: {patient, project_id: 11}, openRoom: true});
+    await go({patient, fromPatient: true});
+    assert.ok(hc.previsitPlace && valid(), "the room of the post and the same patient keep the place");
+    for (const elsewhere of [{directory: true}, {patient: 8}, {view: "mcs", project: 12, openRoom: true}]) {
+      await leave();
+      await go(elsewhere);
+      await go({patient: 7});
+      assert.equal(hc.previsitPlace, null, JSON.stringify(elsewhere));
+    }
+  } finally {
+    Object.assign(sandbox, stubs);
+    Object.assign(hc, before);
+    state.project = project;
+    if (listKind === undefined) delete document.body.dataset.listKind; else document.body.dataset.listKind = listKind;
+  }
 });
 
 module.exports = [
@@ -187,5 +233,6 @@ module.exports = [
   collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
   collected("previsit check return", checkPrevisitReturn),
+  collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
 ];
