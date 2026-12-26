@@ -16,6 +16,7 @@
 | --- | --- | --- |
 | `document_versions` | 確定版。確定のたびに1行を足す | 追記のみ（UPDATE と DELETE は trigger が拒む） |
 | `document_provisions` | 確定版を提供先へ渡した事実の記録と、その打ち消し | 追記のみ（同上） |
+| `document_feedback` | 推論の候補を人がどう扱ったかの記録。文面は持たない（`homecare-document-feedback.md`） | 追記のみ（同上） |
 | `documents.correction_reason` | 訂正の理由。訂正を始めてから次の版を確定するまで持つ | 文書の行の列 |
 
 出力の記録は台帳のほかの出力と同じ `output_events` に残す。
@@ -48,7 +49,7 @@
 
 | 操作 | 関数 | 状態の変化 | 残す記録 |
 | --- | --- | --- | --- |
-| 確定 | `confirm_tx` | `draft`→`confirmed`、`correcting`→`confirmed` | 確定版1行、監査 `document.confirm` |
+| 確定 | `confirm_tx` | `draft`→`confirmed`、`correcting`→`confirmed` | 確定版1行、候補の扱い（項目ごと）、監査 `document.confirm` |
 | 訂正を始める | `start_correction_tx` | `confirmed`→`correcting` | 監査 `document.correct` |
 | 訂正をやめる | `cancel_correction_tx` | `correcting`→`confirmed` | 監査 `document.correct_cancel` |
 | 担当者を替える | `retarget_draft_tx` | 変わらない（`draft` のまま） | 監査 `document.retarget` |
@@ -57,7 +58,7 @@
 | 提供の記録 | `provide_tx` | 変わらない | 提供の記録1行、監査 `document.provided` |
 | 提供の記録の打ち消し | `reverse_provision_tx` | 変わらない | 打ち消しの行、監査 `document.provided` |
 
-どの操作も呼出し側の transaction の中で動き、在宅台帳だけに書く。ほかの DB への書込みは伴わない。ほかの DB の内容を根拠にする読み手（部屋の投稿）は、照合のときに読むだけである。監査か出力の記録を書けなければ、その操作の書込みはすべて取り消される。
+どの操作も呼出し側の transaction の中で動き、在宅台帳だけに書く。ほかの DB への書込みは伴わない。ほかの DB の内容を根拠にする読み手（部屋の投稿）は、照合のときに読むだけである。監査・候補の扱いの記録・出力の記録のどれかを書けなければ、その操作の書込みはすべて取り消される。
 
 状態を変える4つの操作と担当者の変更は文書の行の `version` を1つ進める。出力と提供の記録は進めない。
 
@@ -117,7 +118,7 @@
 - 8 は整合の確認である。束縛は下書きと同じ行にあるので、行を書き換えられる相手への備えにはならない。`rule` の値と束縛が別々に入れ替わる誤りを見つける。
 - 7 と 8 の拒否は生成をやり直すと直る（人が書いた項目は残る）。ただし 7 の符号が `drafter_unavailable`（種別の作り手が無い）のときは、生成の開始も同じ符号で拒むので、作り手が戻るまで直らない。6 の拒否も生成をやり直しても直らない。生成の開始も同じ検証で拒むからである。台帳の側（提供先との結びつき、訪問など）が用途に合うまで確定できない。
 
-通ると、確定版を1行足す。番号は文書ごとに1から増える。文書の行は `confirmed` になり、下書きと束縛と訂正の理由を持たなくなる。
+通ると、確定版を1行足し、候補を返した生成があれば候補の扱いも記録する（`homecare-document-feedback.md`）。番号は文書ごとに1から増える。文書の行は `confirmed` になり、下書きと束縛と訂正の理由を持たなくなる。
 
 確定と生成が重なったときは、確定が先に通る。文書が `confirmed` の間に届いた生成の結果は `document_not_editable` で捨てられる（B02）。その後に訂正を始めた場合の扱いは次の節に書く。
 

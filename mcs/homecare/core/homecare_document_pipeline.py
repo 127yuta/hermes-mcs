@@ -1,7 +1,8 @@
 """在宅文書の生成の流れ。根拠の固定、値の作成、下書きへの反映の3段に分ける（documents B02, #1104）。
 
 begin が台帳を読んで根拠を固定し、transaction の外で職種の作り手が値を作り、finish が束縛を点検して下書きへ
-入れる。台帳の書込みロックを持ったまま、職種の計算や推論や検査を待たない。推論の候補は応答で返すだけで保存しない。
+入れる。台帳の書込みロックを持ったまま、職種の計算や推論や検査を待たない。推論の候補は応答で返すだけで保存せず、
+終わった束縛に digest だけを残す（homecare_document_feedback）。
 規則の正本は docs/specs/homecare-document-pipeline.md（候補の検査は homecare-document-checks.md）。
 """
 import sqlite3
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field
 
 import homecare_document_checks as checks
 import homecare_document_context as context
+import homecare_document_feedback as feedback
 import homecare_documents as documents
 import homecare_links as links
 import homecare_store
@@ -331,8 +333,9 @@ def finish(db, registry, session_id, values, *, candidates=None, candidate_state
             document = documents.get(db, registry, row["document_id"], allowed=allowed, today=today)
     if refusal is not None:
         raise refusal
-    return {"document": document,
-            **_screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)}
+    screened = _screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)
+    feedback.bind_candidates(db, session_id, screened["candidates"], screened["held"])
+    return {"document": document, **screened}
 
 
 def cancel(db, session_id, *, actor, now=None):
