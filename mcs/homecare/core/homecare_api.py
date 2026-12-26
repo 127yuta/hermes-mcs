@@ -104,7 +104,7 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "inactive_recipient", "unlinked_recipient", "invalid_period",
                     "evidence_corrected", "evidence_missing", "evidence_other_patient", "evidence_outside_period",
                     "unknown_evidence_source", "unknown_actor",
-                    "link_changed", "visit_changed", "selection_changed", "session_closed", "session_expired", "invalid_generation",
+                    "link_changed", "visit_changed", "selection_changed", "adaptation_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
                     # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限、同じ端末で別の訪問を録音中。

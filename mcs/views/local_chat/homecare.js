@@ -62,6 +62,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
   already_absent: "すでに登録されている不在期間と重なっています。開始日と最終日を確認してください。",
   already_decided: "この候補はすでに採用か不採用が決まっています。読み直してください。",
+  adaptation_in_effect: "同じ範囲に適用中の表し方があります。先に停止してください。",
   no_open_absence: "終了日を移せる入院の期間が見つかりません。患者の入院の記録を確かめてください。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
   round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
