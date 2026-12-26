@@ -372,8 +372,8 @@ class Registry:
                 if module in self.modules:
                     self.document_reviews[kind] = provider
         # The reports the core prints and saves for a module (#1177). A report is offered only while its module is
-        # enabled; its name stays known, because the output history outlives that.
-        self.reports, self.report_labels = {}, {}
+        # enabled; its name and columns stay known, because the output history outlives that.
+        self.reports, self.known_reports = {}, {}
         for module in self.bundled:
             reports = getattr(module.api, "REPORTS", {})
             if not isinstance(reports, dict):
@@ -384,7 +384,7 @@ class Registry:
                 if (not isinstance(report, Report) or code not in module.outputs or len(code) > 60
                         or report.label != module.outputs[code]):
                     raise ValueError(f"{module.name} contributes a report that its outputs do not declare: {code}")
-                self.report_labels[code] = report.label
+                self.known_reports[code] = report
                 if module in self.modules:
                     self.reports[code] = report
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
@@ -434,6 +434,10 @@ class Registry:
             raise ValueError("module_disabled")
         return schema
 
+    @staticmethod
+    def _report_names(report):
+        return {"label": report.label, "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
+
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
         # Like the two report keys, present only when some module declares it: the screen then asks for the periods.
@@ -455,10 +459,11 @@ class Registry:
                 "drafters": self.drafters,
                 "outputs": self.outputs,
                 # Present only when a module contributes a report, so an installation without one reads as before.
-                **({"reports": {code: {"label": report.label, "formats": list(report.formats),
-                                       "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
+                **({"reports": {code: {**self._report_names(report), "formats": list(report.formats),
+                                       "expects_visits": report.expects_visits}
                                 for code, report in self.reports.items()}} if self.reports else {}),
-                **({"report_labels": self.report_labels} if self.report_labels else {}),
+                **({"known_reports": {code: self._report_names(report) for code, report in self.known_reports.items()}}
+                   if self.known_reports else {}),
                 **({"record_retention": retention} if retention else {}),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,

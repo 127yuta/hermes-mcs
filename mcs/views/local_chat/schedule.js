@@ -479,7 +479,8 @@ function dayOutputForm(date, selectAll = null) {
   let staff, busy = false;
   const fieldset = el("select"), encoding = el("select");
   // The visit list is the core's. A module's own reports are chosen beside it, and only where one is declared.
-  const reports = {"daily-visits": {label: "訪問一覧", formats: ["print", "csv"], fieldsets: OUTPUT_FIELDSETS}, ...hc.meta?.reports};
+  const reports = {"daily-visits": {label: "訪問一覧", formats: ["print", "csv"], fieldsets: OUTPUT_FIELDSETS,
+    expects_visits: true}, ...hc.meta?.reports};
   const contributed = Object.keys(reports).length > 1;
   const report = el("select"), own = () => !contributed || report.value === "daily-visits";
   for (const [value, {label}] of Object.entries(reports)) report.append(new Option(label, value));
@@ -515,7 +516,7 @@ function dayOutputForm(date, selectAll = null) {
     const selected = staff, scope = hc.scope, actor = hc.actor, label = scopeLabel();
     const current = () => form.isConnected && staff === selected && scope === hc.scope && actor === hc.actor;
     const visits = own(), code = visits ? "daily-visits" : report.value;
-    const body = {report: code, format, fieldset: fieldset.value, ...(visits ? {expected_visits: selected.visits} : {}),
+    const body = {report: code, format, fieldset: fieldset.value, ...(reports[code].expects_visits ? {expected_visits: selected.visits} : {}),
       scope: {date, staff_id: selected.key === "all" ? null : selected.key, ...patientFilter()}};
     busy = print.disabled = csv.disabled = report.disabled = fieldset.disabled = encoding.disabled = true;
     message.textContent = format === "print" ? "印刷用の一覧を準備しています…" : "CSVを準備しています…";

@@ -5,6 +5,7 @@ namespaced declarations, the migrations apply and are tracked per module, a clin
 module's visit kind never accepts the other module's qualification, and the browser's meta surface
 describes both. The dummy module is synthetic-only and never ships in ``homecare_catalog.AVAILABLE``.
 """
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -799,8 +800,9 @@ def test_a_contributed_report_refuses_what_it_cannot_check(reporting):
     with pytest.raises(ValueError, match="output_unknown"):
         _report(db, disabled, actor)
     assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
-    # The history still names what the disabled module printed.
-    assert disabled.describe()["report_labels"] == {"nursing.notes": "合成の一覧"}
+    # The history still names what the disabled module printed, and the columns it held.
+    assert disabled.describe()["known_reports"] == {"nursing.notes": {
+        "label": "合成の一覧", "fieldsets": {"standard": ["患者", "メモ"], "nursing_detail": ["患者", "メモ", "電話"]}}}
     assert "reports" not in disabled.describe()
 
 
@@ -820,9 +822,11 @@ def test_a_report_whose_rows_do_not_match_its_columns_is_neither_given_nor_recor
 def test_the_screen_learns_of_contributed_reports_only_when_there_are_any():
     described = homecare_modules.Registry([pharmacy_module.MODULE, reporting_nursing()]).describe()
     assert described["reports"] == {"nursing.notes": {
-        "label": "合成の一覧", "formats": ["print", "csv"],
+        "label": "合成の一覧", "formats": ["print", "csv"], "expects_visits": False,
         "fieldsets": {"standard": ["患者", "メモ"], "nursing_detail": ["患者", "メモ", "電話"]}}}
-    assert {"reports", "report_labels"}.isdisjoint(homecare_catalog.registry(["pharmacy"]).describe())
+    checked = reporting_nursing({"nursing.notes": _notes_report(expects_visits=True)})
+    assert homecare_modules.Registry([checked]).describe()["reports"]["nursing.notes"]["expects_visits"] is True
+    assert {"reports", "known_reports"}.isdisjoint(homecare_catalog.registry(["pharmacy"]).describe())
 
 
 @pytest.mark.parametrize("reports,outputs", [
@@ -923,19 +927,29 @@ def test_a_keeping_period_never_deletes_a_record(tmp_path, monkeypatch):
             return item["past"]
 
         assert past() is False
-        read, stored_value = [], homecare_settings.stored_value
+        statements, connect = [], sqlite3.connect
+
+        def traced(*args, **kwargs):
+            opened = connect(*args, **kwargs)
+            opened.set_trace_callback(statements.append)
+            return opened
+
         for version, years in enumerate((2, 1)):
             with homecare_store.transaction(db):
                 homecare_settings.update_tx(db, registry, actor, [{"key": key, "value": years, "expected_version": version}],
                                             reason="合成の変更", admin=True, resident=True)
             assert past() is True
             with monkeypatch.context() as patched:
-                patched.setattr(homecare_settings, "stored_value",
-                                lambda db, settings, name: read.append(name) or stored_value(db, settings, name))
+                patched.setattr(sqlite3, "connect", traced)  # a deletion may open its own connection
+                db.set_trace_callback(statements.append)
                 homecare_audio_retention.purge(db, registry=registry)
                 homecare_files.prune_withdrawn(db, homecare_files.root_for(db))
                 homecare_write_requests.prune(db)
+                db.set_trace_callback(None)
             assert db.execute("SELECT count(*) FROM nursing_case_notes").fetchone()[0] == 1
-        assert "core.security.output_retention_days" in read and key not in read
+        # Whatever function reads a setting, SQLite sees the statement: each names one key, and never the period's.
+        read = [statement for statement in statements if "homecare_settings" in statement]
+        assert any("'core.security.output_retention_days'" in statement for statement in read)
+        assert all("WHERE key='" in statement and key not in statement for statement in read)
     finally:
         db.close()

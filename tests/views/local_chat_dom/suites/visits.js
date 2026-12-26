@@ -464,14 +464,15 @@ async function checkContributedReports() {
   const labels = output => output.box.querySelectorAll("label").map(node => content(node));
   try {
     home.scope = "all";
-    const {reports, report_labels, ...plain} = home.meta;
+    const {reports, known_reports, ...plain} = home.meta;
     home.meta = plain;
     const before = sandbox.dayOutputForm("2026-12-04");
     assert.ok(!labels(before).some(label => label.startsWith("帳票")), "no choice without a contributed report");
     assert.match(content(before.box.querySelector("summary")), /^訪問一覧の印刷・CSV$/);
 
     home.meta = {...plain, reports: {"nursing.notes": {label: "合成の一覧", formats: ["csv"],
-      fieldsets: {standard: ["患者", "メモ"], nursing_detail: ["患者", "電話"]}}}};
+      fieldsets: {standard: ["患者", "メモ"], nursing_detail: ["患者", "電話"]}, expects_visits: false},
+      "nursing.visits": {label: "合成の訪問", formats: ["csv"], fieldsets: {standard: ["患者"]}, expects_visits: true}}};
     sandbox.hcPost = async (op, body) => {sent.push(JSON.parse(JSON.stringify(body))); return {};};
     sandbox.hcOutput = async body => {sent.push(JSON.parse(JSON.stringify(body))); return {blob: "csv", disposition: ""};};
     sandbox.printSheet = (...args) => sheets.push(args);
@@ -497,6 +498,12 @@ async function checkContributedReports() {
     assert.deepEqual(body, {report: "nursing.notes", format: "csv", fieldset: "nursing_detail",
       scope: {date: "2026-12-04", staff_id: 2}});
     assert.equal(files[0][1], "nursing.notes-2026-12-04.csv");
+
+    choice.value = "nursing.visits";
+    choice.onchange();
+    await csv.onclick();
+    assert.equal(sent[2].report, "nursing.visits");
+    assert.deepEqual(sent[2].expected_visits, [{visit_id: 12, version: 4}], "a report over the shown visits checks them");
     output.box.remove();
   } finally {
     const {meta, scope, ...functions} = saved;
