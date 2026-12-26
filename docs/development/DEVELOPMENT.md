@@ -1682,6 +1682,10 @@ TERM・INT・HUP で止められても一時HOMEを削除します。
 秒精度に丸まり、provider_settings・update 系のテストが100件規模で偽の失敗を出します（2026-12-18に実測）。
 高速化のために場所を変えるなら APFS を使い、そうでなければ既定の場所のままにします。
 
+単発の合成ベンチマークは`scripts/run_tests.sh --synthetic-benchmark /絶対パス/bench.py`で実行します。
+一時DBや中間ファイルは、実行ごとに削除される作業ディレクトリか`TMPDIR`に置き、必要な測定結果だけを外に保存します。
+このモードでは pytest の通信・プロセス制限が働きません。外部接続をスタブ化したスクリプトだけに使い、pytest は通常の経路で実行します。
+
 Python環境は毎回作成し、uvの依存取得キャッシュを使います。提供元設定やテスト結果、仮想環境自体は
 キャッシュしません。`enable-cache: auto`により、タグのpushなどではキャッシュ復元を避けます。
 詳細は[setup-uvの公式キャッシュ手順](https://github.com/astral-sh/setup-uv/blob/main/docs/caching.md)を参照してください。
