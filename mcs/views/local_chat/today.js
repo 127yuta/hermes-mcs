@@ -277,14 +277,26 @@ function closingFields(counts = {}) {
     .map(([name, value]) => [name, observedCount(value)]);
 }
 
+// The care ledger's contacts without a reply, by who follows up. A ledger that could not be read is not zero.
+function closingContacts({total, by_staff}) {
+  const staff = by_staff.map(row => `${staffLabel(row.staff_id)} ${observedCount(row.count)}`);
+  const rest = total - by_staff.reduce((sum, row) => sum + row.count, 0);
+  if (rest > 0) staff.push(`ほか ${observedCount(rest)}`);
+  return observedCount(total) + (staff.length ? `（${staff.join("、")}）` : "");
+}
+
 async function submitClosing(button, status) {
   const approve = ({payload, closing}) => {
     if (!payload.close_date || !payload.input_hash || closing?.input_hash !== payload.input_hash
         || !Number.isInteger(closing.uncounted_count)) throw new Error("bad_preview");
+    const {contacts} = closing;
     const scope = Array.isArray(payload.project_ids) ? `閲覧を許可された${payload.project_ids.length}室` : "閲覧を許可された全ルーム";
     return reviewAction({title: "今日を締めますか", fields: [["対象日", payload.close_date], ["対象範囲", scope],
-      ...closingFields(closing.counts), ["未集計", `${closing.uncounted_count}室`]],
-      description: "表示範囲の絞り込みは適用されません。処理時点の確認状況を記録します。未確認の投稿は翌日に引き継ぎます。対応の完了を示すものではありません。",
+      ...closingFields(closing.counts), ["未集計", `${closing.uncounted_count}室`],
+      ...(contacts ? [["返事の記録がない連絡", closingContacts(contacts)]] : [])],
+      description: "表示範囲の絞り込みは適用されません。処理時点の確認状況を記録します。未確認の投稿は翌日に引き継ぎます。" +
+        (contacts && contacts.total !== 0 ? "返事の記録がない連絡は、締めには記録せず「今日」に残ります。" : "") +
+        "対応の完了を示すものではありません。",
       accept: "今日の締めを記録"});
   };
   return recordToday({kind: "closing", lookup: closingReceipt, body: {}, button, status, approve, applied: "今日を締めました", failure: "締められませんでした"});

@@ -310,6 +310,21 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
             "scanned": scanned}
 
 
+_CONTACT_FIELDS = ("contact_id", "thread_id", "patient_id", "result", "contacted_at",
+                   "next_staff_id", "next_staff_name", "due_date", "due_time", "overdue")
+
+
+def unanswered_contacts(read) -> dict:
+    """Contacts without a recorded reply, each with who follows up. ``read`` is the caller's care-ledger reader.
+
+    ``total`` counts the rows the reader left out too; None means the ledger was not read, never zero."""
+    found = read()
+    if found["state"] != "ok":
+        return {"rows": [], "total": None}
+    rows = [{field: item[field] for field in _CONTACT_FIELDS} for item in found["items"]]
+    return {"rows": rows, "total": len(rows) + found["omitted"]}
+
+
 def rx_period_rows(latest, ok, archived, today, ahead):
     """Open period-expression signal rows as sorted ``(archived, end_date, project_id)``."""
     ends = []
