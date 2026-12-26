@@ -169,6 +169,12 @@ class Module:
     visit_limits: dict[str, CountRule] = field(default_factory=dict)
     # How long each kind of record is to be kept: "<name>.<record>" -> declaration (#1191).
     record_retention: dict[str, RecordRetention] = field(default_factory=dict)
+    # Names of the module's audit kinds: a whole kind ("<name>.<record>.<verb>" -> label), and the record a kind is
+    # about ("<name>" or "<name>.<record>" -> noun), which homecare_history joins with the common name of the verb.
+    audit_kinds: dict[str, str] = field(default_factory=dict)
+    audit_nouns: dict[str, str] = field(default_factory=dict)
+    # The module's imports use only the patient's rooms staff have confirmed, so the patient page asks for the rest.
+    room_confirmation: bool = False
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -176,7 +182,8 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention)
+                    self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
+                    self.audit_kinds, {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -309,6 +316,12 @@ class Registry:
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
         self.visit_purposes = {k: v for m in (*modules, CORE) for k, v in m.visit_purposes.items()}
+        # The audit log outlives a module's being enabled, so its names come from every shipped module.
+        self.audit_kinds = {kind: label for module in self.bundled for kind, label in module.audit_kinds.items()}
+        self.audit_nouns = {code: noun for module in self.bundled for code, noun in module.audit_nouns.items()}
+        self.dated_ops = frozenset(
+            f"{module.name}/{op}" for module in self.modules
+            for op, entry in getattr(module.api, "WRITES", {}).items() if entry.get("dated_request_key"))
         self.purpose_labels = {k: v for m in self.bundled for k, v in m.visit_purposes.items()}
         self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.

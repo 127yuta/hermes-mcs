@@ -45,7 +45,8 @@ def test_the_transcript_routes_keep_their_declarations_in_the_core_tables():
         "audio-clip": {"handler": transcript_routes.serve_clip, **read}}
     assert homecare_api.WRITES["audio.transcribe"] == {
         "handler": transcript_routes.write_transcribe, "actor": "required", "transactional": True,
-        "idempotent": False, "kind": "write", "level": "nonclinical_write"}
+        "idempotent": False, "kind": "write", "level": "nonclinical_write",
+        "dated_request_key": False}
     assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == (("visit", "visits", "visit_id", False),)
 
 
