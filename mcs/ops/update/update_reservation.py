@@ -5,7 +5,7 @@
 ``ops.update_undo``（直前の更新を戻す）も同じ理由で ``ops.update_rollback`` と分ける。残った承認を旧版が実行すると、2つ前の版まで戻るため。"""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -85,21 +85,45 @@ def launches_updater(receipt) -> bool:
         or receipt.get("cmd") in (SCHEDULE, UNDO) and receipt.get("start") == NOW
 
 
-def _recent(db, now, lookback=LOOKBACK_S):
-    """(command_id, receipt, committed_at) of care-board receipts taken in within ``lookback`` seconds, newest first."""
-    # Select ids by time (idx_receipts_processed), but read in commit order even if
-    # the clock went backwards. A legacy cancellation without a time still counts.
-    rows = db.execute("""
+@contextmanager
+def _receipt_snapshot(path, *, timeout):
+    """Keep the newest receipts and the rest of the window on one read-only snapshot."""
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)) as db:
+        if not db.in_transaction:
+            db.execute("BEGIN")
+        yield db
+
+
+def _recent_rows(db, cutoff):
+    """Read in commit order even if the clock went backwards or a legacy cancellation has no time."""
+    before = None
+    # A recent approval can answer the query without gathering the whole window.
+    # Without a caller-owned snapshot, keep the single-statement read instead.
+    if db.in_transaction:
+        for before, cid, raw, at in db.execute("""
+            SELECT rowid, command_id, receipt_json, processed_at FROM command_receipts
+            WHERE rowid > (SELECT max(rowid) - 16 FROM command_receipts)
+              AND outcome='applied' AND (processed_at >= ? OR processed_at IS NULL)
+            ORDER BY rowid DESC
+        """, (cutoff,)):
+            yield cid, raw, at
+    # Select older candidates by time (idx_receipts_processed), excluding only
+    # the part already read. No limit on the number of approvals or cancellations.
+    yield from db.execute("""
         SELECT command_id, receipt_json, processed_at FROM command_receipts
-        WHERE outcome='applied' AND rowid IN (
+        WHERE outcome='applied' AND (? IS NULL OR rowid < ?) AND rowid IN (
             SELECT rowid FROM command_receipts WHERE processed_at >= ?
             UNION ALL
             SELECT rowid FROM command_receipts WHERE processed_at IS NULL
         )
         ORDER BY rowid DESC
-    """, (now - lookback,))
-    for cid, raw, at in rows:
-        if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
+    """, (before, before, cutoff))
+
+
+def _recent(db, now, lookback=LOOKBACK_S):
+    """(command_id, receipt, committed_at) of care-board receipts taken in within ``lookback`` seconds, newest first."""
+    for cid, raw, at in _recent_rows(db, now - lookback):
+        if not isinstance(raw, str) or (SCHEDULE not in raw and CANCEL not in raw and UNDO not in raw):
             continue
         receipt = read_scheduled_receipt(raw, cid)
         if receipt is not None and receipt.get("cmd") in (SCHEDULE, CANCEL, UNDO) and receipt_error(receipt, at) is None:
@@ -144,7 +168,7 @@ def read(path, state, *, now=None, lookback=LOOKBACK_S) -> dict | None:
     """``latest`` from the ledger file over a read-only connection. Raises sqlite3.Error when unreadable.
 
     Only telling how an approval ended needs a longer ``lookback``; nothing that old can still run."""
-    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+    with _receipt_snapshot(path, timeout=2) as db:
         return latest(db, state, now=now, lookback=lookback)
 
 
@@ -211,14 +235,14 @@ def refusal(db, req, state, *, now=None) -> str | None:
 def cancelled(path, command_id, *, now=None) -> bool:
     """Whether a committed cancel names this approval. Raises sqlite3.Error when the ledger is unreadable."""
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
+    with _receipt_snapshot(path, timeout=30) as db:
         return any(receipt["cmd"] == CANCEL and receipt["reservation_id"] == command_id
                    for _cid, receipt, _at in _recent(db, now))
 
 
 def approved(path, command_id) -> dict:
     """The receipt an expired approval came from, however old it is. Raises sqlite3.Error when the ledger is unreadable."""
-    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
+    with _receipt_snapshot(path, timeout=30) as db:
         row = db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?", (command_id,)).fetchone()
     return (read_scheduled_receipt(row[0], command_id) if row else None) or {}
 
