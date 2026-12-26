@@ -52,9 +52,9 @@ def world(db):
     return db, actor, pid
 
 
-def _write(world, op, room=None, **body):
+def _write(world, op, room=None, *, allowed=None, **body):
     db, actor, _ = world
-    return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=None, mcs_patients=list,
+    return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=allowed, mcs_patients=list,
                               room_posts=lambda *a: {"state": "ok", "posts": []}, care_events=room)
 
 
@@ -301,6 +301,25 @@ def test_a_move_without_a_recorded_stay_or_on_its_first_day_offers_nothing(world
 def test_an_unread_room_is_counted_and_a_missing_reader_is_not_a_zero(world):
     assert _generate(world, state="partial")[0] == {"made": 0, "examined": 1, "missing": 1}
     assert _write(world, "visit-suggestions.generate", upto_day=UPTO)["absences"] is None
+
+
+@pytest.mark.parametrize("unlinked", [False, True])
+def test_a_restricted_launch_reads_the_posts_outside_the_write_and_checks_the_scope_again(world, unlinked):
+    db, actor, pid = world
+    room, read, locked = Room(_post(1, _event("本人は本日入院しました。"))), Room.read, []
+
+    def reading(*args):
+        locked.append(db.in_transaction)
+        found = read(room, *args)
+        if unlinked:
+            homecare_links.unlink(db, pid, ROOM, actor=actor)
+        return found
+
+    room.read = reading
+    counts = _write(world, "visit-suggestions.generate", room, allowed={ROOM}, upto_day=UPTO)["absences"]
+    assert locked == [False], "other staff can write while the posts are read"
+    assert counts == {"made": int(not unlinked), "examined": int(not unlinked), "missing": 0}
+    assert len(_items(db)) == int(not unlinked)
 
 
 def test_the_period_is_bounded_and_ends_today(world):

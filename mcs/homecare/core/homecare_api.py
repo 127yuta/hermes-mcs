@@ -2785,7 +2785,9 @@ WRITES = {
     "meeting.transfer-discharge": homecare_registry.write(_write_meeting_transfer_discharge, level="nonclinical_write"),
     "meeting.transfer-first-visit": homecare_registry.write(_write_meeting_transfer_first_visit, level="nonclinical_write"),
     "meeting.answer-document": homecare_registry.write(_write_meeting_answer_document, level="nonclinical_write", effect="output"),
-    "visit-suggestions.generate": homecare_registry.write(_write_visit_suggestions_generate, level="nonclinical_write"),
+    # The posts are read before the write transaction, which checks the scope and the ledger again.
+    "visit-suggestions.generate": homecare_registry.write(_write_visit_suggestions_generate, transactional=False,
+                                                          level="nonclinical_write"),
     "suggestion.accept": homecare_registry.write(_write_suggestion_accept, level="nonclinical_write"),
     "suggestion.reject": homecare_registry.write(_write_suggestion_reject, level="nonclinical_write"),
     "suggestion.propose": homecare_registry.write(_write_suggestion_propose, idempotent=True, level="nonclinical_write"),
