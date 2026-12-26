@@ -568,7 +568,7 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
       button.dataset.key = item.key;
       button.setAttribute("aria-pressed", String(selected === item.key));
       button.append(el("b", placeName(item, index)), el("span", [item.facility ? item.people + "人" : "",
-        item.next_time, item.visits + "件", item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
+        item.next_time, item.visits + "件" + (item.joined ? `（同行${item.joined}件）` : ""), item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
         el("small", PLACE_STATE[item.status], item.position ? "confirmed" : "pending"));
       list.append(button); count++;
     }

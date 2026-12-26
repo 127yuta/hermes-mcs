@@ -47,12 +47,23 @@ function commitmentTimes(item) {
   });
   return `${meeting ? "会議" : "職員の予定"} ${times.join("、")}`;
 }
+// A finding about someone who goes along names them: the visits below carry only their own staff member.
+function checkCompanion({detail, visits}, data) {
+  const id = detail.staff_id;
+  return id && visits.some(key => data.visits[key].staff_id !== id) ? staffLabel(id) : "";
+}
 function checkExplanation(item, data) {
   const d = item.detail;
   switch (item.rule) {
-    case "staff_time_overlap": return "同じ担当者の訪問時間が重なっています。";
+    case "staff_time_overlap": {
+      const who = checkCompanion(item, data);
+      return who ? `${who}の訪問時間が、同行を含めて重なっています。` : "同じ担当者の訪問時間が重なっています。";
+    }
     case "staff_meeting_overlap":
-    case "staff_event_overlap": return commitmentTimes(item);
+    case "staff_event_overlap": {
+      const who = checkCompanion(item, data);
+      return (who ? `同行 ${who}　` : "") + commitmentTimes(item);
+    }
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
     case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
     case "workflow_overdue":

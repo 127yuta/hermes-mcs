@@ -1928,6 +1928,29 @@
    "needs_at_load": {}
   },
   {
+   "name": "visit_companions.js",
+   "provides": [
+    "COMPANION_BUSY",
+    "COMPANION_SAME",
+    "companionIds",
+    "companionText",
+    "validCompanions",
+    "visitCompanionEditor",
+    "visitGridRows",
+    "visitIncludes"
+   ],
+   "needs": {
+    "record_forms.js": [
+     "field",
+     "staffLabel"
+    ],
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_visits.js",
    "provides": [
     "carryoverActions",
@@ -1993,6 +2016,11 @@
     ],
     "month_calendar.js": [
      "patientCalendar"
+    ],
+    "visit_companions.js": [
+     "companionIds",
+     "companionText",
+     "visitCompanionEditor"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -2093,6 +2121,10 @@
     ],
     "state_actions.js": [
      "canChange"
+    ],
+    "visit_companions.js": [
+     "COMPANION_BUSY",
+     "companionIds"
     ],
     "patient_visits.js": [
      "visitPurposeText"
@@ -2647,6 +2679,7 @@
    "name": "schedule_checks.js",
    "provides": [
     "CHECK_RULES",
+    "checkCompanion",
     "checkExplanation",
     "checkFinding",
     "checkLabel",
@@ -3599,6 +3632,9 @@
      "staffLabel",
      "staffOptionLabel"
     ],
+    "visit_companions.js": [
+     "companionIds"
+    ],
     "homecare.js": [
      "careScopeGuard",
      "dayLabel",
@@ -3746,6 +3782,14 @@
     ],
     "state_actions.js": [
      "canChange"
+    ],
+    "visit_companions.js": [
+     "COMPANION_BUSY",
+     "companionIds",
+     "companionText",
+     "validCompanions",
+     "visitGridRows",
+     "visitIncludes"
     ],
     "visit_run.js": [
      "visitRunButton"

@@ -40,6 +40,7 @@ function scheduleDayRows(rows, type, date) {
     if (row.staff_id != null && !id(row.staff_id)) return null;
     if ((type === "visit" || type === "meeting") && !id(row.patient_id)) return null;
     if ((type === "visit" || type === "round") && !Object.hasOwn(VISIT_STATUS, row.status)) return null;
+    if (type === "visit" && !validCompanions(row)) return null;
     if (type === "round" && !scheduleDayRows(row.visits, "visit", null)) return null;
     if (type === "meeting" && (!Array.isArray(row.staff_ids) || !row.staff_ids.every(id))) return null;
     if (type === "event" && !id(row.staff_id)) return null;
@@ -453,6 +454,7 @@ function visitCard(visit) {
   appendConfirmedTime(top, visit);
   const plan = el("span", null, "visit-top visit-plan", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${scheduledStaffName(visit)}`, "visit-line"));
+  if (companionText(visit)) plan.append(el("span", companionText(visit), "visit-line"));
   if (visit.planned_minutes) plan.append(el("span", `予定の所要時間 ${visit.planned_minutes}分`, "visit-line"));
   const actual = visitActualText(visit);
   if (actual) plan.append(el("span", actual, "visit-line visit-actual-time"));
@@ -752,6 +754,7 @@ function roundCard(round, date = round.round_date) {
     if (difference && visit.status === "planned") mismatched = true;
     const name = named(visit), where = [roundMemberLabel(visit, name), difference].filter(Boolean);
     const person = el("span", null, "round-person", el("b", name), el("small", where.join("・")));
+    if (companionText(visit)) person.append(el("small", companionText(visit)));
     appendVisitProgress(person, visit);
     appendConfirmedTime(person, visit);
     const actual = visitActualText(visit);
@@ -1024,6 +1027,11 @@ function moveEditor(visit) {
   const clearSlots = visitSlotPicker(visit, box, date, time, staff, feedback, resetContact);
   return {box, clearSlots, feedback, collect() {
     const values = moveValues(box);
+    if (companionIds(visit).includes(values.staff_id)) {
+      feedback.textContent = COMPANION_BUSY;
+      feedback.focus();
+      return null;
+    }
     const confirmed = box.querySelector('[name="time_confirmed"]').checked;
     if (confirmed || visit.time_confirmed) values.time_confirmed = confirmed;
     if (!sameMove(values, visit) || confirmed !== Boolean(visit.time_confirmed)) {
@@ -1038,6 +1046,7 @@ function moveEditor(visit) {
 
 async function visitPreview(visit, patientId, values) {
   const target = visit ? {id: visit.visit_id} : {patient: patientId};
+  if (Object.hasOwn(values, "companions")) target.companions = companionIds(values).join() || "none";
   if (Object.hasOwn(values, "planned_minutes")) target.planned_minutes = values.planned_minutes ?? "none";
   if (visit && visit.status !== "planned" && (values.status === "planned" || values.status === "done")) target.as_planned = "1";
   const result = await api("hc/visit-move-preview", {...target,
@@ -1136,7 +1145,8 @@ async function changeVisit(visit, button, status, reload) {
   } catch (error) {
     if (!onDay()) return;
     locked = error.code === "outcome_unknown" || error.code === "version_conflict";
-    const message = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" : error.message;
+    const message = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" :
+      error.fields?.includes("companions") ? COMPANION_BUSY : error.message;
     if (!button.isConnected) {
       showNotice(message, "warn", {label: "予定を読み直す", current: onDay, run: reload});
       return;
@@ -1242,8 +1252,9 @@ function revealTimeCell(button, block = "nearest") {
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
   const entries = [
-    ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id, gridTime: gridVisitTime(v), label: visitIdentity(v),
-      gridState: [VISIT_STATUS[v.status] || v.status, visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
+    ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id + (v.joined ? ":" + v.staff_id : ""),
+      gridTime: gridVisitTime(v), label: visitIdentity(v),
+      gridState: [v.joined && "同行", VISIT_STATUS[v.status] || v.status, visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, gridKey: "event:" + e.event_id, card: cards.get(e), label: e.title})),
@@ -1626,7 +1637,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   if (data.events === null) failures.push("職員の予定を読み込めませんでした。");
   if (roundsFailed) failures.push("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。");
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
-  const booked = new Map([...data.items, ...(roundsData?.items || []), ...events]
+  const booked = new Map([...visitGridRows(data.items, data.items, "all"), ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
   // Keep the roster in the same order on every date. Archived staff only appear on their own records.
   const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
@@ -1640,7 +1651,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     const {source, next, allStaff} = visitTarget;
     const visit = next && (["saved", "checks", "progress"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
     // Closing a visit is no request to see another list, so a row that is gone leaves the filter alone.
-    if (who !== "all" && (visit || source !== "progress")) who = visit && !allStaff ? (visit.staff_id ?? "none") : "all";
+    if (who !== "all" && (visit || source !== "progress")) {
+      who = !visit || allStaff ? "all" : visitIncludes(visit, who) ? who : visit.staff_id ?? "none";
+    }
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
       focusScheduleEntry(entriesBox, row, targetLabel);
@@ -1725,12 +1738,15 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     }
     drawMeetingTotals();
   };
-  const shownVisits = () => data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
+  const shownVisits = () => data.items.filter(visit => who === "all" || visitIncludes(visit, who));
   const drawEntries = () => {
     const shown = shownVisits();
+    // A joint visit counts once, for its own staff member. A companion's list shows it beside their count.
+    const own = shown.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
+    const joined = shown.filter(visit => !own.includes(visit) && visit.status !== "cancelled").length;
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
     for (const status of Object.keys(VISIT_STATUS)) {
-      const count = shown.filter(visit => visit.status === status).length;
+      const count = own.filter(visit => visit.status === status).length;
       const label = `${VISIT_STATUS[status]} ${count}`;
       if (count && status === "planned") {
         const jump = el("button", label, "day-jump day-planned-jump", {type: "button",
@@ -1739,6 +1755,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
         counts.append(jump);
       } else if (count || status !== "cancelled") counts.append(chip(label, status));
     }
+    if (joined) counts.append(chip(`同行 ${joined}`));
     counts.append(meetingCount);
     const rounds = roundsData?.items?.filter(round => who === "all" || ((round.staff_id ?? "none") === who &&
       round.visits?.every(visit => (visit.staff_id ?? "none") === who))) || [];
@@ -1749,7 +1766,8 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     const byId = new Map(shown.map(visit => [visit.visit_id, visit]));
     placed = [
       ...rounds.map(round => ({time: round.start_time, source: round, card: roundCard({...round, visits: round.visits.map(visit =>
-        ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks, progress: byId.get(visit.visit_id)?.progress}))}, date)})),
+        ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks, progress: byId.get(visit.visit_id)?.progress,
+          companions: byId.get(visit.visit_id)?.companions}))}, date)})),
       ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial)})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, source: event,
         card: eventCard(event, date, event === searchedEvent)})),
@@ -1758,7 +1776,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     const cards = placed.map(entry => entry.card);
     const work = visitWork()?.summary(shown);
     if (work) cards.unshift(work);
-    gridRows = [separate, rounds, shownEvents];
+    gridRows = [visitGridRows(shown, separate, who), rounds, shownEvents];
     const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
     entriesBox.replaceChildren(...split, ...cards);
     drawMeetingTotals();
