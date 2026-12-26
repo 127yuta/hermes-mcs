@@ -55,9 +55,27 @@ def test_identical_members_mark_both_preparations_without_changing_mix_text():
     for bucket in ("groups", "mixes"):
         assert result["marks"][bucket][0]["state"] == "uncertain"
     assert result["differences"][-1] == "今回の混合1　1行目 合成甲＋2行目 合成甲"
+    for side in ("previous", "current"):
+        for bucket, instruction in (("groups", pack), ("mixes", mix)):
+            result = copying.compare_details([a, a], [a, a], **{f"{side}_{bucket}": [instruction]})
+            assert result["marks"][bucket][0]["state"] == "uncertain"
+            assert ("対応未確定" in result["differences"][0]) == (bucket == "groups")
 
 
 def test_review_digest_excludes_display_marks():
     selection = {"previous": None, "state": "none", "differences": [], "unchosen": []}
     digest = rx._review_digest(None, None, {}, [], {}, selection)
     assert rx._review_digest(None, None, {}, [], {}, dict(selection, marks={"lines": []})) == digest
+
+
+def test_unpaired_lines_without_preparations_skip_twin_checks(monkeypatch):
+    a, b = _line("合成甲"), _line("仮想乙")
+
+    def unexpected_comparison(line, field):
+        raise AssertionError(f"対応する明細がないのに {field} を比較しました")
+
+    monkeypatch.setattr(copying, "_compared", unexpected_comparison)
+    marks = copying.compare_details([a, dict(a)], [b, dict(b)])["marks"]
+    assert [row["state"] for row in marks["lines"]] == ["added", "added"]
+    assert [row["state"] for row in marks["missing"]] == ["missing", "missing"]
+    assert marks["groups"] == marks["mixes"] == []
