@@ -937,6 +937,8 @@ function noticesCard({highCount, toQueue, signal, read}) {
   card.highCount = highCount;
   card.toQueue = toQueue;
   card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
+  // A record made elsewhere on this screen. One being saved here reads the list again by itself.
+  Object.assign(card, {readName: "台帳のお知らせ", reread: () => card.saving || loadNotices(card, {from: card})});
   card.loaded = loadNotices(card, {read, screenSignal: signal});
   return card;
 }
@@ -1068,7 +1070,8 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
   }
   // Switching back to a previous operator still needs a fresh request.
   line.refreshActor = () => read();
-  return {line, read: () => read(readHeader), reread: () => read(api, true)};
+  line.reread = () => read(api, true);
+  return {line, read: () => read(readHeader), reread: line.reread};
 }
 
 // ---------- The board under that line: today's visits, the work left, and what is finished ----------
@@ -1318,7 +1321,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
     host.prepend(visits.line, board.box);
-    if (contactsEnabled()) host.prepend(visitContactPanel(signal, header.read, visits.reread));
+    if (contactsEnabled()) host.prepend(visitContactPanel(signal, header.read));
   }
   host.prepend(staleBand());
   hcMain(host);

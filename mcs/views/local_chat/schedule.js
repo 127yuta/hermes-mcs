@@ -835,7 +835,7 @@ function roundCard(round, date = round.round_date) {
   // The round changes its planned visits together, so its buttons follow the visits' table.
   actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? complete : null,
     canChange("core.visit", "planned", "cancelled") ? cancel : null), kept, edit, roundAdder(round, send));
-  if (contact) box.append(contact.button, contact.area);
+  if (contact) box.append(el("div", null, "round-contact", contact.button, contact.area));
   box.append(actions.box);
   return box;
 }

@@ -288,18 +288,18 @@ const visitContactRows = (visit, data) => data.items.flatMap(item => item.rows)
   .filter(row => row.about && row.visit_id === visit.visit_id).sort((a, b) => b.contact_id - a.contact_id);
 
 // One planned visit, or every planned visit of a round. ``fixed`` keeps the date, for a visit already under way.
-// Null when there is nothing to record or to show.
+// Null when there is nothing to record or to show. A round's records are read on each resident's own visit.
 function visitContactAdder({visit = null, round = null}, {label = "連絡を記録", fixed = false, onSaved = null, current, saved = () => {}}) {
   const target = visit || round.visits.find(row => row.status === "planned");
   if (!contactsEnabled() || !target || target.kind?.includes(".task.")) return null;
   const writable = target.status === "planned" && canWriteNonclinical();
-  if (!writable && !target.contact?.recorded) return null;
+  if (!writable && (round || !target.contact?.recorded)) return null;
   const add = contactReader(writable ? label : "連絡の記録を見る", async reload => {
     const [data, read] = await Promise.all([readContacts(target.patient_id),
       visit && api("hc/visits", {patient: visit.patient_id, visit: visit.visit_id})]);
     const row = visit && read?.items?.find(item => item.visit_id === visit.visit_id);
     if (visit && !row || fixed && row.version !== visit.version) throw new Error(HC_ERRORS.version_conflict);
-    if (writable && (round || row.status === "planned")) {
+    if (round || writable && row.status === "planned") {
       return visitContactForm({visit: row && {...row, patient_name: visit.patient_name}, round}, data, {fixed, onSaved, reload, current});
     }
     const rows = visitContactRows(row, data);
@@ -310,8 +310,15 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
   return add;
 }
 
+// 「今日」 shows one visit's contact in several lists: saved in one of them, it is read again in all of them.
+// A list with an unsaved form keeps it and says that it is not the latest.
+function rereadVisitContacts() {
+  const lists = hc.page?.querySelectorAll(".contact-followups, .hc-notices, .today-visit-line") || [];
+  return Promise.all([...lists].map(box => preserveEditors(box, box.reread, box.readName) || box.reread()));
+}
+
 // 「今日」: today's and tomorrow's visits whose contact is not settled, one line for a round. Hidden while there is none.
-function visitContactPanel(screenSignal, read, changed) {
+function visitContactPanel(screenSignal, read) {
   const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
   const entry = rows => {
     const [visit] = rows, round = rows.length > 1, when = `${dayLabel(visit.visit_date)} ${visit.start_time || "時刻未定"}`;
@@ -325,15 +332,15 @@ function visitContactPanel(screenSignal, read, changed) {
       el("p", `${when}　${kindLabel(visit.kind)}　担当 ${visit.staff_name || "未定"}`),
       visit.contact.contacted_at && !round ? el("p", `前回　${visit.contact.result_label}　${contactWhen(visit.contact)}　${visit.contact.recipient_name}`, "hc-quiet") : null));
     const add = round ? null : visitContactAdder({visit: {...visit, status: "planned"}}, {current: () => line.isConnected,
-      saved: () => Promise.all([load(), changed()])});
+      saved: rereadVisitContacts});
     if (add) line.append(el("div", null, "notice-actions", add.button), add.area);
     Object.assign(line, {threadId: visit.visit_id, resume: add?.button || open});
     return line;
   };
-  async function load() {
+  async function load(from = read) {
     const {signal, current} = reads.begin();
     try {
-      const data = await read("hc/visit-contacts", {}, {signal});
+      const data = await from("hc/visit-contacts", {}, {signal});
       if (!current()) return;
       if (!Array.isArray(data?.items)) throw new Error("訪問前の連絡を確認できませんでした。");
       const groups = new Map();
@@ -351,6 +358,8 @@ function visitContactPanel(screenSignal, read, changed) {
       box.hidden = false;
     }
   }
+  // Never joins a read begun before the save.
+  Object.assign(box, {readName: "訪問前の連絡", reread: () => load(api)});
   void load();
   return box;
 }
@@ -360,10 +369,11 @@ function noticeContact(line, info, actions, row, patient) {
   const ended = row.ended_contact;
   if (ended) info.append(el("p", `前の連絡は、返事の記録がないまま終わっています（${ended.result_label}　${contactWhen(ended)}　${ended.recipient_name}）`, "hc-quiet"));
   if (!contactsEnabled() || !canWriteNonclinical() || !row.patient_id) return;
-  const place = {current: () => line.isConnected, saved: () => hc.page?.querySelector(".contact-replies")?.reread()};
+  const current = () => line.isConnected;
   const add = row.rule === "core.visit_contact" ?
-    visitContactAdder({visit: {visit_id: row.visit_id, patient_id: row.patient_id, patient_name: row.patient, status: "planned"}}, {label: "連絡を記録", ...place}) :
-    contactAdder("連絡する", {patient_id: row.patient_id, name: row.patient}, {notice: row, ...place});
+    visitContactAdder({visit: {visit_id: row.visit_id, patient_id: row.patient_id, patient_name: row.patient, status: "planned"}}, {label: "連絡を記録", current, saved: rereadVisitContacts}) :
+    contactAdder("連絡する", {patient_id: row.patient_id, name: row.patient}, {notice: row, current,
+      saved: () => hc.page?.querySelector(".contact-replies")?.reread()});
   add.button.classList.add("notice-action");
   add.button.setAttribute("aria-label", `${add.button.textContent}　${patient}`);
   actions.append(add.button);
@@ -395,19 +405,19 @@ function contactFollowups(screenSignal, read = api) {
       line.append(el("div", null, "notice-actions", day));
       Object.assign(line, {threadId: row.thread_id, resume: day});
     } else if (canWriteNonclinical()) {
-      const place = {current: () => line.isConnected, saved: load};
-      const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", ...place}) :
-        contactAdder("続きを記録", patient, {threadId: row.thread_id, ...place});
+      const current = () => line.isConnected;
+      const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
+        contactAdder("続きを記録", patient, {threadId: row.thread_id, current, saved: box.reread});
       add.button.setAttribute("aria-label", `続きを記録　${name}`);
       line.append(el("div", null, "notice-actions", add.button), add.area);
       Object.assign(line, {threadId: row.thread_id, resume: add.button});
     }
     return line;
   };
-  async function load() {
+  async function load(from = read) {
     const {signal, current} = reads.begin();
     try {
-      const data = await read("hc/contact-followups", {}, {signal});
+      const data = await from("hc/contact-followups", {}, {signal});
       if (!current()) return;
       if (!Array.isArray(data?.items)) throw new Error("連絡の記録を確認できませんでした。");
       const rows = scopedRows(data.items, "patient");
@@ -423,7 +433,7 @@ function contactFollowups(screenSignal, read = api) {
       box.hidden = false;
     }
   }
-  box.reread = load;
+  Object.assign(box, {readName: "連絡の返事待ち", reread: () => load(api)});
   void load();
   return box;
 }

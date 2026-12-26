@@ -1,6 +1,6 @@
 "use strict";
 // 連絡の記録と文面（#655）、訪問前の連絡（#1205）。
-const vm = require("node:vm"), assert = require("node:assert/strict");
+const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, document, sandbox, content, button, settle} = require("../runtime");
 const {collected} = require("../registry");
 
@@ -250,12 +250,16 @@ function checkVisitWords({hc}) {
   assert.equal(word({status: "done"}), "");
   hc.readOnly = true;
   assert.equal(sandbox.visitContactAdder({visit: VISIT}, {current: () => true}), null, "nothing to press without a right to write");
+  const recorded = {...VISIT, contact: {state: "confirmed", recorded: true}};
+  assert.equal(sandbox.visitContactAdder({visit: recorded}, {current: () => true}).button.textContent, "連絡の記録を見る");
+  assert.equal(sandbox.visitContactAdder({round: {round_id: 8, visits: [recorded]}}, {current: () => true}), null,
+    "a round's records are read on each resident's visit");
 }
 
 async function checkVisitPanel({host}) {
   const read = async () => ({items: [VISIT, {...VISIT, visit_id: 32, round_id: 8, facility_name: "合成施設"},
     {...VISIT, visit_id: 33, round_id: 8, facility_name: "合成施設"}]});
-  const box = sandbox.visitContactPanel(null, read, () => {});
+  const box = sandbox.visitContactPanel(null, read);
   host.append(box);
   assert.equal(box.hidden, true);
   await settle();
@@ -263,6 +267,95 @@ async function checkVisitPanel({host}) {
   assert.equal(box.querySelectorAll(".notice-row").length, 2, "one line for a round");
   assert.match(content(box), /合成施設　巡回 2人/);
   assert.match(content(box), /連絡の記録なし/);
+}
+
+// A lost answer leaves nothing to press but reading again: the same call is not recorded twice from one form.
+async function checkVisitLostAnswer({host, posts}) {
+  let saves = 0;
+  sandbox.hcPost = async (op, body) => {
+    posts.push([op, body]);
+    throw Object.assign(new Error("保存結果を確認できませんでした。"), {code: "outcome_unknown", fields: []});
+  };
+  const {add, form} = await openVisitForm(host, {visit: VISIT}, {saved: () => {saves += 1;}});
+  await button(form, "不在").onclick();
+  await button(form, "不在").onclick();
+  await settle();
+  assert.equal(posts.length, 1);
+  await button(form, "画面を読み直す").onclick();
+  await settle();
+  assert.deepEqual([add.area.querySelector("form"), saves], [null, 1], "the next form starts from the visit read again");
+}
+
+// One visit is in the notices, the open visits and the matters without a reply: saved in one, all are read again.
+async function checkVisitEverywhere({hc, host}) {
+  let settled = false, visitReads = 0;
+  const read = sandbox.api, post = sandbox.hcPost;
+  const notice = {notice_id: "core:core.visit_contact:visit:31", rule: "core.visit_contact", label: "訪問前の連絡の確定が記録されていない",
+    priority: "normal", patient_id: 3, patient: "合成 花子", visit_id: 31, due: "2026-12-22"};
+  sandbox.api = async (kind, ...rest) => kind === "hc/notices" ? {items: settled ? [] : [notice], acked_items: []} :
+    kind === "hc/visit-contacts" ? {items: settled ? [] : [VISIT]} :
+      kind === "hc/contact-followups" ? {items: settled ? [] : [row], omitted: 0} : read(kind, ...rest);
+  sandbox.hcPost = async (...args) => {const answer = await post(...args); settled = true; return answer;};
+  const line = Object.assign(new Element("section"), {className: "today-visit-line", reread: () => {visitReads += 1;}});
+  const open = async () => {
+    settled = false;
+    const cards = [sandbox.noticesCard({signal: null, read: sandbox.api}), sandbox.visitContactPanel(null, sandbox.api),
+      sandbox.contactFollowups(null)];
+    host.replaceChildren(line, ...cards);
+    await settle();
+    return cards;
+  };
+  const confirm = async (card, label) => {
+    await button(card, label).onclick();
+    await settle();
+    const form = card.querySelector("form");
+    button(form, "連絡がついた").onclick();
+    await button(form, "この日時で確定").onclick();
+    await settle();
+  };
+  hc.page = host;
+  for (const from of [0, 1]) {
+    const cards = await open(), [notices, panel, replies] = cards;
+    assert.equal(notices.querySelectorAll(".notice-row").length, 1);
+    await confirm(cards[from], "連絡を記録");
+    assert.equal(notices.querySelectorAll(".notice-row").length, 0);
+    assert.deepEqual([panel.hidden, replies.hidden, visitReads], [true, true, from + 1]);
+  }
+  const [notices, panel, replies] = await open();
+  await button(replies, "続きを記録").onclick();
+  await settle();
+  const draft = replies.querySelector("form"), memo = input(draft, "memo");
+  memo.value = "合成の下書き";
+  vm.runInContext("trackEditor", sandbox)(draft, true, "連絡を記録");
+  try {
+    await confirm(notices, "連絡を記録");
+    assert.equal(panel.hidden, true);
+    assert.equal(replies.querySelector("form"), draft, "an unsaved form in another list is kept");
+    assert.match(content(replies), /連絡の返事待ちの再表示を保留しています/);
+  } finally {vm.runInContext("trackEditor", sandbox)(draft, false);}
+}
+
+// The mock page has no layout, so the narrow screen is held by two facts: every control of the form is in a box that
+// wraps, and where the form opens it takes the whole row instead of the time's column or a place beside the buttons.
+async function checkVisitNarrow({host}) {
+  const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "homecare.css"), "utf8");
+  const {form} = await openVisitForm(host, {visit: VISIT});
+  for (const control of form.querySelectorAll("input, select, textarea")) {
+    assert.ok(control.closest(".work-fields"), `${control.name} is in the wrapping grid`);
+  }
+  for (const label of ["連絡がついた", "不在", "留守電", "折り返し待ち", "この日時で確定", "未定のまま"]) {
+    assert.ok(button(form, label).closest(".schedule-buttons"), `${label} is in the wrapping row`);
+  }
+  assert.match(css, /\.work-fields \{[^}]*repeat\(auto-fit, minmax\(min\(100%, 12rem\), 1fr\)\)/);
+  assert.match(css, /\.schedule-buttons, \.visit-shortcuts \{[^}]*flex-wrap: wrap/);
+  const round = {round_id: 8, version: 5, round_date: "2026-12-22", start_time: "14:00", status: "planned", staff_id: 1, facility_name: "合成施設",
+    visits_digest: "合成の要約", visits: [VISIT]};
+  const card = sandbox.roundCard(round), place = button(card, "施設への連絡を記録").closest(".round-contact");
+  assert.ok(place && card.children.includes(place), "the round's contact is one item of the card's grid");
+  assert.match(css, /\.round-visits, \.round-contact, \.record-operations \{ grid-column: 1 \/ -1; min-width: 0; \}/);
+  const resident = button(card, "連絡を記録").closest("li");
+  assert.ok(resident.children.some(node => node.classList.contains("hc-adder")));
+  assert.match(css, /\.round-visits > li > \.hc-adder \{ flex: 1 1 100%; min-width: 0; \}/);
 }
 
 module.exports = [
@@ -276,4 +369,7 @@ module.exports = [
   collected("one call for a round", withContacts(checkVisitRound)),
   collected("the words of a visit's contact", withContacts(checkVisitWords)),
   collected("the visits whose contact is open", withContacts(checkVisitPanel)),
+  collected("a visit's contact whose answer was lost", withContacts(checkVisitLostAnswer)),
+  collected("a visit's contact in every list of today", withContacts(checkVisitEverywhere)),
+  collected("a visit's contact on a narrow screen", withContacts(checkVisitNarrow)),
 ];

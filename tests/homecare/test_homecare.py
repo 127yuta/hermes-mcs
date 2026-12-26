@@ -13,6 +13,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_contacts
 import homecare_devices as devices
 import homecare_facilities as facilities
 import homecare_links as links
@@ -717,6 +718,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
                     "write_level": "clinical_confirm",
+                    "contact_skip_reasons": dict(homecare_contacts.SKIP_REASONS),
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS),

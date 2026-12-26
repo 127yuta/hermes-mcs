@@ -1790,6 +1790,7 @@
     "patientContactsCard",
     "readContacts",
     "redrawContacts",
+    "rereadVisitContacts",
     "visitContactAdder",
     "visitContactForm",
     "visitContactPanel",
@@ -1815,6 +1816,7 @@
      "field",
      "formValues",
      "guardForm",
+     "preserveEditors",
      "staffLabel"
     ],
     "state_actions.js": [
