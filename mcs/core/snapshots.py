@@ -228,6 +228,8 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
             src.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
             check_deadline()
             src.backup(dst, pages=4096, progress=check_deadline, sleep=0.0)
+            # The copy is fixed. Don't pin the source WAL while building stats and indexes.
+            src.rollback()
             check_deadline()
             with dst:
                 dst.execute("INSERT OR REPLACE INTO snapshot_meta("
