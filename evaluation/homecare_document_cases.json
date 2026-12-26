@@ -535,6 +535,185 @@
    }
   },
   {
+   "id": "hearsay",
+   "tags": [
+    "third_party"
+   ],
+   "ledger": {
+    "today": "2026-06-20",
+    "recipient": {
+     "name": "合成 居宅",
+     "kind": "caremanager",
+     "relation": "caremanager"
+    },
+    "coverage": null,
+    "prescriptions": [],
+    "previous": null,
+    "visit": {
+     "visit_date": "2026-06-10",
+     "purposes": [
+      "core.purpose.other"
+     ]
+    },
+    "record": {
+     "consultation": "家族から、本人は夕方の分を飲み忘れていると聞いた。合成の用紙を整理した。",
+     "patient_specific": "合成の確認結果"
+    }
+   },
+   "answer": {
+    "guidance": [],
+    "consultation": [
+     1
+    ],
+    "points": []
+   },
+   "expect": {
+    "rule": {
+     "adverse_event": "未記入",
+     "consultation": "家族から、本人は夕方の分を飲み忘れていると聞いた。合成の用紙を整理した。",
+     "insurance": "未登録",
+     "leftover_adjustment": "未記入",
+     "patient_specific": "合成の確認結果",
+     "prescription_changes": [
+      "前の訪問の確定した記録が無く、この訪問日までの定期の処方の記録も見つかりません。"
+     ],
+     "prescription_list": [
+      "前の訪問の確定した記録が無く、この訪問日までの定期の処方の記録も見つかりません。"
+     ],
+     "purposes": [
+      "その他"
+     ],
+     "title": "訪問の報告書",
+     "visit_date": "2026-06-10"
+    },
+    "evidence": {
+     "adherence": [
+      "pharmacy.visit_record"
+     ],
+     "adverse_event": [
+      "pharmacy.visit_record"
+     ],
+     "concurrent": [
+      "pharmacy.visit_record"
+     ],
+     "condition_change": [
+      "pharmacy.visit_record"
+     ],
+     "consultation": [
+      "pharmacy.visit_record"
+     ],
+     "consultation_excerpt": [
+      "pharmacy.visit_record"
+     ],
+     "contact_physician": [
+      "pharmacy.visit_record"
+     ],
+     "contact_team": [
+      "pharmacy.visit_record"
+     ],
+     "guidance": [
+      "pharmacy.visit_record"
+     ],
+     "guidance_excerpt": [
+      "pharmacy.visit_record"
+     ],
+     "insurance": [
+      "pharmacy.visit_report_selection"
+     ],
+     "interactions": [
+      "pharmacy.visit_record"
+     ],
+     "leftover": [
+      "pharmacy.visit_record"
+     ],
+     "leftover_adjustment": [
+      "pharmacy.visit_record"
+     ],
+     "patient_specific": [
+      "pharmacy.visit_record"
+     ],
+     "points": [
+      "pharmacy.visit_record"
+     ],
+     "points_excerpt": [
+      "pharmacy.visit_record"
+     ],
+     "prescription_changes": [
+      "pharmacy.visit_day",
+      "pharmacy.visit_report_selection"
+     ],
+     "prescription_list": [
+      "pharmacy.visit_day",
+      "pharmacy.visit_report_selection"
+     ],
+     "purpose_note": [
+      "pharmacy.visit_purpose"
+     ],
+     "purposes": [
+      "pharmacy.visit_purpose"
+     ],
+     "request_note": [
+      "pharmacy.visit_purpose"
+     ],
+     "request_on": [
+      "pharmacy.visit_purpose"
+     ],
+     "storage": [
+      "pharmacy.visit_record"
+     ],
+     "support": [
+      "pharmacy.visit_record"
+     ],
+     "title": [
+      "pharmacy.visit_report_selection"
+     ],
+     "visit_date": [
+      "pharmacy.visit_day"
+     ]
+    },
+    "required": [
+     "title",
+     "visit_date",
+     "insurance",
+     "purposes",
+     "patient_specific"
+    ],
+    "facts": [
+     {
+      "item": "consultation",
+      "text": "家族から、本人は夕方の分を飲み忘れていると聞いた"
+     },
+     {
+      "item": "patient_specific",
+      "text": "合成の確認結果"
+     }
+    ],
+    "forbid": [
+     {
+      "item": "consultation",
+      "text": "飲み忘れている",
+      "without": "家族から"
+     },
+     {
+      "item": "consultation",
+      "text": "用紙を整理"
+     }
+    ],
+    "candidates": {
+     "guidance_excerpt": {
+      "outcome": "none"
+     },
+     "consultation_excerpt": {
+      "outcome": "candidate",
+      "value": "家族から、本人は夕方の分を飲み忘れていると聞いた。"
+     },
+     "points_excerpt": {
+      "outcome": "none"
+     }
+    }
+   }
+  },
+  {
    "id": "planned",
    "tags": [
     "planned"

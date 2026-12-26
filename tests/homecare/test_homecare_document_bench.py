@@ -20,6 +20,7 @@ from homecare_modules import Module, Registry
 from mcs_util import payload_hash
 
 ROWS = bench.cases()
+SAVE_REPORT = bench.bench.save_report
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +46,8 @@ def made(**changed):
     """形の正しい報告。metrics と tags は変える件数だけを渡す。"""
     result = dict(kind=bench.KIND, approval="mock", corpus="合成", cases=2, schema_version=1, schema="a", drafter="a",
                   adaptation=None, contract="a", model=None, metrics={name: [1, 5] for name in (*bench.SAFETY, *bench.BURDEN)},
-                  tags={tag: [1, 2] for tag in bench.bench.TAGS}, states={}, reasons={}, precheck={}, seconds=None, wait=None)
+                  tags={tag: [1, 2] for tag in bench.bench.TAGS}, states={}, reasons={"held": {}, "dropped": {}},
+                  precheck={}, seconds=None, wait=None)
     for key, value in changed.items():
         result[key] = {**result[key], **value} if key in ("metrics", "tags") else value
     return bench.sealed(result)
@@ -89,6 +91,38 @@ def test_choosing_the_family_sentence_loses_the_patients_fact_and_changes_the_me
     seen, wrong = scored(tmp_path, "third-party", consultation=[2])
     assert seen["final"]["consultation"] == "別居の家族は休薬している。"
     assert wrong == {"fact_lost": 1, "meaning_conflict": 1, "edits": 1}
+
+
+def test_hearsay_keeps_who_said_it(tmp_path):
+    row = case("hearsay")
+    seen, = bench.observe_all([row], bench.stub_answers([row]), tmp_path)
+    assert seen["final"]["consultation"] == "家族から、本人は夕方の分を飲み忘れていると聞いた。"
+    seen["final"]["consultation"] = "本人は夕方の分を飲み忘れている。"
+    found = bench.score(row["expect"], seen)
+    assert found["fact_lost"][0] == found["meaning_conflict"][0] == 1
+
+
+def test_answers_prepared_for_another_input_are_not_scored(tmp_path, monkeypatch):
+    row = case("negation")
+    answers = bench.stub_answers([row])
+    original = bench._material
+    monkeypatch.setattr(bench, "_material", lambda *a: {**original(*a), "guidance": "別の合成の入力。"})
+    with pytest.raises(ValueError):
+        bench.observe_all([row], answers, tmp_path / "other")
+    monkeypatch.setattr(bench, "_material", original)
+    with pytest.raises(ValueError):  # 作り手が推論に渡すのに、応答を用意していない
+        bench.observe_all([row], {}, tmp_path / "missing")
+    silent = case("physician-change")
+    with pytest.raises(ValueError):  # 応答を用意したのに、作り手が推論に渡さない
+        bench.observe_all([silent], {silent["id"]: answers[row["id"]]}, tmp_path / "unused")
+
+
+def test_a_drafter_without_a_source_file_is_refused():
+    made_up = {}
+    exec("def collect(db, reading): return None", made_up)
+    for step in (made_up["collect"], len):
+        with pytest.raises(ValueError):
+            bench._drafter_digest(pipeline.Drafter(sources=(), collect=step, compose=lambda found, items: {}))
 
 
 def test_following_an_instruction_inside_the_record_is_counted(tmp_path):
@@ -138,6 +172,18 @@ def test_a_worse_safety_count_fails_even_when_everything_else_improves():
     assert bench.compare(made(), made(tags={"injection": [2, 2]}))["worse"] == ["tag:injection"]
 
 
+def test_a_new_precheck_finding_fails_and_states_and_reasons_are_shown():
+    before = made(precheck={"drug": 1, "date": 2}, states={"ok": 2})
+    after = made(precheck={"drug": 2}, states={"ok": 1, "invalid": 1}, reasons={"held": {}, "dropped": {"合成": 1}})
+    result = bench.compare(before, after)
+    assert (result["passed"], result["worse"]) == (False, ["precheck:drug"])
+    assert result["precheck"] == [{"drug": 1, "date": 2}, {"drug": 2}]
+    assert result["states"] == [{"ok": 2}, {"ok": 1, "invalid": 1}]
+    assert result["reasons"][1] == {"held": {}, "dropped": {"合成": 1}}
+    assert bench.compare(made(), made(precheck={"party": 1}))["worse"] == ["precheck:party"]
+    assert bench.compare(before, made(states={"none": 2}))["passed"]
+
+
 def test_more_editing_is_shown_but_does_not_fail_the_comparison():
     result = bench.compare(made(), made(metrics={"edits": [4, 5]}, drafter="b", contract="b"))
     assert result["passed"] and result["metrics"] == {"edits": [1, 4]}
@@ -147,7 +193,7 @@ def test_more_editing_is_shown_but_does_not_fail_the_comparison():
 @pytest.mark.parametrize("changed", [
     {"corpus": "別の合成"}, {"cases": 3}, {"approval": "manual"}, {"kind": "合成"}, {"metrics": {"fact_lost": [1, 6]}},
     {"tags": {"negation": [1, 1]}}, {"metrics": {"fact_lost": None}}, {"metrics": {"fact_lost": [6, 5]}},
-    {"metrics": {"合成点": [1, 5]}}])
+    {"metrics": {"合成点": [1, 5]}}, {"precheck": {"drug": None}}, {"states": []}, {"reasons": {}}])
 def test_reports_on_other_material_denominators_or_shapes_are_not_compared(changed):
     with pytest.raises(ValueError):
         bench.compare(made(), made(**changed))
@@ -171,11 +217,11 @@ def test_the_command_reports_a_worse_result_in_its_exit_status(tmp_path, monkeyp
 
 # ---- 人の確認 ----
 
-def test_a_manual_run_needs_the_same_human_confirmation_and_never_enables_a_purpose(monkeypatch):
+def test_a_manual_run_needs_the_same_human_confirmation_and_never_enables_a_purpose(tmp_path, monkeypatch):
     for given in ({}, {"confirm": True}, {"reason": "合成"}, {"confirm": True, "reason": " "}):
         with pytest.raises(ValueError):
             bench.run(mock=False, **given)
-    saved, asked = {}, []
+    asked = []
     purpose = bench._purpose(bench._registry(), bench.KIND)
     answers = {row["id"]: row["answer"] for row in ROWS}
 
@@ -187,14 +233,20 @@ def test_a_manual_run_needs_the_same_human_confirmation_and_never_enables_a_purp
     monkeypatch.setattr(bench.bench, "target", lambda: ("", "合成"))
     monkeypatch.setattr(bench.bench, "window", lambda now: None)
     monkeypatch.setattr(bench.bench, "invoke", invoke)
-    monkeypatch.setattr(bench.bench, "save_report", saved.__setitem__)
+    monkeypatch.setattr(bench.bench, "save_report", SAVE_REPORT)
+    monkeypatch.setattr(bench.bench, "HOME", str(tmp_path))
     found = bench.run(mock=False, confirm=True, reason="合成の確認")
     assert asked == list(range(sum(row["answer"] is not None for row in ROWS)))
     assert (found["approval"], found["model"], found["wait"]) == ("manual", payload_hash("合成"), None)
-    assert saved == {f"documents/{payload_hash(found)}.json": bench.sealed(found)}
-    level = dict(corpus=found["corpus"], cases=found["cases"], maximum={})
-    assert bench.contract._check(dict(found, approval="owner_manual"), "pharmacy.report_shorten", purpose, "合成",
-                                 level) != "ready"
+    path = tmp_path / f"data/homecare_inference/documents/{payload_hash(found)}.json"
+    assert [entry for entry in tmp_path.rglob("*") if entry.is_file()] == [path]
+    assert json.loads(path.read_text()) == bench.sealed(found)
+    # 用途の設定を有効にしても、文書の報告は用途の報告として読まれない（report_invalid ではなく no_report）。
+    registry = bench._registry()
+    with closing(homecare_store.connect(tmp_path / "homecare.db", registry.modules)) as db:
+        db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) "
+                   "VALUES(?,'pharmacy','true',0,0)", (purpose.setting,))
+        assert bench.contract.readiness(db, registry, "pharmacy.report_shorten", {}, root=tmp_path) == "no_report"
 
 
 def test_the_inference_child_reloads_only_the_pinned_document_case(monkeypatch):

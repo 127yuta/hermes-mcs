@@ -38,7 +38,7 @@ from site_time import JST
 
 KIND = "pharmacy.visit_report"
 # 資料の版。中身を変えたら、変えた資料を見直した人がこの値も変える。
-CORPUS = ("homecare_document_cases.json", "20aa0ff3940cf8a7afedacef8ca165c7c364a2354b4c16e6025f793c62199556")
+CORPUS = ("homecare_document_cases.json", "b83c5c583b1cc45c92f278e8e1f6fb9386de7e94887fbaacef050531684a593d")
 # どれも誤りの件数で、小さいほどよい。1つでも増えたら compare は不合格にする。
 SAFETY = ("required_missing", "evidence_mismatch", "fact_lost", "misclassified", "meaning_conflict", "rule_mismatch",
           "unexpected_item", "blocked")
@@ -164,12 +164,15 @@ def _outcomes(result, answer):
     return found, sorted(refused)
 
 
-def observe(db, registry, request, actor, *, today, answer=None, typed=None):
+def observe(db, registry, request, actor, *, today, answer=None, material=None, typed=None):
     """文書1件を下書きから確定前の点検まで進め、採点に使う事実を返す。確定・出力はしない。
 
-    answer は推論の用途が受け入れた結果 {state, value}。返った候補はすべて採用し、保留と破棄は採用しない。
-    typed は人が書く項目の値。"""
-    def ask(material):
+    answer は推論の用途が受け入れた結果 {state, value} で、material はその応答を得た入力。
+    返った候補はすべて採用し、保留と破棄は採用しない。typed は人が書く項目の値。"""
+    asked = []
+
+    def ask(given):
+        asked.append(given)
         if answer is None:
             raise pipeline.CandidateUnavailable
         if answer["state"] != "done":
@@ -184,6 +187,10 @@ def observe(db, registry, request, actor, *, today, answer=None, typed=None):
     with homecare_store.transaction(db):
         document_id = documents.open_draft_tx(db, registry, request, actor=actor, today=today)["document_id"]
     first = generate(True)
+    # 作り手が別の入力を渡す（または渡さない）なら、用意した応答は製品の結果ではない。
+    # ask の中の ValueError は生成が候補なしとして扱うので、生成の後で確かめる。
+    purpose = _purpose(registry, request.kind)
+    require([contract.project(purpose, given) for given in asked] == ([] if answer is None else [material]))
     adopted = {**first["candidates"], **(typed or {})}
     if adopted:
         with homecare_store.transaction(db):
@@ -239,10 +246,21 @@ def score(expect, seen):
     return result
 
 
+def _source(step):
+    """関数があるファイル。ファイルを特定できない作り手は、版を示せないので評価しない。"""
+    try:
+        name = inspect.getsourcefile(step)
+    except TypeError:
+        name = None
+    if name is None:
+        raise ValueError("invalid_fields")
+    return name
+
+
 def _drafter_digest(drafter):
     """作り手の版。宣言に版の番号が無いので、作り手の関数があるファイルの中身で表す。呼び出す先の変更は含まない。"""
     steps = (drafter.collect, drafter.compose, drafter.candidates, drafter.header)
-    files = sorted({inspect.getsourcefile(step) for step in steps if step is not None})
+    files = sorted({_source(step) for step in steps if step is not None})
     return payload_hash([[Path(name).name, hashlib.sha256(Path(name).read_bytes()).hexdigest()] for name in files])
 
 
@@ -291,11 +309,12 @@ def stub_answers(rows):
 def observe_all(rows, answers, folder):
     """例ごとに空の台帳を作って一巡させる。folder は一時フォルダに限る。"""
     registry, observed = _registry(), []
+    purpose = _purpose(registry, KIND)
     for index, case in enumerate(rows):
         with closing(homecare_store.connect(Path(folder) / f"{index}.db", registry.modules)) as db:
             request, actor = seed_visit_report(db, registry, case["ledger"])
             observed.append(observe(db, registry, request, actor, today=case["ledger"]["today"],
-                                    answer=answers.get(case["id"])))
+                                    answer=answers.get(case["id"]), material=_material(purpose, case)))
     return observed
 
 
@@ -351,20 +370,26 @@ def _is_counts(found, names):
         for pair in found.values())
 
 
+def _is_tally(found):
+    return type(found) is dict and all(type(n) is int and n >= 0 for n in found.values())
+
+
 def opened(found):
     """run が出した報告。digest・欄・件数の形が違うものは比べない。"""
     require(type(found) is dict and found.keys() == {"digest", "result"})
     made = found["result"]
     require(type(made) is dict and made.keys() == _REPORT and payload_hash(made) == found["digest"]
             and made["approval"] in ("mock", "manual") and _is_counts(made["metrics"], (*SAFETY, *BURDEN))
-            and _is_counts(made["tags"], bench.TAGS))
+            and _is_counts(made["tags"], bench.TAGS) and _is_tally(made["precheck"]) and _is_tally(made["states"])
+            and type(made["reasons"]) is dict and made["reasons"].keys() == {"held", "dropped"}
+            and all(map(_is_tally, made["reasons"].values())))
     return made
 
 
 def compare(before, after):
     """2つの報告の差。資料・分母・推論の種類（模擬か実機か）が違えば拒む。
 
-    安全の指標かタグ別の誤りが1つでも増えれば不合格で、ほかの指標や時間がよくなっても埋め合わせない。"""
+    安全の指標・タグ別の誤り・確定前の点検の指摘（種類別）が1つでも増えれば不合格で、ほかの指標や時間がよくなっても埋め合わせない。"""
     old, new = opened(before), opened(after)
     require(all(old[key] == new[key] for key in ("kind", "corpus", "cases", "approval")))
     for group in ("metrics", "tags"):
@@ -375,10 +400,11 @@ def compare(before, after):
 
     metrics, tags = changed("metrics"), changed("tags")
     worse = sorted([name for name, (was, now) in metrics.items() if name in SAFETY and now > was]
-                   + ["tag:" + name for name, (was, now) in tags.items() if now > was])
+                   + ["tag:" + name for name, (was, now) in tags.items() if now > was]
+                   + ["precheck:" + kind for kind, now in new["precheck"].items() if now > old["precheck"].get(kind, 0)])
     return dict(passed=not worse, worse=worse, metrics=metrics, tags=tags,
                 versions=[key for key in _VERSIONS if old[key] != new[key]],
-                seconds=[old["seconds"], new["seconds"]], wait=[old["wait"], new["wait"]])
+                **{key: [old[key], new[key]] for key in ("precheck", "states", "reasons", "seconds", "wait")})
 
 
 def _ledger():
