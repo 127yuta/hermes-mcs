@@ -1063,17 +1063,18 @@ def test_nodelist_results_are_spread_before_array_methods():
         assert not lines, f"{name}: spread querySelectorAll results before array methods (lines {lines})"
 
 
-def test_browser_dom_contracts():
+@pytest.mark.parametrize("pharmacy", [False, True], ids=["core", "pharmacy"])
+def test_browser_dom_contracts(pharmacy):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    for names in (tuple(name for name in _SCRIPT_ORDER if not name.startswith("pharmacy")), _SCRIPT_ORDER):
-        run = subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                              *(str(chat.ASSETS / name) for name in names)],
-                             capture_output=True, text=True,
-                             env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
-        # The failing checks name themselves on stderr; the report carries them.
-        assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
+    names = [name for name in _SCRIPT_ORDER if pharmacy or not name.startswith("pharmacy")]
+    run = subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
+                          *(str(chat.ASSETS / name) for name in names)],
+                         capture_output=True, text=True,
+                         env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+    # The failing checks name themselves on stderr, the first one first; the report carries them.
+    assert run.returncode == 0, run.stderr[:40000] or run.stdout[-2000:]
 
 
 @pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs", "section_runtime_race.cjs", "system_news_render.cjs"])
@@ -1226,7 +1227,8 @@ def test_panel_reuses_card_views_scoped_and_readonly(snapshot, section):
     assert data["section"] == section and data["panel"]["title"]
     text = json.dumps(data, ensure_ascii=False)
     assert "非対象" not in text and "合成疾患123" not in text
-    assert all(set(item) <= {"group", "text", "quotes", "source", "message_id"} for item in data["panel"]["items"])
+    assert all(set(item) <= {"group", "text", "quotes", "source", "message_id", "posted_at_ts"}
+               for item in data["panel"]["items"])
     with pytest.raises(ValueError, match="project_not_allowed"):
         chat.response(snapshot, {1}, "panel", f"project=2&section={section}")
     assert hashlib.sha256(Path(snapshot).read_bytes()).digest() == before

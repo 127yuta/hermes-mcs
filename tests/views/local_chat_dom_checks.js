@@ -55,18 +55,23 @@ function takeOptions() {
 
 const {list, partial, selected} = takeOptions();
 const {pharmacyLoaded, storageUses} = require("./local_chat_dom/runtime");
-const {collectCheck, collectedFailures} = require("./local_chat_dom/registry");
+const {collectCheck, collectedFailures, reportFailure} = require("./local_chat_dom/registry");
 const suites = selected.map(name => ({name, checks: require(`./local_chat_dom/suites/${name}`)}));
 
 async function main() {
-  for (const {checks} of suites) {
+  for (const {name, checks} of suites) {
     for (const {id, run, collect, pharmacy} of checks) {
       if (pharmacy && !pharmacyLoaded) continue;
       if (collect) await collectCheck(id, run);
       else {
         // A synchronous check is not awaited, so it adds no turn between its neighbours.
-        const pending = run();
-        if (pending) await pending;
+        try {
+          const pending = run();
+          if (pending) await pending;
+        } catch (error) {
+          reportFailure(`${name}/${id}`, error);
+          break;
+        }
       }
     }
   }
