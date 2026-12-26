@@ -999,8 +999,10 @@ def _read_files(db, params, ctx):
 
 def _read_notices(db, params, ctx):
     today = visits.site_today()
-    return homecare_notices.listing(db, ctx.registry, today, include_acked=params.get("acked") == "1",
-                                    patients=links.in_scope_patient_ids(db, ctx.allowed))
+    listed = homecare_notices.listing(db, ctx.registry, today, include_acked=params.get("acked") == "1",
+                                      patients=links.in_scope_patient_ids(db, ctx.allowed))
+    homecare_contacts.mark_ended(db, listed["items"])
+    return listed
 
 
 def _read_patients(db, params, ctx):

@@ -683,7 +683,7 @@ function noticeRow(card, row, undo) {
   const outcome = el("div", null, "notice-outcome", {role: "status"});
   actions.append(act);
   line.append(info, actions, outcome);
-  if (!undo) noticeContact(line, actions, row, patient);
+  if (!undo) noticeContact(line, info, actions, row, patient);
   act.onclick = async () => {
     if (act.disabled || card.saving) return;
     const actor = hc.actor, scope = hc.scope;

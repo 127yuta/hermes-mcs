@@ -3,7 +3,8 @@
 行は足すだけで、誤りは打ち消しの行で直す。同じ用件の連絡は ``thread_id`` でつなぎ、打ち消していない最後の行がその用件の
 今の状態になる。不在・留守電・折り返し待ち・返事待ちの用件は、返事を記録するか、元のお知らせの条件が台帳の変更で
 消えるまで残る。日がたっただけでは閉じない。お知らせが消えて終わった用件には、消した書込みの直後に終わりの行を足す。
-同じ番号のお知らせが後で再び出ても、終わった用件は戻らない。
+同じ番号のお知らせが後で再び出ても、終わった用件は戻らず、そのお知らせに前の連絡として示す。お知らせが消えた後に人が
+続きを記録した用件は、返事を記録するまで残る。
 
 連絡を記録しても、お知らせ・照会・訪問の状態は変えない。記録と文面は事業所の中に残るだけで、どこへも送らない。
 """
@@ -51,6 +52,9 @@ REPORT = "contact-text"
 # 連絡そのものの行のうち、打ち消していないもの。
 _LIVE = ("SELECT * FROM contact_logs c WHERE c.reverses_id IS NULL AND c.settles_id IS NULL "
          "AND NOT EXISTS (SELECT 1 FROM contact_logs r WHERE r.reverses_id=c.contact_id)")
+# 用件ごとの最後の連絡。お知らせが消えて終わった後に続きの連絡がなければ ended が 1 になる。
+_LATEST = (f"SELECT l.*, EXISTS (SELECT 1 FROM contact_logs s WHERE s.thread_id=l.thread_id AND s.settles_id>=l.contact_id) "
+           f"AS ended FROM ({_LIVE}) l WHERE contact_id IN (SELECT max(contact_id) FROM ({_LIVE}) GROUP BY thread_id)")
 
 
 # ---- 相手 ----
@@ -181,6 +185,12 @@ def _insert(db, row, *, actor):
     return row
 
 
+def _end(db, last, *, actor):
+    """The row that says a matter's notice was gone after its record ``last``."""
+    _insert(db, {**{field: last[field] for field in last if field != "ended"}, "memo": "",
+                 "settles_id": last["contact_id"]}, actor=actor)
+
+
 def _last(db, thread_id):
     row = db.execute(f"SELECT * FROM ({_LIVE}) WHERE thread_id=? ORDER BY contact_id DESC LIMIT 1", (thread_id,)).fetchone()
     return None if row is None else dict(row)
@@ -210,6 +220,8 @@ def record_tx(db, registry, patient_id, values, *, actor, after=None, inquiry_id
     row = _clean(db, registry, patient_id, values, last)
     recipient = _chosen(db, patient_id, values)
     if last:
+        if row["result"] in OPEN and _settled_by_ledger(db, registry, [last], visits.site_today()):
+            _end(db, last, actor=actor)  # お知らせはもう消えている。続きの記録まで一緒に終わらせない
         row.update({field: last[field] for field in (*_SUBJECT, "thread_id")})
     return _insert(db, {**row, "patient_id": patient_id, "recipient_kind": recipient["kind"],
                         "recipient_id": recipient["id"], "recipient_name": recipient["name"],
@@ -257,14 +269,18 @@ def _settled_by_ledger(db, registry, rows, today):
 
     A notice may also stop showing because a rule only speaks for some days. So one that is missing today is asked for
     again as of the day its matter began: still there means that only time has passed. A notice that cannot be read,
-    whose module is off, whose rule was switched off or which another module's notice replaces, settles nothing."""
-    rows = [row for row in rows if row["notice_key"]]
+    whose module is off, whose rule was switched off or which another module's notice replaces, settles nothing.
+    Neither does a notice that already ended its matter once: what staff recorded after that waits for a reply."""
+    over = {row[0] for row in db.execute(
+        "SELECT thread_id FROM contact_logs WHERE settles_id IS NOT NULL AND thread_id IN (SELECT value FROM json_each(?))",
+        (json.dumps([row["thread_id"] for row in rows if row["notice_key"]]),))}
+    rows = [row for row in rows if row["notice_key"] and row["thread_id"] not in over]
     if not rows:
         return set()
 
     def keys(day):
         failed = []
-        found = homecare_notices.standing_ids(homecare_notices.compute(db, registry, day, unavailable=failed))
+        found = homecare_notices.standing_ids(db, registry, day, {row["notice_key"] for row in rows}, unavailable=failed)
         return found, {problem["module"] for problem in failed}
 
     unreadable, switched_off = set(), set()
@@ -297,9 +313,7 @@ def _waiting(db, patients):
     """The last record of each matter without a recorded reply, unless a kept row says that its notice is gone."""
     clause, args = links.patients_clause(patients, "patient_id")
     return [dict(row) for row in db.execute(
-        f"SELECT * FROM ({_LIVE}) l WHERE contact_id IN (SELECT max(contact_id) FROM ({_LIVE}) GROUP BY thread_id) "
-        "AND NOT EXISTS (SELECT 1 FROM contact_logs s WHERE s.thread_id=l.thread_id AND s.settles_id>=l.contact_id) "
-        f"AND result IN ({','.join('?' for _ in OPEN)}){clause}"
+        f"SELECT * FROM ({_LATEST}) WHERE NOT ended AND result IN ({','.join('?' for _ in OPEN)}){clause}"
         "ORDER BY due_date='',due_date,due_time='',due_time,contact_id", (*OPEN, *args))]
 
 
@@ -318,7 +332,20 @@ def settle(db, registry, *, actor, patients=None):
     with transaction(db):
         _require_write(db, actor)
         for row in ended():
-            _insert(db, {**row, "memo": "", "settles_id": row["contact_id"]}, actor=actor)
+            _end(db, row, actor=actor)
+
+
+def mark_ended(db, notices):
+    """Add ``ended_contact`` to each notice whose latest matter ended without a reply because the notice was gone
+    before. That matter does not come back with the notice, so the notice says that it is there."""
+    latest = {row["notice_key"]: row for row in db.execute(
+        f"SELECT * FROM ({_LATEST}) WHERE notice_key<>'' ORDER BY contact_id")}
+    for notice in notices:
+        last = max((latest[ident] for ident in homecare_notices.answered_ids(notice) if ident in latest),
+                   key=lambda row: row["contact_id"], default=None)
+        if last and last["ended"] and last["result"] in OPEN:
+            notice["ended_contact"] = {"recipient_name": last["recipient_name"], "contacted_at": last["contacted_at"],
+                                       "result_label": RESULTS[last["result"]]}
 
 
 # ---- 読取り ----

@@ -226,6 +226,69 @@ def test_a_matter_its_notice_ended_does_not_come_back_with_the_same_notice(world
     assert _open(db) == [more["contact_id"], again["contact_id"]]
 
 
+@pytest.mark.parametrize("replied", [False, True])
+@pytest.mark.parametrize("kept", [False, True])
+def test_what_staff_record_after_the_notice_is_gone_waits_for_a_reply(world, clock, replied, kept):
+    db, actor, patient, _outside, family = world
+    last = _record(db, actor, patient, family, notice_key=f"core:core.no_next_visit:patient:{patient}")
+    if replied:
+        last = _continue(db, actor, last, family, result="replied")
+    if kept:
+        _plan(db, actor, patient, "2026-12-28")
+    else:  # 終わりの行がまだ書かれていない
+        visits.create(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": "2026-12-28",
+                                     "start_time": "10:00"}, actor=actor)
+    more = _continue(db, actor, last, family, result="callback", due_date="2026-12-22")  # 決まった時刻を伝える電話
+    _write(db, actor, "contact.record", patient=patient, values=_values(family, result="reached"))  # 次の書込みでも閉じない
+    assert _open(db) == [more["contact_id"]]
+    thread = next(item for item in _threads(db, patient) if item["thread_id"] == more["thread_id"])
+    assert (thread["open"], thread["settled"]) == (True, False)
+    assert db.execute("SELECT count(*) FROM contact_logs WHERE settles_id IS NOT NULL").fetchone()[0] == 1
+    _write(db, actor, "contact.reverse", id=more["contact_id"], reason="誤り")
+    assert _open(db) == []
+
+
+def test_a_notice_that_comes_back_names_the_contact_it_ended(world):
+    db, actor, patient, _outside, family = world
+    key = f"core:core.no_next_visit:patient:{patient}"
+
+    def ended():
+        rows = homecare_api.read(db, "notices", {}, registry=REGISTRY, allowed=None)["items"]
+        return next(row.get("ended_contact") for row in rows if row["notice_id"] == key)
+
+    _record(db, actor, patient, family, notice_key=key, result="callback")
+    assert ended() is None
+    visit = _plan(db, actor, patient, "2026-12-28")
+    _write(db, actor, "visit.update", id=visit["visit_id"], expected_version=visit["version"], values={"status": "cancelled"})
+    assert _open(db) == [] and ended()["result_label"] == "折り返し待ち" and ended()["contacted_at"] == CALLED
+    _record(db, actor, patient, family, notice_key=key)  # 新しい用件が返事を待つ
+    assert ended() is None
+
+
+@pytest.mark.parametrize("visited", [False, True])
+def test_enabling_or_disabling_an_occupation_ends_no_matter(world, visited):
+    db, actor, patient, _outside, family = world
+    several = Registry([*REGISTRY.modules[1:], Module("care", "合成職種", visit_kinds={"care.visit": "合成の訪問"})])
+
+    def waits(registry):
+        contacts.settle(db, registry, actor=actor)
+        return [row["contact_id"] for row in contacts.open_followups(db, registry)["items"]]
+
+    if visited:
+        _plan(db, actor, patient, "2026-12-01")
+    alone = _record(db, actor, patient, family, notice_key=f"core:core.no_next_visit:patient:{patient}")["contact_id"]
+    assert waits(several) == [alone]
+    both = [alone]
+    if visited:
+        with transaction(db):
+            both.append(contacts.record_tx(db, several, patient, _values(
+                family, notice_key=f"core:core.no_next_visit:patient:{patient}/pharmacy"), actor=actor)["contact_id"])
+    assert waits(several) == both and waits(REGISTRY) == both
+    visits.create(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": "2026-12-28",
+                                 "start_time": "10:00"}, actor=actor)
+    assert waits(several) == []
+
+
 def test_a_visit_entered_after_the_fact_leaves_the_matter_open(world):
     db, actor, patient, _outside, family = world
     row = _record(db, actor, patient, family, notice_key=f"core:core.no_next_visit:patient:{patient}")

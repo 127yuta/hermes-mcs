@@ -131,6 +131,9 @@ async function checkNotice({hc}) {
   const line = undo => sandbox.noticeRow(new Element("section"), undo ? {...notice, ack: {ack_id: 1}} : notice, undo);
   assert.ok(button(line(false), "連絡する"));
   assert.equal(button(line(true), "連絡する"), null, "an acknowledged notice asks for nothing");
+  assert.doesNotMatch(content(line(false)), /前の連絡/);
+  notice.ended_contact = {result_label: "折り返し待ち", contacted_at: "2026-12-10T09:00", recipient_name: "合成 家族"};
+  assert.match(content(line(false)), /前の連絡は、返事の記録がないまま終わっています（折り返し待ち[^]*09:00　合成 家族）/);
   hc.readOnly = true;
   assert.equal(button(line(false), "連絡する"), null);
   hc.readOnly = false;

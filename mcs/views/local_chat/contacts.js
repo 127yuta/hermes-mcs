@@ -180,7 +180,9 @@ function contactAdder(label, patient, {threadId = null, notice = null, current, 
 }
 
 // 「連絡する」 on a ledger notice. Recording a contact leaves the notice as it is.
-function noticeContact(line, actions, row, patient) {
+function noticeContact(line, info, actions, row, patient) {
+  const ended = row.ended_contact;
+  if (ended) info.append(el("p", `前の連絡は、返事の記録がないまま終わっています（${ended.result_label}　${contactWhen(ended)}　${ended.recipient_name}）`, "hc-quiet"));
   if (!contactsEnabled() || !canWriteNonclinical() || !row.patient_id) return;
   const add = contactAdder("連絡する", {patient_id: row.patient_id, name: row.patient}, {notice: row,
     current: () => line.isConnected, saved: () => hc.page?.querySelector(".contact-followups")?.reread()});
