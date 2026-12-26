@@ -52,7 +52,7 @@ img { display: block; max-width: 100%; height: auto; }
   min-height: var(--control);
 }
 .mast .wrap { container: mast / inline-size; gap: 28px; min-height: var(--mast); }
-.brand { text-decoration: none; color: var(--ink); gap: 8px; margin-right: auto; white-space: nowrap; }
+.brand { min-width: var(--control); text-decoration: none; color: var(--ink); gap: 8px; margin-right: auto; white-space: nowrap; }
 .brand b { font-size: 1.35rem; letter-spacing: .035em; font-weight: 760; }
 .brand span { border-left: 1px solid #afbec5; padding-left: 16px; margin-left: 9px; font-weight: 600; font-size: .95rem; }
 .mast nav { gap: 26px; }
@@ -519,6 +519,12 @@ dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   font-weight: 650; font-size: .94rem; background: var(--teal); color: white;
   text-decoration: none; border-radius: 7px;
 }
+.generate { max-width: 100%; }
+.generate span, .survey h1 { word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
+.generate svg { flex: none; }
+.intro .prompt-use, article .prompt-use {
+  max-width: 32em; margin: 10px 0 0; color: var(--muted); font-size: .91rem; line-height: 1.75;
+}
 .generate:hover, .copy:hover { background: var(--deep); }
 article .generate { background: var(--tint); color: var(--deep); }
 article .generate:hover { text-decoration: underline; }
@@ -586,7 +592,8 @@ article .generate:hover { text-decoration: underline; }
   #prompt { padding: 13px; }
 }
 @media (max-width: 480px) {
-  .generate { padding: 12px; gap: 8px; font-size: .9rem; }
+  .generate { width: 100%; justify-content: center; padding: 12px; gap: 8px; font-size: .9rem; }
+  .generate svg:last-child { display: none; }
   #result { margin-inline: -8px; padding: 14px; }
   #result .survey-nav { flex-wrap: wrap; }
   #result .copy { padding: 10px; font-size: .87rem; gap: 6px; }

@@ -282,8 +282,18 @@ test("the questionnaire is linked, offline and restricted to its matching setup 
   for (const [file, text] of files) {
     if (file.endsWith(".html")) assert.equal(text.includes("prompt.js"), file === path, file);
   }
+  const title = "インストールするためのプロンプトを作る";
+  assert.equal(page.match(/<h1>(.*?)<\/h1>/)[1].replace("<wbr>", ""), title);
+  assert.match(page, /<p class="lead">[^<]*Claude CodeやCodex[^<]*インストール[^<]*プロンプト/);
+  assert.match(page, /<p class="use">[^<]*全文[^<]*Claude CodeやCodex[^<]*貼り付け/);
+  const entry = search(files).find(row => row.id === "setup");
+  assert.equal(entry.title, title);
+  assert.ok(["Claude Code", "Codex"].every(name => entry.lead.includes(name)));
   for (const id of ["", "install/", "prepare/", "maintenance/"]) {
-    assert.match(files.get(id + index), /class="generate" href="(?:\.{1,2}\/)?setup\/index\.html"/);
+    const article = files.get(id + index);
+    assert.match(article, /class="generate" href="(?:\.{1,2}\/)?setup\/index\.html" aria-describedby="prompt-use"/);
+    assert.equal(article.match(/class="generate"[^>]*>[\s\S]*?<span>(.*?)<\/span>/)[1].replace("<wbr>", ""), title);
+    assert.match(article, /id="prompt-use">[^<]*Claude CodeやCodex[^<]*貼り付け[^<]*インストール/);
   }
   // Old HTML may outlive the script after a release. No controls may be activated.
   let inspected = false;

@@ -32,6 +32,7 @@ export const shortcuts = {
 
 export const chapters = parts.flatMap(([part, , links]) =>
   links.map(([id, label]) => ({id, label, part})));
+export const setupTitle = "インストールするためのプロンプトを作る";
 export const extras = [
   {id: "screens", label: "画面から探す"},
   {id: "updates", label: "この版の変更点"},
@@ -47,7 +48,7 @@ export const screens = {
   "demo-result": ["登録した患者を全体検索で見つける", "practice", "1.5.2", "cb3bc108e36896bdf0565a53b8b369eb315acfe4332ece0fe2fee9f648e46808"],
   "demo-memo": ["訪問メモが保存されたか確かめる", "practice", "1.5.2", "3c40b6a7e4a84c1f4cd61717c1edd557d92fd5801deafc78f82aa6fd70395ca4"],
   "demo-reset": ["練習で入力した内容を消す", "practice", "1.5.2", "caf27bae4e2a026b12071f585f393ce0aa00a479820d8de6350db8d5283187ea"],
-  "setup-request": ["Macの状況から導入依頼文を作る", "prepare", "1.5.2", "2bda893eee8e8e6ce5a779ad913de6909539250cf9ac0b5b4f3f846859ce37c9"],
+  "setup-request": ["Macの状況に合わせてインストール用のプロンプトを作る", "prepare", "1.5.2", "2bda893eee8e8e6ce5a779ad913de6909539250cf9ac0b5b4f3f846859ce37c9"],
   "system-overview": ["収集の進み具合と処理待ちを確かめる", "install", "1.5.2", "f16ca43359d9fd145e0b9201e1d84191ca3aba45c25866a74b2461caea08caf6"],
   "staff-list": ["職員を検索して重複登録を防ぐ", "access", "1.5.2", "384ec253af94b0cbed559ad76933b952a32b3caca7ad9e1029af7a2df9f81176"],
   "staff-check": ["登録する職員の資格と権限を確かめる", "access", "1.5.2", "92284fcb21b6a6c4554f1cc87f92ecef3e55970c842f4924fca24f4d71340188"],

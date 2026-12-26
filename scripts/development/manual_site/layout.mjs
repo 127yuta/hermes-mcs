@@ -1,5 +1,5 @@
 import {escape as e, figure, pageLink, picture} from "./article.mjs";
-import {chapters, extras, guides, pages, parts, screens, shortcuts} from "./book.mjs";
+import {chapters, extras, guides, pages, parts, screens, setupTitle, shortcuts} from "./book.mjs";
 
 const number = n => String(n).padStart(2, "0");
 const glyphs = {
@@ -33,7 +33,7 @@ function nav(current) {
   return `<nav aria-label="すべての章">
     <a class="nav-home" href="${pageLink()}">${icon("book")} マニュアルの目次</a>
     ${parts.map(([name]) => `<h2>${name}</h2>${chapters.filter(c => c.part === name).map(item).join("")}`).join("")}
-    <h2>参考</h2>${item({id: "setup", label: "導入プロンプトを作る"})}${extras.map(item).join("")}
+    <h2>参考</h2>${item({id: "setup", label: setupTitle})}${extras.map(item).join("")}
   </nav>`;
 }
 
@@ -78,7 +78,7 @@ export function frame({id, title, lead, tag, indexKey}, contents) {
   <div class="wrap">
     <a class="brand" href="${link()}"><img src="${root}mark.svg" width="38" height="38" alt="">
       <b>まちそい</b><span>利用者マニュアル</span></a>
-    <nav aria-label="主なページ">${tab("", "目次")}${tab("setup", "導入依頼")}${tab("screens", "画面例")}${tab("updates", "変更点")}</nav>
+    <nav aria-label="主なページ">${tab("", "目次")}${tab("setup", "インストール")}${tab("screens", "画面例")}${tab("updates", "変更点")}</nav>
     <span class="edition">${edition}</span>
     ${search("compact")}
   </div>
@@ -96,6 +96,16 @@ ${dialogs()}
 `;
 }
 
+// Keep the requested label intact and break at a natural Japanese phrase on narrow screens.
+export const promptHeading = setupTitle.replace("のプロンプト", "の<wbr>プロンプト");
+
+function installerLink(root) {
+  return `<a class="generate" href="${pageLink("setup", root)}" aria-describedby="prompt-use">
+    ${icon("list")}<span>${promptHeading}</span>${icon("arrow")}
+  </a>
+  <p class="prompt-use" id="prompt-use">Claude CodeやCodexに貼り付けて、まちそいのインストールを依頼できます。</p>`;
+}
+
 export function home(edition, dimensions) {
   const title = "まちそいの使い方";
   const lead = "最初の設定から、日々の連絡、訪問後の記録まで。画面を見ながら、順に試せます。";
@@ -109,7 +119,7 @@ export function home(edition, dimensions) {
       <nav class="quick" aria-label="よく使う手順">
         ${Object.entries(shortcuts).map(([id, name]) => `<a href="${link(id)}">${name}</a>`).join("")}
       </nav>
-      <a class="generate" href="${link("setup")}">${icon("list")} AIへの導入プロンプトを作る ${icon("arrow")}</a>
+      ${installerLink("./")}
     </div>
     <figure class="showcase">
       ${picture("today", "まちそいの「今日」に訪問予定、依頼と担当が並ぶ", dimensions, true)}
@@ -217,7 +227,7 @@ export function article(page, edition, demo) {
       <p class="lead">${e(lead)}</p>
       ${intro}
       ${["install", "prepare", "maintenance"].includes(id)
-        ? `<a class="generate" href="${pageLink("setup")}">${icon("list")} AIへの導入プロンプトを作る ${icon("arrow")}</a>` : ""}
+        ? installerLink("../") : ""}
       <p class="reselect" hidden>リンク先の手順が変わりました。このページの目次から選び直してください。</p>
       <details class="local-menu"><summary>${icon("menu")} このページの内容</summary>${contents}</details>
       <div class="prose">

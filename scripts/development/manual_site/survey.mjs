@@ -1,5 +1,6 @@
 import {escape as e, pageLink} from "./article.mjs";
-import {frame, icon} from "./layout.mjs";
+import {setupTitle} from "./book.mjs";
+import {frame, icon, promptHeading} from "./layout.mjs";
 import {composePrompt} from "./intake.cjs";
 
 const defaults = {purpose: "new", mode: "standalone", access: "fixed", notice: "off", scope: "assist"};
@@ -40,13 +41,13 @@ function question([name, title, choices]) {
 }
 
 export const setup = {
-  id: "setup", label: "AIに導入を依頼する", title: "AIに渡す導入プロンプトを作る",
-  lead: "利用するMacの状況と希望を選ぶと、AIエージェントへの依頼文ができます。",
+  id: "setup", label: "インストールの依頼", title: setupTitle,
+  lead: "Macの状況と希望を選ぶと、Claude CodeやCodexにまちそいのインストールを依頼するプロンプトができます。",
   sections: [
     {id: "questions", title: "導入方法を選ぶ",
       text: "新規導入、初期設定の再開、更新や復旧。まちそい単独とHermes、固定URL、Slack、点検だけの場合。"},
     {id: "result", title: "依頼文をコピーする",
-      text: "選んだ内容を読み、このMacで作業できるAIエージェントにプロンプトを貼り付けます。"},
+      text: "選んだ内容を確認し、プロンプトをコピーして対象のMacのClaude CodeやCodexに貼り付けます。"},
   ],
 };
 
@@ -54,7 +55,7 @@ export function survey(edition, revision) {
   const prompt = composePrompt(defaults);
   return frame({...setup, ...edition}, `<main class="wrap survey" id="content" tabindex="-1">
   <div class="breadcrumb"><a href="${pageLink()}">目次</a>${icon("next")}はじめに</div>
-  <h1>${setup.title}</h1>
+  <h1>${promptHeading}</h1>
   <p class="lead">${setup.lead} このページからAIへの送信やMacへの導入は行いません。</p>
   <div class="worksheet" data-revision="${revision}">
     <div id="questions">
@@ -76,7 +77,7 @@ export function survey(edition, revision) {
       <p id="copied" role="status"></p>
       <p id="choice" role="status"></p>
       <div id="prompt" tabindex="0" role="region" aria-label="依頼文の全文">${e(prompt)}</div>
-      <p class="use">内容を読み、対象のMacで作業できるAIエージェントに貼り付けてください。パスワードや個人情報は追加しないでください。</p>
+      <p class="use">内容を確認し、依頼文の全文をコピーして、対象のMacで使うClaude CodeやCodexに貼り付けてください。パスワードや個人情報は追加しないでください。</p>
       <a class="back-form" href="#questions" hidden>選択を見直す ↑</a>
     </section>
   </div>

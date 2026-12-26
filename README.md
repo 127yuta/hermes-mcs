@@ -18,6 +18,8 @@
 
 公開までは[従来の体験版（v1.5.1「ケアボード」）](https://careboard-demo.phcs.workers.dev/)と[画面付きの練習手順](docs/guides/manual/practice.md)をお使いください。このREADMEでは `main` の機能を紹介します。[画面例](docs/screenshots/careboard/README.md)はすべて架空のデータで作成しました。
 
+Claude CodeやCodexを使う方は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」を開いてください。Macの状況を選ぶと、そのまま貼り付けられる依頼文ができます。
+
 > AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
 
 <a name="homecare"></a>
