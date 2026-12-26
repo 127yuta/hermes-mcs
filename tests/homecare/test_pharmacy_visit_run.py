@@ -399,6 +399,11 @@ def test_linking_the_last_receipt_completes_the_entry_and_unlinking_reopens_it(d
     assert entries() == [("done", w.clerk), ("open", None)]
     change("link", first, prescription=rx)
     assert entries() == [("done", w.clerk)] * 2
+    third = receive()
+    receive()
+    assert entries() == [("done", w.clerk)] * 2 + [("open", None)], "receipts added later wait in one new entry"
+    change("link", third, prescription=rx)
+    assert entries()[-1] == ("open", None)
 
 
 @pytest.mark.parametrize("linked, expected", [(True, "done"), (False, "open")])
