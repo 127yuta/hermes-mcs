@@ -152,6 +152,11 @@ def _effective_many(db, patient_ids):
     return by_patient
 
 
+def series_many(db, patient_ids):
+    """Each patient's forecasting history by source key, oldest first; the last row is the source's newest."""
+    return {patient_id: dict(_source_groups(rows)) for patient_id, rows in _effective_many(db, patient_ids).items()}
+
+
 def expected_after(lines, issued_on):
     """The expected next date (ISO) after one prescription's own lines, by the rule ``expected_next`` uses."""
     expected = _expected_after(lines, issued_on)
@@ -361,15 +366,18 @@ def expected_with_width_many(db, patient_ids):
     return _read_many(db, patient_ids, _with_width)
 
 
-def _read_many(db, patient_ids, calculate):
+def _read_many(db, patient_ids, calculate, *more):
+    """``more`` holds further rows by patient that only this calculation needs, already read in one query."""
     import pharmacy_supply  # deferred: adjustment writes use expected_after
     histories = _effective_many(db, patient_ids)
     adjustments = pharmacy_supply.uncancelled(db, histories)
-    return {patient_id: calculate(rows, adjustments.get(patient_id, ()))
+    return {patient_id: calculate(rows, adjustments.get(patient_id, ()),
+                                  *(part.get(patient_id, ()) for part in more))
             for patient_id, rows in histories.items()}
 
 
-def _correctable(prescriptions, adjustments):
+def _correctable(prescriptions, adjustments, observations):
+    import pharmacy_supply_observations  # deferred: it counts with this module's rules
     live = {(row["basis_prescription_id"], row["kind"]):
             {field: row[field] for field in ("adjustment_id", "version", "adjusted_on", "reason")}
             for row in _live_adjustments(adjustments, prescriptions)}
@@ -384,7 +392,7 @@ def _correctable(prescriptions, adjustments):
                   ("prescription_id", "version", "issued_on", "institution", "department")}
         dates = {kind: {"calculated": calculated.get(kind), "correction": live.get((newest["prescription_id"], kind))}
                  for kind in ("next", "runout")}
-        out.append({"key": key, **source, "dates": dates})
+        out.append({"key": key, **source, "dates": dates, **pharmacy_supply_observations.reading(rows, observations)})
     return out
 
 
@@ -393,7 +401,16 @@ def correctable(db, patient_id):
 
     The patient-wide reading names one correction per kind. A second source's own one is listed here, so that it can
     be taken back; the versions are what ``pharmacy_supply`` compares."""
-    return _read_many(db, [patient_id], _correctable)[patient_id]
+    return correctable_many(db, [patient_id])[patient_id]
+
+
+def correctable_many(db, patient_ids):
+    """The same for many patients in a constant number of queries.
+
+    Only this reading carries the days counted at a visit (#638), beside the calculated dates and never in them:
+    until a pharmacist corrects a date from them, no list, notice, calendar mark or route suggestion can see them."""
+    import pharmacy_supply_observations
+    return _read_many(db, patient_ids, _correctable, pharmacy_supply_observations.done_many(db, patient_ids))
 
 
 def leading_date(expectation):

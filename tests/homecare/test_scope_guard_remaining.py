@@ -226,6 +226,9 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
 def test_nested_id_writes_are_refused_outside_the_scope(world, rows):
     db, actor, inside, outside, _ = world
     probes = (
+        ("supply-observation.save", {"actor": actor, "values": {"patient_id": inside, "visit_id": rows["visit"]["visit_id"]}}),
+        ("supply-observation.save", {"actor": actor, "values": {
+            "patient_id": inside, "basis_prescription_id": rows["rx"]["prescription_id"]}}),
         # values の中の visit・episode・copied_from が範囲外の行を指す書込み
         ("episode.create", {"actor": actor, "values": {"visit_id": rows["visit"]["visit_id"]}}),
         ("work_item.create", {"actor": actor, "values": {"episode_id": rows["episode"]["episode_id"],

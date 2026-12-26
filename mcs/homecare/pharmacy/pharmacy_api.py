@@ -20,6 +20,7 @@ import pharmacy_staff
 import pharmacy_entry_stats
 import pharmacy_prep
 import pharmacy_supply
+import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_inquiries as inquiries
@@ -439,7 +440,11 @@ def _office_list(rows):
 def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
     homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit, ctx.allowed)
-    return residuals.listing(db, _id(params.get("patient")), visit, params)
+    patient = _id(params.get("patient"))
+    result = residuals.listing(db, patient, visit, params)
+    if visit is not None and "supply" in params:
+        result["supply"] = supply_observations.of_visit(db, patient, visit)
+    return result
 
 
 def _read_residual_history(db, params, ctx):
@@ -1026,7 +1031,10 @@ _WRITE_ROW_REFS = {
     "visit-tasks.save": (("id", "visits", "visit_id", False),),
     "count-exception.update": (("id", "pharmacy_count_exceptions", "exception_id", False),),
     "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
-    "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
+    "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
+                      ("observation", "pharmacy_supply_observations", "observation_id", False)),
+    "supply-observation.save": (("visit_id", "visits", "visit_id", True),
+                                ("basis_prescription_id", "pharmacy_prescriptions", "prescription_id", True)),
     "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
     "drug-link.remove": (("id", "pharmacy_drug_links", "link_id", False),),
     # A cause joins a prescription to a visit or an inquiry: each id must be within the launch scope.
@@ -1527,9 +1535,15 @@ def _write_supply_adjust(db, body, op, ctx):
     return {"record": pharmacy_supply.adjust(db, {"patient_id": _id(body.get("patient")),
                                                   "kind": body.get("kind"), "adjusted_on": body.get("date"),
                                                   "reason": body.get("reason"),
-                                                  "basis_prescription_id": _id(body.get("basis_prescription"))},
+                                                  "basis_prescription_id": _id(body.get("basis_prescription")),
+                                                  "observation_id": _optional_id(body.get("observation"))},
                                              actor=ctx.actor, registry=ctx.registry,
-                                             expected_basis_version=body["expected_basis_version"])}
+                                             expected_basis_version=body["expected_basis_version"],
+                                             expected_observation_version=body.get("expected_observation_version"))}
+
+
+def _write_supply_observation(db, body, op, ctx):
+    return {"record": supply_observations.save(db, body, actor=ctx.actor, registry=ctx.registry)}
 
 
 def _write_supply_clear(db, body, op, ctx):
@@ -1794,6 +1808,8 @@ WRITES = {
     "receipt.instruction": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.unlink": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.cancel": homecare_registry.write(_write_receipt, level="nonclinical_write"),
+    # Any staff member may record a count; confirming it asks for clinical_confirm itself.
+    "supply-observation.save": homecare_registry.write(_write_supply_observation, level="nonclinical_write"),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm"),
     "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm"),
     "drug-link.create": homecare_registry.write(_write_drug_link_create, level="clinical_confirm"),

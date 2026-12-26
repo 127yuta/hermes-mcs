@@ -357,6 +357,7 @@
     "POST api/hc/pharmacy/source.backfill",
     "POST api/hc/pharmacy/source.merge",
     "POST api/hc/pharmacy/source.unmerge",
+    "POST api/hc/pharmacy/supply-observation.save",
     "POST api/hc/pharmacy/supply.adjust",
     "POST api/hc/pharmacy/supply.clear",
     "POST api/hc/pharmacy/usage-preset.create",
