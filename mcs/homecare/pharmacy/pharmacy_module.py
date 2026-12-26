@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from homecare_contact_texts import ContactPurpose
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
@@ -43,6 +44,14 @@ MODULE = Module(
              "pharmacy.rx_without_visit": {"label": "処方のあとの訪問の予定がない", "priority": "high"}},
     outlook_kinds={"pharmacy.rx_expected": "次回処方の見込み", "pharmacy.runout": "薬が切れる見込み",
                    "pharmacy.rx_last": "直近の処方"},
+    contact_purposes={
+        "pharmacy.rx_missing": ContactPurpose("処方箋の確認", (
+            "{addressee}\n\n{office}です。\n{patient}様の次の処方箋を確認できていません。\n\n"
+            "見込み日　{expected_on}\n必要な日　{needed_by}\n\n発行の状況をお知らせください。\n電話　{phone}")),
+        "pharmacy.proposal": ContactPurpose("残薬・処方の提案", (
+            "{addressee}\n\n{office}です。\n{patient}様の処方についてご相談します。\n\n"
+            "薬　{drug}\n{proposal}\n\nご検討のうえ、お返事をお願いします。\n電話　{phone}")),
+    },
     visit_purposes={
         "pharmacy.purpose.routine": "定期の確認（服薬・残薬・保管・体調）",
         "pharmacy.purpose.rx_change": "処方変更後の確認",

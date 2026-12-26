@@ -68,6 +68,8 @@ TABLES = {
     # 利用者ごとの工程（#1190）と、状態を変えた記録。
     "patient_workflows": Table(MUTABLE_ROOT, audit="audited as workflow.start and .advance"),
     "patient_workflow_events": Table(APPEND_ONLY),
+    # 連絡した事実の記録（#655）。誤りは打ち消しの行で直す。
+    "contact_logs": Table(APPEND_ONLY),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -179,6 +181,7 @@ BACKUP_TABLES = {
     "visit_audio_refusals": 65,
     "patient_workflows": 70,
     "patient_workflow_events": 70,
+    "contact_logs": 72,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

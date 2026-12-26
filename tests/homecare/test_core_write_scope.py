@@ -8,6 +8,7 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_conditions as conditions
+import homecare_contacts as contacts
 import homecare_facilities as facilities
 import homecare_files
 import homecare_keypersons as keypersons
@@ -92,6 +93,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                 ("keyperson.reorder", {"patient": target, "keypersons": []}),
                 ("round.create", {"values": {"patient_ids": [p["inside"], target]}}),
                 ("suggestion.propose", {"patient_id": target}),
+                ("contact.record", {"patient": target, "values": {}}),
+                ("contact.text", {"patient": target, "values": {}}),
                 ("workflow.start", {"patient": target, "expected_round": 0, "values": {"kind": "sample.steps"}}),
                 ("facility.import", {"values": {"residents": [{"patient_id": p["inside"]}, {"patient_id": target}]}})):
             with pytest.raises(ValueError, match="project_not_allowed"):
@@ -118,7 +121,12 @@ def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
     file = homecare_files.add(db, {"patient_id": out, "kind": "document", "title": "合成書類"}, _jpeg(), actor=actor)
     visit = _visit(db, actor, out)
     patient = records.get(db, "patient", out)
+    with homecare_store.transaction(db):
+        contact = contacts.record_tx(db, homecare_catalog.registry(["pharmacy"]), out, {
+            "purpose": "core.other", "recipient_kind": "patient", "recipient_id": out, "channel": "phone",
+            "direction": "out", "result": "absent", "contacted_at": DAY + "T09:00"}, actor=actor)
     refused = (
+        ("contact.reverse", {"id": contact["contact_id"], "reason": "合成"}),
         ("patient.update", {"id": out, "expected_version": patient["version"], "values": {"phone": "111"}}),
         ("condition.update", {"id": condition["condition_id"], "expected_version": condition["version"],
                               "values": {"name": "合成変更"}}),

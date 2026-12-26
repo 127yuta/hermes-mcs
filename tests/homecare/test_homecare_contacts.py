@@ -1,0 +1,370 @@
+"""連絡の記録（#655）: 未解決の残り方・取消し・引継ぎ・文面に入る項目・患者の範囲・照会との連動 — 完全合成。"""
+from contextlib import closing
+import dataclasses
+from datetime import datetime, timedelta
+import sqlite3
+
+import pytest
+
+import homecare_api
+import homecare_contact_texts as texts
+import homecare_contacts as contacts
+import homecare_facilities as facilities
+import homecare_history
+import homecare_keypersons as keypersons
+import homecare_links as links
+import homecare_notices as notices
+import homecare_organizations as organizations
+import homecare_store
+import homecare_testkit as kit
+import homecare_visits as visits
+import pharmacy_notices
+from homecare_contact_texts import ContactPurpose
+from homecare_modules import Module, Registry
+from homecare_store import transaction
+
+REGISTRY = kit.REGISTRY
+NOW = datetime(2026, 12, 21, 10, 0, tzinfo=visits.SITE_TIME)
+CALLED = "2026-12-21T09:00"
+OVERDUE = "pharmacy:pharmacy.rx_overdue:patient:1/prescription:1"
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The site clock, moved by whole days."""
+    now = [NOW]
+    monkeypatch.setattr(visits, "site_now", lambda: now[0])
+    return lambda days: now.__setitem__(0, NOW + timedelta(days=days))
+
+
+@pytest.fixture
+def world(db):
+    actor = kit.first_staff(db)["staff_id"]
+    inside, outside = (kit.patient(db, actor, name=name)["patient_id"] for name in ("合成 中", "合成 外"))
+    links.link(db, inside, 11, actor=actor)
+    links.link(db, outside, 12, actor=actor)
+    family = keypersons.create(db, inside, {"name": "合成 家族", "relation": "長女", "phone": "001"}, actor=actor)
+    return db, actor, inside, outside, family["keyperson_id"]
+
+
+def _office(db, actor, patient, kind="medical", name="合成 医師"):
+    """An office related to the patient, with one contact; returns the contact's id."""
+    office = organizations.create(db, {"name": "合成の機関", "kind": kind, "phone": "002"}, actor=actor)["organization_id"]
+    with transaction(db):
+        contact = organizations.add_contact_tx(db, {"organization_id": office, "name": name, "role": "外来"}, actor=actor)
+        organizations.link_tx(db, {"patient_id": patient, "organization_id": office, "started_on": "2026-01-01",
+                                   "relation": "physician" if kind == "medical" else "other"}, actor=actor)
+    return contact["contact_id"]
+
+
+def _write(db, actor, op, *, allowed=None, **body):
+    session = {"staff_id": actor, "auth_method": "session", "resident": True}
+    return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=allowed, actor_context=session)
+
+
+def _values(family, **changed):
+    return {"purpose": "core.other", "recipient_kind": "keyperson", "recipient_id": family, "channel": "phone",
+            "direction": "out", "result": "absent", "contacted_at": CALLED, **changed}
+
+
+def _record(db, actor, patient, family, **changed):
+    return _write(db, actor, "contact.record", patient=patient, values=_values(family, **changed))["record"]
+
+
+def _continue(db, actor, last, family, **changed):
+    values = _values(family, **changed)
+    del values["purpose"]
+    return _write(db, actor, "contact.record", patient=last["patient_id"], after=last["contact_id"], values=values)["record"]
+
+
+def _open(db, *, allowed=None):
+    return [row["contact_id"] for row in
+            homecare_api.read(db, "contact-followups", {}, registry=REGISTRY, allowed=allowed)["items"]]
+
+
+def _threads(db, patient):
+    return homecare_api.read(db, "patient-contacts", {"patient": str(patient)}, registry=REGISTRY, allowed=None)["items"]
+
+
+# ---- 未解決の残り方 ----
+
+def test_an_unanswered_call_stays_open_until_a_reply_and_a_reversal_reopens_it(world, clock):
+    db, actor, patient, _outside, family = world
+    first = _record(db, actor, patient, family)
+    assert _open(db) == [first["contact_id"]]
+    clock(365)  # 日がたっただけでは閉じない
+    assert _open(db) == [first["contact_id"]]
+    second = _continue(db, actor, first, family, result="voicemail")
+    assert _open(db) == [second["contact_id"]]
+    reply = _continue(db, actor, second, family, direction="in", result="replied", decision="confirmed")
+    assert _open(db) == [] and reply["thread_id"] == first["contact_id"]
+    undone = _write(db, actor, "contact.reverse", id=reply["contact_id"], reason="別の患者の返事")["record"]
+    assert undone["reverses_id"] == reply["contact_id"] and _open(db) == [second["contact_id"]]
+    (thread,) = _threads(db, patient)
+    assert thread["open"] and thread["last_id"] == second["contact_id"]
+    assert [bool(row["reversed"]) for row in thread["rows"]] == [True, False, False]
+    assert thread["rows"][0]["reversed"]["reason"] == "別の患者の返事"
+
+
+@pytest.mark.parametrize(("result", "stays"), [
+    ("absent", True), ("voicemail", True), ("callback", True), ("waiting", True), ("reached", False), ("replied", False)])
+def test_only_a_contact_without_a_reply_waits(world, result, stays):
+    db, actor, patient, _outside, family = world
+    assert bool(_open(db)) is False
+    _record(db, actor, patient, family, result=result)
+    assert bool(_open(db)) is stays
+
+
+def test_a_record_is_reversed_once_with_a_reason_and_never_changed(world):
+    db, actor, patient, _outside, family = world
+    row = _record(db, actor, patient, family)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _write(db, actor, "contact.reverse", id=row["contact_id"], reason=" ")
+    undone = _write(db, actor, "contact.reverse", id=row["contact_id"], reason="誤り")["record"]
+    for target, code in ((row, "already_reversed"), (undone, "not_reversible")):
+        with pytest.raises(ValueError, match=code):
+            _write(db, actor, "contact.reverse", id=target["contact_id"], reason="誤り")
+    for statement in ("UPDATE contact_logs SET memo='変更'", "DELETE FROM contact_logs"):
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute(statement)
+    assert _open(db) == [] and _threads(db, patient)[0]["last_id"] is None
+
+
+def test_the_next_assignee_and_deadline_stay_until_changed_or_settled(world):
+    db, actor, patient, _outside, family = world
+    other = kit.staff(db, actor)["staff_id"]
+    first = _record(db, actor, patient, family, next_staff_id=other, due_date="2026-12-22", due_time="15:00")
+    kept = _continue(db, actor, first, family)
+    assert [kept[name] for name in ("next_staff_id", "due_date", "due_time")] == [other, "2026-12-22", "15:00"]
+    cleared = _continue(db, actor, kept, family, next_staff_id=None, due_date="", due_time="")
+    assert [cleared[name] for name in ("next_staff_id", "due_date", "due_time")] == [None, "", ""]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _continue(db, actor, cleared, family, result="replied", next_staff_id=other)
+
+
+def test_a_later_record_by_someone_else_is_not_overwritten(world):
+    db, actor, patient, _outside, family = world
+    first = _record(db, actor, patient, family)
+    _continue(db, actor, first, family)
+    with pytest.raises(ValueError, match="version_conflict"):
+        _continue(db, actor, first, family, result="replied")
+
+
+@pytest.mark.parametrize("changed", [
+    {"result": "unknown"}, {"channel": "mail"}, {"contacted_at": "2026-12-21T10:01"}, {"contacted_at": "2026-12-21"},
+    {"purpose": "care.unknown"}, {"memo": "長" * 201}, {"due_time": "10:00"}, {"next_staff_id": 999}, {"visit_id": 999},
+    {"notice_key": "core:core.no_next_visit:patient:999"}, {"recipient_name": "台帳にない相手"}, {"inquiry_id": 1},
+    {"recipient_id": 999}, {"direction": "missed"}, {"direction": "missed", "channel": "fax", "result": "callback"}])
+def test_a_malformed_record_is_refused(world, changed):
+    db, actor, patient, _outside, family = world
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _record(db, actor, patient, family, **changed)
+    assert not db.execute("SELECT 1 FROM contact_logs").fetchone()
+
+
+def test_a_missed_incoming_call_waits_for_the_call_back(world):
+    db, actor, patient, _outside, family = world
+    row = _record(db, actor, patient, family, direction="missed", result="callback")
+    assert _open(db) == [row["contact_id"]]
+
+
+# ---- 元のお知らせ ----
+
+def test_a_contact_leaves_its_notice_and_ends_when_the_ledger_answers_the_notice(world):
+    db, actor, patient, _outside, family = world
+    key = f"core:core.no_next_visit:patient:{patient}"
+    row = _record(db, actor, patient, family, notice_key=key)
+    assert key in {notice["notice_id"] for notice in notices.listing(db, REGISTRY, visits.site_today())["items"]}
+    assert _open(db) == [row["contact_id"]]
+    visits.create(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": "2026-12-28",
+                                 "start_time": "10:00"}, actor=actor)
+    assert _open(db) == []
+    assert [(item["open"], item["settled"]) for item in _threads(db, patient)] == [(False, True)]
+
+
+def test_a_notice_that_only_ran_out_of_days_or_was_switched_off_settles_nothing(world, monkeypatch, clock):
+    db, actor, patient, _outside, family = world
+    state = {"until": "2026-12-25", "failed": False}
+
+    def compute(_db, _registry, today, *, unavailable=None):
+        if state["failed"] and unavailable is not None:
+            unavailable.append({"module": "pharmacy", "label": "薬局"})
+        return [{"notice_id": OVERDUE, "patient_id": patient}] if today <= state["until"] else []
+
+    monkeypatch.setattr(notices, "compute", compute)
+    row = _record(db, actor, patient, family, notice_key=OVERDUE)
+    clock(30)
+    state["until"] = ""  # 条件そのものが消えた。ただし規則は無効のまま
+    assert _open(db) == [row["contact_id"]]
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+               "VALUES(?,'pharmacy','true',NULL,1,1)", (pharmacy_notices.SWITCHES[pharmacy_notices.OVERDUE],))
+    db.commit()
+    assert _open(db) == []
+    state["failed"] = True  # 読めないときは消えたとみなさない
+    assert _open(db) == [row["contact_id"]]
+    state.update(failed=False, until="2026-12-25")  # 知らせる日数が過ぎただけ
+    assert _open(db) == [row["contact_id"]]
+
+
+# ---- 文面 ----
+
+def _text(db, actor, patient, kind, ident, purpose, **fields):
+    return _write(db, actor, "contact.text", patient=patient, values={
+        "purpose": purpose, "recipient_kind": kind, "recipient_id": ident, "fields": fields})["text"]
+
+
+def test_a_text_for_family_or_a_facility_takes_no_drug_or_free_words(world):
+    db, actor, patient, _outside, family = world
+    home = facilities.create_facility(db, {"name": "合成ホーム", "kind_code": "group_home"}, actor=actor)["facility_id"]
+    desk = db.execute("INSERT INTO facility_contacts(facility_id,role,phone,created_at,updated_at) VALUES(?,'受付','003',1,1)",
+                      (home,)).lastrowid
+    db.commit()
+    facilities.start_residency(db, {"patient_id": patient, "facility_id": home, "started_on": "2026-12-01"}, actor=actor)
+    nurse = _office(db, actor, patient, kind="nursing", name="合成 看護")
+    days = {"old_date": "2026-12-22", "new_date": "2026-12-24"}
+    for kind, ident in (("patient", patient), ("keyperson", family), ("facility", desk), ("organization", nurse)):
+        text = _text(db, actor, patient, kind, ident, "core.schedule_change", **days)
+        assert "合成 中様" in text and "12月24日" in text and "{" not in text and "時刻" not in text
+        for purpose, fields in (("pharmacy.proposal", {"drug": "合成薬A", "proposal": "合成の提案"}),
+                                ("pharmacy.rx_missing", {"expected_on": "2026-12-20", "needed_by": "2026-12-24"})):
+            with pytest.raises(ValueError, match="invalid_fields"):
+                _text(db, actor, patient, kind, ident, purpose, **fields)
+        for extra in ({"drug": "合成薬A"}, {"memo": "合成のメモ"}, {"new_time": "合成薬A"}):
+            with pytest.raises(ValueError, match="invalid_fields"):
+                _text(db, actor, patient, kind, ident, "core.schedule_change", **days, **extra)
+
+
+def test_a_text_is_given_with_its_output_record_and_never_holds_a_memo(world):
+    db, actor, patient, _outside, family = world
+    doctor = _office(db, actor, patient)
+    _record(db, actor, patient, family, recipient_kind="organization", recipient_id=doctor, memo="合成の内緒のメモ")
+    text = _text(db, actor, patient, "organization", doctor, "pharmacy.proposal", drug="合成薬A", proposal="合成の提案")
+    assert "合成薬A" in text and "合成の提案" in text and "内緒" not in text
+    (event,) = db.execute("SELECT report,fieldset,scope_json FROM output_events").fetchall()
+    assert event["report"] == "contact-text" and "合成薬A" not in event["scope_json"]
+    # メモは変更の履歴にも写さない
+    assert "内緒" not in "".join(str(tuple(row)) for row in db.execute("SELECT * FROM audit_events"))
+
+
+def test_no_declared_text_reaches_a_general_recipient_with_more_than_dates():
+    for purpose in REGISTRY.contact_purposes.values():
+        if texts.GENERAL in purpose.groups:
+            assert {texts.FIELDS[name].kind for name in purpose.fields} <= {"date", "time"}
+
+
+@pytest.mark.parametrize("template", ["{disease}", "{memo}", "{patient", "{}"])
+def test_a_text_with_an_unknown_field_is_refused_at_the_declaration(template):
+    with pytest.raises(ValueError, match="unknown field"):
+        ContactPurpose("合成", template)
+
+
+def test_a_purpose_belongs_to_its_module_and_keeps_its_name_when_the_module_is_off(world):
+    with pytest.raises(ValueError, match="outside its namespace"):
+        Module("care", "合成職種", contact_purposes={"nursing.call": ContactPurpose("合成")})
+    with pytest.raises(ValueError, match="malformed contact purpose"):
+        Module("care", "合成職種", contact_purposes={"care.call": "合成"})  # pyright: ignore[reportArgumentType]
+    db, actor, patient, _outside, family = world
+    _record(db, actor, patient, family, purpose="pharmacy.rx_missing")
+    alone = Registry([], bundled=REGISTRY.modules[1:])
+    (thread,) = contacts.for_patient(db, alone, patient)["items"]
+    assert thread["rows"][0]["purpose_label"] == "処方箋の確認" and thread["open"]
+    assert "pharmacy.rx_missing" not in alone.describe()["contact_purposes"]
+
+
+# ---- 相手と患者の範囲 ----
+
+def test_recipients_are_only_the_patients_own_register_entries(world):
+    db, actor, patient, outside, family = world
+    doctor = _office(db, actor, patient)
+    stranger = _office(db, actor, outside)
+    assert [(row["kind"], row["id"], row["phone"]) for row in contacts.recipients(db, patient)] == [
+        ("patient", patient, "000-0000-0000"), ("keyperson", family, "001"), ("organization", doctor, "002")]
+    for kind, ident in (("organization", stranger), ("patient", outside)):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            _record(db, actor, patient, family, recipient_kind=kind, recipient_id=ident)
+    db.execute("UPDATE patient_organizations SET ended_on='2026-12-20' WHERE patient_id=?", (patient,))
+    assert "organization" not in {row["kind"] for row in contacts.recipients(db, patient)}
+
+
+def test_a_patient_outside_the_scope_is_refused_and_left_out_of_the_list(world):
+    db, actor, patient, outside, family = world
+    row = _record(db, actor, patient, family)
+    hidden = _record(db, actor, outside, family, recipient_kind="patient", recipient_id=outside)
+    assert _open(db, allowed={11}) == [row["contact_id"]] and _open(db, allowed=set()) == []
+    values = _values(family, recipient_kind="patient", recipient_id=outside)
+    for op, body in (("contact.record", {"patient": outside, "values": values}),
+                     ("contact.text", {"patient": outside, "values": {}}),
+                     ("contact.reverse", {"id": hidden["contact_id"], "reason": "合成"})):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _write(db, actor, op, allowed={11}, **body)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "patient-contacts", {"patient": str(outside)}, registry=REGISTRY, allowed={11})
+    with pytest.raises(ValueError, match="not_found"):  # 別の患者の用件へは続けられない
+        _write(db, actor, "contact.record", patient=patient, after=hidden["contact_id"],
+               values={name: value for name, value in _values(family).items() if name != "purpose"})
+
+
+# ---- 照会 ----
+
+def _draft(db, actor, patient):
+    return _write(db, actor, "pharmacy/inquiry.save", values={
+        "patient_id": patient, "kind": "proposal", "category": "residual", "target_drug": "合成薬A", "content": "合成の提案",
+        "rationale": "合成の検討", "to_whom": "合成医", "channel": "phone"})["record"]
+
+
+def test_sending_an_inquiry_records_the_contact_once_and_its_answer_closes_it(world):
+    db, actor, patient, _outside, _family = world
+    doctor = _office(db, actor, patient)
+    draft = _draft(db, actor, patient)
+    sent = _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+                  contact={"recipient_kind": "organization", "recipient_id": doctor})["record"]
+    assert sent["status"] == "sent" and "contact" not in sent
+    (thread,) = _threads(db, patient)
+    assert thread["open"] and [row["inquiry_id"] for row in thread["rows"]] == [draft["inquiry_id"]]
+    # 連絡を続けて記録しても、照会は確定しない
+    _write(db, actor, "contact.record", patient=patient, after=thread["last_id"], values={
+        "recipient_kind": "organization", "recipient_id": doctor, "channel": "phone", "direction": "out",
+        "result": "voicemail", "contacted_at": "2026-12-21T09:30"})
+    row = db.execute("SELECT status,version,answered_at FROM pharmacy_inquiries").fetchone()
+    assert tuple(row) == ("sent", 2, None)
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=2, answered_at="2026-12-21T09:45",
+           answer="合成の回答", answer_source="合成医")
+    assert _open(db) == [] and _threads(db, patient)[0]["rows"][0]["result"] == "replied"
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
+           answer="合成の回答の訂正", answer_source="合成医", reason="誤記")
+    assert db.execute("SELECT count(*) FROM contact_logs").fetchone()[0] == 3
+
+
+def test_an_inquiry_without_a_recipient_is_sent_as_before_and_a_wrong_one_saves_neither(world):
+    db, actor, patient, _outside, family = world
+    draft = _draft(db, actor, patient)
+    for contact in ({"recipient_kind": "keyperson", "recipient_id": 999}, {"recipient_id": family}, "合成"):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+                   contact=contact)
+    assert db.execute("SELECT status FROM pharmacy_inquiries").fetchone()[0] == "draft"
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED)
+    assert not db.execute("SELECT 1 FROM contact_logs").fetchone()
+
+
+# ---- 履歴の名前と更新 ----
+
+def test_the_audit_kinds_have_names():
+    assert homecare_history.kind_label("contact.record") == "連絡の記録"
+    assert homecare_history.kind_label("contact.reverse") == "連絡の記録の取消し"
+
+
+def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):
+    core, *others = REGISTRY.modules
+    entries = homecare_store._compiled_migrations(core.migrations)
+    (number,) = [entry[0] for entry in entries if entry[1].endswith("_contact_logs.sql")]
+    folder = tmp_path / "before"
+    folder.mkdir()
+    for _number, name, sql, _digest in entries[:number - 1]:
+        (folder / name).write_text(sql, encoding="utf-8")
+    path = tmp_path / "homecare.db"
+    with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])) as db:
+        actor, patient = kit.staff_and_patient(db)
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+        row = _record(db, actor, patient, None, recipient_kind="patient", recipient_id=patient)
+        assert row["thread_id"] == row["contact_id"] == 1

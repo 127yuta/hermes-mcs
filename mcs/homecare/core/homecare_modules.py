@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+import homecare_contact_texts as contact_texts
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
 import homecare_inference_contract as inference_contract
@@ -245,6 +246,8 @@ class Module:
     workflows: dict[str, Workflow] = field(default_factory=dict)
     # Kinds of other offices' visits beside the core's own (homecare_external_visits.KINDS): code -> label (#1179).
     external_visit_kinds: dict[str, str] = field(default_factory=dict)
+    # What staff contact someone about, with the text for it if any: "<name>.<purpose>" -> declaration (#655).
+    contact_purposes: dict[str, contact_texts.ContactPurpose] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -253,7 +256,7 @@ class Module:
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
-                    self.workflows, self.external_visit_kinds,
+                    self.workflows, self.external_visit_kinds, self.contact_purposes,
                     self.audit_kinds, {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
@@ -309,6 +312,9 @@ class Module:
                 raise ValueError(f"{self.name} declares a malformed workflow: {kind}")
             if kind in self.transitions:
                 raise ValueError(f"{self.name} declares the states of a workflow twice: {kind}")
+        if any(not isinstance(purpose, contact_texts.ContactPurpose) or len(code) > 60
+               for code, purpose in self.contact_purposes.items()):
+            raise ValueError(f"{self.name} declares a malformed contact purpose")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
@@ -350,7 +356,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                              "core.audio_retention": SystemActor("録音の保存期限",
                                                                  ("audio.delete", "audio.purged", "settings.update"))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
-              code_labels={"core.visit.status": homecare_states.VISIT_LABELS})
+              code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
+              contact_purposes=contact_texts.CORE_PURPOSES)
 
 
 def _is_drafter(drafter):
@@ -404,6 +411,9 @@ class Registry:
         # Only what modules declare; homecare_external_visits.kinds and .labels put the core's own kinds before these.
         self.external_visit_kinds = {k: v for m in self.modules for k, v in m.external_visit_kinds.items()}
         self.external_visit_labels = {k: v for m in self.bundled for k, v in m.external_visit_kinds.items()}
+        # The occupation's own purposes first; a past contact keeps the name of a disabled module's purpose.
+        self.contact_purposes = {k: v for m in (*modules, CORE) for k, v in m.contact_purposes.items()}
+        self.known_contact_purposes = {k: v for m in self.bundled for k, v in m.contact_purposes.items()}
         self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
@@ -564,6 +574,7 @@ class Registry:
                 **({"record_retention": retention} if retention else {}),
                 **({"workflows": {kind: flow.label for kind, flow in self.known_workflows.items()}}
                    if self.known_workflows else {}),
+                "contact_purposes": contact_texts.described(self.contact_purposes),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,

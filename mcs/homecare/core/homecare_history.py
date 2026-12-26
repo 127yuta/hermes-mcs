@@ -35,6 +35,10 @@ FIELD_LABELS = {
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
     "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
+    "purpose": "用件", "recipient_kind": "相手の区分", "recipient_id": "相手の番号", "direction": "向き",
+    "result": "結果", "decision": "決まったこと", "contacted_at": "連絡した日時", "next_staff_id": "次の担当",
+    "due_date": "期限の日", "due_time": "期限の時刻", "notice_key": "元のお知らせ", "thread_id": "用件の番号",
+    "reverses_id": "取り消した記録",
     "name": "名前", "confirmed": "確認済み", "deadline": "期限",
 }
 # core の監査の種類の表示名。職種の種類はモジュールが audit_kinds・audit_nouns で宣言する。
@@ -59,6 +63,7 @@ KIND_LABELS = {
     "office_calendar.unconfirm_year": "休業日・祝日の年の確認の取消し",
     "document_adaptation.propose": "文書の表し方の候補の作成", "document_adaptation.approve": "文書の表し方の候補の承認",
     "document_adaptation.dismiss": "文書の表し方の候補の見送り", "document_adaptation.expire": "文書の表し方の候補の期限切れ",
+    "contact.record": "連絡の記録", "contact.reverse": "連絡の記録の取消し",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
