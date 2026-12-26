@@ -903,6 +903,8 @@ def _read_schedule(db, params, ctx):
     day = params.get("date") or visits.site_today()
     if params.get("view") == "overview":
         return {"visits": visits.day_overview(db, day, patients=_visit_patients(db, params, ctx))}
+    if params.get("view") == "board":
+        return {"visits": visits.day_board(db, ctx.registry, day, patients=_visit_patients(db, params, ctx))}
     if params.get("view") is not None:
         raise ValueError("bad_request")
     result = homecare_schedule.for_day(db, day)

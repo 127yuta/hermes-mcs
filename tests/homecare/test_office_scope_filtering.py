@@ -104,6 +104,10 @@ def test_today_overview_intersects_scopes_before_returning_only_shortcut_fields(
     assert _read(db, "schedule", params, {12})["visits"] == [expected[1]]
     assert _read(db, "schedule", mine, {12}) == {"visits": []}
     assert _read(db, "schedule", {**params, "scope": f"person:{outside}"}, {11}) == {"visits": []}
+    board = {**mine, "view": "board"}
+    assert [row["visit_id"] for row in _read(db, "schedule", board, {11})["visits"]] == [expected[0]["visit_id"],
+                                                                                          expected[2]["visit_id"]]
+    assert _read(db, "schedule", board, {12}) == {"visits": []}
     with pytest.raises(ValueError, match="actor_required"):
         _read(db, "schedule", {**params, "scope": "mine"}, {11})
     with pytest.raises(ValueError, match="bad_request"):
@@ -234,6 +238,18 @@ def test_work_items_list_drops_out_of_scope_rows(world):
     office = _read(db, "pharmacy/work-items", {}, None)["items"]
     assert {row["patient_id"] for row in office} == {inside, outside}
     assert _read(db, "pharmacy/work-items", {}, {13})["items"] == []
+    ordered = {"through": TODAY, "order": "due"}
+    board = _read(db, "pharmacy/work-items", ordered, {11})
+    assert {row["patient_id"] for row in board["items"]} == {inside} and board["totals"]["count"] == 1
+    assert _read(db, "pharmacy/work-items", {**ordered, "scope": f"person:{outside}"}, {11})["totals"]["count"] == 0
+    for row in office:
+        episodes.transition_work_item(db, REGISTRY, row["work_item_id"], "done", reason=None, expected_version=row["version"], actor=actor)
+    finished = {"completed_on": visits.site_today()}
+    assert [row["patient_id"] for row in _read(db, "pharmacy/work-items", finished, {11})["items"]] == [inside]
+    assert _read(db, "pharmacy/work-items", {**finished, "scope": f"person:{outside}"}, {11})["items"] == []
+    assert len(_read(db, "pharmacy/work-items", finished, None)["items"]) == 2
+    with pytest.raises(ValueError, match="actor_required"):
+        _read(db, "pharmacy/work-items", {**finished, "scope": "mine"}, None)
 
 
 def test_building_candidates_drop_out_of_scope_rows_and_guard_the_pair(world):

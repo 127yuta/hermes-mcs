@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import date, datetime
 
 import homecare_states
 import homecare_visits
@@ -20,6 +21,7 @@ from homecare_records import (
 from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
+from site_time import JST
 
 PHASES = ("planned", "departed", "onsite", "visit_finished", "blocked", "cancelled")
 ACCOMPANYING = ("unknown", "yes", "no")
@@ -116,8 +118,16 @@ def work_item(db, work_item_id):
     return dict(row)
 
 
-def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
-               record_id=None, visit_date=None, through=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
+# Urgent work first, then high; inside one priority the nearest due date, and work without a due date last.
+_WORK_ORDERS = {
+    "newest": "x.work_item_id DESC",
+    "due": "CASE x.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,x.due_date IS NULL,x.due_date,x.work_item_id",
+    "completed": "x.completed_at DESC,x.work_item_id DESC",
+}
+
+
+def _work_filter(*, patient_id=None, episode_id=None, status=None, assignee=None, before=None, record_id=None,
+                 visit_date=None, through=None, overdue_on=None, completed_on=None, patient_ids=None):
     clauses, args = [], []
     if patient_ids is not None:
         clauses.append("x.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
@@ -133,6 +143,13 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
         args.extend((through, *UNFINISHED))
         clauses.append(f"v.kind IN ({','.join('?' * len(EPISODE_KINDS))})")
         args.extend(EPISODE_KINDS)
+    if overdue_on is not None:
+        clauses.append("x.due_date<?")
+        args.append(overdue_on)
+    if completed_on is not None:
+        start = datetime.combine(date.fromisoformat(completed_on), datetime.min.time(), JST).timestamp()
+        clauses.append("x.status='done' AND x.completed_at>=? AND x.completed_at<?")
+        args.extend((start, start + 86400))
     if visit_date is not None:
         clauses.append("v.visit_date=?")
         args.append(visit_date)
@@ -150,16 +167,29 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
         clauses.append("x.assignee_staff_id=?")
         args.append(assignee)
     if before is not None:
-        # The previous page's last row may no longer belong to the assignee.
-        if offset or not positive(before):
+        if not positive(before):
             raise ValueError("bad_request")
         clauses.append("x.work_item_id<?")
         args.append(before)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = db.execute(
-        _WORK_READ + where +
-        " ORDER BY x.work_item_id DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+    return f"WHERE {' AND '.join(clauses)}" if clauses else "", args
+
+
+def work_items(db, *, order="newest", before=None, limit=PAGE_SIZE, offset=0, **filters):
+    # The previous page's last row may no longer belong to the assignee, and its id marks a place only in id order.
+    if order not in _WORK_ORDERS or before is not None and (offset or order != "newest"):
+        raise ValueError("bad_request")
+    where, args = _work_filter(before=before, **filters)
+    rows = db.execute(f"{_WORK_READ}{where} ORDER BY {_WORK_ORDERS[order]} LIMIT ? OFFSET ?", (*args, limit, offset))
     return [dict(row) for row in rows]
+
+
+def work_totals(db, *, through, patient_ids=None):
+    """How much unfinished work the board holds up to ``through``, and how much of it needs a look first."""
+    where, args = _work_filter(through=through, patient_ids=patient_ids)
+    return dict(db.execute(
+        "SELECT COUNT(*) AS count,COUNT(CASE WHEN x.due_date<? THEN 1 END) AS overdue,"
+        "COUNT(CASE WHEN x.assignee_staff_id IS NULL THEN 1 END) AS unassigned,"
+        "COUNT(CASE WHEN x.status='blocked' THEN 1 END) AS blocked " + _WORK_PARENT + where, (through, *args)).fetchone())
 
 
 def offboarding_work_items(db, staff_id):
