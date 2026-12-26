@@ -102,6 +102,11 @@ def offboarding_work_items(db, staff_id):
     return episodes.offboarding_work_items(db, staff_id)
 
 
+def visit_progress(db, visit_ids):
+    """Where the visits stand on their way, for the day list and the route calculation."""
+    return episodes.visit_progress(db, visit_ids)
+
+
 def schedule_checks(db, registry, start, end):
     """The module's schedule-check findings for one period, merged into the core's schedule-checks read."""
     import pharmacy_checks

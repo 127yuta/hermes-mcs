@@ -18,6 +18,7 @@ import homecare_schedule as schedule
 import homecare_settings
 import homecare_store as store
 import homecare_visit_map as visit_map
+import homecare_visits as visits
 from homecare_route import MAX_STOPS, WINDOW_SECONDS, _clock, _seconds
 from mcs_util import positive
 
@@ -68,7 +69,7 @@ def _excluded(row, key, reason, conflict=None):
             "time_confirmed": bool(row["time_confirmed"]), "conflict": conflict}
 
 
-def _refusal(registry, row, item, patient, *, draft, eligible, qualified, weekday, workdays):
+def _refusal(registry, row, item, patient, *, draft, eligible, qualified, weekday, workdays, protected):
     """Why this visit cannot be a stop at all, before any travel or time is considered."""
     return constraints.route_reason(constraints.evaluate(constraints.Placement(
         weekday=weekday, workdays=workdays, qualified=qualified,
@@ -77,7 +78,8 @@ def _refusal(registry, row, item, patient, *, draft, eligible, qualified, weekda
         no_place=None if item["position"] else item["status"],
         started=bool(draft and row["start_time"]) and _seconds(row["start_time"]) < draft["cutoff"],
         round_undecided=bool(draft and row["round_id"]) and not row["start_time"],
-        round_mismatch=bool(row["round_id"]) and row["visit_id"] not in eligible)))
+        round_mismatch=bool(row["round_id"]) and row["visit_id"] not in eligible,
+        progress_untimed=row["visit_id"] in protected and not row["start_time"])))
 
 
 def _wishes(db, group, weekday, shares):
@@ -89,7 +91,7 @@ def _wishes(db, group, weekday, shares):
                           for pref in stored]
 
 
-def _job(db, group, weekday, draft, companions, rules):
+def _job(db, group, weekday, draft, companions, rules, protected):
     """Combine recorded spans once, and add separately booked or estimated minutes."""
     worked = [(a * 60, b * 60) for a, b in _intervals([span for _, _, span in companions if span])]
     first, item = group[0]
@@ -102,7 +104,7 @@ def _job(db, group, weekday, draft, companions, rules):
         raise ValueError("route_failed")
     confirmed = any(r["time_confirmed"] for r, _ in group)
     # Moving some of the people met at one stop would silently split it.
-    locked = bool(start and (confirmed or draft and (
+    locked = bool(start and (confirmed or protected.intersection(ids) or draft and (
         not draft["flexible"] or first["round_id"] or len(group) > 1 or companions or ids[0] < 0
         or first["kind"] == draft["joint"])))
     lower, upper, wishes = _wishes(db, group, weekday, stay.shares)
@@ -152,14 +154,19 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     qualified = set(records.qualifications(db, staff_id))
     rows = [row for item in items.values() for row in item["visits"]]
     eligible = homecare_rounds.routable_visits(db, [r["visit_id"] for r in rows if r["round_id"]])
+    progress = visits.progress(db, registry, [row["visit_id"] for row in rows])
+    protected = {vid for vid, record in progress.items() if visits.under_way(record)}
     groups, excluded, revisions = defaultdict(list), [], []
     for item in items.values():
         members = {p["patient_id"]: p for p in item["members"]}
         for row in item["visits"]:
             vid = row["visit_id"]
             reason = _refusal(registry, row, item, members[row["patient_id"]], draft=draft, eligible=eligible,
-                              qualified=qualified, weekday=weekday, workdays=workdays)
-            revisions.append((vid, row["version"], item["version"], reason))
+                              qualified=qualified, weekday=weekday, workdays=workdays, protected=protected)
+            # Setting out or arriving leaves the visit's own version unchanged.
+            record = progress.get(vid)
+            revisions.append((vid, row["version"], item["version"], reason,
+                              (record["phase"], record["version"]) if record else None))
             if reason:
                 excluded.append(_excluded(row, item["key"], reason))
                 continue
@@ -185,7 +192,7 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     commitments = [(a * 60, b * 60) for (a, b), _ in calendar]
     off_duty = _intervals((a * 60, b * 60) for (a, b), leave in calendar if leave)
     busy = commitments + [(a * 60, b * 60) for a, b in booked]
-    jobs = [_job(db, group, weekday, draft, shared.get(key, ()), rules) for key, group in groups.items()]
+    jobs = [_job(db, group, weekday, draft, shared.get(key, ()), rules, protected) for key, group in groups.items()]
     jobs.sort(key=lambda job: (job["upper"], job["id"]))
     office = visit_map.origin(db, registry, settings)
     lunch_fallback = homecare_settings.lunch_fallback(db, registry)
@@ -195,7 +202,7 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
                                   getattr(settings, "depart", None), region.digest if region else None))
     data = {"version": revision, "jobs": jobs, "excluded": excluded, "office": office, "work": work,
             "busy": busy, "commitments": commitments, "day": day, "staff": staff_id, "total": len(rows),
-            "lunch_fallback": lunch_fallback, "off_duty": off_duty,
+            "lunch_fallback": lunch_fallback, "off_duty": off_duty, "protected": protected,
             "sources": {r["visit_id"]: r for r in rows}, "map_version": visit_map.map_version(items, office, region)}
     if draft:
         data.update(items=items, draft=draft, planned_count=homecare_availability.planned_count(db, staff_id, day))

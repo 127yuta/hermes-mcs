@@ -23,6 +23,7 @@ REASONS = {
     "started": Reason(REQUIRED, route="started"),
     "round_time": Reason(UNKNOWN, route="round_time"),
     "invalid_round": Reason(REQUIRED, route="invalid_round"),
+    "progress_untimed": Reason(UNKNOWN, route="progress_untimed"),
     "patient_inactive": Reason(REQUIRED, "患者が利用中ではありません", "inactive"),
     "place_inactive": Reason(REQUIRED, route="inactive"),
     "patient_absent": Reason(REQUIRED, "入院などで不在です", "absent"),
@@ -37,8 +38,8 @@ REASONS = {
 }
 LABELS = {code: reason.label for code, reason in REASONS.items() if reason.label}
 # A route shows one reason per visit: the first of these. A wish is not among them, it only narrows the time.
-_ROUTE_ORDER = ("started", "round_time", "invalid_round", "patient_absent", "patient_inactive", "place_inactive",
-                "unknown_kind", "staff_unqualified", "staff_unavailable", "no_location")
+_ROUTE_ORDER = ("started", "round_time", "invalid_round", "progress_untimed", "patient_absent", "patient_inactive",
+                "place_inactive", "unknown_kind", "staff_unqualified", "staff_unavailable", "no_location")
 
 
 class Wish(NamedTuple):
@@ -69,6 +70,7 @@ class Placement:
     started: bool = False
     round_undecided: bool = False
     round_mismatch: bool = False
+    progress_untimed: bool = False
 
 
 class Finding(NamedTuple):
@@ -85,6 +87,7 @@ def evaluate(placement):
         "started": p.started,
         "round_time": p.round_undecided,
         "invalid_round": p.round_mismatch,
+        "progress_untimed": p.progress_untimed,
         "patient_inactive": p.patient_status != "active" and (p.patient_status or True),
         "place_inactive": not p.place_active,
         "patient_absent": p.absent,

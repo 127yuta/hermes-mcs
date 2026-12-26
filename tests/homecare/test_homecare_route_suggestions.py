@@ -20,6 +20,7 @@ import homecare_team as team
 import homecare_visit_batches as batches
 import homecare_visits as visits
 import pharmacy_counting as counting
+import pharmacy_episodes as episodes
 import pharmacy_module
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as reports
@@ -990,6 +991,92 @@ class SuggestionTest(VisitMapCase):
             self.preview()
         self.assertFalse(self.db.execute("SELECT 1 FROM visit_batches").fetchone())
         self.assertIsNone(visits.for_patient(self.db, self.a)[0]["start_time"])
+
+    def progress(self, vid, *phases):
+        """Record how far the visit has come, exactly as the visit screen does."""
+        row = episodes.create_episode(self.db, {"visit_id": vid}, actor=self.actor)
+        for phase in phases:
+            row = episodes.transition_episode(self.db, self.registry, row["episode_id"], phase, reason="合成の理由",
+                                              expected_version=row["version"], actor=self.actor)
+        return row
+
+    def test_a_visit_under_way_keeps_its_time_while_the_rest_is_arranged_again(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 45}
+        for phases in ((), ("departed",), ("departed", "onsite"), ("departed", "blocked"), ("cancelled",)):
+            with self.subTest(phases=phases):
+                vid = self.visit(self.a, "09:15", minutes=20)
+                self.progress(vid, *phases)
+                plan = self.preview(**args)
+                moved = [row["visit_id"] for row in plan["changes"]]
+                self.assertEqual(moved, [None] if phases else [None, vid])
+                stop = next(row for row in plan["stops"] if row["id"] == vid)
+                self.assertEqual((stop["locked"], stop["arrival"] == "09:15"), (bool(phases), bool(phases)))
+                trial = next(row for row in self.plan()["stops"] if row["id"] == vid)
+                self.assertEqual(trial["locked"], bool(phases))
+                visits.update(self.db, self.registry, vid, {"status": "cancelled"}, actor=self.actor, expected_version=1)
+
+    def test_a_visit_on_the_way_never_blocks_the_plan_it_cannot_join(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        vid = self.visit(self.a, "10:05", minutes=20)
+        self.progress(vid, "departed")
+        self.now = datetime.fromisoformat(DAY + "T09:58:00+09:00")
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 45}
+        plan = self.preview(**args)
+        self.assertEqual([(row["visit_id"], row["reason"]) for row in plan["excluded"]], [(vid, "in_progress")])
+        self.assertGreaterEqual(plan["stops"][0]["arrival"], "10:25", "its own time stays taken")
+        self.assertEqual(self.apply(plan, **args)["count"], 1)
+        saved = visits.visit(self.db, vid)
+        self.assertEqual((saved["start_time"], saved["version"]), ("10:05", 1))
+
+    def test_a_visit_on_the_way_without_a_place_still_stops_the_plan(self):
+        self.save(self.b, NORTH)
+        vid = self.visit(self.a, "09:15", minutes=20)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 45}
+        before = self.preview(**args)
+        self.progress(vid, "departed")
+        plan = self.preview(**args)
+        for row in (before, plan):
+            self.assertEqual([(x["visit_id"], x["reason"]) for x in row["excluded"]], [(vid, "missing")])
+            self.assertFalse(row["can_apply"])
+
+    def test_a_visit_under_way_without_a_time_waits_for_a_person(self):
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, minutes=20)
+        self.progress(vid, "departed", "onsite")
+        plan = self.preview()
+        self.assertEqual([row["reason"] for row in plan["excluded"]], ["progress_untimed"])
+        self.assertFalse(plan["can_apply"])
+        self.assertEqual([row["reason"] for row in self.plan()["excluded"]], ["progress_untimed"])
+        with self.assertRaises(store.Conflict):
+            self.apply(plan)
+        self.assertIsNone(visits.visit(self.db, vid)["start_time"])
+        visits.update(self.db, self.registry, vid, {"start_time": "09:30"}, actor=self.actor, expected_version=1)
+        plan = self.preview()
+        self.assertEqual((plan["stops"][0]["arrival"], plan["changes"], plan["blocked"]), ("09:30", [], False))
+
+    def test_setting_out_after_the_proposal_refuses_it(self):
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, minutes=20)
+        plan = self.preview()
+        self.assertTrue(plan["can_apply"])
+        self.progress(vid, "departed")
+        self.assertEqual(visits.visit(self.db, vid)["version"], 1, "the visit's own version does not tell")
+        with self.assertRaises(store.Conflict):
+            self.apply(plan)
+        self.assertIsNone(visits.visit(self.db, vid)["start_time"])
+
+    def test_an_unassigned_visit_under_way_is_not_offered(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, "10:00", staff=False, minutes=15)
+        self.assertEqual([row["visit_id"] for row in self.request()["unassigned"]], [vid])
+        self.progress(vid, "departed")
+        self.assertEqual(self.request()["unassigned"], [])
+        with self.assertRaises(store.Conflict):
+            self.preview(unassigned_ids=[vid])
 
     def test_no_double_book_on_forced_order_or_impossible_emergency(self):
         first = self.visit(self.a, "09:15", minutes=20)

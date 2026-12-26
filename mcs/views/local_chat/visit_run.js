@@ -162,7 +162,7 @@ function visitRunButton(visit, reload, patient = null) {
             for (const other of stages) if (other.section !== section) other.section.remove();
             section.hidden = false;
             state.textContent = headingText + "実施済み";
-            section.replaceChildren(heading, flow.completed(run));
+            section.replaceChildren(heading, flow.completed(run), ...[visitRunNext(record, active)].filter(Boolean));
             status.textContent = "訪問を実施として記録しました。";
             foot.replaceChildren(status);
             heading.focus();
@@ -197,6 +197,40 @@ function visitRunButton(visit, reload, patient = null) {
     root.scrollIntoView({block: "nearest"});
   };
   return start;
+}
+
+// The same staff member's next visit of today, read again after the save. It leads to the row, never into that visit.
+function visitRunNext(done, current) {
+  const date = siteToday();
+  if (done.visit_date !== date || !done.staff_id) return null;
+  const box = el("div", null, "visit-run-options");
+  const load = async () => {
+    const inScope = careScopeGuard();
+    box.replaceChildren(el("p", "次の訪問を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await api("hc/schedule", scopeParams({date, view: "overview"}));
+      if (!current() || !box.isConnected) return;
+      const rows = scheduleDayRows(data?.visits, "visit", date);
+      if (!rows) throw new Error();
+      // The server lists the day by start time, with the untimed visits last.
+      const left = scopedRows(rows, "patient").filter(visit => visit.status === "planned" &&
+        visit.staff_id === done.staff_id && visit.visit_id !== done.visit_id);
+      const next = left.find(visit => visit.start_time && visit.start_time >= (done.start_time || "")) ||
+        left.find(visit => !visit.start_time) || left[0];
+      if (!next) {
+        box.replaceChildren(el("p", "表示中の範囲に、同じ担当の今日の訪問は残っていません。", "hc-quiet"));
+        return;
+      }
+      const label = [next.start_time || "時刻未定", visitIdentity(next)].join("　");
+      box.replaceChildren(el("h4", "次の訪問"), el("button", label, "button", {type: "button",
+        "aria-label": "次の訪問　" + label + "　訪問予定で開く",
+        onclick: () => setScreen("visits", {date, todayTarget: {source: "next", date, next: dayVisitRef(next), current: inScope}})}));
+    } catch (error) {
+      if (current() && box.isConnected) box.replaceChildren(readProblem("次の訪問を読み込めませんでした。", error, load));
+    }
+  };
+  load();
+  return box;
 }
 
 function visitRunCompletion(row, root, reload, flow, active, finished, setCompleting) {

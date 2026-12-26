@@ -247,7 +247,7 @@ function routeFixes(plan, request) {
   if (!plan.blocked) return {urgent: null, rows: []};
   const urgent = plan.excluded.find(row => row.visit_id === plan.urgent_visit_id) || null;
   const rows = plan.excluded.filter(row => row !== urgent && (request.unassigned_ids.includes(row.visit_id) ||
-    (row.visit_id > 0 ? !["started", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
+    (row.visit_id > 0 ? !["started", "in_progress", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
   return {urgent, rows: urgent ? [urgent, ...rows] : rows};
 }
 

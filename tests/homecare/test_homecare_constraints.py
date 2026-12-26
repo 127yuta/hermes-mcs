@@ -338,6 +338,7 @@ def placement(**facts):
     ({"started": True}, "started", "required", "started"),
     ({"round_undecided": True}, "round_time", "unknown", "round_time"),
     ({"round_mismatch": True}, "invalid_round", "required", "invalid_round"),
+    ({"progress_untimed": True}, "progress_untimed", "unknown", "progress_untimed"),
 ])
 def test_one_fact_gives_one_code(facts, code, severity, route):
     findings = constraints.evaluate(placement(**facts))
