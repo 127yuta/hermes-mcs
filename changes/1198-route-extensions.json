@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "在宅ケアの機能別の経路を1か所で合流させる構成に整理",
+  "summary": "画面・操作・権限・閲覧範囲・エラーの表示は変わりません。訪問の会話の文字と音の経路の登録を機能別のファイルへ移し、在宅ケアの共通の経路表へ起動時に合流させます。同じ名前の経路や符号を二重に登録すると、起動時に止まります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "経路の一覧・段階・患者の範囲の検査・画面へ返す符号の集合は、変更前と同じです。"
+  ],
+  "refs": [
+    "#1198",
+    "mcs/homecare/core/homecare_route_extensions.py",
+    "mcs/homecare/core/homecare_transcript_routes.py",
+    "mcs/homecare/core/homecare_api.py"
+  ]
+}

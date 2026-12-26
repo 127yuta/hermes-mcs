@@ -1,4 +1,6 @@
-"""訪問の会話の文字と、選んだ発言の音（api/hc/transcript…）の handler。登録と段階は homecare_api が持つ（#1421 #1422）。
+"""訪問の会話の文字と、選んだ発言の音（api/hc/transcript…）の handler と登録（#1421 #1422）。
+
+登録と段階は末尾の表で宣言し、homecare_route_extensions が homecare_api の表へ合流させる（#1198）。
 
 文字と音はサインインした職員だけに返す。文字は同意を取り消した後も、音声を消した後も見られる（所有者 2026-12-24）。音は、まだ聞ける録音（homecare_audio.playable）
 の、選んだ1つの発言の中だけを最大10秒ずつ返す。範囲はサーバーが発言から決め、呼出し側の任意の範囲は受けない。
@@ -11,6 +13,7 @@ import time
 
 import homecare_audio as audio
 import homecare_links as links
+import homecare_registry
 import homecare_transcription as transcription
 from homecare_records import InvalidFields, record_id as _id, require_actor
 from homecare_store import Conflict, audit, read_snapshot, transaction
@@ -170,3 +173,16 @@ def write_transcribe(db, body, op, ctx):
             raise Conflict("audio_not_allowed")
         audit(db, actor, "audio.transcribe", audio_id, None, {"visit_id": visit_id})
     return {"audio_id": audio_id, "queued": True}
+
+
+# 会話の文字は同意の取消し・音声の削除の後も読める。音は選んだ発言の中だけで、サインインした職員だけ。
+READS = {
+    "transcript": homecare_registry.read(read_transcript, subject="patient"),
+    "transcript-segments": homecare_registry.read(read_segments, subject="patient"),
+    "audio-clip": homecare_registry.read(serve_clip, subject="patient"),
+}
+# 文字にできなかった録音を、人の頼みでもう一度だけ待ち行列へ戻す（録音を止めるのと同じ段階）。
+WRITES = {"audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write")}
+ROW_REFS = {"audio.transcribe": (("visit", "visits", "visit_id", False),)}
+DIRECT = frozenset()
+ERRORS = frozenset()
