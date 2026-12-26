@@ -3,6 +3,7 @@ import dataclasses
 import shutil
 import sqlite3
 import time
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -691,7 +692,10 @@ def test_termination_import_ends_enrollment_and_blocks_later_requests(db, ledger
         cooperation.create_case(db, {"patient_id": row["patient_id"], "reason": "終了後"}, actor=actor["staff_id"])
 
 
-def test_profile_contact_incident_and_performance_api_roundtrip(db):
+def test_profile_contact_incident_and_performance_api_roundtrip(db, monkeypatch):
+    # 登録・連絡・事故の保存時刻と依頼・報告の対象月を同じ事業所時刻にそろえる。
+    now = datetime.fromisoformat("2028-01-04T11:00:00+09:00")
+    monkeypatch.setattr(cooperation, "time", SimpleNamespace(time=now.timestamp))
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
     cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "active"}, actor=actor["staff_id"])
@@ -707,9 +711,11 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
                                               "occurred_at": "1月4日 10時", "scene": "mcs",
                                               "summary": "合成 花子の文面として確認"},
                                          actor=actor["staff_id"])
-    month = time.strftime("%Y-%m")
-    requested_at = time.strftime("%Y-%m-04T09:00:00+09:00")
-    reported_at = time.strftime("%Y-%m-04T11:00:00+09:00")
+    month = now.strftime("%Y-%m")
+    requested_at = now.replace(hour=9).isoformat()
+    reported_at = now.isoformat()
+    # 依頼と報告は同じ日。翌日に保存しても、同日報告率は実際の報告日を使う。
+    monkeypatch.setattr(cooperation, "time", SimpleNamespace(time=now.replace(day=5).timestamp))
     cooperation.create_case(db, {"patient_id": row["patient_id"], "status": "reported", "requested_at": requested_at,
                                  "reported_at": reported_at, "service_category": "emergency_1",
                                  "time_band": "night", "physician_requested": True, "physician_name": "合成",
@@ -720,6 +726,7 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert "患者（管理番号）: A001" in incident_text and "合成 花子" not in incident_text and "A001の文面として確認" in incident_text
     report = cooperation.performance_report(db, month, months=1)
     assert report["request_count"] == 1 and report["category_counts"]["emergency_1"]["count"] == 1
+    assert report["new_registrations"] == 1
     assert report["active_patients"] == 1 and report["medical_patients"] == 1
     assert report["time_band_counts"]["night"] == 1 and report["direct_contact_count"] == 1
     assert report["incident_counts"]["near_miss"] == 1 and report["same_day_report_rate"] == 100
