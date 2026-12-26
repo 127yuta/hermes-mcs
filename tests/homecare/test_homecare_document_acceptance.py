@@ -242,14 +242,16 @@ def rewind(source, path, modules):
             db.execute(f"INSERT OR IGNORE INTO main.{table}({columns}) SELECT {columns} FROM later.{table}")
 
 
-@pytest.mark.parametrize("stem", DOCUMENT_MIGRATIONS)
+# 始める段階と、止める移行。最後の組は、同じ実行で先に当てた移行も巻き戻ることを確かめる。
+@pytest.mark.parametrize("start,stem", [*((stem, stem) for stem in DOCUMENT_MIGRATIONS),
+                                        (DOCUMENT_MIGRATIONS[0], DOCUMENT_MIGRATIONS[-1])])
 def test_a_migration_that_stops_between_statements_leaves_the_old_ledger_and_completes_next_time(
-        board, tmp_path, monkeypatch, stem):
+        board, tmp_path, monkeypatch, start, stem):
     physician, _manager = board.prepare()
     board.run("confirm", physician)
     board.run("provided", physician)
     path = tmp_path / "stopped" / "homecare.db"
-    rewind(board.path, path, modules_before(stem, tmp_path / "stopped"))
+    rewind(board.path, path, modules_before(start, tmp_path / "stopped"))
     before = dump(path)
     target = files(CORE)[migration(CORE, stem)].read_text(encoding="utf-8")
     split = homecare_store._statements
@@ -272,7 +274,7 @@ def test_a_migration_that_stops_between_statements_leaves_the_old_ledger_and_com
         assert applied(upgraded.db) == EVERY_MIGRATION
         assert upgraded.db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert upgraded.read("pharmacy/report-document", id=board.old.report)["document"] == board.old.paper
-        if DOCUMENT_MIGRATIONS.index(stem) > DOCUMENT_MIGRATIONS.index("document_versions"):
+        if DOCUMENT_MIGRATIONS.index(start) > DOCUMENT_MIGRATIONS.index("document_versions"):
             assert upgraded.version(physician) == board.version(physician)
             assert upgraded.read("document-provisions", id=physician) == board.read("document-provisions", id=physician)
 
@@ -430,13 +432,19 @@ def test_a_room_out_of_scope_refuses_every_step(board, pair):
     passes_all(board, pair)
 
 
-def test_a_lost_qualification_stops_only_the_confirmation(board, pair):
+def test_a_lost_qualification_refuses_the_draft_until_it_is_back(board, pair):
+    """訪問した薬剤師が資格を失うと、作り直しも、薬剤師の欄の保存も、確定も、理由つきで拒む。"""
     board.db.execute("DELETE FROM staff_qualifications WHERE staff_id=?", (board.old.staff,))
-    board.run("generate", pair.draft)
-    board.run("save", pair.draft)
-    with pytest.raises(ValueError, match="^not_qualified$"):
-        board.run("confirm", pair.draft)
-    assert board.document(pair.draft)["values"]["key_message"] == "合成の伝えたいこと"
+    before = board.stored()
+    for op, error, code in (("generate", homecare_store.Conflict, "pharmacist_required"),
+                            ("save", ValueError, "not_qualified"), ("confirm", ValueError, "not_qualified")):
+        with pytest.raises(error, match=f"^{code}$"):
+            board.run(op, pair.draft)
+    assert board.stored() == before
+    assert "running" not in board.sessions()  # 断られた生成が次の生成を待たせない
+    board.db.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(?,'pharmacy.pharmacist')",
+                     (board.old.staff,))
+    passes_all(board, pair)
 
 
 def test_a_generation_left_by_a_stopped_server_does_not_keep_the_document_waiting(board, pair):
