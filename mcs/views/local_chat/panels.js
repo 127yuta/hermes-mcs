@@ -175,7 +175,7 @@ function renderPanel(view, onPage) {
     box.append(renderMeasurementsTable(view.title || "測定値", measurementRows));
   } else {
     let group;
-    for (const item of view.items || []) {
+    for (const item of view.states?.length ? view.states : view.items || []) {
       if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
       box.append(panelItem(item));
     }
@@ -193,10 +193,14 @@ function renderPanel(view, onPage) {
   }
   return box;
 }
+// Tones of 患者の状態 (docs/specs/local-chat-vocabulary.md); the word itself always comes from the server.
+const itemStateTones = {conflicting: "warn", unconfirmed: "warn", time_unknown: "muted", plan: "planned", history: "muted"};
 function panelItem(item) {
   const row = el("div", null, "panel-item");
+  if (item.state_label) row.append(chip(item.state_label, itemStateTones[item.state]));
   if (item.quotes?.length) for (const quote of item.quotes) row.append(el("blockquote", quote));
   else row.append(el("p", item.text || ""));
+  if (item.attributes?.length) row.append(el("p", item.attributes.join(" · "), "hc-quiet"));
   if (!item.source && !item.message_id) return row;
   const meta = el("div", null, "panel-item-meta");
   if (item.source) meta.append(el("small", item.source));

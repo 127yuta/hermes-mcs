@@ -364,6 +364,51 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
+def state_items(db, ev) -> dict:
+    """患者の状態: item rows of the published facts, checked again against the current posts.
+
+    A fact whose post was edited or deleted since is left out and counted. Without a published
+    reading, or when it cannot be projected (``published`` false), the same items are listed from
+    the source records, with no state."""
+    import patient_state_items
+
+    project_id = ev["project_id"]
+    posts = {row[0]: row[1:] for row in db.execute(
+        "SELECT message_id,content_hash,body_state,body_text,profession FROM messages WHERE project_id=?", (project_id,))}
+    professions = {mid: row[3] or None for mid, row in posts.items()}
+    if ev["as_of"] is not None:
+        try:
+            return _published_states(db, ev, posts, professions)
+        except (LookupError, TypeError, ValueError, sqlite3.Error):
+            pass   # the panel says the states are unavailable and lists the source records instead
+    return {"view": "states", "published": False, "replaced": 0, "outdated": 0,
+            "rows": patient_state_items.source_rows(ev["items"], professions=professions)}
+
+
+def _published_states(db, ev, posts, professions):
+    import inference_dependency_loss
+    import patient_state_items
+
+    def current(fact):
+        if fact.get("source", "chat") != "chat":
+            return True   # evidence() has matched these against their own current source
+        content_hash, body_state, body, _ = posts.get(fact.get("message_id"), (None, None, None, None))
+        span = fact.get("evidence_span")
+        return (body_state in (None, "full") and isinstance(body, str) and content_hash == fact.get("content_hash")
+                and bool(span) and body[span[0]:span[1]] == fact.get("evidence"))
+
+    facts = [fact for fact in ev["context_facts"] if current(fact)]
+    found = patient_state_items.project_items(
+        inference_dependency_loss.bind_facts(db, facts), bodies={mid: row[2] for mid, row in posts.items()},
+        professions=professions, dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
+    pages = {item["source_key"]: item for item in ev["items"]
+             if item.get("source") == "attachment_ocr" and item.get("source_key")}
+    for row in found["rows"]:
+        page = pages.get(row["source_key"]) or {}
+        row.update({key: page.get(key) for key in ("parent_message_id", "attachment_id", "page")})
+    return {"view": "states", "published": True, "outdated": len(ev["context_facts"]) - len(facts), **found}
+
+
 def participant_posts(db, project_id, *, source_details=False):
     """Observed sender metadata only. A removed post is never a source for either view."""
     extra = ",sender_type,posted_at_ts" if source_details else ""
