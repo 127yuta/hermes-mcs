@@ -7,7 +7,7 @@ aggregated again, and elapsed time never decides that a state continues or ended
 import re
 
 import patient_context_projection
-from clinical_scope import FAMILY_PERSON
+from clinical_scope import _SELF_PERSON, FAMILY_PERSON
 
 _PAIN = re.compile(r"(?<!鎮)痛(?!風)|ペインスケール|NRS")
 _SLEEP = re.compile(r"睡眠|不眠|眠れ|入眠|中途覚醒|昼夜逆転|寝付")
@@ -35,19 +35,23 @@ _DATE_KEYS = frozenset({"measured_on", "observed_on", "onset", "last_confirmed_o
 
 _NUM = r"[0-9０-９]"
 # 「N前」 by its parts: an amount, a unit, any rounding words, 前 (「半月前」「10日程前」「1年半以上前」「何日か前」).
+# Without an amount, only these words of distance are one (「だいぶ前」).
+_BEFORE = r"(?:前|まえ)"
 _AGO = (r"(?:半月|[0-9０-９一二三四五六七八九十百数半何幾]+[ 　]?(?:時間|日|週間?|[かヶカヵケ箇]月|年))"
-        r"(?:半|以上|余り|あまり|近く|ほど|程|くらい|ぐらい|位|か|も)*前")
+        r"(?:半|以上|余り|あまり|近く|ほど|程度?|くらい|ぐらい|位|ばかり|か|も)*"
+        rf"{_BEFORE}|(?:だいぶ|しばらく|かなり|ずいぶん|少し){_BEFORE}")
 _EARLIER = (r"先々週|先週|先々月|先月|前々回|前回|前週|前月|前日|前夜|以前|過去|先日|一昨年|昨年|去年|一昨日|おととい|昨夜|昨晩|当時"
             rf"|{_AGO}")
 _CONTINUES = r"続いて(?:いる|いま(?!せん)|おり|る)|続く(?!よう|なら|場合|と)|持続(?:中|して(?:いる|いま(?!せん)|おり))|継続中|今も"
-# 「前回同様」「先週と変わらず」「前回より増加」 compare, 「先週から続いている」 continues and 「1/2量」 is an amount.
-# None is a time, but the shared reading would take them as one. Any form not listed here stays a time.
+# 「前回同様」「先週と変わらず」「前回より増加」 compare and 「1/2量」 is an amount. Neither is a time, but
+# the shared reading would take them as one. Any form not listed here stays a time.
 _NOT_A_TIME = re.compile(
     rf"(?:{_EARLIER}|昨日)(?:(?:訪問|受診|測定)[時日]?)?"
     r"(?:と(?:比べ|比較|同じ|同様|同程度|変わ|変化)|に比べ|同様|同じ|並み|通り|どおり|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下))"
-    rf"|(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))"
     rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2-5２-５]|[2２][/／][3３5５]|[3３][/／][4４5５]|[4４][/／][5５])"
     r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
+# 「昨日から続いている」 is no earlier time either, but it does say since when; the shared reading takes that day.
+_SINCE = re.compile(rf"(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))")
 # A written day without its year. A bare 「5日」 is one only where it cannot be an amount (「3日ない」「5日分」「2日に1回」).
 _RECORD = r"(?:記録|記載|報告書?|申し送り|日誌|ノート)"
 _MONTH_DAY = rf"(?:[0０]?[1-9１-９]|[1１][0-2０-２])[/／月](?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日?"
@@ -58,7 +62,7 @@ _WRITTEN_DAY = re.compile(rf"{_DAY}(?:付)?|(?<!{_NUM}){_NUM}{{1,2}}月(?=に|�
 _NOW = re.compile(r"本日|今日|今朝|現在|今は")
 _QUOTED_RECORD = re.compile(rf"(?:(?:{_EARLIER})の|{_DAY}(?:付の?|の))[一-龯ァ-ヶー]{{0,8}}の?{_RECORD}")
 _SENTENCE_END = "。！？!?\n"
-_PATIENT_SAID = re.compile(r"(?:ご本人|本人|患者(?:さん|様)?|利用者(?:さん|様)?)(?:より|から|は|が)?[^。\n]{0,40}?"
+_PATIENT_SAID = re.compile(rf"{_SELF_PERSON}(?:より|から|は|が)?[^。\n]{{0,40}}?"
                            r"(?:[」』]\s*と|と(?:話|言|訴|おっしゃ|の発言|の訴え))")
 _TELL = r"電話|TEL|メール|FAX|連絡|報告|相談|聴取|聞|伺|話"
 _HEARSAY = re.compile(rf"とのこと|だそう|そうです|によると|によれば|と(?:言|訴|[^。、\n]{{0,20}}?(?:{_TELL}))"
@@ -80,9 +84,11 @@ def _sentence(fact, body):
     return quote, body[left:span[0]], body[span[1]:min(ends, default=len(body))]
 
 
-def _masked(text):
-    """The text without the words that look like a time and are not one, at the same positions."""
-    return _NOT_A_TIME.sub(lambda m: "＊" * len(m.group()), text)
+def _masked(text, *patterns):
+    """The text with what the patterns match blanked out at the same positions."""
+    for pattern in patterns:
+        text = pattern.sub(lambda m: "＊" * len(m.group()), text)
+    return text
 
 
 def _timed(fact):
@@ -91,7 +97,7 @@ def _timed(fact):
     Only the axes that differ are replaced, so what the shared reading took from the rest
     of the source (person, polarity) stays."""
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
-    masked = _masked(quote)
+    masked = _masked(quote, _NOT_A_TIME)
     if not temporal or temporal.get("corrections") or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}
@@ -110,7 +116,7 @@ def past_reference(fact, body=None):
     for ref in temporal.get("corrections", ()):   # the words of the record being corrected
         left, right = (at - offset for at in ref["span"])
         quote = quote[:left] + "＊" * (right - left) + quote[right:]
-    text = _masked(before + quote + after)
+    text = _masked(before + quote + after, _NOT_A_TIME, _SINCE)
     cues = [m.group() for m in _PAST.finditer(text)]
     if temporal.get("period") not in ("planned", "conditional"):
         cues += [m.group() for m in _WRITTEN_DAY.finditer(text)]
@@ -122,7 +128,7 @@ def past_reference(fact, body=None):
 
 def _source_kind(fact, body):
     quote, before, after = _sentence(fact, body)
-    text = _masked(before + quote + after)
+    text = _masked(before + quote + after, _NOT_A_TIME, _SINCE)
     if _QUOTED_RECORD.search(text):
         return "quoted"
     if _PATIENT_SAID.search(text):
@@ -130,12 +136,18 @@ def _source_kind(fact, body):
     return "hearsay" if _HEARSAY.search(text) else "direct"
 
 
-def _subject(fact):
-    """The person the record is about; a disagreement between the readings stays unknown."""
+def _subject(fact, body):
+    """The person the record is about; a disagreement between the readings stays unknown.
+
+    The shared reading takes a record that names nobody as the patient's. Whose wish it is needs
+    more: the extraction's own reading, or the patient named in the sentence."""
     subject = (fact.get("temporal") or {}).get("subject", fact.get("subject"))
     known = ("patient", "family", "other")
     reported = fact.get("reported_subject")
     if subject not in known or reported in known and reported != subject:
+        return "unknown"
+    if (fact.get("category") == "preferences" and subject == "patient" and reported in (None, "unspecified")
+            and not re.search(_SELF_PERSON, "".join(_sentence(fact, body)))):
         return "unknown"
     return subject
 
@@ -203,12 +215,12 @@ def _item_keys(fact, subject):
     return keys
 
 
-def _row(fact, *, body, profession, state, past):
+def _row(fact, *, subject, body, profession, state, past):
     t = fact.get("temporal") or {}
     quote = fact.get("evidence") or fact.get("quote") or fact.get("text") or ""
     day = _day(t) if past is None else None
     return {"state": state, "text": quote, "values": _values(fact.get("details") or []),
-            "subject": _subject(fact), "profession": profession, "source_kind": _source_kind(fact, body),
+            "subject": subject, "profession": profession, "source_kind": _source_kind(fact, body),
             "observed_day": day, "observed_from": (t.get("event_day") if t.get("ongoing") and day
                                                    and (t.get("event_day") or day) < day else None),
             "observed_text": past or None, "recorded_at": fact.get("posted_at_ts"),
@@ -231,7 +243,7 @@ def _settle(reports, bound):
         fact = report["fact"]
         report["day"] = _day(fact.get("temporal") or {}) if report["past"] is None else None
         report["matter"] = patient_context_projection.dependency_entity(fact)
-        subject = _subject(fact)
+        subject = report["subject"]
         matters.setdefault((fact["category"], report["matter"], subject), []).append(report)
         if fact["id"] not in bound and _CORRECTING.search(fact.get("evidence") or ""):
             categories.setdefault((fact["category"], subject), []).append(report)
@@ -269,7 +281,7 @@ def _doubt(reports):
         for later in open_reports:
             fact = later["fact"]
             posted = (fact.get("temporal") or {}).get("posted_day")
-            if (posted is None or posted > report["day"]) and later["keys"] & report["keys"]:
+            if (posted is None or posted > report["day"]) and set(later["keys"]) & set(report["keys"]):
                 theirs = _names(fact)
                 if not names or not theirs or names & theirs or any(n in (fact.get("evidence") or "") for n in names):
                     doubted.append(report)
@@ -309,17 +321,20 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=())
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     revisions = [r for r in projection["relations"] if r["type"] in ("corrects", "retracts")]
     replaced = {relation["target_fact_id"] for relation in revisions}
-    reports = [{"fact": fact, "past": past[fact["id"]], "keys": set(_item_keys(fact, _subject(fact))),
-                "state": _state(fact, buckets[fact["id"]], past[fact["id"]])}
-               for fact in facts if fact["id"] not in replaced]
+    reports = []
+    for fact in facts:
+        if fact["id"] not in replaced:
+            subject, earlier = _subject(fact, bodies.get(fact.get("message_id"))), past[fact["id"]]
+            reports.append({"fact": fact, "past": earlier, "subject": subject, "keys": _item_keys(fact, subject),
+                            "state": _state(fact, buckets[fact["id"]], earlier)})
     _settle(reports, {relation["source_fact_id"] for relation in revisions})
     _doubt(reports)
     rows = []
     for report in reports:
         fact, mid = report["fact"], report["fact"].get("message_id")
-        row = _row(fact, body=bodies.get(mid), profession=professions.get(mid),
+        row = _row(fact, subject=report["subject"], body=bodies.get(mid), profession=professions.get(mid),
                    state=report["state"], past=report["past"])
-        rows += [{"item": key, **row, "values": list(row["values"])} for key in _item_keys(fact, row["subject"])]
+        rows += [{"item": key, **row, "values": list(row["values"])} for key in report["keys"]]
     return {"rows": _ordered(_merge(rows), by_state=True), "replaced": len(replaced)}
 
 
@@ -330,7 +345,8 @@ def source_rows(items, *, professions=None) -> list:
     for item in items:
         if not item.get("category"):
             continue
-        row = {**_row(item, body=None, profession=item.get("profession") or professions.get(item.get("message_id")),
+        row = {**_row(item, subject=_subject(item, None), body=None,
+                      profession=item.get("profession") or professions.get(item.get("message_id")),
                       state=None, past=past_reference(item)), "state": None}
         rows += [{"item": key, **row, "values": list(row["values"])} for key in _item_keys(item, row["subject"])]
     return _ordered(_merge(rows), by_state=False)

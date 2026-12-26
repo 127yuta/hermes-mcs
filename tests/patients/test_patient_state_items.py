@@ -98,6 +98,10 @@ def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     ("nutrition", "本日の食事量は前回訪問時と変わらない。"),
     ("nutrition", "本日、前回訪問時と比べ食事量は増加。"),
     ("nutrition", "本日午前、2時間ほどかけて食事を半量摂取。"),
+    ("medication_management", "本日、薬は1日3回食前に服用。"),
+    ("medication_management", "本日、薬は毎食前に服用。"),
+    ("medication_management", "本日、薬は朝食前に服用。"),
+    ("medication_management", "本日、薬は就寝前に服用。"),
 ])
 def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, text):
     today = _fact(2, category, text)
@@ -228,7 +232,9 @@ def test_no_word_order_or_telling_turns_an_earlier_time_into_now(category, detai
 
 
 @pytest.mark.parametrize("ago", [
-    "半月前", "半年前", "10日程前", "1年以上前", "1ヶ月半前", "2か月位前", "何日か前", "数時間前", "数十年も前", "2 週間ほど前"])
+    "半月前", "半年前", "10日程前", "1年以上前", "1ヶ月半前", "2か月位前", "何日か前", "数時間前", "数十年も前", "2 週間ほど前",
+    "3日程度前", "10日ばかり前", "3日まえ", "2週間ほどまえ",
+    "だいぶ前", "しばらく前", "かなり前", "ずいぶん前", "少し前", "少しまえ"])
 def test_every_way_of_writing_how_long_ago_is_an_earlier_time(ago):
     earlier = _fact(1, "symptoms", f"{ago}に腰痛あり。", details=PAIN)
     row, = _rows(earlier)
@@ -311,6 +317,7 @@ def test_the_record_a_quote_comes_from_is_read_from_its_own_sentence():
 
 @pytest.mark.parametrize("text,state", [
     ("先週から食事は半量が続いている。", "ongoing"),
+    ("しばらく前から食事は半量が続いている。", "ongoing"),
     ("前回より食事量は増え、本日は全量。", "latest"),
     ("2026年10月10日の記録では食事は半量。", "history"),
 ])
@@ -350,6 +357,22 @@ def test_s02_the_patients_wish_and_the_familys_worry_are_separate_items():
     assert (row["item"], row["subject"]) == ("unknown_wish", "unknown")
 
 
+@pytest.mark.parametrize("category,text,body,reported,item,subject", [
+    ("preferences", "本日、自宅療養を希望。", None, "unspecified", "unknown_wish", "unknown"),
+    ("preferences", "本日、自宅療養を希望。", None, None, "unknown_wish", "unknown"),
+    ("preferences", "本日、自宅療養を希望。", None, "patient", "patient_wish", "patient"),
+    ("preferences", "本日、本人は自宅療養を希望。", None, "unspecified", "patient_wish", "patient"),
+    ("preferences", "本日、ご本人より自宅療養の希望あり。", None, None, "patient_wish", "patient"),
+    ("preferences", "自宅療養を希望", "本人は自宅療養を希望。", "unspecified", "patient_wish", "patient"),
+    ("preferences", "自宅療養を希望", "本人と面談。自宅療養を希望。", "unspecified", "unknown_wish", "unknown"),
+    ("preferences", "本日、家族は支援に不安がある。", None, "unspecified", "family_wish", "family"),
+    ("nutrition", "本日、食事は全量。", None, "unspecified", "nutrition", "patient"),
+])
+def test_a_wish_is_the_patients_only_where_the_reading_or_the_words_say_so(category, text, body, reported, item, subject):
+    row, = _rows(_fact(1, category, text, reported=reported, body=body), bodies={1: body or text})
+    assert (row["item"], row["subject"]) == (item, subject)
+
+
 def test_s03_a_plan_or_a_denial_never_becomes_an_actual_dose():
     plan = _fact(1, "medications", "明日から合成薬Aを開始予定。", details=DRUG)
     denied = _fact(2, "medications", "本日、本人は合成薬Aを服用していない。", day=1, details=DRUG)
@@ -366,6 +389,8 @@ def test_s03_a_plan_or_a_denial_never_becomes_an_actual_dose():
 
 @pytest.mark.parametrize("text,state,observed_from", [
     ("昨日から腰痛が続いている。", "ongoing", "2026-10-14"),
+    ("昨日より腰痛が続いている。", "ongoing", "2026-10-14"),
+    ("先週から腰痛が続いている。", "ongoing", None),   # no day is written
     ("腰痛は続いていません。", "latest", None),
     ("本日、腰痛は消失しました。", "ended", None),
 ])
@@ -413,14 +438,14 @@ def ledger_db(tmp_path):
         yield db
 
 
-def _publish(db, monkeypatch, inference=None):
+def _publish(db, monkeypatch, inference=None, *, category="nutrition", details=()):
     """Publish one fact per post as the context refresh would, and return them."""
     facts = []
     for mid in (1, 2):
         source = dict(db.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone())
         source.update(source="chat", items=[], extraction_ready=True)
         body = source["body_text"]
-        items = [{"category": "nutrition", "text": body, "evidence": body, "subject": "patient", "details": []}]
+        items = [{"category": category, "text": body, "evidence": body, "subject": "patient", "details": list(details)}]
         _artifact(db, "extract_v1", mid, {"patient_context": items}, {"hash": _hash_of(db, mid)})
         facts += [context_projection.with_temporal(fact, body) for fact in context_plan.source_facts(
             source, items, workday_id="2026-10-15", discovery="new_report", found_at=T0)]
@@ -447,11 +472,14 @@ def test_the_panel_keeps_each_field_and_opens_the_original(ledger_db, monkeypatc
     assert any("記載が見つからない項目" in line and "睡眠" in line for line in panel["head"])
 
 
-def test_a_plain_symptom_is_not_headed_as_a_side_effect(ledger_db, monkeypatch):
-    _publish(ledger_db, monkeypatch)
-    ev = views.evidence(ledger_db.db, 1, cfg={})
-    facts = [{**fact, "details": [{"key": "symptom", "value": "腰痛"}]} for fact in ev["context_facts"]]
-    panel = _panel(ledger_db, evidence={**ev, "context_facts": facts})
+def test_a_plain_symptom_is_not_headed_as_a_side_effect(tmp_path, monkeypatch):
+    with closing(_db(tmp_path, ())) as db:
+        db.save_messages([_message(1, body="本日、腰痛あり。", posted_at=_posted(14)),
+                          _message(2, body="本日も腰痛あり。", posted_at=_posted(15))], project_id=1)
+        facts = _publish(db, monkeypatch, category="course",
+                         details=[{"key": "symptom", "value": "腰痛", "evidence": "腰痛"}])
+        assert all(detail["value"] in fact["evidence"] for fact in facts for detail in fact["details"])
+        panel = _panel(db)
     assert [row["attributes"] for row in panel["states"]] == [["症状 腰痛"]] * 2
 
 
