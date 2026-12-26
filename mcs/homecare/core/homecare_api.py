@@ -1165,10 +1165,7 @@ def _read_link_candidates(db, params, ctx):
 
 
 def _read_participation(db, params, ctx):
-    projects = homecare_participation.measured_project_ids(db)
-    activity = ctx.mcs_activity(project_ids=projects) if projects else []
-    return homecare_participation.participation(db, activity, today=visits.site_today(),
-                                              allowed=ctx.allowed)
+    return homecare_participation.read(db, ctx.mcs_activity, allowed=ctx.allowed)
 
 
 def _opt_int(params, name):

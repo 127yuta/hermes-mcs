@@ -128,11 +128,17 @@ def _expanded(active, channels):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
+def ledger_holds(db, rooms=()):
+    """Return saved holds and all ledger exclusions. A pending review alone is not a saved hold."""
+    saved = set(holds(db))
+    return saved, saved | review_projects(db, rooms)
+
+
 def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None, decisions=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
     if rooms is None and mcs_db is not None:
         rooms = patient_channels.rooms(mcs_db, allowed, project=project)
-    held = set(holds(db)) | review_projects(db, rooms or ())
+    held = ledger_holds(db, rooms or ())[1]
     if rooms is not None and _has_channels(db):
         sql = "SELECT project_id,karte_id,project_type FROM mcs_patient_channels"
         if project is not None:
@@ -158,11 +164,16 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
     return held
 
 
+def usable_rows(rows, unavailable):
+    """Keep the reserved rows in their original order, excluding unavailable rooms."""
+    return [row for row in rows if row["project_id"] not in unavailable]
+
+
 def current_rows(db, *, mcs_db=None, rooms=None, project=None, patient_id=_ALL_PATIENTS, allowed=None):
     """Usable sources, optionally checked against an MCS read newer than the last import."""
     rows = reserved_rows(db, project=project, patient_id=patient_id)
     held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed, decisions=rows)
-    return [row for row in rows if row["project_id"] not in held]
+    return usable_rows(rows, held)
 
 
 def confirmed_sources(db, *, patient_id=None, rooms=()):
