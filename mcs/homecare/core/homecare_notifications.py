@@ -1843,19 +1843,22 @@ def sync_mcs_posts(
                     _set_sync_state_tx(db, gen_key, generation_id, now)
         return 0
 
-    staff_ids = active_staff_ids(db)
-    prefs_by_staff = _prefs_map(db, staff_ids)
-    sender_to_staff = _staff_mcs_sender_map(db)
-    duty_staff = set(current_duty_staff_ids(db, now=now))
-    care_patients, ever_assigned = _care_team_state(db)
-    link_rows = homecare_links.current_rows(db)
-    project_patients = {}
-    for row in link_rows:
-        project_patients.setdefault(row["project_id"], set()).add(row["patient_id"])
-    # Only 1:1 personal patient_room links may stamp patient_id on an MCS notification.
-    personal_patient_by_project = {
-        row["project_id"]: row["patient_id"] for row in link_rows if row["kind"] == "patient_room"
-    }
+    # Quiet history still advances the page. A separate late urgent may need recipients.
+    needs_recipients = bool(late_urgents) or any(not ev.get("quiet") for ev in fresh)
+    if needs_recipients:
+        staff_ids = active_staff_ids(db)
+        prefs_by_staff = _prefs_map(db, staff_ids)
+        sender_to_staff = _staff_mcs_sender_map(db)
+        duty_staff = set(current_duty_staff_ids(db, now=now))
+        care_patients, ever_assigned = _care_team_state(db)
+        link_rows = homecare_links.current_rows(db)
+        project_patients = {}
+        for row in link_rows:
+            project_patients.setdefault(row["project_id"], set()).add(row["patient_id"])
+        # Only 1:1 personal patient_room links may stamp patient_id on an MCS notification.
+        personal_patient_by_project = {
+            row["project_id"]: row["patient_id"] for row in link_rows if row["kind"] == "patient_room"
+        }
 
     def select_recipients(linked_pids, self_staff, urgent):
         # Office default (#546): a linked patient with zero care_team history belongs to everyone.
@@ -1878,16 +1881,13 @@ def sync_mcs_posts(
     updated_proj_cursors = dict(existing_proj_cursors)
     max_urgent_seen = cur_urgent
     with transaction(db):
+        # Save each new room once, after applying this page's progress below.
         if project_baselines:
             for pid, (fs, mid) in project_baselines.items():
                 if int(pid) not in updated_proj_cursors:
                     updated_proj_cursors[int(pid)] = (float(fs or 0.0), int(mid or 0))
-                    _set_sync_state_tx(
-                        db, f"mcs_proj_cursor:{int(pid)}",
-                        json.dumps({"first_seen": float(fs or 0.0), "message_id": int(mid or 0)}), now,
-                    )
 
-        early_alerts = _early_alerts(db, staff_ids, fresh)
+        early_alerts = _early_alerts(db, staff_ids, fresh) if needs_recipients else set()
         for ev in fresh:
             msg_id = int(ev["message_id"])
             project_id = int(ev["project_id"])

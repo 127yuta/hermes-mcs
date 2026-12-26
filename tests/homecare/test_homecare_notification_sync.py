@@ -390,6 +390,75 @@ def test_initial_import_history_never_floods_the_care_board_inbox(db, tmp_path):
     assert homecare_notifications.project_sync_cursors(db)[202] == (boundary + 3000.0, 700)
 
 
+def test_quiet_history_only_reads_sync_state_and_writes_each_room_once(db):
+    _setup_tenant(db)
+    homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="baseline", max_message_id=100, project_baselines={101: (10, 90)}, now=100)
+    history = [
+        {"project_id": 101, "message_id": 98, "first_seen": 11, "quiet": True},
+        {"project_id": 202, "message_id": 101, "first_seen": 20, "quiet": True},
+        {"project_id": 202, "message_id": 102, "first_seen": 20, "quiet": True},
+    ]
+    reads = set()
+
+    def record_reads(action, table, *_):
+        if action == sqlite3.SQLITE_READ:
+            reads.add(table)
+        return sqlite3.SQLITE_OK
+
+    before = db.total_changes
+    db.set_authorizer(record_reads)
+    try:
+        emitted = homecare_notifications.sync_mcs_posts(
+            db, history, generation_id="import", max_message_id=102, more_pending=True,
+            project_baselines={202: (0, 100), 303: (0, 100)}, now=200)
+    finally:
+        db.set_authorizer(None)
+    assert emitted == 0
+    assert reads == {"notification_sync_state"}
+    assert db.total_changes - before == 3  # One tracked room, one new room, one not yet reached.
+    assert homecare_notifications.project_sync_cursors(db) == {101: (11, 98), 202: (20, 102), 303: (0, 100)}
+    state = dict(db.execute("SELECT key, value FROM notification_sync_state"))
+    assert state["mcs_last_message_id"] == "100" and state["mcs_last_generation"] == "baseline"
+
+
+def test_quiet_history_and_late_urgent_retry_together_after_failed_commit(db):
+    sender, reader, muted, _ = _setup_tenant(db)
+    homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": False}, actor=muted)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=100, now=100)
+    initial = list(db.execute("SELECT * FROM notification_sync_state ORDER BY key"))
+
+    def sync():
+        return homecare_notifications.sync_mcs_posts(
+            db, [{"project_id": 202, "message_id": 103, "first_seen": 122, "quiet": True}],
+            generation_id="import", max_message_id=103, project_baselines={202: (0, 100)},
+            urgent_followups=[{"project_id": 101, "message_id": 55, "sender_id": "77",
+                               "first_seen_at": 190, "item_id": "urgent"}], now=200)
+
+    def deny_commit(action, arg, *_):
+        if action == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    db.set_authorizer(deny_commit)
+    try:
+        with pytest.raises(sqlite3.DatabaseError) as exc:
+            sync()
+        assert exc.value.sqlite_errorcode == sqlite3.SQLITE_AUTH
+    finally:
+        db.set_authorizer(None)
+    assert not db.in_transaction
+    assert list(db.execute("SELECT * FROM notification_sync_state ORDER BY key")) == initial
+    assert db.execute("SELECT count(*) FROM staff_notifications").fetchone()[0] == 0
+    assert sync() == 1
+    assert sync() == 0
+    assert homecare_notifications.project_sync_cursors(db) == {202: (122, 103)}
+    assert homecare_notifications.urgent_sync_cursor(db) == (190, "urgent")
+    rows = db.execute("SELECT recipient_staff_id, category, mcs_message_id FROM staff_notifications")
+    assert [tuple(row) for row in rows] == [(reader, "mcs_urgent", 55)]
+
+
 def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
     _s1, s2, s3, _p1 = _setup_tenant(db)
     now = 1_800_500_000.0
