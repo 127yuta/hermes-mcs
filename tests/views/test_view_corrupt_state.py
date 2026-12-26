@@ -1,6 +1,7 @@
 """Synthetic snapshots preserve unknown state and reject corrupt persisted receipts."""
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -74,21 +75,28 @@ def test_status_deep_history_payload_is_unknown(store, tmp_path):
         view.close()
 
 
-@pytest.mark.parametrize("field", ["content", "meta"])
-def test_status_latest_corrupt_summary_never_revives_old(store, tmp_path, field):
-    store.artifact_add("karte_summary", '{"empty":false}', project_id=1,
-                       meta={"fetched_at": 10})
-    latest = store.artifact_add("karte_summary", '{"empty":true}', project_id=1,
-                               meta={"fetched_at": 20})
+@pytest.mark.parametrize(("field", "value"), [
+    ("content", "{broken"),
+    ("meta", "{broken"),
+    ("meta", '{"karte_id":11,"fetched_at":20}'),
+])
+def test_status_latest_unusable_summary_never_revives_old(store, tmp_path, field, value):
+    def state():
+        with closing(_view(store, tmp_path)) as view:
+            item = view.read("status", project=1)["items"][0]
+            return item["karte_summary_at"], item["karte_summary_empty"]
+
+    with store.db:
+        store.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
+        store.artifact_add_tx("karte_summary", '{"empty":false}', project_id=1,
+                              meta={"karte_id": 10, "fetched_at": 10})
+        latest = store.artifact_add_tx("karte_summary", '{"empty":true}', project_id=1,
+                                       meta={"karte_id": 10, "fetched_at": 20})
+    assert state() == (20, True)
     with store.db:
         store.db.execute(f"UPDATE artifacts SET {field}=? WHERE artifact_id=?",
-                         ("{broken", latest))
-    view = _view(store, tmp_path)
-    try:
-        item = view.read("status", project=1)["items"][0]
-        assert (item["karte_summary_at"], item["karte_summary_empty"]) == (None, None)
-    finally:
-        view.close()
+                         (value, latest))
+    assert state() == (None, None)
 
 
 @pytest.mark.parametrize("raw", [DEEP, BIGINT], ids=["deep", "integer_limit"])
