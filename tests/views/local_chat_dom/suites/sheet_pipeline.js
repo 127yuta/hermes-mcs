@@ -237,7 +237,7 @@ async function checkReceivedDocuments() {
 async function checkCommunications() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), view = document.getElementById("panel-view");
   const before = {patient: hc.patient, actor: hc.actor, scope: hc.scope, meta: hc.meta};
-  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver, crypto: sandbox.crypto};
   const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
   const now = {version: 2, digest: "b".repeat(64)};
   const told = {target: "communication", id: 7, patient_id: 3, recipient_type: "facility", recipient_id: 5, done_on: "2026-06-01",
@@ -264,6 +264,8 @@ async function checkCommunications() {
     Element.prototype.showModal = function() {this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
     sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    let keys = 0;
+    sandbox.crypto = {randomUUID: () => `synthetic-request-key-000${++keys}`};
     const posts = [];
     sandbox.hcPost = async (op, data) => {posts.push([op, JSON.parse(JSON.stringify(data))]); throw Error("合成の保存失敗");};
     const box = await show(() => page), text = content(box);
