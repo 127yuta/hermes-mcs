@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "連携サマリーの旧版が多いときの照合を効率化",
+  "summary": "患者の概況や記録まとめを作るとき、連携サマリーの旧版ごとに最新版を探し直す処理を省きました。照合の対象・順序・判定、モデル、取得範囲、通知、既読化、承認条件、既定値は変わりません。",
+  "upgrade": "追加操作は不要です。保存済みの結果は引き続き使えます。再解析や承認のやり直しは不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "対象の患者とカルテごとに、紐付けが一致する最新の成果IDを同じSQL文の中でまとめて求めます。最新版のコメントが空の場合や本文が壊れている場合も、コメントが残る旧版を従来どおり点検します。"
+  ],
+  "refs": [
+    "mcs/core/inference_dependency_loss.py",
+    "tests/core/test_inference_dependency_loss.py"
+  ]
+}
