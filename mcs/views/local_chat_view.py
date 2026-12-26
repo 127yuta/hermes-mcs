@@ -1804,7 +1804,7 @@ def _rank_post(results, row, pages=None):
         match = results.query.match("", text, names=names)
         if match:
             results.keep("chat", match, text=text, at=row["posted_at_ts"], page=None, artifact_id=None,
-                         **_search_hit_fields(row))
+                         load_fields=lambda: _search_hit_fields(row))
         return
     best = None
     for entry in pages:
@@ -1817,7 +1817,7 @@ def _rank_post(results, row, pages=None):
     if best:
         match, entry = best
         results.keep("attachment_ocr", match, text=entry["text"], at=row["posted_at_ts"],
-                     page=entry["page"], artifact_id=row["artifact_id"], **_search_hit_fields(row))
+                     page=entry["page"], artifact_id=row["artifact_id"], load_fields=lambda: _search_hit_fields(row))
 
 
 def search_all(view, allowed, query, *, limit=50, ranked=None):

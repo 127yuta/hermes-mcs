@@ -117,6 +117,27 @@ class RankingTest(unittest.TestCase):
         self.assertIsNone(care_search.Query("かくう ひだり").match_detail("かくう", "", "架空 左", "カクウヒダリ"))
         self.assertIsNotNone(care_search.Query("架空 左 測定").match_detail("測定", "架空単位", "架空 左"))
 
+    def test_chat_scoring_reuses_names_per_search_and_only_copies_contenders(self):
+        row = {"project_id": 1, "patient_name": "架空 患者", "sender_name": "ミホン",
+               "body_text": "経過", "posted_at": None}
+        with (patch.object(care_search, "patient_name_key", wraps=care_search.patient_name_key) as fold,
+              patch.object(local_chat_view, "_search_hit_fields", wraps=local_chat_view._search_hit_fields) as copy):
+            for _ in range(2):
+                found = care_search.Results("みほん", group="chat", limit=1)
+                fold.reset_mock()
+                copy.reset_mock()
+                for mid in range(100, 0, -1):
+                    local_chat_view._rank_post(found, dict(row, message_id=mid, posted_at_ts=mid))
+                self.assertEqual(fold.call_count, 2)
+                self.assertEqual(copy.call_count, 1)
+                self.assertEqual(found.response()["items"][0]["message_id"], 100)
+                local_chat_view._rank_post(found, dict(row, message_id=101, posted_at_ts=0, body_text="みほん"))
+                result = found.response()
+                self.assertEqual(copy.call_count, 2)
+                self.assertEqual(result["groups"], [{"source": "chat", "count": 101, "more": True}])
+                self.assertEqual(result["items"][0]["message_id"], 101)
+                self.assertEqual(result["items"][0]["reason"], "exact")
+
 
 def _snapshot(directory, *, prepare=None):
     live = directory / "source.db"
