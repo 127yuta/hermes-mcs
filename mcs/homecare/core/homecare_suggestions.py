@@ -162,19 +162,19 @@ def source_current(kind, patient_id, evidence, rooms):
             and evidence["project_id"] in rooms.get(patient_id, ()))
 
 
-def mark_changed_posts(items, care_events):
-    """Set ``post_changed`` on the candidates whose post is no longer the text they were made from.
-
-    ``check_adoption`` refuses those. A post that cannot be read now is not called changed."""
+def mark_post_state(items, care_events):
+    """Set ``post_state`` on the candidates ``check_adoption`` would refuse for their post: ``changed`` when it is no
+    longer the text they were made from, ``unreadable`` when its present text cannot be read (deleted, not full)."""
     posts = {item["suggestion_id"]: (item["evidence"]["project_id"], item["evidence"]["post_id"]) for item in items
              if item["kind"] in KINDS and KINDS[item["kind"]].same_post and item.get("source_current")}
-    if not posts or care_events is None:
+    if not posts:
         return
-    current = care_events.content_hashes(set(posts.values()))
+    current = care_events.content_hashes(set(posts.values())) if care_events else {}
     for item in items:
-        found = current.get(posts.get(item["suggestion_id"]))
-        if found and found != item["evidence"].get("content_hash"):
-            item["post_changed"] = True
+        if item["suggestion_id"] in posts:
+            found = current.get(posts[item["suggestion_id"]])
+            if not found or found != item["evidence"].get("content_hash"):
+                item["post_state"] = "changed" if found else "unreadable"
 
 
 def check_adoption(db, row, payload, op, body, *, allowed, care_events):

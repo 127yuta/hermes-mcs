@@ -183,15 +183,15 @@ def test_an_adoption_stops_when_the_post_is_no_longer_the_one_read(world, change
     assert not _absences(db) and _items(db)[0]["status"] == "pending"
 
 
-def test_the_list_names_a_candidate_whose_post_was_edited(world):
+def test_the_list_names_a_candidate_whose_post_was_edited_or_cannot_be_read(world):
     db, _, _ = world
     _, room = _generate(world, _post(7, _event("本人は2026年12月9日に入院しました。", event_day="2026-12-09")))
-    assert "post_changed" not in _items(db, room)[0]
+    assert "post_state" not in _items(db, room)[0]
     room.hashes[7] = "f" * 64
-    assert _items(db, room)[0]["post_changed"] is True
+    assert _items(db, room)[0]["post_state"] == "changed"
     room.hashes.clear()
-    assert "post_changed" not in _items(db, room)[0], "a post that cannot be read is not called edited"
-    assert "post_changed" not in _items(db)[0]
+    assert _items(db, room)[0]["post_state"] == "unreadable", "a post that cannot be read is not called edited"
+    assert _items(db)[0]["post_state"] == "unreadable", "adoption refuses without a reader too"
 
 
 def test_an_adoption_stops_when_the_room_came_to_be_shared_by_two_patients(world):

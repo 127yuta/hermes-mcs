@@ -278,7 +278,7 @@ def _read_suggestions(db, params, ctx):
     for item in items:
         if item["kind"] in suggestions.KINDS:
             item["source_current"] = suggestions.source_current(item["kind"], item["patient_id"], item["evidence"], current)
-    suggestions.mark_changed_posts(items, ctx.care_events)
+    suggestions.mark_post_state(items, ctx.care_events)
     return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
             "retention_days": suggestions.RETENTION_DAYS,
             "kinds": {kind: declared.label for kind, declared in suggestions.KINDS.items()},

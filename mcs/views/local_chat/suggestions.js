@@ -61,7 +61,8 @@ function suggestionSource(item) {
 function stayIssue(item, source, change) {
   if (item.source_current === false) return "元の投稿と患者の個人部屋の対応を確認できません。";
   if (!source) return "選択中の範囲で根拠の投稿を確認できません。";
-  if (item.post_changed) return "元の投稿が変わりました。この候補は採用できません。投稿を確かめ、必要なら患者や施設の画面から記録してください。";
+  if (item.post_state === "changed") return "元の投稿が変わりました。この候補は採用できません。投稿を確かめ、必要なら患者や施設の画面から記録してください。";
+  if (item.post_state) return "元の投稿の現在の内容を確認できません。確認できるまで、この候補は採用できません。必要なら患者や施設の画面から記録してください。";
   if (!change.op) return "";
   const {op, body = {}} = item.payload || {}, target = change.target && item[change.target];
   if (op !== change.op) return "候補と変更内容が一致しません。";

@@ -1089,6 +1089,13 @@ async function checkVisitActualTimesForm() {
     cancel.value = "done";
     cancel.listeners.change({target: cancel});
     assert.deepEqual([start.value, end.value, mark.checked], ["", "", false], "a saved cancellation clears the editor");
+    // A kind of a module that is switched off has no name here: the visit keeps its code, the screen does not show it.
+    const off = {...done, kind: "synthetic.switched_off"}, kinds = actualField(run("patientVisitForm")(person, off, async () => {}), "kind");
+    assert.equal(run("kindLabel")(off.kind), "訪問");
+    assert.equal(run("kindLabel")(""), "", "no kind is not called a visit");
+    assert.equal(kinds.value, off.kind);
+    assert.equal(kinds.querySelectorAll("option").find(option => option.value === off.kind).textContent, "訪問（現在の種類）");
+    assert.doesNotMatch(content(kinds), /synthetic/);
     // A planned visit takes no actual times until 実施 is chosen.
     const planned = {...done, visit_id: 18, status: "planned", version: 1};
     const other = run("patientVisitForm")(person, planned, async () => {});

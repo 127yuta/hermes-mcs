@@ -82,6 +82,17 @@ async function checkFollowups({hc, host, posts}) {
   sandbox.api = async () => ({items: [row, {...row, thread_id: 30, next_staff_id: null, next_staff_name: "", due_date: ""}], omitted: 0});
   await box.reread();
   assert.match(content(box), /担当　合成 甲（職員ID 1）[^]*担当未定/, "staff of one name are told apart, and nobody is said");
+  sandbox.api = async () => ({items: [row, {...row, thread_id: 31, patient_id: 8, patient: "合成 次郎"}], omitted: 0});
+  const {scopeResolved} = hc;
+  try {
+    Object.assign(hc, {scope: "mine", scopeResolved: {patients: [3], projects: []}});
+    await box.reread();
+    assert.match(content(box), /返事待ち 1件/);
+    assert.doesNotMatch(content(box), /合成 次郎/, "the patient scope narrows the list, as the closing says");
+    hc.scope = "all";
+    await box.reread();
+    assert.match(content(box), /返事待ち 2件[^]*合成 次郎/);
+  } finally {Object.assign(hc, {scope: "all", scopeResolved});}
   sandbox.api = async () => ({items: [], omitted: 0});
   await box.reread();
   assert.equal(box.hidden, true, "no card while nothing waits");
