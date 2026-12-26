@@ -165,6 +165,7 @@ function coverageSection(patient, current, readPart = api) {
   const title = "医療保険・介護保険", reads = sectionRuntime({turn: 0}, "turn");
   const section = registerSection(title, async (box, reload) => {
     const read = reads.begin(current);
+    if (!box.childElementCount) box.append(el("p", `${title}を読み込んでいます…`, "hc-quiet", {role: "status"}));
     let data;
     try {
       data = await readPart("hc/coverages", {patient: patient.patient_id});
