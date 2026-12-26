@@ -14,6 +14,7 @@ CREATE TABLE pharmacy_supply_observations (
   includes_visit_day INTEGER CHECK (includes_visit_day IN (0,1)),
   -- previous: only what was left before the basis prescription, which is untouched; all: everything at hand.
   covers TEXT CHECK (covers IN ('previous','all')),
+  -- Who entered this count; confirming it unchanged does not replace them.
   recorded_by INTEGER NOT NULL REFERENCES staff(staff_id),
   -- Only a count a pharmacist confirmed is read for a forecast.
   confirmed_by INTEGER REFERENCES staff(staff_id),

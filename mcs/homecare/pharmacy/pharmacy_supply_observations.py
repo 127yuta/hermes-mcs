@@ -89,7 +89,11 @@ def save_tx(db, body, *, actor, registry):
     before = _held(db, visit, key, ident)
     require_same_version(before or {"version": 0}, body.get("expected_version"))
     now = time.time()
-    fields.update(basis_prescription_id=ident, basis_version=basis["version"], source_id=source_id, recorded_by=actor,
+    # Confirming an unchanged count adds the pharmacist and keeps who counted it.
+    count = {**fields, "basis_prescription_id": ident}
+    kept = confirm and before and all(before[name] == value for name, value in count.items())
+    fields.update(basis_prescription_id=ident, basis_version=basis["version"], source_id=source_id,
+                  recorded_by=before["recorded_by"] if kept else actor,
                   confirmed_by=actor if confirm else None, confirmed_at=now if confirm else None, updated_at=now)
     if before:
         saved = before["observation_id"]

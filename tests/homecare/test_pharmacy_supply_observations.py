@@ -16,6 +16,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_visit_candidates as candidates
 from rx_testkit import historical
+from test_write_levels import NORMAL, session, write
 
 START = "2026-01-05"
 TODAY = "2026-01-10"
@@ -164,9 +165,28 @@ def test_an_office_clerks_count_waits_for_a_pharmacist(world):
     _save(db, clerk, second, rx, 3, confirm=False)
     source = _source(db, pid)
     assert source["observed"]["visit_id"] == first["visit_id"] and source["waiting"]["visit_id"] == second["visit_id"]
-    _save(db, actor, second, rx, 3, version=1)
+    confirmed = _save(db, actor, second, rx, 3, version=1)
+    assert (confirmed["recorded_by"], confirmed["confirmed_by"]) == (clerk, actor), "the one who counted stays"
     source = _source(db, pid)
     assert source["observed"]["visit_id"] == second["visit_id"] and "waiting" not in source
+    recounted = _save(db, actor, second, rx, 4, version=2)
+    assert (recounted["recorded_by"], recounted["confirmed_by"]) == (actor, actor)
+
+
+def test_confirming_a_count_needs_a_session(world):
+    db, actor, pid = world
+    rx, visit = _issue(db, actor, pid), _visit(db, actor, pid)
+    body = {"expected_version": 0, "expected_basis_version": rx["version"], "confirm": True,
+            "values": {"patient_id": pid, "visit_id": visit["visit_id"], "basis_prescription_id": rx["prescription_id"],
+                       "remaining_days": 7, "includes_visit_day": True, "covers": "previous"}}
+    op = "pharmacy/supply-observation.save"
+    with pytest.raises(ValueError, match="^auth_required$"):
+        write(db, actor, op, body, NORMAL)
+    assert not db.execute("SELECT 1 FROM pharmacy_supply_observations").fetchone()
+    draft = write(db, actor, op, {**body, "confirm": False}, NORMAL)["record"]
+    assert draft["confirmed_by"] is None
+    saved = write(db, actor, op, {**body, "expected_version": draft["version"]}, session(actor))["record"]
+    assert saved["confirmed_by"] == actor
 
 
 def test_the_latest_visit_of_a_day_is_used_and_a_newer_prescription_ends_the_count(world):
