@@ -410,6 +410,34 @@ async function checkContactReturn() {
   });
 }
 
+// So does the way back from a visit whose contact is open, also when it is further down than the first lines.
+async function checkOpenContactReturn() {
+  await withBoard(async h => {
+    h.home.meta.contact_purposes = {};
+    const open = id => visit(id, {start_time: "10:00", contact: {state: "none", recorded: false}});
+    let items = Array.from({length: 25}, (_, index) => open(index + 1));
+    h.answers["hc/visit-contacts"] = () => ({items});
+    const box = () => h.home.page.querySelectorAll(".contact-followups").find(node => !node.matches(".contact-replies"));
+    const names = () => box().querySelectorAll(".notice-patient"), origin = () => h.moves.at(-1)[1].chartOrigin;
+    await h.open();
+    assert.equal(names().length, 20);
+    button(box(), "続きを表示（残り5件）").onclick();
+    names()[22].onclick();
+    assert.deepEqual([origin().screen, origin().visitContact], ["today", 23]);
+    await h.open({noticeTarget: origin()});
+    assert.equal(names().length, 25);
+    assert.equal(document.activeElement, names()[22]);
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+    items = [open(1)];
+    await h.open({noticeTarget: origin()});
+    assert.match(document.activeElement.textContent, /連絡が未確定の訪問 1件/, "without the line, its list's heading");
+    items = [];
+    await h.open({noticeTarget: origin()});
+    assert.equal(document.activeElement, document.getElementById("patient-name"));
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+  });
+}
+
 // A visit whose contact is open is named once, in the list above the notices, and never in neither of the two.
 async function checkOpenContactsNamedOnce() {
   await withBoard(async h => {
@@ -507,6 +535,7 @@ module.exports = [
   collected("today names an open contact once", checkOpenContactsNamedOnce),
   collected("today notices before the open contacts", checkNoticesBeforeContacts),
   collected("today board return to a waiting contact", checkContactReturn),
+  collected("today board return to an open contact", checkOpenContactReturn),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
   whenPharmacy(collected("today board return waits for the lists above", checkBoardReturnWaitsForListsAbove)),

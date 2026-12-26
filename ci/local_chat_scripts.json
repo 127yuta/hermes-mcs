@@ -1787,6 +1787,7 @@
     "contactMatter",
     "contactPerson",
     "contactReader",
+    "contactReturn",
     "contactStaff",
     "contactText",
     "contactTextPanel",

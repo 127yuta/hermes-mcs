@@ -1302,7 +1302,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const current = hcTurn(), {signal} = current;
   // A patient opened from the board comes back to the board's own line, not to a notice.
   const boardTarget = noticeTarget?.row ? noticeTarget : null;
-  const contactTarget = noticeTarget?.contact ? noticeTarget : null;
+  const contactTarget = noticeTarget?.contact || noticeTarget?.visitContact ? noticeTarget : null;
   if (boardTarget || contactTarget) noticeTarget = null;
   shell.heading("今日の対応");
   clearTodayNames();
@@ -1338,7 +1338,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
   let board = null;
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
-  const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read) : null;
+  const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read, contactTarget?.visitContact) : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
     host.prepend(visits.line, board.box, ...(visitContacts ? [visitContacts] : []));
@@ -1348,8 +1348,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   // Each part of the board reads on its own; none of them holds the queue back.
   const above = [visits?.read(), board?.start()];
   // Back from a waiting contact: its line takes focus once, after the lists above it can no longer push it out of view.
-  if (contacts && contactTarget) Promise.all([contacts.loaded, ...above]).then(() => {
-    if (current() && awaitingChartReturn(contactTarget)) contacts.returnTo(contactTarget.contact);
+  const returned = contactTarget?.visitContact ? visitContacts : contacts;
+  if (returned && contactTarget) Promise.all([returned.loaded, visitContacts?.loaded, ...above]).then(() => {
+    if (current() && awaitingChartReturn(contactTarget)) returned.returnTo(contactTarget.visitContact || contactTarget.contact);
   });
   // Main navigation puts focus on the page heading just after the screen starts loading.
   const initialFocus = focusHeading ? $("patient-name") : document.activeElement;
