@@ -21,7 +21,7 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 
 - push・PR・merge・tag・Release 公開・配備・常駐サービスの再起動・本番DBや実データの変更は、ユーザーが明示した範囲だけ行う。
   この文書はそれらの承認にならない。worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
-  例外は1つだけ: 実装グループの作業PRは、CI が通れば担当エージェントが `group/<名前>` へマージしてよい（所有者 2026-11-17。main・release・その他のブランチへの merge は含まない。`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
+  例外は1つだけ: 実装を依頼された版では、独立レビューと静的検査を通したグループを担当エージェントが `release/<版>` へ合流・push し、最後に main 向けの PR を1本作ってよい（所有者 2026-12-26。main への merge は含まない。`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
   standalone のトークンは root 配下の私有JSON（優先）か `.env`（0600）だけから読み、SDK は関数内で import し、proxy 環境変数は起動時に除去する。
@@ -51,7 +51,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクは偽の失敗を出すので使わず、APFS かデフォルトの tmpdir にする（理由は `docs/development/DEVELOPMENT.md`）。
 - ユーザー指示（2026-10-31）により、失敗項目を直して再検証が通れば合格扱いとし、全体 suite・全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（条件と記録方法は `docs/development/RELEASE_NOTES.md`「失敗項目の再検証と受入」）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-  まとまった作業は実装グループにまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
+  版に向けた実装は `release/<版>` に集め、CI は完成後に1回実行する（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
   置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
   `main` は worktree に取り出さず、`origin/main`（別ブランチ向けの補助PRはその base のブランチ）から新しいブランチを作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
