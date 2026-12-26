@@ -367,6 +367,33 @@ def _read_many(db, patient_ids, calculate):
             for patient_id, rows in histories.items()}
 
 
+def _correctable(prescriptions, adjustments):
+    live = {(row["basis_prescription_id"], row["kind"]):
+            {field: row[field] for field in ("adjustment_id", "version", "adjusted_on", "reason")}
+            for row in _live_adjustments(adjustments, prescriptions)}
+    out = []
+    for key, rows in _source_groups(prescriptions):
+        newest = rows[-1]
+        if expected_after(newest["lines"], newest["issued_on"]) is None:
+            continue
+        reading = _with_width(rows, split=False)
+        calculated = {"next": reading["expected"], "runout": reading["first_runout"]["date"]} if reading else {}
+        source = {field: newest[field] for field in
+                  ("prescription_id", "version", "issued_on", "institution", "department")}
+        dates = {kind: {"calculated": calculated.get(kind), "correction": live.get((newest["prescription_id"], kind))}
+                 for kind in ("next", "runout")}
+        out.append({"key": key, **source, "dates": dates})
+    return out
+
+
+def correctable(db, patient_id):
+    """Each source's newest prescription a pharmacist may correct a date of, the calculated dates, and the live corrections.
+
+    The patient-wide reading names one correction per kind. A second source's own one is listed here, so that it can
+    be taken back; the versions are what ``pharmacy_supply`` compares."""
+    return _read_many(db, [patient_id], _correctable)[patient_id]
+
+
 def leading_date(expectation):
     """The one date the screens lead with: the trend-adjusted day when the history gives one, else the calculation."""
     return expectation.get("adjusted") or expectation["expected"]

@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "患者ごとの月のカレンダーと、見込み日を直す画面を追加",
+  "summary": "患者の「訪問・業務」に2か月分のカレンダーが加わり、訪問の予定・実施・中止と、処方日・次回処方の見込み・薬が切れる見込みを同じ面で確かめられます。日を選ぶと、その日の訪問の予定へ進めます。薬剤師は、見込み日を理由を付けて直したり、直した日を取り消して計算日に戻したりできます。",
+  "upgrade": "追加操作は不要です。薬局の機能を使っていない場合は、カレンダーに訪問だけが出ます。",
+  "details": [
+    "印は字と形で区別します。同じ日の印は種類ごとにまとめ、内容は下の一覧に文字で出します。",
+    "見込み日を直す・取り消す操作は、資格のある薬剤師がログインしているときだけ出ます。理由の入力と履歴の記録はこれまでと同じです。",
+    "表示した後に処方や補正が変わっていたときは保存せず、入力を残して読み直しを求めます。",
+    "処方元が複数あるときは、もとにする処方を選びます。直した日と元の計算日は、カレンダーに並べて出します。",
+    "supply.adjust は expected_basis_version、supply.clear は expected_version が必須になりました。",
+    "表示中の月は画面のアドレスにだけ残し、端末には保存しません。1回に読む期間は最大93日です。"
+  ],
+  "refs": [
+    "#628",
+    "mcs/homecare/core/homecare_marks_routes.py",
+    "mcs/homecare/pharmacy/pharmacy_supply.py",
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_outlook.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/month_calendar.js",
+    "mcs/views/local_chat/pharmacy_previsit.js"
+  ]
+}

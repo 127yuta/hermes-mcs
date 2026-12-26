@@ -406,6 +406,13 @@ def for_dates(db, patient_id, days):
     return by_day
 
 
+def between(db, patient_id, start, end):
+    """A patient's visits from ``start`` to ``end`` in every status, in the order of the days, for the month calendar."""
+    return [dict(row) for row in db.execute(
+        "SELECT v.visit_date,v.start_time,v.kind,v.status FROM visits v WHERE v.patient_id=? "
+        f"AND v.visit_date BETWEEN ? AND ? ORDER BY v.visit_date, {_IN_DAY}", (patient_id, start, end))]
+
+
 def site_now():
     """The current site datetime, whatever time zone this Mac is set to. One observation whose
     date and time never straddle midnight, so deadlines measured from it stay consistent."""
