@@ -2881,6 +2881,7 @@ async function checkDayScheduleAndOutput() {
   assert.equal(start.value, ""); assert.equal(start.disabled, true);
   assert.equal(run('staffEventForm("2026-06-17", null, () => {})').querySelector('[name="event_date"]').value, "2026-06-17");
   // A saved write's warnings stay at the top of the screen through the rebuild, until closed.
+  const beforeOutputFetch = sandbox.fetch;
   let posted = [];
   sandbox.fetch = async (route, options) => {
     posted.push([route, JSON.parse(options.body)]);
@@ -3013,35 +3014,53 @@ async function checkDayScheduleAndOutput() {
   run('hc.scope = "all"');
   const csv = output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力");
   const reload = output.box.querySelectorAll("button").find(node => node.textContent === "訪問一覧を読み直す");
-  for (const action of [button, csv]) {
-    posted = [];
-    output.pick("all", "全員", []);
-    sandbox.fetch = async (route, options) => {
-      posted.push(JSON.parse(options.body));
-      return reply({error: "version_conflict"}, false);
-    };
-    await action.onclick();
-    assert.deepEqual(posted[0].expected_visits, [], "an empty day must not silently include a new visit");
-    assert.match(content(output.box), /訪問一覧が変わった/);
-    assert.equal(reload.hidden, false);
-    assert.equal(document.activeElement, reload);
-    assert.equal(output.box.querySelector(".day-output").hidden, true);
-    await action.onclick();
-    assert.equal(posted.length, 1);
-    assert.equal(printed, 1);
-    output.pick(2, "合成 二", [{visit_id: 13, version: 3}]);
-    assert.equal(reload.hidden, true);
-    sandbox.fetch = async () => ({...reply({}, false), status: 413});
-    await action.onclick();
-    assert.match(content(output.box), /担当か患者の範囲を絞って/);
+  try {
+    for (const action of [button, csv]) {
+      posted = [];
+      output.pick("all", "全員", []);
+      sandbox.fetch = async (route, options) => {
+        posted.push(JSON.parse(options.body));
+        return reply({error: "version_conflict"}, false);
+      };
+      await action.onclick();
+      assert.deepEqual(posted[0].expected_visits, [], "an empty day must not silently include a new visit");
+      assert.match(content(output.box), /訪問一覧が変わった/);
+      assert.equal(reload.hidden, false);
+      assert.equal(document.activeElement, reload);
+      assert.equal(output.box.querySelector(".day-output").hidden, true);
+      await action.onclick();
+      assert.equal(posted.length, 1);
+      assert.equal(printed, 1);
+      output.pick(2, "合成 二", [{visit_id: 13, version: 3}]);
+      assert.equal(reload.hidden, true);
+      posted = [];
+      sandbox.fetch = async (route, options) => {
+        posted.push([route, options.method, options.body]);
+        return reply({}, false, 413);
+      };
+      await action.onclick();
+      assert.match(content(output.box), /担当か患者の範囲を絞って/);
+      assert.deepEqual(posted.map(([route, method, raw]) => {
+        const {report, format} = JSON.parse(raw);
+        return [route, method, report, format];
+      }), [["api/hc/output", "POST", "daily-visits", action === button ? "print" : "csv"]], "TV17-output-route");
+    }
+    const beforeNone = posted.length;
+    for (const shown of [[], [{visit_id: 14, version: 1}]]) {
+      output.pick("none", "未定", shown);
+      for (const label of ["印刷する", "CSVを出力"]) {
+        const actions = output.box.querySelectorAll("button").filter(node => node.textContent === label);
+        assert.ok(actions.length, "TV17-missing " + label);
+        for (const action of actions) await action.onclick();
+      }
+      assert.equal(posted.length, beforeNone, "TV17-unassigned");
+      assert.match(content(output.box), /担当未定の訪問だけを出力することはできません/);
+    }
+  } finally {
+    sandbox.fetch = beforeOutputFetch;
+    delete sandbox.window;
+    sandbox.api = realApi;
   }
-  output.pick("none", "未定");
-  posted = [];
-  await output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力").onclick();
-  assert.equal(posted.length, 0);
-  assert.match(content(output.box), /担当未定の訪問だけを出力することはできません/);
-  delete sandbox.window;
-  sandbox.api = realApi;
 }
 
 // ---------- Leaving the page while the route panel is open (visit_route.js and pharmacy_routes.js) ----------
