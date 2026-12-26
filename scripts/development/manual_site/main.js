@@ -8,7 +8,21 @@
   const input = one("#query");
   const list = one("#matches");
   const status = one("#search-status");
-  const root = document.body.dataset.root;
+  const {root, scope} = document.body.dataset;
+  const menu = one(".navigation-menu");
+  if (menu) {
+    document.addEventListener("click", event => {
+      if (menu.open && (!menu.contains(event.target) || event.target.closest("a"))) menu.open = false;
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    });
+    document.addEventListener("focusin", event => {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    });
+  }
 
   function normalize(text) {
     return text.normalize("NFKC").toLowerCase().replace(/[ァ-ヶ]/g,
@@ -16,9 +30,11 @@
   }
 
   function entries(page) {
-    const title = normalize(page.label + " " + page.title);
+    // Search terms are already split on spaces. Match multiword names written as one word, too.
+    const title = normalize(page.label + " " + page.title).replace(/\s+/g, "");
     return [{id: "", title: page.title, text: page.lead}, ...page.sections].map(section => ({
-      url: root + page.id + "/index.html" + (section.id ? "#" + section.id : ""),
+      url: scope ? (section.id ? "#" + section.id : "#content")
+        : root + page.id + "/index.html" + (section.id ? "#" + section.id : ""),
       label: page.label,
       shortcut: section.id ? "" : normalize(page.shortcut ?? ""),
       text: section.text,
@@ -55,8 +71,20 @@
   }
 
   const matchingIndex = "manualIndexKey" in window && window.manualIndexKey === document.body.dataset.index;
-  const rows = matchingIndex && "manualIndex" in window && Array.isArray(window.manualIndex)
-    ? window.manualIndex.flatMap(entries) : [];
+  // Only index the edition being read. Historical pages do not load the current guide's index.
+  function searchRows() {
+    if (scope) {
+      const sections = Array.from(all(".prose > section"), item => {
+        const {id, textContent: title} = item.firstElementChild;
+        const text = item.textContent.trimStart().slice(title.length).trim().replace(/\s+/g, " ");
+        return {id, title, text};
+      });
+      return entries({label: scope, title: one("h1").textContent, lead: one(".lead").textContent, sections});
+    }
+    return matchingIndex && "manualIndex" in window && Array.isArray(window.manualIndex)
+      ? window.manualIndex.flatMap(entries) : [];
+  }
+  const rows = searchRows();
   function find() {
     const terms = normalize(input.value).trim().split(/\s+/).filter(Boolean);
     if (!terms.length) {
@@ -75,6 +103,7 @@
 
   let composing = false;
   function openSearch() {
+    if (menu) menu.open = false;
     composing = false;
     input.value = "";
     find();

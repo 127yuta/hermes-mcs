@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -8,6 +9,7 @@ import {runInNewContext} from "node:vm";
 import {composePrompt} from "./intake.cjs";
 import {escape, readChapter, updates} from "./article.mjs";
 import {build, checkReferences, render} from "./build.mjs";
+import {editions, readEditions, readGuide} from "./archive.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const demo = "scripts/development/careboard_demo/cloudflare/site.json";
@@ -15,6 +17,12 @@ const index = "index.html";
 const demoUrl = "https://machisoi-demo.phcs.workers.dev/";
 const chapters = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help".split(" ");
 const files = render();
+const log = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+const [current, ...older] = [...log.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map(m => "v" + m[1]);
+const tags = older.toReversed();
+const originalTags = [30, 3, 2, 7, 4, 2].flatMap((count, n) => Array.from({length: count}, (_, p) => `v1.${n}.${p}`));
+const originals = JSON.parse(readFileSync(new URL("artwork.json", import.meta.url))).filter(row =>
+  row.tags.some(tag => originalTags.includes(tag)));
 
 function workspace(t) {
   const dir = mkdtempSync(join(tmpdir(), "manual-build-"));
@@ -49,7 +57,9 @@ function search(bundle) {
 test("the local handbook has no release identity and exposes only the selected public assets", () => {
   assert.deepEqual(JSON.parse(files.get("version.json")), {tag: null, commit: null});
   assert.match(files.get(index), /開発版/);
-  assert.equal([...files.keys()].filter(key => key.endsWith(".png")).length, 50);
+  const plates = readdirSync(new URL("artwork", import.meta.url)).filter(name => name.endsWith(".png"));
+  assert.equal([...files.keys()].filter(key => key.endsWith(".png")).length, 50 + plates.length);
+  assert.equal([...files.keys()].filter(key => key.startsWith("images/") && key.endsWith(".png")).length, 50);
   assert.ok(![...files.keys()].some(key => /\.(md|py|jsonc|mjs|map)$|node_modules/.test(key)));
   assert.ok(files.get("practice/index.html").includes(`href="${demoUrl}"`));
   assert.match(files.get("_headers"), /default-src 'none'/);
@@ -88,7 +98,10 @@ test("every chapter, section and screenshot is reachable offline", () => {
   for (const id of chapters) assert.ok(files.get(index).includes(`${id}/index.html`), id);
   const data = search(files);
   assert.equal(new Set(data.map(p => p.id)).size, data.length);
-  assert.equal(data.length, pages.size - 2);
+  const historical = [...pages.keys()].filter(k => /^(archive|updates)\/v[\d.]+\/index\.html$/.test(k));
+  assert.equal(historical.length, 2 * tags.length);
+  assert.equal(data.length + historical.length, pages.size - 2);
+  assert.ok(data.every(entry => !historical.includes(`${entry.id}/index.html`)));
   for (const entry of data) {
     const file = `${entry.id}/index.html`;
     assert.ok(entry.title && entry.lead && entry.sections.length, entry.id);
@@ -96,6 +109,127 @@ test("every chapter, section and screenshot is reachable offline", () => {
       assert.ok(s.text && s.title && pages.get(file).has(s.id), `${file}#${s.id}`);
     }
   }
+});
+
+test("the separate archive and change menus list exactly the formal editions, without current search results in old pages", () => {
+  const catalog = files.get("archive/index.html");
+  const notes = files.get("updates/index.html");
+  assert.deepEqual(tags.slice(0, originalTags.length), originalTags);
+  assert.deepEqual(editions.map(row => row.tag), tags);
+  const indexLinks = (page, folder) => [...page.split('<details class="version-switch">')[1].split("</details>")[0]
+    .matchAll(new RegExp('href="\\.\\./' + folder + '/(v[\\d.]+)/index\\.html"', "g"))].map(link => link[1]);
+  for (const page of [files.get(index), files.get("today/index.html"), files.get("setup/index.html")]) {
+    assert.match(page, /archive\/index\.html">過去のマニュアル/);
+    assert.match(page, /updates\/index\.html">変更点/);
+  }
+  assert.deepEqual(indexLinks(catalog, "archive"), tags.toReversed());
+  assert.deepEqual(indexLinks(notes, "updates"), tags.toReversed());
+  assert.equal(catalog.match(/<time datetime="/g).length, tags.length);
+  assert.match(catalog, /2026\.09\.22/);
+  assert.match(catalog, /v1\.5\.1のマニュアル/);
+  assert.equal((catalog.match(/のマニュアル">マニュアルを読む/g) ?? []).length, tags.length);
+  let allTopics = 0;
+  for (const [n, tag] of tags.entries()) {
+    const guide = files.get(`archive/${tag}/index.html`), changes = files.get(`updates/${tag}/index.html`);
+    for (const page of [guide, changes]) {
+      assert.ok(page.includes(`data-scope="${tag}"`));
+      assert.ok(!page.includes("index-data.js"));
+      assert.ok(page.includes(`過去版 ${tag}`));
+      assert.doesNotMatch(page, /(?:src|href)="(?:https?:|\/\/|javascript:|data:)/i);
+    }
+    assert.equal(guide.includes("当時のREADME"), n < 7);
+    assert.ok(guide.includes(`href="../../updates/${tag}/index.html"`));
+    assert.ok(changes.includes(`href="../../archive/${tag}/index.html"`));
+    assert.ok(changes.includes(n ? tags[n - 1] + " → " + tag : "最初の正式版"));
+    assert.equal(changes.includes('id="changes"'), n > 0);
+    assert.ok(!changes.includes("版番号からマニュアルを選ぶ"));
+    assert.equal(guide.match(/<section aria-labelledby=/g).length, editions[n].sections.length);
+    if (n < originalTags.length) allTopics += editions[n].sections.length;
+  }
+  assert.equal(allTopics, 2075);
+  assert.doesNotMatch(files.get("index-data.js"), /当時のREADME|当時の配布先|過去版 v1\.0\.0/);
+  assert.match(files.get("archive/v1.0.0/index.html"), /導入方法/);
+  assert.match(files.get("archive/v1.5.1/index.html"), /ケアボードで訪問台帳を使う/);
+  assert.doesNotMatch(files.get("archive/v1.5.1/index.html"), /職員名の左の「？」|v1\.5\.2 での変更点を見る/);
+});
+
+test("missing or extra editions cannot silently change which two publications are compared", t => {
+  const source = edition(t);
+  const dest = join(source, "CHANGELOG.md");
+  for (const log of [release, releaseWithBooks.replace("## [1.5.1]", "## [1.5.0]"), releaseWithBooks + "\n## [1.0.0]\n"]) {
+    writeFileSync(dest, log);
+    assert.throws(() => render({source}), /Archived editions/);
+  }
+});
+
+test("the original illustration set is pinned by edition and digital image, including early caption-only examples", () => {
+  const media = [...files.keys()].filter(k => k.startsWith("archive/images/"));
+  const legacy = new Set(originals.map(x => x.file));
+  assert.equal(legacy.size, 89);
+  for (const path of legacy) assert.ok(files.has("archive/images/" + path));
+  assert.deepEqual(media.map(path => path.slice(15)).sort(), readdirSync(new URL("artwork", import.meta.url)).sort());
+  assert.equal(media.filter(k => k.endsWith(".svg")).length, 62);
+  for (const file of media) {
+    const digest = createHash("sha256").update(files.get(file)).digest("hex");
+    assert.equal(file.slice(15, -4), digest);
+  }
+  const oldest = files.get("archive/v1.0.0/index.html");
+  assert.match(oldest, /画像の説明/);
+  for (const tag of ["v1.0.0", "v1.0.1", "v1.0.2"]) {
+    assert.doesNotMatch(files.get(`archive/${tag}/index.html`), /archive\/images\//);
+  }
+  const latest = files.get("archive/v1.5.1/index.html");
+  assert.equal(latest.match(/<img src=".*?archive\/images\//g).length, 28);
+  assert.equal(latest.match(/<small>画面例 · v1\.5\.0<\/small>/g).length, 15);
+  assert.doesNotMatch(latest, /<img [^>]*?src="(?:\.\.\/){1,2}images\//);
+});
+
+test("the four revised operations have links in both directions, including the old chapter", () => {
+  const archived = current !== "v1.5.2";
+  const path = archived ? "updates/v1.5.2/index.html" : "updates/index.html";
+  const parent = archived ? "../../" : "../";
+  const page = files.get(path);
+  assert.ok(page.includes("v1.5.1 → v1.5.2"));
+  if (archived) {
+    const book = files.get("archive/v1.5.2/index.html");
+    assert.equal((book.match(/class="diagram /g) ?? []).length, 19);
+    assert.equal(new Set([...book.matchAll(/<img src="(\.\.\/\.\.\/archive\/images\/[^"]+)"/g)].map(m => m[1])).size, 50);
+    assert.doesNotMatch(page, /class="examples-link"/);
+  }
+  for (const name of ["chat", "today", "prescriptions", "map"]) {
+    const compare = "compare-" + name;
+    const pair = page.split(`<h3 id="${compare}"`)[1]?.split("</dl>")[0];
+    assert.ok(pair, name);
+    assert.ok(pair.includes(`href="${parent}archive/v1.5.1/index.html#local-chat-s-`));
+    const href = pair.match(/class="now"><dt><a href="([^"]+)"/)[1];
+    const [link, id] = href.split("#");
+    const handbook = archived ? "archive/v1.5.2/index.html" : `${name}/index.html`;
+    assert.equal(link, parent + handbook);
+    const section = files.get(handbook).split(`aria-labelledby="${id}"`)[1]?.split("</section>")[0];
+    assert.ok(section.includes(`href="${parent}${path}#${compare}"`));
+  }
+  const pastChanges = files.get("updates/v1.5.1/index.html");
+  assert.match(pastChanges, /<mark>[^<]+<\/mark>/);
+  assert.match(pastChanges, /class="was"><dt><a href="\.\.\/\.\.\/archive\/v1\.5\.0\/index.html#/);
+  assert.match(pastChanges, /class="now"><dt><a href="\.\.\/\.\.\/archive\/v1\.5\.1\/index.html#/);
+  assert.ok([...files.values()].some(text => typeof text === "string" && text.includes("前の版から利用者向けの手順に変更はありません")));
+});
+
+test("archive sources are immutable data and an edition cannot run markup or use another edition's links", () => {
+  const words = "# 昔の操作\n\n## 確認\n\n[同じ章](#確認) と [資料](https://example.invalid/only-there) ![例](https://example.invalid/art.png)";
+  const id = createHash("sha1").update(`blob ${Buffer.byteLength(words)}\0`).update(words).digest("hex");
+  const catalog = [{tag: "v2.0.1", published: "2026-10-04T17:00:00Z", commit: "e".repeat(40), id: 22,
+    documents: {"docs/guides/USER_GUIDE.md": id}}];
+  const source = {documents: {[id]: [0]}, lines: [words]};
+  const [copy] = readEditions(catalog, source);
+  assert.equal(copy.day, "2026-10-05");
+  assert.ok(copy.sections[1].html.includes(`href="#${copy.sections[1].id}"`));
+  assert.doesNotMatch(copy.sections[1].html, /example\.invalid/);
+  assert.throws(() => readEditions(catalog, {...source, lines: [words + " "]}), /Git blob/);
+  assert.throws(() => readEditions(catalog, {...source, lines: []}), /Missing archived/);
+  assert.throws(() => readEditions([...catalog, ...catalog], source), /Invalid archived/);
+  assert.throws(() => readEditions([{...catalog[0], documents: {"../hidden.md": id}}], source), /archived path/);
+  assert.throws(() => readGuide({"README.md": "# 見出し\n\n<script>throw Error()</script>"}), /markup/);
 });
 
 test("every example and diagram links back to the section that explains it", () => {
@@ -220,8 +354,11 @@ test("manual search leaves IME keys alone and resets interrupted composition on 
     body: {dataset: {root: "./", index: "test"}},
     querySelector: selector => nodes[selector], querySelectorAll: () => [], createElement: () => new Element(),
   });
-  const manualIndex = [["today", "今日"], ["visit", "訪問"]]
-    .map(([id, title]) => ({id, title, label: title, lead: "", sections: []}));
+  const manualIndex = [
+    {id: "today", title: "今日", label: "今日", lead: "", sections: []},
+    {id: "visit", title: "訪問", label: "訪問", lead: "", sections: []},
+    ...search(files).filter(row => row.id === "prepare" || row.id === "setup"),
+  ];
   runInNewContext(files.get("main.js"), {document, navigator: {}, window: {manualIndexKey: "test", manualIndex}});
   function press(target, key, props = {}) {
     const event = Object.assign(new Event("keydown", {cancelable: true}), {key, ...props});
@@ -262,6 +399,12 @@ test("manual search leaves IME keys alone and resets interrupted composition on 
   assert.equal(matches.first?.href, "./today/index.html");
   assert.equal(press(input, "Escape"), true);
   assert.ok(!finder.open);
+
+  press(document, "k", {metaKey: true});
+  for (const value of ["Codex", "Claude Code", "claudecode", "Ｃｏｄｅｘ", "プロンプト"]) {
+    type(value);
+    assert.equal(matches.first?.href, "./setup/index.html", value);
+  }
 });
 
 test("the questionnaire is linked, offline and restricted to its matching setup page", () => {
@@ -312,7 +455,7 @@ test("a release uses that edition's chapters and changelog while its programs st
   const commit = "7".repeat(40);
   const file = join(source, "docs/guides/manual/today.md");
   writeFileSync(file, readFileSync(file, "utf8").replace(/^# .+/, "# 版別の見出し"));
-  writeFileSync(join(source, "CHANGELOG.md"), release);
+  writeFileSync(join(source, "CHANGELOG.md"), releaseWithBooks);
   writeFileSync(join(source, "scripts/development/build.mjs"), "throw new Error('not a document')");
   const bundle = render({source, tag, commit});
   assert.deepEqual(JSON.parse(bundle.get("version.json")), {tag, commit});
@@ -359,6 +502,9 @@ const release = `## [Unreleased]
 
 前の版です。
 `;
+
+// A synthetic head must include the complete prior catalog, as a release build would.
+const releaseWithBooks = release.split("## [9.8.6]")[0] + log.slice(log.indexOf(`## [${tags.at(-1).slice(1)}]`));
 
 test("change summaries retain notices, not older editions, links or technical sections", () => {
   const page = updates(release, "v9.8.7");
@@ -584,12 +730,12 @@ test("repository addresses stay out of public summaries, code, image labels and 
   for (const line of [address, "`" + address + "`", "https://raw.githubusercontent.com/example/page",
     "資料は www.github.com/example/manual です。", "`www.github.com/example/manual`", "github.com/example/manual",
     "https://github.com/127yuta/hermes-mcs/blob/main/file.md"]) {
-    writeFileSync(log, release.replace("確認が済むまで待つ", line));
+    writeFileSync(log, releaseWithBooks.replace("確認が済むまで待つ", line));
     assert.throws(() => render({source}), /Unexpected repository URL/, line);
   }
   const origin = "https://github.com/127yuta/hermes-mcs";
   const note = `入手先 (${origin}) と「${origin}.git」を確認。`;
-  writeFileSync(log, release.replace("example.invalid/hidden", "github.com/example/page")
+  writeFileSync(log, releaseWithBooks.replace("example.invalid/hidden", "github.com/example/page")
     .replace("技術メモは対象外", address).replace("確認が済むまで待つ", note));
   const clean = render({source});
   for (const page of ["updates/index.html", "index-data.js"]) {

@@ -33,26 +33,29 @@ HOST = f"{WORKER}.{SUBDOMAIN}.workers.dev"
 DEMO = "scripts/development/careboard_demo/cloudflare/site.json"
 GUIDES = "EASY_SETUP LOCAL_CHAT SETTINGS COLLECTION_DIAGNOSTICS BACKUP"
 CHAPTERS = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help"
-SCREENS = """
-    backup-status chat checks demo-memo demo-patient demo-reset demo-result demo-start
-    device-help drug-search facilities handoff-target history login-code login-passkey
-    login-personal login-shared map-directory map-setup map-visits message mobile-create
-    mobile-help notification-settings operator-menu patient patients prescription report-delivery
-    report-missing report-review report-selected report-status route-day route-proposal
-    route-stops search setup-request source staff-check staff-list system-overview task-progress
-    timeline today today-phone update-time visit-confirmed visit-record visits
-"""
+SCREENS = load((HERE / "screens.json").read_bytes())
+if not SCREENS or not all(re.fullmatch("[a-z][a-z0-9-]*", name) for name in SCREENS):
+    raise ValueError("invalid screen name")
 SOURCES = {
     "CHANGELOG.md", DEMO,
     *(f"docs/guides/{name}.md" for name in GUIDES.split()),
     *(f"docs/guides/manual/{name}.md" for name in CHAPTERS.split()),
-    *(f"docs/screenshots/careboard/{name}.png" for name in SCREENS.split()),
+    *(f"docs/screenshots/careboard/{name}.png" for name in SCREENS),
 }
+# Only the reviewed catalog in the trusted generator can add paths to the distribution.
+PAST = [entry["tag"] for entry in load((HERE / "editions.json").read_bytes())]
+if not PAST or PAST != sorted(set(PAST), key=site_version):
+    raise ValueError("invalid manual editions")
+ARTWORK = {entry["file"] for entry in load((HERE / "artwork.json").read_bytes())}
+if not all(re.fullmatch(r"[0-9a-f]{64}\.(?:png|svg)", name) for name in ARTWORK):
+    raise ValueError("invalid manual artwork")
 SITE_FILES = {
     "index.html", "404.html", "_headers", "main.js", "styles.css", "index-data.js", "mark.svg", "version.json",
     "setup/index.html", "prompt.js",
-    *(f"{name}/index.html" for name in (*CHAPTERS.split(), "screens", "updates", "references")),
-    *(f"images/{name}.png" for name in SCREENS.split()),
+    *(f"{name}/index.html" for name in (*CHAPTERS.split(), "screens", "archive", "updates", "references")),
+    *(f"{folder}/{tag}/index.html" for tag in PAST for folder in ("archive", "updates")),
+    *(f"images/{name}.png" for name in SCREENS),
+    *(f"archive/images/{name}" for name in ARTWORK),
 }
 SHA = re.compile(r"[a-f0-9]{40}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")

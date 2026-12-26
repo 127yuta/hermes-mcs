@@ -47,13 +47,16 @@ ENV = {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_
        "GITHUB_REPOSITORY": "example/manual", "GITHUB_REPOSITORY_OWNER_ID": "15", "GITHUB_REPOSITORY_ID": "23",
        "GITHUB_SHA": HEAD, "PUBLISHER_RUN_ID": "71", "PUBLISHER_RUN_ATTEMPT": "2", "MACHISOI_MANUAL_PUBLIC": "on"}
 # The accepted output of build.mjs, independent of the publisher's allowlists.
+HISTORY = {"v" + v for v in re.findall(r"^## \[(\d+\.\d+\.\d+)\]", (ROOT / "CHANGELOG.md").read_text(), re.M)[1:]}
+INITIAL = {f"v1.{minor}.{patch}" for minor, count in enumerate((30, 3, 2, 7, 4, 2)) for patch in range(count)}
+PLATES = {f"archive/images/{p.name}" for p in (ROOT / "scripts/development/manual_site/artwork").iterdir()}
 SITE = frozenset("""
     index.html 404.html version.json _headers main.js styles.css index-data.js mark.svg
     practice/index.html prepare/index.html install/index.html access/index.html
     today/index.html chat/index.html patients/index.html handoff/index.html
     visits/index.html map/index.html prescriptions/index.html reports/index.html
     settings/index.html maintenance/index.html help/index.html
-    screens/index.html updates/index.html references/index.html setup/index.html prompt.js
+    screens/index.html updates/index.html archive/index.html references/index.html setup/index.html prompt.js
     images/backup-status.png images/chat.png images/checks.png images/demo-memo.png
     images/demo-patient.png images/demo-reset.png images/demo-result.png images/demo-start.png
     images/device-help.png images/drug-search.png images/facilities.png images/handoff-target.png
@@ -68,7 +71,7 @@ SITE = frozenset("""
     images/staff-check.png images/staff-list.png images/system-overview.png
     images/task-progress.png images/timeline.png images/today.png images/today-phone.png
     images/update-time.png images/visit-confirmed.png images/visit-record.png images/visits.png
-""".split())
+""".split()) | PLATES | {f"{folder}/{tag}/index.html" for tag in HISTORY for folder in ("archive", "updates")}
 
 
 def registration():
@@ -269,7 +272,11 @@ class ManualTest(unittest.TestCase):
         source = self.work / "manual-source"
         self.assertEqual({p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}, manual.SOURCES)
         self.assertEqual(len(manual.SOURCES), 72)
-        self.assertEqual(len(SITE), 78)
+        self.assertEqual(len(SITE), 79 + 2 * len(HISTORY) + len(PLATES))
+        self.assertTrue(INITIAL <= HISTORY)
+        artwork = json.loads((ROOT / "scripts/development/manual_site/artwork.json").read_bytes())
+        self.assertEqual(len({row["file"] for row in artwork if INITIAL.intersection(row["tags"])}), 89)
+        self.assertEqual(set(manual.PAST), HISTORY)
         self.assertEqual(manual.SITE_FILES, SITE)
         self.step("deploy")
         self.assertEqual(self.active, AFTER)

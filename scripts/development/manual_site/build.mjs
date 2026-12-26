@@ -5,7 +5,9 @@ import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {chapters, pages, screens, shortcuts} from "./book.mjs";
-import {readChapter, updates} from "./article.mjs";
+import {readChapter} from "./article.mjs";
+import {artwork} from "./archive.mjs";
+import {history} from "./revisions.mjs";
 import {setup, survey} from "./survey.mjs";
 import {home, article, gallery, references, notFound} from "./layout.mjs";
 
@@ -47,13 +49,22 @@ function screenshots(source, files) {
     if (sizes[name].some(n => n < 1 || n > 8192)) throw new Error(`Invalid image size: ${name}`);
     files.set(`images/${name}.png`, png);
   }
+  // Archive artwork belongs to the reviewed generator, never to the release supplied by --source.
+  for (const file of artwork) {
+    const image = input(here, "artwork/" + file, 10 * MiB);
+    if (createHash("sha256").update(image).digest("hex") !== file.slice(0, 64)) {
+      throw new Error("Unverified archive image");
+    }
+    files.set("archive/images/" + file, image);
+  }
   return sizes;
 }
 
 function loadChapter(source, id, sizes) {
   const name = `docs/guides/manual/${id}.md`;
   try {
-    return readChapter(input(source, name, MiB).toString("utf8"), sizes);
+    const body = input(source, name, MiB).toString("utf8");
+    return {...readChapter(body, sizes), body};
   } catch (error) {
     throw new Error(`${name}: ${error.message}`);
   }
@@ -86,9 +97,10 @@ export function render({source = project, tag = null, commit = null} = {}) {
   const demo = demoAddress(source);
   const sizes = screenshots(source, files);
   const articles = chapters.map(page => ({...page, ...loadChapter(source, page.id, sizes)}));
+  const {pastPages, archive, updates, comparisons} = history(input(source, "CHANGELOG.md", 50 * MiB).toString("utf8"), tag, articles);
   const supplement = {
     screens: gallery(sizes, articles),
-    updates: updates(input(source, "CHANGELOG.md", 50 * MiB).toString("utf8"), tag),
+    archive, updates,
     references: references(articles),
   };
   const all = pages.map(page => articles.find(article => article.id === page.id)
@@ -102,8 +114,8 @@ export function render({source = project, tag = null, commit = null} = {}) {
   files.set("index-data.js", `window.manualIndexKey = "${indexKey}";\nwindow.manualIndex = ${index};\n`);
   files.set("index.html", home(edition, sizes));
   files.set("404.html", notFound());
-  for (const page of all) {
-    files.set(`${page.id}/index.html`, article(page, edition, demo));
+  for (const page of [...all, ...pastPages]) {
+    files.set(`${page.id}/index.html`, article(page, edition, demo, comparisons));
   }
   // A local file can load a classic script without a server. A stale script
   // leaves the server-rendered example alone if the questionnaire changed.

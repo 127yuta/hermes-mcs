@@ -41,7 +41,7 @@ function question([name, title, choices]) {
 }
 
 export const setup = {
-  id: "setup", label: "インストールの依頼", title: setupTitle,
+  id: "setup", label: "Claude Code・Codexでインストール", title: setupTitle,
   lead: "Macの状況と希望を選ぶと、Claude CodeやCodexにまちそいのインストールを依頼するプロンプトができます。",
   sections: [
     {id: "questions", title: "導入方法を選ぶ",

@@ -350,6 +350,15 @@ class LaunchTest(unittest.TestCase):
             self.step("check")
         self.assertEqual(self.writes, [NEW, BOOK])
 
+    def test_first_delivery_also_rechecks_the_archive_and_each_past_change_page(self):
+        self.step("prepare")
+        self.step("publish")
+        for path in ("archive/index.html", "archive/v1.0.0/index.html", "updates/v1.5.1/index.html"):
+            with self.subTest(path=path), patch.dict(self.files[BOOK], {path: b"stale guide"}):
+                with self.assertRaisesRegex(manual.Refused, "manual content"):
+                    self.step("check")
+        self.assertEqual(self.writes, [NEW, BOOK])
+
     def test_cannot_use_the_first_delivery_path_from_actions(self):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), self.assertRaisesRegex(manual.Refused, "local only"):
             self.step("prepare")

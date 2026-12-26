@@ -56,7 +56,7 @@ def image_sources(catalog):
 
 
 def check_images(catalog, write):
-    """Never derive the publication list from a directory scan, a tag or a document URL."""
+    """Only publish bytes matching the reviewed catalog, never files discovered by directory scan."""
     if write:
         ART.mkdir(exist_ok=True)
     for item in catalog:
@@ -76,14 +76,60 @@ def check_images(catalog, write):
             raise ValueError("Missing or changed manual illustration")
 
 
-def sources(commit, images):
-    """Before the book existed, keep the user guide (original README on early releases) and its companions."""
-    docs = {}
-    tree = git("ls-tree", "-r", commit, "--", "README.md", "docs").decode()
+def tracked(commit, *paths):
+    """Only ordinary files can be read, never symlinks, submodules or executable blobs."""
+    tree = git("ls-tree", "-r", commit, "--", *paths).decode()
+    found = {}
     for line in tree.splitlines():
         entry, path = line.split("\t", 1)
         if entry.startswith("100644 blob "):
-            docs[path] = entry.split()[-1]
+            found[path] = entry.split()[-1]
+    return found
+
+
+def book_images(commit):
+    """Each edition from v1.5.2 owns its published PNG list, even when a later book reuses filenames."""
+    index = "scripts/development/manual_site/screens.json"
+    files = tracked(commit, index, "docs/screenshots/careboard")
+    pins = json.loads(git("cat-file", "blob", files[index]))
+    if not isinstance(pins, dict) or not pins:
+        raise ValueError("Missing screen inventory")
+    for name, (_, _, version, digest) in pins.items():
+        if not re.fullmatch("[a-z][a-z0-9-]*", name):
+            raise ValueError("Invalid screen name")
+        path = f"docs/screenshots/careboard/{name}.png"
+        oid = files[path]
+        image = git("cat-file", "blob", oid)
+        if sha256(image).hexdigest() != digest or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", version):
+            raise ValueError("Unverified screen capture")
+        data = public_image(image)
+        yield {"oid": oid, "path": path, "file": sha256(data).hexdigest() + ".png",
+               "width": int.from_bytes(data[16:20], "big"), "height": int.from_bytes(data[20:24], "big"),
+               "version": version}
+
+
+def include_screens(entries, artwork):
+    """Only append photos from the pinned inventory. Keep earlier edition assignments intact."""
+    pins = {(r["path"], tag): r for r in artwork for tag in r["tags"]}
+    for item in entries:
+        if not any(path.startswith(BOOK) for path in item["documents"]):
+            continue
+        tag = item["tag"]
+        for photo in book_images(item["commit"]):
+            if old := pins.get((photo["path"], tag)):
+                if old != dict(photo, tags=old["tags"]):
+                    raise ValueError("Changed historical image")
+                continue
+            same = next((r for r in artwork if r == dict(photo, tags=r["tags"])), None)
+            if same:
+                same["tags"].append(tag)
+            else:
+                artwork.append(dict(photo, tags=[tag]))
+
+
+def sources(commit, images):
+    """Before the book existed, keep the user guide (original README on early releases) and its companions."""
+    docs = tracked(commit, "README.md", "docs")
     if any(docs.get(path) != oid for path, oid in images.items()):
         raise ValueError(f"Illustration does not belong to this edition: {commit}")
     chapters = sorted(p for p in docs if re.fullmatch(BOOK + r"[a-z][a-z-]*\.md", p))
@@ -120,6 +166,8 @@ def catalog(releases, refs, images):
         if (not OID.fullmatch(raw) or not OID.fullmatch(commit)
                 or git("rev-parse", ref, ref + "^{commit}").decode().splitlines() != [raw, commit]):
             raise ValueError(f"Tag does not match the public commit for {tag}")
+        if set(item) != {"tag", "id", "published"} or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", item["published"]):
+            raise ValueError("Expected the filtered list of formal releases")
         date = datetime.fromisoformat(item["published"])
         if date.tzinfo != UTC or type(item["id"]) is not int or item["id"] < 1:
             raise ValueError(f"Invalid publication for {tag}")
@@ -148,6 +196,10 @@ def passages(editions):
             + '\n},"lines":[\n' + ",\n".join(map(encode, lines)) + "\n]}\n").encode()
 
 
+def records(values):
+    return ("[\n" + ",\n".join(map(encode, values)) + "\n]\n").encode()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--releases", type=Path, required=True)
@@ -162,19 +214,19 @@ def main():
         refs[name] = oid
     artwork = json.loads(PLATES.read_bytes())
     entries = catalog(json.loads(args.releases.read_bytes()), refs, image_sources(artwork))
+    if INDEX.exists():
+        old = json.loads(INDEX.read_bytes())
+        if entries[:len(old)] != old:
+            raise ValueError("An archived edition changed")
+    include_screens(entries, artwork)
+    outputs = {INDEX: records(entries), TEXT: passages(entries), PLATES: records(artwork)}
     check_images(artwork, args.write)
-    index = ("[\n" + ",\n".join(map(encode, entries)) + "\n]\n").encode()
-    text = passages(entries)
-    if args.write:
-        if INDEX.exists():
-            old = json.loads(INDEX.read_bytes())
-            if entries[:len(old)] != old:
-                raise ValueError("An archived edition changed")
-        INDEX.write_bytes(index)
-        TEXT.write_bytes(text)
-    if INDEX.read_bytes() != index or TEXT.read_bytes() != text:
-        raise ValueError("Archived guides are out of date")
-    print(f"{len(entries)} editions, {len(json.loads(text)['documents'])} distinct documents")
+    for path, data in outputs.items():
+        if args.write and (not path.exists() or path.read_bytes() != data):
+            path.write_bytes(data)
+        if path.read_bytes() != data:
+            raise ValueError("Archived guides are out of date")
+    print(f"{len(entries)} editions, {len(json.loads(outputs[TEXT])['documents'])} distinct documents")
 
 
 if __name__ == "__main__":

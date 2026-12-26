@@ -11,16 +11,20 @@ export function pageLink(id, prefix = "../") {
   return id ? `${prefix}${id}/index.html` : `${prefix}index.html`;
 }
 
+export function imageLink(file, caption, alt, width, height, origin, cover = false) {
+  const loading = cover ? 'fetchpriority="high"' : 'decoding="async" loading="lazy"';
+  return `<a class="enlarge" href="${file}" data-caption="${escape(caption)}"
+      aria-label="${escape(alt)}を拡大（${escape(origin)}）">
+    <img src="${file}" alt="${escape(alt)}" width="${width}" height="${height}" ${loading}>
+    <span aria-hidden="true"><small>${escape(origin)}</small><b>＋ 拡大</b></span>
+  </a>`;
+}
+
 export function picture(name, alt, dimensions, cover = false) {
   const [caption, , version] = screens[name];
   const [width, height] = dimensions[name];
   const file = `${cover ? "." : ".."}/images/${name}.png`;
-  const loading = cover ? 'fetchpriority="high"' : 'decoding="async" loading="lazy"';
-  return `<a class="enlarge" href="${file}" data-caption="${escape(caption)}"
-      aria-label="${escape(alt)}を拡大（画面例 · v${version}）">
-    <img src="${file}" alt="${escape(alt)}" width="${width}" height="${height}" ${loading}>
-    <span aria-hidden="true"><small>画面例 · v${version}</small><b>＋ 拡大</b></span>
-  </a>`;
+  return imageLink(file, caption, alt, width, height, `画面例 · v${version}`, cover);
 }
 
 export function figure(name, alt, dimensions, step = "") {
@@ -44,7 +48,7 @@ function plain(token) {
 
 // The Markdown stays readable in the repository. A numbered list describes
 // a sequence or timeline. An unordered list shows independent alternatives.
-function diagram(quote) {
+export function diagram(quote) {
   const blocks = quote.tokens.filter(t => t.type !== "space");
   const [heading, list] = blocks;
   const title = heading?.tokens?.[0];
@@ -78,7 +82,13 @@ function diagram(quote) {
   </figure>\n`};
 }
 
-class ManualRenderer extends Renderer {
+export class GuideRenderer extends Renderer {
+  table(token) {
+    return `<div class="table-scroll" tabindex="0" role="region" aria-label="表を横にスクロール">${super.table(token)}</div>`;
+  }
+}
+
+class ManualRenderer extends GuideRenderer {
   constructor(dimensions) {
     super();
     this.dimensions = dimensions;
@@ -97,9 +107,6 @@ class ManualRenderer extends Renderer {
   heading({depth, tokens}) {
     if (depth !== 3) throw new Error("Unexpected nested heading");
     return `<h3>${this.parser.parseInline(tokens)}</h3>\n`;
-  }
-  table(token) {
-    return `<div class="table-scroll" tabindex="0" role="region" aria-label="表を横にスクロール">${super.table(token)}</div>`;
   }
   /** @returns {string} */
   image() { throw new Error("A screenshot must be in its own paragraph"); }
@@ -127,7 +134,11 @@ class ManualRenderer extends Renderer {
   }
 }
 
-function section(title, html, id) {
+export function anchor(name) {
+  return "s-" + createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 16);
+}
+
+export function section(title, html, id) {
   // Index text only. Readers' searches never need to enter an address or a log.
   const text = html.replace(/<[^>]*>/g, " ")
     .replace(/&(?:amp|lt|gt|quot|#39);/g, entity =>
@@ -160,7 +171,7 @@ export function readChapter(markdown, dimensions) {
     const html = Parser.parse(tokens.slice(start + 1, end), {gfm: true, renderer});
     // Preserve destinations across insertions and reordering, including in open search results.
     const name = plain(heading);
-    const id = "s-" + createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 16);
+    const id = anchor(name);
     if (sections.some(other => other.id === id)) throw new Error("Duplicate section title");
     const {guides, examples, diagrams} = renderer;
     sections.push({...section(name, html, id), guides, examples, diagrams});
@@ -181,14 +192,24 @@ class ReleaseRenderer extends ManualRenderer {
   }
 }
 
+export function releaseEntries(changelog) {
+  const headings = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\](?:[ \t].*)?$/gm)];
+  return headings.map((heading, i) => ({
+    tag: "v" + heading[1],
+    body: changelog.slice(heading.index + heading[0].length, headings[i + 1]?.index).trim(),
+  }));
+}
+
 export function updates(changelog, tag) {
-  const editions = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\](?:[ \t].*)?$/gm)];
-  const chosen = tag ?? `v${editions[0]?.[1]}`;
-  const matches = editions.filter(match => `v${match[1]}` === chosen);
-  if (matches.length !== 1 || editions[0] !== matches[0]) {
+  const editions = releaseEntries(changelog);
+  const chosen = tag ?? editions[0]?.tag;
+  if (editions[0]?.tag !== chosen || editions.filter(e => e.tag === chosen).length !== 1) {
     throw new Error("The newest CHANGELOG entry must uniquely match the selected edition");
   }
-  const body = changelog.slice(editions[0].index + editions[0][0].length, editions[1]?.index).trim();
+  return releaseSummary(editions[0]);
+}
+
+export function releaseSummary({tag: chosen, body}) {
   const heading = /^\*\*(.+?)\*\*\r?\n/.exec(body);
   if (!heading || heading[1].length > 200 || [...heading[1]].length > 100) {
     throw new Error("Missing release headline or more than 100 characters");
