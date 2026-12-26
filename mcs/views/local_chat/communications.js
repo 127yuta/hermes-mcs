@@ -90,7 +90,9 @@ function communicationEditor(context, saved, reload) {
       ["method", "方法（必須）", "select", {"": "方法を選択", ...choices.methods}],
       ["told_on", "伝えた日（必須）", "date"], ["summary", "伝えたこと（必須）", "textarea"]];
     const form = recordForm("communication", spec, null, saved, {idField: "communication_id", createLabel: "伝達を記録",
-      defaults: {told_on: siteToday(), recipient: choices.recipients.length === 1 ? "0" : ""}, onConflict: reload,
+      defaults: {told_on: siteToday(), recipient: choices.recipients.length === 1 ? "0" : ""},
+      // The form keeps the version it was opened with, so only reading the choices again can get past a conflict.
+      onConflict: () => {preserveEditors(editor, load, "伝える内容"); return reload();},
       request: (_row, {subject, recipient, ...values}) => {
         const told = choices.subjects[subject], place = choices.recipients[recipient];
         return {op: "communication.record", body: {expected: {version: told.version, digest: told.digest},
@@ -143,7 +145,7 @@ function patientCommunications(patient, current) {
 
 // The panel of one facility, and below the schedules handed over the confirmations of that month.
 function recipientCommunications(target, {month = null, heading = null} = {}) {
-  const body = el("div"), box = el("section", null, month ? "handover-history" : "", heading && el("h3", heading));
+  const body = el("div"), box = el("section", null, month ? "recipient-communications handover-history" : "recipient-communications", heading && el("h3", heading));
   const context = {route: "hc/recipient-communications", current: () => body.isConnected, guard: careScopeGuard, patient: null,
     params: {recipient_type: target.recipient_type, recipient_id: target.recipient_id, ...(month ? {month} : {})},
     name: heading || "伝達と確認", empty: "渡した記録は見つかりません。", keepReversed: !month};

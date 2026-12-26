@@ -1277,6 +1277,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .review-contact { display: flex; gap: 0 .75em; flex-wrap: wrap; align-items: baseline; }
 .review-contact bdi { display: inline-block; overflow-wrap: anywhere; max-width: 100%; font-variant-numeric: tabular-nums; }
 .contact-entry > p { margin: 0; }
+.contact-entry > p > .chip { margin-inline-start: var(--space-8); }
+.contact-entry > .button, .recipient-communications > .button { justify-self: start; }
+.recipient-communications { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
 .contact-entry .hc-contact { min-width: 0; flex: 1; display: flex; align-items: center; gap: 0 var(--space-12); flex-wrap: wrap; }
 .contact-entry .tel { min-height: var(--size-44); display: inline-flex; align-items: center; }
 .organization-entry { overflow-wrap: anywhere; }
