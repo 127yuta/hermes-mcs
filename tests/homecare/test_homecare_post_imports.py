@@ -99,6 +99,11 @@ class World:
         with self.ledger:
             self.ledger.execute("UPDATE messages SET body_state='full' WHERE message_id=?", (message_id,))
 
+    def remove(self, message_id):
+        with self.ledger:
+            self.ledger.execute("DELETE FROM message_acquisition WHERE message_id=?", (message_id,))
+            self.ledger.execute("DELETE FROM messages WHERE message_id=?", (message_id,))
+
     def scan(self, *, spec=SPEC, limit=200, now=NOW):
         return post_imports.scan_messages(spec, self.ledger, self.db, self.registry, limit=limit, now=now)
 
@@ -184,6 +189,16 @@ def test_incomplete_bodies_take_turns_in_the_retry_window(world):
     assert seen == [NOW + 1, NOW + 2, NOW + 3]
 
 
+def test_a_waiting_post_that_left_the_ledger_stops_holding_its_room(world):
+    patient = world.patient(22)
+    world.post(1, state="snippet")
+    world.post(2)
+    assert world.scan()["pending"] == 2
+    world.remove(1)
+    world.scan()
+    assert world.pending() == [] and world.orders() == [(patient, 2, None)]
+
+
 def test_posts_of_an_unlinked_room_are_applied_in_batches_after_the_link(world):
     for message_id in (1, 2, 3):
         world.post(message_id)
@@ -194,6 +209,19 @@ def test_posts_of_an_unlinked_room_are_applied_in_batches_after_the_link(world):
     assert world.audits()[-3:] == [("nursing.post.link", "nursing.post_import")] * 3
 
 
+def test_a_new_post_queues_behind_the_older_posts_the_relink_limit_left(world):
+    for message_id in (1, 2, 3):
+        world.post(message_id)
+    world.scan()
+    patient = world.patient(22)
+    world.post(4)
+    outcome = world.scan()
+    assert (outcome["relinked"], outcome["imported"], outcome["unlinked"]) == (2, 1, 1)
+    assert world.orders() == [(patient, 1, None), (patient, 2, None)]
+    assert world.scan()["relinked"] == 2
+    assert world.orders() == [(patient, message_id, None) for message_id in (1, 2, 3, 4)]
+
+
 def test_a_shared_rooms_posts_never_reach_a_patient(world):
     world.patient(22)
     world.room(22, kind="group")
@@ -202,6 +230,21 @@ def test_a_shared_rooms_posts_never_reach_a_patient(world):
     world.room(22)
     assert world.scan()["relinked"] == 0
     assert world.events() == [(1, None, "unlinked")] and world.orders() == []
+
+
+def test_a_post_first_seen_in_a_shared_room_stays_unlinked_after_the_room_becomes_a_patients(world):
+    patient = world.patient(22)
+    world.room(22, kind="group")
+    world.post(1, state="snippet")
+    assert world.scan()["pending"] == 1
+    world.room(22)
+    world.complete(1)
+    world.post(2)
+    assert world.scan()["imported"] == 2
+    assert world.scan()["relinked"] == 0
+    # The later post shows that the room itself reaches the patient again.
+    assert world.events() == [(1, None, "unlinked"), (2, patient, "linked")]
+    assert world.orders() == [(patient, 2, None)]
 
 
 def test_a_reply_to_the_previous_patients_request_stays_unlinked_after_the_room_moves(world):
