@@ -4360,6 +4360,11 @@
 - 「経過」と表示される場合も同じ動作です。患者の列が古くなった場合も、現在の表示対象を確認できるまで詳細を開けません。
 - 根拠: mcs/views/local_chat/chat.js、mcs/views/local_chat/chat_patient.js
 
+#### スマホの職員メニューの案内と選択欄を見やすく修正
+
+- 設定やシステムの状態を開く手順と、タスクを患者の範囲で絞る手順を、スマホの表示に合わせました。表示できる患者や操作の権限は変わりません。
+- 根拠: mcs/views/local_chat/homecare.js、mcs/views/local_chat/style.css、docs/guides/manual/
+
 </details>
 
 ## [1.5.1] — 2026-12-22
