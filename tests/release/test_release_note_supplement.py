@@ -148,6 +148,35 @@ class SupplementTest(unittest.TestCase):
         migrated = block.replace(address, trial)
         self.assertEqual(notes._candidate_links(migrated, "1.5.2"), migrated)
 
+    def test_152_instructions_pin_the_new_controls_and_keep_every_other_sentence(self):
+        heading = "- **スマホで連絡やタスクの入力をすぐに始める**\n  "
+        old = "画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。"
+        new = "画面上部の「＋」を押し、「連絡を書く」を選ぶと本文欄に、「タスクを作成」を選ぶとタスク名の欄に移ります。"
+        caution = "送信前に共有先を確認してください。"
+        draft = heading + old + caution
+        corrected = heading + new + caution
+        self.assertEqual(notes._candidate_prose(draft, "1.5.2"), corrected)
+        self.assertEqual(notes._candidate_prose(corrected, "1.5.2"), corrected)
+        for version in ("1.5.1", "1.5.3", "1.6.0"):
+            self.assertEqual(notes._candidate_prose(draft, version), draft)
+        for other in ("- **別の操作**\n  " + old, "- **体験版**\n  ケアボードを開く",
+                      "- ケアボードでの過去の登録。", "- **お知らせ**\n  「ケアボード」と表示されます。"):
+            self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
+
+    def test_152_updates_retain_approval_and_manual_upgrade_requirements(self):
+        draft = ("- 共通の操作：反映には ケアボードの再起動が必要です。"
+                 "v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。登録した開発者のみ。")
+        self.assertEqual(notes._candidate_prose(draft, "1.5.2"),
+                         "- 共通の操作：反映には まちそいの再起動が必要です。"
+                         "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                         "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。登録した開発者のみ。")
+        self.assertEqual(notes._candidate_prose(draft, "1.5.1"), draft)
+        header = "- **在宅台帳も更新前の状態に戻せるように変更**\n  "
+        lost = "更新後に入力した記録は台帳から失われます。"
+        original = header + "台帳の形式が変わる更新も、元の版へ戻せます。" + lost
+        self.assertEqual(notes._candidate_prose(original, "1.5.2"),
+                         header + "台帳の形式が変わった場合も、更新前のコピーがあり、復旧条件を満たせば直前の版へ戻せます。" + lost)
+
     def test_published_versions_keep_the_repository_name_they_were_released_under(self):
         for version, repository in (("1.5.1", notes.FORMER_REPOSITORY_PATH),
                                     ("1.5.2", notes.REPOSITORY_PATH), ("1.10.0", notes.REPOSITORY_PATH)):

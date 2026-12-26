@@ -432,6 +432,39 @@ def _candidate_links(previous, candidate):
     return previous
 
 
+def _candidate_prose(block, candidate):
+    """未タグの1.5.2で案内が変わった操作を、訂正後の文面に固定する。技術詳細には使わない。"""
+    if candidate != "1.5.2":
+        return block
+    # 本体の案内だけ。体験版、端末に残る旧名、ほかの記述を一括置換しない。
+    if block.startswith(("- **患者の記録の解析状況をケアボードで確認**",
+                         "- **ケアボードから更新を予約し、始まるまで取り消す**",
+                         "- **ケアボードから直前の更新を元に戻す**",
+                         "- **登録した複数のローカルモデルを、ケアボードから順に比べられるように追加**",
+                         "- **在宅台帳も更新前の状態に戻せるように変更**",
+                         "- **導入の案内をケアボードとSlackの推奨にそろえる**",
+                         "- **範囲外の患者の情報が、件数や応答の違いから分かる問題を修正**",
+                         "- **スタンプ送信者の登録が混雑時に失敗する問題を修正**",
+                         "- 共通の操作：反映には ", "- ケアボードから更新するには、開発者の登録が必要です。")):
+        block = block.replace("ケアボード", "まちそい")
+    if block.startswith("- **画面上部の「検索」で、患者台帳から投稿、連絡、タスク、訪問、処方までまとめて探す**\n"):
+        return block.replace("画面上部の「検索」で、", "スマホの虫眼鏡やパソコンの「検索」で、", 1)
+    if block.startswith("- **スマホで連絡やタスクの入力をすぐに始める**\n"):
+        block = block.replace("画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。",
+                              "画面上部の「＋」を押し、「連絡を書く」を選ぶと本文欄に、「タスクを作成」を選ぶとタスク名の欄に移ります。", 1)
+        return block.replace("広さに余裕があれば上部のボタンが残ります。", "広さに余裕があれば上部のアイコンが残ります。", 1)
+    if block.startswith("- **検索で見つけた記録や返信を直接開く**\n"):
+        return block.replace("画面上部の「再検索」では、", "スマホでは虫眼鏡、パソコンでは「再検索」を押すと、", 1)
+    if block.startswith("- **在宅台帳も更新前の状態に戻せるように変更**\n"):
+        return block.replace("台帳の形式が変わる更新も、元の版へ戻せます。",
+                             "台帳の形式が変わった場合も、更新前のコピーがあり、復旧条件を満たせば直前の版へ戻せます。", 1)
+    if block.startswith("- 共通の操作：反映には "):
+        return block.replace("v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。",
+                             "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                             "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。", 1)
+    return block
+
+
 def _candidate_fragments(root, base, candidate, old, current, *, supplement=False):
     if (_git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
             or _git(root, "tag", "--list", f"v{candidate}").strip()):
@@ -466,7 +499,8 @@ def _candidate_fragments(root, base, candidate, old, current, *, supplement=Fals
         required = _preserved_blocks(previous, [r for p, r in records.items() if p not in added])
         actual = _preserved_blocks(body, [])
         for name, blocks in required.items():
-            if set(blocks) - set(actual[name]):
+            expected = set(blocks) if name == "技術詳細" else {_candidate_prose(b, candidate) for b in blocks}
+            if expected - set(actual[name]):
                 raise ValueError(f"v{candidate}: {name}の既存の記述が欠落または変更されています")
         technical = {b.split("\n", 1)[0][5:]: b for b in actual["技術詳細"]}
     for path in paths:
