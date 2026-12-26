@@ -100,7 +100,7 @@ def _checked_meeting(db, meeting_id, expected_version, actor):
 
 def _staff_ids(db, meeting_id):
     return [row["staff_id"] for row in db.execute(
-        "SELECT staff_id FROM patient_meeting_staff WHERE meeting_id=?", (meeting_id,))]
+        "SELECT staff_id FROM patient_meeting_staff WHERE meeting_id=? ORDER BY staff_id", (meeting_id,))]
 
 
 def _with_staff(db, row):
@@ -148,21 +148,34 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
     return _with_staff(db, db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone())
 
 
+def _list_with_staff(db, rows):
+    """Attach attendees only to the selected meetings, preserving the caller's meeting order."""
+    by_id = {row["meeting_id"]: dict(row, staff_ids=[]) for row in rows}
+    if not by_id:
+        return []
+    marks, params = in_values(by_id)
+    for attendee in db.execute(
+            "SELECT meeting_id,staff_id FROM patient_meeting_staff "
+            f"WHERE meeting_id IN ({marks}) ORDER BY meeting_id,staff_id", params):
+        by_id[attendee["meeting_id"]]["staff_ids"].append(attendee["staff_id"])
+    return list(by_id.values())
+
+
 def of_patient(db, patient_id):
-    return [_with_staff(db, row) for row in db.execute(
+    rows = db.execute(
         "SELECT m.*,o.name AS organization_name FROM patient_meetings m "
         "LEFT JOIN organizations o ON o.organization_id=m.caremanager_organization_id "
-        "WHERE m.patient_id=? ORDER BY m.meeting_date DESC,m.start_time DESC,m.meeting_id DESC", (patient_id,))]
+        "WHERE m.patient_id=? ORDER BY m.meeting_date DESC,m.start_time DESC,m.meeting_id DESC", (patient_id,))
+    return _list_with_staff(db, rows)
 
 
 def on_day(db, day, *, patients=None):
     """Meetings on one day. ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
-    rows = [_with_staff(db, row) for row in db.execute(
+    rows = db.execute(
         "SELECT m.*,p.name AS patient_name FROM patient_meetings m JOIN patients p USING(patient_id) "
-        "WHERE meeting_date=? ORDER BY m.start_time='',m.start_time,m.meeting_id", (day,))]
-    if patients is not None:
-        rows = [row for row in rows if row["patient_id"] in patients]
-    return rows
+        "WHERE meeting_date=? ORDER BY m.start_time='',m.start_time,m.meeting_id", (day,))
+    visible = (row for row in rows if patients is None or row["patient_id"] in patients)
+    return _list_with_staff(db, visible)
 
 
 def staff_busy_rows(db, staff_id, day):

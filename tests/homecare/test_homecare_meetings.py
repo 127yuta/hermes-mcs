@@ -1,4 +1,7 @@
 """患者に結ぶ会議（退院前カンファレンス） — 完全合成。"""
+from contextlib import closing
+import sqlite3
+
 import pytest
 
 import homecare_absences as absences
@@ -32,6 +35,76 @@ def test_create_and_kinds_validated(world):
             meetings.create_tx(db, REGISTRY, pid, {"kind": "bogus.kind", "meeting_date": "2026-01-10"}, actor=actor)
     rows = meetings.of_patient(db, pid)
     assert len(rows) == 1 and rows[0]["kind"] == "core.discharge_conference"
+
+
+def test_meeting_lists_keep_order_and_former_staff_beyond_sqlite_bind_limit(world):
+    db, actor, pid = world
+    colleague = homecare_testkit.staff(db, actor)["staff_id"]
+    day = "2026-01-10"
+
+    def create(**values):
+        return meetings.create_tx(db, REGISTRY, pid, {"kind": "core.discharge_conference", "meeting_date": day,
+                                                      **values}, actor=actor)
+
+    # Exercise the requested order even when SQLite chooses an unordered scan.
+    db.execute("PRAGMA reverse_unordered_selects=ON")
+    with homecare_store.transaction(db):
+        untimed = create()
+        first = create(start_time="10:00", staff_ids=[colleague, actor])
+        second = create(start_time="10:00", staff_ids=[actor])
+        early = create(start_time="09:00")
+        older = create(meeting_date="2026-01-09", staff_ids=[colleague])
+        assert first["staff_ids"] == [actor, colleague]
+        first = meetings.update_tx(db, REGISTRY, first["meeting_id"], {"staff_ids": [colleague, actor]},
+                                   expected_version=first["version"], actor=actor)
+    assert first["staff_ids"] == [actor, colleague]
+    homecare_records.update(db, "staff", colleague, {"active": False}, expected_version=1, actor=actor, registry=REGISTRY)
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 3)
+
+    def listed(read, key):
+        queries = []
+        db.set_trace_callback(queries.append)
+        try:
+            rows = read(db, key)
+        finally:
+            db.set_trace_callback(None)
+        assert sum("patient_meeting_staff" in sql.lower() for sql in queries) == (1 if rows else 0)
+        return rows
+
+    daily = listed(meetings.on_day, day)
+    history = listed(meetings.of_patient, pid)
+    assert daily == [{**row, "patient_name": "合成 患者"} for row in (early, first, second, untimed)]
+    assert daily[0]["staff_ids"] is not daily[-1]["staff_ids"]
+    assert history == [{**row, "organization_name": None} for row in (second, first, early, untimed, older)]
+    assert listed(meetings.of_patient, pid + 1) == []
+
+
+@pytest.mark.parametrize("route", ["meetings-on", "meetings"])
+def test_meeting_and_attendees_share_the_api_snapshot(world, tmp_path, route):
+    db, actor, pid = world
+    day = "2026-01-10"
+    with homecare_store.transaction(db):
+        meeting = meetings.create_tx(db, REGISTRY, pid, {"kind": "core.discharge_conference", "meeting_date": day,
+                                                         "staff_ids": [actor]}, actor=actor)
+
+    def read():
+        params = {"day": day} if route == "meetings-on" else {"patient": pid}
+        row, = homecare_api.read(db, route, params, registry=REGISTRY)["items"]
+        return row["version"], row["staff_ids"]
+
+    def change_attendees(sql):
+        if "patient_meeting_staff" in sql.lower():
+            with homecare_store.transaction(writer):
+                meetings.update_tx(writer, REGISTRY, meeting["meeting_id"], {"staff_ids": []},
+                                   expected_version=meeting["version"], actor=actor)
+
+    with closing(homecare_testkit.connect(tmp_path / "homecare.db")) as writer:
+        db.set_trace_callback(change_attendees)
+        try:
+            assert read() == (1, [actor])
+        finally:
+            db.set_trace_callback(None)
+    assert read() == (2, [])
 
 
 def test_meeting_blocks_free_slots(world):
@@ -87,6 +160,7 @@ def test_care_team_meeting_fields(world):
                                   "conveyed_note": "合成の服用状況", "decided_note": "合成の決定", "careplan_received_on": "2026-01-21"},
                                  actor=actor)
     assert row["meeting_reason"] == "renewal" and row["attendance"] == "absent_with_reply"
+    assert meetings.of_patient(db, pid) == [{**row, "organization_name": "合成ケアマネ事業所"}]
     with pytest.raises(Exception):
         with homecare_store.transaction(db):
             meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": "2026-01-20",
