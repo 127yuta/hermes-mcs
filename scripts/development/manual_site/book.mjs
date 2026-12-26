@@ -40,24 +40,26 @@ export const extras = [
 export const pages = [...chapters, ...extras];
 
 // Each reviewed capture pairs a title and chapter with its source version and SHA-256.
-// The phone shot predates the desktop one. See docs/screenshots/careboard/README.md.
+// The reviewed set is documented in docs/screenshots/careboard/README.md.
 export const screens = {
-  today: ["今日の予定と担当", "today", "1.5.2", "a91200bd168bb908a861f7a76869f9020bc95cade020705f2a357a0b02322285"],
-  "today-phone": ["スマートフォンの「今日」", "today", "1.5.0", "179791caf760053458706a2f1ae2a83e536d512612d96349ff7b0d32b78b44c5"],
-  chat: ["患者ごとのチャット", "chat", "1.5.2", "c32a8ee1b1bc4abdbf64394a7ca83959d9e554833dd4992219201561d5b892d4"],
-  search: ["全体検索の結果", "chat", "1.5.2", "edb7251223bde253debac7a1b540f9232ed6a1b230a37626c71d8dd3ec7aa778"],
-  timeline: ["同じ患者の経過を時系列で見る", "chat", "1.5.0", "a7af94edf7f64a07d3681913e8de0138e622bd8343d80d7b0f0328483728a1e8"],
-  checks: ["確認事項から投稿を探す", "chat", "1.5.0", "36a79dd51484a8528a63e5961003311c75db231e8ea93f16f9597390d9ded40b"],
-  source: ["投稿の原文を開く", "chat", "1.5.0", "5adab84d12e9ad5d9f0fa77aca066657bec74bac88ec8b47c6a6d2f19a55f04d"],
-  patients: ["患者一覧で最近の変化を見る", "patients", "1.5.0", "f646910407ec9dd7530cc075e67cd31c2506b005b31329427e65bf01edc512ed"],
-  facilities: ["施設ごとの入居者を確認する", "patients", "1.5.0", "b03aa0b1e811393f8cd224ce76e48ed164c8be26fd51d59386241040713df1d6"],
-  patient: ["患者情報と注意事項", "patients", "1.5.0", "fe07d311bd4f0b515964c6e6f1ca0e430d422bf77d6c57918a8af744a88373ca"],
-  message: ["事業所内の連絡に返信する", "handoff", "1.5.2", "19124272c905980e6fc4ca0f5895ac0a7e2f2e4ea58fa94d2fdce294dc941e99"],
-  visits: ["職員別の訪問予定と空き時間", "visits", "1.5.2", "f915eabe815643d2b9439b882839d106e2934a9a4974f2ec115aacb7a286e5a8"],
-  "visit-record": ["訪問メモを入力する", "visits", "1.5.0", "23eb6dee892569d491b3ad68fce750edbda95ac851ab12426c32c3b763145888"],
-  prescription: ["処方日と薬品を入力する", "prescriptions", "1.5.0", "0a21b9002b2f4da5d1b9224f1713933f580fc120cc059c26a9e84bdad01b3379"],
-  "drug-search": ["医薬品名で検索する", "prescriptions", "1.5.0", "24480c14b4b9ebef67aa3b32edee86917f3679b44a8fa2c981a00ac4b22a8131"],
-  history: ["過去の処方と用量を見る", "prescriptions", "1.5.0", "6ac25cd3dc62bcb437bccb2b64c8f2b8a9b73e963e418754efacb8b31547de2f"],
+  today: ["今日の予定と担当", "today", "1.5.2", "5c3478d7f2fb4de3e3ca04b4a3f5abb56fd1a157b0fc2e26b8b645a1671e43cf"],
+  "today-phone": ["スマートフォンの「今日」", "today", "1.5.2", "a4da4a976100e6b338bf680e8306eab40dc0afe7edb78c3cf3f7f4d1fecaf594"],
+  "mobile-help": ["スマホ上部のアイコンの説明", "today", "1.5.2", "2cdf8ac74fb37e3c9847c3776f7d95f794b5d70fe63ff5d1a27adff7c788c744"],
+  chat: ["患者ごとのチャット", "chat", "1.5.2", "f41f29ae8de431674cc2a959c7e1bd0015e3ca0d0591e8744c7ea68868241aca"],
+  search: ["全体検索の結果", "chat", "1.5.2", "29f4f4b385c35095ffd5adb868f95b86c36f33898fe05116910fc65b0b143cb9"],
+  timeline: ["同じ患者の経過を時系列で見る", "chat", "1.5.2", "ac2956e75f31aebdda417c3a43e805fed56a0735f3f49cefe40e722ce9bc409c"],
+  checks: ["確認事項から投稿を探す", "chat", "1.5.2", "1f9ba38eb9c477af4efecbb50e0bbd26c8988945e16b34dadd9a2e8ab6dc629b"],
+  source: ["投稿の原文を開く", "chat", "1.5.2", "3eff0b1b3ef29bd40f447a5e5564918089157e83d6ffdc219521a5fe5a66aa72"],
+  patients: ["患者一覧で最近の変化を見る", "patients", "1.5.2", "72fb2d16f71e45bd99407c31ab666b07175f46231779883b1042c379992edc61"],
+  facilities: ["施設ごとの入居者を確認する", "patients", "1.5.2", "19c8de4d0b958db2ebcbe56f5348cd4682b12dc35e676efe366d295c26e1ae40"],
+  patient: ["患者情報と注意事項", "patients", "1.5.2", "a779560de75f19d5dc03ab18ae5190bd32ab00df88e31725232864a3b109a283"],
+  "mobile-create": ["スマホから連絡やタスクを作る", "handoff", "1.5.2", "8515ccb588c11bb1e8dceaacb09fe7ad1404959178439228e30fda33157ce769"],
+  message: ["事業所内の連絡に返信する", "handoff", "1.5.2", "6f8d09f5be58a525aa6e323978382d219c0d5635ba568ff8ce27993307c8bda6"],
+  visits: ["職員別の訪問予定と空き時間", "visits", "1.5.2", "6952eae0999451f7f04208b91d5ca9c7c82ebab10f488fca15404a0947920410"],
+  "visit-record": ["訪問メモを入力する", "visits", "1.5.2", "d397ea2b6d2f9a26cd77cb41a132dfe96394b9bbeab90dcec2b678675bb3d5bb"],
+  prescription: ["処方の入力と用量の内訳", "prescriptions", "1.5.2", "e8596e4a7ac4bc8be8b953d44d21879ef02724920d2b605840d6e36226eb1e14"],
+  "drug-search": ["医薬品名で検索する", "prescriptions", "1.5.2", "12de655f6be217cf031040224aca7ae3ddafd1a66b432f1ca92f945709bd8a66"],
+  history: ["過去の処方と用量を見る", "prescriptions", "1.5.2", "d23b9509156ea681efcd82bd92bb672388d80f0c2bf2bdb8fdf8976ba3e08515"],
 };
 
 // Link each guide back to the steps that use it.

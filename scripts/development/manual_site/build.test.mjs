@@ -49,7 +49,7 @@ function search(bundle) {
 test("the local handbook has no release identity and exposes only the selected public assets", () => {
   assert.deepEqual(JSON.parse(files.get("version.json")), {tag: null, commit: null});
   assert.match(files.get(index), /開発版/);
-  assert.equal([...files.keys()].filter(key => key.endsWith(".png")).length, 16);
+  assert.equal([...files.keys()].filter(key => key.endsWith(".png")).length, 18);
   assert.ok(![...files.keys()].some(key => /\.(md|py|jsonc|mjs|map)$|node_modules/.test(key)));
   assert.ok(files.get("practice/index.html").includes(`href="${demoUrl}"`));
   assert.match(files.get("_headers"), /default-src 'none'/);

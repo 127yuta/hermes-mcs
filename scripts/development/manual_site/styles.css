@@ -9,6 +9,7 @@
   --tint: #e6f6f1;
   --paper: #f3f7f8;
   --mast: 74px;
+  --control: 36px;
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
     "Yu Gothic UI", "Yu Gothic", sans-serif;
   color: var(--ink);
@@ -18,6 +19,9 @@
   scroll-padding-top: calc(var(--mast) + 22px);
 }
 * { box-sizing: border-box; }
+@media (max-width: 899px), (pointer: coarse) {
+  :root { --control: 44px; }
+}
 [hidden] { display: none !important; }
 body, h1, h2, h3, figure, ul, ol, p, blockquote { margin: 0; }
 a { color: var(--deep); text-decoration-thickness: 1px; text-underline-offset: .22em; }
@@ -42,8 +46,11 @@ img { display: block; max-width: 100%; height: auto; }
   z-index: 5;
 }
 .mast .wrap, .brand, .mast nav, .search-trigger, .field, .section-title, .panel-head,
-.part-title, .pager span, .extras a, .breadcrumb, .breadcrumb button, .trial a,
+.part-title, .pager span, .extras a, .breadcrumb, .breadcrumb button, .trial a, .quick a,
 .begin, .nav-home, .showcase figcaption a, .parts li a { display: flex; align-items: center; }
+.brand, .mast nav a, .compact, .quick a, .showcase figcaption a, .extras a, .breadcrumb button {
+  min-height: var(--control);
+}
 .mast .wrap { container: mast / inline-size; gap: 28px; min-height: var(--mast); }
 .brand { text-decoration: none; color: var(--ink); gap: 8px; margin-right: auto; white-space: nowrap; }
 .brand b { font-size: 1.35rem; letter-spacing: .035em; font-weight: 760; }
@@ -189,7 +196,7 @@ dialog::backdrop { background: #102f3ca6; }
 dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 .panel-head { justify-content: space-between; gap: 18px; flex: none; }
 .panel-head h2 { font-size: 1.15rem; }
-.icon-button { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; flex: none; }
+.icon-button { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; flex: none; }
 #finder { width: min(700px, 94vw); max-width: 94vw; max-height: 83dvh; padding: 17px 24px; margin: 8vh auto auto; }
 .field { margin: 12px 0; padding: 0 14px; border: 1px solid var(--line-strong, #778992); border-radius: 7px; flex: none; }
 .field:focus-within { outline: 2px solid #075fcc; outline-offset: 1px; }
@@ -249,7 +256,7 @@ dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   .brand b { font-size: 1.11rem; }
   .brand span { font-size: .82rem; padding-left: 12px; margin-left: 5px; }
   .reading .edition { display: none; }
-  .compact { width: 43px; height: 43px; justify-content: center; flex: none; }
+  .compact { width: var(--control); justify-content: center; flex: none; }
   .compact span { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; overflow: hidden; }
   .cover-inner { padding: 28px 0 21px; }
   .intro h1 { font-size: clamp(1.65rem,7.4vw,2.25rem); }

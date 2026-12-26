@@ -55,6 +55,7 @@ SITE = frozenset("""
     settings/index.html maintenance/index.html help/index.html
     screens/index.html updates/index.html references/index.html setup/index.html prompt.js
     images/today.png images/today-phone.png images/chat.png images/search.png
+    images/mobile-create.png images/mobile-help.png
     images/timeline.png images/checks.png images/source.png images/patients.png
     images/facilities.png images/patient.png images/message.png images/visits.png
     images/visit-record.png images/prescription.png images/drug-search.png images/history.png
@@ -258,8 +259,8 @@ class ManualTest(unittest.TestCase):
         self.build()
         source = self.work / "manual-source"
         self.assertEqual({p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}, manual.SOURCES)
-        self.assertEqual(len(manual.SOURCES), 38)
-        self.assertEqual(len(SITE), 44)
+        self.assertEqual(len(manual.SOURCES), 40)
+        self.assertEqual(len(SITE), 46)
         self.assertEqual(manual.SITE_FILES, SITE)
         self.step("deploy")
         self.assertEqual(self.active, AFTER)
