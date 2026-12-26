@@ -1083,8 +1083,9 @@
     "allergyEntry",
     "allergyLines",
     "allergyNotice",
+    "allergyRegistered",
+    "allergyStates",
     "allergySummaryRows",
-    "allergyValues",
     "clinicalFacts",
     "clinicalSections",
     "conditionEntry",
@@ -1173,6 +1174,7 @@
     ],
     "clinical.js": [
      "allergyNotice",
+     "allergyRegistered",
      "allergySummaryRows",
      "patientConditionsEditor"
     ],

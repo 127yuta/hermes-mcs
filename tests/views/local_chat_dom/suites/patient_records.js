@@ -512,6 +512,12 @@ async function checkConditionAllergyDisplay() {
   assert.deepEqual([...empty], ["アレルギー：確認の記録なし", "副作用：確認の記録なし"], "unregistered never claims なし");
   assert.equal(run("allergyLines(undefined)").length, 0, "an unread state is not shown as unchecked");
   assert.equal(run("allergyNotice(undefined)"), null);
+  // Every band takes the state from one judgement: a check that found nothing is not a missing check.
+  const states = data => {sandbox.__s = data; return [...run("allergyStates(__s)")].map(row => [row.kind, row.state, row.cls]);};
+  assert.deepEqual(states(allergies), [["allergy", "registered", "hc-caution"], ["side_effect", "none", "hc-quiet"]]);
+  assert.deepEqual(states({items: [], none: {}}), [["allergy", "unchecked", "hc-quiet"], ["side_effect", "unchecked", "hc-quiet"]]);
+  assert.deepEqual(states(undefined), []);
+  delete sandbox.__s;
   const unchecked = run('allergyNotice({items: [], none: {}}, "visit-caution", "visit-line")');
   assert.equal(unchecked.className, "visit-line", "an unchecked state is stated quietly, not as a warning");
   assert.equal(unchecked.textContent, "アレルギー・副作用：確認の記録なし", "both kinds unchecked take one line");
