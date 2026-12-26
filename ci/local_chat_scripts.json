@@ -6738,7 +6738,8 @@
     "pharmacy_editor.js": [
      "rxPatient",
      "rxPatientHeading",
-     "rxProfession"
+     "rxProfession",
+     "rxSourceName"
     ],
     "pharmacy_receipts.js": [
      "rxPaperForm"

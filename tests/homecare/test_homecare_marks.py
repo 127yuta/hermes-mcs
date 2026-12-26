@@ -65,7 +65,7 @@ def test_the_review_of_one_patient_names_the_first_runout_of_every_source(world)
     _issue(db, actor, pid, "2028-02-01", 14, hospital="合成B院")  # 2/15
     first = _issue(db, actor, pid, "2028-02-02", 28, hospital="合成A院")  # 3/1
     _adjust(db, actor, pid, first, "2028-03-10", kind="runout")
-    assert earliest() == {"date": "2028-02-15", "institution": "合成B院"}
+    assert earliest() == {"date": "2028-02-15", "institution": "合成B院", "department": ""}
 
 
 def test_visits_and_pharmacy_dates_share_a_day_over_the_month_and_the_leap_day(world):
