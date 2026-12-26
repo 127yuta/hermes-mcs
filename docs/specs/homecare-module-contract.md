@@ -189,7 +189,7 @@
 - 監査の行は職員か仕組みのどちらか一方だけを持つ。`homecare_store.audit` は整数の職員IDだけを受け、`system_audit` は職員IDを空にする。
 - 仕組みの監査は `homecare_store.system_audit` を通す。`audit_events.actor_staff_id` は空、`system_code` に宣言済みの符号、`source_json` に元になった取込や候補の識別子を残す。
 - 仕組みの入口は画面の `homecare_api.write` から直接呼べない場所に置く。要求の値で仕組みを名乗らせない（`{"actor": "core.import"}` は職員IDでないので拒まれる）。
-- 本番処理では、`homecare_mcs_import.py`・`homecare_records.py` が `core.import` として MCS 患者・部屋の自動取込と保留を、`pharmacy_cooperation_import.py` が `pharmacy.cooperation_import` として在宅協力薬局の定型投稿取込を `system_audit` に記録している。候補作成は `homecare_post_suggestions.py` が担い、採用や確定は人の操作として扱う。
+- 本番処理では、`homecare_mcs_import.py`・`homecare_records.py` が `core.import` として MCS 患者・部屋の自動取込と保留を、`pharmacy_cooperation_import.py` が `pharmacy.cooperation_import` として在宅協力薬局の定型投稿取込を `system_audit` に記録している。候補作成は `homecare_post_suggestions.py`（訪問の実施・中止）と `homecare_absence_suggestions.py`（入院・退院・退去）が担い、採用や確定は人の操作として扱う。
 - 候補の確定・却下、患者とMCSの部屋を結ぶ操作、職員・権限・設定の変更、訪問の実績は、人の操作として扱う。
 
 ## 台帳書込みとトランザクション
