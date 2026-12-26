@@ -52,9 +52,9 @@ _NOT_A_TIME = re.compile(
     r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
 # 「昨日から続いている」 is no earlier time either, but it does say since when; the shared reading takes that day.
 _SINCE = re.compile(rf"(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))")
-# The shared reading finds 「昨日」 inside 「一昨日から」 and would start it a day late. Read like 「先週から」,
-# which is as long with its filler, it goes on from a day that is not shown.
-_TWO_DAYS_SINCE = re.compile(r"一昨日(?=から|より)")
+# The shared reading finds 「昨日」 inside 「一昨日」 and would be a day late, so it never sees the word. 「一昨日から」
+# is read like 「先週から」, as long with its filler: it goes on from a day that is not shown.
+_TWO_DAYS_AGO = re.compile(r"一昨日(から|より)?")
 # A written day without its year. A bare 「5日」 is one only where it cannot be an amount (「3日ない」「5日分」「2日に1回」).
 _RECORD = r"(?:記録|記載|報告書?|申し送り|日誌|ノート)"
 _MONTH_DAY = rf"(?:[0０]?[1-9１-９]|[1１][0-2０-２])[/／月](?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日?"
@@ -101,13 +101,16 @@ def _timed(fact):
     of the source (person, polarity) stays."""
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
     corrections = temporal.get("corrections")   # their spans and the axes read around them stay as they are
-    masked = _TWO_DAYS_SINCE.sub("＊先週", quote if corrections else _masked(quote, _NOT_A_TIME))
+    masked = _TWO_DAYS_AGO.sub(lambda m: "＊先週" + m[1] if m[1] else "＊＊＊",
+                               quote if corrections else _masked(quote, _NOT_A_TIME))
     if not temporal or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}
     before, after = (patient_context_projection.annotate(alone, text) for text in (quote, masked))
-    axes = ("event_day", "state_day") if corrections else after
-    return {**fact, "temporal": {**temporal, **{k: after[k] for k in axes if after[k] != before[k]}}}
+    changed = {k: v for k, v in after.items() if v != before[k]}
+    if corrections:   # a day misread is taken back; none is newly given
+        changed = {k: changed[k] for k in ("event_day", "state_day") if k in changed and before[k]}
+    return {**fact, "temporal": {**temporal, **changed}}
 
 
 def past_reference(fact, body=None):

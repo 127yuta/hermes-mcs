@@ -405,9 +405,18 @@ def test_continuing_and_ended_come_from_the_words(text, state, observed_from):
 @pytest.mark.parametrize("text", [
     "前回の「一昨日から腰痛が続いている」は誤りです。",
     "投稿#1の「腰痛なし」を訂正。一昨日から腰痛が続いている。",
+    "前回の「腰痛なし」は誤り。一昨日から腰痛が続いている。",
+    "前回の「一昨日は腰痛あり」は誤りです。",
+    "前回の「一昨日の夜から腰痛が続いている」は誤りです。",
 ])
-def test_a_correction_never_starts_the_day_before_yesterday_at_yesterday(text):
-    assert [row["observed_from"] for row in _rows(_fact(1, "symptoms", text, details=PAIN))] == [None]
+def test_a_correction_never_reads_the_day_before_yesterday_as_yesterday(text):
+    row, = _rows(_fact(1, "symptoms", text, details=PAIN))
+    assert "2026-10-14" not in (row["observed_from"], row["observed_day"])
+
+
+def test_a_correction_that_names_two_days_gets_neither():
+    row, = _rows(_fact(1, "symptoms", "前回の「本日、一昨日は腰痛あり」は誤りです。", details=PAIN))
+    assert (row["state"], row["observed_day"]) == ("time_unknown", None)
 
 
 def test_elapsed_days_never_end_a_state_and_same_day_reports_stay_side_by_side():
