@@ -1,0 +1,79 @@
+{
+  "directory": {
+    "items": [
+      {
+        "patient_id": 2,
+        "name": "合成 対象",
+        "kana": "",
+        "status": "active",
+        "version": 2,
+        "project_id": null,
+        "next_visit": null
+      },
+      {
+        "patient_id": 1,
+        "name": "合成 患者",
+        "kana": "",
+        "status": "active",
+        "version": 1,
+        "project_id": null,
+        "next_visit": null
+      }
+    ]
+  },
+  "staff": [
+    {
+      "staff_id": 1,
+      "name": "合成 薬剤師",
+      "active": 1,
+      "version": 1
+    }
+  ],
+  "preview": {
+    "proposal": {
+      "proposal_id": "c3d7bb023ab1832e",
+      "day": "2026-01-12",
+      "staff_id": 1,
+      "kind": "pharmacy.home_visit",
+      "items": [
+        {
+          "patient_id": 2,
+          "start_time": "09:00",
+          "end_time": "10:00"
+        }
+      ],
+      "unplaceable": [
+        {
+          "patient_id": 1,
+          "reasons": [
+            {
+              "code": "no_location",
+              "label": "位置がまだありません"
+            }
+          ]
+        }
+      ],
+      "ordering_note": "患者を追加した順です。訪問間の移動時間は直線距離から見積もり、道路状況は含みません。",
+      "visit_minutes": 60,
+      "versions": {
+        "staff": 1,
+        "positions": {
+          "2": [
+            null,
+            null,
+            0.0
+          ],
+          "1": [
+            null,
+            null,
+            null
+          ]
+        },
+        "patients": {
+          "1": 1,
+          "2": 2
+        }
+      }
+    }
+  }
+}

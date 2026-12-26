@@ -677,6 +677,49 @@ async function checkVisitPlanOrder() {
   }
 }
 
+// #1575: the picker's rows and the proposal are the server's own replies (test_homecare_proposals.py holds the server to
+// this fixture), so the plan reaches its confirmation only if the directory really carries the version it is checked by.
+async function checkVisitPlanFromDirectory() {
+  const replies = require("../../../fixtures/urgent_plan_replies.json");
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home);
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost}, focused = document.activeElement, submitted = [], asked = [];
+  const {proposal} = replies.preview, input = value => ({value, validity: {valid: true}}), form = new Element("form");
+  const [target] = proposal.items;
+  let answer = replies.preview;
+  try {
+    Object.assign(home, {staff: replies.staff, actor: replies.staff[0].staff_id});
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/patients"); assert.equal(params.directory, "1");
+      return replies.directory;
+    };
+    sandbox.hcPost = async (op, body) => {asked.push([op, body.patient_ids]); return answer;};
+    const {box} = run("visitPlanner")({day: input(proposal.day), time: input("09:00"), kind: input(proposal.kind),
+      minutes: input(String(proposal.visit_minutes)), save: {submit: decision => submitted.push(decision)}, form,
+      current: () => true, reload() {}});
+    const result = box.querySelector(".urgent-result"), plan = button(box, "予定案を表示");
+    box.open = true; await box.ontoggle();
+    const [staff, pick] = box.querySelectorAll("select");
+    staff.validity = {valid: true}; staff.value = String(proposal.staff_id); staff.onchange();
+    const ids = replies.directory.items.map(row => row.patient_id);
+    for (const id of ids) {pick.value = String(id); pick.onchange();}
+    await plan.onclick();
+    assert.deepEqual(asked, [["visit-proposal.preview", ids]]);
+    assert.doesNotMatch(content(result), /情報が変わりました/);
+    button(result, "登録内容を確認").click();
+    assert.deepEqual(submitted.map(({op, body}) => [op, body.proposal]), [["visit-proposal.confirm", proposal]]);
+    // Someone else changed the patient after the list was read.
+    const patients = {...proposal.versions.patients, [target.patient_id]: proposal.versions.patients[target.patient_id] + 1};
+    answer = {proposal: {...proposal, versions: {...proposal.versions, patients}}};
+    await plan.onclick();
+    assert.match(content(result), /患者または職員の情報が変わりました/);
+    assert.equal(button(result, "登録内容を確認"), null);
+    assert.equal(submitted.length, 1);
+  } finally {
+    run("trackEditor")(form, false); run("holdUrgentDraft(null)");
+    Object.assign(sandbox, saved); restore(); document.activeElement = focused;
+  }
+}
+
 async function checkCoordinationReadOrder() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home);
   const registerSection = sandbox.registerSection, patient = {name: "合成 例", patient_id: 7};
@@ -751,6 +794,7 @@ module.exports = [
   direct(checkClosingHistoryOrder),
   direct(checkUrgentStaffingOrder),
   direct(checkVisitPlanOrder),
+  direct(checkVisitPlanFromDirectory),
   direct(checkCoordinationReadOrder),
   direct(checkAllergyNoticeOrder),
 ];
