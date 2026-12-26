@@ -309,7 +309,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
     try:
         from mcs_util import strict_json
         decode = strict_json if care_team_as_of is not None else json.loads
-        attempt = decode(latest["content"])
+        attempt_content = latest["content"]
+        attempt = decode(attempt_content)
         if care_team_as_of is not None:
             _check_roster_scope(attempt, target["entity_id"])
         if dataset == "consultations" and (
@@ -340,7 +341,14 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
         result["http_status"] = attempt.get("http_status")
         result["state"] = attempt_state(dataset, False, attempt["reason"])
         if complete is not None:
-            payload = decode(complete["content"])
+            # Even the same artifact ID can yield different content across the two reads.
+            complete_content = complete["content"]
+            content_type = type(attempt_content)
+            if ((content_type is str or content_type is bytes)
+                    and type(complete_content) is content_type and complete_content == attempt_content):
+                payload = attempt
+            else:
+                payload = decode(complete_content)
             if care_team_as_of is not None:
                 _check_roster_scope(payload, target["entity_id"])
             if dataset == "consultations" and (
