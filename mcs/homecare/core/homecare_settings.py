@@ -116,6 +116,13 @@ CORE_SCHEMA = {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,
     },
+    "core.documents.collect_adaptations": {
+        "label": "文書の表し方の候補を集める", "type": "bool", "default": False,
+        "description": "確定した文書の文体・書式の直し方から、表し方の候補を管理者が集められるようにします。"
+                       "候補は承認しても文書の作り方に反映しません。対応する文書はまだありません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
     "core.audio.transcription_enabled": {
         "label": "停止した訪問録音を文字にする", "type": "bool", "default": False,
         "security_sensitive": True, "resident_required": True, "admin_only": True,
@@ -171,7 +178,8 @@ def _has_forbidden_control(text, *, multiline=False):
     return False
 
 
-def _validate(declaration, value):
+def validate(declaration, value):
+    """Refuse a value that does not fit a declaration's type, choices and range with ``invalid_fields``."""
     kind = declaration["type"]
     if value is None:
         if declaration.get("nullable") is True:
@@ -210,7 +218,7 @@ def _stored_state(row, declaration):
     except (ValueError, RecursionError, TypeError):
         return None, True
     try:
-        _validate(declaration, saved)
+        validate(declaration, saved)
     except ValueError:
         return saved, True
     return saved, False
@@ -232,6 +240,16 @@ def read(db, registry, *, module=None):
         if invalid:
             values[key]["invalid"] = True
     return {"settings": values}
+
+
+def write_rights(db, actor, actor_context):
+    """The ``admin`` and ``resident`` rights of a write, from the server's own context; the body can never spoof them
+    (#455 design 8). A signed-in session acts only as its own member."""
+    context = actor_context or {}
+    member = context.get("staff_id")
+    if context.get("resident") and member is not None and member != actor:
+        raise ValueError("actor_required")
+    return {"admin": records.actor_is_admin(db, actor), "resident": context.get("resident") is True}
 
 
 def update_tx(db, registry, actor, changes, *, reason, admin, resident):
@@ -268,7 +286,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         if "value" not in change:
             raise ValueError("invalid_fields")
         value = change["value"]
-        _validate(declaration, value)
+        validate(declaration, value)
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
         current = row if row else {"version": 0}
         records.require_same_version(current, change.get("expected_version"))

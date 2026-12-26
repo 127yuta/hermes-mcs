@@ -84,6 +84,14 @@ def test_only_the_listed_ways_of_writing_count_as_style_or_format(before, after,
     assert feedback.classify(after, before, FIELD, terms) == expected
 
 
+@pytest.mark.parametrize("mark", ["\n", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_a_heading_is_not_taken_as_a_list_line_after_any_line_break(mark):
+    heading = f"・残薬なし。{mark}合成薬A{mark}・転倒あり"
+    assert feedback.classify(heading, heading + "。", FIELD, terms) == ("undetermined", "unreadable")
+    # 箇条書きだけの並びは、どの区切りでも書式の違いとして読む。
+    assert feedback.classify("残薬なし。発熱あり。", f"・残薬なし{mark}・発熱あり", FIELD, terms) == ("L1", "format")
+
+
 @pytest.mark.parametrize("reader", [
     None, lambda text: None, lambda text: "合成薬A", lambda text: [1], lambda text: 1 / 0,
 ], ids=["unregistered", "undecided", "string", "not_words", "raises"])
