@@ -26,7 +26,7 @@
 | `report_words` | 部屋の投稿を自分の訪問の報告と読む語。`Registry.report_words_for(種類)` が、訪問の種類を宣言したモジュールの語だけを返す。語のないモジュールや無効なモジュールの訪問には候補を作らない。core の種類（`core.other`）には有効な全モジュールの語を使い、どのモジュールにも語がなければ語では絞らない |
 | `visit_counting` / `week_first_day` | 月・週の回数に数える訪問の種類と、週の回数を数える週の始まりの曜日（`date.weekday()` の番号。既定は月曜の0、薬局は日曜の6）。週の始まりは `homecare_records.week_start` で求める |
 | `visit_limits` | 訪問の数え方と上限の宣言（`CountRule`）。数える種類・単位（`visits` 回数、`days` 日数。既定は回数）・対象（`patient` か `staff`）・期間（`week` か `month`）・上限・表示名を持つ。日数では同じ日の複数の訪問を1日と数え、翌日に終わる訪問は開始日に数える。中止は数えない。上限があれば、予定チェックが超えた週・月を種別 `<module>_<符号>` で出すので、同じ種別の表示名を `check_rules` に宣言する。集計は `homecare_counting.py` が行い、期間の端の週・月は選択期間内の訪問だけを数える。`visit_counting` とは別の宣言で、統計の職員の週40回には入らない |
-| `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す。薬局の3符号は宣言だけで、`api.outlook` はまだない（#625） |
+| `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す |
 | `notices` | お知らせの規則の符号と表示名。重さも決めるときは `{"label": 表示名, "priority": "high"}` の形で書く。表示名だけなら `normal` になる。行は `api.notices(db, today)` が返す。行に `supersedes: "core.no_next_visit"` を付けると、同じ患者の「次の訪問が決まっていない」のうち、そのモジュールの分だけを置き換え、画面はその行にも「訪問を予定する」を出す。`due` は、`visit_id` があれば「予定日」、なければ「見込み日」と表示する。フックの読取りに失敗したときは置き換えない。お知らせに出さない患者は `api.notice_tallies(db, today)` が `{"label": 見出し, "patients": [{"patient_id": …}]}` の並びで返し、画面は人数で示す。`patients` の行に真偽値 `recorded` を付けると「n件中m件」と示す。この人数は、お知らせの件数・統計・日次ダイジェストに入らない。薬局の3規則は、設定で有効にしたものだけが行を返す（#627） |
 | `schedule_checks` | 予定チェックの規則の符号 |
 | `importers` | 外の情報を在宅の台帳へ取り込む処理の符号。薬局の取込みは、MCS の台帳にある投稿を読む。宣言したモジュールは `api.run_importer(code, ledger_db, homecare_db, registry, *, limit)` を持つ（無いと `Registry` が拒む）。複数の取込みを有効にできる |
@@ -62,7 +62,7 @@
 
 `documents` の解決は1つの契約に集約する（#1101）。`Registry` は同梱の全モジュール（`bundled`）の文書スキーマを `homecare_document_contract.Contract` へ載せ、`document_contract` として持つ。これは `bundled` を渡した構築に限る — `bundled` を省略した Registry は与えられたモジュールの宣言だけを知り、無効なモジュールの確定済み文書は解決できないので、本番の構築は常に同梱モジュールを `bundled` に渡す。無効にしたモジュールの確定済み文書は種別と版の読み方を失わない（データは消えない）一方、新しく書ける種別の一覧である `describe` の `documents` には有効なモジュールの種別と版だけが出る。同じ種別の対象（`subjects`）は、最も新しい版の宣言を `document_subjects` に出す。確定の条件（`confirmation`）と項目の資格（`Field.qualification`）は、同梱のいずれかのモジュールが宣言する資格・役割だけを名指せ、未知のものを名指す宣言は登録時に拒む。名前空間の検査で別モジュールは同じ種別を宣言できないので、種別+版の重複は1つのモジュールの内側でだけ起こりうる。登録と解決はこの経路だけを通し、core が職種固有の文書を import して直接知ることはない。文書の生成・確定・訂正・出力の経路自体は、後続の文書 issue（B系列以降）がこの契約の上に実装する。
 
-`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
+`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date}` の並びを、患者と種類ごとに1行で返す。`kind` は `outlook_kinds` に宣言した符号だけを使う。必要なら、ほかに数えた日付の件数 `more`、補正の表示語 `adjusted`、印の表示語 `mark` を添える。見込みではなく記録済みの日付には `recorded: True` を付ける。この日付は「見込み日が近い順」の並べ替えに使わない。患者一覧の `homecare_outlook.for_patients` が次の訪問と合わせる。渡す患者は、閲覧範囲内で利用中の人だけにする。問い合わせの回数は患者数で変えない。core は種類の意味を持たず、並べる処理だけを引き受ける。フックの読取りに失敗したときや、契約に合わない行があるときは、モジュール名を `outlook_unavailable` で返す。
 
 `visit_progress(db, visit_ids)` も省略できる。訪問ごとに `{phase, departed_at, onsite_at, version}` を返し、進みを記録できるがまだ無い訪問は `None`、記録できない訪問はキーを入れない。訪問数によらず問い合わせは1回にする。core は日の訪問一覧の `progress` に載せ、`phase` が `planned` 以外の訪問を経路の計算と提案で動かさない。
 
