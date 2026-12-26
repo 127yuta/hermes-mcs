@@ -222,13 +222,13 @@ function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
 function prescriptionAllergies(patientId, initial, onPatient) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
-  let turn = 0;
+  const reads = sectionRuntime({turn: 0}, "turn");
   const load = async () => {
-    const request = ++turn;
+    const read = reads.begin();
     notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
-    const data = await api("hc/patient", {patient: patientId}).catch(() => null);
-    if (request === turn) notice.updatePatient(data?.patient);
+    const data = await api("hc/patient", {patient: patientId}, {signal: read.signal}).catch(() => null);
+    if (read.current()) notice.updatePatient(data?.patient);
   };
   notice.reload = load;
   notice.updatePatient = patient => {
@@ -237,7 +237,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
       return;
     }
     if (onPatient?.(patient) === false) {
-      ++turn;
+      reads.cancel();
       notice.ready = false;
       notice.replaceChildren(el("span", "患者の情報が変わりました。台帳を読み直してください。", "state-note"));
       return;
@@ -246,7 +246,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
   };
   notice.updateFor = (id, allergies) => {
     if (patientId !== id) return;
-    ++turn;
+    reads.cancel();
     notice.ready = false;
     if (allergies === null) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を更新しています。", "hc-quiet"));
