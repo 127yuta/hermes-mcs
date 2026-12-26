@@ -920,7 +920,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-account-menu .hc-scope > span:first-child {
     position: static; width: auto; height: auto; clip-path: none; color: var(--ink-2); font-weight: 650;
   }
-  .hc-account-menu .hc-scope-bar .scope-choice {
+  .app-bar .hc-account-menu .hc-scope-bar .scope-choice {
     width: 100%; min-width: 0; max-width: none; color: var(--ink); background: var(--bg);
     border-color: var(--line-strong); font-size: var(--fs-field);
   }

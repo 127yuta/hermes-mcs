@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "スマホの職員メニューの案内と選択欄を見やすく修正",
+  "summary": "スマホの「？」を開くと、右上の名前の横と同じ下向き矢印が説明に表示されます。「患者の範囲」を絞った後も、選択欄の枠がはっきり見えます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "設定やシステムの状態を開く手順と、タスクを患者の範囲で絞る手順を、スマホの表示に合わせました。表示できる患者や操作の権限は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/style.css",
+    "docs/guides/manual/"
+  ]
+}

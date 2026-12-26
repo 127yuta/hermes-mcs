@@ -14,7 +14,7 @@
   "login-personal": ["個人端末のログイン方法を選ぶ", "access", "1.5.2", "a0a92714cd4cfc4273da9e6382f5934a35b19fab0ba2b95a1842dcf30333a9d9"],
   "today": ["今日の予定と担当", "today", "1.5.2", "5c3478d7f2fb4de3e3ca04b4a3f5abb56fd1a157b0fc2e26b8b645a1671e43cf"],
   "today-phone": ["スマートフォンの「今日」", "today", "1.5.2", "a4da4a976100e6b338bf680e8306eab40dc0afe7edb78c3cf3f7f4d1fecaf594"],
-  "mobile-help": ["スマホ上部のアイコンの説明", "today", "1.5.2", "2cdf8ac74fb37e3c9847c3776f7d95f794b5d70fe63ff5d1a27adff7c788c744"],
+  "mobile-help": ["スマホ上部のアイコンの説明", "today", "1.5.2", "5e641389d6138cde4436ebbed952e50b34d5de4d1f4ae5e7b93b81754865de29"],
   "chat": ["患者ごとのチャット", "chat", "1.5.2", "f41f29ae8de431674cc2a959c7e1bd0015e3ca0d0591e8744c7ea68868241aca"],
   "search": ["全体検索の結果", "chat", "1.5.2", "29f4f4b385c35095ffd5adb868f95b86c36f33898fe05116910fc65b0b143cb9"],
   "timeline": ["同じ患者の経過を時系列で見る", "chat", "1.5.2", "ac2956e75f31aebdda417c3a43e805fed56a0735f3f49cefe40e722ce9bc409c"],

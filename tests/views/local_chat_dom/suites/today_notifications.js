@@ -1037,6 +1037,8 @@ async function checkPatientScope() {
   const helpTrigger = guide.querySelector(".help-trigger"), note = guide.querySelector(".help-bubble");
   assert.equal(helpTrigger.getAttribute("aria-label"), "画面上部のアイコンの説明");
   assert.match(content(note), /全体検索[\s\S]*操作者と設定/);
+  const accountHelp = note.children.find(row => content(row).includes("操作者と設定"));
+  assert.equal(accountHelp.querySelector("use").getAttribute("href"), "#i-chevron", "the phone shows a chevron beside the name");
   assert.equal(account.contains(select), true);
   assert.equal(account.open, true);
   assert.equal(document.activeElement, select);

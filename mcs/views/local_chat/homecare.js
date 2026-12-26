@@ -1625,7 +1625,7 @@ function installBarHelp() {
     ["open-search-all", "search", "全体検索", "患者名やキーワードで探せます。"],
     ["hc-create", "plus", "作成", "事業所内の連絡やタスクを作ります。"],
     ["notif-bell", "bell", "通知", "数字は未読の件数です。"],
-    ["hc-account", "user", "操作者と設定", "名前を押すと患者の範囲を選べます。"],
+    ["hc-account", "chevron", "操作者と設定", "右上の名前を押すと、患者の範囲を選べます。"],
   ].map(([id, symbol, title, text]) => {
     const row = el("span", null, "bar-help-item", icon(symbol), el("span", null, "", el("strong", title), text));
     note.append(row);
