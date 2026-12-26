@@ -28,10 +28,9 @@ def github(*args, allow_missing=False):
 
 
 def public_release(api, commit):
-    release = demo.stable_release(REPO, api)
+    # Query release records anonymously while pinning the tag and commit using the trusted repository.
+    release, published = manual.resolve_public_release(lambda path, **opts: api(f"repos/{REPO}/{path}", **opts))
     require(release["tag"] == TAG and release["commit"] == commit, "latest release is not the reviewed v1.5.2")
-    published = manual.match_public_release(
-        lambda path, **opts: api(f"repos/{REPO}/{path}", **opts), release)
     require(datetime.fromisoformat(published["published_at"]) <= datetime.now(UTC), "release not yet published")
     return release
 

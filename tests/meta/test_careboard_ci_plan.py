@@ -32,13 +32,15 @@ def successful(sha, trigger="push", run_id=13):
 
 
 def history(*proofs, event="pull_request", release="v1.5.1", tag_oid=OLD, checked=None):
-    def api(path):
-        if path == f"repos/{REPO}/releases/latest":
+    def api(path, **options):
+        if path == f"repos/{REPO}/tags?per_page=100&page=1":
+            return [{"name": release, "commit": {"sha": BASE}}]
+        if path == f"repos/{REPO}/releases/tags/{release}":
             return dict(id=7, tag_name=release, draft=False, prerelease=False)
         if path == f"repos/{REPO}/git/ref/tags/{release}":
             return dict(ref=f"refs/tags/{release}", object=dict(type="tag", sha=tag_oid))
         if path == f"repos/{REPO}/git/tags/{tag_oid}":
-            return dict(tag=release, object=dict(type="commit", sha=BASE))
+            return dict(tag=release, sha=tag_oid, object=dict(type="commit", sha=BASE))
         if path.endswith("/jobs"):
             steps = [dict(name="Verified PR 42 " + proof, conclusion="success") for proof in proofs]
             if checked:
@@ -97,18 +99,18 @@ class CheckPlanTest(unittest.TestCase):
                 api = history(proof, **{"checked": "v1.5.1 " + OLD, **overrides})
                 self.assertEqual(checks.plan(event, env(), api=api, diff=self.diff)["level"], wanted)
 
-        def offline(path):
+        def offline(path, **options):
             if "/git/ref/" in path:
                 raise OSError("tag unavailable")
-            return history(proof, checked="v1.5.1 " + OLD)(path)
+            return history(proof, checked="v1.5.1 " + OLD)(path, **options)
         self.assertEqual(checks.plan(event, env(), api=offline, diff=self.diff)["level"], "generator")
 
     def test_compatibility_and_candidate_must_both_have_passed_in_the_same_run(self):
         event = request("ready_for_review", full=True)
         previous = history(MERGE + " generator", checked="v1.5.1 " + OLD)
         for mode, wanted in (("parallel", "skip"), ("skipped", "generator"), ("failed", "generator"), ("missing", "generator")):
-            def api(path):
-                result = previous(path)
+            def api(path, **options):
+                result = previous(path, **options)
                 if path.endswith("/jobs"):
                     release = result["jobs"][0]["steps"].pop()
                     if mode == "skipped":

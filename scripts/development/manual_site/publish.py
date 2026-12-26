@@ -20,7 +20,11 @@ import _mcs_path  # noqa: E402,F401 — shared flat import roots in the trusted 
 from adapters.sdc.release_auto_contract import parse_document  # noqa: E402
 from mcs_util import strict_json as load  # noqa: E402
 import owned_process  # noqa: E402
-from update_policy import version_key  # noqa: E402
+sys.path.insert(0, str(ROOT / "ci"))
+try:
+    from published_release import Unverified, site_release, site_version
+finally:
+    sys.path.pop(0)
 
 PUBLISHER = ".github/workflows/release-publish.yml"
 WORKER = "machisoi-manual"
@@ -165,59 +169,23 @@ def identify(env, api, now):
 
 
 def version(tag):
-    key = version_key(tag)
-    require(key and key[3] and max(key[:3]) <= 2**31 - 1
-            and tag == "v" + ".".join(map(str, key[:3])), "noncanonical version")
-    return key
+    try:
+        return site_version(tag)
+    except Unverified as exc:
+        raise Refused(str(exc)) from None
 
 
-def match_public_release(api, expected):
-    """Follow update_discovery's order. The publisher explicitly sets make_latest=false."""
-    candidate = (version(expected["tag"]), expected["tag"])
-    tags = {}
-    page = 1
-    while True:
-        rows = api(f"tags?per_page=100&page={page}")
-        require(isinstance(rows, list) and len(rows) <= 100, "invalid tag page")
-        for row in rows:
-            name = row["name"]
-            require(isinstance(name, str) and name and name not in tags and SHA.fullmatch(row["commit"]["sha"]),
-                    "unstable tag list")
-            tags[name] = row["commit"]["sha"]
-        if len(rows) < 100:
-            break
-        page += 1
-    ordered = sorted(((key, name) for name in tags if (key := version_key(name)) and key[3]), reverse=True)[:10]
-    require(candidate in ordered, "registered tag missing from the first ten stable tags")
-    for _, name in ordered[:ordered.index(candidate) + 1]:
-        release = api(f"releases/tags/{name}", allow_missing=True)
-        if release is None:
-            continue
-        require(release["tag_name"] == name and type(release["draft"]) is bool
-                and type(release["prerelease"]) is bool, "unconfirmed release")
-        if release["draft"] or release["prerelease"]:
-            continue
-        # A higher public release without matching evidence must block this run, never fall back.
-        require(name == expected["tag"] and _positive(release["id"]) and release["id"] == expected["release_id"],
-                "different or unverified public release")
-        ref = api(f"git/ref/tags/{name}")
-        target = ref["object"]
-        oid = target["sha"]
-        require(ref["ref"] == f"refs/tags/{name}" and SHA.fullmatch(oid) and oid == expected["tag_object"],
-                "wrong tag reference")
-        if target["type"] == "tag":
-            annotated = api(f"git/tags/{oid}")
-            require(annotated["tag"] == name and annotated["sha"] == oid, "wrong tag object")
-            target = annotated["object"]
-        require(target["type"] == "commit" and tags[name] == target["sha"] == expected["commit"],
-                "wrong tag commit")
-        return release
-    raise Refused("registered tag is not publicly released")
+def resolve_public_release(api, expected=None):
+    """Only automated updates bind the selected release to a verified registration."""
+    try:
+        return site_release(api, expected)
+    except Unverified as exc:
+        raise Refused(str(exc)) from None
 
 
 def confirm_release(api, expected):
     """Every automated update requires a verified registration and an immutable public release."""
-    release = match_public_release(api, expected)
+    _, release = resolve_public_release(api, expected)
     require(release.get("immutable") is True, "different or unverified public release")
 
 

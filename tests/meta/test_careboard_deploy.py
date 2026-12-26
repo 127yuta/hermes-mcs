@@ -75,11 +75,13 @@ class World:
         return [command[:2] for command in self.commands
                 if command[0] == "deploy" and "--dry-run" not in command or command[:2] in (("versions", "upload"), ("versions", "deploy"))]
 
-    def api(self, *arguments):
+    def api(self, *arguments, allow_missing=False):
         path = arguments[-1]
         if not self.github:
             raise delivery.GitHubError("rate limit for " + " ".join(PRIVATE))
-        if path.endswith("/releases/latest"):
+        if path.endswith("/tags?per_page=100&page=1"):
+            return [{"name": self.release, "commit": {"sha": self.commit or COMMIT}}]
+        if path.endswith("/releases/tags/" + self.release) and allow_missing:
             return {"tag_name": self.release, "id": 7, "draft": False, "prerelease": False}
         if "/git/ref/tags/" in path:
             if self.commit is None:

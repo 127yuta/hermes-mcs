@@ -42,7 +42,7 @@ def answers():
     public = {"tag_name": TAG, "id": 35, "draft": False, "prerelease": False, "immutable": False,
               "published_at": (now - timedelta(hours=1)).isoformat()}
     catalog = {
-        "releases/latest": public, "releases/tags/" + TAG: public,
+        "releases/tags/" + TAG: public,
         "git/ref/tags/" + TAG: {"ref": "refs/tags/" + TAG, "object": {"type": "commit", "sha": COMMIT}},
         "tags?per_page=100&page=1": [{"name": TAG, "commit": {"sha": COMMIT}}],
         "actions/variables/CAREBOARD_PUBLIC": {"name": "CAREBOARD_PUBLIC", "value": "on"},
@@ -182,14 +182,14 @@ class LaunchTest(unittest.TestCase):
         verified = bundle.verify_runs(self.api, **ARGS)
         with self.assertRaisesRegex(manual.Refused, "different or unverified"):
             manual.confirm_release(lambda path, **kw: self.api(path, **kw), verified["release"])
-        self.catalog["releases/latest"]["immutable"] = True
+        self.catalog["releases/tags/" + TAG]["immutable"] = True
         manual.confirm_release(lambda path, **kw: self.api(path, **kw), verified["release"])
         self.assertEqual(self.writes, [])
 
     def test_tag_draft_older_newer_or_moved_release_cannot_start_the_first_delivery(self):
         for change in ({"draft": True}, {"prerelease": True}, {"tag_name": "v1.5.1"}, {"tag_name": "v1.5.3"},
                        {"published_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()}):
-            with self.subTest(change=change), patch.dict(self.catalog["releases/latest"], change), self.assertRaises(ValueError):
+            with self.subTest(change=change), patch.dict(self.catalog["releases/tags/" + TAG], change), self.assertRaises(ValueError):
                 bundle.verify_runs(self.api, **ARGS)
         del self.catalog["releases/tags/" + TAG]
         with self.assertRaisesRegex(manual.Refused, "not publicly released"):
@@ -200,10 +200,20 @@ class LaunchTest(unittest.TestCase):
             bundle.verify_runs(self.api, **ARGS)
         self.assertEqual(self.writes, [])
 
+    def test_release_publisher_can_leave_the_latest_badge_on_an_older_release(self):
+        old = "1" * 40
+        self.catalog["releases/latest"] = dict(self.catalog["releases/tags/" + TAG], tag_name="v1.5.1", id=18)
+        self.catalog["releases/tags/v1.5.1"] = self.catalog["releases/latest"]
+        self.catalog["git/ref/tags/v1.5.1"] = {"ref": "refs/tags/v1.5.1", "object": {"type": "commit", "sha": old}}
+        self.catalog["tags?per_page=100&page=1"].insert(0, {"name": "v1.5.1", "commit": {"sha": old}})
+        proof = bundle.verify_runs(self.api, **ARGS)
+        self.assertEqual((proof["release"]["tag"], proof["release"]["release_id"]), (TAG, 35))
+        self.assertEqual(self.writes, [])
+
     def test_higher_tag_alone_does_not_count_as_a_release(self):
         self.catalog["tags?per_page=100&page=1"].append({"name": "v1.5.3", "commit": {"sha": "c" * 40}})
         bundle.verify_runs(self.api, **ARGS)
-        self.catalog["releases/tags/v1.5.3"] = dict(self.catalog["releases/latest"], tag_name="v1.5.3", id=37)
+        self.catalog["releases/tags/v1.5.3"] = dict(self.catalog["releases/tags/" + TAG], tag_name="v1.5.3", id=37)
         with self.assertRaises(manual.Refused):
             bundle.verify_runs(self.api, **ARGS)
 
@@ -279,7 +289,7 @@ class LaunchTest(unittest.TestCase):
 
     def test_a_release_change_between_creations_holds_back_the_second_site(self):
         self.step("prepare")
-        self.after = lambda _: self.catalog["releases/latest"].update({"draft": True})
+        self.after = lambda _: self.catalog["releases/tags/" + TAG].update({"draft": True})
         with self.assertRaises(ValueError):
             self.step("publish")
         self.assertEqual(self.writes, [NEW])
