@@ -126,17 +126,40 @@ async function checkOutstandingVisitList() {
     await tick();
     assert.deepEqual([asked.at(-1).staff, asked.at(-1).task, asked.at(-1).method], [1, "collection", "cash"]);
     const payments = sandbox.api;
+    let broken = false;
     sandbox.api = async (route, params) => {
       assert.equal(route, "hc/pharmacy/work-items");
       assert.equal(params.assignee, 1);
       assert.equal(params.through, "2026-12-21");
+      if (params.unrecorded && broken) throw new Error("合成の失敗");
+      if (params.unrecorded) return {items: [{...visit, visit_id: params.offset ? 34 : 33, patient_name: params.offset ? "合成 続き" : "合成 患者",
+        missing: params.offset ? ["report"] : ["drug_history", "report"]}], more: !params.offset, history_revision: "a"};
       return {items: [{...visit, title: "合成の入力", work_item_id: 8, assignee_name: "合成 一",
-        due_date: null, status: "open"}], more: false};
+        due_date: null, status: "open"}], more: false, history_revision: "a"};
     };
     home.readOnly = false;
     task.value = "work"; task.onchange(); await settle();
     assert.match(content(box), /合成の入力/);
+    assert.match(content(box), /確定した薬歴・報告書を確認できない訪問[\s\S]*薬歴・報告書 確定の記録なし/);
+    await button(box, "さらに表示").onclick(); await settle();
+    assert.match(content(box), /合成 続き[\s\S]*報告書 確定の記録なし/, "older visits stay in reach");
+    assert.ok(!button(box, "さらに表示"));
     assert.ok(button(box, "担当を割り当てる") && button(box, "済みにする") && button(box, "中断する"));
+    broken = true;
+    task.onchange(); await settle();
+    assert.match(content(box), /合成の入力[\s\S]*薬歴・報告書の記録を確認できない訪問を取得できませんでした/, "one failed list leaves the other");
+    // A visit without records leads back to this same list, by its own name.
+    broken = false;
+    task.onchange(); await settle();
+    button(box, run("visitIdentity")(visit)).onclick();
+    const workBack = run("outstandingReturn")({...visit, visit_id: 33});
+    assert.equal(workBack.textContent, "訪問業務の一覧に戻る");
+    await workBack.onclick();
+    const workAgain = run("outstandingVisitTasks")("2026-12-21");
+    workAgain.pick("all", "全員");
+    await workAgain.box.ontoggle();
+    assert.equal(workAgain.box.querySelectorAll("select")[0].value, "work");
+    assert.equal(document.activeElement, workAgain.box.querySelector("summary"));
     sandbox.api = payments;
     task.value = "collection"; task.onchange(); await settle();
     // Open one visit, then come back to the same list with the same filters.
