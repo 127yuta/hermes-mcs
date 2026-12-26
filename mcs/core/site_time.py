@@ -1,9 +1,8 @@
 """The site's fixed UTC+09:00 (JST) offset for modules that do not keep their own copy.
 
 llm/cloud_usage_accounting, notify_signal_text, views/followup_items,
-homecare/core/homecare_history (as _JST) and homecare/pharmacy
-(pharmacy_cooperation, pharmacy_cooperation_import) still define the same
-fixed offset, and mcs_queries, summary_schedule and private_previsit keep
+homecare/core/homecare_history (as _JST) and
+homecare/pharmacy/pharmacy_cooperation still define the same fixed offset, and mcs_queries, summary_schedule and private_previsit keep
 their own ZoneInfo("Asia/Tokyo") copy. bounded_http, semantic_store and
 ops/cloud_cli add the raw nine-hour offset in their day-boundary arithmetic.
 mcs_queries and cloud_usage_accounting are semantic pipeline modules: an edit
