@@ -24,6 +24,7 @@ import ast
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -182,10 +183,10 @@ def _git_environment():
     return env
 
 
-def _git(repo: str, *args: str, binary: bool = False, check: bool = True):
+def _git(repo: str, *args: str, binary: bool = False, check: bool = True, request: bytes | None = None):
     try:
         r = subprocess.run(["/usr/bin/git", "-C", repo, *args], capture_output=True,
-                           text=not binary, timeout=120,
+                           text=not binary, timeout=120, input=request,
                            env=_git_environment(), **_lifetime_fds())
     except subprocess.TimeoutExpired:
         raise SystemExit(f"git {args[0]} が時間内に完了しませんでした。接続状況を確認してください") from None
@@ -276,10 +277,35 @@ def latest_tag(repo: str, published=None) -> str:
     raise SystemExit(RELEASE_UNCONFIRMED)
 
 
+# This launcher runs outside the checkout. A test pins this copy to update_preflight.
+def _git_blobs(entries, read_batch):
+    """Read the exact ls-tree objects in order, keeping just one small batch in memory."""
+    for start in range(0, len(entries), 32):
+        batch = entries[start:start + 32]
+        if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for _, oid, _ in batch):
+            raise ValueError("invalid Git object ID")
+        raw = read_batch("".join(oid + "\n" for _, oid, _ in batch).encode("ascii"))
+        stream = io.BytesIO(raw)
+        for mode, oid, path in batch:
+            header = stream.readline(128)
+            prefix = oid.encode("ascii") + b" blob "
+            length = header[len(prefix):-1]
+            if (not header.startswith(prefix) or not header.endswith(b"\n")
+                    or not length.isdigit() or int(length) > len(raw)):
+                raise ValueError("unexpected Git blob header")
+            contents = stream.read(int(length))
+            if stream.read(1) != b"\n":
+                raise ValueError("incomplete Git blob")
+            yield mode, path, contents
+        if stream.read(1):
+            raise ValueError("unexpected data after Git blobs")
+
+
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
     """Exact updater/runtime blobs, including its independent recovery helper and the
     standalone service contract the updater stops and restarts that runtime through."""
     ref = tag if local_candidate or COMMIT_SHA_RE.fullmatch(tag) else "refs/tags/" + tag
+    entries = []
     for rec in _git(repo, "ls-tree", "-rz", ref, "--", "mcs",
                     "mcs_standalone", "deployment/recovery", *CANDIDATE_RUNTIME_ASSETS).split("\0"):
         if not rec:
@@ -294,12 +320,21 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
         if not (path.startswith(("mcs/", "mcs_standalone/", "deployment/recovery/"))
                 or path in CANDIDATE_RUNTIME_ASSETS):
             raise SystemExit(f"更新先 {tag} に対象外のファイルがあります: {path!r}")
-        out = os.path.join(dest, path)
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out, "wb") as f:
-            f.write(_git(repo, "cat-file", "blob", sha, binary=True))
-        if mode == "100755":
-            os.chmod(out, 0o755)
+        entries.append((mode, sha, path))
+
+    def read_batch(request):
+        return _git(repo, "cat-file", "--batch", binary=True, request=request)
+
+    try:
+        for mode, path, contents in _git_blobs(entries, read_batch):
+            out = os.path.join(dest, path)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "wb") as f:
+                f.write(contents)
+            if mode == "100755":
+                os.chmod(out, 0o755)
+    except ValueError:
+        raise SystemExit("更新するファイルを正しく取得できませんでした。取得した版を確認してください") from None
 
 
 def _verified_release_commit(repo: str, tag: str) -> str:

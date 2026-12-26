@@ -2,11 +2,13 @@
 reinstall. Fully synthetic: temp git repos, stubbed launchctl/install.sh.
 """
 from contextlib import redirect_stdout
+import inspect
 import io
 import update_apply
 import update_cli
 import update_execution
 import update_planning
+import update_preflight
 import update_recovery
 import update_runtime_migration
 import mcs_util
@@ -32,6 +34,7 @@ import uuid
 import pytest
 
 import mcs_update
+from mcs_update_testkit import _batch_response, _blob_id
 from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo, in_process_post_merge
 import test_mcs_update
@@ -687,18 +690,53 @@ def test_extract_preserves_binary_blobs_and_executable_bit(tmp_path, monkeypatch
     launcher = _launcher()
     blob = b"#!/bin/sh\n# synthetic binary \xff\x00\n"
 
-    def git(_repo, *args, binary=False):
+    def git(_repo, *args, binary=False, request=None):
         if args[0] == "ls-tree":
             assert args[2] == "refs/tags/v1.2.0"
             return f"100755 blob {'a' * 40}\tmcs/synthetic.sh\0"
-        assert args == ("cat-file", "blob", "a" * 40) and binary
-        return blob
+        assert args == ("cat-file", "--batch") and binary
+        assert request == b"a" * 40 + b"\n"
+        return _batch_response({"a" * 40: blob}, request)
 
     monkeypatch.setattr(launcher, "_git", git)
     launcher.extract("synthetic", "v1.2.0", str(tmp_path))
     target = tmp_path / "mcs/synthetic.sh"
     assert target.read_bytes() == blob
     assert target.stat().st_mode & 0o777 == 0o755
+
+
+def test_extraction_and_preflight_share_bounded_exact_blob_reads():
+    launcher = _launcher()
+    assert inspect.getsource(launcher._git_blobs) == inspect.getsource(update_preflight._git_blobs)
+    blobs = {_blob_id(content): content for content in (b"", b"one\n\0\xff", b"two")}
+    entries = [("100644", oid, f"mcs/{i}") for i, oid in enumerate(list(blobs) * 25)]
+    batches = []
+
+    def read(request):
+        batches.append(len(request.splitlines()))
+        return _batch_response(blobs, request)
+
+    assert list(launcher._git_blobs(entries, read)) == [
+        (mode, name, blobs[oid]) for mode, oid, name in entries]
+    assert batches == [32, 32, 11]
+
+
+@pytest.mark.parametrize("response", [
+    b"", b"a" * 40 + b" missing\n", b"b" * 40 + b" blob 1\nx\n",
+    b"a" * 40 + b" tree 1\nx\n", b"a" * 40 + b" blob -1\n",
+    b"a" * 40 + b" blob 10\nx\n", b"a" * 40 + b" blob 1\nx",
+    b"a" * 40 + b" blob 1\nx\nextra",
+])
+def test_incomplete_or_mismatched_batch_stops_before_update(tmp_path, monkeypatch, response):
+    launcher = _launcher()
+    monkeypatch.setattr(launcher, "_git", lambda _repo, *args, **kw:
+                        f"100644 blob {'a' * 40}\tmcs/file\0" if args[0] == "ls-tree" else response)
+    with pytest.raises(SystemExit, match="正しく取得できません"):
+        launcher.extract("synthetic", "v1.2.0", str(tmp_path))
+    monkeypatch.setattr(update_preflight, "_run_with_lifetime",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, response, b""))
+    with pytest.raises(update_preflight.UpdateError, match="invalid cat-file"):
+        list(update_preflight._target_blobs([("100644", "a" * 40, "mcs/file")]))
 
 
 @pytest.mark.parametrize("failure", [OSError(2, "synthetic missing executable"), KeyboardInterrupt()])
@@ -1409,6 +1447,19 @@ def test_launcher_copy_notice_never_migrates_the_live_db(updater, tmp_path):
     assert kind == "update_notice" and "中止" in payload["text"]
 
 
+def _runtime_git(files):
+    blobs = {_blob_id(contents): contents for contents in files.values()}
+
+    def git(repo, *args, binary=False, request=None):
+        if args[0] == "ls-tree":
+            assert args[4:] == ("mcs", "mcs_standalone", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
+            return "".join(f"100644 blob {_blob_id(contents)}\t{name}\0" for name, contents in files.items())
+        assert args == ("cat-file", "--batch") and binary
+        return _batch_response(blobs, request)
+
+    return git
+
+
 def test_extracted_current_updater_imports_with_recovery_helper(tmp_path, monkeypatch):
     launcher = _launcher()
     files = {str(p.relative_to(ROOT)): p.read_bytes()
@@ -1419,14 +1470,7 @@ def test_extracted_current_updater_imports_with_recovery_helper(tmp_path, monkey
     files.update({str(path.relative_to(ROOT)): path.read_bytes()
                   for path in (ROOT / 'deployment/recovery').glob('*.py')})
 
-    def git(repo, *args, binary=False):
-        if args[0] == "ls-tree":
-            assert args[4:] == ("mcs", "mcs_standalone", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
-            return "".join(f"100644 blob {name}\t{name}\0" for name in files)
-        assert args[:2] == ("cat-file", "blob") and binary
-        return files[args[2]]
-
-    monkeypatch.setattr(launcher, "_git", git)
+    monkeypatch.setattr(launcher, "_git", _runtime_git(files))
     launcher.extract("unused", "v1.0.16", str(tmp_path))
     out = subprocess.run(
         [sys.executable, str(tmp_path / "mcs/ops/mcs_update.py"), "--help"],
@@ -1494,14 +1538,7 @@ def test_candidate_helper_survives_reinstall_sync_and_requests_native_restart(tm
     files.update({str(path.relative_to(ROOT)): path.read_bytes()
                   for path in (ROOT / 'deployment/recovery').glob('*.py')})
 
-    def git(_repo, *args, binary=False):
-        if args[0] == 'ls-tree':
-            assert args[4:] == ('mcs', 'mcs_standalone', 'deployment/recovery', *update_policy.CANDIDATE_RUNTIME_ASSETS)
-            return ''.join(f'100644 blob {name}\t{name}\0' for name in files)
-        assert args[:2] == ('cat-file', 'blob') and binary
-        return files[args[2]]
-
-    monkeypatch.setattr(launcher, '_git', git)
+    monkeypatch.setattr(launcher, '_git', _runtime_git(files))
     launcher.extract('synthetic', 'v1.2.0', str(staged))
     # The launcher starts fresh Python; mirror that ownership for the two
     # modules whose import freezes the candidate's restart implementation.
