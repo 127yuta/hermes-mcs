@@ -79,11 +79,12 @@ Hermes連携は新規導入では推奨していません。初めての方は[�
 
 **手順**:
 
-1. リポジトリを取得して、そのフォルダへ移動する。
+1. 職場が指定した版の正式公開を確認し、そのタグを指定して取得する。以下はv1.5.2の例。最後に `v1.5.2` が表示されたら次へ進む。
 
    ```bash
-   git clone https://github.com/127yuta/hermes-mcs.git
-   cd hermes-mcs
+   git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git &&
+     cd hermes-mcs &&
+     git tag --list --points-at HEAD
    ```
 
 2. 事前チェックをする。読取り専用で、何も書き込まない。`要対処` の行の下の `対処:` を実行し、
@@ -240,9 +241,12 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 
 ### A-1. リポジトリの取得と依存の自動導入
 
+職場が指定した版の正式公開を確認し、そのタグを指定します。以下はv1.5.2の例です。最後に `v1.5.2` が表示されたら次へ進みます。
+
 ```bash
-git clone https://github.com/127yuta/hermes-mcs.git
-cd hermes-mcs
+git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git &&
+  cd hermes-mcs &&
+  git tag --list --points-at HEAD
 ```
 
 事前チェックは読取り専用で、`正常`・`注意`・`要対処` と `対処:` を表示する。

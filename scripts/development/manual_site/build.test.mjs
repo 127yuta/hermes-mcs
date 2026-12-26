@@ -459,6 +459,12 @@ test("a release uses that edition's chapters and changelog while its programs st
   writeFileSync(join(source, "scripts/development/build.mjs"), "throw new Error('not a document')");
   const bundle = render({source, tag, commit});
   assert.deepEqual(JSON.parse(bundle.get("version.json")), {tag, commit});
+  const setup = bundle.get("setup/index.html");
+  assert.ok(setup.includes("マニュアルの対象版（" + tag + "）のタグ"));
+  assert.ok(bundle.get("prompt.js").includes(JSON.stringify(tag)));
+  const revision = page => /data-revision="([a-f0-9]{64})"/.exec(page)[1];
+  assert.notEqual(revision(setup), revision(files.get("setup/index.html")));
+  assert.ok(bundle.get("prompt.js").includes(revision(setup)));
   assert.match(bundle.get("today/index.html"), /<h1>版別の見出し<\/h1>/);
   assert.equal(search(bundle).find(p => p.id === "today").title, "版別の見出し");
   assert.match(bundle.get(index), /v9\.8\.7/);

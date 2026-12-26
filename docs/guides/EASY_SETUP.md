@@ -35,12 +35,15 @@ AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ�
    eval "$(/opt/homebrew/bin/brew shellenv)"
    ```
 
-4. 次の2行でソフトを取得し、作業用のフォルダに移ります。このフォルダは運用中も使うので、移動・削除しないでください。
+4. [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.2を取得し、作業用のフォルダに移る例です。このフォルダは運用中も使うので、移動・削除しないでください。
 
    ```sh
-   git clone https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs
-   cd ~/hermes-mcs
+   git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+     cd ~/hermes-mcs &&
+     git tag --list --points-at HEAD
    ```
+
+   `v1.5.2` が表示されたら次に進みます。取得に失敗した場合や、別の版が表示された場合はここで止め、管理担当者に確認してください。
 
 5. **次のうち1つだけ選びます。** まず1行目の `--preflight` で、Macの設定を変えずに必要なものがそろっているか確認します。不足があれば解消してから、同じ組の2行目で導入します。
 

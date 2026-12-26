@@ -365,11 +365,17 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 **Claude CodeやCodexに任せる場合**は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」でMacの状況を選び、依頼文をコピーしてください。パスワードや患者情報は入力しないでください。
 
-**自分で導入する場合**は対象のMacでターミナルを開き、まず導入できる状態かを調べます。導入済みの場合は[更新手順](#upgrade)へ進んでください。
+**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.2の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
 
 ```sh
-git clone https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs
-cd ~/hermes-mcs
+git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+  cd ~/hermes-mcs &&
+  git tag --list --points-at HEAD
+```
+
+`v1.5.2` が表示されたら、同じターミナルで導入前の点検をします。取得に失敗した場合や版が違う場合は、ここで止めてください。
+
+```sh
 sh scripts/mcs install --mode standalone --preflight
 ```
 

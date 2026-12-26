@@ -119,9 +119,10 @@ export function render({source = project, tag = null, commit = null} = {}) {
   }
   // A local file can load a classic script without a server. A stale script
   // leaves the server-rendered example alone if the questionnaire changed.
-  const client = read("intake.cjs") + "\n" + read("survey.js");
+  const client = [read("intake.cjs"), read("survey.js"),
+    `const makePrompt = answers => composePrompt(answers, ${JSON.stringify(tag)});`].join("\n");
   const revision = createHash("sha256").update(client).update(read("survey.mjs")).digest("hex");
-  files.set("prompt.js", `(() => {\n"use strict";\n${client}\nactivateSurvey(composePrompt, "${revision}");\n})();\n`);
+  files.set("prompt.js", `(() => {\n"use strict";\n${client}\nactivateSurvey(makePrompt, "${revision}");\n})();\n`);
   files.set("setup/index.html", survey(edition, revision));
   files.set("version.json", JSON.stringify({tag, commit}) + "\n");
   files.set("mark.svg", read("../careboard_demo/demo.svg"));

@@ -52,7 +52,7 @@ export const setup = {
 };
 
 export function survey(edition, revision) {
-  const prompt = composePrompt(defaults);
+  const prompt = composePrompt(defaults, edition.tag);
   return frame({...setup, ...edition}, `<main class="wrap survey" id="content" tabindex="-1">
   <div class="breadcrumb"><a href="${pageLink()}">目次</a>${icon("next")}はじめに</div>
   <h1>${promptHeading}</h1>

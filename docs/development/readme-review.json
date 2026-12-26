@@ -51,10 +51,12 @@
       ]
     },
     "quickstart": {
-      "notes": "MCS単独の事前確認とインストールを別の手順にし、固定URLの登録と必要な空き容量を手引きと照合しました。v1.5.1からの更新には移行先のツールを使います。単独とHermes連携で異なる引数、再導入する計画、予約できる時期と復旧条件を確認しました。Claude CodeやCodexに貼り付ける依頼文は、Macの状況に合わせて作成し、コピーできることを確認しました。",
+      "notes": "新規導入の例は、職場が指定した正式版のタグで取得する手順に統一しました。合成リポジトリでmainが先に進んでも指定版を取得でき、次のタグへ更新できることを確認しました。MCS単独の事前確認とインストールを別の手順にし、固定URLの登録と必要な空き容量を手引きと照合しました。v1.5.1からの更新には移行先のツールを使います。単独とHermes連携で異なる引数、再導入する計画、予約できる時期と復旧条件を確認しました。Claude CodeやCodexに貼り付ける依頼文は、Macの状況に合わせて作成し、コピーできることを確認しました。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
+        "docs/guides/SETUP_AGENT.md",
+        "docs/guides/manual/install.md",
         "docs/guides/manual/prepare.md",
         "scripts/development/manual_site/survey.mjs",
         "scripts/development/manual_site/intake.cjs",
