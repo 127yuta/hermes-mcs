@@ -80,6 +80,12 @@ def identities_of(db, staff_id, *, active_only=False):
     return [dict(row) for row in db.execute(sql + " ORDER BY identity_id DESC", (staff_id,))]
 
 
+def history_by_staff(db):
+    """All identity links for the directory, including ended links, newest first."""
+    rows = db.execute("SELECT * FROM staff_identities ORDER BY identity_id DESC")
+    return records.group_by_staff((row["staff_id"], dict(row)) for row in rows)
+
+
 def actor_key(actor):
     """Canonical ``(kind, external_id)`` of a notification actor string, or None."""
     if not isinstance(actor, str):

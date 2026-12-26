@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "職員一覧で資格・外部ID・当番をまとめて取得",
+  "summary": "職員一覧を開くとき、これまで一人ずつ取得していた資格・外部IDの連携履歴・当番を、項目ごとに全員分まとめて読み込むようにしました。表示内容と並び順、ログイン名を確認できる範囲は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "資格は無効にしたモジュールの分も含めてコード順に返します。外部IDは解除済みの連携も含めて登録が新しい順に、当番は終了済みのものを除いて登録順に返します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/homecare/core/homecare_identities.py",
+    "mcs/homecare/core/homecare_duties.py"
+  ]
+}

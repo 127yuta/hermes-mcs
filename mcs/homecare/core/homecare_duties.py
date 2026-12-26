@@ -59,6 +59,12 @@ def duties_of(db, staff_id) -> list:
         (staff_id,))]
 
 
+def active_by_staff(db):
+    """Unended windows for the directory, in registration order regardless of the current time."""
+    rows = db.execute("SELECT * FROM staff_duties WHERE ended_at IS NULL ORDER BY duty_id")
+    return records.group_by_staff((row["staff_id"], dict(row)) for row in rows)
+
+
 def _covers(row, minute) -> bool:
     start, end = row["start_min"], row["end_min"]
     if start < end:
