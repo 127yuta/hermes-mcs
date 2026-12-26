@@ -585,7 +585,7 @@ def day_board(db, registry, visit_date, *, patients):
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     rows = [dict(row) for row in db.execute(
         "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
-        "p.name AS patient_name, s.name AS staff_name "
+        "v.time_confirmed, p.name AS patient_name, s.name AS staff_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
         f"WHERE v.visit_date=? AND v.status!='cancelled'{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
     reached = progress(db, registry, [row["visit_id"] for row in rows])

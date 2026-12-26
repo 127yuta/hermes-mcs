@@ -361,6 +361,17 @@ def test_the_deadline_and_the_kinds_follow_the_office(world):
     assert _read(db, "visit-contacts")["items"] == []
 
 
+def test_the_today_board_and_the_schedule_show_the_mark_on_an_exempt_visit_alike(world):
+    """Both screens word the contact from the same fields; the mark speaks before "not required" (visitContactState)."""
+    db, actor, patient, _ = world
+    _setting(db, actor, "exempt_kinds", KIND)
+    _visit(db, actor, patient, time_confirmed=True)
+    day, board = (_read(db, "schedule", date=TOMORROW, **view)["visits"][0] for view in ({}, {"view": "board"}))
+    assert (board["time_confirmed"], board["contact"]["state"]) == (1, "not_required")
+    for field in ("status", "kind", "start_time", "time_confirmed", "contact"):
+        assert board[field] == day[field]
+
+
 def test_the_panel_lists_today_and_tomorrow_inside_the_scope(world):
     db, actor, patient, outside = world
     done = _visit(db, actor, patient, visit_date=TODAY)
