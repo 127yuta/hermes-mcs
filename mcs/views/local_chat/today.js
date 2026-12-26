@@ -1088,7 +1088,7 @@ function todayBoard(screenSignal, reread, origin) {
     if (!pending) return;
     const row = [...box.querySelectorAll(".today-board-row")].find(node => node.dataset.boardRow === pending);
     // A list still being read above that line would push it out of view.
-    const above = !row ? waiting.size : !visits.contains(row) && (waiting.has("visits") || finished.contains(row) && waiting.has("work"));
+    const above = !row ? waiting.size : !visits.contains(row) && (waiting.has("visits") || waiting.has("work"));
     if (above) return;
     pending = null;
     if (!awaitingChartReturn(origin)) return;

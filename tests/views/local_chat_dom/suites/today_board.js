@@ -165,11 +165,16 @@ async function checkBoardReturnWaitsForListsAbove() {
     const items = workAnswer([work(1), work(2)], {done: [work(9, {status: "done", completed_at: 1781568000})]});
     const tasks = () => part(h.home.page, "やること"), finished = () => h.home.page.querySelector(".today-board-finished");
     const line = (list, key) => list.querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === key)?.querySelector("button");
+    const rx = "hc/pharmacy/pending-periods";
+    const periods = () => ({truncated: false, limit: 200, items: [{patient_id: 2, name: "合成 患者2", prescription_id: 7, issued_on: DAY,
+      institution: "合成医院", missing_start: false}]});
+    const rxRows = () => ({querySelectorAll: selector => tasks().querySelectorAll(selector).filter(row => row.dataset.boardRow.startsWith("rx:"))});
     for (const [route, above, list, key] of [
+      [rx, rxRows, tasks, "work:2"],
       ["hc/schedule", () => part(h.home.page, "今日の訪問の一覧"), tasks, "work:2"],
       ["hc/pharmacy/work-items", tasks, finished, "work:9"],
     ]) {
-      const answers = {"hc/schedule": schedule, "hc/pharmacy/work-items": items};
+      const answers = {"hc/schedule": schedule, "hc/pharmacy/work-items": items, [rx]: route === rx ? periods : undefined};
       Object.assign(h.answers, answers);
       await h.open();
       line(list(), key).onclick();
