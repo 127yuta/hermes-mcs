@@ -67,22 +67,26 @@ def test_monthly_confirmation_detects_changes_and_excludes_cancellations_from_ov
     assert monthly.review(db, REGISTRY, day[:7])["reviewed"]
 
 
-def test_review_counts_and_anomalies(world):
+def test_review_counts_and_anomalies(world, monkeypatch):
     db, actor, pid = world
-    month = _month()
-    today = homecare_visits.site_today()
-    visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
-                                                  "visit_date": today, "start_time": "10:00", "status": "planned"}, actor=actor)
+    # 予定日と2日後の確認日を同じ月に置く。予定日当日はまだ期限超過にしない。
+    today = datetime.date(2026, 12, 15)
+    month = today.strftime("%Y-%m")
+    scheduled = today - datetime.timedelta(days=2)
+    monkeypatch.setattr(homecare_visits, "site_today", scheduled.isoformat)
+    pending = _book(db, actor, pid, "pharmacy.home_visit", scheduled.isoformat(), status="planned")
+    due = monthly.review(db, REGISTRY, month)
+    assert due["patients"][0]["planned"] == 1
+    assert not any(a["code"] == "still_planned" for a in due["anomalies"])
+
+    monkeypatch.setattr(homecare_visits, "site_today", today.isoformat)
+    visit = _book(db, actor, pid, "pharmacy.home_visit", today.isoformat(), status="planned")
     homecare_visits.update(db, REGISTRY, visit["visit_id"], {"status": "done"},
                            expected_version=visit["version"], actor=actor)
-    # 過ぎた日の planned のまま
-    past = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
-    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
-                                          "visit_date": past, "start_time": "10:00", "status": "planned"}, actor=actor)
     result = monthly.review(db, REGISTRY, month)
     entry = next(row for row in result["patients"] if row["patient_id"] == pid)
     assert entry["done"] == 1 and entry["planned"] == 1
-    assert any(a["code"] == "still_planned" for a in result["anomalies"])
+    assert [a["visit_id"] for a in result["anomalies"] if a["code"] == "still_planned"] == [pending["visit_id"]]
     assert result["ledger_split"]["home"] == 1 and result["ledger_split"]["facility"] == 0
     assert result["tallies"]["by_staff"].get("合成 職員") == 1
 
@@ -111,8 +115,8 @@ def test_done_count_collision_with_the_unassigned_label_preserves_both_counts(wo
 
 def test_review_mark_and_change_detection(world):
     db, actor, pid = world
-    month = _month()
     today = homecare_visits.site_today()
+    month = today[:7]
     result = monthly.review(db, REGISTRY, month)
     monthly.mark_reviewed(db, month, result["hash"], actor=actor)
     assert monthly.review(db, REGISTRY, month)["reviewed"] is True
