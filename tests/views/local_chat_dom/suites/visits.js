@@ -470,6 +470,9 @@ async function checkVisitSlotMinutes() {
     home.meta = {...previous.meta, visit_default: {minutes: 35, source: "office", facility: true}};
     const {box} = sandbox.moveEditor(visit);
     assert.match(content(box), /1件35分（事業所の既定）で探します/);
+    const resident = content(sandbox.moveEditor({...visit, current_residency: {label: "合成施設"}}).box);
+    assert.match(resident, /施設の設定の時間で探します/);
+    assert.doesNotMatch(resident, /35分/);
     box.querySelector('[name="visit_date"]').reportValidity = () => true;
     sandbox.api = async () => ({visit_id: 8, version: 3, days: 1, visit_minutes: {minutes: 15, source: "facility"},
       slots: {day: visit.visit_date, minutes: 15, staff: {1: [window]}}});

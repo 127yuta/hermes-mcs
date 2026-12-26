@@ -330,15 +330,16 @@ function dayAvailability(date, selected, draft, signal, openDay) {
 // Show alternatives in the visit editor. Inspecting a day never changes the draft.
 function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) {
   let minutes, minimum;
-  const note = el("p", null, "hc-quiet");
+  const note = el("p", null, "hc-quiet"), scope = "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。";
   // The reply names the minutes for the searched day, which a facility stay can change.
   const assume = found => {
     minutes = found.minutes; minimum = Math.max(5, minutes);
     note.textContent = (minutes < minimum ? `予定は${minutes}分です。検索は5分以上の空きが対象です。` :
-      `1件${minutes}分${{provisional: "（目安）", office: "（事業所の既定）", facility: "（施設の設定）"}[found.source] || ""}で探します。`) +
-      "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。";
+      `1件${minutes}分${{provisional: "（目安）", office: "（事業所の既定）", facility: "（施設の設定）"}[found.source] || ""}で探します。`) + scope;
   };
   assume(visit.planned_minutes ? {minutes: visit.planned_minutes, source: "individual"} : visitDefault());
+  // Before the reply, a resident's minutes are unknown here: the office's default would be a wrong figure.
+  if (!visit.planned_minutes && visitDefault().facility && visit.current_residency) note.textContent = "施設の設定の時間で探します。" + scope;
   const search = el("button", "空き時間を探す", "button", {type: "button"});
   const seven = el("button", "7日間で探す", "button", {type: "button"});
   const lunch = el("input", null, "", {type: "checkbox", checked: true});
