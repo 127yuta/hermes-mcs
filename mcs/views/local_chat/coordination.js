@@ -156,7 +156,7 @@ function accompanyForm(patient, row, org, op, saved) {
 }
 
 function externalEntry(patient, row, data, organizations, reload, visits) {
-  const kind = data.labels?.[row.kind] || data.kinds[row.kind] || row.kind;
+  const kind = data.labels?.[row.kind] || data.kinds[row.kind] || "外部の予定";
   const source = organizations.find(item => item.organization_id === row.organization_id);
   const org = source ? organizationLabel(source, organizations) : row.organization_id ? `事業所ID ${row.organization_id}（名称を確認できません）` : "事業所の指定なし";
   const shared = Boolean(row.from_facility);
@@ -172,7 +172,7 @@ function externalEntry(patient, row, data, organizations, reload, visits) {
     if (!past) entry.append(el("p", "起動時に指定した患者の範囲では、施設共通の予定を変更できません。", "hc-quiet"));
     return entry;
   }
-  const actions = recordActions(`${kind}の予定`, reload);
+  const actions = recordActions(`${kind}の操作`, reload);
   const accompany = hc.meta.modules.map(module => hc.modules[module.name]?.accompany).find(Boolean);
   let join;
   if (!shared && row.kind === "house_call" && accompany && !past) {
@@ -196,6 +196,7 @@ function externalVisitSection(patient, current, visits, readPart = api) {
   const reads = sectionRuntime({turn: 0}, "turn");
   return registerSection(title, async (box, reload) => {
     const read = reads.begin(current);
+    if (!box.childElementCount) box.append(el("p", "他の事業所の予定を読み込んでいます…", "hc-quiet", {role: "status"}));
     const [schedule, directory] = await Promise.allSettled([
       readPart("hc/external-visits", {patient: patient.patient_id}), readPart("hc/organizations", {}),
     ]);

@@ -198,10 +198,12 @@ function patientCalendar(patientId, current, {open = false, aim = "", dayActions
     if (!details.open) {started = false; return;}
     return load();
   }
-  // Saving disables the pressed control, so the browser drops its focus: the chosen day takes it back.
+  // Saving disables or removes the pressed control, so its focus is lost: the chosen day takes it back.
   async function changed() {
     await refresh();
-    if (current() && !day.hidden && document.activeElement === document.body) day.focus({preventScroll: true});
+    const active = document.activeElement;
+    const lost = !active || active === document.body || !active.isConnected || active.disabled || active.closest("fieldset")?.disabled;
+    if (current() && !day.hidden && lost) day.focus({preventScroll: true});
   }
   const step = (label, target) => {
     const button = el("button", label, "button", {type: "button", onclick: () => move(target())});

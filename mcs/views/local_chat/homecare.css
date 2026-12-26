@@ -96,7 +96,7 @@
 .urgent-person .hc-quiet { display: block; margin: 0; }
 .urgent-plan > summary { min-height: var(--control); padding-block: var(--space-8); font-size: var(--fs-lg); font-weight: 700; }
 .urgent-plan > .hc-field { margin-block: var(--space-8); max-width: 440px; }
-.urgent-plan > .button[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
+:is(.urgent-plan, .adaptation-collect) > .button[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .urgent-chosen:not(:empty) { margin-bottom: var(--space-12); }
 .urgent-chosen > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   padding: var(--space-6) 0; gap: 0 var(--space-6); border-top: 1px solid var(--line); }
@@ -153,8 +153,8 @@
 .staff-assignments-list { list-style: none; padding: 0; margin-block: var(--space-10); }
 .staff-assignments-list > li { border-block-start: 1px solid var(--line); display: flex; gap: var(--space-4) var(--space-10); flex-wrap: wrap; align-items: center; justify-content: space-between; padding-block: var(--space-6); }
 .staff-assignments-list > li > .record-operations > .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-8); }
-/* A row with both a state and operations: the text takes the free width, so the state stays beside the operations. */
-.staff-assignments-list > li:has(> .chip + .record-operations) > div:first-child { flex: 1 1 24rem; min-width: 0; }
+/* The text takes the free width, so a long name does not push the state or the operations below it. */
+.adaptation-list > li > div:first-child { flex: 1 1 24rem; min-width: 0; }
 .staff-duty { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: var(--space-10); }
 .staff-assignment-form { max-width: 520px; }
 .staff-assignment-form .record-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
@@ -1342,12 +1342,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 
 /* Record tables: a row opens its edit form on the row below. */
 .ledger-entry { padding-block: var(--space-14); overflow-wrap: anywhere; }
-.ledger-entry + .ledger-entry { border-top: 1px solid var(--line); }
+:is(.ledger-entry, .workflow-note) + .ledger-entry { border-top: 1px solid var(--line); }
+.workflow-note:has(+ .ledger-entry) { padding-bottom: var(--space-14); }
 .ledger-entry h4, .ledger-entry p { margin: 0 0 var(--space-4); }
 .ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .ledger-entry .record-operations { margin-top: var(--space-12); }
 .ledger-entry .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-12); align-items: center; }
-.ledger-entry > .hc-expand > summary { padding-block: var(--space-10); color: var(--accent-ink); }
+.ledger-entry > .hc-expand > summary { min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); cursor: pointer; }
 .contact-form .record-operations { margin-top: 0; }
 .contact-form .record-actions, .contact-text-panel, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
 .contact-form .record-actions > .button, .contact-output > .button { justify-self: start; }
@@ -4649,7 +4650,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 }
 
 /* The month calendar: a letter names each mark, its outline tells a visit, a recorded day and a forecast apart. */
-.patient-calendar summary { min-height: var(--size-44); align-items: center; }
+.patient-calendar > summary, .patient-calendar > div > .hc-details > summary { min-height: var(--size-44); align-items: center; }
 .calendar-moves { display: flex; flex-wrap: wrap; gap: var(--space-8); }
 .calendar-moves .button, .calendar-chosen :is(.button, .text-button) { min-height: var(--size-44); }
 .calendar-months { display: grid; gap: var(--space-16); grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); align-items: start; }

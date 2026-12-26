@@ -111,10 +111,12 @@ function checkFinding(item, data, reload, saved, filters) {
       const body = {rule: item.rule, target_key: item.target_key, fingerprint: item.fingerprint,
         review_version: item.review_version, start: data.start, end: data.end};
       const op = decision ? "check.restore" : "check.dismiss";
+      const workflow = item.rule.startsWith("workflow_");
+      const unchanged = workflow ? "工程の記録は変わりません。" : "訪問予定は変わりません。";
       task.submit({op, body: () => scopeParams({...body, note: note.value.trim()}), review: {
-        title: decision ? "確認待ちに戻しますか" : "予定をこのままにしますか", fields, controls,
-        description: [description, decision ? "確認済みの印とメモを外します。訪問予定は変わりません。" :
-          "訪問予定は変わりません。対象の予定が変わると、再び確認待ちに表示されます。"].filter(Boolean).join(" "),
+        title: decision ? "確認待ちに戻しますか" : workflow ? "この工程を確認済みにしますか" : "予定をこのままにしますか", fields, controls,
+        description: [description, decision ? "確認済みの印とメモを外します。" + unchanged :
+          unchanged + (workflow ? "工程の状態か期限" : "対象の予定") + "が変わると、再び確認待ちに表示されます。"].filter(Boolean).join(" "),
         accept: decision ? "確認待ちに戻す" : "確認済みにする"},
         onResult: () => saved(item, box)});
     };

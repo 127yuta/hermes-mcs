@@ -100,8 +100,8 @@ function patientWorkflowsCard(patient, current) {
   }
   function entries(item) {
     const nodes = [...item.starts.map(start => startEntry(item, start)), ...item.rows.map(row => rowEntry(item, row))];
-    if (!item.enabled) nodes.push(el("p", `${item.label}の機能はいま使われていません。記録だけを表示しています。`, "hc-quiet"));
-    if (item.omitted) nodes.push(el("p", `${item.label}の終わった回がほかに${item.omitted}件あります。`, "hc-quiet"));
+    if (!item.enabled) nodes.push(el("p", `${item.label}の機能はいま使われていません。記録だけを表示しています。`, "hc-quiet workflow-note"));
+    if (item.omitted) nodes.push(el("p", `${item.label}の終わった回がほかに${item.omitted}件あります。`, "hc-quiet workflow-note"));
     return nodes;
   }
 
