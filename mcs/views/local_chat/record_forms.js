@@ -494,10 +494,14 @@ function formProblems(form, jump = null) {
         if (["phone", "contact_phone", "kp-phone", "start_time", "end_time"].includes(input.name) && !input.value) unmark(input);
       }
     }
-    // Which of these an order needs, and how long its period may be, follow the kind (received_documents.js).
+    // Which of these an order needs, and how long its period may be, follow the kind (received_documents.js). A date
+    // typed halfway and an end before its start are wrong for every kind.
     if (event.target.name === "kind") {
+      const start = form.querySelector('[name="valid_from"]')?.value;
       for (const input of marked.keys()) {
-        if (["physician_name", "issued_on", "valid_from", "valid_until"].includes(input.name)) unmark(input);
+        const {name: field, value, validity} = input;
+        if (field === "physician_name" || ["issued_on", "valid_from", "valid_until"].includes(field) && !value && !validity?.badInput ||
+            field === "valid_until" && value && !(value < start)) unmark(input);
       }
     }
   });

@@ -407,7 +407,7 @@ function nextCarryoverForm(visit, saved) {
 
 function patientVisitForm(patient, record, saved, date = "", options = {}) {
   const kinds = {...(options.kinds || (record?.round_id || record?.series_id ? plannedVisitKinds() : hc.meta.visit_kinds))};
-  if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${record.kind}（現在の種類）`;
+  if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${kindLabel(record.kind)}（現在の種類）`;
   const states = Object.fromEntries(Object.entries(VISIT_STATUS).filter(([state]) =>
     !record || state === record.status || canChange("core.visit", record.status, state)));
   const kind = !record && Object.keys(kinds).length === 1 ? Object.keys(kinds)[0] : "";
