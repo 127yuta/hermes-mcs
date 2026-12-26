@@ -1,18 +1,46 @@
-"""合成の患者1人の処方受取から訪問報告・薬歴への写しまでを、画面の操作順でつなぐ。"""
+"""合成の患者1人の処方受取から訪問報告・薬歴への写しまでと、職員3人の引継ぎ・次の訪問の準備を、画面の操作順でつなぐ。"""
+from contextlib import closing
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import time
+from types import SimpleNamespace
+
 import pytest
 
+import access_log
 import care_search
 import drug_catalog
 import homecare_api
+import homecare_history
 import homecare_links
+import homecare_records
 import homecare_search
 import homecare_store
 import homecare_visits
+from inference_version import CURRENT_VERSION, VERSION_KEY
+import ledger
+import local_chat_homecare
+import mcs_local_chat
+import mcs_util
+from patient_context import extract_context
 import pharmacy_copy
 import pharmacy_drug_search
 import pharmacy_search
 from rx_testkit import line
+from test_homecare import TAILNET, enroll_session, resident_request
 from test_pharmacy_visit_report import REGISTRY, VISIT_DAY as DAY, World
+
+NEXT = "2026-12-17"
+
+
+def at(minute):
+    """日本時間の分を、公開データの時刻にする。"""
+    return datetime.fromisoformat(minute + ":00+09:00").timestamp()
+
+
+COLLECTED = at("2026-12-17T08:50")
 
 
 class Desk(World):
@@ -275,3 +303,315 @@ def test_outside_launch_cannot_read_or_write_the_patients_work(desk):
         w.post("document.confirm", allowed={12}, actor=w.pharmacist, id=doc["document_id"],
                expected_version=doc["version"], expected_digest=doc["digest"])
     assert w.read("document", allowed={11}, id=doc["document_id"])["record"]["status"] == "draft"
+
+
+class Member:
+    """1人の職員の端末。本人のセッションで、常駐画面と同じ入口から読み書きする。"""
+
+    def __init__(self, w, server, name, login, *codes):
+        self.id = homecare_records.create(w.db, "staff", {"name": name, "qualifications": list(codes),
+                                                          "tailscale_login": login},
+                                          actor=w.pharmacist, registry=REGISTRY)["staff_id"]
+        self.server, self.name, self.login = server, name, login
+        self.cookie, _staff = enroll_session(server, login)
+
+    def call(self, method, path, body=None):
+        status, raw = resident_request(self.server, method, "/api/hc/" + path, body, login=self.login,
+                                       cookie=self.cookie)
+        return status, json.loads(raw)
+
+    def read(self, path):
+        status, answer = self.call("GET", path)
+        assert status == 200, answer
+        return answer
+
+    def post(self, op, **body):
+        status, answer = self.call("POST", op, body)
+        assert status == 200, answer
+        return answer["record"]
+
+
+@pytest.fixture
+def office(desk, tmp_path, monkeypatch):
+    """事務・確定する薬剤師・引き継ぐ薬剤師の3人が、それぞれの端末でサインインした事業所。"""
+    monkeypatch.setattr(local_chat_homecare, "mcs_patients", lambda snapshot, allowed: [
+        {"project_id": 11, "patient_name": "合成 花子"}])
+    server = SimpleNamespace(
+        server_port=8765, token="synthetic-capability", csrf="synthetic-csrf", snapshot="unused", allowed={11},
+        homecare=tmp_path / "homecare.db", homecare_registry=REGISTRY, route_settings=None, tailnet_host=TAILNET,
+        cmd_int=None, denials=mcs_local_chat.DenialRecords(), mark_activity=lambda: None, access_log_dir=tmp_path)
+    return (Member(desk, server, "合成 受付", "desk@example.invalid"),
+            Member(desk, server, "合成 確定", "confirm@example.invalid", "pharmacy.pharmacist"),
+            Member(desk, server, "合成 引継ぎ", "next@example.invalid", "pharmacy.pharmacist"))
+
+
+def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(desk, office, tmp_path):
+    w = desk
+    reception, pharmacist, successor = office
+    began = time.time()
+    receipt = reception.post("pharmacy/receipt.record", values={"patient_id": w.pid, "channel": "fax",
+                                                                "received_at": DAY + "T08:00"})
+    rx = reception.post("pharmacy/prescription.create", values={
+        "patient_id": w.pid, "issued_on": DAY, "institution": "合成 医院", "prescription_kind": "regular",
+        "lines": [line("合成薬A錠5mg", days=14)], "prep_groups": [], "mixes": []})
+    receipt = reception.post("pharmacy/receipt.link", id=receipt["receipt_id"], expected_version=receipt["version"],
+                             prescription=rx["prescription_id"])
+    visit = reception.post("visit.create", values={"patient_id": w.pid, "staff_id": pharmacist.id, "visit_date": DAY,
+                                                   "start_time": "10:00", "kind": "pharmacy.home_visit"})
+    episode = reception.post("pharmacy/episode.create", values={"visit_id": visit["visit_id"]})
+    work = reception.post("pharmacy/work_item.create", values={
+        "episode_id": episode["episode_id"], "kind": "report", "title": "合成の報告",
+        "assignee_staff_id": pharmacist.id})
+
+    assert pharmacist.read(f"sheet?patient={w.pid}")["patient"]["patient_id"] == w.pid
+    visit = pharmacist.post("visit.update", id=visit["visit_id"], expected_version=visit["version"],
+                            values={"status": "done", "outcome": "合成の確認"})
+    draft = pharmacist.post("pharmacy/visit-record.create", choices={}, expected_visit_version=visit["version"],
+                            values={"patient_id": w.pid, "visit_id": visit["visit_id"], "patient_specific": "合成の確認"})
+    confirm = {"id": draft["record_id"], "expected_version": draft["version"], "expected_visit_version": visit["version"]}
+    # 事務は確定できず、薬剤師の番号を書いて送っても通らない。
+    op = "pharmacy/visit-record.confirm"
+    assert reception.call("POST", op, confirm) == (400, {"error": "pharmacist_required"})
+    assert reception.call("POST", op, {**confirm, "actor": pharmacist.id}) == (403, {"error": "actor_mismatch"})
+    record = pharmacist.post("pharmacy/visit-record.confirm", **confirm)
+    assert (record["status"], record["confirmed_by"]) == ("confirmed", pharmacist.id)
+
+    handed = pharmacist.post("pharmacy/work_item.assign", id=work["work_item_id"], expected_version=work["version"],
+                             staff_id=successor.id)
+    assert (handed["assignee_staff_id"], handed["status"]) == (successor.id, "open")
+    # 引継ぎの前の画面から進めても、後の担当を上書きしない。
+    old = {"id": work["work_item_id"], "expected_version": work["version"], "to_status": "in_progress"}
+    assert pharmacist.call("POST", "pharmacy/work_item.transition", old)[0] == 409
+    assert not pharmacist.read(f"pharmacy/work-items?assignee={pharmacist.id}")["items"]
+    mine, = successor.read(f"pharmacy/work-items?assignee={successor.id}")["items"]
+    assert mine["work_item_id"] == work["work_item_id"]
+    successor.read(f"sheet?patient={w.pid}")
+    taken = successor.post("pharmacy/work_item.transition", id=mine["work_item_id"], expected_version=mine["version"],
+                           to_status="in_progress")
+    ended = time.time()
+
+    assert began <= record["confirmed_at"] <= ended
+    audit = [row for row in reversed(homecare_history.audit_log(w.db, registry=REGISTRY, limit=200)["items"])
+             if row["at"] >= began]
+    steps = ("pharmacy.receipt.record", "pharmacy.receipt.link", "pharmacy.work_item.create", "visit_record.confirm",
+             "pharmacy.work_item.assign", "pharmacy.work_item.transition")
+    assert [(row["kind"], row["actor"], row["entity_id"]) for row in audit if row["kind"] in steps] == [
+        ("pharmacy.receipt.record", reception.name, receipt["receipt_id"]),
+        ("pharmacy.receipt.link", reception.name, receipt["receipt_id"]),
+        ("pharmacy.work_item.create", reception.name, work["work_item_id"]),
+        ("visit_record.confirm", pharmacist.name, record["record_id"]),
+        ("pharmacy.work_item.assign", pharmacist.name, work["work_item_id"]),
+        ("pharmacy.work_item.transition", successor.name, taken["work_item_id"])]
+    assert [row["at"] for row in audit] == sorted(row["at"] for row in audit) and audit[-1]["at"] <= ended
+    before, after = map(json.loads, w.db.execute("SELECT before_json,after_json FROM audit_events "
+                                                 "WHERE kind='pharmacy.work_item.assign'").fetchone())
+    assert (before["assignee_staff_id"], after["assignee_staff_id"]) == (pharmacist.id, successor.id)
+
+    views = list(access_log.read(tmp_path))
+    assert [(row["actor"], row["op"], row["kind"], row["patients"], row["outcome"]) for row in views] == [
+        (f"tailscale:{member.login}", "view", "homecare.sheet", [11], "ok") for member in (pharmacist, successor)]
+    # 引き継いだ人が開いたのは、引継ぎの後。
+    assigned, = [row["at"] for row in audit if row["kind"] == "pharmacy.work_item.assign"]
+    assert began - 0.001 <= views[0]["ts"] <= assigned <= views[1]["ts"] + 0.001 <= ended + 0.002
+    assert access_log.verify(tmp_path)["ok"]
+
+
+def test_a_b_a_prescriptions_keep_the_partner_the_starts_and_each_sources_dates(desk):
+    """A院→B院→A院。最後のA院は、1行だけ開始日が2日遅い。"""
+    w = desk
+
+    def issue(day, institution, *lines):
+        return w.post("pharmacy/prescription.create", values={
+            "patient_id": w.pid, "issued_on": day, "institution": institution, "prescription_kind": "regular",
+            "lines": list(lines), "prep_groups": [], "mixes": []})
+
+    def two(first, second):
+        return (line("合成薬B錠", days=14, started_on=first, drug_code="690000002"),
+                line("合成薬C錠", 2, days=14, started_on=second, drug_code="690000003"))
+
+    a1 = issue("2026-11-28", "合成A院", *two("2026-11-28", "2026-11-28"))
+    b1 = issue("2026-12-05", "合成B院", line("合成薬D錠", days=7, started_on="2026-12-05", drug_code="690000004"))
+    a2 = issue(DAY, "合成A院", *two("2026-12-12", "2026-12-14"))
+
+    review = w.read("pharmacy/prescription-copy", patient=w.pid, id=a2["prescription_id"], format="diff")
+    assert (review["comparison_state"], review["previous"]["prescription_id"]) == ("ok", a1["prescription_id"])
+    diff = w.read("pharmacy/previsit-sheet", patient=w.pid)["sheet"]["prescription_diff"]
+    assert [row["prescription_id"] for row in diff["evidence"]] == [a2["prescription_id"], a1["prescription_id"]]
+    assert diff["unchosen"] is None and not any("合成薬D" in text for text in diff["items"])
+
+    timeline = w.read("pharmacy/drug-timeline", patient=w.pid, **{"from": "2026-11-28", "to": "2026-12-31"})["timeline"]
+    bars = {(row["name"], item["prescription_id"]): (item["start"], item["end"])
+            for row in timeline["rows"] for item in row["items"]}
+    ours = {row["prescription_id"] for row in (a1, b1, a2)}
+    assert {key: days for key, days in bars.items() if key[1] in ours} == {
+        ("合成薬B錠", a1["prescription_id"]): ("2026-11-28", "2026-12-11"),
+        ("合成薬C錠", a1["prescription_id"]): ("2026-11-28", "2026-12-11"),
+        ("合成薬D錠", b1["prescription_id"]): ("2026-12-05", "2026-12-11"),
+        ("合成薬B錠", a2["prescription_id"]): ("2026-12-12", "2026-12-25"),
+        ("合成薬C錠", a2["prescription_id"]): ("2026-12-14", "2026-12-27")}
+
+    # 服用の空きは、2日遅れて始まる1行だけに出る。
+    assert {row["name"]: [(gap["from"], gap["to"]) for gap in row["gaps"]] for row in timeline["rows"] if row["gaps"]} == {
+        "合成薬C錠": [("2026-12-12", "2026-12-13")]}
+
+    answer = w.read("pharmacy/expected-next", patient_id=w.pid)
+    # 次の処方は最後まで残る行の翌日、薬切れは最初に終わる行の翌日。B院の日付はA院の計算に入らない。
+    dates = {row["institution"]: (row["prescription_id"], row["dates"]["next"]["calculated"],
+                                  row["dates"]["runout"]["calculated"]) for row in answer["correctable"]}
+    assert dates["合成A院"] == (a2["prescription_id"], "2026-12-28", "2026-12-26")
+    assert dates["合成B院"] == (b1["prescription_id"], "2026-12-12", "2026-12-12")
+    assert answer["expected"]["expected"] == "2026-12-28"
+
+
+def publish(root, *posts):
+    """連携先の部屋11の公開データを作る。``posts`` は (投稿日時, 本文)。"""
+    snapshots = root / "data" / "snapshots"
+    snapshots.mkdir(parents=True)
+    with closing(ledger.Ledger(str(root / "ledger.db"))) as store:
+        with store.db as db:
+            db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,history_floor,last_complete_fetch) "
+                       "VALUES(11,'合成 花子','complete',-1,?)", (COLLECTED,))
+            db.execute("INSERT INTO runs(run_id,started_at,finished_at,status,kind) VALUES(1,?,?,'ok','tick')",
+                       (COLLECTED - 10, COLLECTED))
+            for ident, (at, text) in enumerate(posts, 1):
+                db.execute("INSERT INTO messages(message_id,project_id,sender_name,posted_at_ts,first_seen,body_text,"
+                           "body_state,content_hash) VALUES(?,11,'合成 看護師',?,?,?,'full',?)",
+                           (ident, at, at, text, f"{ident:064x}"))
+                store.artifact_add_tx("extract_v1", json.dumps({"patient_context": extract_context(text)}), project_id=11,
+                                      message_id=ident, meta={"hash": f"{ident:064x}", VERSION_KEY: CURRENT_VERSION})
+        return ledger.publish_snapshot(str(root / "ledger.db"), str(snapshots))
+
+
+@pytest.fixture
+def mcs(desk, tmp_path, monkeypatch):
+    """台帳とMCSの公開データの両方を読む画面。取得の記録は合成のフォルダーだけに置く。"""
+    root = tmp_path / "mcs"
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+
+    def open_screen(*posts):
+        return SimpleNamespace(snapshot=publish(root, *posts), allowed={11}, homecare=tmp_path / "homecare.db",
+                               homecare_registry=REGISTRY)
+    return open_screen
+
+
+def brief(w, screen):
+    """訪問前の1枚のMCS側。節の名前から中身を引く。"""
+    answer = local_chat_homecare.answer(screen, "GET", "sheet-brief", f"patient={w.pid}&project=11")
+    return {section["key"]: section for section in answer["data"]["sections"]}
+
+
+def test_receipt_comparison_supply_sheet_calls_and_record(desk, mcs, monkeypatch):
+    w = desk
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime.fromisoformat("2026-12-17T09:30:00+09:00"))
+    # 受領 → 前回との比較
+    receipt = w.post("pharmacy/receipt.record", values={"patient_id": w.pid, "channel": "fax",
+                                                        "received_at": DAY + "T08:00"})
+    rx = w.post("pharmacy/prescription.create", values={
+        "patient_id": w.pid, "issued_on": DAY, "institution": "合成 医院", "prescription_kind": "regular",
+        "lines": [line("合成薬A錠5mg", days=14, started_on=DAY),
+                  line("合成薬E錠", 2, days=7, started_on=DAY, drug_code="690000005")], "prep_groups": [], "mixes": []})
+    w.post("pharmacy/receipt.link", id=receipt["receipt_id"], expected_version=receipt["version"],
+           prescription=rx["prescription_id"])
+    rx, = w.read("pharmacy/prescriptions", patient=w.pid, id=rx["prescription_id"])["items"]
+    review = w.read("pharmacy/prescription-copy", patient=w.pid, id=rx["prescription_id"], format="diff")
+    assert review["previous"]["issued_on"] == "2026-11-26"
+
+    # 見込みと残薬: 事務が数えた残りは確認待ち、薬剤師が確かめて補正するまで見込み日は動かない
+    first, record = record_visit(w)
+    count = {"patient_id": w.pid, "visit_id": first["visit_id"], "basis_prescription_id": rx["prescription_id"],
+             "remaining_days": 3, "includes_visit_day": True, "covers": "previous"}
+
+    def supply():
+        answer = w.read("pharmacy/expected-next", patient_id=w.pid)
+        source, = answer["correctable"]
+        return answer["expected"], source
+
+    counted = w.post("pharmacy/supply-observation.save", values=count, expected_version=0,
+                     expected_basis_version=rx["version"])
+    expected, source = supply()
+    assert source["waiting"]["remaining_days"] == 3 and "observed" not in source
+    w.post("pharmacy/supply-observation.save", actor=w.pharmacist, values=count, confirm=True,
+           expected_version=counted["version"], expected_basis_version=rx["version"])
+    expected, source = supply()
+    observed = source["observed"]
+    assert observed["dates"] == {"next": "2026-12-27", "runout": "2026-12-20"}  # 計算の日付に残りの3日を足す
+    assert (expected["expected"], expected["first_runout"]["date"]) == ("2026-12-24", "2026-12-17")
+    w.post("pharmacy/supply.adjust", actor=w.pharmacist, patient=w.pid, kind="next", date=observed["dates"]["next"],
+           reason="合成の残薬", basis_prescription=rx["prescription_id"], expected_basis_version=rx["version"],
+           observation=observed["observation_id"], expected_observation_version=observed["version"])
+
+    # 次の訪問の前の1枚
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: NEXT)
+    planned = w.post("visit.create", values={"patient_id": w.pid, "staff_id": w.pharmacist, "visit_date": NEXT,
+                                             "start_time": "14:00", "kind": "pharmacy.home_visit"})
+    sheet = w.read("pharmacy/previsit-sheet", patient=w.pid)["sheet"]
+    assert [row["issued_on"] for row in sheet["prescription_diff"]["evidence"]] == [DAY, "2026-11-26"]
+    assert any(text.startswith("追加 合成薬E錠") for text in sheet["prescription_diff"]["items"])
+    # 1枚の応答は計算の日付を持ち、画面は薬剤師が直した日付を重ねて出す。
+    expected, _source = supply()
+    assert sheet["expected_next"] == expected["human_adjustment"]["calculated"] == "2026-12-24"
+    assert expected["expected"] == "2026-12-27"
+    assert sheet["carryover"]["evidence"][0]["record_id"] == record["record_id"]
+    assert [item["text"] for item in sheet["carryover"]["items"]] == ["合成の朝食時の確認"]
+    screen = mcs((at("2026-12-09T09:00"), "病名: 合成の前の記録"), (at("2026-12-15T09:00"), "病名: 合成の新しい記録"))
+    changes = brief(w, screen)["changes"]
+    assert [item["message_id"] for item in changes["items"]] == [2] and "合成の新しい記録" in changes["items"][0]["text"]
+
+    # 電話: 不通 → 折返し待ち → 回答
+    def call(minute, *, after=None, **values):
+        subject = {"purpose": "core.previsit"} if after is None else {}
+        return w.post("contact.record", patient=w.pid, **({} if after is None else {"after": after["contact_id"]}),
+                      values={**subject, "recipient_kind": "patient", "recipient_id": w.pid, "channel": "phone",
+                              "contacted_at": f"{NEXT}T{minute}", "visit_id": planned["visit_id"], **values})
+
+    def waiting():
+        return [(row["contact_id"], row["result"], row["next_staff_id"]) for row in w.read("contact-followups")["items"]]
+
+    def visit():
+        return w.read("visits", patient=w.pid, on=NEXT)["items"][0]
+
+    absent = call("09:00", direction="out", result="absent", next_staff_id=w.clerk)
+    assert waiting() == [(absent["contact_id"], "absent", w.clerk)]
+    missed = call("09:10", after=absent, direction="missed", result="callback", next_staff_id=w.pharmacist)
+    assert waiting() == [(missed["contact_id"], "callback", w.pharmacist)]
+    answered = call("09:20", after=missed, direction="out", result="replied", decision="confirmed")
+    assert not waiting()
+    thread, = w.read("patient-contacts", patient=w.pid)["items"]
+    assert [(row["contact_id"], row["result"]) for row in reversed(thread["rows"])] == [
+        (absent["contact_id"], "absent"), (missed["contact_id"], "callback"), (answered["contact_id"], "replied")]
+    # 電話したこと・回答があったことは、訪問と記録を終えたことにしない。
+    assert (visit()["status"], visit()["version"]) == ("planned", planned["version"])
+    records = w.read("pharmacy/visit-records", patient_id=w.pid)["records"]
+    assert [row["visit_id"] for row in records] == [first["visit_id"]]
+
+    # 記録
+    done = w.post("visit.update", id=planned["visit_id"], expected_version=planned["version"], actor=w.pharmacist,
+                  values={"status": "done", "outcome": "合成の確認"})
+    draft = w.post("pharmacy/visit-record.create", choices={}, expected_visit_version=done["version"],
+                   values={"patient_id": w.pid, "visit_id": done["visit_id"], "patient_specific": "合成の次回の確認"})
+    latest = w.post("pharmacy/visit-record.confirm", id=draft["record_id"], actor=w.pharmacist,
+                    expected_version=draft["version"], expected_visit_version=done["version"])
+    carryover = w.read("pharmacy/previsit-sheet", patient=w.pid)["sheet"]["carryover"]
+    assert carryover["evidence"][0]["record_id"] == latest["record_id"]
+    assert [item["text"] for item in carryover["items"]] == ["合成の次回の確認"]
+
+
+def test_a_day_without_posts_and_a_day_the_collection_stopped_are_told_apart(desk, mcs):
+    """1枚の「変化」はどちらの日も空で、取得が止まっていることは同じ画面へ別に届く。"""
+    w = desk
+    record_visit(w)
+    screen = mcs()
+
+    def day(status, collection, finished):
+        health = Path(mcs_util.HOME) / "data" / "health.json"
+        health.write_text(json.dumps({"run_status": status, "collection": collection, "at": finished}), encoding="utf-8")
+        os.utime(health, (finished, finished))
+        probe = mcs_local_chat.response(str(screen.snapshot), {11}, "generation", "")
+        return brief(w, screen)["changes"], probe["generation_id"], probe["pipeline"]
+
+    quiet, generation, running = day("ok", "ok", COLLECTED + 600)
+    stopped_changes, same_generation, stopped = day("session_expired", "incomplete", COLLECTED + 1200)
+    assert quiet["items"] == [] and quiet == stopped_changes and generation == same_generation
+    assert (running["collection_state"], stopped["collection_state"]) == ("ok", "failed")
+    # 止まった日は、最後に取得できた時刻が進まない。
+    assert running["collected_at"] == stopped["collected_at"] == COLLECTED
