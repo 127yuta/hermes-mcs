@@ -239,6 +239,10 @@ def test_work_items_list_drops_out_of_scope_rows(world):
     assert {row["patient_id"] for row in office} == {inside, outside}
     assert _read(db, "pharmacy/work-items", {}, {13})["items"] == []
     ordered = {"through": TODAY, "order": "due"}
+    db.execute("UPDATE visits SET status='done'")
+    db.commit()
+    missing = _read(db, "pharmacy/work-items", {**ordered, "unrecorded": "1"}, {11})["unrecorded"]["items"]
+    assert [row["patient_id"] for row in missing] == [inside]
     board = _read(db, "pharmacy/work-items", ordered, {11})
     assert {row["patient_id"] for row in board["items"]} == {inside} and board["totals"]["count"] == 1
     assert _read(db, "pharmacy/work-items", {**ordered, "scope": f"person:{outside}"}, {11})["totals"]["count"] == 0

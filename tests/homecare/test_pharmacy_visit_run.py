@@ -204,11 +204,37 @@ def test_board_lists_what_was_finished_on_one_day_in_japan(desk):
     {"order": "due"}, {"overdue": "1"}, {"through": "2026-11-24", "order": "newest"},
     {"through": "2026-11-24", "overdue": "0"}, {"through": "2026-11-24", "order": "due", "before": "3"},
     {"through": "2026-11-24", "completed_on": "2026-11-24"}, {"completed_on": "2026-11-31"},
+    {"unrecorded": "1"}, {"through": "2026-11-24", "unrecorded": "0"}, {"completed_on": "2026-11-24", "unrecorded": "1"},
     {"completed_on": "2026-11-24", "order": "due"}, {"completed_on": "2026-11-24", "before": "3"},
 ])
 def test_board_refuses_mixed_or_unknown_filters(desk, params):
     with pytest.raises(ValueError, match="^bad_request$"):
         board(desk, **params)
+
+
+def test_finished_visits_without_confirmed_records_are_derived_not_stored(desk):
+    w = desk
+    plain, tracked, online, later = (start(w, kind)["visit"]["visit_id"] for kind in
+                                     ("home_visit", "emergency_visit", "online", "home_visit"))
+    episode = w.write("episode.create", {"values": {"visit_id": tracked}})
+    w.item(episode, "report")
+    w.db.execute("UPDATE visits SET status='done'")
+    w.db.execute("UPDATE visits SET visit_date='2026-11-25' WHERE visit_id=?", (later,))
+    w.db.execute("INSERT INTO pharmacy_visit_records(visit_id,patient_id,status,created_at,updated_at,confirmed_by,confirmed_at) "
+                 "VALUES (?,?,'confirmed',1,1,?,1)", (plain, w.patient, w.pharmacist))
+    w.db.commit()
+
+    def derived(**params):
+        rows = board(w, through="2026-11-24", unrecorded="1", **params)["unrecorded"]
+        assert rows["more"] is False
+        return {row["visit_id"]: row["missing"] for row in rows["items"]}
+
+    before = "\n".join(w.db.iterdump())
+    assert derived() == {plain: ["report"], tracked: ["drug_history"]}, "作業がある工程は作業の行だけに出す"
+    assert derived(assignee=str(w.pharmacist)) == derived() and derived(assignee="none") == {}
+    assert "\n".join(w.db.iterdump()) == before, "読むだけで作業を作らない"
+    assert "unrecorded" not in board(w, through="2026-11-24")
+    assert online not in derived()
 
 
 def test_board_query_accepts_every_filter_at_once():

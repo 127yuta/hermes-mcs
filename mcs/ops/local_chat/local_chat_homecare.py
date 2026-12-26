@@ -1107,7 +1107,7 @@ _READ_FIELDS = {
     }),
     "pharmacy/work-items": frozenset({
         "patient", "id", "on", "episode", "status", "assignee", "before", "offset",
-        "through", "scope", "actor", "order", "overdue", "completed_on",
+        "through", "scope", "actor", "order", "overdue", "completed_on", "unrecorded",
     }),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),

@@ -451,18 +451,32 @@ async function outstandingWork(results, through, staff, current, reload) {
   results.tabIndex = -1;
   results.replaceChildren(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
   try {
-    const data = await page(0);
+    const data = await visitWorkPage({...params, unrecorded: 1}, 0);
     if (!current()) return;
+    const missing = unrecordedVisits(data.unrecorded, {date: through, staff, task: "work", method: ""});
     if (!data.items.length) {
-      results.replaceChildren(el("p", "該当する未完了の訪問業務はありません。", "hc-quiet", {role: "status"}));
+      results.replaceChildren(el("p", "該当する未完了の訪問業務はありません。", "hc-quiet", {role: "status"}), ...missing);
       return;
     }
     const list = el("ol", null, "care-records");
     results.replaceChildren(list, historyPages(list, data, row => visitWorkRow(row, current, refresh),
-      page, "さらに表示", current, reload));
+      page, "さらに表示", current, reload), ...missing);
   } catch (error) {
     if (current()) results.replaceChildren(readProblem("訪問業務を取得できませんでした。", error, reload));
   }
+}
+
+// Read from the records themselves, with no work item behind them: what the board has not seen confirmed, not what was left undone.
+function unrecordedVisits({items, more}, origin) {
+  if (items.some(row => !scopeAllowsPatient(row.patient_id))) throw new Error();
+  if (!items.length) return [];
+  const names = {drug_history: "薬歴", report: "報告書"};
+  return [el("h4", "確定した薬歴・報告書を確認できない訪問"),
+    ...(more ? [el("p", "新しい順に" + items.length + "件を表示中。ほかにもあります。", "visit-caution")] : []),
+    el("ol", null, "care-records", items.map(row => el("li", null, "outstanding-visit",
+      el("small", visitWhen(row) + "　" + kindLabel(row.kind) + "　" + (row.staff_name || "担当未定")),
+      el("button", visitIdentity(row), "text-button", {type: "button", onclick: () => openVisitTasks(row, origin)}),
+      el("span", row.missing.map(kind => names[kind]).join("・") + " 確定の記録なし"))))];
 }
 
 function visitWorkRow(row, current, reload) {

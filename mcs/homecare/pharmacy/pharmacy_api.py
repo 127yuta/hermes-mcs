@@ -771,9 +771,9 @@ def _read_work_items(db, params, ctx):
     assignee = params.get("assignee")
     # The board reads either the unfinished work up to a day or what was finished on one, never a mix.
     board = {"through", "completed_on"} & params.keys()
-    if len(board) > 1 or "through" not in board and {"order", "overdue"} & params.keys():
+    if len(board) > 1 or "through" not in board and {"order", "overdue", "unrecorded"} & params.keys():
         raise ValueError("bad_request")
-    if params.get("order", "due") != "due" or params.get("overdue", "1") != "1":
+    if params.get("order", "due") != "due" or any(params.get(key, "1") != "1" for key in ("overdue", "unrecorded")):
         raise ValueError("bad_request")
     for key in board:
         if not calendar_date(params[key]):
@@ -799,6 +799,9 @@ def _read_work_items(db, params, ctx):
     result = page(fetch, params, size=episodes.PAGE_SIZE)
     if "through" in params:
         result["history_revision"] = homecare_scope.ledger_version(db)
+    if "unrecorded" in params:
+        result["unrecorded"] = pharmacy_visit_marks.unrecorded(
+            db, through=params["through"], patient_ids=inside, assignee="none" if assignee == "none" else _optional_id(assignee))
     if "order" in params:
         result["totals"] = episodes.work_totals(db, through=params["through"], patient_ids=inside)
     elif "offset" not in params and "completed_on" not in params:
