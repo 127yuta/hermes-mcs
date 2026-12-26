@@ -119,7 +119,15 @@ CORE_SCHEMA = {
     "core.documents.collect_adaptations": {
         "label": "文書の表し方の候補を集める", "type": "bool", "default": False,
         "description": "確定した文書の文体・書式の直し方から、表し方の候補を管理者が集められるようにします。"
-                       "候補は承認しても文書の作り方に反映しません。対応する文書はまだありません。",
+                       "対応する文書はまだありません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.documents.apply_adaptations": {
+        "label": "承認した表し方を文書に使う", "type": "bool", "default": False,
+        "description": "管理者が適用した表し方で、文書の下書きを作ります。切ると、次に作る下書きから標準の表し方に戻ります。"
+                       "適用した表し方で作った確定前の下書きは、作り直すまで確定できません。確定した文書は変わりません。"
+                       "対応する文書はまだありません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },

@@ -438,7 +438,8 @@ async function checkDocumentAdaptations() {
   const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
   const open = {proposal_id: 7, version: 2, status: "proposed", patient_count: 3, evidence_count: 4, expires_at: 1790000000,
     scope_label: "合成 職員", document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体"};
-  let page = {available: true, collecting: true, items: [open, {...open, proposal_id: 8, status: "approved"}]};
+  let page = {available: true, collecting: true, applying: false, rules: [],
+    items: [open, {...open, proposal_id: 8, status: "approved", applicable: true, conflict: false, rule_version: 0}]};
   const asked = [], posts = [], reviews = [], notices = [], focused = document.activeElement;
   const names = box => box.querySelectorAll("button").map(node => node.textContent);
   try {
@@ -449,6 +450,8 @@ async function checkDocumentAdaptations() {
     sandbox.hcPost = async (op, body) => {
       posts.push(JSON.parse(JSON.stringify({op, body})));
       return op.endsWith("collect") ? {created: 0} :
+        /\.(apply|stop|rollback)$/.test(op) ?
+          {record: {rule_id: 30, rule_version: body.expected_version + 1, applied: !op.endsWith("stop")}} :
         {record: {proposal_id: body.id, status: op.endsWith("approve") ? "approved" : "dismissed", version: 3}};
     };
     // The settings screen builds the card, and so starts its first read, before the card joins the page.
@@ -467,11 +470,11 @@ async function checkDocumentAdaptations() {
     const press = async name => {document.activeElement = document.body; button(box, name).onclick(); await settle();};
     assert.deepEqual(asked, [["hc/document-adaptations", 1]]);
     assert.match(content(box), /文末: 敬体[\s\S]*標準は常体　患者3人・修正4件/);
-    assert.deepEqual(names(box), ["承認する", "見送る", "候補を集める"], "a decided proposal has no operation");
+    assert.deepEqual(names(box), ["承認する", "見送る", "候補を集める"], "an approved proposal cannot be applied while applying is off");
     await press("承認する");
     assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "document-adaptation.approve", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
-    assert.match(reviews[0].description, /文書の作り方はまだ変わりません/);
+    assert.match(reviews[0].description, /続けて「適用する」を押します/);
     await press("見送る");
     assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "document-adaptation.dismiss", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
@@ -481,17 +484,44 @@ async function checkDocumentAdaptations() {
     assert.equal(notices.at(-1), "新しい候補はありません。");
     assert.equal(reviews.length, 2, "collecting asks for no confirmation");
 
+    // Applying is a separate operation, and a rule in effect can be stopped or replaced by its earlier value.
+    const rule = {rule_id: 20, rule_version: 3, expires_at: 1790000000, state: "applied", scope_label: "合成 職員",
+      document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体", earlier_label: "合成の書き方"};
+    page = {...page, applying: true, rules: [rule, {...rule, rule_id: 21, state: "conflict", earlier_label: null},
+      {...rule, rule_id: 22, state: "stopped", value_label: null, expires_at: null, earlier_label: null},
+      {...rule, rule_id: 23, state: "unavailable", label: "今は使えない表し方", value_label: null, default_label: null,
+        earlier_label: null}],
+      items: [page.items[1], {...page.items[1], proposal_id: 9, applicable: false, conflict: true}]};
+    const ruled = run("documentAdaptationsCard")(() => true, true);
+    run("el")("div").append(ruled);
+    await settle();
+    assert.deepEqual(names(ruled), ["停止する", "前の版へ戻す", "停止する", "停止する", "適用する", "候補を集める"]);
+    assert.match(content(ruled), /適用中[\s\S]*ほかの範囲と値が違うため[\s\S]*標準（常体）[\s\S]*今は使えない表し方: 今は使えない値[\s\S]*不要なら停止してください[\s\S]*同じ範囲に、違う値の承認があります/);
+    button(ruled, "適用する").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.apply", body: {id: 8, expected_version: 0, reason: "合成の理由"}});
+    button(ruled, "停止する").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.stop", body: {id: 20, expected_version: 3, reason: "合成の理由"}});
+    assert.match(reviews.at(-1).description, /確定した文書は変わりません/);
+    button(ruled, "前の版へ戻す").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.rollback", body: {id: 20, expected_version: 3, reason: "合成の理由"}});
+    page = {...page, applying: false};
+    const paused = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.deepEqual(names(paused), ["停止する", "停止する", "停止する", "候補を集める"], "only stopping stays while applying is off");
+    assert.match(content(paused), /いまは標準の表し方で作っています/);
+    page = {...page, applying: true};
+
     home.resident = false;
     const reader = run("documentAdaptationsCard")(() => true, true);
     await settle();
     assert.deepEqual(names(reader), [], "a launch without a sign-in only reads");
     home.resident = true;
-    page = {available: true, collecting: false, items: []};
+    page = {available: true, collecting: false, applying: false, rules: [], items: []};
     const off = run("documentAdaptationsCard")(() => true, true);
     await settle();
     assert.match(content(off), /候補はありません[\s\S]*有効にします/);
     assert.deepEqual(names(off), []);
-    page = {available: false, collecting: false, items: []};
+    page = {available: false, collecting: false, applying: false, rules: [], items: []};
     const none = run("documentAdaptationsCard")(() => true, true);
     await settle();
     assert.equal(none.hidden, true);

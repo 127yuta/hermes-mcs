@@ -8,7 +8,9 @@ begin が台帳を読んで根拠を固定し、transaction の外で職種の�
 import sqlite3
 import time
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
+import homecare_adaptation_rules as adaptation_rules
 import homecare_document_checks as checks
 import homecare_document_context as context
 import homecare_document_feedback as feedback
@@ -45,9 +47,13 @@ class Drafter:
 
 
 class Reading:
-    """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定し、人の選択を choice で読む。"""
+    """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定し、人の選択を choice で読む。
 
-    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None, binding=None):
+    style は承認して適用した表し方（許可リストの key → 型付きの値。書込み不可）で、標準のままの key は無い。
+    作り手が変えてよいのは rule の値の言い回しと書式だけで、必須・検査・提供先・資格・確定の条件はここから変えられない。"""
+
+    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None, binding=None,
+                 style=None):
         self.request = request
         self.patient_id, self.kind, self.version = request.patient_id, request.kind, request.version
         self.visit_id, self.period, self.recipient = request.visit_id, request.period, request.recipient
@@ -57,6 +63,7 @@ class Reading:
         self.texts = {}
         self.choices = {}
         self.unused = set()
+        self.style = MappingProxyType(dict(style or {}))
         self._values, self._binding = values or {}, binding
         self._db, self._sources, self._allowed, self._now = db, sources, allowed, now
 
@@ -153,8 +160,9 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
                                        ttl=timeout, today=today)
         items = documents.allowed_items(schema, request.recipient)
+        style = adaptation_rules.resolve(db, registry, row["kind"], actor, now=now)
         reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
-                          values=documents.draft_values(row), binding=row["binding_json"])
+                          values=documents.draft_values(row), binding=row["binding_json"], style=style.values)
         materials = drafter.collect(db, reading)
         if check is not None:
             check(materials)
@@ -172,7 +180,8 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         db.execute("INSERT INTO document_sessions(session_id,document_id,actor_staff_id,state,binding_json,opened_at,"
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
                    (session.session_id, document_id, actor,
-                    documents.dump_binding(session, reading.evidence, reading.choices, reading.unused),
+                    documents.dump_binding(session, reading.evidence, reading.choices, reading.unused,
+                                           style=style.stored()),
                     session.opened_at, session.expires_at))
         if on_start is not None:
             on_start(session.session_id)
@@ -232,7 +241,8 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_
         choices = documents.binding_choices(held["binding_json"])
         closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
         binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now,
-                                                choices=choices, unused=documents.binding_unused(held["binding_json"]))
+                                                choices=choices, unused=documents.binding_unused(held["binding_json"]),
+                                                style=documents.binding_style(held["binding_json"]))
     except ContractError as problem:  # B01 の符号と、書く前に分かる document_too_large
         failed = problem.code in ("invalid_generation", "session_expired", "document_too_large")
         return row, {}, type(problem)(problem.code), "failed" if failed else "stale"

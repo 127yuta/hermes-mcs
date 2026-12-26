@@ -373,6 +373,26 @@ async function checkEditorDrawsTheForm() {
   });
 }
 
+// The head names the approved ways of writing a draft was made with (#1114), and a draft whose rule no longer applies
+// says so without marking an item.
+async function checkEditorShowsTheWaysOfWriting() {
+  await withEditor(async h => {
+    h.answers = [synthetic()];
+    const plain = await open(h);
+    assert.doesNotMatch(content(plain.querySelector(".document-head")), /表し方/);
+    plain.remove();
+    h.answers = [synthetic({problems: ["adaptation_changed"], adaptations: [
+      {label: "文末", value_label: "敬体", conflict: false, versions: [1, 3]},
+      {label: "行の数", value_label: "1", conflict: true, versions: []}]})];
+    const box = await open(h);
+    assert.match(content(box.querySelector(".document-head")),
+      /表し方[\s\S]*文末は敬体（規則の版 1・3）、行の数は標準の1（適用中の値が食い違うため）/);
+    assert.match(content(box.querySelector(".document-notice")), /使った表し方が、今は使われていません。「下書きを作り直す」/);
+    assert.equal(find(box, node => node["aria-invalid"] === "true"), null, "a document-wide problem marks no item");
+    box.remove();
+  });
+}
+
 // An item that needs a qualification is read, not typed, by staff without it, and says who writes it; staff with the
 // qualification, or a screen that has not read the staff list, get the input.
 async function checkReportSuggestion() {
@@ -3902,6 +3922,7 @@ module.exports = [
   whenPharmacy(each(checkPharmacyPaperUnchanged)),
   each(checkPrintSheetLifetime),
   each(checkEditorDrawsTheForm),
+  each(checkEditorShowsTheWaysOfWriting),
   whenPharmacy(each(checkReportSuggestion)),
   whenPharmacy(each(checkReportSuggestionRetryAndBatch)),
   whenPharmacy(each(checkReportSuggestionNonBlockingCancelAndStates)),
