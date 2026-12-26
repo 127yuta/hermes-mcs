@@ -1214,6 +1214,33 @@ async function checkEditorCorrectsAndWithdraws() {
   });
 }
 
+// Confirming, withdrawing and correcting appear only for a change the server's table lists. Without tables (an older
+// server) all of them stay; leaving a correction is not a change of the table and always stays.
+async function checkEditorFollowsTheStateTable() {
+  await withEditor(async h => {
+    const offered = async (transitions, status) => {
+      sandbox.savedTable = transitions;
+      run("hc.meta.transitions = savedTable");
+      h.answers = [synthetic({status, confirmed_version: status === "draft" ? 0 : 1})];
+      const box = await open(h);
+      const names = ["確定する", "取り下げる", "訂正する", "訂正をやめる"].filter(name => button(box, name));
+      box.remove();
+      return names;
+    };
+    const states = ["draft", "confirmed", "correcting"];
+    const usual = [["確定する", "取り下げる"], ["訂正する"], ["確定する", "訂正をやめる"]];
+    const table = {draft: ["confirmed", "discarded"], confirmed: ["correcting"], correcting: ["confirmed"], discarded: []};
+    const none = {draft: [], confirmed: [], correcting: [], discarded: []};
+    for (const [transitions, expected] of [[undefined, usual], [{"core.document": table}, usual],
+      [{"core.document": none}, [[], [], ["訂正をやめる"]]]]) {
+      for (const [index, status] of states.entries()) {
+        assert.deepEqual(await offered(transitions, status), expected[index], `${status} ${JSON.stringify(transitions)}`);
+      }
+    }
+    delete sandbox.savedTable;
+  });
+}
+
 // A session with permission to edit a draft can still be unable to confirm or cancel a correction.
 async function checkDocumentLaunchLevels() {
   await withEditor(async h => {
@@ -2313,6 +2340,121 @@ async function checkDocumentMakersFollowTheOpener() {
     delete sandbox.openSynthetic;
   });
 }
+// Starts from a period: the list shows only that period's documents, and the opener receives the period untouched (the
+// server alone judges it). A kind is offered only where it is about what the screen starts from.
+const JUNE = ["2026-06-01", "2026-06-30"];
+async function checkPeriodDocumentsStartFromTheirPeriod() {
+  await withList(async h => {
+    const opened = [];
+    sandbox.openSynthetic = options => {
+      opened.push(JSON.parse(JSON.stringify(options)));
+      return run("el")("button", "合成で作る", "", {type: "button", onclick: () => options.done(14)});
+    };
+    run(`documentKinds["${KIND}"] = {open: openSynthetic}`);
+    run(`hc.meta.open_documents = ["${KIND}"]`);
+    const make = "＋ 合成の記録書を作る", backwards = ["2026-06-30", "2026-06-01"];
+    const offered = async options => {
+      const box = await list(options), shown = Boolean(button(box, make));
+      box.remove();
+      return shown;
+    };
+    const starts = [{}, {visitId: 40}, {period: JUNE}, {visitId: 40, period: JUNE}];
+    for (const [subjects, expected] of [[null, [true, true, true, true]], [["patient"], [true, false, false, false]],
+      [["encounter"], [true, true, false, false]], [["patient", "period"], [true, false, true, false]],
+      [["encounter", "period"], [true, true, true, true]]]) {
+      sandbox.savedSubjects = subjects && {[KIND]: subjects};
+      run("hc.meta.document_subjects = savedSubjects");
+      const shown = [];
+      for (const options of starts) shown.push(await offered(options));
+      assert.deepEqual(shown, expected, JSON.stringify(subjects));
+    }
+    sandbox.savedSubjects = {[KIND]: ["patient", "period"]};
+    run("hc.meta.document_subjects = savedSubjects");
+    h.rows = [summary({document_id: 14, visit_id: null, period: JUNE}), summary({document_id: 15, visit_id: null,
+      period: ["2026-07-01", "2026-07-31"]}), summary({document_id: 16, visit_id: null}), summary()];
+    const box = await list({period: JUNE});
+    assert.deepEqual(rows(box).map(row => row.dataset.documentId), ["14"]);
+    assert.match(content(rows(box)[0]), /対象期間　.+〜.+/);
+    assert.doesNotMatch(content(rows(box)[0]), /訪問番号/);
+    button(box, make).onclick();
+    assert.deepEqual(opened.pop(), {patientId: 3, visitId: null, period: JUNE});
+    button(box, "合成で作る").onclick();
+    await settle();
+    assert.equal(button(rows(box)[0], "閉じる").getAttribute("aria-expanded"), "true", "the new document opens");
+    box.remove();
+    const odd = await list({period: backwards});
+    assert.match(content(odd), /この期間の文書はまだありません。/);
+    button(odd, make).onclick();
+    assert.deepEqual(opened.pop().period, backwards, "the screen does not judge the period");
+    odd.remove();
+    const all = await list();
+    assert.equal(rows(all).length, 4);
+    button(all, make).onclick();
+    assert.deepEqual(opened.pop(), {patientId: 3, visitId: null}, "a start without a period passes none");
+    all.remove();
+    delete sandbox.openSynthetic;
+    delete sandbox.savedSubjects;
+  });
+}
+
+// The period lives only in the list that was started with it. An answer that arrives after the patient, the operator or
+// the range changed draws nothing. The next list is made here by the test without a period, so this only shows that the
+// list itself keeps none: no screen holds a chosen period yet, and the one that will must be tested from its own entry.
+async function checkPeriodStartLeavesNothingBehind() {
+  await withList(async h => {
+    const opened = [];
+    sandbox.openSynthetic = options => {
+      opened.push(JSON.parse(JSON.stringify(options)));
+      return run("el")("p", "合成の前の候補");
+    };
+    run(`documentKinds["${KIND}"] = {open: openSynthetic}`);
+    run(`hc.meta.open_documents = ["${KIND}"]`);
+    h.rows = [summary({visit_id: null, period: JUNE}), summary({document_id: 13, visit_id: null})];
+    for (const change of ["hc.patient = 4", "hc.actor = 2", "hc.scope = 'mine'", "null"]) {
+      let release;
+      h.pending = new Promise(resolve => {release = resolve;});
+      const box = await list({period: JUNE});
+      button(box, "＋ 合成の記録書を作る").onclick();
+      assert.match(content(box), /合成の前の候補/);
+      run(change);
+      if (change === "null") box.remove();  // the page was read again
+      release();
+      h.pending = null;
+      await settle();
+      assert.equal(rows(box).length, 0, change);
+      box.remove();
+      run("hc.patient = 3; hc.scope = 'all'");
+      const next = await list();
+      assert.deepEqual(rows(next).map(row => row.dataset.documentId), ["12", "13"], change);
+      assert.doesNotMatch(content(next), /合成の前の候補/);
+      button(next, "＋ 合成の記録書を作る").onclick();
+      assert.deepEqual(opened.at(-1), {patientId: 3, visitId: null}, change);
+      next.remove();
+      run("hc.actor = 1");
+    }
+    delete sandbox.openSynthetic;
+  });
+}
+
+// A period document and one tied to neither a visit nor a period use the same editor and paper as a visit's document.
+async function checkDocumentsWithoutAVisitUseTheSharedEditorAndPaper() {
+  await withEditor(async h => {
+    for (const [period, facts] of [[JUNE, /期間[\s\S]*2026-06-01 〜 2026-06-30/], [null, null]]) {
+      const record = synthetic({visit_id: null, period, evidence: {visit_day: [["core.visit", 40], ["core.visit", 41]]}});
+      h.answers = [record];
+      const box = await open(h), head = find(box, node => node.className === "document-head");
+      if (facts) assert.match(content(head), facts); else assert.doesNotMatch(content(head), /期間/);
+      assert.doesNotMatch(content(head), /訪問番号/);
+      assert.match(content(find(box, node => node.className === "document-materials")), /記録 40[\s\S]*記録 41/);
+      assert.ok(named(box, "observed") && button(box, "変更を保存") && button(box, "確定する"));
+      box.remove();
+      const paper = run("documentPaper")({...record, status: "confirmed", confirmed_version: 1});
+      assert.match(content(paper), /合成の記録書[\s\S]*合成 花子　文書 12・確定 第1版/);
+      assert.match(content(paper), /合成の所見/);
+    }
+  });
+}
+
 // A cited visit record or prescription of the visit report opens that very row in the register, as a search hit does.
 function checkVisitReportOpensTheCitedRow() {
   const saved = sandbox.setScreen, moves = [];
@@ -3777,6 +3919,7 @@ module.exports = [
   each(checkEditorConfirms),
   each(checkEditorProtectsInputBeforeReadBack),
   each(checkEditorCorrectsAndWithdraws),
+  each(checkEditorFollowsTheStateTable),
   each(checkDocumentLaunchLevels),
   whenPharmacy(each(checkReportConfirmationNeedsPharmacist)),
   whenPharmacy(each(checkCarePlanReferencesAndPreview)),
@@ -3791,6 +3934,9 @@ module.exports = [
   each(checkDocumentListLeavesCoveredPrinting),
   each(checkDocumentListDropsLateAnswers),
   each(checkDocumentMakersFollowTheOpener),
+  each(checkPeriodDocumentsStartFromTheirPeriod),
+  each(checkPeriodStartLeavesNothingBehind),
+  each(checkDocumentsWithoutAVisitUseTheSharedEditorAndPaper),
   each(checkDocumentListFollowsTheEditor),
   each(checkDocumentListGuardsPendingConfirmation),
   each(checkDocumentListIgnoresDetachedAnswerOutsideScope),
