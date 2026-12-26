@@ -163,10 +163,9 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
             vid = row["visit_id"]
             reason = _refusal(registry, row, item, members[row["patient_id"]], draft=draft, eligible=eligible,
                               qualified=qualified, weekday=weekday, workdays=workdays, protected=protected)
-            # Setting out or arriving leaves the visit's own version unchanged.
+            # Setting out or arriving leaves the visit's own version unchanged. Nothing else recorded there matters here.
             record = progress.get(vid)
-            revisions.append((vid, row["version"], item["version"], reason,
-                              (record["phase"], record["version"]) if record else None))
+            revisions.append((vid, row["version"], item["version"], reason, record["phase"] if record else "planned"))
             if reason:
                 excluded.append(_excluded(row, item["key"], reason))
                 continue

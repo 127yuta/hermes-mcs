@@ -15,6 +15,8 @@ from mcs_util import positive
 
 _FIELDS = candidates.FIELDS | {"patient_ids", "unassigned_ids", "urgent_patient_id", "urgent_minutes",
                                 "substitute_for", "suggested_from", "from_visit", "flexible", "options", "activities"}
+# The place is known and reachable; only the day's times leave no room for the visit.
+_NO_ROOM = {"window", "return_limit", "previous_stop"}
 
 
 def _ids(body, field):
@@ -216,11 +218,10 @@ def _changes(data, result):
 def _review(data, controls, result, body):
     changes, operations = _changes(data, result)
     requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
-    # Only a visit the calculation could not fit: one refused before it (no place, absent) still has something to fix.
-    planned = {vid for job in data["jobs"] for vid in job["visit_ids"]}
     for row in result["excluded"]:
         # Its booked time stays reserved in the plan, and someone may be on the way there: nothing to fix first.
-        if row["visit_id"] in data["protected"] & planned:
+        # Any other reason (no place, no road, absent, held) keeps its own name and still stops the plan.
+        if row["visit_id"] in data["protected"] and row["reason"] in _NO_ROOM:
             row.update(reason="in_progress", conflict=None)
     blocked = result["break_unavailable"] or any(
         row["visit_id"] in requested

@@ -1042,6 +1042,18 @@ class SuggestionTest(VisitMapCase):
             self.assertEqual([(x["visit_id"], x["reason"]) for x in row["excluded"]], [(vid, "missing")])
             self.assertFalse(row["can_apply"])
 
+    def test_a_visit_on_the_way_without_a_road_still_stops_the_plan(self):
+        self.save(self.b, NORTH)
+        vid = self.visit(self.a, "09:15", minutes=20)
+        self.progress(vid, "departed")
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 45}
+        for point, reason in (([135.1, 34.1], "unconnected"), (BRANCH, "unreachable")):
+            with self.subTest(reason=reason):
+                self.save(self.a, point)
+                plan = self.preview(**args)
+                self.assertEqual([(row["visit_id"], row["reason"]) for row in plan["excluded"]], [(vid, reason)])
+                self.assertEqual((plan["blocked"], plan["can_apply"]), (True, False))
+
     def test_a_visit_under_way_without_a_time_waits_for_a_person(self):
         self.save(self.a, EAST)
         vid = self.visit(self.a, minutes=20)
@@ -1067,6 +1079,20 @@ class SuggestionTest(VisitMapCase):
         with self.assertRaises(store.Conflict):
             self.apply(plan)
         self.assertIsNone(visits.visit(self.db, vid)["start_time"])
+
+    def test_other_records_of_the_visit_leave_the_proposal_usable(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        vid = self.visit(self.a, "09:15", minutes=20)
+        self.visit(self.b, minutes=20)
+        plan = self.preview()
+        self.assertTrue(plan["can_apply"])
+        row = self.progress(vid)
+        with store.transaction(self.db):
+            episodes.update_episode_tx(self.db, row["episode_id"], {"accompanying": "no"},
+                                       expected_version=row["version"], actor=self.actor)
+        self.assertEqual(self.preview()["review"], plan["review"])
+        self.assertTrue(self.apply(plan)["ok"])
 
     def test_an_unassigned_visit_under_way_is_not_offered(self):
         self.assign(self.a)
