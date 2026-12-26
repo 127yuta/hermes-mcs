@@ -347,7 +347,7 @@ def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
     assert row["state"] == "resolved" and row["resolution"]["cause"] == "new_post_observed"
 
 
-def test_every_detector_type_is_registered_for_notification_display_and_export(led):
+def test_every_detector_type_is_registered_for_notification_display_and_export():
     import export_schema
     from notify_signal_text import SIGNAL_TYPE_LABEL
 
