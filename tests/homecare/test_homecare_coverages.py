@@ -1,5 +1,6 @@
 """患者の保険の別を core の経路で登録・読取りする（#1186）: 薬局が無効の事業所と、移行が済む前の拒否 — 完全合成。"""
 from contextlib import closing
+from datetime import date
 
 import pytest
 
@@ -8,8 +9,11 @@ import homecare_coverages as coverages
 import homecare_history
 import homecare_modules
 import homecare_records
+import homecare_stats
 import homecare_store
 import homecare_testkit as kit
+import office_report
+import office_report_homecare
 import pharmacy_coverages
 from homecare_testkit import REGISTRY
 from test_homecare_composition import nursing_migrations, nursing_module
@@ -92,6 +96,26 @@ def test_the_day_of_many_patients_matches_each_patients_day(db):
     assert coverages.on_day_of(db, [], "2026-02-01") == {}
     assert [row and row["care_level"] for row in coverages.on_day_of(db, patients, "2026-02-01").values()] == [
         "要介護2", "要介護1", None]
+
+
+def _insurance_counts(db, registry):
+    """画面の「保険の登録なし」と、業務月報の保険の人数・集計できなかった項目。"""
+    day = date(2026, 6, 1)
+    report = office_report.Report((day, day), "", 0)
+    report.collect("患者", office_report_homecare.patients, db, day, set())
+    counts = {row[0]: row[1] for row in report.sections.get("利用中の患者・現在", ()) if row[0] in ("医療保険", "介護保険")}
+    return homecare_stats._module_parts(db, registry, day)["patients"]["no_coverage"], counts, report.missing
+
+
+def test_the_statistics_leave_unmoved_coverages_unread_instead_of_counting_none(tmp_path):
+    path = tmp_path / "homecare.db"
+    seed_coverages(path, before_the_move(tmp_path))
+    with closing(homecare_store.connect(path, CORE_ONLY.modules)) as db:
+        assert _insurance_counts(db, CORE_ONLY) == (None, {}, ["患者"])
+    # 移した後は、薬局が有効でも無効でも同じ人数になる。
+    for registry in (REGISTRY, CORE_ONLY):
+        with closing(homecare_store.connect(path, registry.modules)) as db:
+            assert _insurance_counts(db, registry) == (0, {"医療保険": 1, "介護保険": 1}, [])
 
 
 def test_an_unmoved_pharmacy_row_holds_the_core_writes_until_the_pharmacy_is_back(tmp_path):
