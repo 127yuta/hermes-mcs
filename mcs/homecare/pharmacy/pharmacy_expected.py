@@ -437,7 +437,9 @@ def source_key(reading):
 
 
 def _source_readings(prescriptions, adjustments):
-    """Calculate each source with only its own trend and corrections; a source without a date is absent."""
+    """Calculate each source with only its own trend and corrections; a source without a date is absent.
+
+    ``expected`` is None where a corrected runout is the only date of the source."""
     readings = []
     by_id = {row["prescription_id"]: row for row in prescriptions}
     by_source = {}
@@ -446,15 +448,38 @@ def _source_readings(prescriptions, adjustments):
             by_source.setdefault(_source_group_key(row), []).append(adjustment)
     for key, rows in _source_groups(prescriptions):
         reading = _with_width(rows, by_source.get(key, ()), split=False)
-        if not reading or not reading["expected"]:
+        if not reading:
             continue
-        correction = reading.get("human_adjustment")
+        correction = reading.get("human_adjustment") or (reading["first_runout"] or {}).get("human_adjustment")
         owner = by_id[correction["basis_prescription_id"] if correction else reading["basis"]["prescription_id"]]
         reading["source"] = {field: owner[field] for field in
                              ("prescription_id", "version", "issued_on", "institution", "department")}
         reading["source"]["effective_source_id"] = owner["_source_key"]
         readings.append(reading)
     return readings
+
+
+def standing_dates(readings, kind):
+    """One patient's ``next`` or ``runout`` dates that still count, one per source, from ``_source_readings``.
+
+    A correction replaces the date of its own source alone. A course already over by the newest issue day is followed
+    by that prescription, not overdue; only a prescription with a computable date follows one, and a corrected date
+    always stands. ``calculated`` is the day before the correction or the trend, None when it cannot be counted."""
+    newest = max((reading["basis"]["issued_on"] for reading in readings if reading["basis"]), default="")
+    out = []
+    for reading in readings:
+        if kind == "next":
+            date, calculated, correction = leading_date(reading), reading["expected"], reading.get("human_adjustment")
+        else:
+            first = reading["first_runout"] or {}
+            date, calculated, correction = first.get("date"), first.get("date"), first.get("human_adjustment")
+        if correction:
+            calculated = correction["calculated"]
+            if kind == "runout" and calculated:
+                calculated = calculated["date"]
+        if date and (correction or reading["basis"]["issued_on"] == newest or calculated > newest):
+            out.append({"date": date, "calculated": calculated, "corrected": bool(correction), "reading": reading})
+    return out
 
 
 def _reception(prescriptions, adjustments):
@@ -466,11 +491,14 @@ def _cycles(prescriptions, adjustments):
     """Each source's reading now, and as it stood before that source's newest issue day."""
     newest = {_source_group_key(row): row["issued_on"] for row in prescriptions}  # ordered by issue day
     earlier = [row for row in prescriptions if row["issued_on"] < newest[_source_group_key(row)]]
-    return _source_readings(prescriptions, adjustments), _source_readings(earlier, adjustments)
+    return tuple([reading for reading in _source_readings(rows, adjustments) if reading["expected"]]
+                 for rows in (prescriptions, earlier))
 
 
 def reception_many(db, patient_ids):
-    """Read both office lists from the same batch, including patients whose latest source has no date."""
+    """The patient-wide reading and every source's own from one batch, for the lists, the calendar and the routes.
+
+    A patient whose latest source has no date is included."""
     return _read_many(db, patient_ids, _reception)
 
 
