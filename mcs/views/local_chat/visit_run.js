@@ -27,7 +27,7 @@ function visitRunButton(visit, reload, patient = null) {
       // Reading now would remove a visit opened in the meantime. It reads the rows when it closes.
       const opened = document.body.querySelector(".visit-run");
       // A late reply is no reason to ask about discarding what is being typed elsewhere. The row's button reads then.
-      const occupied = !asked && (hasEditors(document.body) || document.querySelector('dialog[open], [aria-modal="true"]'));
+      const occupied = !asked && (hasEditors(document.body) || document.body.querySelector('dialog[open], [aria-modal="true"]'));
       if (opened) opened.outdated = true;
       else if (!occupied && sameVisit()) await refreshAfterWrite(() => reload(unchanged), false);
       if (!start.isConnected) return;
