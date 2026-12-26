@@ -863,8 +863,6 @@ def _read_staff(db, params, ctx):
     for row in items:
         if not manage and row["staff_id"] != actor:
             row.pop("tailscale_login", None)
-        row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
-        row["duties"] = homecare_duties.duties_of(db, row["staff_id"])
     return {"items": items}
 
 
