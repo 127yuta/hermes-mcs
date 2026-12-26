@@ -88,6 +88,8 @@ Discordは `--discord-channel`・`--discord-guild`・`--discord-users`・`--disc
 
 ## そのほかの設定
 
+文書の様式と表し方は、`mcs settings` ではなく、まちそいの「事業所」→「設定」で変えます。停止の手順は[文書の作り方を元に戻す](LOCAL_CHAT.md#文書の作り方を元に戻す)を確認してください。
+
 よく使う項目は専用オプションで変更できます。
 
 ```bash
