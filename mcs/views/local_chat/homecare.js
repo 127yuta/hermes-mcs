@@ -90,6 +90,10 @@ const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background"
 const LOOKUPS = new Set([...ROUTE_LOOKUPS, "visit-proposal.preview", "pharmacy/adopted-drug.preview",
   "pharmacy/usage-preset.preview", "pharmacy/residual.preview"]);
 const LOOKUP_FAILED = "読み込めませんでした。もう一度お試しください。";
+const OUTPUT_FAILED = "出力できませんでした。", OUTPUT_UNKNOWN = "サーバーの応答を確かめられず、出力を確認できませんでした。";
+// What a call says when the server gave no text of its own: [refused, result unknown].
+const failureTexts = op => LOOKUPS.has(op) ? [LOOKUP_FAILED, LOOKUP_FAILED] : op === "output" ? [OUTPUT_FAILED, OUTPUT_UNKNOWN] :
+  ["保存できませんでした。", "保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"];
 const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...LOOKUPS,
   // A recording sends a piece every second; none of its writes changes a count.
   "audio.start", "audio.piece", "audio.stop"]);
@@ -100,7 +104,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
   const options = signal && ROUTE_LOOKUPS.has(op) ? {signal} : {binary: upload};
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, options);
   if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
-    throw Object.assign(new Error(LOOKUPS.has(op) ? LOOKUP_FAILED : "保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
+    throw Object.assign(new Error(failureTexts(op)[1]),
       {code: "outcome_unknown", fields: []});
   }
   if (!ok) {
@@ -108,7 +112,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     if (!upload && status === 413) throw Object.assign(new Error("入力の合計が上限を超えています。長いメモを短くして、もう一度保存してください。"),
       {code: "payload_too_large", fields: []});
     const code = data.error === "invalid_fields" && data.fields?.includes?.("mention_target") ? "mention_target" : data.error;
-    const error = new Error(HC_ERRORS[code] || (LOOKUPS.has(op) ? LOOKUP_FAILED : "保存できませんでした。"));
+    const error = new Error(HC_ERRORS[code] || failureTexts(op)[0]);
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
     throw error;
@@ -1297,11 +1301,11 @@ async function newPatient(current) {
 // CSV comes back as bytes to download; the print list comes back as rows the page lays out itself (no server-built page).
 async function hcOutput(body) {
   const {ok, unknown, reply} = await csrfPostRaw("api/hc/output", {...body, actor: hc.actor}, hc.csrf);
-  if (unknown) throw new Error("サーバーの応答を確かめられず、出力を確認できませんでした。");
+  if (unknown) throw new Error(OUTPUT_UNKNOWN);
   if (!ok) {
     if (reply.status === 413) throw Object.assign(new Error("出力の上限を超えています。"), {code: "payload_too_large"});
     const data = await reply.json().catch(() => ({}));
-    const error = new Error(HC_ERRORS[data.error] || "出力できませんでした。"); error.fields = data.fields || []; error.code = data.error;
+    const error = new Error(HC_ERRORS[data.error] || OUTPUT_FAILED); error.fields = data.fields || []; error.code = data.error;
     throw error;
   }
   return {blob: await reply.blob(), disposition: reply.headers.get("Content-Disposition") || ""};
