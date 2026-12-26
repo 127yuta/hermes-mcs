@@ -73,7 +73,7 @@ def _previous(row, listed):
         count, at = entry[0], entry[1]
         kind = entry[2] if len(entry) == 3 else None
         if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
-                and (kind is None or kind in GONE_KINDS)
+                and (kind is None or (isinstance(kind, str) and kind in GONE_KINDS))
                 and int(pid) not in listed):
             previous[int(pid)] = (count, at, kind)
     return previous

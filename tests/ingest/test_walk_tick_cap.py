@@ -635,3 +635,31 @@ def test_a_record_without_a_kind_stays_valid_and_archives_without_a_reason(db, m
     assert result["frontier_auto_archived"] == [1]
     events = _archive_events(db)
     assert len(events) == 1 and events[0][1]["reason"] is None
+
+
+def test_invalid_kinds_neither_archive_rooms_nor_hide_other_review_holds(db):
+    import json
+    count = frontier_retry.REVIEW_STRIKES
+    now = 1_800_000_000
+    expired = now - frontier_retry.ARCHIVE_GRACE_S
+    db.artifact_add(frontier_retry.KIND, json.dumps({
+        "1": [count, expired, "forbidden"],
+        "2": [count, expired, ["forbidden"]],
+        "3": [count, now, None],
+        "4": [count, expired, {"kind": "http_error"}],
+        "5": [count, now],
+        "6": [count, expired, "unknown"],
+        "7": [count, expired, "http_error"],
+    }))
+
+    assert frontier_retry.held_rooms(db) == {1, 3, 5, 7}
+    assert frontier_retry.archive_expired(db, now) == [1, 7]
+    assert [pid for pid in range(1, 8) if db.is_archived(pid)] == [1, 7]
+    assert [(pid, event["reason"]) for pid, event in _archive_events(db)] == [(1, "forbidden"), (7, "http_error")]
+
+    # Rebuilding the holds drops the invalid counts and preserves missing or null kinds.
+    result = {}
+    frontier_retry.for_snapshot(db, mcs_contract.UnreadSnapshot(now, [], []), enabled=False, result=result)
+    assert result["frontier_review"] == [3, 5] and "frontier_review_reasons" not in result
+    assert json.loads(db.artifacts(frontier_retry.KIND)[0]["content"]) == {
+        "3": [count, now, None], "5": [count, now, None]}
