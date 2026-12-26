@@ -385,22 +385,22 @@ jobs:
     # production runs on macOS: launchd/LaunchAgent plists, plutil, BSD
     # script(1) and /usr/bin/perl timeouts are only exercised here (their
     # tests skip on Linux). meta/ and ops/ hold the installer, updater,
-    # setup and service tests. Two explicit native OCR sandbox tests must
-    # pass across the matrix, even if they skip on Linux. 3 slices x 3 shards = 9
-    # (one shard per vCPU of each hosted runner), full mode only.
+    # setup and service tests. Both native OCR sandbox tests must pass.
+    # One hosted Mac runs three shards in parallel. Keep the slice number
+    # in the job and artifact names for the existing retry and report checks.
     # Portable application PRs skip this lane: pytest-linux already runs the
     # same portable tests, while tags/weekly/manual runs always stay full.
     needs: scope
     if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.macos == 'full'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1]
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: "3"
+      MCS_CI_SLICES: "1"
       MCS_CI_PER_SLICE: "3"
       MCS_CI_TEST_SCOPE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'macos-pr' || 'full' }}
       MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
@@ -473,7 +473,7 @@ jobs:
         if: steps.gate.outputs.tests == 'ran'
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: "3"
+          MCS_CI_SLICES: "1"
           MCS_CI_PER_SLICE: "3"
         run: python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       - name: gate evidence

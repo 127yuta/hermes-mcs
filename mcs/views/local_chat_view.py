@@ -1804,7 +1804,7 @@ def _rank_post(results, row, pages=None):
         match = results.query.match("", text, names=names)
         if match:
             results.keep("chat", match, text=text, at=row["posted_at_ts"], page=None, artifact_id=None,
-                         **_search_hit_fields(row))
+                         load_fields=lambda: _search_hit_fields(row))
         return
     best = None
     for entry in pages:
@@ -1817,7 +1817,7 @@ def _rank_post(results, row, pages=None):
     if best:
         match, entry = best
         results.keep("attachment_ocr", match, text=entry["text"], at=row["posted_at_ts"],
-                     page=entry["page"], artifact_id=row["artifact_id"], **_search_hit_fields(row))
+                     page=entry["page"], artifact_id=row["artifact_id"], load_fields=lambda: _search_hit_fields(row))
 
 
 def search_all(view, allowed, query, *, limit=50, ranked=None):
@@ -1860,10 +1860,7 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
     rooms_incomplete = incomplete_room_count(view, patient_sql, scope_sql)
     body_unavailable = view.db.execute(
         "SELECT count(*) FROM messages m JOIN patients p ON p.project_id = m.project_id "
-        "WHERE m.body_state IS NOT 'deleted' "
-        "AND (m.body_state IS NOT 'full' OR m.body_text IS NULL) "
-        f"AND {patient_sql}"
-        f"{scope_sql}").fetchone()[0]
+        f"WHERE {search_text_index.UNAVAILABLE_BODY_SQL} AND {patient_sql}{scope_sql}").fetchone()[0]
     return {"range_complete": not (rooms_incomplete or body_unavailable or ocr_pending),
             "rooms_incomplete": rooms_incomplete, "body_unavailable": body_unavailable,
             "ocr_pending": ocr_pending}

@@ -15,7 +15,8 @@
 
 <!-- base branch、関連issue、上流/依存PR（なければ「なし」）。補助PRはどのheadで検証したか、単独で取り込めるか、取り込み順を記載。 -->
 
-- [ ] group/* などの補助PRには `Related: #番号` を書いた。main（default branch）向けのPRで issue 全体を解決するものは `Closes #番号` をこの節にまとめて書いた（group/* への merge では issue は自動で close されないため）
+- [ ] 版の変更は `release/<版>` から main への1本のPRにまとめた。単独の緊急修正や小さな修正にはこの項目は適用しない。
+- [ ] main 向けのPRで解決する issue をすべて `Closes #番号` でこの節に書いた。補助PRや一部の対応には `Related: #番号` を使った。
 
 ## 利用者への影響
 

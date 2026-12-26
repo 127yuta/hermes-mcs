@@ -25,7 +25,7 @@ class CheckVariantTest(unittest.TestCase):
     @property
     def names(self):
         """The programs started, each with the options that tell its runs apart."""
-        words = ("wrangler", "node", "webkit", "/hermes-mcs/", "--measure", "--publishable")
+        words = ("cf", "node", "webkit", "/hermes-mcs/", "--measure", "--publishable")
         return [" ".join([Path(call[2] if call[1] == "-IB" else call[1]).stem, *(w for w in words if w in call[2:])])
                 for call in self.calls]
 
@@ -78,8 +78,8 @@ class CheckVariantTest(unittest.TestCase):
         for tag, name in (("HEAD", "head"), ("v1.5.1", "stable")):
             self.calls = []
             self.assertIsNone(runner.run(tag, "generator", self.temp, candidate="a" * 40, command=self.fake)["failure"])
-            self.assertEqual(self.names, ["build", "inspect_artifact", "acceptance", "smoke", "http_check wrangler",
-                                          "smoke wrangler", "http_check node /hermes-mcs/", "smoke node /hermes-mcs/",
+            self.assertEqual(self.names, ["build", "inspect_artifact", "acceptance", "smoke", "http_check cf",
+                                          "smoke cf", "http_check node /hermes-mcs/", "smoke node /hermes-mcs/",
                                           "smoke webkit", "smoke --measure", "build"])
             report = json.loads((self.temp / f"careboard-reports/{name}-checks.json").read_text())["checks"]
             self.assertTrue(report["rebuild"]["identical"])
@@ -106,7 +106,7 @@ class CheckVariantTest(unittest.TestCase):
 
     def test_publication_refuses_test_sites_and_names_the_exact_files(self):
         row = runner.run("v1.5.1", "pages", self.temp, candidate="a" * 40, command=self.fake)
-        self.assertEqual(self.names, ["build", "inspect_artifact --publishable", "acceptance", "smoke", "http_check wrangler"])
+        self.assertEqual(self.names, ["build", "inspect_artifact --publishable", "acceptance", "smoke", "http_check cf"])
         version = json.loads((self.temp / "site-stable/version.json").read_text())
         self.assertEqual(row["digest"], runner.site_layout.site_digest(version))
 

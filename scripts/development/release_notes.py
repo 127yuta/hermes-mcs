@@ -218,6 +218,28 @@ def _collapse_fixed(body, link, release_version):
             + body[end:])
 
 
+def _fold_change_lists(body):
+    """長い一覧だけを折りたたむ。各分類の冒頭2件とセキュリティ項目は常に表示する。"""
+    def fold(match):
+        heading, label, content = match.groups()
+        intro, *entries = re.split(r"(?=^- \*\*)", content, flags=re.M)
+        if len(entries) < 8 or re.search(r"^- (?!\*\*)", content, re.M):
+            return match[0]
+        visible, more = [], []
+        for entry in entries:
+            if entry.startswith("- **セキュリティ：") or len(visible) < 2:
+                visible.append(entry)
+            else:
+                more.append(entry)
+        if len(more) < 2:
+            return match[0]
+        return (heading + intro + "".join(visible).rstrip("\n")
+                + f"\n\n<details>\n<summary>ほかの{label}を読む（{len(more)}件）</summary>\n\n"
+                + "".join(more).rstrip("\n") + "\n\n</details>\n\n")
+
+    return re.sub(r"^(### (新機能|改善|不具合修正)\n)(.*?)(?=^### |\Z)", fold, body, flags=re.M | re.S)
+
+
 def release_body(text, release_version):
     """公開用の本文。上限内はCHANGELOGの節そのまま、超える版だけ要約へ置き換える。"""
     body = section(text, release_version)
@@ -233,6 +255,12 @@ def release_body(text, release_version):
         short = _collapse_fixed(short, link, release_version)
     if len(short) > BODY_LIMIT:
         raise ValueError(f"Release本文が{BODY_LIMIT}文字の上限を超えています")
+    # v1.5.1以前を再同期しても公開済みの本文は変えない。
+    if (tuple(map(int, release_version.split("."))) >= (1, 5, 2)
+            and _supplement_file_link(release_version) in short):
+        folded = _fold_change_lists(short)
+        if len(folded) <= BODY_LIMIT:
+            return folded
     return short
 
 
@@ -394,6 +422,78 @@ def _preserved_blocks(body, records):
     return result
 
 
+def _candidate_links(previous, candidate):
+    """未公開の原稿で移転が決まったリンクだけを、周囲の文面を保って照合する。"""
+    previous = previous.replace(FORMER_REPOSITORY_PATH, REPOSITORY_PATH)
+    if candidate == "1.5.2":
+        prefix = "- **架空の薬局でケアボードを試す**\n  [体験版]"
+        previous = previous.replace(prefix + "(https://127yuta.github.io/hermes-mcs/)",
+                                    prefix + "(https://careboard-demo.phcs.workers.dev/)", 1)
+    return previous
+
+
+def _candidate_prose(block, candidate):
+    """未タグの1.5.2で案内が変わった操作を、訂正後の文面に固定する。技術詳細には使わない。"""
+    if candidate != "1.5.2":
+        return block
+    # 旧原稿の採番理由だけを置き換える。承認条件や移行手順の変更は認めない。
+    if block == ("- 版番号について：新機能を含むため、採番の規則では機能版の番号に当たります。"
+                 "この版は更新とロールバックの安全対策が中心なので、例外としてv1.5.2で公開します。"
+                 "不具合の修正だけの版ではないため、適用する前に「更新前にご確認ください」を読んでください。"):
+        return ("- v1.5.2には、v1.5.1と互換性のない変更があります。"
+                "チャットから更新・ロールバック・DB復元を承認するには、更新後にMacの端末で開発者を登録してください。"
+                "自動適用を選んでいた場合も、新しい版の通知を受けて人が承認します。"
+                "通常の採番規則ではv2.0.0に当たります。"
+                "今回は更新・復旧の安全対策を予定どおり届け、導入手順とマニュアルの版番号をそろえるため、例外としてv1.5.2で公開します。"
+                "登録するときは、`mcs update developers add --chat` の後にチャットのIDを指定します。")
+    # 体験版へのリンクは冒頭にまとめる。アプリでも読む機能の説明には名前だけを残す。
+    for earlier, revised in (
+        ("- **架空の薬局でケアボードを試す**\n  [体験版](https://careboard-demo.phcs.workers.dev/)",
+         "- **架空の薬局でまちそいを試す**\n  まちそいの体験版"),
+        ("- **体験版を Cloudflare で公開開始**\n  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。",
+         "- **従来のケアボードも試せます**\n  旧体験版はv1.5.1の画面です。"),
+    ):
+        if block.startswith(earlier):
+            return revised + block[len(earlier):]
+    # 本体の案内だけ。体験版、端末に残る旧名、ほかの記述を一括置換しない。
+    if block.startswith(("- **患者の記録の解析状況をケアボードで確認**",
+                         "- **ケアボードから更新を予約し、始まるまで取り消す**",
+                         "- **ケアボードから直前の更新を元に戻す**",
+                         "- **登録した複数のローカルモデルを、ケアボードから順に比べられるように追加**",
+                         "- **在宅台帳も更新前の状態に戻せるように変更**",
+                         "- **導入の案内をケアボードとSlackの推奨にそろえる**",
+                         "- **範囲外の患者の情報が、件数や応答の違いから分かる問題を修正**",
+                         "- **スタンプ送信者の登録が混雑時に失敗する問題を修正**",
+                         "- 共通の操作：反映には ", "- ケアボードから更新するには、開発者の登録が必要です。")):
+        block = block.replace("ケアボード", "まちそい")
+    if block.startswith("- **画面上部の「検索」で、患者台帳から投稿、連絡、タスク、訪問、処方までまとめて探す**\n"):
+        return block.replace("画面上部の「検索」で、", "スマホの虫眼鏡やパソコンの「検索」で、", 1)
+    if block.startswith("- **スマホで連絡やタスクの入力をすぐに始める**\n"):
+        block = block.replace("画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。",
+                              "画面上部の「＋」を押し、「連絡を書く」を選ぶと本文欄に、「タスクを作成」を選ぶとタスク名の欄に移ります。", 1)
+        return block.replace("広さに余裕があれば上部のボタンが残ります。", "広さに余裕があれば上部のアイコンが残ります。", 1)
+    if block.startswith("- **検索で見つけた記録や返信を直接開く**\n"):
+        return block.replace("画面上部の「再検索」では、", "スマホでは虫眼鏡、パソコンでは「再検索」を押すと、", 1)
+    if block.startswith("- **在宅台帳も更新前の状態に戻せるように変更**\n"):
+        return block.replace("台帳の形式が変わる更新も、元の版へ戻せます。",
+                             "台帳の形式が変わった場合も、更新前のコピーがあり、復旧条件を満たせば直前の版へ戻せます。", 1)
+    if block.startswith("- 通常の更新では操作は不要です。旧名のURLに認証情報が含まれている場合は、"):
+        return block.replace("UPGRADE_AGENT.md)の「2. 起動役の取得と計画」にあるコマンド",
+                             "UPGRADE_AGENT.md#update-plan)の§2にあるコマンド", 1)
+    if block.startswith("- 共通の操作：反映には "):
+        route = (f"https://github.com{_repository_path(candidate)}/blob/v{candidate}"
+                 "/docs/guides/UPGRADE_AGENT.md#settings-upgrade-route")
+        manual = "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。"
+        for earlier in ("v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。",
+                        "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。" + manual):
+            if earlier in block:
+                return block.replace(earlier,
+                                     "v1.2.0〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                                     "v1.0.3〜v1.1.2からは直接更新できません。"
+                                     f"[経由する版と更新を中止する条件]({route})を確認してください。" + manual, 1)
+    return block
+
+
 def _candidate_fragments(root, base, candidate, old, current, *, supplement=False):
     if (_git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
             or _git(root, "tag", "--list", f"v{candidate}").strip()):
@@ -403,8 +503,7 @@ def _candidate_fragments(root, base, candidate, old, current, *, supplement=Fals
     if not paths and not supplement:
         return False
     previous = section(old, candidate) if re.search(rf"^## \[{re.escape(candidate)}\]", old, re.M) else ""
-    # 公開前の版のリンクは、アカウント名の変更にだけ追従する。ほかの記述は変えられない。
-    previous = previous.replace(FORMER_REPOSITORY_PATH, REPOSITORY_PATH)
+    previous = _candidate_links(previous, candidate)
     seen_headings = set(previous.splitlines())
     body = section(current, candidate)
     sections = _sections(body)
@@ -429,7 +528,8 @@ def _candidate_fragments(root, base, candidate, old, current, *, supplement=Fals
         required = _preserved_blocks(previous, [r for p, r in records.items() if p not in added])
         actual = _preserved_blocks(body, [])
         for name, blocks in required.items():
-            if set(blocks) - set(actual[name]):
+            expected = set(blocks) if name == "技術詳細" else {_candidate_prose(b, candidate) for b in blocks}
+            if expected - set(actual[name]):
                 raise ValueError(f"v{candidate}: {name}の既存の記述が欠落または変更されています")
         technical = {b.split("\n", 1)[0][5:]: b for b in actual["技術詳細"]}
     for path in paths:

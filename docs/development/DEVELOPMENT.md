@@ -1517,8 +1517,8 @@ setup/teardownの失敗時に領域が残る保証はなく、runner終了時に
 
 ### CIの構成と実行範囲
 
-`ci.yml` の job 定義は12個です。macOS 対象 ownership を変更した通常の full モードの PR では Linux と macOS のテストを分割し、計20個の job を実行します。
-macOS に固有の ownership を含まない full モードの PR では `pytest-macos` の3個の matrix job を省き、計17個です。
+`ci.yml` は12種類のジョブを定義しています。通常の full モードの PR で macOS の検査が必要な場合は、Linux のテストを9台に分け、macOS のテストを1台にまとめます。ほかの検査も含めて計18ジョブです。
+macOS の検査が不要な full モードの PR では、`pytest-macos` を省いて計17ジョブです。
 「全6ジョブ」は必須チェックとリリース受入に使う `lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration` を指します。
 main へのマージには別のワークフローによる `merge-gate` の判定も必要です。
 
@@ -1608,8 +1608,11 @@ macOS では毎回、`tests/extract/` の OCR サンドボックスのテスト2
 タグ・週次・手動実行では両方を並列に検証します。いずれも片方の失敗で他方を中止しません。
 
 テストを分けて実行する1プロセスを shard、1台の runner で同時に動かす shard の組を slice と呼びます。
-CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4、
-`pytest-macos`は3 slice×3 shard＝9 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
+CI の分割数は `ci.yml` で固定し、実行機の CPU 数には依存しません。`pytest-linux` は full で9台（各4プロセス、計36）、docs で1台（4プロセス）を使います。
+`pytest-macos` は1台で3プロセスを並列に動かします（1 slice × 3 shard）。PR、タグ、週次、手動実行で同じ分け方を使います。
+自動再試行と報告の照合に使うため、ジョブ名は `pytest-macos (1)` のままです。
+
+各 slice は `ci/run_pytest_groups.py <lane> --slice K/M --per-slice P` で
 全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と分割計画の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
@@ -1627,11 +1630,11 @@ macOS の OCR テストのように個別に指定したファイルは全 shard
 pytest が実際に見つけたファイルが計画と違うときは、その shard を失敗にします。各プロセス内では収集時の順序を保ちます。
 テストはほかのテストファイルが先に読み込まれていることを前提にできません。必要な補助モジュールは自分で import します。
 失敗を切り分けるときは、稼働環境から隔離した環境で、同じ SHA、OS、`MCS_CI_TEST_SCOPE`、`MCS_CI_SKIP_PERF` を使います。
-通常の PR で macOS の2番目の slice を再現するには、次のコマンドを使います。
+通常の PR と同じ範囲で macOS のテストを再現するには、次のコマンドを使います。
 
 ```bash
 MCS_CI_TEST_SCOPE=macos-pr MCS_CI_SKIP_PERF=1 \
-  python3 ci/run_pytest_groups.py macos --slice 2/3 --per-slice 3
+  python3 ci/run_pytest_groups.py macos --slice 1/1 --per-slice 3
 ```
 
 1つの shard だけを再現するには、同じ指定のまま `--slice I/N --per-slice 1` で元の shard 番号 I と総数 N を指定します。
@@ -1692,7 +1695,7 @@ slice・試行ごとの artifact として7日間保持します。全体を再�
 `ci.yml` の12定義のうち11個を、対象 SHA の変更のない複製で順に実行します。GitHub 専用の `merge-gate-request` は未実行と記録します。
 呼び出し元に `origin/main` があれば複製先でも同じ参照を使い、`hygiene` で生成文書・変更記録・意味契約・保存済みの推論結果の識別値を共通祖先と比較します。
 実行範囲は常に full 相当です。`MCS_CI_SKIP_PERF` と `MCS_CI_TEST_SCOPE` を解除し、通常の PR で Linux だけが担当する検査も macOS で実行します。
-`pytest-linux` は CI と同じ分割で1 slice ずつ4プロセス、`pytest-macos`は1 slice ずつ3プロセスを同時に実行します。
+`pytest-linux` は CI と同じ分割で1 slice ずつ4プロセス、`pytest-macos` は1回で3プロセスを同時に実行します。
 Linux の全 slice が終わったら `perf` を直列で実行します。失敗は `pipefail` で検出します。
 `lint-test`・`macos`はその shard 報告を CI と同じ`--verify-reports`で照合します。CI の gate が判定する needs の結果の代わりに、
 この runner の job ごとの結果を使います（`scope`・`lint-test`・`macos`の行は「判定のみ」）。pytest job が実行されていなければ gate は実行不能です。

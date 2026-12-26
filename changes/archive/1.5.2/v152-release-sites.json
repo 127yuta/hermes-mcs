@@ -1,0 +1,26 @@
+{
+  "category": "added",
+  "title": "体験版と利用者マニュアルを公開",
+  "summary": "ブラウザーでまちそいを試しながら、15章のマニュアルで操作を検索できます。画面例50枚と図解19点から手順を開き、画面を拡大したり、章ごとに印刷したりできます。Claude CodeやCodexにインストールを依頼するプロンプトも用意しました。「過去のマニュアル」からお使いの版を選べます。「変更点」では更新前後の手順を見比べられます。",
+  "upgrade": "Macでの追加操作は不要です。体験版には架空の情報だけを入力してください。再読み込みすると入力は消えます。",
+  "details": [
+    "v1.0.0からv1.5.1までの48版の資料と変更点を収録しました。初期の7版は当時のREADMEを掲載しています。再掲載の可否を確認できない画像は説明文のみです。",
+    "v1.5.2の初回は正式なGitHub Releaseの公開後に、タグ、コミット、必須CI、新規導入2方式、配布物を照合します。リリース担当が体験版とマニュアルを順に配備し、公開先で内容を確認します。",
+    "Cloudflare CLI（cf）が警告を先に出した場合も、最後のエラー行を読み取ります。配備先が未作成かどうかを確認できない場合は、初回の配備を中止します。",
+    "GitHubで「Latest」が以前の版に付いたままでも、体験版とマニュアルは正式公開された版をバージョン番号順に確かめます。タグだけの版や下書き、プレリリースは選びません。",
+    "すでに一致するサイトは再配備しません。マニュアルの自動更新には引き続き中央登録の成功と変更できない正式リリースが必要です。"
+  ],
+  "refs": [
+    "docs/guides/manual/",
+    "docs/screenshots/careboard/",
+    "scripts/development/manual_site/",
+    "scripts/development/release_sites.py",
+    "scripts/development/release_site_bundle.py",
+    "scripts/development/careboard_demo/cloudflare/deploy.py",
+    "scripts/development/careboard_demo/cloudflare/cf_cli.py",
+    "ci/published_release.py",
+    "ci/pr_branch_sync.py",
+    ".github/workflows/careboard-demo.yml",
+    ".github/workflows/machisoi-manual.yml"
+  ]
+}

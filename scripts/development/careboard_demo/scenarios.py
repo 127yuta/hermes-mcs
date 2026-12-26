@@ -9,6 +9,7 @@ import sqlite3
 
 import drug_map
 import homecare_api
+import homecare_availability
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_mcs_import
@@ -170,6 +171,10 @@ def _records(db, registry, today, snapshot):
     actor = register("staff", {"name": "デモ 薬剤師", "qualifications": ["pharmacy.pharmacist"]})
     other = register("staff", {"name": "見本 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, actor)
     clerk = register("staff", {"name": "デモ 事務", "qualifications": []}, actor)
+    # The fictional schedule starts on the visitor's day and has appointments every day.
+    hours = {**homecare_availability.DEFAULTS, "weekdays": "0,1,2,3,4,5,6"}
+    for pharmacist in (actor, other):
+        homecare_availability.set_tx(db, pharmacist, hours, expected_version=0, actor=actor)
     with Path(__file__).with_name("kitakyushu.tsv").open(encoding="utf-8") as source:
         sites = list(csv.DictReader(source, delimiter="\t"))
     office = next(site for site in sites if site["role"] == "office")

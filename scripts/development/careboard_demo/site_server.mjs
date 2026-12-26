@@ -1,4 +1,4 @@
-// Answer for a staged site the way Workers static assets do. Checks run on it without an account or wrangler.
+// Answer for a staged site the way Workers static assets do. Checks run on it without an account or cf.
 import {once} from "node:events";
 import {createServer} from "node:http";
 import {mediaType, readSite, sha256, siteBase} from "./site.mjs";

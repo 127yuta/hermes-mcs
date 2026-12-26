@@ -290,15 +290,12 @@ job_incident_gates() {
 job_pytest_macos() {
     export RUNNER_TEMP="$out/pytest-macos"   # see job_pytest_linux
     mkdir -p "$RUNNER_TEMP"
-    MCS_CI_SLICES=3 MCS_CI_PER_SLICE=3 failed=0
-    for MCS_CI_SLICE in 1 2 3; do
-        python3 ci/run_pytest_groups.py macos --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE" || failed=1
-    done
-    return "$failed"
+    MCS_CI_SLICES=1 MCS_CI_PER_SLICE=3 MCS_CI_SLICE=1
+    python3 ci/run_pytest_groups.py macos --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
 }
 job_macos() {
     # gate: see job_lint_test
-    MCS_CI_REPORTS="$out/pytest-macos" MCS_CI_SLICES=3 MCS_CI_PER_SLICE=3
+    MCS_CI_REPORTS="$out/pytest-macos" MCS_CI_SLICES=1 MCS_CI_PER_SLICE=3
     python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
 }
 job_hermes_integration() {

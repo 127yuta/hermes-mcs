@@ -28,6 +28,7 @@ import pytest
 import mcs_update
 import mcs_util
 from ops_testkit import patch_updater, publish_releases
+from mcs_update_testkit import _batch_response, _blob_id
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db, _seed_consent as _seed_consent
 from mcs_update_testkit import _EnsureLaunchd as _EnsureLaunchd, _HANG_EXCS as _HANG_EXCS, _HungLaunchd as _HungLaunchd, _apply_env as _apply_env, _assert_old_schema_restore_held as _assert_old_schema_restore_held, _cron_listing as _cron_listing, _hang_git as _hang_git, _hold_condition as _hold_condition, _journal_kept as _journal_kept, _live_version as _live_version, _rec as _rec, _rollback_journal as _rollback_journal, _schema_bump_world as _schema_bump_world, _standalone_heartbeat as _standalone_heartbeat, prepared_run_log as prepared_run_log, updater as updater
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
@@ -1014,7 +1015,8 @@ def test_precheck_tag_stages_exact_candidate_runtime_assets(tmp_path, monkeypatc
                   for name in update_policy.CANDIDATE_RUNTIME_ASSETS})
     # A sibling asset must never enter the candidate runtime closure.
     files['evaluation/unrelated.json'] = b'{"synthetic": true}'
-    entries = [('100644', 'blob', name, name) for name in files]
+    entries = [('100644', 'blob', _blob_id(content), name) for name, content in files.items()]
+    blobs = {_blob_id(content): content for content in files.values()}
     cfg = {'semantic': {'fact_source': fact_source}, 'cloud_llm': {'mode': 'off'}}
     if fact_source == 'canonical':
         cfg['semantic']['fact_source_gate'] = 'synthetic'
@@ -1028,8 +1030,8 @@ def test_precheck_tag_stages_exact_candidate_runtime_assets(tmp_path, monkeypatc
 
     def candidate_run(argv, **kwargs):
         if os.path.basename(argv[0]) == 'git':
-            assert argv[3:5] == ['cat-file', 'blob']
-            return subprocess.CompletedProcess(argv, 0, files[argv[5]], b'')
+            assert argv[3:] == ['cat-file', '--batch']
+            return subprocess.CompletedProcess(argv, 0, _batch_response(blobs, kwargs['input']), b'')
         staged = Path(argv[-1]).parent
         for name in update_policy.CANDIDATE_RUNTIME_ASSETS:
             assert (staged / name).read_bytes() == files[name]

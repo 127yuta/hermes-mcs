@@ -11,7 +11,7 @@
 
 | 目的 | 読む文書 |
 |---|---|
-| 初めて使う・日常の操作を知る | [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
+| 初めて使う・日常の操作を知る | [利用者マニュアル](guides/manual/README.md) · [インストールするためのプロンプトを作る](guides/manual/README.md#インストールするためのプロンプトを作る) · [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
 | 導入や接続を設定する | [詳細な導入手順](guides/INSTALLATION.md) · [MCS単独の導入と運用（推奨の構成）](guides/STANDALONE.md) · [LINE WORKS接続（非推奨・既存の接続向け）](guides/LINEWORKS.md) |
 | AIエージェントに新規導入を依頼する | [エージェントの入口](guides/AGENT_START.md) · [新規導入の手順](guides/SETUP_AGENT.md) · [一時フォルダから導入する場合](guides/LOCAL_AGENT_INSTALL.md) |
 | 薬局のMacで訪問・処方を記録する | [まちそい](guides/LOCAL_CHAT.md) · [訪問時の録音と要約（準備中）](guides/HOMECARE_VISIT_AUDIO.md) · [まちそいの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
@@ -51,7 +51,7 @@
 | 文書の確定・訂正と、出力・提供の記録を確認する | [在宅文書の確定・訂正・出力・提供の契約](specs/homecare-document-lifecycle.md) |
 | 薬局の訪問の報告書の項目・宛先・値の起こし方を確認する | [訪問の報告書の様式と作り手](specs/pharmacy-visit-report.md) |
 | 薬局で処方に使う数量の決め方を確認する | [処方の入力と残薬の活用](specs/pharmacy-prescription-entry.md) |
-| リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
+| リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) · [体験版とマニュアルの公開](development/RELEASE_SITES.md) |
 | ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |

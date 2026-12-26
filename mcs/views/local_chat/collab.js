@@ -710,7 +710,7 @@ function collabRecordLinks(item) {
       controls.push(el("button", null, "chip chip-" + tone, icon(symbol), el("span", text), {type: "button", onclick: open}));
     } else {
       controls.push(chip(text + "・範囲外", "muted"),
-        actionHelp(text + "を開く方法", "上部の「患者の範囲」を切り替えると、選んだ範囲の台帳やMCSを開けます。"));
+        actionHelp(text + "を開く方法", "「患者の範囲」を切り替えると、選んだ範囲の台帳やMCSを開けます。スマホでは右上の名前から選べます。"));
     }
   };
   if (item.patient_name && item.patient_id) {

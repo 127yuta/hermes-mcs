@@ -9,6 +9,9 @@ function closeDetailsMenu(menu, restore = false) {
 function closeOtherMenu(restore = false) {
   return closeDetailsMenu($("hc-modes").querySelector(".nav-other"), restore);
 }
+function closeCreateMenu(restore = false) {
+  return closeDetailsMenu($("hc-create"), restore);
+}
 function closeAccountMenu(restore = false) {
   return closeDetailsMenu($("hc-account"), restore);
 }
@@ -40,7 +43,8 @@ document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   if (event.target?.closest?.("dialog[open]")) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
-  if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
+  if ([closeOtherMenu(true), closeCreateMenu(true), closeDetailsMenu($("hc-bar-help").firstElementChild, true),
+      closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) {
     // Closing the drawer must not also clear a native search field behind it.
@@ -53,6 +57,8 @@ document.addEventListener("keydown", event => {
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
+  if (!event.target.closest(".hc-create")) closeCreateMenu();
+  if (!event.target.closest(".hc-bar-help")) closeDetailsMenu($("hc-bar-help").firstElementChild);
   if (!event.target.closest(".hc-account")) closeAccountMenu();
   if (!event.target.closest(".viewer-account")) closeViewerMenu();
 });

@@ -73,6 +73,7 @@ def zipped(contents):
 
 def engine_files():
     files = {name: b"synthetic engine" for name in site_layout.FOLDERS["runtime"]}
+    files[site_layout.WASM] = b"\0asm\x01\0\0\0"  # Empty WebAssembly module.
     return {**files, "python_stdlib.zip": zipped({"runtime.py": b"synthetic-runtime"})}
 
 

@@ -39,11 +39,15 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Ask main to compare
+      - name: Ask main to prepare the first pair or compare the existing demo
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh workflow run careboard-demo.yml --ref main -f action=reconcile
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          action=reconcile
+          if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi
+          gh workflow run careboard-demo.yml --ref main -f "action=$action"
 
   resolve:
     if: >-
@@ -146,6 +150,20 @@ jobs:
           level: pages
           tag: ${{ steps.prepare.outputs.tag }}
           candidate: ${{ github.sha }}
+      # A release event is only a request. Re-resolve the published tag above and use the
+      # reviewed main checkout only when it is that exact commit. This job has no deploy key.
+      - name: Build the v1.5.2 manual for the first delivery
+        if: >-
+          inputs.action == 'build' && github.ref == 'refs/heads/main' &&
+          steps.prepare.outputs.tag == 'v1.5.2' && steps.prepare.outputs.commit == github.sha
+        working-directory: scripts/development/manual_site
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
+          COMMIT: ${{ steps.prepare.outputs.commit }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          node build.mjs --source "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/manual-site" --tag "$TAG" --commit "$COMMIT"
       # stable-run.json holds the digest that deploy.py asks for.
       - name: Keep the verified site and its reports
         id: site
@@ -155,6 +173,7 @@ jobs:
           path: |
             ${{ runner.temp }}/site-stable
             ${{ runner.temp }}/careboard-reports
+            ${{ runner.temp }}/manual-site
           retention-days: 90
           if-no-files-found: error
 
@@ -184,7 +203,7 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install the pinned wrangler
+      - name: Install the pinned Cloudflare CLI
         working-directory: scripts/development/careboard_demo/cloudflare
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install the browser driver

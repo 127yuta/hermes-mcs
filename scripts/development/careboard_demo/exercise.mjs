@@ -201,6 +201,52 @@ export function board(page, version, release = version.tag) {
     const people = await page.evaluate(async () => (await (await fetch("api/hc/patients?directory=1")).json()).items.length);
     assert.equal(people, count, "wrong number of patients");
   }
+  async function enlargedHeader() {
+    const previous = await page.evaluate(() => {
+      const style = document.documentElement.style;
+      const before = style.fontSize;
+      style.fontSize = "200%";
+      return before;
+    });
+    try {
+      await page.setViewportSize({width: 320, height: 640});
+      const actions = page.locator("#demo-help, #demo-reset");
+      assert.equal(await actions.count(), 2);
+      assert(await actions.evaluateAll(items => items.every(item =>
+        item.scrollWidth <= item.clientWidth && item.getBoundingClientRect().right <= innerWidth
+      )), "demo instructions and reset must each fit their own control at 200%");
+
+      await page.setViewportSize({width: 844, height: 390});
+      const trigger = page.locator("#hc-bar-help .help-trigger");
+      const note = page.locator("#hc-bar-help .help-bubble");
+      await trigger.click();
+      await note.getByText("全体検索", {exact: true}).waitFor();
+      await note.getByText("操作者と設定", {exact: true}).waitFor();
+      // Closing via Escape alone would miss a panel covering its trigger.
+      await trigger.click();
+      await note.waitFor({state: "hidden"});
+    } finally {
+      await page.evaluate(value => { document.documentElement.style.fontSize = value; }, previous);
+      await page.setViewportSize(narrow);
+    }
+  }
+  async function chatColumns() {
+    // At 1200px the review pane first sits beside both columns.
+    await page.setViewportSize({width: 1200, height: 850});
+    const deck = page.locator("#timeline"), feed = deck.locator(".chat-feed");
+    await feed.locator(".chat-patient").first().click();
+    await deck.locator(".chat-review-open:visible").first().click();
+    const close = page.locator("#close-detail");
+    await close.waitFor();
+    assert(await deck.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "the add action pushes part of the feed out of view");
+    await close.click();
+    await close.waitFor({state: "hidden"});
+    const width = () => feed.evaluate(el => el.getBoundingClientRect().width);
+    const start = await width();
+    await feed.locator(".chat-col-grip").press("ArrowLeft");
+    assert(Math.abs(await width() - start + 24) < 1, "the left arrow must narrow the column by one step");
+    await page.setViewportSize(narrow);
+  }
   async function narrowLayout() {
     await page.setViewportSize(narrow);
     try {
@@ -212,14 +258,31 @@ export function board(page, version, release = version.tag) {
       await nav.getByRole("button", {name: /^チャット/}).click();
       await page.getByRole("heading", {name: "チャット", exact: true}).waitFor();
       await checkFits("chats");
+      await chatColumns();
+      await checkFits("chats after resizing");
 
       await nav.getByRole("button", {name: /^患者/}).click();
       await page.getByRole("heading", {name: "患者一覧", exact: true}).waitFor();
       await checkFits("patients");
+      await enlargedHeader();
 
       await help();
       await openPrescriptions(3);
       await checkFits("prescriptions");
+      // A click would first scroll the control into view and hide this regression.
+      await page.waitForFunction(() => {
+        const label = document.querySelector(".demo-privacy");
+        const controls = [label, document.getElementById("demo-help"), document.getElementById("demo-reset")];
+        return controls.every(control => {
+          const box = control.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return box.top >= 0 && box.bottom <= innerHeight && control.contains(hit);
+        });
+      });
+      await help();
+      await page.keyboard.press("Escape");
+      await page.locator("#demo-welcome").waitFor({state: "hidden"});
+      await prescriptions(3);
 
       await nav.getByRole("button", {name: /^訪問/}).click();
       await page.getByRole("button", {name: /09:30/}).first().waitFor();

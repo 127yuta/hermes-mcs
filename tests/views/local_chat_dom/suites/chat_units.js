@@ -665,7 +665,10 @@ async function checkChatPatientReview() {
   try {
     a2ForgetUnits();
     home.meta = {...previous, modules: [{name: "pharmacy"}]};
+    let resolveRoom;
+    const firstRoom = new Promise(resolve => {resolveRoom = resolve;});
     await a1Open(async (kind, params) => {
+      if (kind === "chats" && params.project === 101) await firstRoom;
       if (kind === "chats") return params.project === 103 ? a2Column([103], [a2Post(10, 103)]) :
         a2Column([101, 102], [a2Post(9, 101)]);
       if (kind === "hc/patient-workspace") {calls.push({...params}); return answer;}
@@ -681,6 +684,11 @@ async function checkChatPatientReview() {
     sandbox.openLinkedMessage = (project, id, source) => opened.push([project, id, source.patient]);
     column = a1Col("p101");
     const button = column.querySelector(".chat-review-open"), detail = byId("detail-content");
+    assert.equal(button.disabled, true, "wait for the patient's column before offering a review");
+    assert.equal(a1Col("p103").querySelector(".chat-review-open").disabled, false, "other columns stay usable");
+    resolveRoom();
+    await a1Flush();
+    assert.equal(button.disabled, false, "the room is now known");
     assert.equal(calls.length, 0, "no panel reads while opening the deck");
     await button.onclick();
     assert.deepEqual(calls, [{patient: undefined, project: 101, part: "chat"}]);
@@ -719,6 +727,9 @@ async function checkChatPatientReview() {
     const group = detail.querySelector(".review-group");
     group.open = true;
     group.ontoggle();
+    const excerpt = group.querySelector(".review-excerpt");
+    excerpt.open = true;
+    excerpt.ontoggle();
     await group.querySelector(".chat-review-source").onclick();
     assert.deepEqual(evidence.map(item => item.part), ["evidence", "attachments"]);
     assert.equal(evidence[0].project, 102);
@@ -746,6 +757,10 @@ async function checkChatPatientReview() {
     a1Run("chatRestoreLayout({focus:false})");
     assert.equal(calls.at(-1).patient, 31, "return is pinned to the original ledger patient");
     assert.equal(document.activeElement, detail.querySelector(".chat-review-source"));
+    const returned = detail.querySelector(".review-excerpt");
+    assert.ok(returned.open, "the excerpt stays open when the reader returns to this entry");
+    returned.open = false;
+    returned.ontoggle();
     const reply = detail.querySelector(".review-replies");
     reply.open = true;
     await reply.querySelector(".chat-review-source").onclick();
@@ -754,6 +769,7 @@ async function checkChatPatientReview() {
     await a1Flush();
     const restored = detail.querySelector(".review-replies");
     assert.ok(restored.open);
+    assert.ok(!detail.querySelector(".review-excerpt").open, "a closed excerpt stays closed after reading a reply");
     assert.equal(document.activeElement, restored.querySelector(".chat-review-source"));
     linkedId = 42;
     await detail.querySelector(".chat-review-source").onclick();
@@ -768,11 +784,38 @@ async function checkChatPatientReview() {
       assert.doesNotMatch(content(detail), /合成の注意|合成の記載/);
       a1Run("closeDetail()");
     }
+    const close = byId("close-detail");
+    if (!byId("detail").contains(close)) byId("detail").append(close);
+    answer = data;
+    await button.onclick();
+    // Restarting the limited post window disables the opener before a new page arrives.
+    a1Run('chatResetWindow(chatColumn("p101")); renderChatPosts(chatColumn("p101"))');
+    assert.equal(button.disabled, true);
+    close.focus();
+    a1Run("closeDetailByReader()");
+    assert.ok(document.activeElement === column.querySelector(".chat-col-title-button"),
+      "closing during a reload skips the disabled opener and returns to this column");
+    await a1Run('chatReadColumn(chatColumn("p101"), {restart: true})');
+    await a1Flush();
+    assert.equal(button.disabled, false);
+    await button.onclick();
+    close.focus();
+    a1Run("closeDetailByReader()");
+    assert.ok(document.activeElement === button, "the loaded column restores focus to the opener");
+
     let finish;
     answer = new Promise(done => {finish = done;});
     const reading = button.onclick();
     await a1Flush();
+    assert.ok(document.activeElement === close);
     a1Run('chatSetStale(chatColumn("p101"), true)');
+    assert.equal(button.disabled, true, "a stale column must wait for a current result");
+    assert.ok(document.activeElement === column.querySelector(".chat-col-title-button"),
+      "the current column keeps focus when its review can no longer be opened");
+    const other = a1Col("p103").querySelector(".chat-review-open");
+    other.focus();
+    button.sync();
+    assert.ok(document.activeElement === other, "a background refresh leaves focus in the other column");
     finish(data);
     await reading;
     assert.equal(button.getAttribute("aria-expanded"), "false");

@@ -135,6 +135,106 @@ class SupplementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "既存の記述"):
             notes.require_fragment(self.root, base)
 
+    def test_trial_update_is_bound_to_one_link_in_the_untagged_152_guide(self):
+        address = "https://127yuta.github.io/hermes-mcs/"
+        trial = "https://careboard-demo.phcs.workers.dev/"
+        block = "- **架空の薬局でケアボードを試す**\n  [体験版](" + address + ")を開きます。"
+        other = "\n\n- **別の案内**\n  [体験版](" + address + ")"
+        previous = block + other
+        self.assertEqual(notes._candidate_links(previous, "1.5.2"), block.replace(address, trial) + other)
+        for version in ("1.5.1", "1.5.3"):
+            self.assertEqual(notes._candidate_links(previous, version), previous)
+        self.assertEqual(notes._candidate_links(other, "1.5.2"), other)
+        migrated = block.replace(address, trial)
+        self.assertEqual(notes._candidate_links(migrated, "1.5.2"), migrated)
+
+    def test_launch_keeps_both_demo_links_above_the_plain_text_app_sections(self):
+        source = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+        release = notes.release_body(source.read_text(encoding="utf-8"), "1.5.2")
+        intro, marker, sections = release.partition("### 新機能")
+        self.assertTrue(marker)
+        for host in ("machisoi-demo", "careboard-demo"):
+            url = f"https://{host}.phcs.workers.dev/"
+            self.assertIn(f"]({url})", intro)
+            self.assertNotIn(url, sections)
+
+    def test_launch_separates_the_two_demos_without_rewriting_other_links(self):
+        suffix = "実際の個人情報は入力しないでください。https://careboard-demo.phcs.workers.dev/"
+        for previous, revised in (
+            ("- **架空の薬局でケアボードを試す**\n  [体験版](https://careboard-demo.phcs.workers.dev/)",
+             "- **架空の薬局でまちそいを試す**\n  まちそいの体験版"),
+            ("- **体験版を Cloudflare で公開開始**\n  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。",
+             "- **従来のケアボードも試せます**\n  旧体験版はv1.5.1の画面です。"),
+        ):
+            old, new = previous + suffix, revised + suffix
+            self.assertEqual(notes._candidate_prose(old, "1.5.2"), new)
+            self.assertEqual(notes._candidate_prose(new, "1.5.2"), new)
+            for other in ("1.5.1", "1.5.3"):
+                self.assertEqual(notes._candidate_prose(old, other), old)
+            for unrelated in ("- 別の案内 " + old, old.replace("careboard-demo.", "other.")):
+                self.assertEqual(notes._candidate_prose(unrelated, "1.5.2"), unrelated)
+
+    def test_152_compatibility_notice_replaces_only_the_exact_untagged_rationale(self):
+        draft = ("- 版番号について：新機能を含むため、採番の規則では機能版の番号に当たります。"
+                 "この版は更新とロールバックの安全対策が中心なので、例外としてv1.5.2で公開します。"
+                 "不具合の修正だけの版ではないため、適用する前に「更新前にご確認ください」を読んでください。")
+        revised = notes._candidate_prose(draft, "1.5.2")
+        for term in ("互換性のない変更", "開発者を登録", "自動適用", "人が承認", "v2.0.0", "例外としてv1.5.2"):
+            self.assertIn(term, revised)
+        # After an update, the application omits the pre-update notice.
+        self.assertIn("mcs update developers add --chat", revised)
+        self.assertNotIn("更新前にご確認ください", revised)
+        self.assertEqual(notes._candidate_prose(revised, "1.5.2"), revised)
+        for version in ("1.5.1", "1.5.3"):
+            self.assertEqual(notes._candidate_prose(draft, version), draft)
+        for other in (draft + "別の注意。", draft.replace("更新", "通知")):
+            self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
+
+    def test_152_instructions_pin_the_new_controls_and_keep_every_other_sentence(self):
+        heading = "- **スマホで連絡やタスクの入力をすぐに始める**\n  "
+        old = "画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。"
+        new = "画面上部の「＋」を押し、「連絡を書く」を選ぶと本文欄に、「タスクを作成」を選ぶとタスク名の欄に移ります。"
+        caution = "送信前に共有先を確認してください。"
+        draft = heading + old + caution
+        corrected = heading + new + caution
+        self.assertEqual(notes._candidate_prose(draft, "1.5.2"), corrected)
+        self.assertEqual(notes._candidate_prose(corrected, "1.5.2"), corrected)
+        for version in ("1.5.1", "1.5.3", "1.6.0"):
+            self.assertEqual(notes._candidate_prose(draft, version), draft)
+        for other in ("- **別の操作**\n  " + old, "- **体験版**\n  ケアボードを開く",
+                      "- ケアボードでの過去の登録。", "- **お知らせ**\n  「ケアボード」と表示されます。"):
+            self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
+
+    def test_152_updates_retain_approval_and_manual_upgrade_requirements(self):
+        first = ("- 共通の操作：反映には ケアボードの再起動が必要です。"
+                 "v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。登録した開発者のみ。")
+        prior = ("- 共通の操作：反映には まちそいの再起動が必要です。"
+                 "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                 "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。登録した開発者のみ。")
+        corrected = ("- 共通の操作：反映には まちそいの再起動が必要です。"
+                     "v1.2.0〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"
+                     "v1.0.3〜v1.1.2からは直接更新できません。"
+                     "[経由する版と更新を中止する条件](https://github.com/127yuta/hermes-mcs/"
+                     "blob/v1.5.2/docs/guides/UPGRADE_AGENT.md#settings-upgrade-route)を確認してください。"
+                     "v1.0.0〜v1.0.2からは更新の手引きの§8で手動更新します。登録した開発者のみ。")
+        for draft in (first, prior, corrected):
+            self.assertEqual(notes._candidate_prose(draft, "1.5.2"), corrected)
+            for version in ("1.5.1", "1.5.3"):
+                self.assertEqual(notes._candidate_prose(draft, version), draft)
+        other = prior.replace("共通の操作", "別の操作")
+        self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
+        header = "- **在宅台帳も更新前の状態に戻せるように変更**\n  "
+        lost = "更新後に入力した記録は台帳から失われます。"
+        original = header + "台帳の形式が変わる更新も、元の版へ戻せます。" + lost
+        self.assertEqual(notes._candidate_prose(original, "1.5.2"),
+                         header + "台帳の形式が変わった場合も、更新前のコピーがあり、復旧条件を満たせば直前の版へ戻せます。" + lost)
+        warning = "- 通常の更新では操作は不要です。旧名のURLに認証情報が含まれている場合は、管理者に依頼します。"
+        link = "[更新手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md"
+        prior = warning + link + ")の「2. 起動役の取得と計画」にあるコマンドを使ってください。"
+        self.assertEqual(notes._candidate_prose(prior, "1.5.2"),
+                         warning + link + "#update-plan)の§2にあるコマンドを使ってください。")
+        self.assertEqual(notes._candidate_prose(prior, "1.5.1"), prior)
+
     def test_published_versions_keep_the_repository_name_they_were_released_under(self):
         for version, repository in (("1.5.1", notes.FORMER_REPOSITORY_PATH),
                                     ("1.5.2", notes.REPOSITORY_PATH), ("1.10.0", notes.REPOSITORY_PATH)):

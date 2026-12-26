@@ -283,6 +283,7 @@ function chatDropQueuedRead(cs) {
 function chatSetStale(cs, on) {
   if (on && state.detailPatient?.cs === cs) closeDetail();
   cs.stale = on;
+  cs.headEls?.review?.sync();
   if (!cs.el) return;
   if (on) cs.el.dataset.stale = "true";
   else delete cs.el.dataset.stale;
@@ -1275,6 +1276,7 @@ function chatPreviousWindow(cs) {
 }
 // Status line, the paging button and the new-posts pill reflect the column state.
 function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
+  cs.headEls?.review?.sync();
   const posts = cs.postsEl;
   if (!posts) return;
   const previous = chatPreviousWindow(cs);
@@ -1310,6 +1312,7 @@ function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
       const again = el("button", "最新から読み直す", "text-button chat-post-limit-reset", {type: "button"});
       again.dataset.focusKey = "post-limit-reset";
       again.onclick = () => {
+        if (document.activeElement === again) chatFocusHead(cs);
         chatResetWindow(cs);
         cs.scrollTop = 0; cs.anchor = null; cs.seek = null; cs.restoreFailed = false;
         renderChatPosts(cs);
@@ -2676,6 +2679,7 @@ const CHAT_COL_MIN = 280, CHAT_COL_MAX = 640;
 function chatApplyWidth(cs, width) {
   cs.width = Math.round(Math.min(CHAT_COL_MAX, Math.max(CHAT_COL_MIN, width)));
   if (cs.el) {
+    cs.el.classList.add("chat-col-sized");
     cs.el.style.flexBasis = `${cs.width}px`;
     cs.el.querySelector(".chat-col-grip")?.setAttribute("aria-valuenow", String(cs.width));
   }
@@ -2685,11 +2689,17 @@ function chatWidthGrip(cs) {
     "aria-orientation": "vertical", "aria-valuemin": String(CHAT_COL_MIN), "aria-valuemax": String(CHAT_COL_MAX)});
   grip.title = "列の幅を変える（ドラッグまたは←→キー）";
   grip.setAttribute("aria-label", `${chatColumnName(cs) || "列"} の幅を変える`);
+  const currentWidth = () => cs.width || cs.el?.getBoundingClientRect?.().width || 360;
+  const resize = (start, delta) => {
+    // A lone auto-sized column may already be wider than the manual limit.
+    if (!cs.width && start > CHAT_COL_MAX && delta >= 0) return;
+    chatApplyWidth(cs, start + delta);
+  };
   grip.addEventListener("pointerdown", event => {
     if (event.button) return;
     event.preventDefault();
-    const startX = event.clientX, startWidth = cs.width || cs.el?.getBoundingClientRect?.().width || 360;
-    const move = moveEvent => chatApplyWidth(cs, startWidth + moveEvent.clientX - startX);
+    const startX = event.clientX, startWidth = currentWidth();
+    const move = moveEvent => resize(startWidth, moveEvent.clientX - startX);
     const up = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
@@ -2702,8 +2712,7 @@ function chatWidthGrip(cs) {
   grip.addEventListener("keydown", event => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const current = cs.width || cs.el?.getBoundingClientRect?.().width || 360;
-    chatApplyWidth(cs, current + (event.key === "ArrowRight" ? 24 : -24));
+    resize(currentWidth(), event.key === "ArrowRight" ? 24 : -24);
   });
   return grip;
 }
@@ -3007,6 +3016,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     fold.onclick = () => chatToggleFeed();
     head.append(chatDeckEntries(), chatDensityControl(cs), fold);
   }
+  const review = !cs.feed && hc.enabled ? chatReviewButton(cs) : null;
   if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link chat-timeline-link", {type: "button"});
     full.title = "患者ごとの画面で投稿・背景・検索を開く";
@@ -3020,7 +3030,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     const entries = chatDeckEntries();
     entries.hidden = true;
     head.append(chatDensityControl(cs));
-    if (hc.enabled) head.append(chatReviewButton(cs), chatPatientInfoButton(cs));
+    if (review) head.append(review, chatPatientInfoButton(cs));
     head.append(full, close, entries, chatArrangeControls(cs));
     chatWireArrangement(section, head, cs);
   }
@@ -3151,7 +3161,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
-  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density};
+  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density, review};
   if (cs.width) chatApplyWidth(cs, cs.width);
   if (render && (cs.items.length || cs.loaded)) renderChatPosts(cs);
   syncChatNewPill(cs);

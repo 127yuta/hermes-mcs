@@ -140,7 +140,10 @@ const sandbox = {document, Node: Element, Event: StubEvent, URLSearchParams, Opt
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
 const scopeIcon = new Element("svg");
 scopeIcon.className = "scope-icon";
-document.getElementById("hc-scope-bar").append(scopeIcon);
+document.getElementById("hc-scope-bar").append(scopeIcon, document.getElementById("hc-scope"));
+const createMenu = document.getElementById("hc-create");
+createMenu.className = "hc-create";
+createMenu.append(new Element("summary"), document.getElementById("create-message"), document.getElementById("create-task"));
 const accountMenu = new Element("div");
 document.getElementById("viewer-tools").hidden = true;
 accountMenu.className = "hc-account-menu";
@@ -149,9 +152,11 @@ actorRow.className = "hc-actor";
 actorRow.append(document.getElementById("hc-actor"));
 accountMenu.append(actorRow, document.getElementById("account-settings"), document.getElementById("account-system"), document.getElementById("account-login"), document.getElementById("account-logout"));
 const accountSummary = new Element("summary");
-accountSummary.append(document.getElementById("hc-account-name"));
+accountSummary.append(document.getElementById("hc-account-name"), document.getElementById("hc-account-scope"));
 document.getElementById("hc-account").append(accountSummary, accountMenu);
-document.getElementById("hc-tools").append(document.getElementById("hc-modes"), document.getElementById("hc-scope-bar"), document.getElementById("hc-account"));
+const profile = document.getElementById("hc-profile");
+profile.append(document.getElementById("hc-bar-help"), document.getElementById("hc-account"));
+document.getElementById("hc-tools").append(document.getElementById("hc-modes"), createMenu, document.getElementById("hc-scope-bar"), profile);
 document.getElementById("site-header").append(document.getElementById("hc-tools"), document.getElementById("scope-outside"));
 document.getElementById("sidebar").append(document.getElementById("close-list"), document.getElementById("patient-browser"));
 document.getElementById("patient-browser").append(document.getElementById("patient-form"), document.getElementById("patients"));
@@ -162,9 +167,8 @@ for (const name of ["localStorage", "sessionStorage"]) {
   const deny = (use, key) => {storageUses.push(`${name} ${use} ${String(key)}`); throw new Error(`${name} is not allowed in the local chat UI`);};
   sandbox[name] = new Proxy({}, {get: (_, key) => deny("get", key), set: (_, key) => deny("set", key), has: (_, key) => deny("has", key)});
 }
-// chat.js asks one media query when it loads, the 899px phone breakpoint: the harness answers
-// that query alone (every other query stays unanswered, as before) so a check can cross it
-// through chat.js's own listener. Nothing asks after loading, so the answer is withdrawn.
+// Only the 899px phone breakpoint is answered so a check can exercise the
+// navigation and chat listeners together. Withdraw the answer after loading.
 const chatBreakpoint = {media: "(max-width: 899px)", matches: false, listeners: new Set(),
   addEventListener(type, handler) {if (type === "change") this.listeners.add(handler);},
   removeEventListener(type, handler) {this.listeners.delete(handler);},

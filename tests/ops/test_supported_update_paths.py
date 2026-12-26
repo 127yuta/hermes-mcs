@@ -28,6 +28,7 @@ import local_backup
 import notify_spool
 import notify_transport
 import mcs_setup
+from mcs_update_testkit import _batch_response, _blob_id
 from ops_testkit import patch_updater
 from ops_testkit import _seed_consent, in_process_post_merge
 from test_mcs_upgrade import _launcher
@@ -48,11 +49,6 @@ MANUAL = [p for p in PATHS if p["entry"] == "manual"]
 
 def _id(path):
     return f"{path['source']}-{path.get('target', 'current')}-{path['runtime']}"
-
-
-def _blob_id(content):
-    return hashlib.sha1(f"blob {len(content)}\0".encode() + content,
-                        usedforsecurity=False).hexdigest()
 
 
 class _Objects:
@@ -117,6 +113,8 @@ class _Objects:
         elif command == "merge-base":
             assert args == ["merge-base", "--is-ancestor", "HEAD", self.target]
         elif command == "cat-file":
+            if args[1:] == ["--batch"]:
+                return subprocess.CompletedProcess(args, 0, _batch_response(self.blobs, kw["input"]), b"")
             if args[1] == "blob":
                 return subprocess.CompletedProcess(args, 0, self.blobs[args[2]], b"")
             ref, name = args[2].split(":", 1)
@@ -205,7 +203,7 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
         if os.path.basename(argv[0]) == "git":
             if "check-ignore" in argv:
                 return subprocess.CompletedProcess(argv, 1, "", "")
-            return objects.run(argv[3:])
+            return objects.run(argv[3:], input=kw.get("input"))
         return real_run(argv, *args, **kw)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -584,8 +582,8 @@ def test_bootstrap_executes_only_target_and_cleans_private_tree(
         tmp_path, monkeypatch, updater, path, command, capfd):
     objects, source, config, _, _ = _world(tmp_path, monkeypatch, updater, path)
     launcher = _launcher()
-    def git(repo, *args, binary=False, check=True):
-        result = objects.run(list(args))
+    def git(repo, *args, binary=False, check=True, request=None):
+        result = objects.run(list(args), input=request)
         if result.returncode != 0:
             assert not check
             return None

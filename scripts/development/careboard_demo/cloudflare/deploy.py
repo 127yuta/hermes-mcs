@@ -1,6 +1,6 @@
 """Deliver one verified demo to Cloudflare, confirm it on the public address, and step back once if it is broken.
 
-Only fixed codes, digests and version IDs are printed or recorded. wrangler, GitHub and the network can answer
+Only fixed codes, digests and version IDs are printed or recorded. cf, GitHub and the network can answer
 with account IDs, mail addresses or request details, so their own words never leave this program.
 """
 import argparse
@@ -28,11 +28,14 @@ try:
     from pr_branch_sync import GitHubError, gh_api
     from published_release import stable_release
     from scripts.development.careboard_demo import site_layout
+    from scripts.development.careboard_demo.cloudflare import cf_cli
 finally:
     del sys.path[:2]
 
 AGENT = "hermes-mcs-demo-check/1.0"  # workers.dev refuses the default agent of urllib
 WORKFLOW = "careboard-demo.yml"
+LAUNCH_TAG = "v1.5.2"
+LAUNCH_WORKER = "machisoi-demo"
 MARKER = "<!-- careboard-public -->"
 EXIT = {
     **dict.fromkeys(("noop", "disabled", "frozen", "superseded", "needed", "healthy", "checked", "deployed", "rolled_back"), 0),
@@ -45,11 +48,6 @@ TRANSIENT = frozenset(("github_unavailable", "public_unreachable", "check_undeci
 SETTLE_SECONDS = 120  # Cloudflare locations change over one after another
 UNDECIDED = 75
 MISSING_WORKER = (10007, 10090)
-SETTINGS = {
-    "workers_dev": True, "preview_urls": False, "observability": {"enabled": False}, "send_metrics": False,
-    "assets": {"directory": "./site", "html_handling": "auto-trailing-slash", "not_found_handling": "none"},
-}
-_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _VERSION_TAG = re.compile(r"cb-([0-9a-f]{16})")
 
 
@@ -61,18 +59,11 @@ class Stop(Exception):
 
 
 @dataclass(frozen=True)
-class Reply:
-    code: int | None  # None: stopped after the time limit, so the outcome is unknown
-    records: list
-    data: object = None
-
-
-@dataclass(frozen=True)
 class Tools:
     """Everything outside this process, replaceable one by one."""
     api: Callable
     fetch: Callable        # url -> (status, {lower-case header: value}, body), OSError when unreachable
-    wrangler: Callable     # (folder, *arguments, dry_run=False) -> Reply
+    cf: Callable           # cf_cli.run for Cloudflare only
     node: Callable         # (script, *arguments) -> exit code
     inspect: Callable      # site -> bool
     checkout: Callable     # () -> (commit, digest of the generator's inputs)
@@ -83,7 +74,7 @@ class Tools:
 # ---------- the real tools ----------
 
 def _run(command, *, cwd, env, timeout, errors=subprocess.DEVNULL):
-    """Return (exit code or None, output). wrangler and Chrome leave children behind, so stop the whole group."""
+    """Return (exit code or None, output). cf and Chrome leave children behind, so stop the whole group."""
     with subprocess.Popen(list(map(str, command)), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=errors, start_new_session=True) as process:
         try:
@@ -101,51 +92,6 @@ def _run(command, *, cwd, env, timeout, errors=subprocess.DEVNULL):
 
 def _environment(*extra):
     return {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", *extra) if name in os.environ}
-
-
-def _wrangler_script():
-    script = HERE / "node_modules/wrangler/bin/wrangler.js"
-    if not script.is_file() and os.environ.get("CAREBOARD_WRANGLER"):
-        script = Path(os.environ["CAREBOARD_WRANGLER"]).resolve()
-    pinned = json.loads((HERE / "package.json").read_bytes())["devDependencies"]["wrangler"]
-    package = script.parents[1] / "package.json"
-    if not package.is_file() or json.loads(package.read_bytes()).get("version") != pinned:
-        raise Stop("refused", "wrangler_not_installed")
-    return script
-
-
-def _ndjson(path):
-    records = []
-    if not path.is_file():
-        return records
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
-            records.append(item)
-    return records
-
-
-def _wrangler(folder, *arguments, dry_run=False):
-    script = _wrangler_script()
-    with tempfile.TemporaryDirectory(prefix="careboard-wrangler-") as private:
-        log = Path(private, "output.ndjson")
-        env = _environment(*(() if dry_run else ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")))
-        if dry_run:
-            env["HOME"] = private  # a rehearsal must not even be able to log in
-        env.update(WRANGLER_OUTPUT_FILE_PATH=str(log), WRANGLER_LOG_PATH=str(Path(private, "logs")),
-                   WRANGLER_SEND_METRICS="false", WRANGLER_HIDE_BANNER="true")
-        code, output = _run(("node", script, *arguments), cwd=folder, env=env, timeout=300)
-        records = _ndjson(log)
-    data = None
-    if code == 0 and "--json" in arguments:
-        try:
-            data = json.loads(output)
-        except ValueError:
-            code = None
-    return Reply(code, records, data)
 
 
 def _node(script, *arguments):
@@ -170,14 +116,16 @@ def _fetch(url):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay)
     request = urllib.request.Request(url, headers={"User-Agent": AGENT})
     try:
-        with opener.open(request, timeout=30) as reply:
-            answer = reply
-            body = reply.read(site_layout.LIMIT_BYTES + 1)
-    except urllib.error.HTTPError as problem:
-        answer, body = problem, b""
+        try:
+            reply = opener.open(request, timeout=30)
+        except urllib.error.HTTPError as problem:
+            reply = problem
+        with reply:
+            # The manual also verifies the deployed 404 page against the reviewed HTML.
+            body = reply.read(site_layout.LIMIT_BYTES + 1) if reply.status in (200, 404) else b""
+            return reply.status, {name.lower(): value for name, value in reply.headers.items()}, body
     except HTTPException:
         raise OSError("interrupted") from None
-    return answer.status, {name.lower(): value for name, value in answer.headers.items()}, body
 
 
 def _checkout():
@@ -186,23 +134,20 @@ def _checkout():
 
 
 def real_tools():
-    return Tools(gh_api, _fetch, _wrangler, _node, _inspect, _checkout)
+    return Tools(gh_api, _fetch, cf_cli.run, _node, _inspect, _checkout)
 
 
 # ---------- what is wanted and what is live ----------
 
 def settings(folder=HERE):
     """Read the Worker name and address, and refuse any setting that could cost money or run code."""
-    site, config = (json.loads((folder / name).read_bytes()) for name in ("site.json", "wrangler.jsonc"))
+    site = json.loads((folder / "site.json").read_bytes())
     url = site.get("url")
     if (site.keys() != {"worker", "url"} or not re.fullmatch(r"[a-z0-9-]{1,63}", site["worker"])
             or url is not None and not re.fullmatch(r"https://[a-z0-9.-]+/", url)):
         raise Stop("refused", "site_settings")
-    date = config.get("compatibility_date")
-    if (not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
-            or site_layout.canonical(config) != site_layout.canonical(
-                {"name": site["worker"], "compatibility_date": date, **SETTINGS})):
-        raise Stop("refused", "wrangler_settings")
+    if (folder / cf_cli.CONFIG).read_bytes() != cf_cli.config(site["worker"]):
+        raise Stop("refused", "cf_settings")
     return site
 
 
@@ -312,11 +257,22 @@ def plan(tools, env, *, folder=HERE):
     mode = _mode(env)
     if mode == "disabled":
         raise Stop("disabled", "not_enabled")
-    url, repo = settings(folder)["url"], _repository(env)
+    target, repo = settings(folder), _repository(env)
     release = _github(stable_release, repo, tools.api)
+    url = target["url"]
+    launch = target["worker"] == LAUNCH_WORKER and url is not None
+    if launch and _numbers(release["tag"]) < _numbers(LAUNCH_TAG):
+        raise Stop("disabled", "before_launch")
     commit, inputs = tools.checkout()
     mine = {"tag": release["tag"], "commit": release["commit"], "generator": {"commit": commit, "inputs": inputs}}
     public = read_public(url, tools)
+    if launch and not public and env.get("GITHUB_ACTIONS") == "true":
+        # Only the operator can create the new Worker. Keep scheduled and explicit health
+        # checks reporting a missing site once the launch release has been published.
+        if (release["tag"] == LAUNCH_TAG and env.get("GITHUB_EVENT_NAME") != "schedule"
+                and env.get("FULL") != "true"):
+            raise Stop("disabled", "awaiting_first_delivery")
+        raise Stop("held", "worker_missing")
     result = {"release": release, "candidate": mine, "public": public, "tag": release["tag"]}
     if public and candidate_key(public) == candidate_key(mine):
         return {**result, "state": "noop", "reason": "current"}
@@ -327,31 +283,31 @@ def plan(tools, env, *, folder=HERE):
 
 # ---------- Cloudflare ----------
 
-def _error_codes(reply):
-    return {record.get("code") for record in reply.records if record.get("type") == "command-failed"}
-
-
 def _query(tools, folder, *arguments):
+    """Retry reads only. A missing deployment is not permission to create a Worker."""
     for wait in (0, 5, 15):
         tools.sleep(wait)
-        reply = tools.wrangler(folder, *arguments, "--json")
-        if reply.code == 0 or _error_codes(reply) & set(MISSING_WORKER):
+        reply = tools.cf(folder, *arguments)
+        if reply.code == 0 or reply.error in MISSING_WORKER:
             return reply
-    raise Stop("refused", "cloudflare_unavailable",
-               cloudflare_codes=sorted(code for code in _error_codes(reply) if type(code) is int))
+    codes = [reply.error] if type(reply.error) is int else []
+    raise Stop("refused", "cloudflare_unavailable", cloudflare_codes=codes)
 
 
 def _only_version(deployment):
     """Return the version that gets all visitors, or None when several share them."""
     shares = [(item["version_id"], item["percentage"]) for item in deployment["versions"] if item["percentage"]]
-    if len(shares) != 1 or shares[0][1] != 100 or not _UUID.fullmatch(shares[0][0]):
+    if len(shares) != 1 or shares[0][1] != 100 or not cf_cli.UUID.fullmatch(shares[0][0]):
         return None
     return shares[0][0]
 
 
-def live_version(tools, folder):
-    reply = _query(tools, folder, "deployments", "status")
-    if reply.code:
+def live_version(tools, folder, *, initial=False):
+    reply = _query(tools, folder, "status")
+    if reply.code != 0:
+        # "No deployment" is not proof that creating a Worker would be harmless.
+        if initial and (reply.code != 1 or reply.error != 10007):
+            raise Stop("refused", "worker_not_absent")
         return None
     version = _only_version(reply.data)
     if version is None:
@@ -361,20 +317,15 @@ def live_version(tools, folder):
 
 def _delivered_digest(tools, folder, version):
     """Recognize our own versions by the tag they were uploaded with."""
-    reply = _query(tools, folder, "versions", "view", version)
+    reply = _query(tools, folder, "version", version)
     tag = ((reply.data or {}).get("annotations") or {}).get("workers/tag") or ""
     match = _VERSION_TAG.fullmatch(tag)
     return match and match[1]
 
 
-def _uploaded(reply, kind):
-    ids = [record.get("version_id") for record in reply.records if record.get("type") == kind]
-    return ids[0] if reply.code == 0 and len(ids) == 1 and _UUID.fullmatch(ids[0] or "") else None
-
-
-def _switch(tools, folder, version, before, message):
-    """Send every visitor to a version. The command's own answer does not say what is live, so ask again."""
-    tools.wrangler(folder, "versions", "deploy", f"{version}@100", "-y", "--message", message)
+def _switch(tools, folder, version, before):
+    """Read back the live version even if the command timed out. Never resend an uncertain switch."""
+    tools.cf(folder, "switch", version)
     now = live_version(tools, folder)
     if now == version:
         return True
@@ -410,7 +361,7 @@ def _confirm(tools, url, *, site=None, digest=None):
 
 
 def _stage(site, folder, source):
-    shutil.copy(source / "wrangler.jsonc", folder / "wrangler.jsonc")
+    shutil.copy(source / cf_cli.CONFIG, folder / cf_cli.CONFIG)
     staged = folder / "site"
     shutil.copytree(site, staged, symlinks=True)
     return staged
@@ -433,6 +384,36 @@ def _verified(site, digest, tools):
     return {**mine, "digest": found, "sha256": site_layout.digest(body), "map_edition": edition}
 
 
+def confirms_worker(tools, stage, url, version, label):
+    """Require the expected public URL without previews, even when resuming a partial delivery."""
+    domain = (_query(tools, stage, "worker").data or {}).get("subdomain") or {}
+    details = _query(tools, stage, "version", version).data or {}
+    return (domain.get("enabled") is True and domain.get("previews_enabled") is False
+            and domain.get("url") == url.rstrip("/") and details.get("id") == version
+            and (details.get("annotations") or {}).get("workers/tag") == label[0])
+
+
+def create_worker(tools, stage, worker, label, evidence, *, expected_url=None, before_deploy=None):
+    """First delivery is a single write. Recheck absence, then corroborate its reply with live traffic."""
+    if live_version(tools, stage, initial=True) is not None:
+        raise Stop("refused", "worker_not_absent")
+    if before_deploy is not None:
+        before_deploy(worker)
+    evidence["changed"] = True
+    reply = tools.cf(stage, "deploy", *label)
+    now = live_version(tools, stage)
+    receipt = reply.data or {}
+    version, url = receipt.get("id"), receipt.get("url")
+    if (reply.code != 0 or not version or now != version or not isinstance(url, str)
+            or not re.fullmatch(rf"https://{re.escape(worker)}\.[a-z0-9-]+\.workers\.dev/", url)
+            or expected_url is not None and url != expected_url):
+        raise Stop("unknown", "first_delivery")
+    if not confirms_worker(tools, stage, url, version, label):
+        raise Stop("unknown", "first_delivery")
+    evidence.update(version=version, url=url)
+    return version
+
+
 def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=HERE, evidence=None):
     """Publish a verified site once. `evidence` is filled in as facts become known, also when this stops early."""
     evidence = {} if evidence is None else evidence
@@ -453,7 +434,7 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
     with tempfile.TemporaryDirectory(prefix="careboard-deploy-") as private:
         stage = Path(private)
         mine = _verified(_stage(site, stage, folder), digest, tools)
-        evidence.update(candidate=mine, settings=site_layout.digest((stage / "wrangler.jsonc").read_bytes()),
+        evidence.update(candidate=mine, settings=site_layout.digest((stage / cf_cli.CONFIG).read_bytes()),
                         release=expected["release"], tag=mine["tag"], url=url)
 
         def still_wanted():
@@ -479,10 +460,10 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
         if tools.node is _node and not (DEMO / "node_modules/playwright-core/package.json").is_file():
             raise Stop("refused", "playwright_not_installed")
         message = f"{mine['tag']} {mine['generator']['commit'][:12]}"
-        label = ("--tag", f"cb-{digest[:16]}", "--message", message)
+        label = (f"cb-{digest[:16]}", message)
         if dry_run:
-            if tools.wrangler(stage, "deploy", "--dry-run", *label, dry_run=True).code:
-                raise Stop("refused", "wrangler_rehearsal")
+            if tools.cf(stage, "deploy", *label, dry_run=True).code != 0:
+                raise Stop("refused", "cf_rehearsal")
             return "checked", "dry_run"
 
         previous = live_version(tools, stage)
@@ -493,31 +474,22 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
         if url and not previous:
             raise Stop("refused", "worker_missing")
         if url:
-            version = _uploaded(tools.wrangler(stage, "versions", "upload", *label), "version-upload")
-            if not version:
+            reply = tools.cf(stage, "upload", *label)
+            version = reply.data
+            if (reply.code != 0 or not version or version == previous
+                    or _delivered_digest(tools, stage, version) != digest[:16]):
                 raise Stop("failed", "upload")
             evidence["version"] = version
             still_wanted()
             if live_version(tools, stage) != previous:
                 raise Stop("superseded", "live_changed")
             evidence["changed"] = True
-            if not _switch(tools, stage, version, previous, message):
+            if not _switch(tools, stage, version, previous):
                 evidence["changed"] = False
                 raise Stop("failed", "switch")
         else:
-            evidence["changed"] = True  # the first delivery uploads and publishes in one step
-            reply = tools.wrangler(stage, "deploy", *label)
-            version, now = _uploaded(reply, "deploy"), live_version(tools, stage)
-            if now == previous:
-                evidence["changed"] = False
-                raise Stop("failed", "upload")
-            targets = [target for record in reply.records if record.get("type") == "deploy"
-                       for target in record.get("targets") or ()]
-            pattern = rf"https://{re.escape(configured['worker'])}\.[a-z0-9-]+\.workers\.dev"
-            if not version or now != version or len(targets) != 1 or not re.fullmatch(pattern, targets[0]):
-                raise Stop("unknown", "first_delivery")
-            url = targets[0] + "/"
-            evidence.update(version=version, url=url)
+            version = create_worker(tools, stage, configured["worker"], label, evidence)
+            url = evidence["url"]
 
         problem = _confirm(tools, url, site=stage / "site")
         if not problem:
@@ -530,7 +502,7 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
         if live_version(tools, stage) != version:
             raise Stop("unknown", "live_changed")
         evidence.update(restored_version=previous, restored_digest=previous_digest)
-        if not _switch(tools, stage, previous, version, "restore"):
+        if not _switch(tools, stage, previous, version):
             raise Stop("restore_failed", "switch")
         if _confirm(tools, url, digest=previous_digest):
             raise Stop("restore_failed", problem[1])
@@ -545,7 +517,7 @@ def rollback(tools, env, *, version=None, folder=HERE, evidence=None):
     mode = _mode(env)
     if mode not in ("on", "frozen"):
         raise Stop("refused", "not_enabled")
-    if version and not _UUID.fullmatch(version):
+    if version and not cf_cli.UUID.fullmatch(version):
         raise Stop("refused", "version_id")
     url, repo = settings(folder)["url"], _repository(env)
     if not url:
@@ -555,7 +527,7 @@ def rollback(tools, env, *, version=None, folder=HERE, evidence=None):
     issue = None if version else read_issue(repo, tools.api)
     with tempfile.TemporaryDirectory(prefix="careboard-deploy-") as private:
         stage = Path(private)
-        shutil.copy(folder / "wrangler.jsonc", stage)
+        shutil.copy(folder / cf_cli.CONFIG, stage)
         current = live_version(tools, stage)
         if not current:
             raise Stop("refused", "worker_missing")
@@ -566,8 +538,8 @@ def rollback(tools, env, *, version=None, folder=HERE, evidence=None):
         if version:
             choices = [version]
         else:
-            history = _query(tools, stage, "deployments", "list").data  # oldest first
-            choices = dict.fromkeys(filter(None, map(_only_version, reversed(history))))
+            history = _query(tools, stage, "history").data  # newest first
+            choices = dict.fromkeys(filter(None, map(_only_version, history)))
         for target in choices:
             digest = _delivered_digest(tools, stage, target) if target != current else None
             if digest and (version or digest not in avoid):
@@ -581,7 +553,7 @@ def rollback(tools, env, *, version=None, folder=HERE, evidence=None):
         key = candidate_key(public) if public and public["digest"][:16] == leaving else None
         evidence.update(before=public, previous_version=current, version=target, digest=digest,
                         hold=[leaving, key], changed=True)
-        if not _switch(tools, stage, target, current, "rollback"):
+        if not _switch(tools, stage, target, current):
             evidence.update(changed=False, hold=None)
             raise Stop("failed", "switch")
         problem = _confirm(tools, url, digest=digest)
@@ -726,7 +698,7 @@ def _finish(command, tools, env, work):
     except Stop as stop:
         state, reason = stop.state, stop.reason
         evidence.update(stop.details)
-    except Exception as problem:  # the text could quote an answer of wrangler or GitHub
+    except Exception as problem:  # the text could quote an answer of cf or GitHub
         trace = problem.__traceback__
         while trace.tb_next:
             trace = trace.tb_next
@@ -780,7 +752,7 @@ def main(arguments=None, *, tools=None, env=os.environ, folder=HERE):
     sending.add_argument("--plan", type=Path, required=True)
     sending.add_argument("--digest", required=True)
     sending.add_argument("--route", choices=("ci", "local"), required=True)
-    sending.add_argument("--dry-run", action="store_true", help="Stop after wrangler's own rehearsal")
+    sending.add_argument("--dry-run", action="store_true", help="Stop after cf's own rehearsal")
     checking = commands.add_parser("check")
     checking.add_argument("--full", action="store_true", help="Also compare every file and work through the screens")
     checking.add_argument("--plan", type=Path, help="Lets a healthy, current demo close the open report")

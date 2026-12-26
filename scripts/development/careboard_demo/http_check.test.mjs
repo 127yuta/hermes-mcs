@@ -105,8 +105,8 @@ test("bad CLI arguments exit with code 2 rather than undecided", async () => {
     ["not-a-url"],
     ["https://demo.invalid/", "--base-path", "/hermes-mcs/"],
     ["--server", "node", "--site", "x", "--base-path", "/bad/"],
-    ["--server", "wrangler", "--site", "x", "--base-path", "/hermes-mcs/"],
-    ["--server", "wrangler", "--site", "x", "--base-path", "/bad/"],
+    ["--server", "cf", "--site", "x", "--base-path", "/hermes-mcs/"],
+    ["--server", "cf", "--site", "x", "--base-path", "/bad/"],
     ["--server", "other", "--site", "x"],
   ]) {
     assert.equal((await run(...args)).code, 2, args.join(" "));

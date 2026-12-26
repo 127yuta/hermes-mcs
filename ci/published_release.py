@@ -1,11 +1,18 @@
-"""Resolve the latest published GitHub release: its tag for PR checks, its exact commit for the demo."""
+"""Keep the PR approval baseline and resolve public sites by highest released stable version."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 import sys
 
 from pr_branch_sync import GitHubError, gh_api
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcs/ops/update"))
+try:
+    from update_policy import version_key
+finally:
+    sys.path.pop(0)
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
@@ -28,39 +35,97 @@ def published_release_tag(env, api=gh_api) -> str:
     return tag if isinstance(tag, str) else ""
 
 
-def _target(data) -> tuple[str, str]:
-    kind, sha = data["object"]["type"], data["object"]["sha"]
-    if kind not in ("commit", "tag") or not _SHA.fullmatch(sha):
-        raise ValueError("unexpected tag target")
-    return kind, sha
+class Unverified(ValueError):
+    """The first public stable release or its tag could not be confirmed."""
+
+
+def _check(condition, reason):
+    if not condition:
+        raise Unverified(reason)
+
+
+def site_version(tag):
+    """Only canonical version tags may identify a published site."""
+    key = version_key(tag)
+    _check(key and key[3] and max(key[:3]) <= 2**31 - 1
+           and tag == "v" + ".".join(map(str, key[:3])), "noncanonical version")
+    return key
+
+
+def _stable_tags(api):
+    tags = {}
+    page = 1
+    while True:
+        rows = api(f"tags?per_page=100&page={page}")
+        _check(isinstance(rows, list) and len(rows) <= 100, "invalid tag page")
+        for row in rows:
+            name, commit = row["name"], row["commit"]["sha"]
+            _check(isinstance(name, str) and name and name not in tags and _SHA.fullmatch(commit), "unstable tag list")
+            tags[name] = commit
+        if len(rows) < 100:
+            break
+        page += 1
+    # Match update_discovery. The release publisher explicitly sets make_latest=false.
+    ordered = sorted(((key, name) for name in tags if (key := version_key(name)) and key[3]), reverse=True)
+    return {name: tags[name] for _, name in ordered[:10]}
+
+
+def _pin(api, tag, commit, release_id, expected):
+    ref = api(f"git/ref/tags/{tag}")
+    target = ref["object"]
+    oid = target["sha"]
+    _check(ref["ref"] == f"refs/tags/{tag}" and _SHA.fullmatch(oid), "wrong tag reference")
+    if expected is not None:
+        _check(oid == expected["tag_object"], "wrong tag reference")
+    if target["type"] == "tag":
+        annotated = api(f"git/tags/{oid}")
+        _check(annotated["tag"] == tag and annotated["sha"] == oid, "wrong tag object")
+        target = annotated["object"]
+    _check(target["type"] == "commit" and target["sha"] == commit, "wrong tag commit")
+    if expected is not None:
+        _check(commit == expected["commit"], "wrong tag commit")
+    return {"tag": tag, "release_id": release_id, "tag_object": oid, "commit": commit}
+
+
+def _publication(api, tag):
+    release = api(f"releases/tags/{tag}", allow_missing=True)
+    if release is None:
+        return None
+    _check(release["tag_name"] == tag and type(release["draft"]) is bool
+           and type(release["prerelease"]) is bool, "unconfirmed release")
+    return None if release["draft"] or release["prerelease"] else release
+
+
+def site_release(api, expected=None):
+    """Pin the highest published version. A registered release is a constraint, never a fallback."""
+    try:
+        tags = _stable_tags(api)
+        if expected is not None:
+            site_version(expected["tag"])
+            _check(expected["tag"] in tags, "registered tag missing from the first ten stable tags")
+        for tag, commit in tags.items():
+            release = _publication(api, tag)
+            if release is None:
+                if expected is not None and tag == expected["tag"]:
+                    break
+                continue
+            site_version(tag)
+            number = release["id"]
+            _check(type(number) is int and 0 < number <= 2**53 - 1
+                   and (expected is None or tag == expected["tag"] and number == expected["release_id"]),
+                   "different or unverified public release")
+            return _pin(api, tag, commit, number, expected), release
+        raise Unverified("tag is not publicly released")
+    except (KeyError, TypeError):
+        raise Unverified("incomplete release") from None
 
 
 def stable_release(repo: str, api=gh_api) -> dict:
-    """Pin the latest stable release to its tag object and commit.
-
-    Raises GitHubError when GitHub cannot answer and ValueError when the answer is not a stable release.
-    """
+    """Resolve the demo and its compatibility checks against one public release."""
     if not _REPO.fullmatch(repo):
         raise ValueError("unexpected repository")
-    release = api(f"repos/{repo}/releases/latest")
-    try:
-        tag, number = release["tag_name"], release["id"]
-        if (release["draft"] is not False or release["prerelease"] is not False or type(number) is not int
-                or not _TAG.fullmatch(tag)):
-            raise ValueError("not a stable release")
-        ref = api(f"repos/{repo}/git/ref/tags/{tag}")
-        if ref["ref"] != f"refs/tags/{tag}":
-            raise ValueError("another tag was returned")
-        kind, tag_object = _target(ref)
-        commit = tag_object
-        if kind == "tag":
-            annotated = api(f"repos/{repo}/git/tags/{tag_object}")
-            kind, commit = _target(annotated)
-            if annotated["tag"] != tag or kind != "commit":
-                raise ValueError("the tag does not name a commit")
-    except (KeyError, TypeError):
-        raise ValueError("incomplete release") from None
-    return {"tag": tag, "release_id": number, "tag_object": tag_object, "commit": commit}
+    pin, _ = site_release(lambda path, **options: api(f"repos/{repo}/{path}", **options))
+    return pin
 
 
 if __name__ == "__main__":

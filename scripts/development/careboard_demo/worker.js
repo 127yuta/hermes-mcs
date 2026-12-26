@@ -61,12 +61,20 @@ async function inflate(packed, size) {
 async function loadRuntime(files) {
   const entry = [...files.keys()].find(url => url.endsWith("/pyodide.mjs"));
   if (!entry) throw new AssetError("integrity");
+  const wasm = new URL("pyodide.asm.wasm", entry).href;
+  const packed = files.get(wasm + ".gz");
+  if (packed && files.has(wasm)) throw new AssetError("integrity");
   // A failed download leaves loadPyodide pending forever, so it has to be reported from here.
   let stop;
   const stopped = new Promise((_, reject) => { stop = reject; });
   self.fetch = async input => {
-    const asset = files.get(new URL(input.url || input, entry).href);
     try {
+      const url = new URL(input.url || input, entry).href;
+      if (url === wasm && packed) {
+        const stream = unpacked(await assets.download(packed));
+        return new Response(stream, {headers: {"Content-Type": "application/wasm"}});
+      }
+      const asset = files.get(url);
       if (!asset) throw new Error("demo_offline");
       return await assets.open(asset);
     } catch (error) {

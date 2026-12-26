@@ -15,7 +15,7 @@ _NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 _SHIPPED_PATH = re.compile(r"^mcs/homecare/([a-z0-9_]+)/migrations/([^/]+)$")
 FOUNDATION = "0001_foundation.sql"
 _CACHE_LOCK = threading.Lock()
-_MIGRATIONS_CACHE: dict[tuple, tuple[tuple[int, str, str, str], ...]] = {}
+_MIGRATIONS_CACHE: dict[Path, tuple[tuple[int, str, str, str], ...]] = {}
 _VERIFIED_FILES: set[tuple[str, int, int]] = set()
 _MIGRATED_DBS: set[tuple] = set()
 
@@ -45,32 +45,25 @@ def escape_like(text):
 
 
 def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
-    """``(number, name, sql, sha256)`` tuples cached by directory listing ``(name, st_mtime_ns, st_size)``."""
+    """Read the current bytes every time. Only reuse SQL whose name and digest still match."""
     if folder is None or not folder.is_dir():
         return ()
-    entries = []
-    for path in sorted(folder.iterdir()):
-        match = _NAME.match(path.name)
-        if match:
-            st = path.stat()
-            entries.append((int(match.group(1)), path, st.st_mtime_ns, st.st_size))
-    numbers = [num for num, _p, _m, _s in entries]
-    if numbers != list(range(1, len(numbers) + 1)):
+    entries = [(int(match[1]), name) for name in sorted(os.listdir(folder)) if (match := _NAME.match(name))]
+    if [number for number, _ in entries] != list(range(1, len(entries) + 1)):
         raise RuntimeError(f"homecare migrations must be numbered 0001.. without gaps: {folder}")
-    cache_key = (str(folder.resolve()), tuple((p.name, mtime_ns, size) for _n, p, mtime_ns, size in entries))
+    cache_key = folder.resolve()
     with _CACHE_LOCK:
-        cached = _MIGRATIONS_CACHE.get(cache_key)
-    reusable_sql = {}
-    if cached is not None:
-        reusable_sql = {(number, name, digest): sql for number, name, sql, digest in cached}
+        cached = _MIGRATIONS_CACHE.get(cache_key, ())
     compiled_list = []
-    for number, path, _mtime_ns, _size in entries:
-        raw = path.read_bytes()
+    for number, name in entries:
+        with open(os.path.join(folder, name), "rb", buffering=0) as source:
+            raw = source.read()
         digest = hashlib.sha256(raw).hexdigest()
-        sql = reusable_sql.get((number, path.name, digest))
-        if sql is None:
-            sql = raw.decode("utf-8")
-        compiled_list.append((number, path.name, sql, digest))
+        previous = cached[number - 1] if number <= len(cached) else None
+        if previous and previous[1] == name and previous[3] == digest:
+            compiled_list.append(previous)
+        else:
+            compiled_list.append((number, name, raw.decode("utf-8"), digest))
     compiled = tuple(compiled_list)
     if cached == compiled:
         return cached
@@ -81,11 +74,14 @@ def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
     return compiled
 
 
-def _migration_signature(modules) -> tuple:
-    return tuple(
-        (module.name, tuple((num, name, digest) for num, name, _sql, digest in _compiled_migrations(module.migrations)))
-        for module in modules
-    )
+def _migration_plan(modules) -> tuple:
+    """Freeze one set of files per connection for the cache lookup, database checks and application."""
+    return tuple((module.name, _compiled_migrations(module.migrations)) for module in modules)
+
+
+def _migration_signature(plan) -> tuple:
+    return tuple((module, tuple((num, name, digest) for num, name, _sql, digest in entries))
+                 for module, entries in plan)
 
 
 def _file_identity(path: Path) -> tuple[str, int, int, int, int, int, int] | None:
@@ -158,9 +154,7 @@ def verified_backup_versions(db) -> dict[str, int] | None:
 
 def verified_migration_versions(db, modules) -> dict[str, int] | None:
     """Validate a snapshot against an unbroken prefix of each shipped module's migrations."""
-    return recorded_versions(db, {
-        module.name: [(number, name, digest) for number, name, _sql, digest in _compiled_migrations(module.migrations)]
-        for module in modules})
+    return recorded_versions(db, dict(_migration_signature(_migration_plan(modules))))
 
 
 def shipped_migrations(files) -> dict[str, list[tuple[int, str, str]]]:
@@ -206,7 +200,8 @@ def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     else:
         _require_homecare_file(path)
-    module_sig = _migration_signature(modules) if migrate else None
+    plan = _migration_plan(modules) if migrate else ()
+    module_sig = _migration_signature(plan)
     already_migrated = existed and migrate and _is_migrated(path, module_sig)
     db = sqlite3.connect(str(path), isolation_level=None, timeout=10)
     try:
@@ -216,7 +211,7 @@ def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
         db.execute("PRAGMA cache_size=-8000")
         if migrate:
             if not already_migrated:
-                _migrate(db, modules)
+                _migrate(db, plan)
                 # Only once the file has proved itself a home-care database by migrating cleanly.
                 db.execute("PRAGMA journal_mode=WAL")
                 _record_migrated(path, module_sig)
@@ -268,39 +263,38 @@ def _require_homecare_file(path):
             _VERIFIED_FILES.add(file_key)
 
 
-def _migrate(db, modules):
+def _migrate(db, plan):
     # An up-to-date ledger is only read: a request that opens it never queues behind a writer.
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone() \
-            and not _apply(db, modules, write=False):
+            and not _apply(db, plan, write=False):
         return
     with transaction(db):
         db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (module TEXT NOT NULL, number INTEGER NOT NULL, "
                    "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at REAL NOT NULL, PRIMARY KEY(module, number))")
-        _apply(db, modules, write=True)
+        _apply(db, plan, write=True)
 
 
-def _apply(db, modules, *, write) -> int:
+def _apply(db, plan, *, write) -> int:
     """Check every applied migration is unchanged; apply the missing ones when ``write``. Returns how many were missing."""
     all_applied: dict[str, dict[int, sqlite3.Row]] = {}
     for row in db.execute("SELECT module, number, sha256 FROM schema_migrations"):
         all_applied.setdefault(row["module"], {})[row["number"]] = row
     missing = 0
-    for module in modules:
-        applied = all_applied.get(module.name, {})
-        known = _compiled_migrations(module.migrations)
+    for module, known in plan:
+        applied = all_applied.get(module, {})
         if applied and max(applied) > len(known):
-            raise RuntimeError(f"homecare database is newer than this code: {module.name}")
+            raise RuntimeError(f"homecare database is newer than this code: {module}")
         for number, name, sql, digest in known:
             if number in applied:
                 if applied[number]["sha256"] != digest:
-                    raise RuntimeError(f"applied homecare migration changed: {module.name}/{name}")
+                    raise RuntimeError(f"applied homecare migration changed: {module}/{name}")
                 continue
             missing += 1
             if write:
                 for statement in _statements(sql):
                     db.execute(statement)
                 db.execute("INSERT INTO schema_migrations VALUES(?,?,?,?,?)",
-                           (module.name, number, name, digest, time.time()))
+                           (module, number, name, digest, time.time()))
     return missing
 
 

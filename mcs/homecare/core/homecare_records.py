@@ -545,8 +545,19 @@ def _unique_login(db, row, record_id):
 
 
 def staff_list(db):
-    return [{**dict(row), "qualifications": qualifications(db, row["staff_id"])}
-            for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
+    """Read each part of the register once, without multiplying a member's unrelated lists in a join."""
+    staff = {row["staff_id"]: {**dict(row), "qualifications": [], "identities": [], "duties": []}
+             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")}
+    if not staff:
+        return []
+    for member, code in db.execute("SELECT staff_id, code FROM staff_qualifications ORDER BY staff_id, code"):
+        staff[member]["qualifications"].append(code)
+    # The register shows the full identity history, but only the current on-call windows.
+    for row in db.execute("SELECT * FROM staff_identities ORDER BY identity_id DESC"):
+        staff[row["staff_id"]]["identities"].append(dict(row))
+    for row in db.execute("SELECT * FROM staff_duties WHERE ended_at IS NULL ORDER BY duty_id"):
+        staff[row["staff_id"]]["duties"].append(dict(row))
+    return list(staff.values())
 
 
 def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):

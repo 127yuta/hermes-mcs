@@ -259,6 +259,20 @@ def visit_map(office):
         equal(len(found["items"]), places, population)
 
 
+@case("route-week", "訪問マップ・ルート", "土日を含む7日間、両方の薬剤師が毎日5件の訪問を試算できる", since="1.5.2")
+def route_week(office):
+    # The first seven days use separate homes. Manual travel times also work before the roads arrive.
+    for offset in range(7):
+        for staff in (1, 2):
+            day = office.day(offset)
+            preview = office.post("route.plan", date=day, staff=staff, options={"mode": "manual"})
+            equal(len(preview["choices"]), 5, f"stops for staff {staff} on {day}")
+            plan = office.post("route.plan", date=day, staff=staff, options={
+                "mode": "manual", "version": preview["version"], "travel_minutes": [10] * 6,
+            })
+            equal((plan["ready"], plan["placed"]), (True, 5), f"route for staff {staff} on {day}")
+
+
 @case("moved-office", "設定・訪問マップ", "薬局の位置を変えた後に道路の地図が届くと、位置が動いた扱いになる。戻すと使える")
 def moved_office(office):
     def move(latitude, version):

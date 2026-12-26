@@ -166,7 +166,7 @@ class GeneratorInputsTest(unittest.TestCase):
                          "acceptance.py", "site_variant.py", "cloudflare/site.json", "cloudflare/deploy.py"):
                 self.assertEqual(commit(demo + name, "2"), last, name)
             self.assertEqual(commit("mcs/other.py", "2"), last)
-            for name in (demo + "build.py", demo + "worker.js", demo + "licenses/a.txt", demo + "cloudflare/wrangler.jsonc",
+            for name in (demo + "build.py", demo + "worker.js", demo + "licenses/a.txt", demo + "cloudflare/cloudflare.config.ts",
                          "ci/local_chat_script_manifest.py"):
                 current = commit(name, "3")
                 self.assertNotEqual(current, last, name)
