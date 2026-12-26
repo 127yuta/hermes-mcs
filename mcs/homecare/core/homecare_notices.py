@@ -31,7 +31,7 @@ def _core_rules(registry):
 
 def _overdue(db, registry, today):
     """Planned visits whose day has passed, one notice per visit."""
-    named = registry.visit_kind_label if registry is not None else lambda kind: UNNAMED_VISIT
+    named = getattr(registry, "visit_kind_label", None) or (lambda kind: UNNAMED_VISIT)
     rows = db.execute(
         "SELECT visit_id, patient_id, kind, visit_date FROM visits WHERE status='planned' AND visit_date<?",
         (today,)).fetchall()
