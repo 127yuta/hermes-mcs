@@ -426,3 +426,29 @@ def test_urgent_alert_is_not_repeated_once_read_or_handled_by_a_colleague(env, t
         (HASH2,)))
     assert lcn.renotify_urgent(db, env.server.snapshot, ESCALATION, now=T0 + 31 * 60) == 0
     db.close()
+
+
+def test_invalid_archive_reasons_do_not_hide_other_rooms_alerts_or_notification_holds(env):
+    import local_chat_notifications as lcn
+    held_system_alert(env)
+    store = ledger.Ledger(str(env.live))
+    try:
+        with store.db:
+            for pid, fields in enumerate((
+                {"reason": "forbidden"},
+                {"reason": ["forbidden"]},
+                {"reason": None},
+                {"reason": {"reason": "http_error"}},
+                {},
+                {"reason": "unknown"},
+                {"reason": "http_error"},
+            ), start=1):
+                event = {"project_id": pid, "at": T0, **fields}
+                store.artifact_add_tx("frontier_auto_archive_v1", json.dumps(event), project_id=pid)
+    finally:
+        store.close()
+
+    alerts = lcn.collect_system_alerts(env.server)
+    assert any(alert["code"] == "notification_holds" for alert in alerts)
+    keys = [alert["dedupe_key"] for alert in alerts if alert["code"] == "frontier_auto_archived"]
+    assert keys == [f"sysalert:frontier_auto_archived:{pid}:{T0}" for pid in (7, 5, 3, 1)]
