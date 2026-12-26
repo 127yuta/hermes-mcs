@@ -61,6 +61,8 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
+  coverage_overlap: "別の期間と重なります。最新の記録を読み直して日付を確認してください。",
+  coverage_migration_pending: "以前の記録の移行が済んでいないため、登録できません。",
   already_absent: "すでに登録されている不在期間と重なっています。開始日と最終日を確認してください。",
   already_decided: "この候補はすでに採用か不採用が決まっています。読み直してください。",
   adaptation_in_effect: "同じ範囲に適用中の表し方があります。先に停止してください。",

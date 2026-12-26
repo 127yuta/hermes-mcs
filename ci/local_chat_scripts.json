@@ -64,7 +64,7 @@
   "setTimeout",
   "window"
  ],
- "max_mutual_needs": 79,
+ "max_mutual_needs": 78,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -4664,6 +4664,52 @@
    "needs_at_load": {}
   },
   {
+   "name": "patient_coverages.js",
+   "provides": [
+    "COVERAGE_PERIOD",
+    "certificationNote",
+    "coverageDates",
+    "coverageLabel",
+    "coverageRequest",
+    "coverageSection",
+    "periodConflict",
+    "periodForm",
+    "periodList",
+    "periodStatus"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field",
+     "formProblems",
+     "formValues",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
+     "preserveEditors"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "dayOf",
+     "ledgerPatient",
+     "patientRef",
+     "recordActions",
+     "registerRecord",
+     "registerSection",
+     "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_register.js",
    "provides": [
     "CARE_DATES",
@@ -4754,6 +4800,9 @@
      "registerSection",
      "scopeAllowsPatient",
      "withPhone"
+    ],
+    "patient_coverages.js": [
+     "coverageSection"
     ]
    },
    "needs_at_load": {}
@@ -6252,7 +6301,7 @@
      "recordActions",
      "siteToday"
     ],
-    "pharmacy_insurance.js": [
+    "patient_coverages.js": [
      "coverageDates"
     ]
    },
@@ -6391,48 +6440,44 @@
   {
    "name": "pharmacy_insurance.js",
    "provides": [
-    "certificationNote",
-    "coverageDates",
-    "coverageLabel",
+    "COUNT_EXCEPTION",
+    "PHARMACY_COVERAGE",
     "coveragePeriods",
-    "periodConflict",
-    "periodEditor",
-    "periodStatus"
+    "periodEditor"
    ],
    "needs": {
     "ui_kit.js": [
-     "el",
-     "fail"
+     "el"
     ],
     "app.js": [
      "api"
     ],
-    "record_forms.js": [
-     "field",
-     "formProblems",
-     "formValues",
-     "guardForm",
-     "leaveEditors"
-    ],
     "homecare.js": [
-     "dayOf",
-     "recordActions",
-     "registerCard",
-     "registerRecord",
-     "siteToday"
+     "HC_ERRORS",
+     "registerCard"
+    ],
+    "patient_coverages.js": [
+     "COVERAGE_PERIOD",
+     "coverageRequest",
+     "periodForm",
+     "periodList"
     ],
     "pharmacy_parts.js": [
      "pharmacyPart"
-    ],
-    "pharmacy_editor.js": [
-     "rxPatient",
-     "rxPatientHeading"
     ],
     "pharmacy_care_reviews.js": [
      "careReviewPanel"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS"
+    ],
+    "patient_coverages.js": [
+     "COVERAGE_PERIOD",
+     "coverageRequest"
+    ]
+   }
   },
   {
    "name": "pharmacy_requirements.js",
@@ -7428,6 +7473,9 @@
      "showHcPatient",
      "siteToday"
     ],
+    "patient_coverages.js": [
+     "certificationNote"
+    ],
     "patient_documents.js": [
      "documentOpener"
     ],
@@ -7470,7 +7518,6 @@
      "pharmacyVisitWork"
     ],
     "pharmacy_insurance.js": [
-     "certificationNote",
      "coveragePeriods"
     ],
     "pharmacy_requirements.js": [
