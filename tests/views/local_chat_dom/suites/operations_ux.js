@@ -121,6 +121,29 @@ async function checkDailyWorkUx() {
     await button(partialCard, "もう一度読み込む").onclick(); await tick();
     assert.equal(partialBand.hidden, true);
     assert.match(content(partialCard), /未確認のお知らせはありません/);
+    // What a module counts beside its notices shows without any notice, by person, and is never one more notice.
+    const person = (id, extra = {}) => ({patient_id: id, patient: "合成患者" + id, ...extra});
+    notices = {items: [], acked_items: [], tallies: [
+      {label: "処方の記録", patients: [person(1, {recorded: false}), person(1, {recorded: false}), person(2, {recorded: true})]},
+      {label: "処方の記録がない", patients: [person(3), person(4)]},
+      {label: "全員の記録", patients: [person(5, {recorded: true})]}]};
+    await run("showToday()"); await tick(); await tick();
+    const counted = byId("panel-view").querySelector(".hc-notices");
+    assert.match(content(counted), /台帳のお知らせ 0件[\s\S]*処方の記録 3件中1件[\s\S]*処方の記録がない 2人[\s\S]*全員の記録 1件中1件[\s\S]*未確認のお知らせはありません/);
+    assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
+    assert.equal(counted.querySelectorAll(".notice-row").length, 0);
+    const folds = counted.querySelectorAll(".notice-group");
+    assert.equal(folds.length, 2, "nothing is left to open once every record is found");
+    assert.equal(folds[0].querySelectorAll("button").length, 1, "one line per patient still waiting");
+    const openPatient = sandbox.openPatient, chosen = [];
+    try {
+      sandbox.openPatient = (id, options) => chosen.push([id, options.back.screen]);
+      button(folds[1], "合成患者4（患者ID 4）").onclick();
+    } finally {sandbox.openPatient = openPatient;}
+    assert.deepEqual(chosen, [[4, "today"]]);
+    folds[1].open = true; folds[1].ontoggle();
+    await run("loadNotices")(counted);
+    assert.equal(counted.querySelectorAll(".notice-group")[1].open, true, "a redraw keeps what was opened");
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");

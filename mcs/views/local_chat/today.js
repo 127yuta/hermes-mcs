@@ -814,6 +814,25 @@ function noticeGroups(card, rows) {
   return nodes;
 }
 
+// Patients a module counts beside its notices, by reason: a count that opens to their names, never one more notice.
+function noticeTallies(card, tallies) {
+  const opened = card.openNoticeGroups ||= new Set();
+  return (tallies || []).flatMap(({label, patients}) => {
+    const rows = scopedRows(patients, "patient"), left = rows.filter(row => !row.recorded);
+    if (!rows.length) return [];
+    const people = [...new Map(left.map(row => [row.patient_id, row])).values()];
+    const text = "recorded" in rows[0] ? `${label} ${rows.length}件中${rows.length - left.length}件` : `${label} ${people.length}人`;
+    if (!people.length) return [el("p", text, "hc-quiet")];
+    const list = el("ul", null, "hc-notice-list");
+    for (const row of people) list.append(el("li", null, "", el("button", ledgerIdentity(row.patient, row.patient_id), "text-button", {
+      type: "button", onclick: () => list.isConnected && scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today"}}),
+    })));
+    const group = el("details", null, "hc-details notice-group", {open: opened.has(label)}, el("summary", null, "", el("span", text)), list);
+    group.ontoggle = () => {if (group.open) opened.add(label); else opened.delete(label);};
+    return [group];
+  });
+}
+
 async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
   const reads = card.noticeReads ||= panelReads(screenSignal);
   const {current, signal} = reads.begin();
@@ -870,6 +889,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
       tools.append(toggle);
       card.append(saved);
     }
+    card.append(...noticeTallies(card, data.tallies));
     if (total) card.append(...noticeGroups(card, rows));
     else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
     if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;
