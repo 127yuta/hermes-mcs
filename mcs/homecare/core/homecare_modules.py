@@ -23,6 +23,7 @@ SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准
 
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
+_LIMIT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,27 @@ class SystemActor:
     def writes(self, kind):
         return isinstance(kind, str) and any(kind == code or code.endswith(".") and kind.startswith(code)
                                              for code in self.kinds)
+
+
+@dataclass(frozen=True)
+class CountRule:
+    """How visits of ``kinds`` are counted: ``visits`` one by one, or ``days`` with several on a date as one.
+
+    The tally is per patient or staff member and per week (the module's ``week_first_day``) or month. With a
+    ``limit``, a larger tally is a finding of the schedule checks; ``label`` names what is counted there."""
+    kinds: tuple[str, ...]
+    label: str
+    unit: str = "visits"
+    subject: str = "patient"
+    period: str = "week"
+    limit: int | None = None
+
+    def __post_init__(self):
+        if (not isinstance(self.kinds, tuple) or not self.kinds or not self.label
+                or self.unit not in ("visits", "days") or self.subject not in ("patient", "staff")
+                or self.period not in ("week", "month")
+                or self.limit is not None and (type(self.limit) is not int or self.limit < 1)):
+            raise ValueError("malformed count rule")
 
 
 @dataclass(frozen=True)
@@ -125,6 +147,9 @@ class Module:
     code_labels: dict[str, dict[str, str]] = field(default_factory=dict)
     # Codes of SHARED_QUALIFICATIONS this occupation employs beside its own ``qualifications`` (#1189).
     shared_qualifications: tuple[str, ...] = ()
+    # Tallies the core counts by declaration alone (#1187), apart from the visit_counting groups. The findings of
+    # ``<name>.<code>`` have the kind ``<name>_<code>``, which check_rules labels.
+    visit_limits: dict[str, CountRule] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -132,7 +157,7 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions, self.code_labels)
+                    self.settings, self.transitions, self.code_labels, self.visit_limits)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -159,6 +184,13 @@ class Module:
         if (not isinstance(self.shared_qualifications, tuple)
                 or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
             raise ValueError(f"{self.name} uses an unknown shared qualification")
+        for code, rule in self.visit_limits.items():
+            if not isinstance(rule, CountRule) or not _LIMIT.fullmatch(code.removeprefix(self.name + ".")):
+                raise ValueError(f"{self.name} declares a malformed visit limit: {code}")
+            if not set(rule.kinds) <= set(self.visit_kinds):
+                raise ValueError(f"{self.name} counts a visit kind it does not declare")
+            if rule.limit is not None and code.replace(".", "_") not in self.check_rules:
+                raise ValueError(f"{self.name} declares a limit without its check_rules label: {code}")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")

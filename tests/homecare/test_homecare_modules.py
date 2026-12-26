@@ -313,12 +313,13 @@ def test_visit_classes_name_declared_kinds_and_never_overlap(slots, message):
         homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, **slots)
 
 
-# --- shared qualifications (#1189) ---------------------------------------------------
+# --- shared qualifications (#1189) and declared tallies (#1187) ---------------------------------------------------
 
 def test_pharmacy_alone_offers_the_same_qualifications_as_before():
     described = REGISTRY.describe()
     assert described["qualifications"] == {"core.clerk": "事務", "core.other": "その他", "pharmacy.pharmacist": "薬剤師"}
     assert described["qualification_labels"] == described["qualifications"]
+    assert REGISTRY.module("pharmacy").visit_limits == {}
 
 
 def _shared(name, **slots):
@@ -355,6 +356,24 @@ def test_two_modules_cannot_register_the_same_qualification_under_their_own_code
         homecare_modules.Registry(modules)
     with pytest.raises(ValueError, match="same label"):
         homecare_modules.Registry(modules[:1], bundled=modules)
+
+
+@pytest.mark.parametrize("change", [{"kinds": ()}, {"kinds": "nursing.visit"}, {"label": ""}, {"unit": "hours"},
+                                    {"subject": "facility"}, {"period": "year"}, {"limit": 0}, {"limit": True}])
+def test_a_malformed_count_rule_is_refused(change):
+    with pytest.raises(ValueError, match="malformed count rule"):
+        homecare_modules.CountRule(**{"kinds": ("nursing.visit",), "label": "訪問日数", **change})
+
+
+@pytest.mark.parametrize("code,kinds,rules,message", [
+    ("clinic.days", ("nursing.visit",), {}, "outside its namespace"),
+    ("nursing.a.b", ("nursing.visit",), {}, "malformed visit limit"),
+    ("nursing.days", ("core.other",), {"nursing_days": "合成"}, "does not declare"),
+    ("nursing.days", ("nursing.visit",), {}, "check_rules label")])
+def test_a_visit_limit_names_its_own_kinds_and_a_labelled_finding(code, kinds, rules, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, check_rules=rules,
+                                visit_limits={code: homecare_modules.CountRule(kinds, "訪問日数", limit=3)})
 
 
 # --- core screen text and names do not name a profession (#620) ---------------------------------------------------

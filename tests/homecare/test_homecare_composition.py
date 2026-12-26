@@ -11,6 +11,8 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_checks
+import homecare_counting
 import homecare_modules
 import homecare_records as records
 import homecare_registry
@@ -632,5 +634,77 @@ def test_one_shared_qualification_serves_both_modules_and_survives_disabling_the
                                registry=registry)
             held, = team.current(db, row["patient_id"])
             team.end(db, registry, held["assignment_id"], actor=me)
+    finally:
+        db.close()
+
+
+# --- visits counted by days, by declaration alone (#1187) ---------------------------------------------------------
+
+def _row(visit_id, day, *, staff=1, kind="nursing.home_visit", status="done", round_id=None):
+    return {"visit_id": visit_id, "patient_id": 1, "staff_id": staff, "kind": kind, "visit_date": day,
+            "status": status, "round_id": round_id}
+
+
+@pytest.mark.parametrize("rows,first_day,expected", [
+    # (days, visits) by the first day of the week; 2026-11-23 is a Monday, 11-29 a Sunday.
+    ([_row(1, "2026-11-24"), _row(2, "2026-11-24")], 0, {"2026-11-23": (1, 2)}),
+    ([_row(1, "2026-11-24"), _row(2, "2026-11-25", status="cancelled")], 0, {"2026-11-23": (1, 1)}),
+    ([_row(1, "2026-11-24"), _row(2, "2026-11-25", kind="core.other")], 0, {"2026-11-23": (1, 1)}),
+    ([_row(1, "2026-11-28"), _row(2, "2026-11-29")], 0, {"2026-11-23": (2, 2)}),
+    ([_row(1, "2026-11-28"), _row(2, "2026-11-29")], 6, {"2026-11-22": (1, 1), "2026-11-29": (1, 1)}),
+    ([_row(1, "2026-11-29"), _row(2, "2026-11-30")], 0, {"2026-11-23": (1, 1), "2026-11-30": (1, 1)}),
+])
+def test_a_rule_counts_days_and_visits(rows, first_day, expected):
+    found = {}
+    for unit in ("days", "visits"):
+        rule = homecare_modules.CountRule(("nursing.home_visit",), "合成", unit=unit)
+        for (subject, first), group in homecare_counting.by_period(rule, rows, first_day).items():
+            assert subject == 1
+            found.setdefault(first, []).append(homecare_counting.tally(rule, group, merge_rounds=False))
+    assert {first: tuple(counts) for first, counts in found.items()} == expected
+
+
+def test_a_staff_rule_skips_the_unassigned_and_merges_a_round_only_when_asked():
+    rule = homecare_modules.CountRule(("nursing.home_visit",), "合成", subject="staff", period="month")
+    rows = [_row(1, "2026-11-01", round_id=7), _row(2, "2026-11-01", round_id=7), _row(3, "2026-11-30"),
+            _row(4, "2026-11-30", staff=None), _row(5, "2026-12-01")]
+    groups = homecare_counting.by_period(rule, rows)
+    assert list(groups) == [(1, "2026-11-01"), (1, "2026-12-01")]
+    assert [homecare_counting.tally(rule, groups[1, "2026-11-01"], merge_rounds=merge) for merge in (False, True)] == [3, 2]
+
+
+def test_a_weekly_limit_in_days_is_checked_by_declaration_alone(tmp_path):
+    def registry_of(limit):
+        return homecare_modules.Registry([nursing_with(
+            nursing_migrations(tmp_path), check_rules={"nursing_weekly_days": "週の訪問日数が目安を超過"},
+            visit_limits={"nursing.weekly_days": homecare_modules.CountRule(
+                ("nursing.home_visit",), "訪問日数", unit="days", limit=limit)})])
+
+    registry = registry_of(3)
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        me = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+        pid = patient(db, registry, me)["patient_id"]
+
+        def book(day, time_, **extra):
+            return visits.create(db, registry, {"patient_id": pid, "staff_id": me, "kind": "nursing.home_visit",
+                                                "visit_date": day, "start_time": time_, "status": "planned", **extra}, actor=me)
+
+        def found(rules=registry, allowed=None):
+            report = homecare_checks.run(db, rules, "2026-11-01", "2026-11-30", patient_ids=allowed)
+            return [item for item in report["findings"] if item["rule"] == "nursing_weekly_days"]
+
+        for day, time_ in (("2026-11-23", "09:00"), ("2026-11-23", "15:00"), ("2026-11-24", "09:00"), ("2026-11-25", "23:30")):
+            book(day, time_)
+        book("2026-11-26", "09:00", status="cancelled")
+        assert found() == []  # four visits on three days; one of them ends after midnight
+        book("2026-11-27", "09:00")
+        finding, = found()
+        assert finding["target_key"] == f"week:{pid}:2026-11-23" and len(finding["visits"]) == 5
+        assert finding["detail"] == {"patient_id": pid, "period": "week", "from": "2026-11-23", "count": 4, "limit": 3,
+                                     "unit": "days", "label": "訪問日数"}
+        assert found(allowed=set()) == []
+        homecare_checks.dismiss(db, finding["rule"], finding["target_key"], finding["fingerprint"], note="", actor=me)
+        assert found() == [] and len(found(registry_of(2))) == 1  # accepted at three days, not at another limit
     finally:
         db.close()
