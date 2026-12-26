@@ -90,6 +90,91 @@ async function checkBulkLinkReview() {
   assert.equal(panel.querySelector("table"), null);
   run('hc.scope = "all"');
 }
+async function checkRoomIntake() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  const {api, fetch, reviewAction, opsPost} = sandbox, posted = [], reviews = [];
+  sandbox.__intakeMeta = run("hc.meta"); sandbox.__intakeStaff = run("hc.staff");
+  run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []; hc.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications: ["synthetic.role"]}]; hc.meta = {roles: {"synthetic.lead": {label: "合成担当", requires: ["synthetic.role"], single: true}}}');
+  sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: [],
+    rooms: [{project_id: 11, patient_name: "合成 花子", revision: "seen", reason: "no_chart", first_seen_at: 1000, notify_levels: {}}],
+    waiting: [{project_ids: [21, 22, 23], patient_name: "合成 太郎", reason: "duplicate_rooms", first_seen_at: null, notify_levels: {21: "reduced"}}],
+    quiet: null} : {items: [], next_cursor: null};
+  sandbox.reviewAction = async review => {reviews.push(review); return true;};
+  const answers = {"patient.create": {record: {patient_id: 9, name: "合成 花子", version: 1}},
+    "link.bulk": {results: [{patient: 9, project: 11, ok: true}], linked: 1}, "team.assign": null};
+  sandbox.fetch = async (path, init) => {
+    const op = path.split("/hc/").at(-1);
+    posted.push([op, JSON.parse(init.body)]);
+    return answers[op] ? reply(answers[op]) : {ok: false, status: 409, json: async () => ({error: "version_conflict"})};
+  };
+  try {
+    await run("showLinkReview()");
+    assert.match(content(view), /患者が決まっていないMCSの部屋　2室/);
+    assert.match(content(view), /MCS ID 21 \/ 22 \/ 23[\s\S]*同じ種類の部屋が複数/);
+    const accept = view.querySelectorAll("button").filter(node => node.textContent === "受け入れる");
+    assert.equal(accept.length, 1, "a room that must be put right elsewhere offers no write");
+    accept[0].onclick();
+    const form = view.querySelector(".notify-level-form"), input = name => form.querySelector(`[name="${name}"]`);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(reviews.length, 0, "the phone number is required before the review");
+    input("phone").value = "000";
+    input("role").value = "synthetic.lead"; input("role").dispatchEvent(new StubEvent("change"));
+    input("staff").value = "1";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(posted.map(([op]) => op), ["patient.create", "link.bulk", "team.assign"]);
+    assert.equal(posted[1][1].rows[0].expected_room, "seen");
+    assert.match(content(form), /患者の登録：[\s\S]*対応付け：対応付けました[\s\S]*担当：できませんでした/);
+    assert.match(content(form), /登録した内容は残っています/);
+  } finally {
+    run("hc.meta = __intakeMeta; hc.staff = __intakeStaff; delete globalThis.__intakeMeta; delete globalThis.__intakeStaff");
+    Object.assign(sandbox, {api, fetch, reviewAction, opsPost});
+  }
+}
+async function checkQuietRooms() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  const {api, opsPost, reviewAction} = sandbox, calls = [], receipt = {command_id: "synthetic-batch", payload_hash: "synthetic-hash"};
+  sandbox.__quietUser = run("hc.user"); sandbox.__quietResident = run("hc.resident"); sandbox.__quietReadOnly = run("hc.readOnly");
+  run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.user = {staff_id: 1}; hc.resident = true; hc.readOnly = false');
+  const quiet = {days: 60, unfetched: 3, undated: 1, rooms: [
+    {project_id: 11, project_ids: [11, 12], change_ids: [11, 12], patient_name: "合成 花子", patient_ids: [7], latest_at: 1000, notify_levels: {}},
+    {project_id: 13, change_ids: [13], patient_name: "合成 太郎", patient_ids: [], latest_at: 1000, notify_levels: {13: "reduced"}}]};
+  sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: [], rooms: [], waiting: [], quiet}
+    : kind === "ops/receipt" ? {receipt: {...receipt, outcome: "applied"}} : {items: [], next_cursor: null};
+  sandbox.opsPost = async (path, body) => {
+    calls.push([path, body]);
+    if (path.endsWith(".confirm")) return {receipt: {...receipt, outcome: "queued"}};
+    const {project_ids, ...rest} = body;
+    return {payload_hash: receipt.payload_hash, payload: {...rest, command_id: receipt.command_id,
+      entries: project_ids.map(project_id => ({project_id, expected_change_id: 0}))},
+      rooms: project_ids.map(project_id => ({project_id, patient_name: project_id === 13 ? "合成 太郎" : "合成 花子", notify_level: null}))};
+  };
+  let review;
+  sandbox.reviewAction = async options => {review = options; return true;};
+  try {
+    await run("showLinkReview()");
+    assert.match(content(view), /60日以上、投稿の記録がありません　2室/);
+    assert.match(content(view), /対応が終わったとは限りません/);
+    assert.match(content(view), /未取得 3室・投稿日時を確認できない部屋 1室/);
+    assert.match(content(view), /合成 太郎[\s\S]*訪問予定は未確認/);
+    assert.match(content(view), /緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知/);
+    const form = view.querySelector("form"), submit = button(form, "変更する部屋を確認");
+    assert.equal(submit.disabled, true, "nothing is chosen for the reader");
+    button(form, "すべて選ぶ").onclick();
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(calls, [], "a reason is required");
+    form.querySelector('[name="reason"]').value = "合成の理由";
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview", "api/ops/notify-level-batch.confirm"]);
+    assert.deepEqual(calls[0][1].project_ids, [11, 12, 13]);
+    const shown = JSON.stringify(review.fields);
+    for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
+    assert.match(content(form), /3室の通知レベルを変更しました/);
+  } finally {
+    run("hc.user = __quietUser; hc.resident = __quietResident; hc.readOnly = __quietReadOnly; delete globalThis.__quietUser; delete globalThis.__quietResident; delete globalThis.__quietReadOnly");
+    Object.assign(sandbox, {api, opsPost, reviewAction});
+  }
+}
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   assert.equal(run("typeof pharmacyVisitWork"), pharmacyLoaded ? "object" : "undefined");
@@ -3827,6 +3912,8 @@ async function checkFirstOperatorKeepsInput() {
 
 module.exports = [
   direct(checkBulkLinkReview),
+  collected("checkRoomIntake", checkRoomIntake),
+  collected("checkQuietRooms", checkQuietRooms),
   direct(checkRouteStaffRace),
   collected("checkRouteKeepsInputsWhileAway", checkRouteKeepsInputsWhileAway),
   whenPharmacy(collected("checkSuggestionKeepsInputsWhileAway", checkSuggestionKeepsInputsWhileAway)),
