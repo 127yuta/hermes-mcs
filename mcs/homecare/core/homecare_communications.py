@@ -354,7 +354,9 @@ def _method_label(row):
 
 
 def _listed(db, registry, rows, allowed):
-    """The answer both reads share: the latest rows with their state, and who may be named as having confirmed."""
+    """The answer both reads share: the latest rows with their state, and who may be named as having confirmed.
+
+    A schedule covering a patient outside the launch scope answers only the day it was handed over and its state."""
     rows = sorted(rows, key=lambda row: (row["done_on"], row["created_at"]), reverse=True)
     shown = _mark_current(db, registry, rows[:SHOWN])
     held = _confirmations(db, shown)
@@ -362,25 +364,29 @@ def _listed(db, registry, rows, allowed):
     patients = {row["patient_id"]: row["name"] for row in db.execute(
         "SELECT patient_id,name FROM patients WHERE patient_id IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted({row["patient_id"] for row in shown if row["patient_id"]})),))}
-    places = {(row["recipient_type"], row["recipient_id"]) for row in shown if row["recipient_id"]}
+    seen = [_whole(db, registry, row, allowed) for row in shown]
+    places = {(row["recipient_type"], row["recipient_id"]) for row, whole in zip(shown, seen) if whole and row["recipient_id"]}
     names = {place: recipient_schedules.recipient(db, *place)["name"] for place in places}
     items = []
-    for row in shown:
+    for row, whole in zip(shown, seen):
         confirmations, place = held[row["target"], row["id"]], (row["recipient_type"], row["recipient_id"])
-        state, whole = _state(row["current"], confirmations), _whole(db, registry, row, allowed)
-        items.append({
-            **{field: row[field] for field in ("target", "id", "patient_id", "recipient_type", "recipient_id", "done_on",
-                                               "version", "created_at", "reversed")},
-            # 施設・関係機関の予定表のメモには、予定表に行の無い範囲外の人のことも書けるため、全体が見える起動だけに返す。
-            "note": row["note"] if allowed is None or (whole and row["patient_id"] is not None) else "",
-            # 範囲外の患者を含む予定表は、渡した日と確認の状態だけを見せる。
-            "current": row["current"] if whole else None, "partial": not whole,
-            "patient": patients.get(row["patient_id"]), "recipient": names.get(place), "label": _label(registry, row),
+        state = _state(row["current"], confirmations)
+        item = {**{field: row[field] for field in ("target", "id", "done_on", "reversed")}, "partial": not whole,
+                "label": _label(registry, row), "state": state, "state_label": STATES[state],
+                "writable": whole and not row["reversed"] and _enabled(registry, row)}
+        items.append(item)
+        if not whole:
+            continue
+        # 施設・関係機関の予定表のメモには、予定表に行の無い範囲外の人のことも書けるため、全体が見える起動だけに返す。
+        withheld = allowed is not None and row["patient_id"] is None
+        item.update({
+            **{field: row[field] for field in ("patient_id", "recipient_type", "recipient_id", "version", "created_at", "current")},
+            # 伏せたことは、メモの有無にかかわらず同じ答えで伝える。
+            "note": "" if withheld else row["note"], "note_withheld": withheld,
+            "patient": patients.get(row["patient_id"]), "recipient": names.get(place),
             "method_label": _method_label(row), "staff_name": staff.get(row["actor"], ""),
             "changed": None if row["current"] is None else
             row["current"] != {"version": row["version"], "digest": row["digest"]},
-            "state": state, "state_label": STATES[state],
-            "writable": whole and not row["reversed"] and _enabled(registry, row),
             "confirmations": confirmations})
     return {"items": items, "omitted": max(0, len(rows) - SHOWN), "limits": {"summary": SUMMARY_LIMIT, "person": PERSON_LIMIT},
             "contacts": {f"{kind}/{ident}": list(_contacts(db, kind, ident).values()) for kind, ident in sorted(places)}}

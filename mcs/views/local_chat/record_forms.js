@@ -157,11 +157,12 @@ function guardForm(form, label, onChange = null) {
 }
 
 // A successful write can change a list while another row is being edited.
-// Keep it mounted, disclose the stale list, and offer a guarded re-read.
-function preserveEditors(box, reload, name, failed = false) {
+// Keep it mounted, disclose the stale list, and offer a guarded re-read. ``notice`` replaces the advice to save when
+// the draft can no longer be saved as it is.
+function preserveEditors(box, reload, name, failed = false, notice = null) {
   if (!hasEditors(box)) return false;
   const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
+    el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
   const read = el("button", `${name}を読み直す`, "button", {type: "button"});
   read.onclick = () => leaveEditors(box, reload).catch(fail);
   keep.append(read);

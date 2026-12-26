@@ -272,15 +272,25 @@ def test_a_schedule_already_handed_over_can_be_confirmed_in_full_only(world):
     handed = handovers.record(w.db, w.registry, values, actor=w.actor)["handover_id"]
     (item,) = _at_facility(w, month=month)["items"]
     assert (item["target"], item["state"], item["writable"]) == ("handover", NONE, True)
-    # 複数の患者にまたがる予定表は、範囲を限った起動では確認できず、メモも見えない
-    (partial,) = _at_facility(w, month=month, allowed={11})["items"]
-    assert (partial["writable"], partial["partial"], partial["note"], partial["current"]) == (False, True, "", None)
+    # 複数の患者にまたがる予定表は、範囲を限った起動では確認できず、渡した日と確認の状態だけが返る
+    outline = {"target": "handover", "id": handed, "done_on": w.today, "reversed": False, "partial": True, "writable": False,
+               "label": f"{int(month[:4])}年{int(month[5:])}月の予定表", "state": NONE, "state_label": communications.STATES[NONE]}
+    assert _at_facility(w, month=month, allowed={11})["items"] == [outline]
     with pytest.raises(ValueError, match="project_not_allowed"):
         _confirm(w, "handover", handed, item["current"], allowed={11})
     before = [tuple(row) for row in w.db.execute("SELECT * FROM schedule_handovers")]
-    saved = _confirm(w, "handover", handed, item["current"])
+    facilities.create_contact(w.db, {"facility_id": w.facility, "name": "合成 窓口目印", "role": "看護", "phone": "001"}, actor=w.actor)
+    saved = _confirm(w, "handover", handed, item["current"], confirmed_by="確認者目印", confirmed_role="役職目印")
     assert saved["confirmed_version"] is None and saved["communication_id"] is None
     assert [tuple(row) for row in w.db.execute("SELECT * FROM schedule_handovers")] == before, "渡した記録は写さず変えない"
+    # 確かめた人・方法・記録した職員・確認日は、月を指定しても施設ごとに読んでも、範囲を限った起動には返さない
+    for params in ({"month": month}, {}):
+        limited = _at_facility(w, allowed={11}, **params)
+        assert limited["items"] == [{**outline, "state": CURRENT, "state_label": communications.STATES[CURRENT]}]
+        assert limited["contacts"] == {} and "目印" not in json.dumps(limited, ensure_ascii=False)
+        (full,) = _at_facility(w, **params)["items"]
+        assert [row["confirmed_by"] for row in full["confirmations"]] == ["確認者目印"]
+        assert (full["method_label"], full["note"], full["note_withheld"]) == ("FAX", "範囲外目印", False)
     assert _at_facility(w)["items"][0]["state"] == CURRENT
     visits.update(w.db, w.registry, visit["visit_id"], {"start_time": "15:00"}, expected_version=visit["version"],
                   actor=w.actor)
@@ -304,7 +314,13 @@ def test_a_restricted_launch_never_reads_the_note_of_a_place(world, visited):
         (full,) = _at_facility(w, **params)["items"]
         (limited,) = _at_facility(w, allowed={11}, **params)["items"]
         assert (full["note"], limited["note"]) == ("範囲外目印", seen), kind
+        assert (full["note_withheld"], limited["note_withheld"]) == (False, kind != "patient")
         assert limited["writable"] is True, "メモを伏せても、確認を書ける条件は変えない"
+    # 伏せた印は、メモの無い記録でも同じにする（メモがあることを伝えない）
+    handovers.record(w.db, w.registry, {"recipient_type": "organization", "recipient_id": office, "month": month,
+                                        "method": "fax", "handed_on": w.today, "note": ""}, actor=w.actor)
+    pair = _at_facility(w, allowed={11}, recipient_type="organization", recipient_id=str(office), month=month)["items"]
+    assert [row["note_withheld"] for row in pair] == [True, True]
     assert "範囲外目印" not in json.dumps(_at_facility(w, allowed={11}), ensure_ascii=False)
 
 
