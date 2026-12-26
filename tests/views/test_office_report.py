@@ -639,6 +639,22 @@ def test_a_ledger_missing_some_pharmacy_tables_is_unread_not_empty(tmp_path, mon
     assert result["selected"]["missing"] == ["記録・報告書"]
 
 
+def test_the_supply_forecast_checks_the_pharmacy_tables_once_for_all_patients(monkeypatch):
+    """服用終了の見込みは、薬局の表の有無を患者ごとではなく1回だけ確かめる（#1011）。"""
+    import pharmacy_expected
+    import pharmacy_statistics
+
+    monkeypatch.setattr(pharmacy_expected, "expected_next", lambda db, patient: None if patient == 2 else "2026-12-20")
+    db = sqlite3.connect(":memory:")
+    hook = pharmacy_statistics.office_report["expected_next"]
+    assert hook(db, {1, 2, 3}) is None
+    db.execute("CREATE TABLE pharmacy_prescriptions(prescription_id INTEGER)")
+    statements = []
+    db.set_trace_callback(statements.append)
+    assert hook(db, {1, 2, 3}) == {1: "2026-12-20", 3: "2026-12-20"}
+    assert sum("sqlite_master" in statement for statement in statements) == 1
+
+
 def test_a_second_modules_visits_are_sorted_by_its_declaration(tmp_path, monkeypatch):
     import homecare_catalog
     import homecare_modules

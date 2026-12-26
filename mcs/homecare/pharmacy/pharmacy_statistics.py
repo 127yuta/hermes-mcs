@@ -112,10 +112,10 @@ def coverage_rows(db, day):
         "WHERE started_on<=? AND (ended_on='' OR ended_on>=?)", (day, day)).fetchall()
 
 
-def expected_next(db, patient_id):
-    """The day the latest prescription runs out plus one, or None."""
+def expected_next(db, patient_ids):
+    """The day the latest prescription runs out plus one, as {patient_id: ISO day}; patients without one are left out."""
     import pharmacy_expected
-    return pharmacy_expected.expected_next(db, patient_id)
+    return {patient: day for patient in patient_ids if (day := pharmacy_expected.expected_next(db, patient))}
 
 
 def confirmed_records_by_staff(db, r, cohort, cohort_args):
@@ -325,7 +325,7 @@ def prescriptions(r, db):
 
 
 def _with_tables(hook, db_at=1):
-    """``hook``, answering None (no section, no day) on a ledger where the pharmacy has never been enabled.
+    """``hook``, answering None (no section, no days) on a ledger where the pharmacy has never been enabled.
 
     Only the absence of every pharmacy table means that. A ledger missing some of them still raises, so a damaged
     or unreadable ledger is reported as unread and never as having nothing."""
