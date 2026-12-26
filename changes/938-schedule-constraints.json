@@ -11,6 +11,7 @@
     "#938",
     "mcs/homecare/core/homecare_constraints.py",
     "mcs/homecare/core/homecare_proposals.py",
+    "mcs/homecare/core/homecare_local_route.py",
     "mcs/homecare/core/homecare_schedule.py"
   ]
 }
