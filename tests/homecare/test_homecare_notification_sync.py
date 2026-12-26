@@ -1,6 +1,7 @@
 """Synthetic-only tests for turning MCS posts, urgent alerts and system alerts into care-board notifications."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -90,6 +91,100 @@ def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     s2_urgents = homecare_notifications.listing(db, actor=s2, category="mcs_urgent")["items"]
     assert len(s2_urgents) == 1
     assert "あとから緊急と判明" in s2_urgents[0]["title"]
+
+
+def test_mcs_delivery_checks_only_new_recipients_across_posts_and_late_urgents(db):
+    sender, normal, urgent, _ = _setup_tenant(db)
+    homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": False}, actor=normal)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_posts": False}, actor=urgent)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=10, now=100)
+    events = [
+        {"project_id": 101, "message_id": 11, "sender_id": "77"},
+        {"project_id": 101, "message_id": 12, "sender_id": "77"},
+        {"project_id": 101, "message_id": 13},
+        {"project_id": 101, "message_id": 14, "urgent": True},
+    ]
+    late = {"project_id": 101, "message_id": 8, "first_seen_at": 150, "item_id": "late"}
+    reads = []
+
+    def trace(sql):
+        if db.in_transaction and sql.startswith("SELECT"):
+            reads.append(sql)
+
+    db.set_trace_callback(trace)
+    try:
+        count = homecare_notifications.sync_mcs_posts(
+            db, events, generation_id="page", max_message_id=14, urgent_followups=[late], now=200)
+    finally:
+        db.set_trace_callback(None)
+
+    # The sender first becomes eligible on post 13. Only that ID needs another lookup.
+    for table in ("staff_notification_prefs", "staff"):
+        checks = [sql for sql in reads if f"FROM {table} " in sql]
+        assert len(checks) == 2
+        assert f"IN ({sender})" in checks[1]
+    assert count == 8
+    rows = db.execute("SELECT mcs_message_id, recipient_staff_id FROM staff_notifications ORDER BY notification_id")
+    assert [tuple(row) for row in rows] == [
+        (11, normal), (12, normal), (13, sender), (13, normal),
+        (14, sender), (14, urgent), (8, sender), (8, urgent),
+    ]
+    # Urgent markers track candidates, even when that category is muted.
+    markers = dict(db.execute("SELECT key, value FROM notification_sync_state WHERE key LIKE 'mcs_urgent_sent:%'"))
+    assert markers == {f"mcs_urgent_sent:101:{mid}:{sid}": "1" for mid in (14, 8) for sid in (sender, normal, urgent)}
+
+
+def test_mcs_delivery_rechecks_after_selection_without_changing_later_candidates(db, tmp_path):
+    enabled, muted, retired, _ = _setup_tenant(db)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_posts": False}, actor=enabled)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=100)
+
+    def edit_before_lock(sql):
+        if sql == "BEGIN IMMEDIATE":
+            with homecare_store.transaction(writer):
+                homecare_notifications.update_prefs_tx(writer, {"mcs_posts": True, "mcs_mine_only": True}, actor=enabled)
+                homecare_notifications.update_prefs_tx(writer, {"mcs_posts": False}, actor=muted)
+                writer.execute("UPDATE staff SET active=0 WHERE staff_id=?", (retired,))
+
+    with closing(homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)) as writer:
+        db.set_trace_callback(edit_before_lock)
+        try:
+            count = homecare_notifications.sync_mcs_posts(
+                db, [{"project_id": 101, "message_id": mid} for mid in (1, 2)],
+                generation_id="page", max_message_id=2, now=200)
+        finally:
+            db.set_trace_callback(None)
+    assert count == 2
+    rows = db.execute("SELECT mcs_message_id, recipient_staff_id FROM staff_notifications ORDER BY notification_id")
+    assert [tuple(row) for row in rows] == [(1, enabled), (2, enabled)]
+    # The changed mine-only filter applies at the next selection, not halfway through this page.
+    assert homecare_notifications.sync_mcs_posts(
+        db, [{"project_id": 101, "message_id": 3}], generation_id="next", max_message_id=3, now=300) == 0
+
+
+def test_mcs_delivery_checks_expire_between_syncs_in_one_outer_transaction(db):
+    first, second, third, _ = _setup_tenant(db)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=100)
+
+    def page(mid):
+        emitted = homecare_notifications.sync_mcs_posts(
+            db, [{"project_id": 101, "message_id": mid}], generation_id=str(mid), max_message_id=mid, now=100 + mid)
+        rows = db.execute("SELECT recipient_staff_id FROM staff_notifications WHERE mcs_message_id=? "
+                          "ORDER BY notification_id", (mid,))
+        recipients = [row[0] for row in rows]
+        assert len(recipients) == emitted
+        return recipients
+
+    with homecare_store.transaction(db):
+        assert page(1) == [first, second, third]
+        db.execute("SAVEPOINT settings")
+        homecare_notifications.update_prefs_tx(db, {"mcs_posts": False}, actor=second)
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (third,))
+        assert page(2) == [first]
+        db.execute("ROLLBACK TO settings")
+        db.execute("RELEASE settings")
+        assert page(2) == [first, second, third]
 
 
 @pytest.mark.parametrize("count", [100, 101, 201])

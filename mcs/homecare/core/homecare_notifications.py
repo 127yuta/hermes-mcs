@@ -484,6 +484,17 @@ def emit_tx(
     created_at=None,
 ):
     """Insert deduplicated notifications for ``recipients`` inside an active transaction."""
+    return _emit_tx(
+        db, {}, recipients=recipients, category=category, severity=severity, title=title, summary=summary,
+        os_title=os_title, entity_type=entity_type, entity_id=entity_id, dedupe_key=dedupe_key,
+        patient_id=patient_id, project_id=project_id, mcs_message_id=mcs_message_id,
+        actor_staff_id=actor_staff_id, respect_prefs=respect_prefs, created_at=created_at,
+    )
+
+
+def _emit_tx(db, delivery_prefs, *, recipients, category, severity, title, summary, entity_type, entity_id,
+             dedupe_key, patient_id, project_id, mcs_message_id, created_at, os_title=None,
+             actor_staff_id=None, respect_prefs=True):
     if not db.in_transaction:
         raise RuntimeError("notification emit outside transaction")
     if category not in CATEGORIES or severity not in SEVERITIES or entity_type not in ENTITY_TYPES:
@@ -500,18 +511,22 @@ def emit_tx(
         sid for sid in recipients if positive(sid)))
     if not unique_recipients:
         return []
-    pref_key = CATEGORY_PREF_MAP[category]
-    prefs_by_staff = _prefs_map(db, unique_recipients) if (respect_prefs and pref_key) else {}
-    marks, params = in_values(unique_recipients)
-    active = {row["staff_id"] for row in db.execute(
-        f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params,
-    )}
+    pref_key = CATEGORY_PREF_MAP[category] if respect_prefs else None
+    missing = [sid for sid in unique_recipients if sid not in delivery_prefs]
+    if missing:
+        settings = _prefs_map(db, missing) if pref_key else {}
+        marks, params = in_values(missing)
+        active = {row["staff_id"] for row in db.execute(
+            f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params,
+        )}
+        for sid in missing:
+            # None means inactive. Active staff without a settings row use the defaults.
+            delivery_prefs[sid] = settings.get(sid, DEFAULT_PREFS) if sid in active else None
     now = time.time() if created_at is None else float(created_at)
     inserted = []
     for sid in unique_recipients:
-        if sid not in active:
-            continue
-        if respect_prefs and pref_key and not prefs_by_staff.get(sid, DEFAULT_PREFS).get(pref_key, True):
+        pref = delivery_prefs[sid]
+        if pref is None or (pref_key and not pref.get(pref_key, True)):
             continue
         cursor = db.execute(
             "INSERT OR IGNORE INTO staff_notifications("
@@ -1887,6 +1902,9 @@ def sync_mcs_posts(
                 if int(pid) not in updated_proj_cursors:
                     updated_proj_cursors[int(pid)] = (float(fs or 0.0), int(mid or 0))
 
+        # Selection predates the write lock. Check delivery separately, once per staff member
+        # in this sync only: neither staff nor preferences change in this block.
+        delivery_prefs = {}
         early_alerts = _early_alerts(db, staff_ids, fresh) if needs_recipients else set()
         for ev in fresh:
             msg_id = int(ev["message_id"])
@@ -1919,8 +1937,8 @@ def sync_mcs_posts(
                 snippet = _clip(ev.get("summary") or ev.get("body_preview") or "新しい投稿が届きました。", 260)
             prefix = "【緊急MCS】" if urgent else "【MCS】"
             title = f"{prefix}{patient_label}（{sender_label}）"
-            created = emit_tx(
-                db,
+            created = _emit_tx(
+                db, delivery_prefs,
                 recipients=recipients,
                 category=category,
                 severity=severity,
@@ -1964,8 +1982,8 @@ def sync_mcs_posts(
             patient_label = _clip(u.get("patient_name") or f"MCS ID {project_id}", 60)
             sender_label = _clip(u.get("sender_name") or "投稿者不明", 40)
             snippet = _clip(u.get("body_preview") or "緊急の確認項目として検出されました。", 260)
-            created = emit_tx(
-                db,
+            created = _emit_tx(
+                db, delivery_prefs,
                 recipients=recipients,
                 category="mcs_urgent",
                 severity="urgent",
