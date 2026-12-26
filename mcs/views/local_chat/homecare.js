@@ -86,8 +86,11 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
-const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...ROUTE_LOOKUPS, "visit-proposal.preview",
-  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview",
+// A lookup stores nothing, so a failed one is worded as a failed read, never as a failed or uncertain save.
+const LOOKUPS = new Set([...ROUTE_LOOKUPS, "visit-proposal.preview", "pharmacy/adopted-drug.preview",
+  "pharmacy/usage-preset.preview", "pharmacy/residual.preview"]);
+const LOOKUP_FAILED = "読み込めませんでした。もう一度お試しください。";
+const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...LOOKUPS,
   // A recording sends a piece every second; none of its writes changes a count.
   "audio.start", "audio.piece", "audio.stop"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
@@ -97,7 +100,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
   const options = signal && ROUTE_LOOKUPS.has(op) ? {signal} : {binary: upload};
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, options);
   if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
-    throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
+    throw Object.assign(new Error(LOOKUPS.has(op) ? LOOKUP_FAILED : "保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
       {code: "outcome_unknown", fields: []});
   }
   if (!ok) {
@@ -105,7 +108,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     if (!upload && status === 413) throw Object.assign(new Error("入力の合計が上限を超えています。長いメモを短くして、もう一度保存してください。"),
       {code: "payload_too_large", fields: []});
     const code = data.error === "invalid_fields" && data.fields?.includes?.("mention_target") ? "mention_target" : data.error;
-    const error = new Error(HC_ERRORS[code] || "保存できませんでした。");
+    const error = new Error(HC_ERRORS[code] || (LOOKUPS.has(op) ? LOOKUP_FAILED : "保存できませんでした。"));
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
     throw error;

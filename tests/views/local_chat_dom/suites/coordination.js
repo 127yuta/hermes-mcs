@@ -626,14 +626,14 @@ async function checkVisitPlanOrder() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home);
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, readPatientRows: sandbox.readPatientRows};
   const focused = document.activeElement, {reads, read} = heldReads(), submitted = [];
-  const input = value => ({value, validity: {valid: true}}), form = new Element("form");
+  const input = value => ({value, validity: {valid: true}}), form = new Element("form"), message = new Element("div");
   const answer = (start, end) => ({proposal: {staff_id: 1, day: "2026-11-27", kind: "visit", visit_minutes: 30, ordering_note: "合成の順序",
     items: [{patient_id: 31, start_time: start, end_time: end}], unplaceable: [], versions: {staff: 1, patients: {31: 3}}}});
   try {
     sandbox.readPatientRows = async () => [{patient_id: 31, name: "合成 いち", status: "active", version: 3}];
     sandbox.hcPost = read;
     const planner = run("visitPlanner")({day: input("2026-11-27"), time: input("09:00"), kind: input("visit"), minutes: input("30"),
-      save: {submit: decision => submitted.push(decision)}, form, current: () => true, reload() {}});
+      save: {submit: decision => submitted.push(decision), message}, form, current: () => true, reload() {}});
     const {box} = planner, result = box.querySelector(".urgent-result"), progress = box.querySelector(".urgent-status");
     box.open = true; await box.ontoggle();
     const [staff, pick] = box.querySelectorAll("select"), plan = button(box, "予定案を表示");
@@ -665,12 +665,32 @@ async function checkVisitPlanOrder() {
     assert.equal(submitted.length, 0, "a plan belongs to the operator who asked for it");
     confirm().click();
     assert.deepEqual(submitted.map(({op, body}) => [op, body.proposal.items[0].start_time]), [["visit-proposal.confirm", "12:00"]]);
+    submitted[0].hold();
+    assert.equal(document.activeElement, message, "the focus waits on the progress while the controls are off");
     // A failure after the conditions changed is not shown, and the reader can ask again.
     asked = plan.onclick(); planner.reset();
     reads[4].reject(new Error("合成の読取り失敗")); await asked;
     assert.equal(content(result).trim(), "");
     assert.doesNotMatch(content(progress), /作成しています/);
     assert.equal(plan.disabled, false);
+    assert.equal(plan.getAttribute("aria-disabled"), null);
+    // #1575: the pressed button keeps the focus while the plan is made, and a second press asks nothing.
+    asked = plan.onclick(); await plan.onclick();
+    assert.equal(reads.length, 6);
+    assert.equal(plan.disabled, false);
+    assert.equal(plan.getAttribute("aria-disabled"), "true");
+    assert.equal(document.activeElement, plan);
+    reads[5].reject(new Error("合成の読取り失敗")); await asked;
+    assert.equal(plan.getAttribute("aria-disabled"), null);
+    assert.match(content(result), /予定案を取得できませんでした/);
+    // The retry goes away with the failure it stands in, so its focus moves to the same button.
+    const retry = button(result, "もう一度読み込む"); retry.focus();
+    asked = retry.onclick();
+    assert.equal(reads.length, 7);
+    assert.equal(document.activeElement, plan);
+    reads[6].resolve(answer("13:00", "13:30")); await asked;
+    assert.match(content(result), /13:00〜13:30/);
+    assert.equal(document.activeElement, result);
   } finally {
     run("trackEditor")(form, false); run("holdUrgentDraft(null)");
     Object.assign(sandbox, saved); restore(); document.activeElement = focused;
