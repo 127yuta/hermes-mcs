@@ -2914,7 +2914,11 @@ async function initHomecare() {
         if (typeof chatCheckEpoch === "function") chatCheckEpoch();
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
-        if (reloadPatient) return reloadPatient();
+        if (reloadPatient) {
+          // A second discard prompt can leave this page in place. Expire pending reads without reloading other controls.
+          for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActorRead?.();
+          return reloadPatient();
+        }
         if (!keepInput && hc.mode === "visits") return showDay(hc.day || siteToday());
         if (!keepInput && hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});

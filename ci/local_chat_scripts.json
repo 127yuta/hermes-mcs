@@ -5250,7 +5250,8 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "sectionRuntime"
     ],
     "app.js": [
      "api"
@@ -5262,8 +5263,11 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careRangeGuard",
      "hc",
      "hcPost",
+     "sameReader",
+     "scopeAllowsPatient",
      "visitWhen"
     ],
     "pharmacy_parts.js": [

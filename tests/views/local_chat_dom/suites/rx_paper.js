@@ -188,6 +188,89 @@ async function visitPaperInputs() {
 }
 module.exports.push(whenPharmacy(collected("436 visit paper inputs", visitPaperInputs)));
 
+async function residualVisitReads() {
+  const {document} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness(), before = document.activeElement;
+  const reads = [], root = sandbox.pharmacyResiduals(1, () => true);
+  document.body.append(root);
+  try {
+    sandbox.api = (path, {patient, visit}, options) => {
+      if (path === "hc/visits") return {items: [11, 12].map(visit_id => ({patient_id: 1, visit_id, visit_date: "2026-12-" + visit_id}))};
+      if (!visit) return {items: []};
+      // Deliver even cancelled reads, including a late failure for the same visit.
+      return new Promise((resolve, reject) => reads.push({path, patient, visit, signal: options?.signal, reject,
+        finish: version => resolve({check: {patient_id: patient, visit_id: visit, state: "none", declared: "none", version}})}));
+    };
+    h.writes["pharmacy/residual.check"] = () => ({ok: false, data: {error: "version_conflict"}});
+    root.open = true;
+    root.ontoggle();
+    await settle();
+    button(root, "訪問ごとの確認").click();
+    await settle();
+    const input = root.querySelector('[name="visit_id"]');
+    const choose = id => {input.value = String(id); return input.onchange();};
+    const first = choose(11), other = choose(12), back = choose(11);
+    await choose("");
+    const cancelled = reads.map(r => r.signal?.aborted);
+    const latest = choose(11);
+    assert.deepEqual(reads.map(r => [r.path, r.patient, r.visit]), [11, 12, 11, 11].map(id => ["hc/pharmacy/residuals", 1, id]));
+    reads[3].finish(41);
+    await latest;
+    const form = root.querySelector("form"), state = form.querySelector('[name="state"]');
+    h.type(form, "unchecked", state);
+    state.focus();
+    reads[0].finish(7);
+    reads[1].finish(8);
+    await Promise.all([first, other]);
+    const afterSuccess = root.querySelectorAll("form").length;
+    reads[2].reject(new Error("late"));
+    await back;
+    assert.equal(afterSuccess, 1);
+    assert.equal(root.querySelector("form"), form);
+    assert.equal(document.activeElement, state);
+    assert.doesNotMatch(content(root), /確認結果を読み込めませんでした/);
+    assert.deepEqual(cancelled, [true, true, true]);
+    assert.equal(reads[3].signal.aborted, false);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 1);
+    assert.deepEqual(h.posts, [["api/hc/pharmacy/residual.check", {actor: 1, expected_version: 41,
+      values: {patient_id: 1, visit_id: 11, state: "unchecked"}}]]);
+  } finally {
+    root.remove();
+    document.activeElement = before;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("residual visit reads", residualVisitReads)));
+
+async function residualVisitReaderChanges() {
+  const h = require("../rx_support").rxWorkspaceHarness();
+  const {document} = require("../runtime"), root = document.createElement("div");
+  document.body.append(root);
+  try {
+    h.model.resident = false;
+    h.answers["hc/visits"] = {items: [{patient_id: 1, visit_id: 11, visit_date: "2026-12-11"}]};
+    root.append(await sandbox.residualChecks(1, () => {}, () => true));
+    const input = root.querySelector("select");
+    for (const failed of [false, true]) {
+      h.model.actor = 1;
+      h.answers["hc/pharmacy/residuals"] = async () => {
+        if (failed) throw Error("合成の遅着");
+        return {check: {patient_id: 1, visit_id: 11, version: 7, state: "none"}};
+      };
+      input.value = "11";
+      const pending = input.onchange();
+      h.model.actor = null; // A staff refresh can clear the operator without firing onchange.
+      await pending;
+      assert.equal(input.value, "");
+      assert.match(content(root), /訪問を選び直してください/);
+      assert.equal(root.querySelector("form"), null);
+      assert.doesNotMatch(content(root), /確認結果を読み込めませんでした/);
+    }
+  } finally {root.remove(); h.restore();}
+}
+module.exports.push(whenPharmacy(collected("residual visit reader changes", residualVisitReaderChanges)));
+
 async function removalReferences() {
   const api = sandbox.api;
   try {

@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict"), vm = require("node:vm");
 const {StubEvent, document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxElectronicLine, rxFillLine, rxWorkspaceHarness} = require("../rx_support");
+const {rxElectronicLine, rxFillLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 
 // Shared with test_pharmacy_drug_timeline. The ledger checks the lines and bars by value, the overlays by shape.
 const SAMPLE = require("../../../fixtures/drug_timeline_reply.json");
@@ -1305,6 +1305,128 @@ async function checkDrugTimelineExpiresNearReads() {
   } finally {h.leave();}
 }
 
+async function dtWithOperatorSelect(check) {
+  // Install the real selector on a separate set of page controls. Keep startup navigation and polls out of the test.
+  const editor = rxWorkspaceHarness(), {model, run} = editor, previous = {...model}, focus = document.activeElement;
+  const state = run("state"), {onSelect, onSearch} = state, ids = new Map();
+  const doc = Object.create(document);
+  doc.body = document.createElement("body");
+  doc.getElementById = id => {
+    if (!ids.has(id)) ids.set(id, document.createElement(id === "hc-actor" ? "select" : "div"));
+    return ids.get(id);
+  };
+  const noop = () => {};
+  const stubs = {document: doc, loadSections: noop, loadScopeBar: () => true, watchScreenLinks: noop,
+    installQuickCreate: noop, restoreScreenFromHash: noop, checkSnapshotGeneration: noop, startNotificationCenter: noop,
+    updateAccountMenu: noop, chatCheckEpoch: noop, fail: error => {throw error;}};
+  const saved = Object.fromEntries(Object.keys(stubs).map(name => [name, sandbox[name]]));
+  try {
+    Object.assign(sandbox, stubs);
+    Object.assign(editor.answers, {session: {homecare: true, resident: false, user: null},
+      "hc/meta": {...model.meta, write_level: "nonclinical_write"}, "hc/facilities": {items: []},
+      "hc/staff": {items: [1, 2].map(staff_id => ({...model.staff[0], staff_id}))},
+      "hc/visits": {items: [{patient_id: 1, visit_id: 11, visit_date: "2026-12-11"}]}});
+    await sandbox.initHomecare();
+    const actor = doc.getElementById("hc-actor");
+    assert.ok(!actor.disabled);
+    assert.deepEqual(actor.options.map(option => option.value), ["", "1", "2"]);
+    await check(editor, value => {actor.value = value; return actor.onchange();});
+  } finally {
+    document.activeElement = focus;
+    Object.assign(sandbox, saved);
+    Object.assign(state, {onSelect, onSearch});
+    for (const key of Object.keys(model)) if (!Object.hasOwn(previous, key)) delete model[key];
+    Object.assign(model, previous);
+    editor.restore();
+  }
+}
+
+async function checkDrugTimelineAndResidualsOnActorSwitch() {
+  await dtWithOperatorSelect(async (editor, select) => {
+    const {model} = editor;
+    for (const firstChoice of [false, true]) for (const failed of [false, true]) {
+      const data = dtMarked({inquiries_through: "2026-08-28"});
+      const reply = {day: "2026-09-01", inquiries: data.inquiries, inquiries_through: null};
+      let deliver;
+      const delayed = new Promise(resolve => {deliver = resolve;});
+      const afterSwitch = async result => {
+        await delayed;
+        if (failed) throw Error("合成の遅着");
+        return result;
+      };
+      const chart = dtHarness([data, () => afterSwitch(reply), () => Promise.resolve(reply)]);
+      try {
+        const page = Object.assign(document.createElement("div"), {reloadForActor: () => sandbox.showHcPatient(1, "edit")});
+        Object.assign(model, {page, mode: "patients"});
+        // The fake DOM's classList.add does not update the className used by querySelectorAll.
+        assert.ok(chart.box.classList.contains("actor-restricted"));
+        chart.box.className += " actor-restricted";
+        const residual = await sandbox.residualChecks(1, () => {}, () => true), visit = residual.querySelector("select");
+        const note = document.createElement("input");
+        page.append(chart.box, residual, note);
+        sandbox.document.body.append(page);
+        if (firstChoice) await select("");
+        const [row] = await dtOpenChanges(chart.box), more = row.querySelector(".dt-near-more"), before = content(more);
+        const read = button(more, "この回の前後14日の照会・提案を読む"), near = read.onclick();
+        editor.answers["hc/pharmacy/residuals"] = () => afterSwitch({check: {patient_id: 1, visit_id: 11, version: 7, state: "none"}});
+        const start = editor.reads.length;
+        visit.value = "11";
+        const pending = visit.onchange();
+        if (firstChoice) {await select("1"); assert.equal(visit.value, "11");}
+
+        const other = sandbox.el("div", null, "actor-restricted");
+        other.refreshActor = () => assert.fail("do not reload unrelated controls before the second decision");
+        const entry = sandbox.rxEntry(rxPreviousRecord(), () => {}, "draft");
+        page.append(other, entry);
+        entry.open = true;
+        entry.ontoggle();
+        sandbox.trackEditor(note, true, "合成の入力");
+        editor.review(() => false);
+        await select("2");
+        assert.equal(model.actor, 1);
+        assert.equal(visit.value, "11", "declining the switch keeps the read");
+        // A copy requested before the first prompt becomes a second unsaved draft while that prompt is open.
+        const copying = button(entry, "下書きを作る").onclick(), count = editor.reviews.length;
+        editor.review(async () => {
+          if (editor.reviews.length === count + 1) {
+            await copying;
+            assert.equal(visit.value, "11", "the first decision has not committed the switch yet");
+            return true;
+          }
+          assert.equal(model.actor, 2);
+          assert.equal(visit.value, "", "expire the read before the second decision");
+          return false;
+        });
+        await select("2");
+        assert.equal(editor.reviews.length, count + 2);
+        assert.ok(sandbox.hasEditors(entry));
+        if (!firstChoice) {
+          other.remove();
+          editor.review(() => true);
+          await button(entry, "内容").onclick();
+          await select("1");
+          visit.focus();
+        }
+        const active = document.activeElement;
+        assert.ok(page.contains(active));
+        deliver();
+        await Promise.all([near, pending]);
+        assert.equal(model.actor, firstChoice ? 2 : 1);
+        assert.equal(document.activeElement, active);
+        assert.match(content(residual), /訪問を選び直してください/);
+        assert.equal(residual.querySelector("form"), null);
+        assert.equal(content(more), before);
+        assert.equal(chart.requests.length, 2);
+        await read.onclick();
+        assert.match(content(more), /すべて読みました/);
+        assert.equal(chart.requests.length, 3);
+        assert.equal(editor.reads.slice(start).filter(([path]) => path === "hc/pharmacy/residuals").length, 1);
+        assert.equal(editor.posts.length, 0);
+      } finally {chart.leave();}
+    }
+  });
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -1341,4 +1463,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineProtectsNearInquiryEdits", checkDrugTimelineProtectsNearInquiryEdits)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyTheRequestedCandidates", checkDrugTimelineReadsOnlyTheRequestedCandidates)),
   whenPharmacy(collected("1425 checkDrugTimelineExpiresNearReads", checkDrugTimelineExpiresNearReads)),
+  whenPharmacy(collected("drug timeline and residuals on actor switch", checkDrugTimelineAndResidualsOnActorSwitch)),
 ];

@@ -1051,7 +1051,7 @@ function drugTimeline(patientId, current, readPart = api) {
   box.dataset.registerSection = "drug-timeline";
   // Keep reads on the first selection, but not when the previous operator is selected again after a switch.
   box.classList.add("actor-restricted");
-  box.refreshActor = () => {
+  box.refreshActor = box.refreshActorRead = () => {
     if (!sameReader(actor)) actorChanges++;
     actor = hc.actor;
   };
