@@ -337,6 +337,7 @@ def placement(**facts):
     ({"wish": constraints.Wish((0,))}, None, None, None),
     ({"started": True}, "started", "required", "started"),
     ({"round_undecided": True}, "round_time", "unknown", "round_time"),
+    ({"companions_undecided": True}, "companion_time", "unknown", "companion_time"),
     ({"round_mismatch": True}, "invalid_round", "required", "invalid_round"),
     ({"progress_untimed": True}, "progress_untimed", "unknown", "progress_untimed"),
 ])

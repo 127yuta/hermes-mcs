@@ -29,7 +29,7 @@ FIELD_LABELS = {
     "state": "確認結果", "declared": "申告結果", "conflict": "食い違い", "actor_staff_id": "記録者",
     "cancelled_at": "取消日時", "cancelled_by": "取消者", "version": "版", "created_by": "登録者",
     "created_at": "登録日時", "updated_at": "更新日時",
-    "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
+    "staff_id": "担当", "companions": "同行の職員", "visit_date": "日付", "start_time": "時刻", "status": "状態",
     "purposes": "目的", "purpose_note": "目的の一言", "cause": "きっかけ", "cause_ref": "関連する記録",
     "request_on": "要請を受けた日", "request_note": "要請の内容", "outcome": "結果",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
@@ -149,6 +149,10 @@ def _row(entry, *, visible_visits=None):
         elif entry["kind"] == "visit_batch.revert":
             after = {"reverted_items": [vid for vid in after.get("reverted_items", ()) if vid in visible_visits],
                      "skipped": [item for item in after.get("skipped", ()) if item["visit_id"] in visible_visits]}
+    for side in (before, after):
+        if side and isinstance(side.get("companions"), list):
+            side["companions"] = "、".join(entry["name"] + (f"（{entry['role']}）" if entry["role"] else "")
+                                          for entry in side["companions"])
     changed = []
     if before is None and after is not None:
         changed = list(after)
