@@ -371,8 +371,10 @@ def _listed(db, registry, rows, allowed):
         items.append({
             **{field: row[field] for field in ("target", "id", "patient_id", "recipient_type", "recipient_id", "done_on",
                                                "version", "created_at", "reversed")},
-            # 範囲外の患者を含む予定表は、渡した日と確認の状態だけを見せる。メモには範囲外の人のことも書ける。
-            "note": row["note"] if whole else "", "current": row["current"] if whole else None, "partial": not whole,
+            # 施設・関係機関の予定表のメモには、予定表に行の無い範囲外の人のことも書けるため、全体が見える起動だけに返す。
+            "note": row["note"] if allowed is None or (whole and row["patient_id"] is not None) else "",
+            # 範囲外の患者を含む予定表は、渡した日と確認の状態だけを見せる。
+            "current": row["current"] if whole else None, "partial": not whole,
             "patient": patients.get(row["patient_id"]), "recipient": names.get(place), "label": _label(registry, row),
             "method_label": _method_label(row), "staff_name": staff.get(row["actor"], ""),
             "changed": None if row["current"] is None else

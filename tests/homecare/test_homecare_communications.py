@@ -289,6 +289,25 @@ def test_a_schedule_already_handed_over_can_be_confirmed_in_full_only(world):
         _write(w, "communication.confirm-reverse", {"id": saved["confirmation_id"]}, allowed={11})
 
 
+@pytest.mark.parametrize("visited", [True, False], ids=["only-the-inside-patient", "no-visit-at-all"])
+def test_a_restricted_launch_never_reads_the_note_of_a_place(world, visited):
+    """範囲外の患者にその月の訪問が無くても、施設・関係機関の予定表のメモには、その人のことが書かれうる。"""
+    w = world
+    if visited:
+        _visit(w, w.inside)
+    office = organizations.create(w.db, {"name": "合成医院", "kind": "medical", "phone": "002"}, actor=w.actor)["organization_id"]
+    month = w.today[:7]
+    for kind, ident, seen in (("facility", w.facility, ""), ("organization", office, ""), ("patient", w.inside, "範囲外目印")):
+        handovers.record(w.db, w.registry, {"recipient_type": kind, "recipient_id": ident, "month": month, "method": "fax",
+                                            "handed_on": w.today, "note": "範囲外目印"}, actor=w.actor)
+        params = {"recipient_type": kind, "recipient_id": str(ident), "month": month}
+        (full,) = _at_facility(w, **params)["items"]
+        (limited,) = _at_facility(w, allowed={11}, **params)["items"]
+        assert (full["note"], limited["note"]) == ("範囲外目印", seen), kind
+        assert limited["writable"] is True, "メモを伏せても、確認を書ける条件は変えない"
+    assert "範囲外目印" not in json.dumps(_at_facility(w, allowed={11}), ensure_ascii=False)
+
+
 def test_a_provided_document_can_be_confirmed_and_a_correction_makes_it_the_previous_version(world):
     w = world
     office = organizations.create(w.db, {"name": "合成医院", "kind": "medical", "phone": "002"}, actor=w.actor)["organization_id"]
