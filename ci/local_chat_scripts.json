@@ -1941,6 +1941,36 @@
    "needs_at_load": {}
   },
   {
+   "name": "facility_sheet.js",
+   "provides": [
+    "facilitySheet",
+    "facilitySheetItem",
+    "facilitySheetResident",
+    "facilitySheetView"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field"
+    ],
+    "facility_residents.js": [
+     "residencyLabel"
+    ],
+    "homecare.js": [
+     "longDay",
+     "scopedRows",
+     "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "facilities.js",
    "provides": [
     "CONTACT_FORM",
@@ -2020,6 +2050,9 @@
     "facility_residents.js": [
      "residencySummary",
      "residentsPanel"
+    ],
+    "facility_sheet.js": [
+     "facilitySheet"
     ],
     "round_planner.js": [
      "roundForm"

@@ -420,6 +420,56 @@ async function checkOfficeCalendar() {
   }
 }
 
+// ---------- The facility's one sheet (facility_sheet.js, #1184) ----------
+async function checkFacilitySheet() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const item = values => ({label: "合成の変更点", value: "合成錠A 1錠 → 2錠", started_on: "2026-12-15", caution: "", basis: [], ...values});
+  const row = (patient_id, display_name, modules) => ({patient_id, display_name, unit_id: 5, room_label: "201", round_order: 1, modules});
+  const page = {day: "2026-12-20", facility: {facility_id: 2, name: "見本ホーム"}, unit_id: null, outside: 1,
+    modules: [{module: "first", label: "合成職種A"}, {module: "second", label: "合成職種B"}], unavailable: [], items: [
+      row(11, "合成 花子（201・ゴウセイ ハナコ）", {first: [item()], second: [item({value: "合成職種Bの項目", started_on: null})]}),
+      row(12, "見本 太郎", {first: [item({value: "比べられません。", started_on: null, caution: "確かめてください。"})]})]};
+  sandbox.sheetFacility = {facility_id: 2, name: "見本ホーム", units: [{unit_id: 5, name: "北棟", active: 1}, {unit_id: 9, name: "旧棟", active: 0}]};
+  sandbox.sheetOpened = [];
+  const asked = [];
+  let answer = page;
+  try {
+    home.scope = "all";
+    sandbox.api = async (path, query) => {asked.push([path, {...query}]); if (answer instanceof Error) throw answer; return answer;};
+    const box = run("facilitySheet(sheetFacility, id => sheetOpened.push(id))");
+    await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: run("siteToday()")}]);
+    const text = content(box);
+    assert.match(text, /入居者 2人[\s\S]*MCS表示範囲外　1人/);
+    assert.match(text, /合成 花子（201・ゴウセイ ハナコ）[\s\S]*北棟　201[\s\S]*合成職種A[\s\S]*合成錠A 1錠 → 2錠[\s\S]*開始日 2026年12月15日[\s\S]*合成職種B[\s\S]*合成職種Bの項目/);
+    assert.match(text, /見本 太郎[\s\S]*比べられません。[\s\S]*確かめてください。[\s\S]*合成職種B[\s\S]*項目はありません。/);
+    box.querySelectorAll(".resident-name")[1].onclick();
+    assert.deepEqual([...sandbox.sheetOpened], [12]);
+
+    const day = box.querySelector('[name="day"]'), unit = box.querySelector('[name="unit"]');
+    assert.deepEqual(unit.options.map(option => option.textContent), ["すべてのユニット", "北棟"], "an ended unit is not offered");
+    // A module that could not be read is named at the top and beside each resident, never as an absence of items.
+    answer = {...page, modules: [page.modules[0]], unavailable: [page.modules[1]]};
+    day.value = "2026-12-21"; unit.value = "5"; day.onchange(); await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: "2026-12-21", unit: "5"}]);
+    assert.match(content(box), /合成職種Bの項目を読み込めませんでした。/);
+    assert.match(content(box).split("見本 太郎")[1], /合成職種Bの項目は読み込めませんでした。/);
+    assert.doesNotMatch(content(box), /項目はありません/);
+
+    answer = new Error("合成の失敗");
+    unit.onchange(); await settle();
+    assert.match(content(box), /申し送り項目を読み込めませんでした。/);
+    assert.doesNotMatch(content(box), /入居者 \d+人/);
+    const before = asked.length;
+    day.value = ""; day.onchange(); await settle();
+    assert.equal(asked.length, before, "no day, no read");
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(home, savedHome);
+    delete sandbox.sheetFacility; delete sandbox.sheetOpened;
+  }
+}
+
 async function checkMapViewport() {
   const home = vm.runInContext("hc", sandbox), savedHome = {...home}, badgeReads = [];
   const saved = {csrfPost: sandbox.csrfPost, api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
@@ -1371,4 +1421,5 @@ module.exports = [
   direct(checkFacilityBoard),
   direct(checkSettingsHistory),
   direct(checkOfficeCalendar),
+  direct(checkFacilitySheet),
 ];

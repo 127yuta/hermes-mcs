@@ -48,6 +48,7 @@ import pharmacy_care_plans as care_plans
 import pharmacy_care_reviews as care_reviews
 import pharmacy_chart_copy as chart_copy
 import pharmacy_expected
+import pharmacy_facility_sheet
 import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
@@ -105,6 +106,11 @@ def offboarding_work_items(db, staff_id):
 def visit_progress(db, visit_ids):
     """Where the visits stand on their way, for the day list and the route calculation."""
     return episodes.visit_progress(db, visit_ids)
+
+
+def facility_sheet(db, patient_ids, day):
+    """The prescription changes of a facility's residents, for the core's one sheet per facility."""
+    return pharmacy_facility_sheet.items(db, patient_ids, day)
 
 
 def schedule_checks(db, registry, start, end):

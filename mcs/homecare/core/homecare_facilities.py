@@ -493,6 +493,17 @@ def resident_rows(db, *, today, facility_id=None, unit_id=None):
     return [dict(row) for row in db.execute(sql, args)]
 
 
+def shared_surnames(rows):
+    """Ids of the listed residents whose family name another listed resident also has.
+
+    A name written without a space has no known family name, so it is compared whole."""
+    groups = {}
+    for row in rows:
+        parts = (row["name"] or "").split(maxsplit=1)
+        groups.setdefault(parts[0] if len(parts) == 2 else row["name"], []).append(row["patient_id"])
+    return {patient_id for group in groups.values() if len(group) > 1 for patient_id in group}
+
+
 def _clean_contact(db, values):
     bad = records.unknown_fields(values, CONTACT_FIELDS)
     row = {field: records.text_field(values, bad, field, limit)

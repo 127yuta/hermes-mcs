@@ -1730,6 +1730,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .resident-info > p { margin: var(--space-2) 0; }
 .resident-heading .resident-name { padding-block: var(--space-4); font-weight: 700; text-decoration: underline; text-underline-offset: .2em; }
 .resident-heading .hc-quiet { margin: 0; font-variant-numeric: tabular-nums; }
+/* The one sheet per facility: each module's items under the resident they belong to. */
+.facility-sheet h4 { margin: var(--space-8) 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.facility-sheet-items { list-style: none; padding: 0; margin: 0; }
+.facility-sheet-item { padding-block: var(--space-4); }
+.facility-sheet-item > p { margin: var(--space-2) 0; white-space: pre-line; }
 .facility-phone { font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 .facility-facts { display: grid; gap: var(--space-6) 18px; grid-template-columns: minmax(4em, 9em) minmax(0, 1fr); }
 .facility-facts dt { color: var(--muted); }

@@ -252,6 +252,7 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
         if (away.length) people.prepend(el("p", `今日不在　${away.map(row => `${names(row)}（${absentLabel(row.absence_kind)}）`).join("、")}`, "visit-caution"));
         return people;
       }]);
+      panels.set("sheet", ["申し送り項目", () => facilitySheet(facility, id => openFacilityResident(facility, id))]);
       if (facilitiesOnly || hc.scope.startsWith("unit:")) panels.set("plan", ["巡回を登録", reload => roundForm(facility, reload)]);
       panels.set("contacts", ["連絡先", reload => contactList(facility, reload)]);
       if (hc.scope === "all") panels.set("units", ["ユニット", reload => unitList(facility, reload)]);

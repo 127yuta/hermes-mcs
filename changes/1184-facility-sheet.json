@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "施設の入居者ごとの申し送り項目を1画面で確認できる機能を追加",
+  "summary": "施設を開いて「申し送り項目」を選ぶと、選んだ日の入居者が巡回順に並び、処方の変更点・開始日・注意点を続けて確認できます。前回の処方と比べられないときや、薬の対応を決められないときは「確かめてください」と表示し、変更なしとは表示しません。読取り専用で、保存・確定・印刷、MCSへの投稿はしません。",
+  "upgrade": "追加操作は不要です。設定と在宅台帳の表は変わりません。",
+  "details": [
+    "職種モジュールは省略できる hook facility_sheet で入居者ごとの項目を返せる。読めなかったモジュールは名前を表示する。",
+    "MCSの表示範囲の外にいる入居者は、氏名や患者IDを返さず人数だけを表示する。",
+    "同じ姓の入居者には、居室と、フリガナか生年月日を添える。病名は載せない。",
+    "臨時の処方は前回の処方と比べず、件数を表示する。"
+  ],
+  "refs": [
+    "#1184",
+    "mcs/homecare/core/homecare_facility_sheet.py",
+    "mcs/homecare/core/homecare_facility_sheet_routes.py",
+    "mcs/homecare/pharmacy/pharmacy_facility_sheet.py",
+    "mcs/views/local_chat/facility_sheet.js"
+  ]
+}
