@@ -25,6 +25,8 @@ import local_chat_homecare
 import mcs_local_chat
 import mcs_util
 from patient_context import extract_context
+import patient_context_refresh
+import patient_context_view
 import pharmacy_copy
 import pharmacy_drug_search
 import pharmacy_search
@@ -597,11 +599,25 @@ def test_receipt_comparison_supply_sheet_calls_and_record(desk, mcs, monkeypatch
     assert [item["text"] for item in carryover["items"]] == ["合成の次回の確認"]
 
 
-def test_a_day_without_posts_and_a_day_the_collection_stopped_are_told_apart(desk, mcs):
+def test_a_day_without_posts_and_a_day_the_collection_stopped_are_told_apart(desk, mcs, monkeypatch):
     """1枚の「変化」はどちらの日も空で、取得が止まっていることは同じ画面へ別に届く。"""
     w = desk
     record_visit(w)
-    screen = mcs()
+    # 同じ公開データの読取り結果を使い回さず、毎回読み直す。
+    monkeypatch.setattr(patient_context_view, "EVIDENCE_REUSE_S", 0)
+    # 前回の訪問より後の投稿はない。
+    screen = mcs((at("2026-12-09T09:00"), "病名: 合成の前の記録"))
+    unread = brief(w, screen)["changes"]
+    assert unread["items"] == [] and unread["empty"] == "解析が完了していないため、該当する記録の有無は未確認です"
+
+    # 解析の完了だけを差し替える。完了の判定そのものは tests/patients/ が確かめる。
+    read = patient_context_refresh.context_view_read
+
+    def analysed(*args, **kwargs):
+        context, inference = read(*args, **kwargs)
+        return context, {**inference, "complete": True, "status": "complete"}
+
+    monkeypatch.setattr(patient_context_refresh, "context_view_read", analysed)
 
     def day(status, collection, finished):
         health = Path(mcs_util.HOME) / "data" / "health.json"
@@ -612,7 +628,8 @@ def test_a_day_without_posts_and_a_day_the_collection_stopped_are_told_apart(des
 
     quiet, generation, running = day("ok", "ok", COLLECTED + 600)
     stopped_changes, same_generation, stopped = day("session_expired", "incomplete", COLLECTED + 1200)
-    assert quiet["items"] == [] and quiet == stopped_changes and generation == same_generation
+    assert quiet["items"] == [] and quiet["empty"] == "この範囲で該当する記録は見つかりません"
+    assert stopped_changes == quiet and generation == same_generation
     assert (running["collection_state"], stopped["collection_state"]) == ("ok", "failed")
     # 止まった日は、最後に取得できた時刻が進まない。
     assert running["collected_at"] == stopped["collected_at"] == COLLECTED
