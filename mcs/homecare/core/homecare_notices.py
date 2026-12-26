@@ -7,11 +7,21 @@ from homecare_modules import read_hook
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
 from homecare_visits import CARE_VISITS, site_today
+import homecare_workflows
 from mcs_util import positive
 
 # The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
 RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない", "priority": "high"},
          "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"}}
+# Rules of the declared workflows (#1190), by what homecare_workflows.alerts found. They exist, on the screen too, only
+# while an enabled module declares a workflow.
+WORKFLOW_RULES = {"core.workflow_overdue": {"label": "工程の期限を過ぎている", "priority": "high"},
+                  "core.workflow_soon": {"label": "工程の期限が近い", "priority": "normal"},
+                  "core.workflow_missing": {"label": "月ごとの工程の記録が見つからない", "priority": "normal"}}
+
+
+def _core_rules(registry):
+    return {**RULES, **WORKFLOW_RULES} if getattr(registry, "workflows", None) else RULES
 
 
 def _overdue(db, registry, today):
@@ -57,6 +67,16 @@ def _no_next(db, registry, today, actives):
     return out
 
 
+def _workflows(db, registry, today):
+    """One notice per workflow deadline or missing month; its key names the state and the deadline it is about, so an
+    acknowledgement ends when the workflow moves on. The deadline is in ``detail``: ``due`` is shown as a visit's day."""
+    return [{"rule": f"core.workflow_{row['standing']}", "module": "core", "patient_id": row["patient_id"],
+             "key": (f"workflow:{row['workflow_id']}/{row['version']}" if row["workflow_id"]
+                     else f"workflow:{row['patient_id']}/{row['kind']}/{row['period']}"),
+             "visit_id": None, "due": "", "detail": row["text"]}
+            for row in homecare_workflows.alerts(db, registry, today)]
+
+
 def _declared_rule(code, meta):
     """A module's rule is declared as its label alone or as a label with a weight; the code stands in for no label."""
     meta = meta if isinstance(meta, dict) else {"label": meta}
@@ -67,7 +87,7 @@ def _declared_rule(code, meta):
 
 def _module_rules(registry):
     """Rule metadata declared by core and enabled modules."""
-    rules = {code: {"label": rule["label"], "priority": rule["priority"]} for code, rule in RULES.items()}
+    rules = {code: {"label": rule["label"], "priority": rule["priority"]} for code, rule in _core_rules(registry).items()}
     for module in registry.modules if registry is not None else ():
         rules.update((code, _declared_rule(code, meta)) for code, meta in module.notices.items())
     return rules
@@ -159,9 +179,10 @@ def compute(db, registry=None, today=None, *, unavailable=None):
     today = today or site_today()
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
-    rows = _overdue(db, registry, today) + _no_next(db, registry, today, actives)
+    rows = _overdue(db, registry, today) + _no_next(db, registry, today, actives) + _workflows(db, registry, today)
+    core_rules = _core_rules(registry)
     for row in rows:
-        rule = RULES[row["rule"]]
+        rule = core_rules[row["rule"]]
         row["priority"] = rule["priority"]
         row["label"] = rule["label"]
         row["notice_id"] = f"{row['module']}:{row['rule']}:{row['key']}"

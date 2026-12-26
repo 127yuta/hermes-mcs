@@ -65,6 +65,9 @@ TABLES = {
     # 文書の表し方の改善候補（#1113）と、その根拠にした修正の記録の番号。
     "document_adaptation_proposals": Table(MUTABLE_ROOT, audit="audited as document_adaptation.*"),
     "document_adaptation_evidence": Table(CHILD),
+    # 利用者ごとの工程（#1190）と、状態を変えた記録。
+    "patient_workflows": Table(MUTABLE_ROOT, audit="audited as workflow.start and .advance"),
+    "patient_workflow_events": Table(APPEND_ONLY),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -174,6 +177,8 @@ BACKUP_TABLES = {
     "audio_consents": 64,
     "visit_audio": 65,
     "visit_audio_refusals": 65,
+    "patient_workflows": 70,
+    "patient_workflow_events": 70,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

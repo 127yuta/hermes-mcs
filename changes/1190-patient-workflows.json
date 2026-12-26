@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "利用者ごとの工程（進み具合と期限）を職種モジュールが宣言できる仕組みを追加",
+  "summary": "職種モジュールが工程を宣言すると、患者の画面に「進み」の欄が出て、いまの状態・期限・履歴を確かめ、次の状態へ進められます。期限を過ぎた工程、期限が近い工程、月ごとの工程で記録が見つからない月は、お知らせと予定チェックに出ます。いまの薬局モジュールは工程を宣言していないため、画面・お知らせ・予定チェックは変わりません。",
+  "upgrade": "追加操作は不要です。更新後の最初の起動で、在宅の台帳に表が2つ増えます。",
+  "details": [
+    "宣言にない状態への変更は拒みます。別の人が先に変えていたときも上書きせず、読み直しを求めます。",
+    "宣言で資格を求めた状態へ変えるには、職員認証でのログインとその資格が要ります。起動の範囲外の患者の工程は、読取りも変更もできません。",
+    "期限の営業日は、事業所に登録した休業日・祝日で数えます。登録を確認済みにしていない年が入るときは、その旨を表示します。",
+    "月ごとの工程は、記録がなければ、期限を宣言した月の次の月末まで知らせ、患者の画面からその月の分を始められます。患者を登録した月より前の分は知らせません。",
+    "変更の履歴は追記だけで残します。理由・メモは患者の履歴に残し、監査ログには写しません。",
+    "増えた表（patient_workflows・patient_workflow_events）はバックアップの件数の照合に含めます。"
+  ],
+  "refs": [
+    "#1190",
+    "mcs/homecare/core/homecare_workflows.py",
+    "mcs/homecare/core/homecare_workflow_routes.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_notices.py",
+    "mcs/homecare/core/homecare_checks.py",
+    "mcs/homecare/core/migrations/0070_patient_workflows.sql",
+    "mcs/views/local_chat/patient_workflows.js"
+  ]
+}

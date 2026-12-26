@@ -385,13 +385,14 @@ function canConfirmClinical() {
 function canDraftClinical() {
   return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
 }
-// A done visit of a restricted kind needs both a session and the qualification (homecare_visits._require_clinical).
-function canChangeDoneVisit(kind) {
-  const needed = hc.meta?.done_requires?.[kind];
+// A change that asks for one of these qualifications needs a signed-in session as well.
+function canWriteQualified(needed) {
   if (!needed?.length) return canWriteNonclinical();
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }
+// A done visit of a restricted kind (homecare_visits._require_clinical).
+function canChangeDoneVisit(kind) {return canWriteQualified(hc.meta?.done_requires?.[kind]);}
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});
   return Object.keys(held).every(key => held[key] === values[key]);

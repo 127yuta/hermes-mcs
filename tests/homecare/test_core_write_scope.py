@@ -92,6 +92,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                 ("keyperson.reorder", {"patient": target, "keypersons": []}),
                 ("round.create", {"values": {"patient_ids": [p["inside"], target]}}),
                 ("suggestion.propose", {"patient_id": target}),
+                ("workflow.start", {"patient": target, "expected_round": 0, "values": {"kind": "sample.steps"}}),
                 ("facility.import", {"values": {"residents": [{"patient_id": p["inside"]}, {"patient_id": target}]}})):
             with pytest.raises(ValueError, match="project_not_allowed"):
                 _write(db, op, {"actor": actor, **body}, {11})

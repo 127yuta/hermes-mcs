@@ -18,6 +18,7 @@ import homecare_calendar_routes
 import homecare_facility_sheet_routes
 import homecare_retention_routes
 import homecare_transcript_routes
+import homecare_workflow_routes
 
 MODULES = (
     homecare_transcript_routes,
@@ -25,6 +26,7 @@ MODULES = (
     homecare_adaptation_routes,
     homecare_retention_routes,
     homecare_facility_sheet_routes,
+    homecare_workflow_routes,
 )
 
 

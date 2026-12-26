@@ -63,6 +63,83 @@ async function checkRecordRetention() {
   }
 }
 
+// The declared workflows of one patient: what the server allows is offered, against the version that was shown.
+async function checkPatientWorkflows() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const before = {patient: hc.patient, actor: hc.actor, meta: hc.meta, staff: hc.staff, readOnly: hc.readOnly,
+    scope: hc.scope, patientApi: sandbox.patientApi, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver};
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const event = {from_label: null, to_label: "課題の把握", reason: "合成の理由", staff_name: "合成 甲", at: 1797000000};
+  const row = {workflow_id: 7, period: "", round: 1, version: 3, due_on: "2026-12-20", due_unconfirmed: true,
+    state_label: "課題の把握", standing: "overdue", events: [event],
+    next: [{state: "draft", label: "原案", requires: []}, {state: "consent", label: "同意", requires: ["nursing.nurse"]}]};
+  const start = {period: "2026-12", round: 0, state_label: "予定", requires: [], due_on: null, due_unconfirmed: false, standing: ""};
+  const plan = {kind: "nursing.plan", label: "合成の計画", enabled: true, starts: [], rows: [row], omitted: 0};
+  const month = {kind: "nursing.month", label: "合成の月次", enabled: true, starts: [start, {...start, period: "2026-11", due_on: "2026-12-10", standing: "overdue"}], rows: [], omitted: 0};
+  const asked = [], patient = {patient_id: 3, name: "合成 花子"};
+  const show = async answer => {
+    sandbox.patientApi = async (kind, params) => {asked.push([kind, params.patient]); return answer();};
+    const box = sandbox.patientWorkflowsCard(patient, () => true);
+    await settle();
+    return box;
+  };
+  try {
+    Object.assign(hc, {patient: 3, actor: 1, scope: "all", readOnly: false, staff: [{staff_id: 1, active: 1, qualifications: []}],
+      meta: {...hc.meta, write_level: "clinical_confirm", qualification_labels: {"nursing.nurse": "合成看護職"}}});
+    const box = await show(() => ({items: [plan, month]}));
+    assert.deepEqual(asked[0], ["hc/patient-workflows", 3]);
+    assert.equal(box.hidden, false);
+    assert.match(content(box), /期限超過/);
+    assert.match(content(box), /休業日・祝日の登録が未確認/);
+    assert.match(content(box), /合成 甲[^]*合成の理由/);
+    assert.match(content(box), /記録が見つかりません/);
+    assert.equal(box.querySelectorAll("button").filter(node => content(node) === "始める").length, 2,
+      "an earlier month still waited for can be started too");
+    assert.ok(button(box, "「原案」にする"));
+    assert.ok(button(box, "始める"));
+    assert.equal(button(box, "「同意」にする"), null, "a step that asks for a qualification is not offered without it");
+    assert.match(content(box), /「同意」にできるのは、職員認証でログインした合成看護職だけです/);
+    // The reason is optional: the real dialog, accepted with an empty one, still saves.
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    const posts = [];
+    sandbox.hcPost = async (op, data) => {posts.push([op, data]); throw Error("合成の保存失敗");};
+    for (const label of ["始める", "「原案」にする"]) {
+      button(box, label).onclick();
+      await settle();
+      document.body.querySelector(".action-review").querySelector("form").onsubmit({preventDefault() {}});
+      await settle();
+    }
+    assert.equal(JSON.stringify(posts), JSON.stringify([
+      ["workflow.start", {patient: 3, expected_round: 0, values: {kind: "nursing.month", period: "2026-12", reason: ""}}],
+      ["workflow.advance", {id: 7, expected_version: 3, values: {state: "draft", reason: ""}}]]));
+    button(box, "「原案」にする").onclick();
+    await settle();
+    button(document.body.querySelector(".action-review"), "戻る").onclick();
+    await settle();
+    assert.equal(posts.length, 2, "a cancelled confirmation saves nothing");
+    hc.staff = [{staff_id: 1, active: 1, qualifications: ["nursing.nurse"]}];
+    assert.ok(button(await show(() => ({items: [plan]})), "「同意」にする"));
+    const off = await show(() => ({items: [{...plan, enabled: false, rows: [{...row, next: []}]}]}));
+    assert.equal(button(off, "「原案」にする"), null);
+    assert.match(content(off), /いま使われていません/);
+    assert.equal((await show(() => ({items: []}))).hidden, true, "nothing declared or recorded adds no card");
+    const failed = await show(() => {throw Error("合成の失敗");});
+    assert.equal(failed.hidden, false, "a failed read is not shown as no workflow");
+    assert.match(content(failed), /進みを読み込めませんでした/);
+    sandbox.patientApi = async () => ({items: [plan]});
+    const late = sandbox.patientWorkflowsCard(patient, () => true);
+    hc.patient = 4;
+    await settle();
+    assert.doesNotMatch(content(late), /合成の計画/, "an answer for the previous patient is dropped");
+  } finally {
+    Object.assign(hc, {patient: before.patient, actor: before.actor, scope: before.scope, meta: before.meta, staff: before.staff, readOnly: before.readOnly});
+    Object.assign(sandbox, {patientApi: before.patientApi, hcPost: before.hcPost, ResizeObserver: before.ResizeObserver});
+    Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
+  }
+}
+
 async function checkPipelineCarried() {
   const run = code => vm.runInContext(code, sandbox), state = run("state");
   const before = {generation: state.generation, snapshotAt: state.snapshotAt, pipeline: state.pipeline, snapshotWarnings: state.snapshotWarnings};
@@ -385,6 +462,7 @@ function checkBlankChoiceLeads() {
 module.exports = [
   collected("errands beside the month counts", checkMonthlyErrandCount),
   collected("records past their keeping period", checkRecordRetention),
+  collected("workflows of one patient", checkPatientWorkflows),
   collected("pipeline carried on adoption", checkPipelineCarried),
   collected("pipeline band actions", checkPipelineBandActions),
   collected("sheet re-read keeps content", checkSheetRereadKeepsContent),
