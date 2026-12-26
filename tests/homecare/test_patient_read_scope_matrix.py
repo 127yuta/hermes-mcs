@@ -12,6 +12,7 @@ import homecare_absences as absences
 import homecare_api
 import homecare_catalog
 import homecare_carryovers
+import homecare_communications as communications
 import homecare_contacts as contacts
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
@@ -112,9 +113,12 @@ def _seed_letter(db, actor, patient_id, organization, text):
         letter = lifecycle.start_correction_tx(db, REGISTRY, key, text, expected_version=letter["version"], actor=actor)
         letter = lifecycle.confirm_tx(db, REGISTRY, key, expected_version=letter["version"],
                                       expected_digest=letter["digest"], actor=actor)
-        delivery.provide_tx(db, REGISTRY, key, letter["confirmed_version"],
-                            {"method": "fax", "provided_on": TODAY, "note": text}, expected_version=letter["version"],
-                            actor=actor)
+        provided = delivery.provide_tx(db, REGISTRY, key, letter["confirmed_version"],
+                                       {"method": "fax", "provided_on": TODAY, "note": text},
+                                       expected_version=letter["version"], actor=actor)
+        communications.confirm_tx(db, REGISTRY, "provision", provided["provision_id"],
+                                  {"confirmed_by": text, "confirmed_on": TODAY},
+                                  expected={"version": letter["confirmed_version"], "digest": letter["digest"]}, actor=actor)
     return key
 
 
@@ -232,6 +236,8 @@ def _named(route, ids):
     if route in ("transcript", "transcript-segments", "audio-clip"):
         return {"patient": str(ids["patient"]), "visit": str(ids["visit"]), "audio": str(ids["audio"]), "version": "1",
                 "segment": "0"} if route != "transcript" else {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
+    if route == "recipient-communications":
+        return {"recipient_type": "facility", "recipient_id": str(ids["facility"])}
     if route == "facility-sheet":
         return {"facility": str(ids["facility"]), "day": TODAY}
     if route in BY_RECORD:

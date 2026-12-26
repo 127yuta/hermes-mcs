@@ -50,6 +50,7 @@
 | `workflows` | 利用者ごとの工程（`Workflow`）。符号は `<module>.<workflow>`（全体で32文字まで）で、状態と表示名・遷移表・最初の状態・期限・必要な資格を持つ（「利用者ごとの工程」を参照） |
 | `external_visit_kinds` | 他の事業所の訪問の種類の符号と表示名。core の4種類（`homecare_external_visits.KINDS`。往診・訪問看護など）は保存済みの符号のままで接頭辞を付けない。新しい予定に選べるのは core の4種類と有効なモジュールの種類だけで、宣言にない種類は `invalid_fields` で断る。無効にしたモジュールの種類の予定は残り、表示名は同梱の全モジュールの宣言から引く（`external-visits` の `labels`）。種類を変えなければ、日程やメモの変更と取り下げもできる。取り下げた予定を有効に戻すことは、新しい予定と同じく `invalid_fields` で断る |
 | `received_kinds` | 受け取る文書の種類（`ReceivedKind`）。符号は `<module>.<種類>` で、表示名と、期限の何日前から知らせるかの設定（`warn_days`。自分の `settings` にある0〜366日の整数）を持つ。指示書なら `order` を付け、有効期間の上限（`max_days`・`max_months` のどちらか一方）も書ける。上限を書けるのは指示書だけである（「指示書の型」を参照） |
+| `communication_subjects` | 施設・関係機関へ伝える内容の種類。`{"<module>.<種類>": 表示名}` で、符号は60文字まで。宣言したら `api.communication_subjects` が必要（「伝達と確認の記録」を参照） |
 | `contact_purposes` | 連絡の記録の用件（`homecare_contact_texts.ContactPurpose`）。符号は `<module>.<purpose>`（全体で60文字まで）で、表示名と、相手に伝える文面の書式を持つ。書式に使える項目と、項目ごとに渡してよい相手の区分は core の `homecare_contact_texts.FIELDS` が決め、モジュールは項目を足せない。知らない項目を使う書式は宣言の時点で拒む。無効にしたモジュールの用件は選べないが、記録済みの用件の表示名は同梱の全モジュールの宣言から引く |
 | `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
 | `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
@@ -174,6 +175,21 @@
 - 経路は `patient-workflows`（読取り。`patient` が必須）と `workflow.start`・`workflow.advance`（書込み）である。無効にしたモジュールの工程は、記録があれば読めるが、変更は `module_disabled` で拒む。
 - お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。職種モジュールが2つ以上あるとき、月ごとの工程の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
 - 宣言したモジュールがなければ `meta` に `workflows` は出ず、画面・お知らせ・予定チェックは変わらない。薬局は宣言しておらず、訪問の進行（`pharmacy.episode`）も工程へ移していない。
+
+## 伝達と確認の記録
+
+施設や関係機関へ伝えたことと、相手がそれを確かめたことを残す仕組みである。相手は台帳にログインしない。確かめた人の氏名・役職は、職員が聞き取って記録する。保存と検査は core の `homecare_communications` が行う。
+
+- 伝達（`communications`）には、患者・相手・伝えた内容の種類と番号・伝えたときの版・方法・日付・要約が入る。相手は、その患者が入居した施設か、紐付けた関係機関（終了したものも含む）に限る。
+- 確認（`communication_confirmations`）は、伝達のほか、予定表を渡した記録と文書の提供の記録にも付けられる。渡した記録は写さず、番号で指す。残るのは渡したときの版である。
+- 内容の版は、モジュールの `api.communication_subjects(db, kind, patient_ids)` が `{番号: {"patient_id", "label", "version", "digest"}}` で返す。種類ごとに、患者をまとめて1回だけ呼ぶ。返した行に1つでも形の違うものがあれば、その種類は読めなかったものとして扱う。
+- 状態は4つに分ける。「今の版を確認」「前の版への確認」「確認の記録が見つかりません」と、今の版を読めないときの「今の版を確かめられません」である。確認の記録がないことを、相手が確かめていないこととして表示しない。
+- 書込みは、画面に出ていた今の版（`expected`）と照合し、違えば `version_conflict` で拒む。
+- 記録は追記だけで、誤りは打ち消しの行で直す。要約と、確かめた人の氏名・役職は監査ログに写さない。
+- 範囲を限った起動では、範囲外の患者を含む予定表に確認を付けられない。渡した日と確認の状態は見える。施設・関係機関に渡した予定表のメモは、範囲外の患者の訪問がその月に無くても出さない。
+- 経路は `communications`（読取り。`patient` が必須）・`recipient-communications`（読取り。施設ごと、または相手と月ごと）と、`communication.record`・`communication.reverse`・`communication.confirm`・`communication.confirm-reverse`（書込み）である。
+- 電話の結果や折り返しの予定は、この表ではなく連絡の記録（`homecare_contacts`）に残す。
+- 薬局は種類を宣言していないので、伝達を登録する欄は出ない。予定表と文書への確認は使える。無効にしたモジュールの記録は読めるが、伝達と確認の追加は `module_disabled` で拒む。
 
 ## 受け取った文書の台帳
 

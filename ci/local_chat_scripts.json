@@ -1877,6 +1877,50 @@
    "needs_at_load": {}
   },
   {
+   "name": "communications.js",
+   "provides": [
+    "COMMUNICATION_TONE",
+    "communicationEditor",
+    "communicationEntry",
+    "communicationFill",
+    "confirmationEditor",
+    "confirmingPerson",
+    "limitCommunicationText",
+    "patientCommunications",
+    "recipientCommunications"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "kv",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "preserveEditors",
+     "recordForm"
+    ],
+    "homecare.js": [
+     "adder",
+     "careScopeGuard",
+     "ledgerIdentity",
+     "longDay",
+     "patientRef",
+     "patientWriteGuard",
+     "recordActions",
+     "registerSection",
+     "sectionAdder",
+     "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "state_actions.js",
    "provides": [
     "canChange",
@@ -2290,6 +2334,9 @@
      "preserveEditors",
      "recordForm",
      "recordTasks"
+    ],
+    "communications.js": [
+     "recipientCommunications"
     ],
     "facility_residents.js": [
      "residencySummary",
@@ -3274,6 +3321,9 @@
      "guardForm",
      "hasEditors",
      "leaveEditors"
+    ],
+    "communications.js": [
+     "recipientCommunications"
     ],
     "monthly_outputs.js": [
      "HAND_METHODS",
@@ -4574,6 +4624,9 @@
     ],
     "received_documents.js": [
      "receivedDocumentsSection"
+    ],
+    "communications.js": [
+     "patientCommunications"
     ],
     "patient_visits.js": [
      "patientVisitSection"

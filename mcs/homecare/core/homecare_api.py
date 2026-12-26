@@ -2030,34 +2030,14 @@ def _write_monthly_review_mark(db, body, op, ctx):
     return {"done": True}
 
 
-def _require_full_recipient_view(db, ctx, recipient_type, recipient_id, month):
-    """Refuse schedule-document operations a restricted launch cannot fully see (#1206).
-
-    Issuing or recording a handover confirms every row and the printed document carries them all,
-    so a partial view must not produce it — a read leak through a write-shaped path, checked beside the
-    central write guard (which sees only a direct patient key). Patient recipients follow the same rule as the read."""
-    if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month or ""):
-        return  # malformed values are the write validator's own error, not the guard's
-    recipient_id = _id(recipient_id)
-    if recipient_type == "patient":
-        links.require_patient_scope(db, recipient_id, ctx.allowed)
-        return
-    inside = links.in_scope_patient_ids(db, ctx.allowed)
-    if inside is None:
-        return
-    rows = homecare_recipient_schedules.rows
-    full = rows(db, ctx.registry, recipient_type, recipient_id, month)
-    if len(full) != len(rows(db, ctx.registry, recipient_type, recipient_id, month, patients=inside)):
-        raise ValueError("project_not_allowed")
-
-
 def _write_handover_record(db, body, op, ctx):
     actor = body.get("actor")
     values = body.get("values") if isinstance(body.get("values"), dict) else {}
     # The visibility check and the document operation share one snapshot: a link change cannot slip
     # between them and leave an out-of-scope row in the confirmed schedule (#1206).
     with transaction(db):
-        _require_full_recipient_view(db, ctx, values.get("recipient_type"), values.get("recipient_id"), values.get("month"))
+        homecare_recipient_schedules.require_full_view(
+            db, ctx.registry, values.get("recipient_type"), values.get("recipient_id"), values.get("month"), ctx.allowed)
         return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor,
                                                     expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
@@ -2070,7 +2050,8 @@ def _write_handover_reverse(db, body, op, ctx):
         if row is None and ctx.allowed is not None:
             raise ValueError("project_not_allowed")  # the same answer as a schedule outside the scope (#1206)
         if row is not None:
-            _require_full_recipient_view(db, ctx, row["recipient_type"], row["recipient_id"], row["month"])
+            homecare_recipient_schedules.require_full_view(
+                db, ctx.registry, row["recipient_type"], row["recipient_id"], row["month"], ctx.allowed)
         return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
                                                      expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
@@ -2083,7 +2064,8 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
         raise ValueError("bad_request")
     # The visibility check and the document generation share one snapshot (#1206).
     with transaction(db):
-        _require_full_recipient_view(db, ctx, recipient_type, body.get("recipient_id"), month)
+        homecare_recipient_schedules.require_full_view(
+            db, ctx.registry, recipient_type, body.get("recipient_id"), month, ctx.allowed)
         return {"issued": homecare_recipient_schedules.issue(
             db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
             expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
