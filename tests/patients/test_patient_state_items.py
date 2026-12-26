@@ -1,0 +1,239 @@
+"""患者の状態の投影: 時点・話者・状態を根拠だけから決め、古い記録を現在の状態に混ぜない（完全合成）。"""
+from contextlib import closing
+import json
+
+import pytest
+
+import notify_views
+import patient_brief
+import patient_context_plan as context_plan
+import patient_context_projection as context_projection
+import patient_context_refresh as refresh
+import patient_context_view as views
+import patient_state_items as states
+from local_chat_vocabulary import ITEM_STATES, STATE_ITEMS, STATE_SOURCES
+from semantic_testkit import _message
+from test_read_model import _artifact, _db, _hash_of
+
+T0 = 1_792_000_000   # 2026-10-15 JST
+DAY = 86400
+DRUG = (("drug_name", "合成薬A"),)
+
+
+def _fact(mid, category, text, *, day=0, reported="patient", details=(), body=None):
+    body = body or text
+    start = body.index(text)
+    fact = {"id": f"fact-{mid}", "project_id": 1, "message_id": mid, "content_hash": "0" * 64, "source": "chat",
+            "category": category, "text": text, "quote": text, "evidence": text,
+            "evidence_span": [start, start + len(text)], "subject": "unspecified", "reported_subject": reported,
+            "details": [{"key": key, "value": value} for key, value in details], "posted_at_ts": T0 + day * DAY}
+    return context_projection.with_temporal(fact, body)
+
+
+def _rows(*facts, **options):
+    return states.project_items(list(facts), **options)["rows"]
+
+
+def _by_post(rows):
+    return {row["message_id"]: row for row in rows}
+
+
+@pytest.mark.parametrize("quoted", [
+    "長女より、先週の記録では食事は半量だったとのこと。",
+    "本日、長女より先週の記録では食事は半量と報告あり。",
+    "先週の記録を本日引用: 食事は半量。",
+])
+def test_a_family_quote_of_last_week_never_becomes_the_latest_state(quoted):
+    rows = _by_post(_rows(_fact(1, "nutrition", quoted), _fact(2, "nutrition", "本日、食事は全量摂取。"),
+                          professions={1: "家族", 2: "看護師"}))
+    assert (rows[2]["state"], rows[2]["observed_day"], rows[2]["profession"]) == ("latest", "2026-10-15", "看護師")
+    assert (rows[1]["state"], rows[1]["observed_day"], rows[1]["observed_text"]) == ("time_unknown", None, "先週")
+    assert rows[1]["source_kind"] == "quoted" and rows[1]["profession"] == "家族"
+    assert rows[1]["recorded_at"] == T0   # when it was recorded stays apart from when it was observed
+
+
+def test_the_record_a_quote_comes_from_is_read_from_its_own_sentence():
+    body = "看護師の5日の記録では食事半量。"
+    quoted, today = _fact(1, "nutrition", "食事半量", body=body), _fact(2, "nutrition", "本日、食事は全量。")
+    rows = _by_post(_rows(quoted, today, bodies={1: body, 2: "本日、食事は全量。"}))
+    assert (rows[1]["state"], rows[1]["observed_text"]) == ("time_unknown", "5日")
+    assert rows[2]["state"] == "latest"
+
+
+@pytest.mark.parametrize("text,state", [
+    ("先週から食事は半量が続いている。", "ongoing"),
+    ("前回より食事量は増え、本日は全量。", "latest"),
+    ("先週は半量だったが本日は全量。", "latest"),
+    ("2026年10月10日の記録では食事は半量。", "history"),
+])
+def test_a_continuation_a_comparison_and_a_written_date_keep_their_own_time(text, state):
+    row, = _rows(_fact(1, "nutrition", text))
+    assert row["state"] == state and row["observed_text"] is None
+    assert row["observed_day"] == ("2026-10-10" if state == "history" else "2026-10-15")
+
+
+def test_s01_a_corrected_record_is_not_shown_as_the_current_state():
+    old = _fact(1, "nutrition", "本日、食事は半量。", day=-1)
+    named = states.project_items([old, _fact(2, "nutrition", "投稿#1の「本日、食事は半量。」を訂正しました。")])
+    assert [row["message_id"] for row in named["rows"]] == [2] and named["replaced"] == 1
+    # Without a named target neither text is chosen: the older one only stops being the last report.
+    for text in ("昨日は全量と訂正します。", "昨日は全量。"):
+        rows = _by_post(_rows(old, _fact(2, "nutrition", text)))
+        assert {rows[1]["state"], rows[2]["state"]} == {"unconfirmed"}
+        assert rows[1]["observed_day"] == rows[2]["observed_day"] == "2026-10-14"
+
+
+def test_a_correction_that_names_its_target_leaves_other_records_alone():
+    drug = (("drug_name", "合成薬B"),)
+    rows = _by_post(_rows(
+        _fact(1, "medications", "本人は合成薬Aを服用しています。", day=-2, details=DRUG),
+        _fact(2, "medications", "本人は合成薬Bを服用しています。", day=-1, details=drug),
+        _fact(3, "medications", "投稿#1の「本人は合成薬Aを服用しています。」を撤回しました。", details=DRUG)))
+    assert 1 not in rows and rows[2]["state"] == "latest"
+
+
+def test_s02_the_patients_wish_and_the_familys_worry_are_separate_items():
+    rows = _rows(_fact(1, "preferences", "本日、本人は自宅療養を希望。"),
+                 _fact(2, "preferences", "本日、家族は支援に不安がある。", reported="family"))
+    assert [(row["item"], row["subject"], row["state"]) for row in rows] == [
+        ("patient_wish", "patient", "latest"), ("family_wish", "family", "latest")]
+    # A disagreement about whose wish it is stays undecided.
+    row, = _rows(_fact(3, "preferences", "本日、家族は支援に不安がある。", reported="patient"))
+    assert (row["item"], row["subject"]) == ("unknown_wish", "unknown")
+
+
+def test_s03_a_plan_or_a_denial_never_becomes_an_actual_dose():
+    plan = _fact(1, "medications", "明日から合成薬Aを開始予定。", details=DRUG)
+    denied = _fact(2, "medications", "本日、本人は合成薬Aを服用していない。", day=1, details=DRUG)
+    taken = _fact(3, "medications", "本日、合成薬Aを服用しています。", day=2, details=DRUG)
+    ended = _fact(4, "medications", "本日、合成薬Aを中止しました。", day=3, details=DRUG)
+    assert [row["state"] for row in _rows(plan)] == ["plan"]
+    step = _by_post(_rows(plan, denied))
+    assert step[1]["state"] == "plan" and step[2]["state"] not in ("ongoing", "ended")
+    step = _by_post(_rows(plan, denied, taken))
+    assert step[3]["state"] == "latest" and step[2]["state"] != "latest"
+    step = _by_post(_rows(plan, denied, taken, ended))
+    assert (step[1]["state"], step[3]["state"], step[4]["state"]) == ("plan", "history", "ended")
+
+
+@pytest.mark.parametrize("text,state,observed_from", [
+    ("昨日から腰痛が続いている。", "ongoing", "2026-10-14"),
+    ("腰痛は続いていません。", "latest", None),
+    ("本日、腰痛は消失しました。", "ended", None),
+])
+def test_continuing_and_ended_come_from_the_words(text, state, observed_from):
+    row, = _rows(_fact(1, "symptoms", text, details=(("symptom", "腰痛"),)))
+    assert (row["item"], row["state"], row["observed_from"]) == ("pain", state, observed_from)
+
+
+def test_elapsed_days_never_end_a_state_and_same_day_reports_stay_side_by_side():
+    symptom = (("symptom", "腰痛"),)
+    old = _fact(1, "symptoms", "腰痛は続いています。", day=-300, details=symptom)
+    assert [row["state"] for row in _rows(old)] == ["ongoing"]
+    rows = _rows(_fact(1, "symptoms", "本日、腰痛あり。", details=symptom),
+                 _fact(2, "symptoms", "本日、腰痛なし。", details=symptom))
+    assert [row["state"] for row in rows] == ["conflicting"] * 2
+
+
+def test_a_lost_dependency_keeps_an_older_record_out_of_the_current_state():
+    fact = _fact(1, "medications", "本日、合成薬Aを服用しています。", details=DRUG)
+    loss = {"entity": context_projection.dependency_entity(fact), "axis": "use_state", "day": "2026-10-16",
+            "origin": {"message_id": 9, "source_key": 9, "revision": 1, "binding": "a" * 64}}
+    assert _rows(fact)[0]["state"] == "latest"
+    assert _rows(fact, dependency_losses=[loss])[0]["state"] == "unconfirmed"
+
+
+def test_every_key_has_a_word_and_one_record_can_answer_two_items():
+    assert set(STATE_ITEMS) == set(states.ITEMS) and set(ITEM_STATES) == set(states.STATES)
+    rows = _rows(_fact(1, "adl", "本日、歩行は見守りで可能。"))
+    assert [row["item"] for row in rows] == ["mobility", "assistance"]
+    said, = _rows(_fact(1, "symptoms", "本日、本人より「腰が痛い」と訴えあり。", details=(("symptom", "腰が痛い"),)))
+    assert said["source_kind"] == "patient_said" and set(STATE_SOURCES) >= {"direct", "hearsay", "quoted"}
+
+
+# ---------- the care-board panel ----------
+
+def _posted(day):
+    return f"2026-10-{day:02d}T09:00:00+09:00"
+
+
+@pytest.fixture
+def ledger_db(tmp_path):
+    with closing(_db(tmp_path, ())) as db:
+        db.save_messages([_message(1, body="食事: 長女より、先週の記録では食事は半量だったとのこと。", posted_at=_posted(15)),
+                          _message(2, body="食事: 本日、食事は全量摂取。", posted_at=_posted(15))], project_id=1)
+        yield db
+
+
+def _publish(db, monkeypatch, inference=None):
+    """Publish one fact per post as the context refresh would, and return them."""
+    facts = []
+    for mid in (1, 2):
+        source = dict(db.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone())
+        source.update(source="chat", items=[], extraction_ready=True)
+        body = source["body_text"]
+        items = [{"category": "nutrition", "text": body, "evidence": body, "subject": "patient", "details": []}]
+        _artifact(db, "extract_v1", mid, {"patient_context": items}, {"hash": _hash_of(db, mid)})
+        facts += [context_projection.with_temporal(fact, body) for fact in context_plan.source_facts(
+            source, items, workday_id="2026-10-15", discovery="new_report", found_at=T0)]
+    assert len(facts) == 2
+    context = {"as_of": T0, "facts": facts, "summary": [], "coverage": {"analyzed": 2}}
+    monkeypatch.setattr(refresh, "context_view_read", lambda *a, **k: (context, inference or {"complete": True}))
+    return facts
+
+
+def _panel(db, **options):
+    return patient_brief.section(db.db, 1, "states", cfg={}, now=T0, **options)
+
+
+def test_the_panel_keeps_each_field_and_opens_the_original(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    panel = _panel(ledger_db)
+    assert panel["title"].endswith("患者の状態")
+    latest, quoted = panel["states"]
+    assert (latest["message_id"], latest["state_label"]) == (2, "最終報告")
+    assert (quoted["message_id"], quoted["state_label"]) == (1, "時点不明")
+    assert "観察 10/15" in latest["source"] and "観察 先週（日付不明）" in quoted["source"]
+    assert "記録 10/15" in quoted["source"] and "過去の記録の引用" in quoted["source"]
+    assert [set(item) for item in panel["items"]] == [set(patient_brief.ITEM_KEYS)] * 2
+    assert any("記載が見つからない項目" in line and "睡眠" in line for line in panel["head"])
+
+
+def test_an_edited_or_deleted_post_leaves_the_panel_and_is_counted(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    ledger_db.db.execute("UPDATE messages SET content_hash='edited' WHERE message_id=2")
+    ledger_db.db.commit()
+    panel = _panel(ledger_db, evidence=ev)
+    assert [row["message_id"] for row in panel["states"]] == [1]
+    assert any("編集・削除された投稿の記録 1件" in note for note in panel["notes"])
+    ledger_db.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=1")
+    ledger_db.db.commit()
+    assert _panel(ledger_db, evidence=ev)["states"] == []
+
+
+def test_an_unfinished_analysis_never_reads_as_no_record(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch, {"complete": False, "status": "scan_pending", "sources": {"pending": 1}})
+    panel = _panel(ledger_db)
+    assert any("記載の有無が未確認の項目" in line for line in panel["head"])
+    assert "未確認" in panel["empty"] and any("未解析 1件" in note for note in panel["notes"])
+
+
+def test_without_a_published_reading_the_source_records_are_listed(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    monkeypatch.setattr(refresh, "context_view_read", lambda *a, **k: (None, {"complete": False, "status": "off"}))
+    panel = _panel(ledger_db)
+    assert {row["message_id"] for row in panel["states"]} == {1, 2}
+    assert all(row["state"] is None and row["state_label"] is None for row in panel["states"])
+    assert "観察 日付不明" not in panel["states"][0]["source"]   # not read is not an unknown date
+    assert panel["head"][0].startswith("状態のまとめを表示できない")
+
+
+def test_the_section_is_for_the_care_board_only(ledger_db):
+    assert not set(patient_brief.BOARD_SECTIONS) & set(notify_views.CONTEXT_SECTIONS)
+    for options in ({"role": "nope"}, {"page": -1}, {"page": True}):
+        with pytest.raises(ValueError):
+            _panel(ledger_db, **options)
+    before = json.dumps([tuple(row) for row in ledger_db.db.execute("SELECT * FROM artifacts")], default=str)
+    _panel(ledger_db)
+    assert json.dumps([tuple(row) for row in ledger_db.db.execute("SELECT * FROM artifacts")], default=str) == before

@@ -96,6 +96,10 @@ def combined_context(projects, records):
             "analysis_incomplete": any(record["analysis_incomplete"] for record in records)}
 
 
+# Panel fields that carry structured rows beside the plain ``items``.
+ROW_FIELDS = ("measurements", "states")
+
+
 def combined_panel(projects, panels, title, page=0):
     """Join like-numbered pages. Omit a shorter source after its last page, even if it clamps the index."""
     pages = max(panel.get("pages") or 1 for panel in panels)
@@ -110,7 +114,7 @@ def combined_panel(projects, panels, title, page=0):
                            for panel in panels])
     empty = _source_notes([[panel["empty"]] if not panel.get("items") and panel.get("empty")
                            and page < (panel.get("pages") or 1) else [] for panel in panels])
-    more, measurements = 0, []
+    more, structured = 0, {field: [] for field in ROW_FIELDS if any(field in panel for panel in panels)}
     for project, kind, label, panel in zip(projects, ROOM_TYPES, ROOM_LABELS, panels, strict=True):
         if page >= (panel.get("pages") or 1):
             continue
@@ -122,11 +126,13 @@ def combined_panel(projects, panels, title, page=0):
                           "group": f"{label} · {group}" if group else label})
         # Source-bound measurement rows feed the table; dropping them would turn a two-room
         # patient's measurements into plain lines.
-        measurements.extend({**row, "project_id": project, "room_kind": kind}
-                            for row in panel.get("measurements") or ())
+        for field, rows in structured.items():
+            rows.extend({**row, "project_id": project, "room_kind": kind,
+                         **({"group": f"{label} · {row['group']}"} if row.get("group") else {})}
+                        for row in panel.get(field) or ())
         more += panel.get("more") or 0
     if items:
         notes.extend(empty)
     return {"title": title, "head": head, "body": "\n".join(bodies) or None, "items": items,
-            **({"measurements": measurements} if any("measurements" in panel for panel in panels) else {}),
+            **structured,
             "notes": notes, "empty": "\n".join(empty), "more": more, "page": page, "pages": pages}
