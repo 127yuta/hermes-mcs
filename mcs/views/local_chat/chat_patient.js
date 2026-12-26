@@ -7,7 +7,12 @@ function chatReviewButton(cs) {
     {type: "button", "aria-controls": "detail", "aria-expanded": "false"});
   // The header mounts before the first response identifies all the rooms for this patient.
   const ready = () => cs.loaded && !cs.stale && cs.generation === state.generation && cs.unit?.includes(cs.project);
-  button.sync = () => {button.disabled = !ready();};
+  button.sync = () => {
+    const disabled = !ready();
+    // Closing a review can return focus here just as the column becomes stale.
+    if (disabled && document.activeElement === button) chatFocusHead(cs);
+    button.disabled = disabled;
+  };
   button.sync();
   button.onclick = () => {
     if (state.detailPatient?.cs === cs && state.detailOpener === button) return closeDetail();

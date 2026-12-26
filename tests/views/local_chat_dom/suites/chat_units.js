@@ -786,10 +786,19 @@ async function checkChatPatientReview() {
     }
     let finish;
     answer = new Promise(done => {finish = done;});
+    const close = byId("close-detail");
+    if (!byId("detail").contains(close)) byId("detail").append(close);
     const reading = button.onclick();
     await a1Flush();
+    assert.ok(document.activeElement === close);
     a1Run('chatSetStale(chatColumn("p101"), true)');
     assert.equal(button.disabled, true, "a stale column must wait for a current result");
+    assert.ok(document.activeElement === column.querySelector(".chat-col-title-button"),
+      "the current column keeps focus when its review can no longer be opened");
+    const other = a1Col("p103").querySelector(".chat-review-open");
+    other.focus();
+    button.sync();
+    assert.ok(document.activeElement === other, "a background refresh leaves focus in the other column");
     finish(data);
     await reading;
     assert.equal(button.getAttribute("aria-expanded"), "false");

@@ -7715,6 +7715,7 @@
     "chat.js": [
      "chatColumnShown",
      "chatColumnState",
+     "chatFocusHead",
      "chatOpenTurn",
      "chatQueueSideRead",
      "chatScopeSig",
