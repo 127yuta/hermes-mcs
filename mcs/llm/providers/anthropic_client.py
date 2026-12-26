@@ -15,9 +15,9 @@ AnthropicError = CloudError
 MODEL = "claude-haiku-5-5"
 ENDPOINT = bounded_http.ANTHROPIC_ENDPOINT
 KEY_ENV = "MCS_ANTHROPIC_API_KEY"
-PRICE_VERSION = "anthropic-haiku-5-5-2026-12-16"
-PRICE_CHECKED_ON = "2026-12-16"
-PRICE_VALID_UNTIL = "2027-01-15"
+PRICE_VERSION = "anthropic-haiku-5-5-2026-12-26"
+PRICE_CHECKED_ON = "2026-12-26"
+PRICE_VALID_UNTIL = "2027-01-25"
 PRICE_SOURCES = (
     "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
     "https://platform.claude.com/docs/en/models/overview",
@@ -81,7 +81,7 @@ validate_usage = _validate_usage_20261026
 
 
 SONNET_MODEL = "claude-sonnet-5-5"
-SONNET_PRICE_VERSION = "anthropic-sonnet-5-5-2026-12-16"
+SONNET_PRICE_VERSION = "anthropic-sonnet-5-5-2026-12-26"
 # Sonnet 5.5 has one price tier (no long-input step): its long_* rates equal the
 # base rates and its threshold is the 1M input bound, so no request is "long".
 SONNET_PRICES_20261115 = MappingProxyType({"input": "2", "output": "10", "long_input": "2",
@@ -89,7 +89,7 @@ SONNET_PRICES_20261115 = MappingProxyType({"input": "2", "output": "10", "long_i
     "cache_write_1h_multiplier": "2", "cache_read_multiplier": "0.05"})
 # Sonnet 5.6 was released on 2026-12-21 at Sonnet 5.5's rates.
 SONNET56_MODEL = "claude-sonnet-5-6"
-SONNET56_PRICE_VERSION = "anthropic-sonnet-5-6-2026-12-22"
+SONNET56_PRICE_VERSION = "anthropic-sonnet-5-6-2026-12-26"
 CURRENT_PRICE_VERSIONS = MappingProxyType({MODEL: PRICE_VERSION, SONNET_MODEL: SONNET_PRICE_VERSION,
                                            SONNET56_MODEL: SONNET56_PRICE_VERSION})
 # Opt-in purpose profiles. A selection without a profile is the original
@@ -208,6 +208,8 @@ PRICE_SNAPSHOTS = MappingProxyType({
         "anthropic-haiku-5-5-2026-11-24", "2026-11-24", "2026-12-24"),
     (MODEL, "anthropic-haiku-5-5-2026-12-05"): _haiku_snapshot(
         "anthropic-haiku-5-5-2026-12-05", "2026-12-05", "2027-01-04"),
+    (MODEL, "anthropic-haiku-5-5-2026-12-16"): _haiku_snapshot(
+        "anthropic-haiku-5-5-2026-12-16", "2026-12-16", "2027-01-15"),
     (MODEL, PRICE_VERSION): _haiku_snapshot(PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL),
     (SONNET_MODEL, "anthropic-sonnet-5-5-2026-11-15"): _sonnet_snapshot(
         "anthropic-sonnet-5-5-2026-11-15", "2026-11-15", "2026-12-15"),
@@ -215,9 +217,13 @@ PRICE_SNAPSHOTS = MappingProxyType({
         "anthropic-sonnet-5-5-2026-11-24", "2026-11-24", "2026-12-24"),
     (SONNET_MODEL, "anthropic-sonnet-5-5-2026-12-05"): _sonnet_snapshot(
         "anthropic-sonnet-5-5-2026-12-05", "2026-12-05", "2027-01-04"),
+    (SONNET_MODEL, "anthropic-sonnet-5-5-2026-12-16"): _sonnet_snapshot(
+        "anthropic-sonnet-5-5-2026-12-16", "2026-12-16", "2027-01-15"),
     (SONNET_MODEL, SONNET_PRICE_VERSION): _sonnet_snapshot(SONNET_PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL),
+    (SONNET56_MODEL, "anthropic-sonnet-5-6-2026-12-22"): _sonnet_snapshot(
+        "anthropic-sonnet-5-6-2026-12-22", "2026-12-22", "2027-01-15", model=SONNET56_MODEL, page="sonnet-5-6"),
     (SONNET56_MODEL, SONNET56_PRICE_VERSION): _sonnet_snapshot(
-        SONNET56_PRICE_VERSION, "2026-12-22", "2027-01-15", model=SONNET56_MODEL, page="sonnet-5-6"),
+        SONNET56_PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL, model=SONNET56_MODEL, page="sonnet-5-6"),
 })
 
 
