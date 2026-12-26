@@ -555,7 +555,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .notice-group > summary span:last-child { min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-8); padding-block: var(--space-6); border-top: 1px solid var(--line); }
 /* Only the card's last line ends without space: a heading's rule can follow any other list. */
-.hc-notices > .hc-notice-list:last-child > .notice-row:last-child, .hc-acked-notices .notice-row:last-child { padding-bottom: 0; }
+.hc-notices > .hc-notice-list:last-child > .notice-row:last-child, .hc-notices > .notice-group:last-child .notice-row:last-child, .hc-acked-notices .notice-row:last-child { padding-bottom: 0; }
 .notice-row button, .notice-toolbar button { min-height: max(44px, var(--control)); }
 .notice-patient { font-weight: 700; padding: 0; text-align: left; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-patient:focus { background: var(--accent-soft); outline: 3px solid var(--focus); outline-offset: 2px; }
