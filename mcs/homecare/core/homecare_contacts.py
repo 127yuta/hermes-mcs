@@ -693,6 +693,21 @@ def open_followups(db, registry, *, today=None, patients=None):
             "omitted": max(0, len(rows) - FOLLOWUPS_SHOWN)}
 
 
+def open_followup_staff(db, registry, *, today=None, patients=None):
+    """``{next staff id, or None: matters}`` over every matter ``open_followups`` counts, those beyond its limit too."""
+    rows = _waiting(db, patients)
+    settled = _settled_by_ledger(db, registry, rows, today or visits.site_today())
+    calls = {row["contact_id"]: row["call_id"] for row in db.execute(
+        "SELECT contact_id,call_id FROM contact_log_visits WHERE contact_id IN (SELECT value FROM json_each(?))",
+        (json.dumps([row["contact_id"] for row in rows]),))}
+    # 1回の連絡は open_followups と同じく、先頭の行の1件として数える。
+    grouped = {}
+    for row in rows:
+        if row["thread_id"] not in settled:
+            grouped.setdefault(calls.get(row["contact_id"], row["contact_id"]), row["next_staff_id"])
+    return Counter(grouped.values())
+
+
 # ---- 文面 ----
 
 def text_tx(db, registry, patient_id, values, *, actor):
