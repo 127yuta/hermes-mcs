@@ -827,7 +827,7 @@ function noticeTallies(card, tallies) {
     const text = "recorded" in rows[0] ? `${label} ${rows.length}件中${rows.length - left.length}件` : `${label} ${people.length}人`;
     if (!people.length) return [el("p", text, "hc-quiet")];
     const list = el("ul", null, "hc-notice-list");
-    for (const row of people) list.append(el("li", null, "", el("button", ledgerIdentity(row.patient, row.patient_id), "text-button", {
+    for (const row of people) list.append(el("li", null, "", el("button", ledgerIdentity(row.patient, row.patient_id), "text-button notice-patient", {
       type: "button", onclick: () => list.isConnected && scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today"}}),
     })));
     const group = el("details", null, "hc-details notice-group", {open: opened.has(label)}, el("summary", null, "", el("span", text)), list);
