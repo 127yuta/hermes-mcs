@@ -6,6 +6,7 @@ including when a table is absent, so the numbers and keys on the screens do not 
 from collections import Counter, defaultdict
 from datetime import date
 import json
+import math
 
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
@@ -250,10 +251,24 @@ def cooperation(r, db):
                 f"WHERE kind='pharmacy.cooperation.case.update' AND entity_id IN ({marks}) ORDER BY event_id",
                 tuple(case_created)):
             old, new = json.loads(before), json.loads(after)
-            if old.get("status") == "requested" and new.get("status") in ("accepted", "reported", "settled") \
-                    and case_created[case_id] <= at:
-                acceptance.append((at - case_created[case_id]) / 3600)
-                case_created.pop(case_id, None)
+            if not isinstance(old, dict):
+                raise ValueError("invalid_cooperation_history")
+            if old.get("status") != "requested":
+                continue
+            if not isinstance(new, dict):
+                raise ValueError("invalid_cooperation_history")
+            if new.get("status") not in ("accepted", "reported", "settled"):
+                continue
+            if not math.isfinite(at):
+                raise ValueError("invalid_cooperation_history")
+            # Count the first eligible update in audit order, even if the case is later reopened.
+            if case_id not in case_created or at < case_created[case_id]:
+                continue
+            seconds = at - case_created[case_id]
+            if not math.isfinite(seconds):
+                raise ValueError("invalid_cooperation_history")
+            acceptance.append(seconds / 3600)
+            del case_created[case_id]
     r.add("協力薬局・受諾までの時間", ("登録から受諾の記録まで・中央値", middle(acceptance), "時間"),
           ("同・90パーセンタイル", None if not acceptance else sorted(acceptance)[int((len(acceptance) - 1) * .9)], "時間"),
           ("時間を計測できた受諾", len(acceptance), "件"))
