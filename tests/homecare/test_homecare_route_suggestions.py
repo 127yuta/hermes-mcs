@@ -1031,6 +1031,17 @@ class SuggestionTest(VisitMapCase):
         saved = visits.visit(self.db, vid)
         self.assertEqual((saved["start_time"], saved["version"]), ("10:05", 1))
 
+    def test_a_visit_on_the_way_without_a_place_still_stops_the_plan(self):
+        self.save(self.b, NORTH)
+        vid = self.visit(self.a, "09:15", minutes=20)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 45}
+        before = self.preview(**args)
+        self.progress(vid, "departed")
+        plan = self.preview(**args)
+        for row in (before, plan):
+            self.assertEqual([(x["visit_id"], x["reason"]) for x in row["excluded"]], [(vid, "missing")])
+            self.assertFalse(row["can_apply"])
+
     def test_a_visit_under_way_without_a_time_waits_for_a_person(self):
         self.save(self.a, EAST)
         vid = self.visit(self.a, minutes=20)

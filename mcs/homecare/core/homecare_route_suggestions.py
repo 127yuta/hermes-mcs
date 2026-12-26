@@ -216,9 +216,11 @@ def _changes(data, result):
 def _review(data, controls, result, body):
     changes, operations = _changes(data, result)
     requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
+    # Only a visit the calculation could not fit: one refused before it (no place, absent) still has something to fix.
+    planned = {vid for job in data["jobs"] for vid in job["visit_ids"]}
     for row in result["excluded"]:
         # Its booked time stays reserved in the plan, and someone may be on the way there: nothing to fix first.
-        if row["visit_id"] in data["protected"] and row["start_time"] and row["reason"] != "started":
+        if row["visit_id"] in data["protected"] & planned:
             row.update(reason="in_progress", conflict=None)
     blocked = result["break_unavailable"] or any(
         row["visit_id"] in requested
