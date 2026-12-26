@@ -1,11 +1,14 @@
 """Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
 from datetime import datetime, timedelta, timezone
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time
+from unittest.mock import patch
 import uuid
 
 import pytest
@@ -27,7 +30,7 @@ import update_preflight
 import update_reservation as reservation
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 from ledger import Ledger
-from mcs_update_testkit import _apply_env
+from mcs_update_testkit import PollClock, _apply_env
 from mcs_update_testkit import updater as updater
 from ops_testkit import _git, patch_updater
 
@@ -736,15 +739,63 @@ def test_an_undo_that_meets_a_model_operation_stops_nothing_and_ends_there(insta
 def test_a_terminal_update_or_undo_during_a_comparison_records_nothing(installed, updater, model_dir, capsys):
     repo, picked, notices, _journal = installed
     before = Path(updater.STATE_PATH).read_bytes()
+    poll_ns = round(llm_operation.POLL_S * 1_000_000_000)
+    assert llm_operation.UPDATE_WAIT_S == 5 and poll_ns > 0
+    polls = len(range(0, 5_000_000_000, poll_ns))
+
+    def check_refusal(owner: int, command, *args):
+        clock = PollClock()
+        blocked_at, contenders = [], set()
+
+        def flock(fd, flags):
+            if flags != (fcntl.LOCK_EX | fcntl.LOCK_NB) or len(blocked_at) >= 192:
+                pytest.fail("expected bounded, non-blocking exclusive attempts")
+            if fd == owner or not os.path.sameopenfile(fd, owner):
+                pytest.fail("expected another descriptor for the held operation")
+            try:
+                fcntl.flock(fd, flags)
+            except BlockingIOError:
+                blocked_at.append(clock.elapsed_ns)
+                contenders.add(fd)
+                raise
+            pytest.fail("acquired the operation during a comparison")
+
+        with (
+            patch.object(llm_operation, "time", clock),
+            patch.object(llm_operation, "fcntl", LOCK_EX=fcntl.LOCK_EX, LOCK_NB=fcntl.LOCK_NB, flock=flock),
+            patch.object(llm_operation, "hold", wraps=llm_operation.hold) as hold,
+        ):
+            assert command(*args) == 2
+
+        # A leaked contender never owned the lock, so reacquisition alone would miss it.
+        for fd in contenders:
+            try:
+                assert not os.path.samestat(os.fstat(fd), operation)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF
+        os.close(updater.acquire_update_lock())
+        hold.assert_called_once_with(wait_s=5)
+        assert clock.error is None
+        assert len(clock.sleeps) == polls
+        assert all(delay == llm_operation.POLL_S for delay in clock.sleeps)
+        assert clock.elapsed_ns == polls * poll_ns
+        assert blocked_at == [step * poll_ns for step in range(polls + 1)]
+        assert capsys.readouterr().out.count("llm_operation_busy") == 1
+        assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
+        assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
     held = llm_operation.hold()
+    assert held is not None
     try:
-        assert updater.apply("v1.1.0", picked["target_sha"], None) == 2
-        assert mcs_update.rollback() == 2
+        operation = (model_dir / "operation").stat()
+        assert os.path.samestat(os.fstat(held), operation)
+        check_refusal(held, updater.apply, "v1.1.0", picked["target_sha"], None)
+        check_refusal(held, mcs_update.rollback)
     finally:
         os.close(held)
-    assert capsys.readouterr().out.count("llm_operation_busy") == 2
-    assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
-    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+    with llm_operation.operation() as fd:
+        assert fd is not None
+        assert os.path.samestat(os.fstat(fd), operation)
 
 
 def test_an_update_waits_out_the_look_an_approval_takes(installed, model_dir):
