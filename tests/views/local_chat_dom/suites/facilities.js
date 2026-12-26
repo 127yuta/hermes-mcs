@@ -703,6 +703,17 @@ async function checkOfficeReloads() {
       lat: {...broken, label: "緯度", type: "number", nullable: true, default: null},
       restricted: {...broken, label: "制限", type: "str", default: "", resident_required: true},
     }} : {items: [], more: false};
+    const known = run("hc.meta").modules, declared = {type: "int", value: 1, version: 1};
+    run("hc.meta").modules = [{name: "core", label: "共通"}, {name: "pharmacy", label: "薬局"}, {name: "nursing", label: "合成職種"}];
+    const readSettings = sandbox.api;
+    sandbox.api = async kind => kind === "hc/settings" ? {settings: Object.fromEntries(["core", "pharmacy", "nursing", "unlisted"]
+      .map(module => [`${module}.key`, {...declared, label: "合成設定", module}]))} : {items: [], more: false};
+    await run("showOfficeSettings()");
+    const headings = content(home.page.querySelector(".settings-form"));
+    for (const heading of ["共通設定", "薬局設定", "合成職種設定", "その他の設定"]) assert.ok(headings.includes(heading), heading);
+    assert.doesNotMatch(headings, /unlisted|nursing/, "an internal module name is never shown");
+    run("hc.meta").modules = known;
+    sandbox.api = readSettings;
     let approved;
     sandbox.reviewAction = async review => {approved = review.fields; return false;};
     await run("showOfficeSettings()");
