@@ -2632,7 +2632,9 @@ function syncPatientSort(kind) {
   const pick = $("patient-sort"), dates = ["outlook", "next_visit", "no_visit"];
   for (const option of pick.options || []) {
     if (dates.includes(option.value)) {
-      option.hidden = kind !== "unified" || option.value === "outlook" && !Object.keys(hc.meta?.outlook_kinds || {}).length;
+      // Disabled as well: a browser's own picker may still list a hidden option.
+      option.hidden = option.disabled = kind !== "unified" ||
+        option.value === "outlook" && !Object.keys(hc.meta?.outlook_kinds || {}).length;
     }
   }
   if (document.body.dataset.listKind !== kind && ["activity", "name", ...(kind === "mcs" ? dates : [])].includes(pick.value)) {

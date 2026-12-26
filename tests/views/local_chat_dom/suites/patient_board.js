@@ -182,7 +182,10 @@ async function checkPatientOutlook(rows) {
       const option = document.createElement("option"); option.value = value; return option;
     });
     sort.append(...options);
-    const hidden = () => options.map(option => Boolean(option.hidden));
+    const hidden = () => options.map(option => {
+      assert.equal(Boolean(option.disabled), Boolean(option.hidden), "an order that is not offered cannot be picked");
+      return Boolean(option.hidden);
+    });
     document.body.dataset.listKind = "unified";
     run('syncPatientSort("unified")');
     assert.deepEqual(hidden(), [false, false, false, false]);
