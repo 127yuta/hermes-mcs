@@ -23,6 +23,7 @@ const ROUTE_REASON = {
   in_progress: ["進行の記録がある訪問です", "予定はそのまま残ります。"],
   progress_untimed: ["進行の記録がありますが、開始時刻が決まっていません", "訪問予定で開始時刻を入れてください。"],
   round_time: ["巡回の開始時刻が決まっていません", "訪問予定で巡回の開始時刻を設定してください。"],
+  companion_time: ["同行の職員がいますが、開始時刻が決まっていません", "同行の職員の予定も確かめて、訪問予定で開始時刻を入れてください。"],
   manual_destination: ["訪問先を自動で決めない用件です", "訪問先を確認し、この案とは別に時間を確保してください。"]
 };
 const ROUTE_PLACE_REASONS = new Set(["missing_address", "missing", "stale", "unconnected", "unreachable"]);
@@ -507,13 +508,15 @@ async function openMapSettings() {
   box?.closest(".card")?.scrollIntoView?.({block: "start"});
 }
 const routeReady = data => data.state === "ready" && Boolean(data.origin);
+// A place where every visit is only gone along on is drawn on the map, but a route never stops there.
+const routeStopsAt = item => !item.joined || item.joined < item.visits;
 function routeSetup(data) {
-  const pending = data.items.filter(item => !item.position).length;
+  const stops = data.items.filter(routeStopsAt), pending = stops.filter(item => !item.position).length;
   if (["legacy", "invalid_region"].includes(data.state)) {
     return el("p", "管理者に、起動時に指定した地図の設定を確認するよう依頼してください。", "hc-quiet");
   }
   const steps = [["薬局の位置を登録", data.origin], ["薬局周辺の地図を取得", data.state === "ready"],
-    ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), data.items.length && !pending]];
+    ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), stops.length && !pending]];
   return el("div", null, "route-setup", el("p", "道路で試算するには、次の順に準備してください。"),
     el("ol", null, "", steps.map(([label, done]) => el("li", null, "", el("span", label), done ? chip("済み", "done") : chip("未完了", "warn")))),
     el("p", "準備が終わる前でも、位置を確認した訪問先は「移動時間を手入力」で試算できます。", "hc-quiet"),
@@ -567,7 +570,7 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
       button.dataset.key = item.key;
       button.setAttribute("aria-pressed", String(selected === item.key));
       button.append(el("b", placeName(item, index)), el("span", [item.facility ? item.people + "人" : "",
-        item.next_time, item.visits + "件", item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
+        item.next_time, item.visits + "件" + (item.joined ? `（同行${item.joined}件）` : ""), item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
         el("small", PLACE_STATE[item.status], item.position ? "confirmed" : "pending"));
       list.append(button); count++;
     }
@@ -576,7 +579,8 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
   filter.onchange = renderList;
   // A place without an address waits for the ledger, so it is counted above but not opened here.
   function nextPlace() {
-    const items = overview.items, open = items.filter(item => !item.position && item.status !== "missing_address");
+    const items = overview.items;
+    const open = items.filter(item => routeStopsAt(item) && !item.position && item.status !== "missing_address");
     if (!open.length) return null;
     return mapAction(`次の未確認へ（残り${open.length}か所）`, () => {
       const at = items.findIndex(item => item.key === visited);

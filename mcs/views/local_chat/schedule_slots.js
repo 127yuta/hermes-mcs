@@ -439,7 +439,8 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     for (const [day, windows] of open) {
       const options = [], earliest = Math.max(clock.limit(day), fixed.checked ? atTime : 0);
       for (const id of windows.keys()) {
-        if (assigned.checked && id !== Number(staff.value)) continue;
+        // Someone who goes along cannot take the visit over as well.
+        if (assigned.checked && id !== Number(staff.value) || companionIds(visit).includes(id)) continue;
         for (const [start, end] of sharedDaySlots(windows, [id], minimum, earliest, lunch.checked)) {
           if (fixed.checked && start !== atTime) continue;
           let at = start;

@@ -133,8 +133,10 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
     params = [scope["date"]]
     staff = ""
     if scope["staff_id"] is not None:
-        staff = "AND v.staff_id=?"
-        params.append(scope["staff_id"])
+        # One person's day, as their list on the screen: the visits they make and those they go along on.
+        staff = ("AND (v.staff_id=? OR EXISTS(SELECT 1 FROM visit_staff c "
+                 "WHERE c.visit_id=v.visit_id AND c.staff_id=?))")
+        params += [scope["staff_id"]] * 2
     found = [homecare_visits.visit_row(row) for row in db.execute(
             "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.preferred_contact, p.contact_phone, "
             "s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
@@ -148,12 +150,14 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
     known = [row["patient_id"] for row in found if row["kind"] not in registry.manual_destinations]
     residencies = homecare_facilities.residencies_on(db, known, scope["date"])
     keypersons = homecare_keypersons.first_of(db, known)
+    companions = homecare_visits.companions_of(db, [row["visit_id"] for row in found])
     rows = []
     for row in found:
+        going = "・".join(entry["name"] for entry in companions.get(row["visit_id"], ()))
         manual = row["kind"] in registry.manual_destinations
         place = "訪問先を個別確認" if manual else (residencies.get(row["patient_id"]) or {}).get("label") or row["residence"]
         base = [row["start_time"] or "時刻未定", row["patient_name"], registry.visit_kinds.get(row["kind"], row["kind"]),
-                STATUSES[row["status"]], row["staff_name"] or "未定", place]
+                STATUSES[row["status"]], f"{row['staff_name'] or '未定'}{f'（同行 {going}）' if going else ''}", place]
         if manual:
             rows.append({"standard": base, "address": [*base, ""], "contact": [*base, "", "", "", ""]})
             continue

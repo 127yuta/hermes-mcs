@@ -531,6 +531,10 @@ def _read_visit_move_preview(db, params, ctx):
     elif not records.clock_time(start_time):
         raise ValueError("bad_request")
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
+    going = params.get("companions")  # 引数がないときは今の同行のまま。noneは全員を外す
+    if going is not None:
+        going = [] if going == "none" else [_id(member) for member in going.split(",")]
+    hypothetical["companions"] = visits.going_along(db, row, staff, going)
     if "planned_minutes" in params:
         minutes = params["planned_minutes"]
         hypothetical["planned_minutes"] = None if minutes == "none" else _id(minutes)

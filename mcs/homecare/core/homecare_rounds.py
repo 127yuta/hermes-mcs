@@ -268,6 +268,11 @@ def update(db, registry, round_id, values, *, expected_version, actor, expected_
             _refuse_duplicate(db, before, row["start_time"], own=round_id)
         patients = links.in_scope_patient_ids(db, allowed)
         children = _children(db, before, expected_digest, patients)
+        companions = visits.companions_of(db, [child["visit_id"] for child in children])
+        joined = [child["patient_id"] for child in children if child["status"] == "planned" and any(
+            entry["staff_id"] == row["staff_id"] for entry in companions.get(child["visit_id"], ()))]
+        if joined:
+            raise records.InvalidFields(["staff_companion", *_named(joined)])
         _bump(db, round_id, expected_version, "staff_id=?,start_time=?,note=?,", tuple(row.values()))
         for child in children:
             if child["status"] == "planned" and (child["staff_id"], child["start_time"]) != (row["staff_id"], row["start_time"]):

@@ -105,7 +105,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
 
 function visitDescription(visit) {
   const duration = visit.planned_minutes ? `所要${visit.planned_minutes}分` : "所要時間未指定";
-  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), duration,
+  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), companionText(visit), duration,
     visit.time_confirmed ? "時刻連絡済み" : ""].filter(Boolean).join("　");
 }
 
@@ -131,7 +131,8 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
   const unchanged = record && ["purpose_note", "cause", "cause_ref", "request_on", "request_note", "outcome"]
     .every(key => (record[key] || "") === (values[key] || "")) &&
-    JSON.stringify(record.purposes || []) === JSON.stringify(values.purposes || []);
+    JSON.stringify(record.purposes || []) === JSON.stringify(values.purposes || []) &&
+    companionIds(record).join() === companionIds(values).join();
   if (unchanged && !moved && record.kind === values.kind && record.status === values.status &&
       Boolean(record.time_confirmed) === Boolean(values.time_confirmed) &&
       (record.planned_minutes ?? null) === (values.planned_minutes ?? null) && sameVisitActual(record, actual)) return true;
@@ -422,10 +423,12 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     ["outcome", "結果（1行・100字）", "text"],
     ["note", "記録・申し送り", "textarea"]];
   let reviewed, taskValues, purposes;
+  const companions = visitCompanionEditor(record);
   const form = recordForm("visit", spec, record, saved, {
     fixed: {patient_id: patient.patient_id}, defaults: {kind, status: "planned", visit_date: date, ...options.defaults},
-    createLabel: "登録内容を確認",
+    createLabel: "登録内容を確認", additions: [companions],
     arrange: container => {
+      companions.place(container);
       purposes = visitPurposePicker(container, record);
       if (!record) taskValues = visitWork()?.create(container);
     },
@@ -568,6 +571,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       memo.classList.toggle("memo-dirty", dirty);
     };
     const details = el("div", null, "", el("div", kindLabel(visit.kind)), visitChip(visit), el("div", staffLabel(visit.staff_id)));
+    if (companionText(visit)) details.append(el("div", companionText(visit)));
     const purpose = el("div", visitPurposeText(visit));
     if (hc.meta.urgent_kinds?.includes(visit.kind)) {
       purpose.append(el("small", visitRequestText(visit), "hc-quiet"));

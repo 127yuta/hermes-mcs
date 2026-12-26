@@ -311,6 +311,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     const problems = [];
     if (!person || needed?.length && !person.qualifications?.some(code => needed.includes(code)))
       problems.push({input: input("staff_id"), text: person ? "この訪問に必要な資格を持つ職員を選んでください。" : "実施した職員を選んでください。"});
+    else if (companionIds(row).includes(staffId)) problems.push({input: input("staff_id"), text: COMPANION_BUSY});
     for (const key of visitActualProblems(actual, form))
       problems.push({input: input(key), text: visitActualIssue(key, actual, input(key))});
     if (issues.show(problems)) return;

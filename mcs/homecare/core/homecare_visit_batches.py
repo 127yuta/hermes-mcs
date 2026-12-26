@@ -226,6 +226,7 @@ def apply(db, registry, kind, operations, *, actor, source=None, request_key=Non
 def revert_plan(db, registry, batch_id):
     """Which items of a confirmed batch can still be reversed, and why the others cannot."""
     current = batch(db, batch_id)
+    companions = visits.companions_of(db, [item["visit_id"] for item in current["items"]])
     rows = []
     for item in current["items"]:
         reason = None
@@ -239,10 +240,14 @@ def revert_plan(db, registry, batch_id):
             reason = "round_not_planned"
         elif item["operation"] == "update":
             before = json.loads(item["before_json"])
+            going = {entry["staff_id"] for entry in companions.get(item["visit_id"], ())}
             if not visits.kind_allowed(registry, before["kind"], item["kind"]):
                 reason = "restore_kind_unavailable"
             elif before["staff_id"] != item["staff_id"] and not visits.staff_allowed(
                     db, before["staff_id"], item["staff_id"]):
+                reason = "restore_staff_unavailable"
+            elif not all(visits.staff_allowed(db, entry["staff_id"], entry["staff_id"] if entry["staff_id"] in going else None)
+                         for entry in before.get("companions", ())):
                 reason = "restore_staff_unavailable"
             elif visits.leaves_round(db, item, before):
                 item["leaves_round"] = True
@@ -267,7 +272,8 @@ def revert_plan(db, registry, batch_id):
 
 
 def _values_before(row):
-    return {field: row.get(field, 0 if field == "time_confirmed" else None) for field in VISIT_FIELDS}
+    return {field: row.get(field, 0 if field == "time_confirmed" else None) for field in VISIT_FIELDS} | {
+        "companions": visits.companion_values(row)}
 
 
 def revert(db, registry, batch_id, *, actor, expected_digest=None):
