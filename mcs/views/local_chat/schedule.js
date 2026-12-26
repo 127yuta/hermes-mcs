@@ -175,8 +175,8 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   };
   const readDay = async () => {
     const [schedule, rounds] = await Promise.all([
-      api("hc/schedule", {date}, {signal}).catch(() => null),
-      api("hc/rounds", {date}, {signal}).catch(() => null),
+      api("hc/schedule", scopeParams({date}), {signal}).catch(() => null),
+      api("hc/rounds", scopeParams({date}), {signal}).catch(() => null),
     ]);
     if (!current()) return;
     const data = {items: scheduleDayRows(schedule?.visits, "visit", date), events: scheduleDayRows(schedule?.events, "event", date)};
@@ -209,11 +209,10 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   };
   const readMeetings = async () => {
     const retry = meetings.querySelector("button");
-    const result = await api("hc/meetings-on", {day: date}, {signal}).catch(() => null);
+    const result = await api("hc/meetings-on", scopeParams({day: date}), {signal}).catch(() => null);
     if (!current()) return;
     const restore = retry && document.activeElement === retry;
-    const rows = scheduleDayRows(result?.items, "meeting", date);
-    dayMeetings = rows && scopedRows(rows, "patient");
+    dayMeetings = scheduleDayRows(result?.items, "meeting", date);
     preserveFollowing(scroller(), body.querySelector(".day-entries"), () => {
       meetings.replaceChildren(...(dayMeetings ? [] :
         [readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, readMeetings)]));
@@ -849,7 +848,7 @@ function roundAdder(round, send) {
   form.append(el("label", "追加する入居者", "hc-field", who), kindField, add);
   const resetAdd = guardForm(form, "巡回への入居者追加");
   area.append(el("summary", "入居者を巡回に追加"), status, form);
-  let turn = 0, digest = "", draft = null;
+  let turn = 0, digest = "", draft = null, listedScope;
   const load = async () => {
     const request = ++turn, scope = hc.scope;
     if (digest) draft = {digest, patient: who.value, kind: kind.value};
@@ -859,13 +858,14 @@ function roundAdder(round, send) {
     who.disabled = kind.disabled = add.disabled = true;
     kind.value = suggested;
     who.replaceChildren(new Option("入居者を選択", ""));
-    const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
+    const data = await api("hc/round-candidates",
+      scopeParams({facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date})).catch(() => null);
     if (turn !== request || !area.isConnected || scope !== hc.scope) return;
     if (!data?.digest || data.facility_id !== round.facility_id || data.unit_id !== (round.unit_id ?? null) ||
         data.round_date !== round.round_date) {status.replaceChildren(readProblem("この日の入居者を読み込めませんでした。", null, load)); return;}
-    digest = data.digest;
+    digest = data.digest; listedScope = scope;
     const inRound = new Set(round.visits.filter(visit => visit.status !== "cancelled").map(visit => visit.patient_id));
-    const left = scopedRows(data.items, "patient").filter(row => !inRound.has(row.patient_id)), name = residentNamer(left);
+    const left = data.items.filter(row => !inRound.has(row.patient_id)), name = residentNamer(left);
     for (const row of left) {
       const label = [name(row), row.room_label, `患者ID ${row.patient_id}`];
       if (row.absence_kind) label.push(absentLabel(row.absence_kind));
@@ -892,7 +892,7 @@ function roundAdder(round, send) {
   who.onchange = kind.onchange = () => {add.disabled = !who.value || !kind.value;};
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!area.open || add.disabled || !digest || !who.value || !Object.hasOwn(kinds, kind.value) || !scopeAllowsPatient(Number(who.value))) return;
+    if (!area.open || add.disabled || !digest || !who.value || !Object.hasOwn(kinds, kind.value) || listedScope !== hc.scope) return;
     const result = await send("round.add", {patient_id: Number(who.value), kind: kind.value},
       who.options[who.selectedIndex].textContent, digest);
     if (result) resetAdd();
@@ -984,14 +984,6 @@ function eventCard(event, date, match = false) {
   actions.controls.append(el("div", null, "schedule-buttons", edit, remove), holder);
   box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, actions.box);
   return box;
-}
-function roundInScope(round) {
-  if (!hc.enabled || hc.scope === "all") return true;
-  // Never present a batch action as applying only to the visible part of a round.
-  if (!hc.scopeResolved || !round.visits?.every(visit => scopeAllowsPatient(visit.patient_id))) return false;
-  if (hc.scope.startsWith("facility:")) return Number(round.facility_id) === Number(hc.scope.slice(9));
-  if (hc.scope.startsWith("unit:")) return Number(round.unit_id) === Number(hc.scope.slice(5));
-  return round.visits.length > 0;
 }
 // A preview describes the proposed appointment only. Lookups never update the visit.
 const moveFields = [["visit_date", "変更後の日付（必須）", "date"], ["start_time", "開始時刻", "time"], ["staff_id", "担当", "staff"]];
@@ -1597,8 +1589,6 @@ function dayStaffControls(staff, selected, selectStaff, entriesBox) {
 }
 
 function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week} = {}) {
-  if (data?.items) data = {...data, items: scopedRows(data.items, "patient")};
-  if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const retry = () => changeScheduleDay(date);

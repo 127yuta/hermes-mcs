@@ -182,7 +182,14 @@ async function checkRouteStaffRace() {
   assert.equal(select.selectedIndex, -1, "the previous staff member can be picked again without an intermediate selection");
   assert.equal(form.querySelector("button").disabled, true);
   assert.doesNotMatch(content(result), /合成二の患者/);
+  // No carer chosen is a reason not to calculate. A carer without visits is an answer.
+  assert.match(content(form), /職員を1人選ぶと/);
+  assert.doesNotMatch(content(result), /予定の訪問がありません/);
   route.pick(1, "合成 一");
+  assert.doesNotMatch(content(form), /職員を1人選ぶと/);
+  sandbox.fetch = async () => ({ok: true, json: async () => ({targets: 0, placed: 0, stops: [], excluded: [], choices: []})});
+  await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /ルートに入れられる予定の訪問がありません/);
   run('hc.scope = "facility:5"');
   let sent;
   sandbox.fetch = async (url, options) => {
@@ -2325,6 +2332,32 @@ async function checkIncompleteDay(visit, staffEvent, scheduleApi) {
   } finally {sandbox.api = scheduleApi; run("hc").dayStaff = previous;}
 }
 
+// The server decides who is in the scope on the visit day. Today's residents, which the shell holds, must not filter it again.
+async function checkDayFollowsServerScope(visit, scheduleApi) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), page = () => hc.page, date = visit.visit_date;
+  const before = {scope: hc.scope, scopeResolved: hc.scopeResolved, dayStaff: hc.dayStaff};
+  const asked = {}, member = {...visit, round_id: 5};
+  try {
+    Object.assign(hc, {scope: "facility:5", scopeResolved: {patients: [99], projects: []}, dayStaff: {actor: hc.actor, key: "all"}});
+    sandbox.api = async (kind, params) => {
+      asked[kind] = {...params};
+      if (kind === "hc/schedule") return {visits: [member], events: []};
+      if (kind === "hc/rounds") return {items: []};
+      if (kind === "hc/meetings-on") return {items: [{meeting_id: 1, meeting_date: date, patient_id: 1, staff_ids: [1], start_time: "09:00"}]};
+      return scheduleApi(kind, params);
+    };
+    await run("showDay")(date);
+    const scope = {scope: "facility:5", actor: hc.actor};
+    assert.deepEqual(asked["hc/schedule"], {date, ...scope});
+    assert.deepEqual(asked["hc/rounds"], {date, ...scope});
+    assert.deepEqual(asked["hc/meetings-on"], {day: date, ...scope});
+    assert.equal(page().querySelectorAll(".day-planned-target").length, 1, "a resident who arrives before the visit day stays listed");
+    assert.equal(page().querySelectorAll(".meeting-card").length, 1);
+    assert.equal(page().querySelector(".round-card"), null);
+    assert.match(content(page()), /一部の患者だけが該当する巡回は、訪問ごとに表示します/);
+  } finally {sandbox.api = scheduleApi; Object.assign(hc, before);}
+}
+
 // A staff tab repaints the visit cards, but a save that has already been submitted still belongs to this day.
 async function checkMoveWhileSwitchingStaff(visit) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
@@ -2415,6 +2448,7 @@ async function checkDayScheduleAndOutput() {
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
   await checkIncompleteDay(visit(1, "10:00", null), events[0], scheduleApi);
+  await checkDayFollowsServerScope(visit(1, "10:00", null), scheduleApi);
   await checkMoveWhileSwitchingStaff(visit(1, "09:00", null));
   // Follow the exact staff event without overwriting the filter for the next day.
   // The same number may be issued again after a deletion, even on the same date.
