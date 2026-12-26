@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "画面の寸法を共通の設計要素で管理",
+  "summary": "画面の見た目や操作は変えずに、余白・高さ・角丸などの既存の数値を共通の設計要素へ置き換えました。今後の画面変更で、場所ごとの勝手な固定寸法が増えるのを防ぎます。",
+  "upgrade": "追加操作は不要です。画面の見た目と操作は変わりません。",
+  "details": [
+    "主要な5つのCSSで、既存の余白・高さ・角丸・文字サイズを共通の設計要素へ置き換える。展開後の値は従来と同じで、画面の見た目と操作は変えない。",
+    "差分検査で新しい任意の固定寸法を報告し、画面変更の前に設計契約と共通の寸法を確認する手順を追加する。",
+    "実画面の検証は引き続き必要で、この記録は見た目の改善や実機確認の完了を意味しない。"
+  ],
+  "refs": [
+    "#1560",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/patient_profile.css",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/visit_map.css",
+    "scripts/development/check_design_tokens.py",
+    "tests/views/test_design_tokens.py"
+  ]
+}
