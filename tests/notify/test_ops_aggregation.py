@@ -147,7 +147,7 @@ def test_aggregation_rolls_back_summary_and_all_duplicates_on_storage_error(led)
     assert led.outbox_due() == before
 
 
-def test_aggregation_policy_partitions_every_update_notice_code(led):
+def test_aggregation_policy_partitions_every_update_notice_code():
     known = set(notify_system_text._UPDATE_TEXT)
     routine = notify_ops_aggregation.ROUTINE_UPDATE_NOTICE_CODES
     immediate = notify_ops_aggregation.ACTION_REQUIRED_UPDATE_NOTICE_CODES

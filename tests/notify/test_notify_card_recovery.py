@@ -247,7 +247,7 @@ def test_card_resolve_requires_evidence_and_scope(led, tmp_path):
     assert r2["outcome"] == "applied"
 
 
-def test_card_resolve_enqueue_bypasses_project_rule(led, tmp_path):
+def test_card_resolve_enqueue_bypasses_project_rule(tmp_path):
     """ops.card_resolve carries no positive project_id — the common
     validator delegates to the dedicated one instead of rejecting the
     envelope (the operator CLI enqueues through mcs_requests.enqueue)."""
@@ -533,7 +533,7 @@ def test_thread_receipt_binds_once(led, tmp_path):
     assert not r["applied"]
 
 
-def test_command_id_must_derive_from_token(led, tmp_path):
+def test_command_id_must_derive_from_token():
     """The notification idempotency key is <token>:<actor_hash> — a
     prefix that is not the submitted token can never dedupe correctly."""
     req = {"version": 1, "op": "notification",
