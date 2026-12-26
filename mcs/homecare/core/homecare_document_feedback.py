@@ -19,7 +19,7 @@ ACCEPTED, EDITED, REJECTED = "accepted", "edited", "rejected"
 # 修正の分類。文体だけ・書式だけ・臨床の意味に触れる・判定できない。L2 は基準が決まるまで返さない。
 STYLE, FORMAT, CLINICAL, UNDETERMINED = "L0", "L1", "L3", "undetermined"
 # 分類の規則の版。下の規則を変えたら上げる。版の違う規則で作った比較用の digest とは一致しなくなる。
-RULES = 1
+RULES = 2
 
 _BULLET = re.compile(r"[・•]|- (?![0-9０-９])")
 _NEGATION = re.compile(r"ない|なかっ|なく|なし|無し|無い|ません|[せまらかわた]ず|[非未不否無]")
@@ -60,7 +60,8 @@ def _pieces(text, spans):
     pieces, listed = [], False
     for index, piece in enumerate(raw):
         start = spans[index][0]
-        starts_line = start == 0 or text[start - 1] in "\r\n"
+        # 行の区切りは文の切り出し（sentence_spans）と同じ splitlines の読みにそろえる。
+        starts_line = start == 0 or text[start - 1].splitlines() == [""]
         if starts_line:
             listed = bool(_BULLET.match(piece))
         following = raw[index + 1] if index + 1 < len(raw) else None
