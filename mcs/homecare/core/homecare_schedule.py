@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import datetime
+from functools import cached_property
 import itertools
 import time
+from typing import NamedTuple
 
 import homecare_absences
 import homecare_availability
@@ -13,6 +15,7 @@ import homecare_links as links
 import homecare_preferences
 import homecare_records as records
 from homecare_records import clock_minutes as _minutes_of
+import homecare_settings
 import homecare_store
 import homecare_visits
 
@@ -191,12 +194,12 @@ def _blocks(event, begin, end):
     return begin < finish and start < end
 
 
-def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None, *, events_by_staff_day=None):
+def visit_conflicts(db, registry, staff_id, day, start_time, minutes, *, events_by_staff_day=None):
     """Blocking staff events that overlap a planned visit; untimed visits conflict with any blocking event that day."""
     if staff_id is None:
         return []
     start = _minutes_of(start_time) if start_time else 0
-    finish = start + (minutes or DEFAULT_VISIT_MINUTES) if start_time else 1440
+    finish = start + minutes if start_time else 1440
     conflicts = []
     for date, begin, end in _daily_spans(day, start, finish):
         if events_by_staff_day is None:
@@ -244,9 +247,9 @@ def event_conflicts(db, registry, event_row, *, patients=None):
     staff, day = event_row["staff_id"], event_row["event_date"]
     # The whole stop occupies the staff member, even if the caller sees only some residents.
     since = _previous_or_first(day)
-    overlaps = set()
+    overlaps, rules = set(), VisitRules(db)
     for (_, date), timed in _booking_days(db, [staff], since, day):
-        for start, finish, group in timed_stops(timed):
+        for start, finish, group in timed_stops(timed, rules):
             if any(d == day and _blocks(event_row, begin, end) for d, begin, end in _daily_spans(date, start, finish)):
                 overlaps.update(row["visit_id"] for row in group)
     scope, args = links.patients_clause(patients, "v.patient_id")
@@ -258,11 +261,96 @@ def event_conflicts(db, registry, event_row, *, patients=None):
 
 
 DEFAULT_VISIT_MINUTES = 60
+MAX_VISIT_MINUTES = 600
 
 
-def duration(visit):
-    """Minutes for one planned visit. The default is a guide, never inferred from actuals."""
-    return visit.get("planned_minutes") or DEFAULT_VISIT_MINUTES
+def check_minutes(minutes):
+    if type(minutes) is not int or not 1 <= minutes <= MAX_VISIT_MINUTES:
+        raise ValueError("bad_request")
+    return minutes
+
+
+class Minutes(NamedTuple):
+    """Minutes and where they come from: individual, office, or provisional while the office has set none."""
+    value: int
+    source: str
+
+    def public(self):
+        return {"minutes": self.value, "source": self.source}
+
+
+PROVISIONAL = Minutes(DEFAULT_VISIT_MINUTES, "provisional")
+
+
+class StopMinutes(NamedTuple):
+    """Each visit's share of one stop, in order. ``repeated``: someone has several visits counted as one person."""
+    shares: tuple
+    source: str
+    repeated: bool = False
+
+    @property
+    def total(self):
+        return sum(self.shares)
+
+
+def stop_minutes(rows, fixed=None, per_person=None, *, default=PROVISIONAL):
+    """Time on site for the visits of one stop. The guide is never inferred from actuals.
+
+    A visit's own minutes always count. With both facility values, the others take ``fixed`` once plus
+    ``per_person`` for each different patient. One value alone counts as unset, and each visit takes ``default``."""
+    formula = fixed is not None and per_person is not None
+    if formula:
+        check_minutes(fixed)
+        check_minutes(per_person)
+    shares, source, people, repeated = [], "individual", set(), False
+    for row in rows:
+        own = row.get("planned_minutes")
+        if own:
+            shares.append(own)
+        elif not formula:
+            shares.append(default.value)
+            source = default.source
+        elif row["patient_id"] in people:
+            shares.append(0)
+            repeated = True
+        else:
+            shares.append(per_person if people else fixed + per_person)
+            people.add(row["patient_id"])
+            source = "facility"
+    return StopMinutes(tuple(shares), source, repeated)
+
+
+class VisitRules:
+    """The office's minutes for visits entered without their own, read once and only when one needs them."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def _setting(self, name):
+        return homecare_settings.stored_value(self._db, homecare_settings.CORE_SCHEMA, "core.schedule." + name)
+
+    @cached_property
+    def default(self):
+        minutes = self._setting("default_visit_minutes")
+        return PROVISIONAL if minutes is None else Minutes(minutes, "office")
+
+    @cached_property
+    def facility(self):
+        return self._setting("facility_fixed_minutes"), self._setting("facility_person_minutes")
+
+    def inputs(self):
+        """Every value a plan depends on, to detect a change of the settings before it is applied."""
+        return [*self.default, *self.facility]
+
+    def stop(self, rows, at_facility):
+        if all(row.get("planned_minutes") for row in rows):
+            return stop_minutes(rows)
+        return stop_minutes(rows, *(self.facility if at_facility else ()), default=self.default)
+
+
+def requested_minutes(db, minutes=None):
+    """The checked minutes of a new visit, or the office's default when the caller names none."""
+    return VisitRules(db).default if minutes is None else Minutes(check_minutes(minutes), "individual")
 
 
 def stop_key(visit, facility_id):
@@ -274,14 +362,18 @@ def stop_key(visit, facility_id):
     return "visit", visit["visit_id"]
 
 
-def timed_stops(rows):
-    """Ordered stop intervals for a day's timed visits. Driving is shared, service is per visit."""
+def _at_facility(row):
+    return bool(row["round_id"] or row["facility_id"])
+
+
+def timed_stops(rows, rules):
+    """Ordered stop intervals for a day's timed visits. Driving is shared; ``rules`` give the time on site."""
     groups = {}
     for row in rows:
         groups.setdefault(stop_key(row, row["facility_id"]), []).append(row)
     for group in groups.values():
         start = _minutes_of(group[0]["start_time"])
-        yield start, start + sum(duration(row) for row in group), group
+        yield start, start + rules.stop(group, _at_facility(group[0])).total, group
 
 
 def _timed_bookings(db, staff_ids, day, *, include_done=False, at=None, through=None):
@@ -304,73 +396,81 @@ def _booking_days(db, staff_ids, first, last, *, include_done=False):
     return itertools.groupby(rows, key=lambda row: (row["staff_id"], row["visit_date"]))
 
 
+def _facility_on(db, patient_id, day):
+    stay = facilities.residencies_on(db, [patient_id], day).get(patient_id)
+    return stay["facility_id"] if stay else None
+
+
+def separate_minutes(db, visit, day):
+    """The minutes of one visit as a stop of its own on ``day``, away from its round or shared time."""
+    stop = VisitRules(db).stop([visit], _facility_on(db, visit["patient_id"], day) is not None)
+    return Minutes(stop.total, stop.source)
+
+
 def _stop_calendar(db, visit, check_visits):
     """Separate a proposed stop from the rest of the calendar. A round header adds no time of its own."""
     day, staff = visit["visit_date"], visit["staff_id"]
-    facility_id = None
-    if not visit["round_id"]:
-        patient = visit["patient_id"]
-        stay = facilities.residencies_on(db, [patient], day).get(patient)
-        if stay:
-            facility_id = stay["facility_id"]
+    facility_id = None if visit["round_id"] else _facility_on(db, visit["patient_id"], day)
     key = stop_key(visit, facility_id)
-    minutes = duration(visit) if "visit_id" in visit else 0
+    rules, members = VisitRules(db), [visit] if "visit_id" in visit else []
 
     def part_of_stop(row):
-        nonlocal minutes
         if row["visit_id"] == visit.get("visit_id"):
             return True
         if row["status"] == "planned" and stop_key(row, row["facility_id"]) == key:
-            minutes += duration(row)
+            members.append(row)
             return True
         return False
+
+    def total():
+        return rules.stop(members, bool(visit["round_id"] or facility_id)).total
 
     if not check_visits:
         if visit["round_id"] or facility_id:
             for row in _timed_bookings(db, [staff], day, at=visit["start_time"]):
                 part_of_stop(row)
-        return minutes, []
+        return total(), []
     moving = visit.get("visit_id")
     busy = booked_minutes(db, staff, day, include_done=True, moving_visit=moving, shared=part_of_stop)
-    begin = _minutes_of(visit["start_time"])
+    begin, minutes = _minutes_of(visit["start_time"]), total()
     for date, _, _ in _daily_spans(day, begin, begin + minutes):
         if date != day:
             # Read only new starts. The overnight stop itself must not become a second booking.
             rows = _timed_bookings(db, [staff], date, include_done=True)
-            spans = _booking_spans(row for row in rows if row["visit_id"] != moving)
+            spans = _booking_spans((row for row in rows if row["visit_id"] != moving), rules)
             busy.extend((1440 + start, 1440 + end) for start, end in spans)
     return minutes, busy
 
 
-def _actual_span(row):
+def _actual_span(row, rules):
     """Keep the end relative to the starting day, including an estimated end after midnight."""
     start = _minutes_of(row["actual_start_time"])
     if not row["actual_end_time"]:
-        return start, start + duration(row)
+        return start, start + rules.stop([row], _at_facility(row)).total
     return start, _minutes_of(row["actual_end_time"]) + (1440 if row["actual_end_next_day"] else 0)
 
 
-def _booking_spans(rows):
+def _booking_spans(rows, rules):
     """One starting day at a time: never join stops at the same time on different days."""
     planned = []
     for row in rows:
         if row["actual_start_time"]:
-            yield _actual_span(row)
+            yield _actual_span(row, rules)
         else:
             planned.append(row)
-    for start, end, _ in timed_stops(planned):
+    for start, end, _ in timed_stops(planned, rules):
         yield start, end
 
 
 def _booking_calendar(db, staff_ids, first, last, *, include_done, moving_visit, shared=None):
     """Read the range once, including work carried over from the preceding day."""
-    spans = {}
+    spans, rules = {}, VisitRules(db)
     days = _booking_days(db, staff_ids, _previous_or_first(first), last, include_done=include_done)
     for (staff_id, day), rows in days:
         # A shared stop belongs to the day being planned, never to the preceding night.
         remaining = (row for row in rows if row["visit_id"] != moving_visit
                      and (shared is None or day != first or not shared(row)))
-        for begin, end in _booking_spans(remaining):
+        for begin, end in _booking_spans(remaining, rules):
             for date, start, finish in _daily_spans(day, begin, end):
                 if first <= date <= last:
                     spans.setdefault((staff_id, date), []).append((start, finish))
@@ -388,9 +488,10 @@ def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
 
     Actual spans are retained even for a now-absent resident. Only work near the booked time and
     ending after the draft cutoff can share a stop. Other completed work stays on the calendar.
+    Each peer keeps only what ``stop_minutes`` reads, whether it is a guide, and any recorded span.
     """
     selected = set().union(*stops.values())
-    peers = []
+    peers, rules = [], VisitRules(db)
 
     def same_stop(row):
         if row["visit_id"] in selected:
@@ -400,7 +501,7 @@ def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
             return False
         span = None
         if row["actual_start_time"]:
-            start, end = _actual_span(row)
+            start, end = _actual_span(row, rules)
             if (row["actual_end_next_day"] or end <= since
                     or abs(start - _minutes_of(row["start_time"])) > tolerance):
                 return False
@@ -416,7 +517,7 @@ def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
         if not row["actual_start_time"] and (row["patient_status"] != "active" or row["patient_id"] in away):
             continue
         estimated = row["planned_minutes"] is None and not row["actual_end_time"]
-        shared.setdefault(key, []).append((duration(row), estimated, span))
+        shared.setdefault(key, []).append(({name: row[name] for name in ("patient_id", "planned_minutes")}, estimated, span))
     return shared, busy
 
 
@@ -427,8 +528,8 @@ def _meeting_span(meeting):
             _minutes_of(meeting["end_time"]) + meeting["travel_after"])
 
 
-def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUTES, *, meetings_by_staff_day=None):
-    """Meetings that block this slot, with the same provisional duration as the availability search."""
+def meeting_conflicts(db, staff_id, day, start_time, minutes, *, meetings_by_staff_day=None):
+    """Meetings that block this slot."""
     import homecare_meetings as meetings
     start = _minutes_of(start_time)
     conflicts = []
@@ -483,7 +584,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability. Visits occupy their planned duration
-    (a provisional 60 minutes if absent), blocking events occupy their own span.
+    (the office's minutes, or a provisional 60, if absent), blocking events occupy their own span.
     Windows where travel time cannot be estimated are not adjusted — positions and the office's
     travel factor are #694's reading. A read only: nothing leaves the machine."""
     first = datetime.date.fromisoformat(day)
@@ -521,7 +622,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                     break
         if windows or include_empty:
             out[staff_id] = windows
-    return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は60分を目安に計算します。"}
+    return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は、事業所の設定か60分の目安で計算します。"}
 
 
 def clock_text(minutes):

@@ -196,7 +196,16 @@ def _read_stats(db, params, ctx):
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
 def _read_settings(db, params, ctx):
-    return homecare_settings.read(db, ctx.registry, module=params.get("module") or None)
+    return {**homecare_settings.read(db, ctx.registry, module=params.get("module") or None), **_visit_default(db)}
+
+
+def _visit_default(db):
+    """The office's minutes for visits without their own. Absent while unset: the browser shows the provisional guide."""
+    rules = homecare_schedule.VisitRules(db)
+    facility = None not in rules.facility
+    if not facility and rules.default.source == "provisional":
+        return {}
+    return {"visit_default": {**rules.default.public(), "facility": facility}}
 
 
 def _read_map_status(db, params, ctx):
@@ -345,10 +354,10 @@ def _read_urgent_staffing(db, params, ctx):
     day = params.get("day") or visits.site_today()
     kind = params.get("kind") or None
     try:
-        minutes = int(params.get("minutes") or 60)
+        minutes = int(params["minutes"]) if params.get("minutes") else None
     except ValueError:
         raise ValueError("bad_request") from None
-    if (not records.calendar_date(day) or minutes < 1
+    if (not records.calendar_date(day)
             or kind is not None and kind not in ctx.registry.visit_kinds):
         raise ValueError("bad_request")
     return homecare_urgent.staffing(db, ctx.registry, day, minutes=minutes, kind=kind,
@@ -430,6 +439,7 @@ def _read_free_slots(db, params, ctx):
     if not records.calendar_date(day) or not 5 <= minutes <= 600:
         raise ValueError("bad_request")
     kind = params.get("kind") or None
+    default = homecare_schedule.VisitRules(db).default.public()
     if params.get("compare") == "1":
         # An explicit horizon lets a client distinguish an older one-day answer from six busy days.
         horizon = _slot_horizon(day, params)
@@ -437,8 +447,8 @@ def _read_free_slots(db, params, ctx):
             raise ValueError("bad_request")
         slots = homecare_schedule.free_slots(db, ctx.registry, day, minutes, horizon_days=horizon,
                                              include_done=True, include_empty=True)
-        return {"slots": slots, "compare": True, "days": horizon}
-    return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind)}
+        return {"slots": slots, "compare": True, "days": horizon, "visit_default": default}
+    return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind), "visit_default": default}
 
 
 def _visit_day(db, row):
@@ -478,10 +488,12 @@ def _read_visit_move_slots(db, params, ctx):
     if row["status"] != "planned" or not records.calendar_date(day):
         raise ValueError("bad_request")
     horizon = _slot_horizon(day, params)
-    slots = homecare_schedule.free_slots(db, ctx.registry, day, max(5, homecare_schedule.duration(row)),
+    minutes = homecare_schedule.separate_minutes(db, row, day)
+    slots = homecare_schedule.free_slots(db, ctx.registry, day, max(5, minutes.value),
                                          kind=row["kind"], horizon_days=horizon, include_done=True,
                                          moving_visit=row["visit_id"])
-    return {"visit_id": row["visit_id"], "version": row["version"], "days": horizon, "slots": slots}
+    return {"visit_id": row["visit_id"], "version": row["version"], "days": horizon, "slots": slots,
+            "visit_minutes": minutes.public()}
 
 
 def _read_visit_move_preview(db, params, ctx):
@@ -555,7 +567,7 @@ def _read_schedule_checks(db, params, ctx):
     if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
         raise ValueError("period_too_long")
     result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=_visit_patients(db, params, ctx))
-    result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_checks.OVERLAP_MINUTES)
+    result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_schedule.VisitRules(db).default.value)
     return {"check": result}
 
 
@@ -846,6 +858,7 @@ def _read_meta(db, params, ctx):
             "write_level": launch_level(db, ctx.registry, ctx.actor_context),
             **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
+            **_visit_default(db),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
@@ -1867,7 +1880,7 @@ def _preview_visit_proposal(db, body, op, ctx):
             origin = base[::-1] if base else None
         result = proposals.propose(db, ctx.registry, body.get("day"), ids, _id(body.get("staff")), body["kind"],
                                    depart_time=body.get("depart_time", "09:00"), origin=origin,
-                                   minutes=body.get("minutes", homecare_schedule.DEFAULT_VISIT_MINUTES))
+                                   minutes=body.get("minutes"))
         homecare_store.audit(db, actor, op, actor, None, {"patients": len(ids)})
     return {"proposal": result}
 
