@@ -3389,6 +3389,8 @@
     "meetingEntry",
     "meetingFacts",
     "meetingForm",
+    "meetingModuleFacts",
+    "meetingModuleForms",
     "meetingSection",
     "meetingTravelText",
     "meetingTravelTotal",
