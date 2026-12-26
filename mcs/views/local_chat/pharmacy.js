@@ -159,15 +159,13 @@ function expectedRow(row, tail, label, cls = "") {
 // counted as "none": an empty table only speaks for the patients that could be calculated, and points to the list.
 function expectedTable(rows, shown, uncomputable, none, noneAmongComputed, columns) {
   const missing = uncomputable.length;
-  if (!shown) {
-    rows.body.append(emptyRow(missing
-      ? `${noneAmongComputed}見込み日を計算できない患者が ${missing} 人います（下の「見込み日を計算できない患者」を確認）。`
-      : none, columns));
-  }
+  // A patient below can also be in the table: another source of theirs may still give a day.
+  const notice = `見込み日を計算できない患者が ${missing} 人います（下の「見込み日を計算できない患者」を確認）。`;
+  if (!shown) rows.body.append(emptyRow(missing ? noneAmongComputed + notice : none, columns));
   rows.table.classList.add("rx-estimate-table");
   const result = el("div", null, "rx-estimates", rows.table);
   if (missing) {
-    if (shown) result.append(el("p", `見込み日を計算できない患者が ${missing} 人います。この表には含まれていません。`, "visit-caution"));
+    if (shown) result.append(el("p", notice, "visit-caution"));
     result.append(uncomputableList(uncomputable));
   }
   return result;

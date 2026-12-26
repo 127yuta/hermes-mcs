@@ -146,6 +146,8 @@ def test_the_audit_names_the_filled_items_without_their_free_text(world):
     assert not any("監査に出さない" in row["after_json"] or office["name"] in row["after_json"] for row in rows)
     after = json.loads(rows[0]["after_json"])
     assert after["filled"] == ["document_version", "note"]
+    shown = {field["field"]: field.get("after") for field in homecare_history._row({**rows[0], "actor_name": None})["fields"]}
+    assert shown["記入のあった項目"] == "文書の版、備考"
     assert (after["patient_id"], after["kind"], after["received_on"]) == (patient, "care.plan_copy", "2026-06-01")
 
 

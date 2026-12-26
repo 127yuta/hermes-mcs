@@ -485,8 +485,9 @@ def standing_dates(readings, kind):
 
 
 def earliest_runout(readings):
-    """The first date in ``standing_dates`` a supply of the patient can be out, or None."""
-    return min((item["date"] for item in standing_dates(readings, "runout")), default=None)
+    """The first date in ``standing_dates`` a supply of the patient can be out, with its source, or None."""
+    first = min(standing_dates(readings, "runout"), key=lambda item: item["date"], default=None)
+    return first and {"date": first["date"], "institution": first["reading"]["source"]["institution"] or ""}
 
 
 def _reception(prescriptions, adjustments):

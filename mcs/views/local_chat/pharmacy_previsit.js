@@ -299,8 +299,8 @@ function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: di
     el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
   // The reading above speaks for the newest issue day; the supply of another source can be out before it.
   const first = expectedWidth?.first_runout?.date;
-  if (earliest && (!first || earliest < first)) next.append(el("p", null, "rx-expected-basis rx-early",
-    el("span", "先に切れる可能性　" + longDay(earliest)), el("span", "別の処方元")));
+  if (earliest && (!first || earliest.date < first)) next.append(el("p", null, "rx-expected-basis rx-early",
+    el("span", "先に切れる可能性　" + longDay(earliest.date)), el("span", earliest.institution || "処方元未登録")));
   if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。薬剤師の補正の有無も確かめられません。", expectedFailed, reload));
   return next;
 }

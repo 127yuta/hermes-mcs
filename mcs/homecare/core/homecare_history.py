@@ -164,6 +164,8 @@ def _row(entry, *, visible_visits=None):
         if side and isinstance(side.get("companions"), list):
             side["companions"] = "、".join(entry["name"] + (f"（{entry['role']}）" if entry["role"] else "")
                                           for entry in side["companions"])
+        if side and isinstance(side.get("filled"), list):
+            side["filled"] = "、".join(FIELD_LABELS.get(key, key) for key in side["filled"])
     changed = []
     if before is None and after is not None:
         changed = list(after)
