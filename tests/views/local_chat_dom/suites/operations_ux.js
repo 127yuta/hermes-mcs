@@ -121,6 +121,29 @@ async function checkDailyWorkUx() {
     await button(partialCard, "もう一度読み込む").onclick(); await tick();
     assert.equal(partialBand.hidden, true);
     assert.match(content(partialCard), /未確認のお知らせはありません/);
+    // What a module counts beside its notices shows without any notice, by person, and is never one more notice.
+    const person = (id, extra = {}) => ({patient_id: id, patient: "合成患者" + id, ...extra});
+    notices = {items: [], acked_items: [], tallies: [
+      {label: "処方の記録", patients: [person(1, {recorded: false}), person(1, {recorded: false}), person(2, {recorded: true})]},
+      {label: "処方の記録がない", patients: [person(3), person(4)]},
+      {label: "全員の記録", patients: [person(5, {recorded: true})]}]};
+    await run("showToday()"); await tick(); await tick();
+    const counted = byId("panel-view").querySelector(".hc-notices");
+    assert.match(content(counted), /台帳のお知らせ 0件[\s\S]*処方の記録 3件中1件[\s\S]*処方の記録がない 2人[\s\S]*全員の記録 1件中1件[\s\S]*未確認のお知らせはありません/);
+    assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
+    assert.equal(counted.querySelectorAll(".notice-row").length, 0);
+    const folds = counted.querySelectorAll(".notice-group");
+    assert.equal(folds.length, 2, "nothing is left to open once every record is found");
+    assert.equal(folds[0].querySelectorAll("button").length, 1, "one line per patient still waiting");
+    const openPatient = sandbox.openPatient, chosen = [];
+    try {
+      sandbox.openPatient = (id, options) => chosen.push([id, options.back.screen]);
+      button(folds[1], "合成患者4（患者ID 4）").onclick();
+    } finally {sandbox.openPatient = openPatient;}
+    assert.deepEqual(chosen, [[4, "today"]]);
+    folds[1].open = true; folds[1].ontoggle();
+    await run("loadNotices")(counted);
+    assert.equal(counted.querySelectorAll(".notice-group")[1].open, true, "a redraw keeps what was opened");
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");
@@ -297,9 +320,20 @@ async function checkNoticeReason() {
     assert.equal(review.collect(problems).note, "合成の理由");
   } finally {sandbox.reviewAction = saved;}
   const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
-  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const hc = vm.runInContext("hc", sandbox), {actor, readOnly} = hc;
   try {
-    hc.actor = 1;
+    Object.assign(hc, {actor: 1, readOnly: false});
+    sandbox.reviewAction = options => options;
+    for (const [visit_id, label] of [[null, "見込み日"], [7, "予定日"]]) {
+      const dated = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", visit_id, due: "2030-03-01"};
+      assert.match(content(sandbox.noticeRow(new Element("section"), dated, false)), new RegExp(label));
+      assert.equal(sandbox.noticeReview(dated, "合成 患者", false).fields[2][0], label);
+    }
+    for (const [extra, offered] of [[{rule: "core.no_next_visit"}, true], [{rule: "pharmacy.rx_overdue"}, false],
+      [{rule: "pharmacy.rx_without_visit", supersedes: "core.no_next_visit"}, true]]) {
+      const planned = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ...extra};
+      assert.equal(Boolean(button(sandbox.noticeRow(new Element("section"), planned, false), "訪問を予定する")), offered);
+    }
     const row = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ack: {ack_id: 17}};
     const choice = {notice_id: row.notice_id, until: "2030-03-01", note: ""};
     sandbox.reviewAction = async () => choice;
@@ -323,7 +357,7 @@ async function checkNoticeReason() {
       assert.equal(control.disabled, true);
       assert.equal(document.activeElement, button(line, "お知らせを読み直す"));
     }
-  } finally {Object.assign(sandbox, previous); hc.actor = actor;}
+  } finally {Object.assign(sandbox, previous); Object.assign(hc, {actor, readOnly});}
 }
 
 function checkReviewKeyboard() {

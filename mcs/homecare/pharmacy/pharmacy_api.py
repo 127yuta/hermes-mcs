@@ -53,6 +53,7 @@ import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_memo_draft
+import pharmacy_notices
 import pharmacy_report_shorten
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
@@ -116,6 +117,16 @@ def schedule_checks(db, registry, start, end):
     """The module's schedule-check findings for one period, merged into the core's schedule-checks read."""
     import pharmacy_checks
     return pharmacy_checks.run(db, registry, start, end)
+
+
+def notices(db, today):
+    """The enabled pharmacy rules' ledger notices (#627)."""
+    return pharmacy_notices.rows(db, today)
+
+
+def notice_tallies(db, today):
+    """The patients the enabled forecast rules leave out of the notices, by reason."""
+    return pharmacy_notices.tallies(db, today)
 
 
 def route_rules():
