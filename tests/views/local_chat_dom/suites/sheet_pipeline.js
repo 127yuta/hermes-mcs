@@ -242,9 +242,10 @@ async function checkReceivedOrders() {
     assert.match(content(period), /開始の日を含めて14日まで/);
 
     const posts = [];
+    let fields = ["valid_until"];
     sandbox.hcPost = async (op, data) => {
       posts.push([op, data.values]);
-      throw Object.assign(Error("入力を確認してください。"), {code: "invalid_fields", fields: ["valid_until"]});
+      throw Object.assign(Error("入力を確認してください。"), {code: "invalid_fields", fields});
     };
     const refused = async (start, end) => {
       Object.assign(input("valid_from"), {value: start}); Object.assign(input("valid_until"), {value: end});
@@ -255,6 +256,17 @@ async function checkReceivedOrders() {
     assert.match(await refused("2026-06-10", "2026-06-09"), /開始と同じ日か、それより後の日付/);
     assert.match(await refused("2026-06-10", "2026-06-24"), /開始の日を含めて14日までの日付/);
     assert.match(await refused("2026-06-10", ""), /有効期間の終わりを入力してください/);
+    // Every blank date is asked for; one typed halfway is a date to check.
+    fields = ["issued_on", "valid_from"];
+    await refused("", "2026-06-24");
+    const said = name => content(input(name).closest(".hc-field"));
+    assert.match(said("issued_on"), /文書の日付を入力してください/);
+    assert.match(said("valid_from"), /有効期間の開始を入力してください/);
+    input("issued_on").validity = {badInput: true};
+    await refused("", "2026-06-24");
+    assert.match(said("issued_on"), /文書の日付の年・月・日を確かめてください/);
+    input("issued_on").validity = {};
+    fields = ["valid_until"];
     assert.equal(posts[0][0], "received-document.record");
     assert.equal(posts[0][1].physician_name, "合成 医師");
 
