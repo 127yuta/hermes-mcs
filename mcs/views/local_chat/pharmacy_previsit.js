@@ -248,7 +248,7 @@ async function previsitRead(patientId, readPart) {
     readPart("hc/pharmacy/expected-next", {patient_id: patientId}).catch(error => ({failed: error})),
   ]);
   return {...sheetData, expected_width: expectedData?.expected ?? null, expected_failed: expectedData?.failed ?? null,
-    correctable: expectedData?.correctable};
+    earliest_runout: expectedData?.earliest_runout ?? null, correctable: expectedData?.correctable};
 }
 function previsitChange(patientId, diff, reload) {
   const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
@@ -290,13 +290,17 @@ function previsitChange(patientId, diff, reload) {
   return change;
 }
 function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: diff}, expected_width: expectedWidth,
-  expected_failed: expectedFailed}, reload) {
+  expected_failed: expectedFailed, earliest_runout: earliest}, reload) {
   const unreadable = diff.state === "unreadable_direction";
   const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
   const expected = expectedNextNodes(expectedFailed ? null : expectedWidth,
     expectedWidth && !expectedFailed ? expectedWidth.expected : expectedDay);
   next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
     el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
+  // The reading above speaks for the newest issue day; the supply of another source can be out before it.
+  const first = expectedWidth?.first_runout?.date;
+  if (earliest && (!first || earliest < first)) next.append(el("p", null, "rx-expected-basis rx-early",
+    el("span", "先に切れる可能性　" + longDay(earliest)), el("span", "別の処方元")));
   if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。薬剤師の補正の有無も確かめられません。", expectedFailed, reload));
   return next;
 }

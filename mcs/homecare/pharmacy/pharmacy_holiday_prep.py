@@ -46,10 +46,9 @@ def _expectations(db):
     return computed, uncomputable, sources
 
 
-def _due(row, readings, start, end):
+def _due(patient, computed, readings, start, end):
     """The earliest next date inside the period, the patient's own or that of another source still counted, or None."""
-    dated = [row, *(_row(row["patient_id"], row["name"], item["reading"])
-                    for item in expected.standing_dates(readings, "next"))]
+    dated = [*computed, *(_row(*patient, item["reading"]) for item in expected.standing_dates(readings, "next"))]
     return min((item for item in dated if start <= expected.leading_date(item) <= end),
                key=expected.leading_date, default=None)
 
@@ -59,9 +58,12 @@ def due_during(db, start, end):
 
     Each row carries the expectation (with the width when known) and the patient's planned visits in the period
     so the office can ask for the prescription early and finish the delivery before the holiday. Patients whose
-    prescriptions give no computable date are returned apart as `uncomputable`, never dropped silently."""
+    prescriptions give no computable date are returned apart as `uncomputable`, never dropped silently; one whose
+    newest prescription gives none is there too, beside the date of another source."""
     computed, uncomputable, sources = _expectations(db)
-    inside = [due for row in computed if (due := _due(row, sources[row["patient_id"], row["name"]], start, end))]
+    own = {row["patient_id"]: [row] for row in computed}
+    inside = [due for patient, readings in sources.items()
+              if (due := _due(patient, own.get(patient[0], ()), readings, start, end))]
     # The planned visits of every listed patient in one read, however many patients are listed (#624):
     # grouping in Python keeps the query count independent of the patient count.
     visits_by_patient = {row["patient_id"]: [] for row in inside}

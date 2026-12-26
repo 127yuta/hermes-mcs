@@ -450,7 +450,9 @@ def _source_readings(prescriptions, adjustments):
         reading = _with_width(rows, by_source.get(key, ()), split=False)
         if not reading:
             continue
-        correction = reading.get("human_adjustment") or (reading["first_runout"] or {}).get("human_adjustment")
+        # A corrected runout names the source only where nothing else does: the notices are keyed by this prescription.
+        correction = reading.get("human_adjustment") or (
+            None if reading["basis"] else reading["first_runout"]["human_adjustment"])
         owner = by_id[correction["basis_prescription_id"] if correction else reading["basis"]["prescription_id"]]
         reading["source"] = {field: owner[field] for field in
                              ("prescription_id", "version", "issued_on", "institution", "department")}
@@ -480,6 +482,11 @@ def standing_dates(readings, kind):
         if date and (correction or reading["basis"]["issued_on"] == newest or calculated > newest):
             out.append({"date": date, "calculated": calculated, "corrected": bool(correction), "reading": reading})
     return out
+
+
+def earliest_runout(readings):
+    """The first date in ``standing_dates`` a supply of the patient can be out, or None."""
+    return min((item["date"] for item in standing_dates(readings, "runout")), default=None)
 
 
 def _reception(prescriptions, adjustments):

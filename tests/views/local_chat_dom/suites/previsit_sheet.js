@@ -207,6 +207,17 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   assert.match(text, /1〜5件目 \/ 6件/);
   assert.doesNotMatch(text, /合成薬7|合成薬8|見込み日を直す/);
   assert.equal(calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length, 1, "the parts share one read");
+  assert.doesNotMatch(text, /先に切れる可能性/);
+  const supply = (first, earliest) => {
+    answers["hc/pharmacy/expected-next"] = () => ({correctable: [], earliest_runout: earliest,
+      expected: first && {expected: "2026-02-20", first_runout: {date: first, human_adjustment: {calculated: null}}}});
+  };
+  supply("2026-02-10", "2026-01-29");
+  assert.match(content(await show()), /薬が切れる見込み（薬剤師が補正）[\s\S]*2月10日[\s\S]*先に切れる可能性　[\s\S]*1月29日[\s\S]*別の処方元/);
+  supply(null, "2026-01-29");
+  assert.match(content(await show()), /計算できる服用期間なし[\s\S]*先に切れる可能性　[\s\S]*1月29日/);
+  supply("2026-01-29", "2026-01-29");
+  assert.doesNotMatch(content(await show()), /別の処方元/);
   sheet.prescription_diff = {state: "ok", items: ["今回の処方に記載なし 合成薬B"], evidence: [source, {...source, prescription_id: 1}], unchosen: null};
   const compared = content(await show());
   assert.match(compared, /処方の違い　1〜1件目 \/ 1件[\s\S]*今回の処方に記載なし 合成薬B/);

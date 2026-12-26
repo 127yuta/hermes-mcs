@@ -6,11 +6,13 @@
   "details": [
     "補正した処方元のほかに日数や終了日が未入力の薬があるときは、訪問の候補で「要確認」に出ます。",
     "「休日準備」は患者ごとに1行のままで、期間内で最も早い見込み日を示します。",
-    "直近の処方が外用だけなどで見込み日を計算できない患者は、これまでどおり「要確認」や「見込み日を計算できない患者」に名前を出します。"
+    "直近の処方が外用だけなどで見込み日を計算できない患者も、別の処方元の見込み日があれば、その日付で候補と「休日準備」に出します。「要確認」と「見込み日を計算できない患者」にも引き続き名前を出します。",
+    "「訪問前の1枚」では、別の処方元の薬が先に切れる可能性があるとき、その日付を「先に切れる可能性」として示します。"
   ],
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_visit_candidates.py",
     "mcs/homecare/pharmacy/pharmacy_holiday_prep.py",
-    "mcs/homecare/pharmacy/pharmacy_expected.py"
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/views/local_chat/pharmacy_previsit.js"
   ]
 }

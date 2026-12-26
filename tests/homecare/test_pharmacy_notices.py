@@ -200,6 +200,20 @@ def test_a_pharmacists_dates_lead_both_forecast_rules(world):
     assert all("薬剤師が直した日" in row["detail"] and "残薬" not in row["detail"] for row in rows.values())
 
 
+def test_a_corrected_runout_keeps_the_notice_of_two_prescriptions_of_one_day(world):
+    db, actor, pid = world
+    _long, short = (_issue(db, actor, pid, "2026-12-01", days) for days in (14, 10))
+    _enable(db, OVERDUE)
+
+    def ids():
+        return [row["notice_id"] for row in notices.listing(db, REGISTRY, "2026-12-20")["items"] if row["rule"] == OVERDUE]
+
+    before = ids()
+    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-12-12", "reason": "残薬があった",
+                                "basis_prescription_id": short}, actor=actor, registry=REGISTRY)
+    assert len(before) == 1 and ids() == before, "連絡の記録はこの番号に結ばれている"
+
+
 def test_a_prescription_without_a_visit_replaces_the_core_notice_of_that_patient_only(world):
     db, actor, pid = world
     other = patient(db, actor, name="合成 次郎")["patient_id"]

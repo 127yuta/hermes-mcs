@@ -44,6 +44,16 @@ def test_the_date_of_another_source_in_the_period_lists_the_patient_once(world):
     assert [row["expected"] for row in prep.due_during(db, "2027-01-05", "2027-01-10")["patients"]] == ["2027-01-07"]
 
 
+def test_a_newest_prescription_without_a_date_does_not_hide_another_source(world):
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)  # 見込み 2026-12-29
+    historical(db, {"patient_id": pid, "issued_on": "2026-12-10", "institution": "別の合成医院",
+                    "lines": [{"drug_name": "合成軟膏", "line_kind": "topical"}]}, actor=actor)
+    result = prep.due_during(db, "2026-12-28", "2027-01-04")
+    assert [(row["patient_id"], row["expected"]) for row in result["patients"]] == [(pid, "2026-12-29")]
+    assert [row["patient_id"] for row in result["uncomputable"]] == [pid], "直近の処方を確かめる必要は残る"
+
+
 def test_uncomputable_patients_are_returned_apart_not_dropped(world):
     db, actor, pid, other = world
     # 日数のない処方だけの患者は見込み日を計算できない。処方のない患者は数えない。

@@ -55,6 +55,19 @@ def _correctable(db, pid):
     return pharmacy_api.read(db, "expected-next", {"patient_id": str(pid)}, registry=REGISTRY)["correctable"]
 
 
+def test_the_review_of_one_patient_names_the_first_runout_of_every_source(world):
+    db, actor, pid = world
+
+    def earliest():
+        return pharmacy_api.read(db, "expected-next", {"patient_id": str(pid)}, registry=REGISTRY)["earliest_runout"]
+
+    assert earliest() is None
+    _issue(db, actor, pid, "2028-02-01", 14, hospital="合成B院")  # 2/15
+    first = _issue(db, actor, pid, "2028-02-02", 28, hospital="合成A院")  # 3/1
+    _adjust(db, actor, pid, first, "2028-03-10", kind="runout")
+    assert earliest() == "2028-02-15"
+
+
 def test_visits_and_pharmacy_dates_share_a_day_over_the_month_and_the_leap_day(world):
     db, actor, pid = world
     _issue(db, actor, pid, "2028-02-01", 28)  # 服用は 2/28 まで。見込みは 2/29

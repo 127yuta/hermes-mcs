@@ -202,6 +202,21 @@ def test_route_need_uses_the_earliest_supply_of_every_current_source(world):
     assert latest != follow
 
 
+def test_route_need_keeps_the_supply_of_another_source_behind_a_prescription_without_a_date(world):
+    db, actor, pid = world
+    earlier = _supply(db, actor, pid, "合成A院", "2026-12-01", 20)
+    historical(db, {"patient_id": pid, "issued_on": "2026-12-10", "institution": "合成B院", "lines": [
+        {"drug_name": "合成軟膏", "line_kind": "topical"}]}, actor=actor)
+    # The newest prescription was not counted: the date is shown and a person still has to look.
+    assert candidates.route_needs(db, [pid])[pid] == {
+        "runout": "2026-12-21", "source": "started_days", "partial": True, "basis": earlier}
+    corrected = supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-12-23",
+                                   "reason": "合成の残薬", "basis_prescription_id": earlier},
+                              actor=actor, registry=REGISTRY)["adjustment_id"]
+    assert candidates.route_needs(db, [pid])[pid] == {
+        "runout": "2026-12-23", "source": "adjusted", "partial": True, "basis": corrected}
+
+
 def test_route_need_corrects_one_source_alone_and_discloses_uncounted_lines_of_another_source(world):
     db, actor, pid = world
     earlier = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成A院", "lines": [

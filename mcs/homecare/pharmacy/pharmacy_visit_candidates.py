@@ -15,16 +15,21 @@ _UNREVIEWED = object()
 def _need(width, readings):
     """The first possible gap of one patient, over every source whose supply still counts.
 
-    A live pharmacist's correction answers for its own source; lines left uncounted elsewhere are still disclosed."""
+    A live pharmacist's correction answers for its own source; lines left uncounted elsewhere are still disclosed.
+    Without a basis of its own the newest prescription was not counted, so the need is never complete."""
     dates = pharmacy_expected.standing_dates(readings, "runout")
+    if not dates:
+        return None
     lead = min(dates, key=lambda item: (item["date"], not item["corrected"]))
     first = lead["reading"]["first_runout"]
     bases = [item["reading"]["basis"] for item in dates if not item["corrected"]]
-    if not width["first_runout"].get("human_adjustment"):
-        bases.append(width["basis"])  # it also counts the lines of a source that has no date of its own
+    newest = width and width["basis"]
+    if newest and not width["first_runout"].get("human_adjustment"):
+        bases.append(newest)  # it also counts the lines of a source that has no date of its own
     return {"runout": first["date"], "source": "adjusted" if lead["corrected"] else first["derivation"],
             "basis": first["human_adjustment"]["adjustment_id"] if lead["corrected"] else first["prescription_id"],
-            "partial": any(basis.get("interval_without_end") or basis["counted_without_days"] for basis in bases)}
+            "partial": not newest or any(basis.get("interval_without_end") or basis["counted_without_days"]
+                                        for basis in bases)}
 
 
 def route_needs(db, patients):
@@ -33,8 +38,8 @@ def route_needs(db, patients):
     ids = sorted(patients)
     for offset in range(0, len(ids), 500):
         for pid, (width, readings) in pharmacy_expected.reception_many(db, ids[offset:offset + 500]).items():
-            if width and width["first_runout"]:
-                needs[pid] = _need(width, readings)
+            if need := _need(width, readings):
+                needs[pid] = need
     return needs
 
 
