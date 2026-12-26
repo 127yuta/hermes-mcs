@@ -428,7 +428,7 @@ async function checkDocumentAdaptations() {
   const open = {proposal_id: 7, version: 2, status: "proposed", patient_count: 3, evidence_count: 4, expires_at: 1790000000,
     scope_label: "合成 職員", document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体"};
   let page = {available: true, collecting: true, items: [open, {...open, proposal_id: 8, status: "approved"}]};
-  const asked = [], posts = [], reviews = [], notices = [];
+  const asked = [], posts = [], reviews = [], notices = [], focused = document.activeElement;
   const names = box => box.querySelectorAll("button").map(node => node.textContent);
   try {
     Object.assign(home, {actor: 1, resident: true, officeWide: true});
@@ -440,19 +440,32 @@ async function checkDocumentAdaptations() {
       return op.endsWith("collect") ? {created: 0} :
         {record: {proposal_id: body.id, status: op.endsWith("approve") ? "approved" : "dismissed", version: 3}};
     };
+    // The settings screen builds the card, and so starts its first read, before the card joins the page.
+    document.activeElement = document.body;
+    connectByParent = true;
     const box = run("documentAdaptationsCard")(() => true, true);
+    connectByParent = false;
+    assert.equal(box.isConnected, false);
+    assert.equal(document.activeElement, document.body, "the first read does not take the focus");
+    run("el")("div").append(box);
     assert.equal(box.hidden, true, "nothing is shown before the office is known to have a declared way of writing");
     await settle();
     assert.equal(box.hidden, false);
+    const heading = box.querySelector("h3");
+    // The browser drops the focus to the page when the pressed button is disabled or removed.
+    const press = async name => {document.activeElement = document.body; button(box, name).onclick(); await settle();};
     assert.deepEqual(asked, [["hc/document-adaptations", 1]]);
     assert.match(content(box), /文末: 敬体[\s\S]*標準は常体　患者3人・修正4件/);
     assert.deepEqual(names(box), ["承認する", "見送る", "候補を集める"], "a decided proposal has no operation");
-    button(box, "承認する").onclick(); await settle();
+    await press("承認する");
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "document-adaptation.approve", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
     assert.match(reviews[0].description, /文書の作り方はまだ変わりません/);
-    button(box, "見送る").onclick(); await settle();
+    await press("見送る");
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "document-adaptation.dismiss", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
-    button(box, "候補を集める").onclick(); await settle();
+    await press("候補を集める");
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "document-adaptation.collect", body: {}});
     assert.equal(notices.at(-1), "新しい候補はありません。");
     assert.equal(reviews.length, 2, "collecting asks for no confirmation");
@@ -477,11 +490,15 @@ async function checkDocumentAdaptations() {
     assert.equal(failed.hidden, false);
     assert.match(content(failed), /読み込めませんでした/);
     assert.doesNotMatch(content(failed), /候補はありません/, "a failed read is not an empty list");
+    button(failed, "もう一度読み込む").onclick(); await settle();
+    assert.equal(document.activeElement, failed.querySelector("h3"), "a reader on the replaced button continues at the heading");
     const count = asked.length;
     assert.equal(run("documentAdaptationsCard")(() => true, false).hidden, true);
     assert.equal(asked.length, count, "only an administrator asks");
   } finally {
+    connectByParent = false;
     Object.assign(sandbox, previous);
+    document.activeElement = focused;
     Object.assign(home, savedHome);
   }
 }

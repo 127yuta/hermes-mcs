@@ -1443,6 +1443,13 @@ def test_collab_feed_grid_areas_do_not_leak_to_other_sections():
         assert not re.search(rf"^\.{cls} {{[^}}]*grid-area:", css, re.M)
 
 
+def test_row_operations_do_not_lay_out_the_editors_opened_in_a_row():
+    """The contact editor opens inside a row of the same list; its fields stay stacked."""
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
+    assert re.search(r"^\.staff-assignments-list > li > \.record-operations > \.record-actions {", css, re.M)
+    assert ".staff-assignments-list .record-actions" not in css
+
+
 def test_main_navigation_drops_icons_before_wrapping():
     css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
     match = re.search(r"@container main-navigation \(max-width: 65rem\) {([^}]|}(?!@))+", css)
