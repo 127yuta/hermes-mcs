@@ -55,7 +55,7 @@
 ### 施設の1枚
 
 - `facility-sheet`（`facility`・`unit`・`day`）は、`day` に入居している人を巡回順に並べ、職種モジュールの項目を添えて返す。実装は `homecare_facility_sheet.py`、hook の形は `homecare-module-contract.md` にある。
-- 起動時の患者範囲の外の入居者は `outside` に人数だけを返す。読めなかったモジュールは `unavailable` に出す。
+- 起動時の患者範囲の外の入居者は、いるかどうかだけを `outside` に真偽で返し、氏名・患者ID・人数は返さない。読めなかったモジュールは `unavailable` に出す。
 - 保存・確定・印刷の経路はない。
 
 ### ルート

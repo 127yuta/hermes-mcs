@@ -273,12 +273,12 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
     assert leaked == set()
 
 
-def test_the_facility_sheet_only_counts_the_resident_outside_the_launch(world):
+def test_the_facility_sheet_only_says_there_is_a_resident_outside_the_launch(world):
     """The control for the probe above: the sheet really answers, and the mark is there without the restriction."""
     db, inside, _outside = world
     params = _named("facility-sheet", inside)
     answer = json.loads(_ask(db, "facility-sheet", params, {11}))
-    assert [row["patient_id"] for row in answer["items"]] == [inside["patient"]] and answer["outside"] == 1
+    assert [row["patient_id"] for row in answer["items"]] == [inside["patient"]] and answer["outside"] is True
     assert _marked(_ask(db, "facility-sheet", params, None))
 
 

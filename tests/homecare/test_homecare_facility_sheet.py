@@ -1,4 +1,4 @@
-"""施設の1枚（#1184）: モジュールの項目の合流、範囲外の人数、読めないモジュール、処方の変更点のまとめ読み — 完全合成。"""
+"""施設の1枚（#1184）: モジュールの項目の合流、範囲外の入居者の有無、読めないモジュール、処方の変更点のまとめ読み — 完全合成。"""
 from types import SimpleNamespace
 
 import pytest
@@ -82,16 +82,17 @@ def test_two_modules_items_stand_beside_each_resident_in_round_order(home):
     assert set(found["items"][1]["modules"]) == {"pharmacy"}
 
 
-def test_residents_outside_the_launch_are_only_counted_and_never_reach_a_module(home):
+def test_residents_outside_the_launch_are_only_told_to_exist_and_never_reach_a_module(home):
     db, actor, facility = home
     inside = _resident(db, actor, facility, "合成 範囲内")
-    outside = _resident(db, actor, facility, "合成 範囲外目印")
     links.link(db, inside, 11, actor=actor)
-    links.link(db, outside, 12, actor=actor)
+    for name, room in (("合成 範囲外目印", 12), ("見本 範囲外目印", 13)):
+        links.link(db, _resident(db, actor, facility, name), room, actor=actor)
     asked = []
     registry = _registry(_module("nursing", lambda db, ids, day: asked.append(ids) or {}))
     found = _read(db, facility, registry, allowed={11})
-    assert asked == [(inside,)] and found["outside"] == 1
+    assert asked == [(inside,)] and found["outside"] is True, "neither who nor how many"
+    assert _read(db, facility, registry)["outside"] is False
     assert "範囲外目印" not in str(found)
     # A shared family name is not hinted at either: only the residents shown are compared.
     assert [row["display_name"] for row in found["items"]] == ["合成 範囲内"]
