@@ -39,9 +39,8 @@ def sheet(db, patient_id):
         diff_section = {"items": [], "state": "unreadable_direction", "evidence": [], "unchosen": None}
     expected_day = expected.expected_next(db, patient_id)
     carryover = {"items": [], "state": "none", "evidence": []}
-    for record in records_reports.of_patient(db, patient_id):
-        if record["status"] != "confirmed":
-            continue
+    record = records_reports.latest_confirmed_of_patient(db, patient_id)
+    if record is not None:
         items = []
         if record["patient_specific"]:
             items.append({"label": "前回の留意点", "field": "patient_specific", "text": record["patient_specific"]})
@@ -54,7 +53,6 @@ def sheet(db, patient_id):
         carryover = {"items": items, "state": "ok" if items else "empty",
                      "evidence": [{key: record[key] for key in
                                       ("record_id", "visit_id", "visit_date", "start_time", "visit_status", "visit_version", "version")}]}
-        break
     return {"patient_id": patient_id,
             "prescription_diff": diff_section,
             "expected_next": expected_day,
