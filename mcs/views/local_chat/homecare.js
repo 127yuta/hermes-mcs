@@ -193,6 +193,8 @@ function visitContactState(visit) {
   // An errand, and a kind that needs no contact, still shows the staff's own mark, in the same words as any other visit.
   const known = Object.hasOwn(VISIT_CONTACT, state || "");
   if (!known && !marked) return null;
+  // A round's member from another day comes without its contacts: only the mark is known, not that nothing was recorded.
+  if (marked && !visit.contact) return ["時刻連絡済み", "info"];
   const shown = !known || state === "not_required" && marked ? "confirmed" : state;
   return shown === "confirmed" && !visit.contact?.recorded ? ["連絡済み（記録なし）", "info"] : VISIT_CONTACT[shown];
 }

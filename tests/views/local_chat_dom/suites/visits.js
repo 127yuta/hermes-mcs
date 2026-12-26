@@ -1549,7 +1549,7 @@ async function checkVisitActualTimesDisplay() {
     assert.equal(listed.length, rows.length);
     rows.forEach((row, i) => {
       for (const node of [listed[i], sandbox.visitItem(row), sandbox.visitCard(row)]) {
-        assert.equal(content(node).match(/連絡済み/g)?.length || 0, i === 0 ? 1 : 0);
+        assert.equal(content(node).match(/時刻連絡済み/g)?.length || 0, i === 0 ? 1 : 0);
       }
     });
   } finally {restore();}
@@ -2876,13 +2876,13 @@ async function checkDayScheduleAndOutput() {
     assert.deepEqual(people.map(button => content(button).match(/患者ID \d+/g)), [["患者ID 1"], ["患者ID 2"]]);
     const confirmed = {...sameName, time_confirmed: true};
     const members = board([one, confirmed], [confirmed, one]).querySelectorAll(".round-patient");
-    assert.match(content(members[0]), /連絡済み/);
-    assert.doesNotMatch(content(members[1]), /連絡済み/);
+    assert.match(content(members[0]), /時刻連絡済み/);
+    assert.doesNotMatch(content(members[1]), /時刻連絡済み/);
     const taskFor = link => link.closest("li").querySelector(".visit-shortcuts").querySelector(".visit-task-open");
     assert.match(taskFor(members[0]).getAttribute("aria-label"), /患者ID 2.*23:30/);
     assert.match(taskFor(members[1]).getAttribute("aria-label"), /患者ID 1.*23:30/);
     const closed = {...done, time_confirmed: true};
-    assert.doesNotMatch(content(board([closed], [closed]).querySelector(".round-patient")), /連絡済み/);
+    assert.doesNotMatch(content(board([closed], [closed]).querySelector(".round-patient")), /時刻連絡済み/);
     assert.equal(board([done, cancelled], [cancelled, done]).querySelector(".day-planned-jump"), null);
     let refreshed = false;
     sandbox.api = async (kind, params) => {
@@ -3303,10 +3303,10 @@ async function checkDayScheduleAndOutput() {
       {...planned, visit_id: 9, start_time: null}, {...planned, visit_id: 10, status: "done"}], [], []);
     const links = table.querySelectorAll(".time-grid-visit");
     assert.equal(content(links[0].querySelector(".time-grid-range")).trim(), "05:58〜06:28");
-    assert.match(content(links[0].querySelector(".time-grid-state")), /予定.*連絡済み/s);
-    assert.doesNotMatch(content(links[1]), /〜|連絡済み/, "never infer an actual end from the planned duration");
+    assert.match(content(links[0].querySelector(".time-grid-state")), /予定.*時刻連絡済み/s);
+    assert.doesNotMatch(content(links[1]), /〜|時刻連絡済み/, "never infer an actual end from the planned duration");
     assert.match(content(links[2]), /23:50〜翌 00:20/);
-    assert.doesNotMatch(content(links[3]), /〜|連絡済み|NaN/);
+    assert.doesNotMatch(content(links[3]), /〜|時刻連絡済み|NaN/);
     const staff = run("hc.dayStaff"), previous = document.activeElement;
     try {
       run('hc.dayStaff = {actor: 1, key: "all"}');

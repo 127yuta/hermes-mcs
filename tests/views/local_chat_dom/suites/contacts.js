@@ -286,7 +286,7 @@ function checkVisitWords({hc}) {
   assert.deepEqual(words, ["連絡の記録なし", "連絡中（未確定）", "連絡済み", "連絡後に変更あり", "連絡不要"]);
   assert.equal(new Set(words).size, 5);
   assert.equal(word({time_confirmed: 1, contact: {state: "confirmed", recorded: false}}), "連絡済み（記録なし）");
-  assert.equal(word({time_confirmed: 1, contact: undefined}), "連絡済み（記録なし）");
+  assert.equal(word({time_confirmed: 1, contact: undefined}), "時刻連絡済み", "unread contacts are not called missing");
   // The mark reads the same on a kind that needs no contact.
   assert.equal(word({time_confirmed: 1, contact: {state: "not_required", recorded: false}}), "連絡済み（記録なし）");
   assert.equal(word({time_confirmed: 1, contact: {state: "not_required", recorded: true}}), "連絡済み");
