@@ -198,9 +198,9 @@ def test_connect_skips_remigration_for_same_inode_and_rechecks_when_replaced(tmp
     calls = []
     real_migrate = homecare_store._migrate
 
-    def counted_migrate(db, modules):
-        calls.append(len(modules))
-        return real_migrate(db, modules)
+    def counted_migrate(db, plan):
+        calls.append(len(plan))
+        return real_migrate(db, plan)
 
     monkeypatch.setattr(homecare_store, "_migrate", counted_migrate)
     homecare_store.connect(path, REGISTRY.modules).close()
