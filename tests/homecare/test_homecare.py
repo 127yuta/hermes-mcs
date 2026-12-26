@@ -753,6 +753,60 @@ def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server
         ("homecare.link.bulk", [11, 12], "submit")]
 
 
+def test_bulk_link_storage_error_keeps_only_audited_rows_and_allows_a_fresh_choice(server, tmp_path, monkeypatch):
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    rooms = [{"project_id": 10 + i, "patient_name": f"合成 事例{i}"} for i in (1, 2, 3)]
+    server.allowed = {room["project_id"] for room in rooms}
+    monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: rooms)
+    with closing(homecare_store.connect(server.homecare, REGISTRY.modules)) as db:
+        first, second, third = [patient(db, me["staff_id"], name=room["patient_name"])["patient_id"] for room in rooms]
+
+    def choices():
+        status, raw = resident_request(server, "GET", "/api/hc/link-candidates", cookie=cookie)
+        assert status == 200
+        return [{"patient": row["patient_id"], "project": row["candidates"][0]["project_id"],
+                 "expected_room": row["candidates"][0]["revision"], "expected_history": row["expected_history"],
+                 "expected_patient_version": row["expected_patient_version"]} for row in json.loads(raw)["patients"]]
+
+    def check_saved(expected):
+        with closing(homecare_store.connect_readonly(server.homecare)) as db:
+            assert links.current(db) == expected
+            audits = db.execute("SELECT entity_id, actor_staff_id, after_json FROM audit_events "
+                                "WHERE kind='patient.link_mcs' ORDER BY rowid")
+            assert [(pid, actor, json.loads(data)["project_id"]) for pid, actor, data in audits] == [
+                (pid, me["staff_id"], project) for pid, project in expected.items()]
+
+    rows = choices()
+    assert [(row["patient"], row["project"]) for row in rows] == [(first, 11), (second, 12), (third, 13)]
+    attempted = []
+    audit = links.audit
+
+    def fail_second(db, actor, kind, entity_id, before, after):
+        if kind == "patient.link_mcs":
+            attempted.append(entity_id)
+            if entity_id == second:
+                assert links.history(db, second)[0]["project_id"] == 12  # inserted, not yet committed
+                raise sqlite3.OperationalError("synthetic disk I/O error")
+        audit(db, actor, kind, entity_id, before, after)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(links, "audit", fail_second)
+        status, raw = resident_request(server, "POST", "/api/hc/link.bulk", {"rows": rows}, cookie=cookie)
+    assert status == 503 and json.loads(raw) == {"error": "storage_unavailable"}
+    assert attempted == [first, second]
+    check_saved({first: 11})
+    with closing(homecare_store.connect_readonly(server.homecare)) as db:
+        assert links.history(db, second) == links.history(db, third) == []
+
+    remaining = choices()
+    assert [row["patient"] for row in remaining] == [second, third]
+    status, raw = resident_request(server, "POST", "/api/hc/link.bulk", {"rows": [remaining[1]]}, cookie=cookie)
+    assert status == 200 and json.loads(raw)["linked"] == 1
+    check_saved({first: 11, third: 13})
+
+
 def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links_succeed(db):
     me = first_staff(db)
     one = patient(db, me["staff_id"])

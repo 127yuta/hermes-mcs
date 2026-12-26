@@ -30,16 +30,20 @@ async function checkBulkLinkConfirmOnce() {
   let reviewed;
   sandbox.reviewAction = async review => {reviewed = review; return true;};
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []');
-  sandbox.api = async kind => kind === "hc/link-candidates"
-    ? {patients: [{patient_id: 7, name: "合成 花子", expected_history: 0, expected_patient_version: 3, candidates: [
-                    {project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", revision: "pair"}]},
-                  {patient_id: 8, name: "合成 太郎", candidates: [{project_id: 12, patient_name: "合成 太郎"}]}], rooms: []}
-    : {items: [], next_cursor: null};
-  const open = async () => {
+  const rooms = [{project_id: 12, patient_name: "合成 太郎"}];
+  let patients = [{patient_id: 7, name: "合成 花子", expected_history: 0, expected_patient_version: 3, candidates: [
+    {project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", revision: "pair"}]},
+    {patient_id: 8, name: "合成 太郎", candidates: rooms}];
+  const reads = [];
+  sandbox.api = async kind => {
+    reads.push(kind);
+    return kind === "hc/link-candidates" ? {patients, rooms: []} : {items: [], next_cursor: null};
+  };
+  const open = async ({chooseFirst = true} = {}) => {
     await run("showLinkReview()");
     const table = view.querySelector("table"), confirm = find(view, node => node.textContent === "選んだ内容を確認");
     const links = table.querySelectorAll("button").filter(node => node.textContent === "結ぶ");
-    links[0].onclick();
+    if (chooseFirst) links[0].onclick();
     return {table, confirm, links, message: () => content(view)};
   };
   // In flight: choosing another row does not re-enable 確定.
@@ -63,7 +67,7 @@ async function checkBulkLinkConfirmOnce() {
   page.links[0].click(); await page.confirm.onclick();
   assert.equal(page.confirm.disabled, true, "no resend after success");
   // A lost answer: the links may exist, so the screen says so and 確定 stays off until the candidates are read again.
-  for (const lost of lostAnswers()) {
+  for (const lost of [...lostAnswers(), async () => reply({error: "storage_unavailable"}, false, 503)]) {
     page = await open();
     sandbox.fetch = lost;
     await page.confirm.onclick();
@@ -72,12 +76,54 @@ async function checkBulkLinkConfirmOnce() {
     assert.match(page.message(), /確認できませんでした/);
     assert.doesNotMatch(page.message(), /Failed to fetch/);
   }
-  // A refusal the server answered is definite: 確定 comes back.
+  // An invalid actor leaves the form editable.
   page = await open();
   sandbox.fetch = async () => reply({error: "actor_required"}, false);
   await page.confirm.onclick();
   assert.match(page.message(), /操作者を選んでください/);
   assert.equal(page.confirm.disabled, false);
+  // A storage failure can follow a commit. Even a coded 503 must not offer the same choices again.
+  rooms.push({project_id: 13, patient_name: "合成 太郎"});
+  const posts = [];
+  let error = "storage_unavailable";
+  sandbox.fetch = async (path = "", {body = ""} = {}) => {
+    assert.equal(path, "api/hc/link.bulk");
+    posts.push(JSON.parse(body).rows.map(row => row.project));
+    return error ? reply({error}, false, 503) : reply({results: [{patient: 8, project: 12, ok: true}], linked: 1});
+  };
+  reads.length = 0;
+  page = await open();
+  const room = page.table.querySelector("select"), form = view.querySelector(".hc-link-confirm");
+  const reason = form.querySelector("input"), alert = form.nextElementSibling;
+  reason.value = "合成確認";
+  room.value = "13"; room.onchange(); page.links[1].click();
+  await page.confirm.onclick();
+  assert.equal(alert.getAttribute("role"), "alert");
+  assert.match(alert.textContent, /対応付けできたか確認できませんでした。「更新」で候補を読み直して/);
+  assert.doesNotMatch(page.message(), /保存しています|件を対応付けました|保存できませんでした/);
+  assert.equal(view.querySelector(".batch-estimate").hidden, true);
+  assert.equal(reason.value, "合成確認"); assert.equal(room.value, "13");
+  for (const field of [page.confirm, reason, room, ...page.table.querySelectorAll("button")]) assert.equal(field.disabled, true);
+  await page.confirm.onclick();
+  assert.deepEqual(posts, [[11, 13]]);
+  assert.deepEqual(reads, ["hc/link-candidates"], "no automatic reload or resend");
+  // Only a new choice after re-reading the remaining candidate may be submitted.
+  patients = patients.slice(1);
+  page = await open({chooseFirst: false});
+  assert.equal(view.querySelector(".hc-link-confirm").querySelector("input").value, "");
+  assert.equal(page.confirm.disabled, true);
+  const fresh = page.table.querySelector("select");
+  fresh.value = "12"; fresh.onchange(); page.links[0].click();
+  error = "access_log_unavailable";
+  await page.confirm.onclick();
+  assert.deepEqual(posts, [[11, 13], [12]]);
+  // The access log refused the write before it began, so the reviewed form can be corrected.
+  assert.equal(page.confirm.disabled, false); assert.equal(fresh.disabled, false);
+  assert.doesNotMatch(page.message(), /候補を読み直して/);
+  error = null;
+  await page.confirm.onclick();
+  assert.match(page.message(), /1 件を対応付けました/);
+  assert.deepEqual(posts, [[11, 13], [12], [12]]);
   // A conflicting room cannot silently produce a partial batch.
   sandbox.api = async () => ({patients: [7, 8].map(patient_id => ({patient_id, name: "合成 同名",
     candidates: [{project_id: 11, patient_name: "合成 同名"}]})), rooms: []});
