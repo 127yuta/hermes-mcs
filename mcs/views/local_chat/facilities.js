@@ -261,6 +261,8 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
       panels.set("contacts", ["連絡先", reload => contactList(facility, reload)]);
       if (hc.scope === "all") panels.set("units", ["ユニット", reload => unitList(facility, reload)]);
     }
+    if (hc.scope === "all") panels.set("communications", ["伝達と確認", () =>
+      recipientCommunications({recipient_type: "facility", recipient_id: facility.facility_id})]);
     panels.set("info", ["施設情報", reload => facilityInfo(facility, reload)]);
     // The panel shown is remembered, so the return from a chart or the menu comes back to it.
     for (const [key, [label, make]] of panels) panels.set(key, [label, reload => {

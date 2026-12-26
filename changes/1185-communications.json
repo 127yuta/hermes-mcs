@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "施設や関係機関が確認した事実を、渡した版と一緒に残せるように追加",
+  "summary": "渡した予定表と提供した文書に、相手の誰がいつ確認したかを記録できます。その後に内容が変わると「前の版への確認」と表示します。確認の記録がないときは「確認の記録が見つかりません」とだけ示し、相手が確認していないとは表示しません。",
+  "upgrade": "追加操作は不要です。更新後の最初の起動で、在宅の台帳に表が2つ増えます。",
+  "details": [
+    "記録する場所は、施設の「伝達と確認」、患者の登録内容の「伝達と確認」、予定表を渡した履歴の下です。相手から聞き取った氏名か役職と、確認した日を入れます。",
+    "外部の人が台帳にログインする画面や、相手への送信は追加していません。電話の結果や折り返しの予定は、これまでどおり「連絡の記録」に残します。",
+    "職種モジュールが伝える内容の種類を宣言すると、施設や関係機関へ伝えたこと自体も、そのときの版と一緒に記録できます。いまの薬局モジュールは宣言していないため、この登録欄は出ません。",
+    "記録は追記だけで残し、誤りは打ち消しの記録で直します。要約と、確認した人の氏名・役職は監査ログに写しません。",
+    "起動の範囲外の患者の記録は、読取りも追加も打ち消しもできません。範囲外の患者を含む予定表は、渡した日と確認の状態だけを表示します。",
+    "増えた2つの表（communications、communication_confirmations）は、バックアップの件数の照合に含めます。"
+  ],
+  "refs": [
+    "#1185",
+    "mcs/homecare/core/homecare_communications.py",
+    "mcs/homecare/core/homecare_communication_routes.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/views/local_chat/communications.js",
+    "mcs/views/local_chat/facilities.js",
+    "mcs/views/local_chat/recipient_output.js",
+    "mcs/views/local_chat/patient_register.js"
+  ]
+}

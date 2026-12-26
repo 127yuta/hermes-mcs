@@ -233,6 +233,105 @@ async function checkReceivedDocuments() {
   }
 }
 
+// What was handed over and who confirmed which version: a missing or unreadable answer is never a statement about the reader.
+async function checkCommunications() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), view = document.getElementById("panel-view");
+  const before = {patient: hc.patient, actor: hc.actor, scope: hc.scope, meta: hc.meta};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver};
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const now = {version: 2, digest: "b".repeat(64)};
+  const told = {target: "communication", id: 7, patient_id: 3, recipient_type: "facility", recipient_id: 5, done_on: "2026-06-01",
+    version: 1, created_at: 1797000000, reversed: false, note: "合成の変更点", current: now, partial: false, patient: "合成 花子",
+    recipient: "合成ホーム", label: "合成の計画", method_label: "電話", staff_name: "合成 甲", changed: true, state: "previous",
+    state_label: "前の版への確認", writable: true, confirmations: [{confirmation_id: 9, confirmed_by: "合成 看護", confirmed_role: "看護師",
+      confirmed_on: "2026-06-02", confirmed_version: 1, confirmed_digest: "a".repeat(64), staff_name: "合成 乙", created_at: 1797000000,
+      source_label: "職員の聞き取り", reversed: false}]};
+  const none = {...told, id: 8, state: "none", state_label: "確認の記録が見つかりません", confirmations: []};
+  const subject = {kind: "care.plan", kind_label: "合成の計画", subject_id: 4, patient_id: 3, label: "12月分", ...now, patient: "合成 花子"};
+  const page = {items: [told, none], omitted: 0, limits: {summary: 200, person: 60}, contacts: {"facility/5": [{id: 6, name: "合成 窓口", role: "相談員"}]},
+    choices: {offered: true, subjects: [subject], unavailable: [], recipients: [{type: "facility", id: 5, name: "合成ホーム"}], methods: {phone: "電話"}}};
+  const patient = {patient_id: 3, name: "合成 花子"};
+  const show = async answer => {
+    sandbox.api = async (kind, params) => {assert.equal(kind, "hc/communications"); assert.equal(params.patient, 3); return answer();};
+    const box = sandbox.patientCommunications(patient, () => true);
+    assert.equal(button(box, "＋ 伝達を記録").hidden, true, "nothing is offered before the subjects are read");
+    view.replaceChildren(box);
+    await settle();
+    return box;
+  };
+  try {
+    Object.assign(hc, {patient: 3, actor: 1, scope: "all", meta: {...hc.meta, request_key_ops: ["communication.record", "communication.confirm"]}});
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    const posts = [];
+    sandbox.hcPost = async (op, data) => {posts.push([op, JSON.parse(JSON.stringify(data))]); throw Error("合成の保存失敗");};
+    const box = await show(() => page), text = content(box);
+    assert.match(text, /前の版への確認[^]*合成 看護（看護師）[^]*確認の記録が見つかりません[^]*渡した後に変更/);
+    assert.doesNotMatch(text, /届いた|読んだ|確認されなかった|未確認/);
+
+    button(box, "この確認を打ち消す").onclick();
+    await settle();
+    const review = document.body.querySelector(".action-review");
+    assert.match(content(review), /合成 看護（看護師）[^]*元の記録は残ります/);
+    assert.equal(posts.length, 0, "nothing is saved before the confirmation");
+    review.querySelector("form").onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(posts.shift(), ["communication.confirm-reverse", {id: 9}]);
+
+    button(box, "相手の確認を記録").onclick();
+    let form = find(box, node => node.tagName === "form"), input = name => form.querySelector(`[name="${name}"]`);
+    assert.match(content(form), /前の版への確認として残ります/, "the form says which version is confirmed");
+    input("recipient_contact_id").value = "6";
+    input("recipient_contact_id").dispatchEvent({type: "change", target: input("recipient_contact_id")});
+    assert.deepEqual([input("confirmed_by").value, input("confirmed_role").value], ["合成 窓口", "相談員"]);
+    input("confirmed_on").value = "2026-06-03";
+    await form.onsubmit({preventDefault() {}});
+    const [op, {request_key: key, ...body}] = posts.shift();
+    assert.equal(op, "communication.confirm"); assert.ok(key);
+    assert.deepEqual(body, {target: "communication", id: 7, expected: now, values: {recipient_contact_id: 6, confirmed_by: "合成 窓口",
+      confirmed_role: "相談員", confirmed_on: "2026-06-03"}});
+
+    const fresh = await show(() => page);
+    button(fresh, "＋ 伝達を記録").onclick();
+    await settle();
+    form = find(fresh, node => node.tagName === "form");
+    assert.match(content(form), /「連絡の記録」に残してください/, "a call's result belongs to the contact record");
+    for (const [name, value] of [["subject", "0"], ["recipient", "0"], ["method", "phone"], ["told_on", "2026-06-04"], ["summary", "合成の要約"]]) input(name).value = value;
+    await form.onsubmit({preventDefault() {}});
+    const [recorded, {request_key: again, ...sent}] = posts.shift();
+    assert.equal(recorded, "communication.record"); assert.ok(again);
+    assert.deepEqual(sent, {expected: now, values: {method: "phone", told_on: "2026-06-04", summary: "合成の要約", patient_id: 3,
+      subject_kind: "care.plan", subject_id: 4, recipient_type: "facility", recipient_id: 5}});
+
+    const quiet = await show(() => ({...page, items: [{...none, writable: false}], choices: {...page.choices, offered: false}}));
+    assert.equal(button(quiet, "＋ 伝達を記録").hidden, true, "without a declared subject nothing can be recorded");
+    assert.equal(button(quiet, "相手の確認を記録"), null);
+    const failed = content(await show(() => {throw Error("合成の失敗");}));
+    assert.match(failed, /伝達と確認を読み込めませんでした。/);
+    assert.doesNotMatch(failed, /見つかりません/, "a failed read is not shown as no record");
+
+    // Below a schedule that was handed over, only that month's records are read and nothing new is told from there.
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/recipient-communications");
+      assert.deepEqual({...params}, {recipient_type: "facility", recipient_id: 5, month: "2026-06"});
+      return {...page, choices: undefined, items: [{...none, target: "handover", label: "2026年6月の予定表", patient_id: null, patient: null,
+        writable: false, partial: true, current: null, note: ""}]};
+    };
+    const month = sandbox.recipientCommunications({recipient_type: "facility", recipient_id: 5}, {month: "2026-06", heading: "相手の確認"});
+    view.replaceChildren(month);
+    await settle();
+    assert.match(content(month), /相手の確認[^]*2026年6月の予定表[^]*閲覧範囲外の患者を含みます/);
+    assert.equal(button(month, "伝達を記録"), null);
+    assert.equal(button(month, "相手の確認を記録"), null);
+  } finally {
+    view.replaceChildren();
+    Object.assign(hc, before);
+    Object.assign(sandbox, saved);
+    Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
+  }
+}
+
 // An order names its physician and its period; what the form asks for follows the chosen kind.
 async function checkReceivedOrders() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), view = document.getElementById("panel-view");
@@ -644,6 +743,7 @@ module.exports = [
   collected("records past their keeping period", checkRecordRetention),
   collected("workflows of one patient", checkPatientWorkflows),
   collected("documents received for one patient", checkReceivedDocuments),
+  collected("what was handed over and its confirmation", checkCommunications),
   collected("orders received for one patient", checkReceivedOrders),
   collected("pipeline carried on adoption", checkPipelineCarried),
   collected("pipeline band actions", checkPipelineBandActions),

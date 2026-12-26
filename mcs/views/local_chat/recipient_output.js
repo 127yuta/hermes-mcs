@@ -171,6 +171,7 @@ function buildRecipientOutput(view, target, data, reopen) {
     }));
   }
   if (handovers.length) view.append(handoverHistory(target, handovers, locked, reset, view, data.partial === true));
+  if (handovers.some(event => !event.reversed)) view.append(recipientCommunications(target, {month, heading: "相手の確認"}));
 }
 
 function handoverEditor(target, fields, locked, reload, onEdit) {

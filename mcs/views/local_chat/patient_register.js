@@ -358,6 +358,7 @@ function registerView(patientId, data, current) {
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const organizations = organizationSection(data.patient, current, data.mcs, readPart);
   const received = hc.meta.received_kinds ? receivedDocumentsSection(data.patient, current) : null;
+  const communications = patientCommunications(data.patient, current);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
@@ -384,6 +385,7 @@ function registerView(patientId, data, current) {
   organizations.dataset.registerSection = "organizations";
   keypersonBody.dataset.registerSection = "keypersons";
   if (received) received.dataset.registerSection = "received";
+  communications.dataset.registerSection = "communications";
   conditionBody.dataset.registerSection = "conditions";
   allergyBody.dataset.registerSection = "allergies";
   absences.dataset.registerSection = "absence";
@@ -392,7 +394,7 @@ function registerView(patientId, data, current) {
   meetings.dataset.registerSection = "meetings";
   visits.card.dataset.registerSection = "visits";
   return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, organizations, ...(received ? [received] : []), link]],
+    ["本人・連携", [basic, keypersonBody, team, organizations, ...(received ? [received] : []), communications, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,
