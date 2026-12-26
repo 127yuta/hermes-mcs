@@ -1,0 +1,84 @@
+# v1.5.2で体験版とマニュアルを初めて公開する
+
+リリース担当者は[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.2を公開した後、同じコミットから作った2サイトを順に配備します。タグだけの版、下書き、プレリリースでは配備しません。
+
+| 公開先 | 公開後に確かめること |
+| --- | --- |
+| [体験版](https://machisoi-demo.phcs.workers.dev/) | 架空の患者の登録、訪問地図、メモの保存、処方履歴、初期化 |
+| [利用者マニュアル](https://machisoi-manual.phcs.workers.dev/) | 目次、検索、画面例の拡大、インストール用の依頼文のコピー、過去のマニュアル、変更点 |
+
+この手順は初回のv1.5.2に限ります。[旧体験版](https://careboard-demo.phcs.workers.dev/)は配備先の確認に使います。旧サイト、GitHubの設定、中央登録には書き込みません。
+
+## 1. 公開する版と検査結果をそろえる
+
+1. リリースの準備中に[過去版と変更点を照合](../../scripts/development/manual_site/README.md#過去版と変更点を用意する)し、変更を候補に含めます。公開先、画像、文章、依頼文を確認してください。実データや非公開のメモは使いません。
+2. [リリース手順](RELEASE_NOTES.md)に沿って公開します。`main` のコミットとタグの指すコミットをそろえ、初回ビルドが終わるまで次の変更は別ブランチに置きます。GitHubの「Latest」の表示にかかわらず、番号が最も新しい公開済みの正式版がv1.5.2であることを確かめます。
+3. [配布物を作る処理](../../.github/workflows/careboard-demo.yml)は`released` の通知を受けると `main` にビルドだけを依頼します。タグを付けたときの検査と、`main` でのビルドの結果を確認します。
+
+| 引数 | ワークフローと起動元 | 必要な結果 |
+| --- | --- | --- |
+| `--ci` | `ci.yml` の `push`、タグ `v1.5.2` | 必須6ジョブがすべて成功 |
+| `--install` | `fresh-install.yml` の同じタグの `push` | `standalone` と `hermes` の両方が成功 |
+| `--build` | `careboard-demo.yml` の `workflow_dispatch`、`main`、`action=build` | `build` が成功、`resolve` と `deploy` はスキップ。最新の試行に2サイトと検査結果を含む有効な配布物が1件 |
+
+公開対象のコミットを取り出した、変更のない作業ツリーで実行します。GitHub CLIにはリリース、Actionsの結果と配布物、リポジトリ変数、Issueを読む権限が必要です。
+
+```sh
+repo=127yuta/hermes-mcs
+commit=$(git rev-parse --verify 'refs/tags/v1.5.2^{commit}')
+git rev-parse HEAD
+git status --short
+for workflow in ci.yml fresh-install.yml careboard-demo.yml; do
+  gh run list --repo "$repo" --workflow "$workflow" --commit "$commit" \
+    --json databaseId,event,headBranch,headSha,status,conclusion,url
+done
+```
+
+`HEAD` と `commit` が違う場合や、未コミットの変更がある場合は止めます。表に合う各実行の `databaseId` を控えます。リリース通知を受けた実行自体の番号や、検証ブランチの番号は使えません。
+
+ビルド依頼が届かなかった場合は、同じ実行が待機中、実行中、完了済みのいずれでもないことを確かめます。実行が許可されていれば `gh workflow run careboard-demo.yml --repo "$repo" --ref main -f action=build` で依頼し、結果を照合します。`main` が先に進んでいたら配備を止め、別のコミットの配布物を流用しないでください。
+
+## 2. 配布物を照合し、手元で配備を予行する
+
+Python 3.14、Node.js 22、npm、Chromeを使います。以下の `CI_RUN_ID`、`INSTALL_RUN_ID`、`BUILD_RUN_ID` には、手順1で確認した実行番号を設定してください。`private` は作業ツリーの外に作り、作業が終わるまで保存します。
+
+```sh
+demo=scripts/development/careboard_demo
+tool=scripts/development/release_sites.py
+private=$(mktemp -d)
+(cd "$demo" && npm ci --ignore-scripts --no-audit --no-fund)
+(cd "$demo/cloudflare" && npm ci --ignore-scripts --no-audit --no-fund)
+python3 -IB "$tool" prepare --work "$private/sites" --commit "$commit" \
+  --ci "${CI_RUN_ID:?}" --install "${INSTALL_RUN_ID:?}" --build "${BUILD_RUN_ID:?}"
+```
+
+[照合処理](../../scripts/development/release_site_bundle.py)が公開済みの版、タグ、コミット、3つの実行、ZIPのサイズとSHA-256、配布するファイルを確認します。`prepare` は両サイトをWranglerで予行するだけです。`prepared` が出たら `plan.json` の対象版とコミットを確認します。手元で生成したサイトを公開用のZIPと入れ替えないでください。
+
+## 3. 両サイトを配備して確かめる
+
+配備の承認があること、`CAREBOARD_PUBLIC=on` で公開が保留されていないこと、Wranglerが対象のアカウントで認証済みであることを確認します。認証情報はコマンドや記録に書きません。ここからは公開先が変わります。
+
+```sh
+python3 -IB "$tool" publish --work "$private/sites"
+```
+
+[配備処理](../../scripts/development/release_sites.py)は旧体験版のv1.5.1でアカウントを照合し、両方の配備先を確認します。両方とも未作成なら、体験版を公開して画面と配信ファイルを確かめた後に、マニュアルを公開します。公開済みのサイトは照合だけです。別の版が動いていれば処理を止めます。
+
+両方の `confirmed` と最後の `both_sites_verified` を確認します。公開先で冒頭の表の操作を試し、URL、コミット、実行番号、両方のWorkerの版IDと確認結果をリリース担当者の記録に残します。
+
+## 途中で止まったとき
+
+`--work` に指定したフォルダと、その中の `events.jsonl` を残してください。送信後に応答が途切れたときは再送せず、配備先と作業記録を照合します。以下のコマンドで両サイトの状態を調べられます。公開先への書き込みはありません。
+
+```sh
+python3 -IB "$tool" check --work "$private/sites"
+```
+
+- `*.started` が残り、該当サイトの配備結果が分からない場合は、Cloudflareの配備履歴、公開中の版IDと配分、注釈、`version.json` を照合します。印を消したり、新しい作業先を作ったりして再送しないでください。
+- 片方が一致し、もう片方が未作成で送信の記録もない場合は、原因を取り除いて同じ作業先で `publish` を再開します。
+- 実行のやり直しやタグの移動で根拠が変わった場合は、古い計画を使えません。配備済みの内容と今回の対象を確定してから、対応を判断してください。
+
+## 次の版から
+
+- [体験版の更新](../../scripts/development/careboard_demo/cloudflare/README.md)は公開中の版を照合し、更新が必要なときに検査と配備を行います。
+- [マニュアルの自動更新](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備)には変更できない正式なリリース、中央登録の成功、期限内の登録記録、専用の公開設定が必要です。初回公開ではこれらの条件を変更しません。

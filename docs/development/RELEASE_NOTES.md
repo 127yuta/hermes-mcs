@@ -106,6 +106,8 @@ PR と手動実行では、必須の `hygiene` が `release_notes.py check --bas
 
 クラウド料金表は毎回、現行6モデル（`claude-haiku-5-5`・`claude-sonnet-5-5`・`claude-sonnet-5-6`・`gpt-6-luna`・`gpt-6.1-sol`・`gpt-6.2-sol`）全ての再確認期限までの残りがCHANGELOG最新版の日付を基準に21日を超えることを`tests/release/test_cloud_price_runway.py`で確認する。残り21日以下の場合は、公式料金を確認した新しい料金定義を先に適用してからリリースする。
 
+体験版とマニュアルもリリース対象に含める。CHANGELOGに候補を追加したら、[過去版と変更点](../../scripts/development/manual_site/README.md#過去版と変更点を用意する)に沿って前の正式版を照合し、マニュアルを生成する。初回のv1.5.2では正式なGitHub Releaseを公開してから[2サイトの配備と公開確認](RELEASE_SITES.md)を行う。タグを付けただけではサイトを切り替えない。
+
 リリースを依頼されたエージェントは、未リリースの記録を確認して見出しと要約を作る。
 version・日本時間の日付は明示的に指定する。暗黙にversionを上げない。
 

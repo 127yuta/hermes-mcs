@@ -4,7 +4,11 @@
 
 公開先のWorker名とURLは [site.json](site.json)、配信の設定は [wrangler.jsonc](wrangler.jsonc) にあります。[deploy.py](deploy.py) は、決めた設定以外が1つでもあれば公開を止めます。
 
-## 自動で公開する流れ
+## v1.5.2の初回
+
+[体験版とマニュアルの初回公開](../../../../docs/development/RELEASE_SITES.md)に従います。正式なGitHub Releaseが出ると、`main` に2サイトの検査とビルドだけを依頼します。配備と公開確認はリリース担当者の作業です。旧 `careboard-demo` はアカウントの照合に使い、書き換えません。
+
+## 公開済みの体験版を自動で更新する流れ
 
 [careboard-demo](../../../../.github/workflows/careboard-demo.yml) が次の順に動きます。
 
@@ -14,14 +18,14 @@
 4. 公開したURLで、全ファイルの内容と画面操作を確かめる。
 5. 壊れていたら、直前の正常な版へ1回だけ戻す。
 
-比べるのは、正式版のタグとコミット、体験版の生成器の内容です。関係のない変更では公開し直しません。タグの付け替えや古い版への後戻りを見つけたときは、公開せずに知らせます。
+正式版は番号の新しい順に調べます。GitHubの「Latest」の表示が古い版のままでも、公開済みの正式版とタグを照合します。比べるのは正式版のタグとコミット、体験版の生成器の内容です。関係のない変更では公開し直しません。タグの付け替えや古い版への後戻りを見つけたときは、公開せずに知らせます。
 
 ## 段階移行と停止条件
 
 公開は次の順で段階的に進めます。どの段階でも異常を見つけたら `CAREBOARD_PUBLIC` を `frozen` にして止め、必要なら `rollback` で直前の正常な版へ戻します。
 
 1. **配備無効**: `CAREBOARD_PUBLIC` 未設定のまま `careboard-check` と `careboard-demo`（`action=build`）で検査済み成果物を作る。
-2. **初回公開と受入確認**: 手元からCI成果物を初回配備し、URLを [site.json](site.json) に記録する。実機（iPhone Safari・Chrome）で動作確認と復旧訓練（下記）を行う。
+2. **初回公開と受入確認**: [site.json](site.json) の公開先と、初回公開の手順を照合する。実機（iPhone Safari・Chrome）で動作確認と復旧訓練（下記）を行う。
 3. **自動運用**: `careboard-public` environment と秘密を登録し、`CAREBOARD_PUBLIC=on` に切り替える。
 4. **旧URLからの導線切替**: 所有者の承認後に README と旧 `127yuta.github.io/hermes-mcs/` の導線を切り替える。旧URLはクエリ・fragment・入力を転送しない移行案内と固定リンクを残し、旧 `kitakyushu.sqlite.gz`・加工DB・NOTICE の参照を維持する。
 
@@ -85,7 +89,7 @@ GH_REPO=127yuta/hermes-mcs python3 -IB "$demo/cloudflare/deploy.py" rollback \
 
 ## 手元から公開する（Artifact からの手動再配備を含む）
 
-最初の公開、GitHub Actionsが使えないとき、または過去の検査済み Artifact から手動で再配備するときに使います。Macで作ったファイルは圧縮の結果がCIと変わることがあるため、公開しません。CIで作った成果物を使います。
+初回公開が済んだ体験版を、検査済みのArtifactから手動で再配備するときに使います。Macで作ったファイルは圧縮の結果がCIと変わることがあるため、公開しません。CIで作った成果物を使います。
 
 ```bash
 demo=scripts/development/careboard_demo
