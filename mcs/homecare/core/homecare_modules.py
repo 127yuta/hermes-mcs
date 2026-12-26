@@ -1,6 +1,7 @@
 """What a home-care module declares to the core: its migrations, qualifications, care-team roles and settings."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
@@ -66,6 +67,19 @@ class CountRule:
                 or self.period not in ("week", "month")
                 or self.limit is not None and (type(self.limit) is not int or self.limit < 1)):
             raise ValueError("malformed count rule")
+
+
+@dataclass(frozen=True)
+class RecordRetention:
+    """How long one kind of record is to be kept after it is completed (#1191). It is shown, never acted on.
+
+    ``setting`` names the module's own setting that holds the period in years; ``None`` there means not set.
+    ``completed_on(db, patient_ids)`` returns a ``{"record_id", "patient_id", "completed_on"}`` per record, the day
+    ``None`` while it is not registered. It is also asked while the module is disabled, so it answers nothing when the
+    module's tables are absent."""
+    label: str
+    setting: str
+    completed_on: Callable
 
 
 @dataclass(frozen=True)
@@ -153,6 +167,8 @@ class Module:
     # Tallies the core counts by declaration alone (#1187), apart from the visit_counting groups. The findings of
     # ``<name>.<code>`` have the kind ``<name>_<code>``, which check_rules labels.
     visit_limits: dict[str, CountRule] = field(default_factory=dict)
+    # How long each kind of record is to be kept: "<name>.<record>" -> declaration (#1191).
+    record_retention: dict[str, RecordRetention] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -160,7 +176,7 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions, self.code_labels, self.visit_limits)
+                    self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -197,6 +213,15 @@ class Module:
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
+        for kind, retention in self.record_retention.items():
+            if (not isinstance(retention, RecordRetention) or not isinstance(retention.label, str) or not retention.label
+                    or not isinstance(retention.setting, str) or not callable(retention.completed_on)):
+                raise ValueError(f"{self.name} declares a malformed record retention: {kind}")
+            period = self.settings.get(retention.setting, {})
+            low, high = period.get("min"), period.get("max")
+            if (period.get("type") != "int" or period.get("nullable") is not True
+                    or type(low) is not int or type(high) is not int or not 1 <= low <= high <= 100):
+                raise ValueError(f"{self.name} requires its own setting of 1 to 100 years that may be unset: {kind}")
         if not all(homecare_states.well_formed(table) for table in self.transitions.values()):
             raise ValueError(f"{self.name} declares a malformed state table")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
@@ -411,6 +436,8 @@ class Registry:
 
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
+        # Like the two report keys, present only when some module declares it: the screen then asks for the periods.
+        retention = {kind: declared.label for module in self.bundled for kind, declared in module.record_retention.items()}
         return {"modules": [{"name": module.name, "label": module.label} for module in self.modules],
                 "qualifications": self.qualifications, "qualification_labels": self.qualification_labels,
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
@@ -432,6 +459,7 @@ class Registry:
                                        "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
                                 for code, report in self.reports.items()}} if self.reports else {}),
                 **({"report_labels": self.report_labels} if self.report_labels else {}),
+                **({"record_retention": retention} if retention else {}),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,

@@ -43,6 +43,7 @@
 | `check_rules` | 予定チェックの判定の種別（`api.schedule_checks` が返す `rule`）と表示名。種別は保存済みの確認記録のキーなので従来の綴り `<module>_` のまま変えず、この接頭辞で始まることを検査する。画面は `describe` の `check_rules` から表示名を、モジュールの画面スクリプトの `checkExplanation`・`checkHelp` から説明文を出す。`visit_limits` の判定は、モジュールの説明文がなければ共通の説明文（数・上限・単位）を出す |
 | `transitions` | 記録の状態と、状態ごとに変えてよい先の表。符号は `<module>.<record>`。形の検査と判定は `homecare_states`、表そのものは各モジュールが持つ（「記録の状態」を参照） |
 | `code_labels` | 記録に保存する符号の表示名。符号は `<module>.<record>.<column>` で、値は保存する符号 → 表示名。訪問の状態（`core.visit.status`）と処方の取消しの理由（`pharmacy.prescription.void_kind`）を宣言している |
+| `record_retention` | 記録の種類ごとの保存期間（`RecordRetention`）。符号は `<module>.<record>` で、表示名・期間の設定・完結の日の読取りを持つ（「記録の保存期間」を参照） |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
 
 `Registry` は、有効なモジュールとは別に、この版に同梱する全モジュール（`homecare_catalog.AVAILABLE`）を `bundled` として受け取る。無効にしたモジュールの設定キーは `module_disabled` で拒み、その過去の変更の履歴には宣言の表示名を出す。`bundled` を渡さずに作った `Registry` は、渡されたモジュールの宣言だけを知る。core は `homecare_catalog` を import しない。エラーコードは、core の `ERRORS` に加えて、有効なモジュールが宣言したものを `homecare_api.read`・`write` がブラウザへ返し、それ以外は従来どおり `bad_request` に伏せる。
@@ -84,6 +85,17 @@
 - 操作者の検査、CSV の数式対策と文字コード、出力の記録と連鎖は `homecare_outputs.output` の共通の処理が行う。モジュールは行だけを作る。
 - 出力できるのは有効なモジュールの帳票だけで、無効なら `output_unknown` になる。過去の出力の表示名は同梱の全モジュールから引く（`meta.report_labels`）。
 - 帳票を足したモジュールがなければ `meta` に `reports`・`report_labels` は出ず、画面も変わらない。
+
+## 記録の保存期間
+
+保存期間は表示のためだけに持つ。期間を過ぎた記録を消す処理は作らず、既存の削除処理（録音・取り下げたファイル・再送用の応答）もこの設定を読まない。
+
+- `setting` は自モジュールの整数の設定で、単位は年とする。`nullable` を真、`min` と `max` を1〜100の範囲にする。未設定なら期限を出さない。期間は職種と自治体の条例で違うので、説明文に「自動では削除しません。期間は自治体の条例を確かめて設定してください」と書く。
+- `completed_on(db, patient_ids)` は、記録ごとに `record_id`・`patient_id`・`completed_on` を返す。完結の日がなければ `None` にする。無効にしたモジュールにも尋ねるので、自分の表がなければ空を返す。
+- 期限は完結の日から数えた年の同じ月日で、当日は期間内、翌日から「過ぎた」とする。2月29日に完結した記録の期限は、2月29日がない年では2月28日になる。計算は `homecare_retention.retention_until` だけが行う。
+- 完結の日がない記録には期限を推測せず、画面に「完結の日が登録されていません」と出す。
+- 読取りは `record-retention`（`patient` が必須、`subject` は `patient`）で、core は求めた患者以外の行を捨てる。無効にしたモジュールの記録も表示名つきで返す。
+- 宣言したモジュールがなければ `meta` に `record_retention` は出ず、画面は読取りも行わない。薬局は宣言していない。
 
 ## 記録の状態
 

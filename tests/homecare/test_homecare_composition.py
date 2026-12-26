@@ -11,8 +11,10 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_audio_retention
 import homecare_checks
 import homecare_counting
+import homecare_files
 import homecare_links as links
 import homecare_modules
 import homecare_output_chain
@@ -20,11 +22,13 @@ import homecare_outputs
 import homecare_records as records
 import homecare_registry
 from homecare_report_contract import Report
+import homecare_retention
 import homecare_schema_contract as contract
 import homecare_settings
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
+import homecare_write_requests
 import pharmacy_module
 
 NURSING_SQL = """-- The synthetic module's one table: a mutable root satisfying the schema contract without exemptions.
@@ -843,3 +847,95 @@ def test_a_report_its_module_does_not_declare_is_refused_even_while_disabled(rep
 def test_a_malformed_report_is_refused(change):
     with pytest.raises(ValueError, match="malformed report"):
         _notes_report(**change)
+
+
+# --- how long each occupation keeps its records (#1191) -----------------------------------------------------------
+
+def _keeping_module(name, days):
+    """A module whose one kind of record was completed on ``days``; None is a record without its completion day."""
+    key = f"{name}.keep_years"
+    return homecare_modules.Module(name, name, settings={key: {
+        "label": "合成の保存期間（年）", "type": "int", "default": None, "nullable": True, "min": 1, "max": 100,
+        "admin_only": True}}, record_retention={f"{name}.record": homecare_modules.RecordRetention(
+            f"{name}の記録", key, lambda db, patient_ids: [
+                {"record_id": number, "patient_id": patient_ids[0], "completed_on": day}
+                for number, day in enumerate(days, 1)])})
+
+
+def _keep_years(db, registry, actor, name, years, version=0):
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, registry, actor, [
+            {"key": f"{name}.keep_years", "value": years, "expected_version": version}],
+            reason="合成の変更", admin=True, resident=True)
+
+
+def test_two_occupations_show_their_own_keeping_periods_from_their_settings_alone(tmp_path):
+    nursing, clinic = _keeping_module("nursing", ["2024-12-20", None]), _keeping_module("clinic", ["2024-12-20"])
+    registry = homecare_modules.Registry([nursing, clinic])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("core.other",), "合成 職員")["staff_id"]
+        pid = patient(db, registry, actor)["patient_id"]
+
+        def shown(today, rules=registry):
+            return [(item["kind"], item["until"], item["past"])
+                    for item in homecare_retention.of_patient(db, rules, pid, today=today)]
+
+        # No period set: no last day, and nothing is past.
+        assert shown("2099-01-01") == [("nursing.record", None, False)] * 2 + [("clinic.record", None, False)]
+        _keep_years(db, registry, actor, "nursing", 2)
+        _keep_years(db, registry, actor, "clinic", 5)
+        # The day itself is still inside the period; a record without its completion day never gets a last day.
+        assert shown("2026-12-20") == [
+            ("nursing.record", "2026-12-20", False), ("nursing.record", None, False), ("clinic.record", "2029-12-20", False)]
+        assert [past for _kind, _until, past in shown("2026-12-21")] == [True, False, False]
+        assert shown("2029-12-21")[2] == ("clinic.record", "2029-12-20", True)
+        # A disabled module's records keep their name and period.
+        disabled = homecare_modules.Registry([clinic], bundled=(nursing, clinic))
+        assert sorted(shown("2026-12-21", disabled), key=repr) == sorted(shown("2026-12-21"), key=repr)
+        assert disabled.describe()["record_retention"] == {"nursing.record": "nursingの記録", "clinic.record": "clinicの記録"}
+        item = homecare_api.read(db, "record-retention", {"patient": str(pid)}, registry=registry)["items"][0]
+        assert (item["label"], item["record_id"], item["completed_on"], item["years"]) == ("nursingの記録", 1, "2024-12-20", 2)
+    finally:
+        db.close()
+
+
+def test_a_keeping_period_never_deletes_a_record(tmp_path, monkeypatch):
+    """Neither changing the period nor the existing deletions touch a record past it, and no deletion reads it."""
+    def completed(db, patient_ids):
+        return [dict(row) for row in db.execute(
+            "SELECT note_id AS record_id,patient_id,'2000-01-01' AS completed_on FROM nursing_case_notes")]
+
+    key = "nursing.notes.keep_years"
+    module = nursing_with(
+        nursing_migrations(tmp_path),
+        settings={key: {"label": "合成の保存期間（年）", "type": "int", "default": None, "nullable": True, "min": 1, "max": 100}},
+        record_retention={"nursing.case_note": homecare_modules.RecordRetention("合成の記録", key, completed)})
+    registry = homecare_modules.Registry([module])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+        pid = patient(db, registry, actor)["patient_id"]
+        db.execute("INSERT INTO nursing_case_notes(patient_id,note,created_at,updated_at) VALUES(?,'合成',1,1)", (pid,))
+
+        def past():
+            item, = homecare_retention.of_patient(db, registry, pid)
+            return item["past"]
+
+        assert past() is False
+        read, stored_value = [], homecare_settings.stored_value
+        for version, years in enumerate((2, 1)):
+            with homecare_store.transaction(db):
+                homecare_settings.update_tx(db, registry, actor, [{"key": key, "value": years, "expected_version": version}],
+                                            reason="合成の変更", admin=True, resident=True)
+            assert past() is True
+            with monkeypatch.context() as patched:
+                patched.setattr(homecare_settings, "stored_value",
+                                lambda db, settings, name: read.append(name) or stored_value(db, settings, name))
+                homecare_audio_retention.purge(db, registry=registry)
+                homecare_files.prune_withdrawn(db, homecare_files.root_for(db))
+                homecare_write_requests.prune(db)
+            assert db.execute("SELECT count(*) FROM nursing_case_notes").fetchone()[0] == 1
+        assert "core.security.output_retention_days" in read and key not in read
+    finally:
+        db.close()

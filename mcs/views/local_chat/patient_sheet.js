@@ -281,6 +281,41 @@ function sheetOverview(data, current) {
   return {grid, overview, go, jump};
 }
 
+// Records past their keeping period, or without the day it is counted from. Only a declared kind of record is asked for.
+function recordRetentionCard(patientId, current) {
+  const body = el("div"), title = "記録の保存期間";
+  const box = card(title, [body], {actions: [
+    actionHelp(title, "完結の日から数えます。記録は自動では削除しません。期間は自治体の条例を確かめて設定してください。")]});
+  box.hidden = true;
+  async function read() {
+    const active = () => current() && hc.patient === patientId;
+    let data;
+    try {
+      data = await patientApi("hc/record-retention", {patient: patientId});
+    } catch (error) {
+      if (!active()) return;
+      if (patientScopeDenied(error)) return invalidatePatient();
+      body.replaceChildren(readProblem("記録の保存期間を読み込めませんでした。", null, read));
+      box.hidden = false;
+      return;
+    }
+    if (!active()) return;
+    // Several records of one kind often share a day; each is counted once.
+    const notes = new Map();
+    for (const row of data.items) {
+      const text = row.past ? `保存期間を過ぎた（${row.until} まで）` : row.years && !row.completed_on ? "完結の日が登録されていません" : "";
+      if (!text) continue;
+      const key = `${row.kind}|${text}`, note = notes.get(key) || {label: row.label, text, count: 0};
+      note.count += 1;
+      notes.set(key, note);
+    }
+    body.replaceChildren(kv([...notes.values()].map(({label, text, count}) => [label, count > 1 ? `${text}　${count}件` : text])));
+    box.hidden = !notes.size;
+  }
+  read();
+  return box;
+}
+
 function completeSheet({grid, overview, go, jump}, data, current, pending, collabRead) {
   const {patient} = data;
   const visits = [];
@@ -330,6 +365,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
   if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));
   tools.append(audioConsentCard(patient, current));
+  if (hc.meta?.record_retention) tools.append(recordRetentionCard(patient.patient_id, current));
   related.append(tools);
   grid.append(related);
 }
