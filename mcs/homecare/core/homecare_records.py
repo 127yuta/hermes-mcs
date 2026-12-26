@@ -127,6 +127,24 @@ def optional_positive_id(values, bad, field):
     return value
 
 
+def past_date(values, bad, field, today):
+    """``values[field]`` as the day of something that has happened: a calendar day no later than ``today``, the
+    site's day (Japan time)."""
+    value = values.get(field)
+    if not calendar_date(value) or value > today:
+        bad.append(field)
+    return value
+
+
+def require_reversible(db, table, key, row):
+    """An append-only row is reversed once, and a reversal row itself never is. ``table`` and ``key`` are fixed
+    literals at the call sites, never request input."""
+    if row["reverses"] is not None:
+        raise Conflict("not_reversible")
+    if db.execute(f"SELECT 1 FROM {table} WHERE reverses=?", (row[key],)).fetchone():
+        raise Conflict("already_reversed")
+
+
 def text_field(values, bad, field, limit, *, required=False):
     """``values[field]`` stripped, or "" with ``field`` added to ``bad`` when it is not text within ``limit``."""
     value = values.get(field, "")

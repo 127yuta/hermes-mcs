@@ -128,6 +128,26 @@ def recipient(db, recipient_type, recipient_id):
     return dict(found)
 
 
+def require_full_view(db, registry, recipient_type, recipient_id, month, allowed):
+    """Refuse schedule-document operations a restricted launch cannot fully see (#1206).
+
+    Issuing, recording a handover and confirming one cover every row and the printed document carries them all,
+    so a partial view must not produce them — a read leak through a write-shaped path, checked beside the
+    central write guard (which sees only a direct patient key). Patient recipients follow the same rule as the read."""
+    if recipient_type not in tuple(FIELDS) or not records.calendar_month(month or ""):
+        return  # malformed values are the write validator's own error, not the guard's
+    recipient_id = records.record_id(recipient_id)
+    if recipient_type == "patient":
+        links.require_patient_scope(db, recipient_id, allowed)
+        return
+    inside = links.in_scope_patient_ids(db, allowed)
+    if inside is None:
+        return
+    full = rows(db, registry, recipient_type, recipient_id, month)
+    if len(full) != len(rows(db, registry, recipient_type, recipient_id, month, patients=inside)):
+        raise ValueError("project_not_allowed")
+
+
 def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=None, scope="all", actor=None,
             patients=None):
     """Bound the UI confirmation to the exact schedule, recipient and last issue/handover, without saving names."""
