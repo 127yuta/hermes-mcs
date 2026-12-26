@@ -157,11 +157,12 @@ function guardForm(form, label, onChange = null) {
 }
 
 // A successful write can change a list while another row is being edited.
-// Keep it mounted, disclose the stale list, and offer a guarded re-read.
-function preserveEditors(box, reload, name, failed = false) {
+// Keep it mounted, disclose the stale list, and offer a guarded re-read. ``notice`` replaces the advice to save when
+// the draft can no longer be saved as it is.
+function preserveEditors(box, reload, name, failed = false, notice = null) {
   if (!hasEditors(box)) return false;
   const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
+    el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
   const read = el("button", `${name}を読み直す`, "button", {type: "button"});
   read.onclick = () => leaveEditors(box, reload).catch(fail);
   keep.append(read);
@@ -436,8 +437,12 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-tag-") && registered) return "同じ名前のタグがすでにあります。";
   if (key === "tailscale_login") return staffLoginIssue(input.value) ||
     "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
-  // A chosen kind is refused only while the meeting has, or may have, the items of the kind it was entered for.
-  if (key === "kind" && input.id?.startsWith("hc-meeting-") && input.value) return "種類別の項目が記録されているか、項目を読み込めないため、会議の種類は変更できません。";
+  // Another kind is refused while the meeting has, or may have, the items of the kind it was entered for (``data-held``).
+  if (key === "kind" && input.id?.startsWith("hc-meeting-") && input.value) {
+    return input.dataset.held && input.value !== input.dataset.held ?
+      "種類別の項目が記録されているか、項目を読み込めないため、会議の種類は変更できません。" :
+      "この種類は現在選べません。画面を読み直してください。";
+  }
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";

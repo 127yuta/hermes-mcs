@@ -2,6 +2,8 @@
 // 「伝達と確認」: what was handed to a facility or an office, and who there confirmed which version (#1185). The server
 // compares the versions. A missing confirmation is never shown as not confirmed, and nothing says the message arrived.
 const COMMUNICATION_TONE = {current: "done", previous: "warn", none: "muted", unknown: "muted"};
+// These forms keep the version they were opened with, so after a conflict saving again is refused every time.
+const COMMUNICATION_OUTDATED = "内容が変わったため、このままでは保存できません。読み直してください。";
 const confirmingPerson = row => [row.confirmed_by, row.confirmed_role && `（${row.confirmed_role}）`].filter(Boolean).join("");
 
 function limitCommunicationText(form, limits) {
@@ -13,7 +15,8 @@ function confirmationEditor(item, contacts, limit, reload) {
   const spec = [...(contacts.length ? [["recipient_contact_id", "登録済みの担当者", "organization", {"": "選ばない", ...people}]] : []),
     ["confirmed_by", "確認した人の氏名"], ["confirmed_role", "役職"], ["confirmed_on", "確認した日（必須）", "date"]];
   const form = recordForm("communication-confirmation", spec, null, reload, {idField: "confirmation_id", createLabel: "確認を記録",
-    defaults: {confirmed_on: siteToday()}, onConflict: reload,
+    defaults: {confirmed_on: siteToday()},
+    onConflict: () => preserveEditors(form.closest(".hc-adder"), reload, "確認する内容", false, COMMUNICATION_OUTDATED),
     request: (_row, values) => ({op: "communication.confirm", body: {target: item.target, id: item.id, expected: item.current, values}})});
   const input = name => form.querySelector(`[name="${name}"]`);
   limitCommunicationText(form, {confirmed_by: limit, confirmed_role: limit});
@@ -34,10 +37,18 @@ function communicationEntry(item, data, context, reload) {
   const marks = item.reversed ? [chip("打ち消し済み", "muted")] : [chip(item.state_label, COMMUNICATION_TONE[item.state])];
   if (!item.reversed && item.state === "none" && item.changed) marks.push(chip("渡した後に変更", "warn"));
   const node = el("article", null, "contact-entry", el("h4", null, "", el("span", item.label), ...marks));
+  node.dataset.handed = `${item.target}-${item.id}`;
+  // The server answers nothing else about a schedule that covers a patient outside the launch scope.
+  if (item.partial) {
+    node.append(kv([["渡した日", longDay(item.done_on)]]),
+      el("p", "閲覧範囲外の患者を含みます。確認の内容の表示と記録には、事業所全体の起動が必要です。", "hc-quiet"));
+    return node;
+  }
   node.append(kv([["患者", !context.patient && item.patient_id && ledgerIdentity(item.patient, item.patient_id)],
     ["相手", context.patient && item.recipient], ["渡した日", longDay(item.done_on)], ["方法", item.method_label],
     [item.target === "communication" ? "伝えたこと" : "メモ", item.note],
     ["記録", `${item.staff_name}　${postTime(item.created_at)}`]].filter(([, value]) => value)));
+  if (item.note_withheld) node.append(el("p", "メモがあるかどうかは、事業所全体の起動で確かめられます。", "hc-quiet"));
   const review = [...(context.patient ? [patientRef(context.patient)] : item.patient_id ? [["患者", ledgerIdentity(item.patient, item.patient_id)]] : []),
     ["相手", item.recipient], ["内容", item.label], ["渡した日", longDay(item.done_on)]];
   const undo = (label, op, id, asked, fields, saved) => {
@@ -55,7 +66,6 @@ function communicationEntry(item, data, context, reload) {
     if (item.writable && !row.reversed) node.append(undo("この確認を打ち消す", "communication.confirm-reverse", row.confirmation_id,
       "この確認の記録を打ち消しますか", [["確認した人", person], ["確認した日", longDay(row.confirmed_on)]], "確認の記録を打ち消しました。"));
   }
-  if (item.partial) node.append(el("p", "閲覧範囲外の患者を含みます。確認の記録には、事業所全体の起動が必要です。", "hc-quiet"));
   if (!item.writable) return node;
   const contacts = data.contacts[`${item.recipient_type}/${item.recipient_id}`] || [];
   const add = adder("相手の確認を記録", () => confirmationEditor(item, contacts, data.limits.person, reload));
@@ -91,8 +101,7 @@ function communicationEditor(context, saved, reload) {
       ["told_on", "伝えた日（必須）", "date"], ["summary", "伝えたこと（必須）", "textarea"]];
     const form = recordForm("communication", spec, null, saved, {idField: "communication_id", createLabel: "伝達を記録",
       defaults: {told_on: siteToday(), recipient: choices.recipients.length === 1 ? "0" : ""},
-      // The form keeps the version it was opened with, so only reading the choices again can get past a conflict.
-      onConflict: () => {preserveEditors(editor, load, "伝える内容"); return reload();},
+      onConflict: () => {preserveEditors(editor, load, "伝える内容", false, COMMUNICATION_OUTDATED); return reload();},
       request: (_row, {subject, recipient, ...values}) => {
         const told = choices.subjects[subject], place = choices.recipients[recipient];
         return {op: "communication.record", body: {expected: {version: told.version, digest: told.digest},
@@ -112,6 +121,20 @@ function communicationEditor(context, saved, reload) {
 // Draw the rows and say whether a new one may be recorded: only a module that declares its subjects has any to offer.
 function communicationFill(context) {
   const reads = sectionRuntime({turn: 0}, "turn");
+  let acted = null;
+  // Redrawing removes the control that was pressed: the focus continues at the same record, or at the closed history
+  // or the retry that took its place. A reader who has moved on is left alone.
+  const redraw = (box, ...nodes) => {
+    const held = acted && (document.activeElement === document.body || box.contains(document.activeElement));
+    box.replaceChildren(...nodes);
+    if (held) {
+      const entry = box.querySelector(`[data-handed="${acted}"]`), title = entry?.querySelector("h4");
+      if (title) title.tabIndex = -1;
+      const target = entry?.closest(".clinical-history")?.querySelector("summary") || title || box.querySelector("button");
+      target?.focus({preventScroll: true}); (target?.closest(".read-problem") || target)?.scrollIntoView({block: "nearest"});
+    }
+    acted = null;
+  };
   return async (box, reload, initial, add) => {
     if (initial) {
       if (add) add.button.hidden = true;
@@ -120,17 +143,23 @@ function communicationFill(context) {
     const read = reads.begin(context.current);
     let data = null, failure = null;
     try {data = await api(context.route, context.params);} catch (error) {failure = error;}
-    if (!read.current() || preserveEditors(box, reload, context.name)) return;
+    if (!read.current()) return;
+    if (preserveEditors(box, reload, context.name)) {acted = null; return;}
     if (!Array.isArray(data?.items) || !data.contacts || !data.limits) {
-      box.replaceChildren(readProblem(`${context.name}を読み込めませんでした。`, failure, reload)); return;
+      redraw(box, readProblem(`${context.name}を読み込めませんでした。`, failure, reload)); return;
     }
     if (add) add.button.hidden = !data.choices?.offered;
-    const entry = item => communicationEntry(item, data, context, reload);
+    const entry = item => communicationEntry(item, data, context, () => {
+      acted = `${item.target}-${item.id}`;
+      const reading = reload();
+      if (!reading) acted = null;  // held for an open form: a later redraw does not belong to this record
+      return reading;
+    });
     const rows = data.items.filter(item => !item.reversed), undone = context.keepReversed ? data.items.filter(item => item.reversed) : [];
     const nodes = rows.length ? rows.map(entry) : [el("p", context.empty, "hc-quiet")];
     if (undone.length) nodes.push(el("details", null, "clinical-history", el("summary", `打ち消した記録（${undone.length}件）`), undone.map(entry)));
     if (data.omitted) nodes.push(el("p", `古い記録がほかに${data.omitted}件あります。`, "hc-quiet"));
-    box.replaceChildren(...nodes);
+    redraw(box, ...nodes);
   };
 }
 

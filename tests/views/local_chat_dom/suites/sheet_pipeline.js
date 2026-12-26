@@ -328,8 +328,8 @@ async function checkReceivedDocuments() {
 async function checkCommunications() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), view = document.getElementById("panel-view");
   const before = {patient: hc.patient, actor: hc.actor, scope: hc.scope, meta: hc.meta};
-  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver, crypto: sandbox.crypto};
-  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, ResizeObserver: sandbox.ResizeObserver, crypto: sandbox.crypto};
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close, focused = document.activeElement;
   const now = {version: 2, digest: "b".repeat(64)};
   const told = {target: "communication", id: 7, patient_id: 3, recipient_type: "facility", recipient_id: 5, done_on: "2026-06-01",
     version: 1, created_at: 1797000000, reversed: false, note: "合成の変更点", current: now, partial: false, patient: "合成 花子",
@@ -397,6 +397,100 @@ async function checkCommunications() {
     assert.deepEqual(sent, {expected: now, values: {method: "phone", told_on: "2026-06-04", summary: "合成の要約", patient_id: 3,
       subject_kind: "care.plan", subject_id: 4, recipient_type: "facility", recipient_id: 5}});
 
+    // Both forms keep the version they were opened with. After a conflict they say that saving cannot help, and
+    // reading again sends the new version.
+    const latest = {version: 3, digest: "c".repeat(64)};
+    let answer = page;
+    const clash = await show(() => answer), refused = [];
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (_op, data) => {
+      refused.push(JSON.parse(JSON.stringify(data.expected)));
+      document.activeElement = document.body;
+      throw Object.assign(Error("合成の競合"), {code: "version_conflict", fields: []});
+    };
+    const fill = values => {
+      for (const [name, value] of values) input(name).value = value;
+      form.dispatchEvent({type: "input", target: input(values[0][0])});
+    };
+    const spoken = [["summary", "合成の要約"], ["subject", "0"], ["recipient", "0"], ["method", "phone"], ["told_on", "2026-06-04"]];
+    button(clash, "＋ 伝達を記録").onclick();
+    await settle();
+    form = find(clash, node => node.tagName === "form");
+    fill(spoken);
+    answer = {...page, items: [{...told, current: latest}], choices: {...page.choices, subjects: [{...subject, ...latest}]}};
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.match(content(clash), /このままでは保存できません。読み直してください/);
+    assert.doesNotMatch(content(clash), /入力を保存するか/, "saving again would be refused again");
+    button(clash, "伝える内容を読み直す").onclick(); await settle();
+    assert.notEqual(find(clash, node => node.tagName === "form"), form);
+    form = find(clash, node => node.tagName === "form");
+    assert.doesNotMatch(content(clash), /このままでは保存できません/);
+    fill(spoken);
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(refused.splice(0), [now, latest]);
+
+    answer = page;
+    const asked = await show(() => answer), expected = [now, latest];
+    for (const [index, version] of expected.entries()) {
+      button(asked, "相手の確認を記録").onclick();
+      form = find(asked, node => node.tagName === "form");
+      fill([["confirmed_by", "合成 看護"], ["confirmed_on", "2026-06-03"]]);
+      answer = {...page, items: [{...told, current: latest}]};
+      await form.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(refused[index], version);
+      assert.match(content(asked), /このままでは保存できません。読み直してください/);
+      assert.doesNotMatch(content(asked), /入力を保存するか/);
+      document.activeElement = document.body;
+      button(asked, "確認する内容を読み直す").onclick(); await settle();
+      assert.doesNotMatch(content(asked), /このままでは保存できません/);
+      assert.equal(document.activeElement.tagName, "h4");
+      assert.equal(document.activeElement.parentNode.dataset.handed, "communication-7", "the focus continues at the same record");
+    }
+
+    // A saved confirmation and a reversal redraw the list: the focus does not fall back to the page.
+    const elsewhere = document.createElement("input");
+    let lands = document.body;
+    sandbox.hcPost = async () => {document.activeElement = lands; return {record: {confirmation_id: 11, version: 1}};};
+    answer = page;
+    const kept = await show(() => answer);
+    button(kept, "相手の確認を記録").onclick();
+    form = find(kept, node => node.tagName === "form");
+    fill([["confirmed_by", "合成 看護"], ["confirmed_on", "2026-06-03"]]);
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(document.activeElement.parentNode?.dataset.handed, "communication-7");
+    document.activeElement = null;
+    button(kept, "この確認を打ち消す").onclick(); await settle();
+    assert.equal(document.activeElement.parentNode?.dataset.handed, "communication-7");
+    answer = {...page, items: [{...told, reversed: true, writable: false}, none]};
+    button(kept, "この伝達を打ち消す").onclick(); await settle();
+    assert.equal(document.activeElement.tagName, "summary", "a reversed record is in the closed history");
+    // While another record's form holds the list, the reversal does not claim the focus of a later re-read. The form is
+    // open before the reversal, or opens while the list is read again.
+    for (const during of [false, true]) {
+      let list = () => page;
+      const busy = await show(() => list());
+      const typing = () => {
+        button(busy.querySelector('[data-handed="communication-8"]'), "相手の確認を記録").onclick();
+        form = find(busy, node => node.tagName === "form");
+        fill([["confirmed_by", "合成 看護"]]);
+      };
+      if (during) list = () => {typing(); return page;};
+      else typing();
+      button(busy, "この確認を打ち消す").onclick(); await settle();
+      assert.match(content(busy), /伝達と確認の再表示を保留しています/);
+      list = () => page;
+      const again = button(busy, "伝達と確認を読み直す");
+      document.activeElement = again;
+      again.onclick(); await settle();
+      assert.equal(find(busy, node => node.tagName === "form"), null, "the list was drawn again");
+      assert.notEqual(document.activeElement?.parentNode?.dataset?.handed, "communication-7");
+    }
+    answer = page;
+    const left = await show(() => answer);
+    lands = elsewhere;
+    button(left, "この確認を打ち消す").onclick(); await settle();
+    assert.equal(document.activeElement, elsewhere, "a reader who has moved on is left alone");
+
     const quiet = await show(() => ({...page, items: [{...none, writable: false}], choices: {...page.choices, offered: false}}));
     assert.equal(button(quiet, "＋ 伝達を記録").hidden, true, "without a declared subject nothing can be recorded");
     assert.equal(button(quiet, "相手の確認を記録"), null);
@@ -408,16 +502,22 @@ async function checkCommunications() {
     sandbox.api = async (kind, params) => {
       assert.equal(kind, "hc/recipient-communications");
       assert.deepEqual({...params}, {recipient_type: "facility", recipient_id: 5, month: "2026-06"});
-      return {...page, choices: undefined, items: [{...none, target: "handover", label: "2026年6月の予定表", patient_id: null, patient: null,
-        writable: false, partial: true, current: null, note: ""}]};
+      return {...page, choices: undefined, contacts: {}, items: [{target: "handover", id: 8, done_on: "2026-06-01", reversed: false,
+        partial: true, label: "2026年6月の予定表", state: "none", state_label: "確認の記録が見つかりません", writable: false},
+      {...none, id: 9, target: "handover", label: "2026年6月の予定表", patient_id: null, patient: null, note: "", note_withheld: true}]};
     };
     const month = sandbox.recipientCommunications({recipient_type: "facility", recipient_id: 5}, {month: "2026-06", heading: "相手の確認"});
     view.replaceChildren(month);
     await settle();
-    assert.match(content(month), /相手の確認[^]*2026年6月の予定表[^]*閲覧範囲外の患者を含みます/);
+    const [outside, inside] = month.querySelectorAll(".contact-entry");
+    assert.match(content(outside), /2026年6月の予定表[^]*確認の記録が見つかりません[^]*渡した日[^]*閲覧範囲外の患者を含みます/);
+    assert.doesNotMatch(content(outside), /undefined|方法|記録\n|メモ/, "only the day and the state are known");
+    assert.equal(button(outside, "相手の確認を記録"), null);
+    assert.match(content(inside), /メモがあるかどうかは、事業所全体の起動で確かめられます/);
+    assert.doesNotMatch(content(box), /メモがあるかどうか/);
     assert.equal(button(month, "伝達を記録"), null);
-    assert.equal(button(month, "相手の確認を記録"), null);
   } finally {
+    document.activeElement = focused;
     view.replaceChildren();
     Object.assign(hc, before);
     Object.assign(sandbox, saved);
