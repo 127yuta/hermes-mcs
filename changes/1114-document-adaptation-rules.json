@@ -19,7 +19,7 @@
     "mcs/homecare/core/homecare_document_pipeline.py",
     "mcs/homecare/core/homecare_documents.py",
     "mcs/homecare/core/homecare_settings.py",
-    "mcs/homecare/core/migrations/0071_document_adaptation_rules.sql",
+    "mcs/homecare/core/migrations/0072_document_adaptation_rules.sql",
     "mcs/views/local_chat/document_adaptations.js",
     "mcs/views/local_chat/document_editor.js"
   ]
