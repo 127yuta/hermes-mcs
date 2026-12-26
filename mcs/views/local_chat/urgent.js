@@ -185,6 +185,8 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     if (needed || !who || !sequence.length) {
       progress.textContent = needed ? `${needed[1]}を選んでください。` : "訪問する患者を追加してください。";
       (needed?.[0] || (picker.pick.disabled ? picker.search : picker.pick)).focus();
+      // The picker is just above this line. A field at the top of the form is left where its focus put it.
+      if (!needed) reveal(progress);
       return;
     }
     const scope = hc.scope, actor = hc.actor;
