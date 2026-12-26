@@ -7,30 +7,36 @@ const NEWS_OFFER_NOTES = {
   moved: "前回の確認の後に版が変わりました。次の確認までお待ちください。",
 };
 
-// 箇条書きの行だけをリストにし、続きの行は同じ項目へつなげる。強調の記号は外す。
+// 行頭の対象者・操作名だけを強調する。本文や手引きの名前は常に文字として渡す。
+function newsLine(tag, line) {
+  const lead = /^\*\*([^*]+)\*\*(.*)$/.exec(line);
+  if (!lead) return el(tag, line.replaceAll("**", ""));
+  return el(tag, null, "", el("strong", lead[1]), lead[2].replaceAll("**", "") || null);
+}
+
+// 箇条書きの行だけをリストにし、続きの行は同じ項目へつなげる。
 function newsText(text, releaseUrl) {
   const nodes = [];
   let list = null, last = null;
   // The existing full release link leads to these guides. Keep other URLs as plain text.
-  const guide = /\[([^\[\]\n]{1,100})\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+)\/blob\/(v\d+\.\d+\.\d+)\/(?:docs\/guides\/[\w-]+|hermes_plugin\/README)\.md\)/g;
+  const guide = /\[([^\[\]\n]{1,100})\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+)\/blob\/(v\d+\.\d+\.\d+)\/(?:docs\/(?:guides|specs)\/[\w-]+|hermes_plugin\/README)\.md(?:#[\w-]+)?\)/g;
   for (const raw of text.split("\n")) {
     const line = raw.replace(guide, (source, label, repo, tag) =>
       releaseUrl === `${repo}/releases/tag/${tag}` ? `変更履歴の「${label}」` : source)
-      .replaceAll("**", "").replaceAll("`", "");
+      .replaceAll("`", "");
     if (!line.trim()) {last = null; continue;}
     const bullet = /^- (.*)$/.exec(line);
     if (bullet) {
       if (!list) {list = el("ul"); nodes.push(list);}
-      last = /^- \*\*.+\*\*\s*$/.test(raw)
-        ? el("li", null, "", el("strong", bullet[1])) : el("li", bullet[1]);
+      last = newsLine("li", bullet[1]);
       list.append(last);
     } else if (last || (list && /^\s/.test(line))) {
       const target = last || list.lastElementChild;
-      target.append(`\n${line.trim()}`);
+      target.append(`\n${line.trim().replaceAll("**", "")}`);
       last = target;
     } else {
       list = null;
-      nodes.push(el("p", line.trim()));
+      nodes.push(newsLine("p", line.trim()));
     }
   }
   return nodes;

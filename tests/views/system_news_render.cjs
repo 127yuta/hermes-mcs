@@ -41,7 +41,16 @@ const show = async data => {
     item({kind: "updated", title: "以前"})]});
   assert.ok(text(box).includes(markup) && !all(box, "img").length);      // shown as text, never as markup
   const before = all(box, "section").find(node => node.cls === "news-part news-before");
-  assert.ok(text(before).includes("古い版の確認") && text(before).includes("強調 の確認|\n続き"));
+  assert.ok(text(before).includes("古い版の確認") && text(before).includes("強調| の確認|\n続き"));
+  assert.deepEqual(all(before, "strong").map(text), ["強調"]);
+  const reader = el("section", null, "", context.newsText([
+    "**更新の条件**", "- **MCS単独**では `--target-standalone` が必要です。", "- **変更点**",
+    "  詳細を確認", "- 途中の**印**は文字だけ", "- **閉じていない", "- **" + markup + "**は例です",
+  ].join("\n")));
+  assert.deepEqual(all(reader, "strong").map(text), ["更新の条件", "MCS単独", "変更点", markup]);
+  assert.equal(all(reader, "img").length, 0);
+  assert.deepEqual(all(reader, "li").map(text), ["MCS単独|では --target-standalone が必要です。", "変更点|\n詳細を確認",
+    "途中の印は文字だけ", "閉じていない", markup + "|は例です"]);
   const [more, older] = all(box, "details");
   assert.equal(all(more, "section").length, 0);
   more.open = true;
@@ -52,17 +61,24 @@ const show = async data => {
   assert.deepEqual([...new Set(all(box, "a").map(node => node.attrs.href))], ["https://example.invalid/r"]);
   const repo = "https://github.com/fixture/demo", url = repo + "/releases/tag/v1.5.2";
   const guide = "[更新の手引き](" + repo + "/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)";
+  const plan = guide.replace("の手引き]", "計画]").replace(".md)", ".md#update-plan)");
+  const review = "[候補の再評価と承認](" + repo + "/blob/v1.5.2/docs/specs/SEALED_CANDIDATE_EVALUATION.md)";
+  const query = plan.replace("#update-plan", "?other=1"), unknown = review.replace("docs/specs", "misc");
   const foreign = guide.replace("/demo/", "/other/"), earlier = guide.replace("v1.5.2", "v1.5.1");
   const notice = await show({offer: "available", readable: true, items: [item({url, versions: [
-    version("1.5.1", {notes: guide}), version("1.5.2", {before: "- " + guide + "に沿って更新",
-      notes: [guide, foreign, earlier, "[外部](https://example.invalid/)"].join("\n")}),
+    version("1.5.1", {notes: guide}), version("1.5.2", {before: "- " + guide + "に沿って更新\n- " + plan + "を確認",
+      notes: [guide, review, foreign, earlier, query, unknown, "[外部](https://example.invalid/)"].join("\n")}),
   ]})]});
   assert.ok(text(notice).includes("変更履歴の「更新の手引き」に沿って更新"));
+  assert.ok(text(notice).includes("変更履歴の「更新計画」を確認"));
+  assert.ok(!text(notice).includes(plan));
   const release = all(notice, "details")[0];
   release.open = true;
   release.ontoggle();
   assert.ok(text(release).includes("変更履歴の「更新の手引き」"));
-  for (const kept of [guide, foreign, earlier, "https://example.invalid/"]) assert.ok(text(release).includes(kept));
+  assert.ok(text(release).includes("変更履歴の「候補の再評価と承認」"));
+  assert.ok(!text(release).includes(review));
+  for (const kept of [guide, foreign, earlier, query, unknown, "https://example.invalid/"]) assert.ok(text(release).includes(kept));
   assert.deepEqual(all(notice, "a").map(node => node.attrs.href), [url]);
   assert.match(text(await show({offer: "current", checked_at: 5, readable: true, items: []})), /最新です（t5.*お知らせはありません/s);
   assert.match(text(await show({offer: "stale", readable: false, items: []})), /3日以上.*読み取れません/s);
