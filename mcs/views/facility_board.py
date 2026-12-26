@@ -2,7 +2,7 @@
 
 The ledger and the MCS snapshot are separate databases. Residents come from the ledger in round order,
 their individual MCS rooms from the staff link decisions, and the open items, seven-day changes and
-fetch state from ``patient_board.board`` over the same rooms. Shared facility rooms are never joined to
+fetch state from ``patient_board.board_and_visits`` over the same rooms. Shared facility rooms are never joined to
 a resident, so one group room's items are not multiplied over everyone living there.
 
 A resident whose MCS room lies outside the session's rooms is only counted (``outside``); one with rooms both inside
@@ -47,10 +47,11 @@ def _merge_days(boards):
     return days
 
 
-def _resident_rows(view, hc_db, allowed, *, now, patient_ids, launch_patients, facility_id=None):
+def _resident_rows(view, hc_db, allowed, *, now, patient_ids, launch_patients, facility_id=None, include_details=True):
     """Residents on the board's day with their MCS state, plus the per-facility outside and unselected counts."""
     found, upcoming, current = patient_board.board_and_visits(
-        view, allowed, homecare_db=hc_db, now=now, patient_ids=None if patient_ids is None else set(patient_ids))
+        view, allowed, homecare_db=hc_db, now=now, patient_ids=None if patient_ids is None else set(patient_ids),
+        include_details=include_details)
     today = found["days"][-1]
     residents = homecare_facilities.resident_rows(hc_db, today=today, facility_id=facility_id)
     hidden, outside = {}, {}
@@ -115,8 +116,9 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, launch_patients, f
                        complete=(len(visible) == len(rooms) and len(usable) == len(visible)
                                  and all(room in by_room for room in usable)
                                  and all(item["fetch_state"] == "complete" for item in boards)),
-                       status=patient_board.status_text(opened or {}, next_visit),
-                       days=boards[0]["days"] if len(boards) == 1 else _merge_days(boards))
+                       status=patient_board.status_text(opened or {}, next_visit))
+            if include_details:
+                row["days"] = boards[0]["days"] if len(boards) == 1 else _merge_days(boards)
             if len(boards) > 1:
                 row["multiple_channels"] = True
             if len(sources) > 1:
@@ -126,7 +128,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, launch_patients, f
 
 
 def _known(row):
-    """A resident's waiting count is known only from a complete fetch with the item table present."""
+    """A positive count is a lower bound even on an incomplete fetch. Only a complete fetch can establish zero."""
     return row["waiting"] is not None and (row["complete"] or row["waiting"] > 0)
 
 
@@ -179,7 +181,7 @@ def facility_board(view, hc_db, facility_id, allowed, *, now=None, patient_ids=N
 def facility_summaries(view, hc_db, allowed, *, now=None, patient_ids=None, launch_patients=None):
     """Per-facility waiting counts for the facility directory, from the same rows as the board."""
     found, rows, outside, hidden = _resident_rows(view, hc_db, allowed, now=now, patient_ids=patient_ids,
-                                                  launch_patients=launch_patients)
+                                                  launch_patients=launch_patients, include_details=False)
     by_facility = {}
     for row in rows:
         by_facility.setdefault(row["facility_id"], []).append(row)
