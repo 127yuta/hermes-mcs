@@ -18,7 +18,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | Geofabrik の地方別の抽出（`.osm.pbf`） | 管理者が取得を確定したときだけ Mac に入れる。直近14日以内の日付つきの版を選び、版は台帳に残る。リポジトリには入れない | [Geofabrik の九州版](https://download.geofabrik.de/asia/japan/kyushu.html)・[技術情報](https://download.geofabrik.de/technical.html)（2026-12-26） | データは ODbL 1.0 と表示されている | 次の行と同じ | 手動。期限はない | 配布サーバーの稼働の保証と、アクセスの上限 |
 | OSM の道路・鉄道・水路（変換後の地域ファイル） | 薬局から指定した半径の内側。`data/homecare.db.visit-maps/` に置く | [OSM の著作権とライセンス](https://www.openstreetmap.org/copyright/ja)（2026-12-26） | OSM と貢献者の表示を条件に、複写・配布・利用できる（ODbL 1.0） | 改変したデータを配布するときは同じライセンスにする | 地図の作り方が変わったときは再取得を案内する | ODbL の条文と個別の使い方の照合 |
-| 体験版の道路データ | `kyushu` の 2026-12-23 版（[map_input.json](../../scripts/development/careboard_demo/map_input.json) で大きさと SHA-256 を固定） | 上の2行と同じ | 加工後のデータベースを ODbL 1.0 で配布している（[NOTICE.txt](../../scripts/development/careboard_demo/NOTICE.txt)） | ODbL 1.0 | `map_input.json` を変えたとき | なし（上の2行の未確認を引き継ぐ） |
+| 体験版の道路データ | `kyushu` の 2026-12-23 版（[map_input.json](../../scripts/development/careboard_demo/map_input.json) で大きさと SHA-256 を固定。公開中の体験版の `version.json` も同じ版。2026-12-26 確認）。README の訪問ルートの画面例は別の画像で、2026-12-22 配布の版と記載 | 上の2行と同じ | 加工後のデータベースを ODbL 1.0 で配布している（[NOTICE.txt](../../scripts/development/careboard_demo/NOTICE.txt)） | ODbL 1.0 | `map_input.json` を変えたとき | なし（上の2行の未確認を引き継ぐ） |
 | 体験版の仮の出発点・乗降地点 | 道路データから選んだ点。実際の駐車場所や入口ではない | 上と同じ | ODbL 1.0 で配布している | ODbL 1.0 | 道路データと同時 | なし（同上） |
 | 体験版の薬局・訪問先の位置 | 北九州市「公共施設一覧」の施設の代表点 | 出典の URL は NOTICE.txt。一次資料は今回読み直していない | NOTICE.txt に CC BY と記載 | 加工した旨を NOTICE.txt に記載 | 市の一覧の更新に合わせて見直す | CC BY の版と、市の利用条件の原文 |
 
