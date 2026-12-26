@@ -3019,7 +3019,7 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
             "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": homecare_files.rules(),
-            "next_visits": visits.upcoming(db, patient_id, today),
+            "next_visits": homecare_contacts.attach_visit_contacts(db, visits.upcoming(db, patient_id, today)),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},

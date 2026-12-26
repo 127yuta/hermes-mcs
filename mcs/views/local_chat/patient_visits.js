@@ -105,8 +105,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
 
 function visitDescription(visit) {
   const duration = visit.planned_minutes ? `所要${visit.planned_minutes}分` : "所要時間未指定";
-  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), companionText(visit), duration,
-    visit.time_confirmed ? "時刻連絡済み" : ""].filter(Boolean).join("　");
+  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), companionText(visit), duration].filter(Boolean).join("　");
 }
 
 async function reviewPatientVisit(patient, values, record, form, reviewed = {}, tasks = null) {
@@ -143,7 +142,7 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
       fields.push(["変更前の実際の時刻", visitActualText(record) || "未入力"]);
     }
   }
-  fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
+  fields.push([record ? "変更後" : "登録内容", visitDescription(values)], ...visitTimeReview(record, values));
   fields.push(["目的", visitPurposeText(values)]);
   if (values.cause) fields.push(["きっかけ", [hc.meta.visit_causes[values.cause], visitCauseLabel(values.cause_ref)].filter(Boolean).join("　")]);
   if (hc.meta.urgent_kinds?.includes(values.kind)) fields.push(["要請", visitRequestText(values)]);

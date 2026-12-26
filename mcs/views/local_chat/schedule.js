@@ -1094,10 +1094,14 @@ function visitChecks({warnings, same_day: others, absence_kind: absence, preview
   return controls;
 }
 
+// The staff's own mark as the write leaves it. The state of the contact is worked out again after the save.
+function visitTimeReview(visit, values) {
+  if (!visit?.time_confirmed && !values.time_confirmed) return [];
+  return [["時刻の連絡", (values.time_confirmed ?? visit.time_confirmed) ? "連絡済み・時刻を固定" : "連絡済みの印を外します"]];
+}
 function visitReview(visit, values, plan) {
-  const fields = [["患者", visitIdentity(visit)], ["変更前", moveSummary(visit)], ["変更後", moveSummary(values)]];
-  if (visit.time_confirmed || values.time_confirmed) fields.push(["時刻の連絡",
-    (values.time_confirmed ?? visit.time_confirmed) ? "連絡済み・時刻を固定" : "連絡済みの印を外します"]);
+  const fields = [["患者", visitIdentity(visit)], ["変更前", moveSummary(visit)], ["変更後", moveSummary(values)],
+    ...visitTimeReview(visit, values)];
   return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id && !sameMove(visit, values)), accept: "変更を保存"});
 }
 

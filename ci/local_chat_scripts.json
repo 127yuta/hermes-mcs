@@ -2116,6 +2116,7 @@
      "visitChecks",
      "visitPreview",
      "visitReviewTokens",
+     "visitTimeReview",
      "visitTimeSpec",
      "visitWork"
     ],
@@ -3470,6 +3471,9 @@
      "recordControlId",
      "staffOptionLabel"
     ],
+    "contacts.js": [
+     "contactsEnabled"
+    ],
     "office_screens.js": [
      "officePage",
      "officeScreens"
@@ -3847,6 +3851,7 @@
     "visitReview",
     "visitReviewList",
     "visitReviewTokens",
+    "visitTimeReview",
     "visitTimeSpec",
     "visitWork",
     "weekStrip"
