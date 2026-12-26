@@ -120,9 +120,11 @@ def _clean(reports, body):
 
 
 def scoped_patients(db, scope, *, actor, allowed):
-    """The patients a report may show: the launch scope and the chosen ``patient_scope`` together; None means all."""
+    """The patients a report on ``scope["date"]`` may show: the launch scope and the chosen ``patient_scope``
+    as of that day together; None means all."""
     return homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
-                                        homecare_scope.visit_filter(db, scope.get("patient_scope", "all"), actor=actor))
+                                        homecare_scope.visit_filter(db, scope.get("patient_scope", "all"), actor=actor,
+                                                                    day=scope["date"]))
 
 
 def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=None):

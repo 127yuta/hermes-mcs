@@ -47,11 +47,11 @@ async function checkFacilityRounds() {
   assert.match(run("visitChecks")({warnings: [], leaves_round: true}, false).map(content).join(" "), /巡回から外れます/);
   assert.match(content(run("visitReviewList")([{...previousAppointment, leaves_round: true}], "復元")), /巡回から外して個別に復元/);
   // Additional residents need a reviewed kind even when the last child moved away.
-  const oldApi = sandbox.api, current = run("hc"), oldScope = current.scope;
+  const oldApi = sandbox.api, current = run("hc"), oldScope = current.scope, oldResolved = current.scopeResolved;
   current.scope = "all";
   current.meta.visit_kinds["pharmacy.delivery"] = "配薬のみ";
-  let candidatesDigest = "b".repeat(64);
-  sandbox.api = async () => ({facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: candidatesDigest,
+  let candidatesDigest = "b".repeat(64), asked;
+  sandbox.api = async (_kind, params) => (asked = {...params}, {facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: candidatesDigest,
     items: [{patient_id: 33, name: "合成 追加", absence_kind: "hospital"}]});
   try {
     for (const suggested of ["pharmacy.home_visit", null, "unavailable"]) {
@@ -94,8 +94,24 @@ async function checkFacilityRounds() {
       candidatesDigest = "b".repeat(64);
       area.remove();
     }
+    // The server lists who lives there on the round's day, and today's residents never narrow that list.
+    Object.assign(current, {scope: "unit:5", scopeResolved: {patients: [], projects: []}});
+    const added = [], area = run("roundAdder")(sandbox.round, (...args) => added.push(args));
+    document.body.append(area);
+    area.open = true;
+    await area.listeners.toggle();
+    assert.equal(asked.scope, "unit:5");
+    const form = area.querySelector("form"), [who, kind] = form.querySelectorAll("select");
+    who.selectedIndex = 1; who.value = "33"; kind.value = "pharmacy.delivery"; kind.onchange();
+    current.scope = "home";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(added.length, 0, "a choice listed under another scope is not sent");
+    current.scope = "unit:5";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(added.length, 1);
+    area.remove();
   } finally {
-    sandbox.api = oldApi; current.scope = oldScope; delete current.meta.visit_kinds["pharmacy.delivery"];
+    sandbox.api = oldApi; current.scope = oldScope; current.scopeResolved = oldResolved; delete current.meta.visit_kinds["pharmacy.delivery"];
   }
   const roundBox = run("roundCard(round)");
   assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);

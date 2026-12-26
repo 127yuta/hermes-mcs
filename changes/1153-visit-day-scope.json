@@ -1,0 +1,27 @@
+{
+  "category": "fixed",
+  "title": "訪問予定の対象患者を訪問日の入居先でそろえた",
+  "summary": "施設・ユニット・個人宅で患者の範囲を絞ると、訪問予定の一覧・7日分の件数・印刷・CSVは今日の入居先、地図とルートの試算は訪問日の入居先で対象を決めていました。今日から訪問日までに入居や退去があっても、すべて訪問日の入居先で同じ訪問を表示します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "7日分の件数は、日ごとにその日の入居先で数えます。",
+    "範囲外の患者の訪問・会議・巡回は、画面で隠すのではなくサーバーが返さないようにしました。起動時の閲覧範囲の制限は変わりません。",
+    "一部の患者だけが範囲に入る巡回は、これまでどおり訪問ごとに表示します。",
+    "チャットの「訪問の順に開く」も、選んだ範囲の訪問と巡回だけをサーバーから受け取ります。",
+    "巡回に追加する入居者の候補も、巡回日の入居先で絞り込みます。",
+    "「自分の担当」で絞ったときは、これまでどおり現在の担当で判定します。患者情報を開けるかどうかも、これまでどおり今日の範囲で判定します。",
+    "訪問日には範囲に入り、今日は範囲外の患者を一覧で押したときは、画面を移さず、その行に理由と「患者の範囲」を「全体」にすると開けることを表示します。時間表・巡回・会議・薬局業務・訪問の後工程・ほかの未集金の訪問から開くときも同じです。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_outputs.py",
+    "mcs/homecare/core/homecare_visits.py",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/chat.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_visit_run.js",
+    "mcs/views/local_chat/pharmacy_visit_tasks.js"
+  ]
+}

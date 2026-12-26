@@ -698,6 +698,16 @@ async function checkPharmacyWorkflow() {
       const menu = sandbox.pharmacyDayFlow(visit, () => origin);
       root.append(menu);
       menu.open = true;
+      const range = {enabled: model.enabled, scope: model.scope, scopeResolved: model.scopeResolved};
+      Object.assign(model, {enabled: true, scope: "facility:5", scopeResolved: {patients: [], projects: []}});
+      const outside = sandbox.pharmacyDayFlow(visit, () => origin);
+      root.append(outside);
+      outside.open = true;
+      outside.ontoggle();
+      assert.equal(outside.querySelector(".pharmacy-flow"), null);
+      assert.match(content(outside), /いまの範囲に入らない患者です。「患者の範囲」を「全体」にすると開けます。/);
+      outside.remove();
+      Object.assign(model, range);
       menu.ontoggle();
       assert.match(content(menu), /14:30/);
       const active = node => find(node, child => child.getAttribute("aria-current") === "step");

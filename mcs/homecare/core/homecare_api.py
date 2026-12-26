@@ -260,8 +260,8 @@ def _read_meetings(db, params, ctx):
 
 
 def _read_meetings_on(db, params, ctx):
-    return {"items": meetings.on_day(db, params.get("day") or "",
-                                     patients=links.in_scope_patient_ids(db, ctx.allowed))}
+    day = params.get("day") or ""
+    return {"items": meetings.on_day(db, day, patients=_visit_patients(db, params, ctx)(day))}
 
 
 def _read_suggestions(db, params, ctx):
@@ -569,7 +569,7 @@ def _read_schedule_checks(db, params, ctx):
         raise records.InvalidFields(["start", "end"])
     if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
         raise ValueError("period_too_long")
-    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=_visit_patients(db, params, ctx))
+    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=_visit_patients(db, params, ctx)(None))
     result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_schedule.VisitRules(db).default.value)
     return {"check": result}
 
@@ -605,11 +605,10 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
-def _day_cards(db, items, day, ctx, *, schedule):
+def _day_cards(db, items, day, ctx, *, patients, schedule):
     """Enrich only visible visits. The schedule needs display fields, not editable records."""
-    scope = links.in_scope_patient_ids(db, ctx.allowed)
-    if scope is not None:
-        items = [row for row in items if row["patient_id"] in scope]
+    if patients is not None:
+        items = [row for row in items if row["patient_id"] in patients]
     ids = [row["patient_id"] for row in items]
     residencies = homecare_facilities.residencies_on(db, ids, day)
     conditions = homecare_conditions.primary_of(db, ids)
@@ -646,8 +645,10 @@ def _read_visits(db, params, ctx):
     if params.get("date"):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
-        items = homecare_schedule.visits_for_day(db, params["date"])
-        return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
+        day = params["date"]
+        items = homecare_schedule.visits_for_day(db, day)
+        return {"items": _day_cards(db, items, day, ctx, patients=_visit_patients(db, params, ctx)(day),
+                                    schedule=False)}
     patient_id = _id(params.get("patient"))
 
     def fetch(limit, offset):
@@ -663,15 +664,22 @@ def _ledger_scope(params):
 
 
 def _visit_patients(db, params, ctx):
+    """A function from a visit day to the patients it may show: the launch scope and the selected scope as of that day.
+
+    A read over a period that is not split by day passes None for the scope as of today."""
     scope, actor = _ledger_scope(params)
-    return links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
-                               homecare_scope.visit_filter(db, scope, actor=actor))
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
+
+    def on(day):
+        if day is not None and not records.calendar_date(day):
+            raise ValueError("bad_request")
+        return links.compose_scope(inside, homecare_scope.visit_filter(db, scope, actor=actor, day=day))
+    return on
 
 
 def _read_days(db, params, ctx):
-    patients = _visit_patients(db, params, ctx)
     view = params.get("view")
-    return {"days": visits.week(db, params.get("from"), patients=patients,
+    return {"days": visits.week(db, params.get("from"), patients_on=_visit_patients(db, params, ctx),
                                 days=1 if view == "badge" else 7, by_staff=view == "staff")}
 
 
@@ -904,29 +912,32 @@ def _read_facility_candidates(db, params, ctx):
 
 def _read_schedule(db, params, ctx):
     day = params.get("date") or visits.site_today()
-    if params.get("view") == "overview":
-        return {"visits": visits.day_overview(db, day, patients=_visit_patients(db, params, ctx))}
-    if params.get("view") == "board":
-        return {"visits": visits.day_board(db, ctx.registry, day, patients=_visit_patients(db, params, ctx))}
-    if params.get("view") is not None:
+    if params.get("view") not in (None, "overview", "board"):
         raise ValueError("bad_request")
+    patients = _visit_patients(db, params, ctx)(day)
+    if params.get("view") == "overview":
+        return {"visits": visits.day_overview(db, day, patients=patients)}
+    if params.get("view") == "board":
+        return {"visits": visits.day_board(db, ctx.registry, day, patients=patients)}
     result = homecare_schedule.for_day(db, day)
-    result["visits"] = _day_cards(db, result["visits"], day, ctx, schedule=True)
+    result["visits"] = _day_cards(db, result["visits"], day, ctx, patients=patients, schedule=True)
     return result
 
 
 def _read_rounds(db, params, ctx):
-    facility = params.get("facility")
-    return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
-                                             facility_id=None if facility in (None, "") else _id(facility),
-                                             patients=links.in_scope_patient_ids(db, ctx.allowed))}
+    facility, day = params.get("facility"), params.get("date") or visits.site_today()
+    scope, actor = _ledger_scope(params)
+    items = homecare_rounds.for_day(db, day, facility_id=None if facility in (None, "") else _id(facility),
+                                    patients=links.in_scope_patient_ids(db, ctx.allowed))
+    return {"items": homecare_scope.rounds_in_scope(items, scope,
+                                                    homecare_scope.visit_filter(db, scope, actor=actor, day=day))}
 
 
 def _read_round_candidates(db, params, ctx):
     unit = params.get("unit")
     return homecare_rounds.candidate_review(db, params.get("date"), facility_id=_id(params.get("facility")),
                                              unit_id=None if unit in (None, "") else _id(unit),
-                                             patients=links.in_scope_patient_ids(db, ctx.allowed))
+                                             patients=_visit_patients(db, params, ctx)(params.get("date") or ""))
 
 
 def _read_visit_batches(db, params, ctx):

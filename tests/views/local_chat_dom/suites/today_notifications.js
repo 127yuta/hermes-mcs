@@ -1056,10 +1056,12 @@ async function checkPatientScope() {
   assert.match(outside.textContent, /集計されていません/);
   const visit = patient => ({visit_id: patient, patient_id: patient, patient_name: "合成患者" + patient, round_id: 12, staff_id: 8, status: "planned"});
   const visits = [visit(1), visit(2)];
-  const board = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+  // The server already dropped patient 2 and marked the round, which holds a visit outside the scope, as split.
+  const board = run("dayBoard")("2026-06-16", {items: [visits[0]]},
+    {items: [{round_id: 12, visits: [visits[0]], partial: true, split: true, visits_digest: null}]});
   assert.match(content(board), /一部の患者だけ/);
   assert.match(content(board), /合成患者1/);
-  assert.doesNotMatch(content(board), /合成患者2/);
+  assert.equal(board.querySelector(".round-card"), null);
   assert.equal(board.querySelectorAll(".visit-card").length, 1);
   assert.equal(board.querySelectorAll(".visit-move-toggle").length, 0);
   const notices = new Element("div");

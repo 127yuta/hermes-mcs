@@ -2029,6 +2029,19 @@ function scopeAllowsProject(project) {
 function scopeAllowsPatient(patient) {
   return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.patients.includes(Number(patient)));
 }
+const PATIENT_OUT_OF_SCOPE = "いまの範囲に入らない患者です。";
+// A list for a visit day can name someone whom today's scope cannot open. Say so in that row instead of leaving the screen;
+// true when it did. A row that already explains why a chat cannot open keeps that one line.
+function explainPatientScope(row, patient, below = null) {
+  if (scopeAllowsPatient(patient)) return false;
+  const note = [...row.children].find(node => node.matches(".chat-open-note")) ||
+    el("small", null, "chat-open-note", {role: "status"});
+  if (below) below.after(note);
+  else if (!note.parentNode) row.append(note);
+  note.textContent = PATIENT_OUT_OF_SCOPE + "「患者の範囲」を「全体」にすると開けます。";
+  note.scrollIntoView({block: "nearest", inline: "nearest"});
+  return true;
+}
 function scopedRows(rows, key) {
   if (!hc.enabled || hc.scope === "all") return rows;
   return rows.filter(row => key === "project" ? scopeAllowsProject(row.project_id) : scopeAllowsPatient(row.patient_id));

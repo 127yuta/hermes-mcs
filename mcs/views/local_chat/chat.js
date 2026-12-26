@@ -4065,7 +4065,7 @@ async function chatPeopleMap({refresh = false} = {}) {
 function chatFlowProblem(step) {
   if (step.status === "cancelled") return "中止の訪問です。";
   if (step.roundProblem) return step.roundProblem;
-  if (!scopeAllowsPatient(step.patientId)) return "いまの範囲に入らない患者です。";
+  if (!scopeAllowsPatient(step.patientId)) return PATIENT_OUT_OF_SCOPE;
   if (step.project == null) {
     return {on_hold: "MCSとの連携を保留しています。患者の画面で連携を確かめてください。",
       out_of_scope: "MCSの部屋がこの端末の閲覧範囲外です。"}[step.state] ||
@@ -4085,7 +4085,7 @@ function chatFlowStep(visit, people, extra = {}) {
 // and the residence on the visit day both in the picker and before opening its patient.
 function chatFlowRoundSteps(rounds, people) {
   if (!Array.isArray(rounds?.items)) throw new Error("巡回の応答を読み取れませんでした。");
-  return rounds.items.flatMap(round => round.visits.filter(visit => scopeAllowsPatient(visit.patient_id)).map(visit => {
+  return rounds.items.flatMap(round => round.visits.map(visit => {
     const roundProblem = visit.residency_mismatch ? ROUND_ISSUES.residency_mismatch
       : visit.duplicate_patient ? ROUND_ISSUES.duplicate_patient : null;
     return chatFlowStep({...visit, visit_date: round.round_date}, people, {
@@ -4097,9 +4097,10 @@ function chatFlowRoundSteps(rounds, people) {
 }
 // The day's candidates by kind, in the schedule's own order (time, or the round order).
 async function chatFlowCandidates(date) {
-  const [schedule, rounds, people] = await Promise.all([api("hc/schedule", {date}), api("hc/rounds", {date}), chatPeopleMap()]);
+  const [schedule, rounds, people] = await Promise.all([
+    api("hc/schedule", scopeParams({date})), api("hc/rounds", scopeParams({date})), chatPeopleMap()]);
   if (!Array.isArray(schedule?.visits)) throw new Error("予定の応答を読み取れませんでした。");
-  const visits = schedule.visits.filter(visit => scopeAllowsPatient(visit.patient_id)).map(visit => chatFlowStep(visit, people));
+  const visits = schedule.visits.map(visit => chatFlowStep(visit, people));
   const facility = chatFlowRoundSteps(rounds, people);
   return {today: visits, mine: hc.actor == null ? null : visits.filter(visit => visit.staffId === hc.actor), facility};
 }
@@ -4259,8 +4260,8 @@ async function chatFlowGo(at, {from = null} = {}) {
   const facility = step.from === "facility";
   let current, member;
   try {
-    const [schedule, people, rounds] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap({refresh: true}),
-      facility ? api("hc/rounds", {date: flow.date}) : null]);
+    const [schedule, people, rounds] = await Promise.all([api("hc/schedule", scopeParams({date: flow.date})), chatPeopleMap({refresh: true}),
+      facility ? api("hc/rounds", scopeParams({date: flow.date})) : null]);
     const visit = (schedule?.visits || []).find(row => row.visit_id === step.visitId);
     current = visit && chatFlowStep(visit, people);
     if (facility && step.roundId != null && visit?.round_id === step.roundId) {
