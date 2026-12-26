@@ -4357,4 +4357,11 @@
 - 設定やシステムの状態を開く手順と、タスクを患者の範囲で絞る手順を、スマホの表示に合わせました。表示できる患者や操作の権限は変わりません。
 - 根拠: mcs/views/local_chat/homecare.js、mcs/views/local_chat/style.css、docs/guides/manual/
 
+#### インストールの手順と依頼文で、指定した正式版を取得
+
+- 点検だけを頼む場合や、導入を再開する場合は、新規取得の案内を出しません。依頼文をコピーしても、ソフトの取得や導入は始まりません。
+- リリース前にマニュアルの生成を検査します。初回配備で送信直前の状態確認に失敗したときは、未送信を確認して同じ計画を再開できます。送信結果が不明な場合は再送しません。
+- 狭い画面でも導入コマンドの末尾まで読めるように、表示を折り返します。コピーしたコマンドに改行は入りません。過去のマニュアルは、本文がファイルの上限を超えると版の区切りで分けて保存します。
+- 根拠: README.md、docs/guides/manual/install.md、scripts/development/manual_site/intake.cjs、docs/development/RELEASE_SITES.md、scripts/development/manual_site/freeze.py、scripts/development/manual_site/styles.css
+
 </details>
