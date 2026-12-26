@@ -36,6 +36,7 @@ async function checkFacilityRounds() {
   assert.match(content(duplicate), /重複・訪問番号 1[\s\S]*重複・訪問番号 3/);
   assert.ok(!completion(run("roundCard")({...sandbox.round, visits: [{...moved.visits[0], status: "cancelled"}, sandbox.round.visits[1]]})).disabled);
   assert.match(run("roundFailure")({code: "invalid_fields", fields: ["residency_mismatch", "patient:11"]}, new Map([[11, "合成 花子"]])), /入居先.*合成 花子/);
+  assert.match(run("roundFailure")({code: "invalid_fields", fields: ["staff_companion", "patient:11"]}, new Map([[11, "合成 花子"]])), /同行.*合成 花子/);
   assert.match(run("roundDecision")(different, "round.update", {staff_id: 2, start_time: "10:00"}).controls.map(content).join(" "),
     /予定 23:30・担当 合成 旧担当/, "show the appointment being realigned");
   const overnight = {...previousAppointment, status: "done", actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};

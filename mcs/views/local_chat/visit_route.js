@@ -23,6 +23,7 @@ const ROUTE_REASON = {
   in_progress: ["進行の記録がある訪問です", "予定はそのまま残ります。"],
   progress_untimed: ["進行の記録がありますが、開始時刻が決まっていません", "訪問予定で開始時刻を入れてください。"],
   round_time: ["巡回の開始時刻が決まっていません", "訪問予定で巡回の開始時刻を設定してください。"],
+  companion_time: ["同行の職員がいますが、開始時刻が決まっていません", "同行の職員の予定も確かめて、訪問予定で開始時刻を入れてください。"],
   manual_destination: ["訪問先を自動で決めない用件です", "訪問先を確認し、この案とは別に時間を確保してください。"]
 };
 const ROUTE_PLACE_REASONS = new Set(["missing_address", "missing", "stale", "unconnected", "unreachable"]);

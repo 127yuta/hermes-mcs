@@ -113,7 +113,7 @@ def test_a_companions_other_visit_event_and_meeting_show_in_the_checks_and_warni
     assert _findings(db, "staff_time_overlap") == []
     answer = homecare_api.write(db, "visit.create", {"actor": lead, "values": {
         "patient_id": one, "staff_id": lead, "kind": KIND, "visit_date": DAY, "start_time": "10:00",
-        "companions": [{"staff_id": mate}]}}, registry=REGISTRY)
+        "companions": [{"staff_id": mate}]}}, registry=REGISTRY, allowed=None)
     joint = answer["record"]
     assert [(row["code"], row["staff_id"]) for row in answer["warnings"]] == [
         ("companion_unavailable", mate), ("companion_meeting_overlap", mate), ("companion_visit_overlap", mate)]
@@ -220,6 +220,15 @@ def test_a_round_does_not_carry_the_companions_of_another_visit(world):
                                  "start_time": "14:00"}, actor=lead)
     made, = [row for row in visits.for_day(db, DAY) if row["round_id"]]
     assert "companions" not in made
+    _edit(db, lead, made, companions=[{"staff_id": mate}])
+    parent = rounds.round_row(db, made["round_id"])
+    with pytest.raises(records.InvalidFields) as refused:
+        rounds.update(db, REGISTRY, made["round_id"], {"staff_id": mate}, expected_version=parent["version"], actor=lead)
+    assert refused.value.fields == [f"patient:{one}", "staff_companion"]
+    assert rounds.round_row(db, made["round_id"]) == parent
+    moved = rounds.update(db, REGISTRY, made["round_id"], {"start_time": "15:00"},
+                          expected_version=parent["version"], actor=lead)
+    assert (moved["staff_id"], moved["start_time"]) == (lead, "15:00")
 
 
 def test_a_ledger_from_before_the_table_still_reads_and_other_failures_do_not_pass_for_it(world):

@@ -78,6 +78,8 @@ def _refusal(registry, row, item, patient, *, draft, eligible, qualified, weekda
         no_place=None if item["position"] else item["status"],
         started=bool(draft and row["start_time"]) and _seconds(row["start_time"]) < draft["cutoff"],
         round_undecided=bool(draft and row["round_id"]) and not row["start_time"],
+        # Those who go along have plans this route does not know, so it neither sets nor moves the time.
+        companions_undecided=bool(draft and row.get("companions")) and not row["start_time"],
         round_mismatch=bool(row["round_id"]) and row["visit_id"] not in eligible,
         progress_untimed=row["visit_id"] in protected and not row["start_time"])))
 
@@ -106,7 +108,7 @@ def _job(db, group, weekday, draft, companions, rules, protected):
     # Moving some of the people met at one stop would silently split it.
     locked = bool(start and (confirmed or protected.intersection(ids) or draft and (
         not draft["flexible"] or first["round_id"] or len(group) > 1 or companions or ids[0] < 0
-        or first.get("companions")  # those who go along have plans this route does not know
+        or first.get("companions")
         or first["kind"] == draft["joint"])))
     lower, upper, wishes = _wishes(db, group, weekday, stay.shares)
     outside = False

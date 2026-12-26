@@ -1069,6 +1069,20 @@ class SuggestionTest(VisitMapCase):
         plan = self.preview()
         self.assertEqual((plan["stops"][0]["arrival"], plan["changes"], plan["blocked"]), ("09:30", [], False))
 
+    def test_an_untimed_visit_others_go_along_on_gets_no_time_from_a_proposal(self):
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, minutes=20)
+        self.assertEqual([row["visit_id"] for row in self.preview()["changes"]], [vid])
+        made = visits.update(self.db, self.registry, vid, {"companions": [{"staff_id": self.clerk}]},
+                             actor=self.actor, expected_version=1)
+        plan = self.preview()
+        self.assertEqual([(row["visit_id"], row["reason"]) for row in plan["excluded"]], [(vid, "companion_time")])
+        self.assertEqual((plan["changes"], plan["can_apply"]), ([], False))
+        visits.update(self.db, self.registry, vid, {"start_time": "09:30"}, actor=self.actor,
+                      expected_version=made["version"])
+        plan = self.preview()
+        self.assertEqual((plan["stops"][0]["arrival"], plan["changes"], plan["excluded"]), ("09:30", [], []))
+
     def test_setting_out_after_the_proposal_refuses_it(self):
         self.save(self.a, EAST)
         vid = self.visit(self.a, minutes=20)

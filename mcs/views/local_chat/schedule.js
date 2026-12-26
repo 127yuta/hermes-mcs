@@ -617,7 +617,8 @@ function roundFailure(error, names) {
   const who = (error.fields || []).filter(name => name.startsWith("patient:")).map(name => names.get(Number(name.slice(8))) || "台帳にない患者");
   const issue = Object.keys(ROUND_ISSUES).find(key => error.fields?.includes(key));
   const mistimed = error.code === "invalid_fields" && error.fields.some(name => name.startsWith("actual_"));
-  const message = ROUND_ISSUES[issue] || (mistimed ? "実際の時刻を確かめてください。どの訪問も実施済みにしていません。" : "") || (error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message);
+  const joined = error.fields?.includes("staff_companion") ? "選んだ担当は、次の方の訪問に同行しています。先に訪問の同行から外すか、ほかの担当を選んでください。" : "";
+  const message = joined || ROUND_ISSUES[issue] || (mistimed ? "実際の時刻を確かめてください。どの訪問も実施済みにしていません。" : "") || (error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message);
   return who.length ? `${message}（${who.join("、")}）` : message;
 }
 // What a round write left for a person to check: absent residents left out or included, other visits that day, staff events.
