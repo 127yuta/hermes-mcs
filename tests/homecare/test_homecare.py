@@ -2632,7 +2632,7 @@ def test_scope_resolver_handles_six_hundred_patients_without_in_expansion(db):
     me = first_staff(db)
     clerk = staff(db, me["staff_id"])
     now = time.time()
-    with db:
+    with homecare_store.transaction(db):
         for number in range(600):
             pid = patient(db, clerk["staff_id"], name=f"合成 {number}")["patient_id"]
             db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",

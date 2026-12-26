@@ -148,15 +148,20 @@ def test_unlinked_sources_keep_institution_and_department_separate(world):
         "合成病院|東": ("2026-01-29", owners["合成病院|東"]), "合成病院": ("2026-01-08", owners["合成病院"])}
 
 
-def _count_queries(db, fn):
+def _count_queries(db, patient_ids, fn, *args):
+    """問い合わせを数えた一覧に、準備した全員が1回ずつ載ることも確かめる。"""
     statements = []
-    def tracer(sql):
-        statements.append(sql)
-    db.set_trace_callback(tracer)
+    db.set_trace_callback(statements.append)
     try:
-        fn()
+        listing = fn(db, *args)
     finally:
         db.set_trace_callback(None)
+    rows = listing["patients"]
+    assert len(rows) == len(patient_ids)
+    assert {row["patient_id"] for row in rows} == patient_ids
+    assert listing["uncomputable"] == []
+    assert all(row["expected"] == "2026-03-29" for row in rows)
+    assert all(row["basis"]["days"] == 28 for row in rows)
     return len(statements)
 
 
@@ -166,22 +171,27 @@ def test_the_listings_query_count_does_not_grow_with_patient_count(tmp_path):
         db = homecare_store.connect(path, REGISTRY.modules)
         actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                                         actor=None, registry=REGISTRY)["staff_id"]
-        for number in range(count):
-            pid = homecare_records.create(db, "patient", {"name": f"合成 患者{number:03d}", "phone": "0"},
-                                          actor=actor, registry=REGISTRY)["patient_id"]
-            prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-03-01", "institution": "合成医院",
-                                      "lines": [line("合成薬", days=28, started_on="2026-03-01")]},
-                                 actor=actor)
-        return db
+        patient_ids = set()
+        with homecare_store.transaction(db):
+            for number in range(count):
+                pid = homecare_records.create(db, "patient", {"name": f"合成 患者{number:03d}", "phone": "0"},
+                                              actor=actor, registry=REGISTRY)["patient_id"]
+                patient_ids.add(pid)
+                prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-03-01", "institution": "合成医院",
+                                          "lines": [line("合成薬", days=28, started_on="2026-03-01")]},
+                                     actor=actor)
+        return db, patient_ids
 
-    small = build(tmp_path / "small.db", 50)
-    large = build(tmp_path / "large.db", 300)
+    small, small_ids = build(tmp_path / "small.db", 50)
+    large, large_ids = build(tmp_path / "large.db", 300)
     try:
-        small_overdue = _count_queries(small, lambda: prep.overdue(small, "2026-04-01"))
-        large_overdue = _count_queries(large, lambda: prep.overdue(large, "2026-04-01"))
+        assert len(small_ids) == 50
+        assert len(large_ids) == 300
+        small_overdue = _count_queries(small, small_ids, prep.overdue, "2026-04-01")
+        large_overdue = _count_queries(large, large_ids, prep.overdue, "2026-04-01")
         assert small_overdue == large_overdue, f"overdue queries {small_overdue} at 50 vs {large_overdue} at 300"
-        small_due = _count_queries(small, lambda: prep.due_during(small, "2026-03-20", "2026-04-15"))
-        large_due = _count_queries(large, lambda: prep.due_during(large, "2026-03-20", "2026-04-15"))
+        small_due = _count_queries(small, small_ids, prep.due_during, "2026-03-20", "2026-04-15")
+        large_due = _count_queries(large, large_ids, prep.due_during, "2026-03-20", "2026-04-15")
         assert small_due == large_due, f"due_during queries {small_due} at 50 vs {large_due} at 300"
     finally:
         small.close()
