@@ -88,9 +88,13 @@ def _state(reading, today, grace, receipts, names):
     return "waiting" if past <= grace else "overdue" if past <= grace + STOPPED_AFTER_DAYS else "stopped"
 
 
-def _forecasts(db, today):
-    """Every eligible patient's current and previous readings per source, with each current one's state."""
+def _forecasts(db, today, only=None):
+    """Every eligible patient's current and previous readings per source, with each current one's state.
+
+    ``only`` limits the calculation to those patients; who is eligible does not change."""
     patients, residents = _patients(db, today)
+    if only is not None:
+        patients &= set(only)
     day, grace = datetime.date.fromisoformat(today), _setting(db, GRACE)
     receipts, names = _pending_receipts(db)
     cycles = expected.cycles_many(db, patients)
@@ -114,6 +118,24 @@ def _runout_row(patient, reading, visit_date):
     return {"rule": RUNOUT, "patient_id": patient, "key": f"patient:{patient}/prescription:{source['prescription_id']}",
             "due": first["date"], "detail": f"{source['institution'] or '処方元未登録'}の薬が切れる見込みは"
                                             f"{_day(first['date'])}（{origin}）、次の訪問の予定は{_day(visit_date)}です。"}
+
+
+def _runout_rows(db, today, states):
+    """The patients whose medicine is forecast to run out before the next planned visit."""
+    # Without a planned visit there is nothing to compare: the rules about a missing visit speak then.
+    visit = dict(db.execute(f"SELECT patient_id,min(visit_date) FROM {_VISITS} AND status='planned' "
+                            "AND visit_date>=? GROUP BY patient_id", (today,)).fetchall())
+    return [_runout_row(patient, reading, visit[patient]) for patient, found in states.items()
+            for reading, state in found if state != "stopped" and patient in visit
+            and reading["first_runout"] and reading["first_runout"]["date"] < visit[patient]]
+
+
+def runout_rows(db, today, patient_ids):
+    """The runout notices of the given patients alone, as ``rows`` gives them for the whole office."""
+    if RUNOUT not in _enabled(db):
+        return []
+    *_rest, states = _forecasts(db, today, patient_ids)
+    return _runout_rows(db, today, states)
 
 
 def _without_visit(db, today):
@@ -152,12 +174,7 @@ def rows(db, today):
             out += [_overdue_row(patient, reading) for patient, found in states.items()
                     for reading, state in found if state == "overdue"]
         if RUNOUT in enabled:
-            # Without a planned visit there is nothing to compare: the rules about a missing visit speak then.
-            visit = dict(db.execute(f"SELECT patient_id,min(visit_date) FROM {_VISITS} AND status='planned' "
-                                    "AND visit_date>=? GROUP BY patient_id", (today,)).fetchall())
-            out += [_runout_row(patient, reading, visit[patient]) for patient, found in states.items()
-                    for reading, state in found if state != "stopped" and patient in visit
-                    and reading["first_runout"] and reading["first_runout"]["date"] < visit[patient]]
+            out += _runout_rows(db, today, states)
     if NO_VISIT in enabled:
         out += _without_visit(db, today)
     return out

@@ -53,13 +53,12 @@ def _runout(patient, width, issued, noticed):
     return [_row(patient, "pharmacy.runout", dates, adjusted, **({"mark": "次の訪問より前"} if noticed else {}))] if dates else []
 
 
-def _noticed(db, today):
-    """The earliest date the notice about a runout names, per patient."""
+def _noticed(db, today, patient_ids):
+    """The earliest date the notice about a runout names, per given patient."""
     noticed = {}
-    for notice in notices.rows(db, today):
-        if notice["rule"] == notices.RUNOUT:
-            patient = notice["patient_id"]
-            noticed[patient] = min(notice["due"], noticed.get(patient, notice["due"]))
+    for notice in notices.runout_rows(db, today, patient_ids):
+        patient = notice["patient_id"]
+        noticed[patient] = min(notice["due"], noticed.get(patient, notice["due"]))
     return noticed
 
 
@@ -68,7 +67,7 @@ def rows(db, patient_ids, today):
     last = dict(db.execute(
         f"SELECT patient_id,max(issued_on) FROM pharmacy_prescriptions WHERE {EFFECTIVE} "
         "AND patient_id IN (SELECT value FROM json_each(?)) GROUP BY patient_id", (json.dumps(patient_ids),)).fetchall())
-    noticed = _noticed(db, today)
+    noticed = _noticed(db, today, patient_ids)
     out = []
     for patient, width in expected.expected_with_width_many(db, last).items():
         issued = width["basis"]["issued_on"] if width and width["basis"] else last[patient]
@@ -144,5 +143,6 @@ def calendar(db, patient_id, start, end, today):
     if width:
         sources = expected.correctable(db, patient_id)
         latest = width["basis"]["issued_on"] if width["basis"] else issued[-1]["date"]
-        out += _corrected_marks(sources) + _counted_marks(width, latest, sources, _noticed(db, today).get(patient_id))
+        noticed = _noticed(db, today, [patient_id]).get(patient_id)
+        out += _corrected_marks(sources) + _counted_marks(width, latest, sources, noticed)
     return [row for row in out if start <= row["date"] <= end]

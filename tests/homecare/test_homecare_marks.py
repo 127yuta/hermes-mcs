@@ -9,6 +9,8 @@ import homecare_modules
 import homecare_outlook
 import homecare_visits as visits
 import pharmacy_api
+import pharmacy_expected
+import pharmacy_notices
 import pharmacy_prescriptions as prescriptions
 import pharmacy_supply
 from homecare_testkit import REGISTRY, patient, staff_and_patient
@@ -91,6 +93,31 @@ def test_a_correction_shows_beside_the_calculated_day_and_agrees_with_the_patien
                        actor=actor, registry=REGISTRY)
     assert [(mark["date"], mark["sign"]) for mark in _read(db, pid)["marks"] if mark["kind"] == "pharmacy.rx_expected"] == [
         ("2028-02-16", "見"), ("2028-02-29", "計"), ("2028-03-04", "補")]
+
+
+def test_a_day_moved_by_the_trend_stands_beside_the_calculated_day(world):
+    db, actor, pid = world
+    for issued_on in ("2027-11-01", "2027-12-02", "2028-01-02", "2028-02-02"):  # 28日分を、計算日の3日後ごとに受け取る
+        _issue(db, actor, pid, issued_on, 28)
+    assert [(mark["date"], mark["sign"], mark["label"]) for mark in _read(db, pid)["marks"]
+            if mark["kind"] == "pharmacy.rx_expected"] == [
+        ("2028-03-01", "計", "次回処方の計算日"), ("2028-03-04", "見", "次回処方の見込み（傾向で補正）")]
+
+
+def test_the_notified_runout_is_marked_without_calculating_other_patients(world, monkeypatch):
+    db, actor, pid = world
+    other = patient(db, actor, name="合成 別の患者")["patient_id"]
+    for person in (pid, other):
+        _issue(db, actor, person, "2028-02-01", 7)  # 薬切れの見込み 2/8。次の処方より前
+        _issue(db, actor, person, "2028-02-09", 28, hospital="別の合成医院")
+        _visit(db, actor, person, "2028-02-20")
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+               "VALUES(?,'pharmacy','true',NULL,1,1)", (pharmacy_notices.SWITCHES[pharmacy_notices.RUNOUT],))
+    db.commit()
+    asked, calculate = [], pharmacy_expected.cycles_many
+    monkeypatch.setattr(pharmacy_expected, "cycles_many", lambda db, ids: asked.append(set(ids)) or calculate(db, ids))
+    assert ("2028-02-08", "切") in _signs(_read(db, pid))
+    assert asked == [{pid}]
 
 
 def test_every_sources_correction_can_be_read_with_its_version(world):
