@@ -7,6 +7,7 @@ import errno
 import hashlib
 import json
 from operator import setitem
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,6 +16,7 @@ import rollup
 import rollup_scan
 from semantic_projection import PROJECTION_VERSION
 from extract_testkit import _hash, _message
+from inference_version import LEGACY_VERSION, VERSION_KEY
 from medications_testkit import (DOCUMENT, _dictionary, _fail_dictionary_io,
                                  _seed, _source_document, store)
 
@@ -390,6 +392,43 @@ def test_source_changes_hide_old_refs_before_rederive(store, tmp_path, change):
     else:
         assert refs[0]["name"] == "別キラナ"
         assert len(store.artifacts(drug_map.KIND)) == 1
+
+
+def test_source_rechecks_competing_generations_on_each_read(store):
+    store.ensure_patient(2)
+    # All four sources match the same body. Lower-priority rows arrive later.
+    v4 = _seed(store, kind="semantic_facts_v4")
+    projection = _seed(store, kind="canonical_projection")
+    llm = _seed(store)
+    rule = _seed(store, kind="extract_v1")
+    db = store.db
+    assert drug_map._source(db, 1)[0] == v4
+    db.execute("UPDATE artifacts SET meta=json_set(meta,'$.projection_version',?) WHERE artifact_id=?",
+               (PROJECTION_VERSION - 1, v4))
+    assert drug_map._source(db, 1)[0] == projection
+    db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',1) WHERE artifact_id=?",
+               (projection,))
+    assert drug_map._source(db, 1)[0] == llm
+    db.execute("UPDATE artifacts SET meta=json_set(meta,?,?) WHERE artifact_id=?",
+               (f"$.{VERSION_KEY}", LEGACY_VERSION, llm))
+    assert drug_map._source(db, 1)[0] == rule
+    # A historical artifact can belong to the former patient after a parent move.
+    db.execute("UPDATE messages SET project_id=2 WHERE message_id=1")
+    assert drug_map._source(db, 1) is None
+
+
+def test_source_reuses_sql_but_rebinds_and_rereads_each_message(store):
+    first = _seed(store, mid=1)
+    second = _seed(store, mid=2)
+    db = Mock(wraps=store.db)
+    assert drug_map._source(db, 1)[0] == first
+    assert drug_map._source(db, 2)[0] == second
+    edited = json.dumps({"meds": [{"name": "別キラナ"}]})
+    store.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (edited, first))
+    assert drug_map._source(db, 1)[:3] == (first, "extract_llm", edited)
+    calls = db.execute.call_args_list
+    assert [c.args[1] for c in calls] == [(1,), (2,), (1,)]
+    assert all(c.args[0] is calls[0].args[0] for c in calls)
 
 
 def test_rule_only_source_is_annotated_as_unverified_rollup(store, tmp_path):
