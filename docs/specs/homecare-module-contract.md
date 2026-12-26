@@ -45,7 +45,15 @@
 | `transitions` | 記録の状態と、状態ごとに変えてよい先の表。符号は `<module>.<record>`。形の検査と判定は `homecare_states`、表そのものは各モジュールが持つ（「記録の状態」を参照） |
 | `code_labels` | 記録に保存する符号の表示名。符号は `<module>.<record>.<column>` で、値は保存する符号 → 表示名。訪問の状態（`core.visit.status`）と処方の取消しの理由（`pharmacy.prescription.void_kind`）を宣言している |
 | `record_retention` | 記録の種類ごとの保存期間（`RecordRetention`）。符号は `<module>.<record>` で、表示名・期間の設定・完結の日の読取りを持つ（「記録の保存期間」を参照） |
+| `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
+| `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
+
+新しい監査の種類を足すときは、core の種類なら `homecare_history.py` の `KIND_LABELS` か `_KIND_NOUNS` に、職種の種類ならそのモジュールの `audit_kinds` か `audit_nouns` に表示名を1行足す。
+
+設定の画面は、設定の見出しを `describe` の `modules` の `label` から「薬局設定」のように作る。
+
+バックアップで数える表は、各モジュールの表の宣言の `BACKUP_TABLES` に書き、新しいモジュールは `mcs/homecare/homecare_backup_tables.py` の `DECLARED` に1行足す。更新ツールとヘルスチェックが画面や経路を読み込まずに済むよう、ここだけは `homecare_catalog` を通さず直接並べている。
 
 `Registry` は、有効なモジュールとは別に、この版に同梱する全モジュール（`homecare_catalog.AVAILABLE`）を `bundled` として受け取る。無効にしたモジュールの設定キーは `module_disabled` で拒み、その過去の変更の履歴には宣言の表示名を出す。`bundled` を渡さずに作った `Registry` は、渡されたモジュールの宣言だけを知る。core は職種のモジュールを import しない。同梱の全モジュールの宣言が要るバックアップの確認（`homecare_store`）・復元後の担当の引継ぎ（`homecare_sessions`）・推論の作業プロセス（`homecare_inference_worker`）だけは、関数の中で `homecare_catalog` を import する。バックアップの確認は、数える表の一覧の `homecare_backup_tables` も import する。`ci/gates.py` の `homecare_core_neutral` は、`core/` のファイルに書かれた import 文を調べ、`mcs/homecare/` のうち `core/`・`eval/` とこの2ファイル以外（下位フォルダーを含む）の import を不合格にする。`importlib` による import と、`mcs/homecare/` の外のファイルを経由した import は検査しない。エラーコードは、core の `ERRORS` に加えて、有効なモジュールが宣言したものを `homecare_api.read`・`write` がブラウザへ返し、それ以外は従来どおり `bad_request` に伏せる。
 
@@ -153,9 +161,10 @@
 
 core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
 
-- 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` に加えて read は `subject`、write は `level` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
+- 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` に加えて read は `subject`、write は `level` と `dated_request_key` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
 - 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。core の新しい機能の経路は `homecare_api.py` に書かず、機能別の経路モジュールで宣言する。モジュールは `READS`・`WRITES`・`ROW_REFS`・`DIRECT`・`ERRORS` を公開し、`homecare_routes_extensions.MODULES` に1行足すと `homecare_api` の表へ合流する。同じ名前を二重に登録すると import 時に止まる。dispatcher が持つのは、body の形の検査・スナップショット・起動の範囲の検査・`level` の検査・`request_key` による再送の扱い・モジュールへの委譲・未登録の `bad_request` である。
 - `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。通常、トランザクションは handler か業務関数が開く。制限起動で `transactional` が真の write だけは、範囲の検査と書込みの間に連携の解除が入らないように dispatcher が先に開き、handler のトランザクションはそこへ join する。通信やファイル出力はトランザクションの内側に入れない。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理と、トランザクションの外で通信やファイルの処理をする経路は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
+- `dated_request_key` は、発行時刻で始まる受付番号を使うモジュールの write で真にする（既定は偽）。handler は自分の権限の検査をしてから `homecare_write_requests.once` を `registry` つきで呼ぶ。`once` はこの宣言がある経路だけを受け付け、保存した答えの保存期間（24時間）を過ぎた受付番号と、時刻のない受付番号を拒む。core の経路の `request_key` は `homecare_write_requests.OPS` に載せ、この宣言は使わない。
 - 経路と宣言の一覧は `homecare_registry.describe` で機械検査できる。一覧の正本はこの出力で、この文書には写さない。対象は JSON の read/write 経路で、患者ファイルの閲覧（`file`）は対象外: バイナリ応答で、閲覧の監査書込みが済まない限り実体を返さない安全ゲートなので、常にロールバックする read_snapshot の内側には置けず、dispatcher の専用分岐のままにする。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
 - 関数内 import は循環回避が必要なものだけ残す（`pharmacy_module` はモジュール宣言が api を読むので関数内のまま）。
 
