@@ -110,6 +110,11 @@ class World:
                                            actor=actor or self.pharmacist,
                                            expected_version=documents.row(self.db, document["document_id"])["version"])
 
+    def save_event(self):
+        """最後の保存の監査。"""
+        return json.loads(self.db.execute("SELECT after_json FROM audit_events WHERE kind='document.save' "
+                                          "ORDER BY event_id DESC").fetchone()[0])
+
     def setting(self, key, value):
         self.db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) "
                         "VALUES(?,?,?,0,0) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
@@ -948,10 +953,38 @@ def test_an_adopted_held_excerpt_counts_only_for_the_record_it_was_compared_with
     assert suggest()["held"] == {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}}
     readopted = world.save(document, {"guidance_excerpt": held})  # 保存済みと同じ文を採り直す
     assert readopted["problems"] == ["selection_changed"]
+    assert world.save_event() == {"version": readopted["version"], "items": [], "resaved": ["guidance_excerpt"]}
     for _ in range(2):
         shown = world.generate(document)
         assert (shown["values"]["guidance"], shown["problems"]) == (held, [])
     assert world.save(document, {"guidance_excerpt": held})["problems"] == []  # 使っている選択の保存では求めない
+    assert "resaved" not in world.save_event()
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_held_excerpt_adopted_again_while_generating_counts_only_for_the_same_record(world, seen):
+    """作成の途中の採り直しは、見比べた記録の版が作成の読んだ版と同じときだけ、次の作り直しで使う。"""
+    held, corrected = "合成の説明。", "家族の話\n合成の説明。用紙を整理。"
+    _, record, document = drafted(world, "caremanager", guidance="合成の見出し\n合成の説明。用紙を整理。")
+    world.save(document, {"guidance_excerpt": held})
+    world.generate(document)
+    for text in (corrected, corrected + "合成の追記。"):
+        with homecare_store.transaction(world.db):
+            record = records_reports.correct_tx(
+                world.db, record["record_id"], {**RECORD, "guidance": text}, reason="合成の理由",
+                expected_version=record["version"], actor=world.pharmacist)
+        if text == corrected or seen:
+            world.generate(document)
+    if not seen:  # 訂正の前の版と見比べた採り直しが、始める前から残っている
+        world.save(document, {"guidance_excerpt": held})
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    world.save(document, {"guidance_excerpt": held})
+    done = pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+    assert (done["values"]["guidance"], done["problems"]) == (text, ["selection_changed"] if seen else [])
+    for _ in range(2):
+        shown = world.generate(document)
+        assert (shown["values"]["guidance"], shown["problems"]) == (held if seen else text, [])
 
 
 def test_a_held_excerpt_adopted_before_a_handover_can_be_adopted_again(world):
