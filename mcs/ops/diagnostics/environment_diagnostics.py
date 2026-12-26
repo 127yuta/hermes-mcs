@@ -374,7 +374,8 @@ def bcp_power_warnings(run, *, platform: str) -> list[str]:
             "FileVault（ディスクの暗号化）がオフです。このMacの盗難・修理・廃棄のときに、"
             "保存している患者の記録と認証情報をそのまま読み取られます。"
             "システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください。"
-            "FileVaultと自動ログインは両立しないため、無人再起動の運用もあわせて確認してください")
+            "FileVaultと自動ログインは両立しないため、無人再起動の運用もあわせて確認してください。"
+            "オンにしない場合は、docs/guides/BCP.md の代わりの対策を確認してください")
     elif "FileVault is On" not in vault_text:
         warnings.append(
             "FileVault（ディスクの暗号化）の状態が不明です。要確認です。"
