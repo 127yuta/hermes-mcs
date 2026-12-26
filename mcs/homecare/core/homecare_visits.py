@@ -475,7 +475,7 @@ def day_overview(db, visit_date, *, patients):
     """Only the visits, names and identities needed by the ticking next-visit shortcut."""
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     return [dict(row) for row in db.execute(
-        "SELECT v.visit_date, v.visit_id, v.patient_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
+        "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
         "CASE WHEN v.status='planned' THEN p.name END AS patient_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) WHERE v.visit_date=? AND v.status!='cancelled'"
         f"{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]

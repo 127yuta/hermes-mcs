@@ -1580,7 +1580,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const retry = () => changeScheduleDay(date);
   const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
-    visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : "「今日の対応」で選んだ訪問予定";
+    visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : visitTarget?.source === "next" ? "次の訪問" : "「今日の対応」で選んだ訪問予定";
   list.setAttribute("aria-label", "この日の訪問・会議と職員の予定");
   // Meetings do not depend on the visits below: a day whose visits cannot be shown still lists them.
   board.showMeetings = rows => list.append(...rows.map(meetingCard));

@@ -1815,7 +1815,8 @@
    "provides": [
     "visitRunButton",
     "visitRunCarryovers",
-    "visitRunCompletion"
+    "visitRunCompletion",
+    "visitRunNext"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1825,7 +1826,8 @@
      "readProblem"
     ],
     "app.js": [
-     "api"
+     "api",
+     "scopeParams"
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
@@ -1864,6 +1866,9 @@
      "visitPurposeText"
     ],
     "schedule.js": [
+     "dayVisitRef",
+     "scheduleDayRows",
+     "visitIdentity",
      "visitWork"
     ],
     "homecare.js": [
@@ -1877,6 +1882,9 @@
      "recordActions",
      "refreshAfterWrite",
      "scopeAllowsProject",
+     "scopedRows",
+     "setScreen",
+     "siteToday",
      "visitWhen"
     ],
     "patient_sheet.js": [

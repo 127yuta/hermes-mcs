@@ -93,7 +93,7 @@ def test_today_overview_intersects_scopes_before_returning_only_shortcut_fields(
         db.set_trace_callback(None)
     assert len([q for q in queries if q.strip().upper().startswith("SELECT")]) == 1
     assert set(all_rows) == {"visits"}
-    fields = ("visit_id", "patient_id", "patient_name", "visit_date", "start_time", "status", "kind", "created_at", "version")
+    fields = ("visit_id", "patient_id", "patient_name", "staff_id", "visit_date", "start_time", "status", "kind", "created_at", "version")
     expected = [{key: row[key] for key in fields} for row in full["visits"] if row["status"] != "cancelled"
                 and not visits.is_errand(row["kind"])]
     assert [row["status"] for row in expected] == ["planned", "planned", "done"]
