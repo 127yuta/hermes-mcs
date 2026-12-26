@@ -142,12 +142,18 @@ function communicationFill(context) {
     const read = reads.begin(context.current);
     let data = null, failure = null;
     try {data = await api(context.route, context.params);} catch (error) {failure = error;}
-    if (!read.current() || preserveEditors(box, reload, context.name)) return;
+    if (!read.current()) return;
+    if (preserveEditors(box, reload, context.name)) {acted = null; return;}
     if (!Array.isArray(data?.items) || !data.contacts || !data.limits) {
       redraw(box, readProblem(`${context.name}を読み込めませんでした。`, failure, reload)); return;
     }
     if (add) add.button.hidden = !data.choices?.offered;
-    const entry = item => communicationEntry(item, data, context, () => {acted = `${item.target}-${item.id}`; return reload();});
+    const entry = item => communicationEntry(item, data, context, () => {
+      acted = `${item.target}-${item.id}`;
+      const reading = reload();
+      if (!reading) acted = null;  // held for an open form: a later redraw does not belong to this record
+      return reading;
+    });
     const rows = data.items.filter(item => !item.reversed), undone = context.keepReversed ? data.items.filter(item => item.reversed) : [];
     const nodes = rows.length ? rows.map(entry) : [el("p", context.empty, "hc-quiet")];
     if (undone.length) nodes.push(el("details", null, "clinical-history", el("summary", `打ち消した記録（${undone.length}件）`), undone.map(entry)));

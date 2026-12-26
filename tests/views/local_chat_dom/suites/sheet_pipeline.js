@@ -464,6 +464,27 @@ async function checkCommunications() {
     answer = {...page, items: [{...told, reversed: true, writable: false}, none]};
     button(kept, "この伝達を打ち消す").onclick(); await settle();
     assert.equal(document.activeElement.tagName, "summary", "a reversed record is in the closed history");
+    // While another record's form holds the list, the reversal does not claim the focus of a later re-read. The form is
+    // open before the reversal, or opens while the list is read again.
+    for (const during of [false, true]) {
+      let list = () => page;
+      const busy = await show(() => list());
+      const typing = () => {
+        button(busy.querySelector('[data-handed="communication-8"]'), "相手の確認を記録").onclick();
+        form = find(busy, node => node.tagName === "form");
+        fill([["confirmed_by", "合成 看護"]]);
+      };
+      if (during) list = () => {typing(); return page;};
+      else typing();
+      button(busy, "この確認を打ち消す").onclick(); await settle();
+      assert.match(content(busy), /伝達と確認の再表示を保留しています/);
+      list = () => page;
+      const again = button(busy, "伝達と確認を読み直す");
+      document.activeElement = again;
+      again.onclick(); await settle();
+      assert.equal(find(busy, node => node.tagName === "form"), null, "the list was drawn again");
+      assert.notEqual(document.activeElement?.parentNode?.dataset?.handed, "communication-7");
+    }
     answer = page;
     const left = await show(() => answer);
     lands = elsewhere;

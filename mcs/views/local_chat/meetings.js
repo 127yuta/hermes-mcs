@@ -296,7 +296,7 @@ function meetingEntry(patient, meeting, refresh) {
   const facts = kv(meetingFacts(meeting));
   if (facts.firstChild) entry.append(facts);
   if (meeting.module_part_unavailable) entry.append(el("p", "種類別の項目を読み込めませんでした。", "state-note"));
-  // The server refuses any update of a kind whose module is off, so the form is not offered for one.
+  // Saving a meeting under a kind whose module is off is always refused, so the form is not offered for one.
   const edit = Object.hasOwn(hc.meta.meeting_kinds || {}, meeting.kind) ?
     adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting"))) : null;
   const actions = recordActions("会議の記録の操作", () => refresh("all"));
