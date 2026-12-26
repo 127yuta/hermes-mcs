@@ -288,6 +288,9 @@ async function checkPrintSheetLifetime() {
   }
 }
 
+const confirmedVersion = (overrides = {}) => synthetic({status: "confirmed", confirmed_version: 1, version: 3, current: true,
+  digest: "合成の確定の照合値", confirmed_by: 1, confirmed_at: 1781049600, reason: "", ...overrides});
+
 // ---------- The shared editor ----------
 // A harness around documentEditor: the answers come from `answers`, writes are recorded, and every global it replaces
 // is put back, because later checks run on the same page.
@@ -296,13 +299,54 @@ async function withEditor(test) {
   const before = run("({patient: hc.patient, actor: hc.actor, scope: hc.scope})");
   const h = {reads: 0, posts: [], reviews: [], answers: [], pending: null, review: () => true};
   const next = () => h.answers.length > 1 ? h.answers.shift() : h.answers[0];
-  sandbox.api = async (path, params) => {
-    if (path === "hc/document-review") return {issues: [], notices: [], digest: "a".repeat(64)};
-    assert.equal(path, "hc/document");
+  // Neither the provision history nor the confirmed copy advances the editor's answer queue.
+  // Check the calls here, outside the page's error handlers, even when a read was refused.
+  const versions = [], provisions = [], checks = [], failures = [];
+  let current;
+  const read = async (path, params) => {
     assert.equal(params.id, 12);
+    if (path === "hc/document-review") {
+      const confirmed = params.confirmed_version != null;
+      if (confirmed) checks.push([structuredClone(params), run("hc.patient")]);
+      else {
+        assert.ok(Number.isSafeInteger(params.expected_version) && params.expected_version > 0);
+        assert.equal(params.expected_version, current.version);
+      }
+      return {issues: [], notices: confirmed ? ["合成の確定版の点検"] : [], digest: "a".repeat(64)};
+    }
+    if (path === "hc/document-version") {
+      const record = confirmedVersion({kind: current.kind, status: current.status, version: current.version});
+      versions.push([structuredClone(params), run("hc.patient"), record.confirmed_version]);
+      return {record: structuredClone(record)};
+    }
+    if (path === "hc/document-provisions") {
+      provisions.push([structuredClone(params), run("hc.patient")]);
+      return {provisions: [], methods: {hand: "手渡し"}, note_limit: 200};
+    }
+    assert.equal(path, "hc/document");
     h.reads++;
     if (h.pending) await h.pending;
-    return {record: structuredClone(next())};
+    current = next();
+    return {record: structuredClone(current)};
+  };
+  sandbox.api = (path, params) => {
+    const answer = read(path, params);
+    answer.catch(error => failures.push(error));
+    return answer;
+  };
+  h.checkDelivery = (box, mainReads, versionReads) => {
+    assert.equal(h.reads, mainReads);
+    // A correction needs a separate copy for the review, in addition to the one for provisions.
+    assert.deepEqual(versions.splice(0), Array(versionReads).fill([{id: 12}, 3, 1]));
+    assert.deepEqual(provisions.splice(0), [[{id: 12}, 3]]);
+    assert.deepEqual(checks.splice(0), [[{id: 12, confirmed_version: 1}, 3]]);
+    const delivery = box.querySelector(".document-delivery");
+    assert.ok(delivery);
+    assert.ok(delivery.querySelector(".read-problem") === null, "the confirmed copy, check and provision history must load");
+    const check = delivery.querySelector(".document-checks");
+    assert.ok(check);
+    assert.match(content(check), /合成の確定版の点検/);
+    assert.match(content(delivery), /提供の記録はまだありません/);
   };
   sandbox.hcPost = async (op, body, options = {}) => {
     h.posts.push([op, JSON.parse(JSON.stringify(body))]);
@@ -315,6 +359,8 @@ async function withEditor(test) {
   run("hc.patient = 3; hc.actor = 1; hc.scope = 'all'");
   try {
     await withMeta(() => test(h));
+    assert.deepEqual(failures, [], "editor reads must not fail silently");
+    assert.deepEqual([...versions, ...provisions, ...checks], [], "unexpected reads outside a confirmed editor");
   } finally {
     Object.assign(sandbox, saved);
     sandbox.savedState = before;
@@ -950,6 +996,7 @@ async function checkEditorConfirms() {
     assert.deepEqual(find(again, node => node.className === "record-actions").children
       .filter(node => node.tagName === "button").map(node => node.textContent), ["訂正する"]);
     assert.equal(named(again, "observed"), null, "a confirmed document is read, not typed");
+    h.checkDelivery(again, 6, 1);
     again.remove();
   });
 }
@@ -1000,6 +1047,7 @@ async function checkEditorCorrectsAndWithdraws() {
     h.review = review => review.reason ? "合成の訂正理由" : true;
     const box = await open(h);
     assert.match(content(box), /確定の後に元の記録が変わりました/);
+    h.checkDelivery(box, 1, 1);
     h.answers = [synthetic({status: "correcting", confirmed_version: 1, version: 4, correction_reason: "合成の訂正理由",
       problems: ["evidence_corrected"]})];
     h.write = async () => ({record: structuredClone(h.answers[0])});
@@ -1009,10 +1057,12 @@ async function checkEditorCorrectsAndWithdraws() {
     assert.match(content(box), /訂正中[\s\S]*訂正の理由　合成の訂正理由/);
     assert.match(content(box), /元の記録が変わりました。「下書きを作り直す」/);
     assert.equal(find(box, node => node["aria-invalid"] === "true"), null, "a document-wide problem marks no item");
+    h.checkDelivery(box, 2, 2);
     h.answers = [confirmed];
     await button(box, "訂正をやめる").onclick();
     await settle();
     assert.deepEqual(h.posts.at(-1), ["document.correct-cancel", {id: 12, expected_version: 4}]);
+    h.checkDelivery(box, 3, 1);
     box.remove();
 
     h.answers = [synthetic(), synthetic({status: "discarded", digest: null})];
@@ -1052,6 +1102,7 @@ async function checkDocumentLaunchLevels() {
     assert.ok(button(correction, "変更を保存"));
     assert.equal(button(correction, "訂正をやめる"), null);
     assert.equal(button(correction, "確定する"), null);
+    h.checkDelivery(correction, 4, 2);
     correction.remove();
     assert.deepEqual(h.posts, []);
   });
@@ -1077,6 +1128,7 @@ async function checkReportConfirmationNeedsPharmacist() {
       h.answers = [synthetic({kind: "pharmacy.visit_report", status: "confirmed", confirmed_version: 1})];
       const confirmed = await open(h);
       assert.ok(button(confirmed, "訂正する"), "confirmation qualification is not required to start a correction");
+      h.checkDelivery(confirmed, 3, 1);
       confirmed.remove();
       assert.deepEqual(h.posts, []);
     });
@@ -1090,10 +1142,8 @@ async function withDelivery(test) {
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
     showPrintPreview: sandbox.showPrintPreview, showNotice: sandbox.showNotice};
   const before = run("({patient: hc.patient, actor: hc.actor, scope: hc.scope})");
-  const version = (overrides = {}) => synthetic({status: "confirmed", confirmed_version: 1, version: 3, current: true,
-    digest: "合成の確定の照合値", confirmed_by: 1, confirmed_at: 1781049600, reason: "", ...overrides});
-  const h = {posts: [], reviews: [], printed: [], version, review: () => true,
-    routes: {"hc/document-version": params => ({record: version({document_id: params.id})}),
+  const h = {posts: [], reviews: [], printed: [], version: confirmedVersion, review: () => true,
+    routes: {"hc/document-version": params => ({record: confirmedVersion({document_id: params.id})}),
       "hc/document-review": () => ({issues: [], notices: [], digest: "a".repeat(64)}),
       "hc/document-provisions": () => ({provisions: [], methods: {hand: "手渡し", fax: "FAX"}, note_limit: 200})}};
   sandbox.api = async (path, params) => {
@@ -1561,6 +1611,7 @@ async function checkEditorStopsWritesForAnotherPatient() {
 
     h.answers = [synthetic({status: "confirmed", confirmed_version: 1, version: 3})];
     const confirmed = await open(h);
+    h.checkDelivery(confirmed, 3, 1);
     run("hc.patient = 4");
     await button(confirmed, "訂正する").onclick();
     await settle();
