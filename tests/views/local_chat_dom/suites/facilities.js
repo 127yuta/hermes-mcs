@@ -347,7 +347,7 @@ async function checkOfficeCalendar() {
   const thisYear = Number(run("siteToday()").slice(0, 4));
   const day = {entry_id: 4, day: `${thisYear}-01-01`, kind: "holiday", name: "元日", version: 3};
   const pages = {[thisYear]: {year: thisYear, entries: [day], revision: 3, confirmed: false, version: 0}};
-  const asked = [], posts = [], reviews = [];
+  const asked = [], posts = [], reviews = [], focused = document.activeElement;
   const plain = value => JSON.parse(JSON.stringify(value));
   try {
     home.actor = 1;
@@ -370,7 +370,12 @@ async function checkOfficeCalendar() {
 
     const box = run("officeCalendarCard")(() => true, true);
     await settle();
+    const heading = box.querySelector("h3");
+    assert.ok(button(box.querySelector(".card-head"), "＋ 日を追加"), "the add button stays beside the heading");
+    // The browser drops the focus to the page when the pressed button is disabled or removed.
+    document.activeElement = document.body;
     button(box, "この年の登録を確認済みにする").onclick(); await settle();
+    assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "office-calendar.confirm-year",
       body: {year: thisYear, confirmed: true, expected_version: 0, expected_revision: 3}});
     assert.match(content(box), /祝日　元日/, "the list is read again after a write");
@@ -385,7 +390,9 @@ async function checkOfficeCalendar() {
     assert.equal(posts.length, 0, "a registered day is not sent again");
     assert.match(content(form), /この日は登録済みです/);
     field("day").value = `${thisYear + 1}-01-02`; field("kind").value = "closed"; field("name").value = "年始休み";
+    document.activeElement = document.body;
     await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(document.activeElement, heading);
     assert.deepEqual(posts.pop(), {op: "office-calendar.save", body: {expected_version: 0,
       values: {day: `${thisYear + 1}-01-02`, kind: "closed", name: "年始休み"}}});
     assert.equal(asked.at(-1)[1], String(thisYear + 1), "the saved day's year is shown");
@@ -407,7 +414,10 @@ async function checkOfficeCalendar() {
     assert.equal(button(box, "前年").disabled, false);
 
     pages[thisYear] = {year: thisYear, entries: [], revision: 5, confirmed: true, version: 1};
+    // Safari leaves the focus on the page when a button is clicked.
+    document.activeElement = document.body;
     button(box, "前年").onclick(); await settle();
+    assert.equal(document.activeElement, document.body, "changing the year does not move the focus");
     assert.match(content(box), /この年の登録は確認済みです。登録した日はありません。/);
     assert.ok(button(box, "確認済みを取り消す"));
     sandbox.api = async () => {throw new Error("合成の失敗");};
@@ -416,6 +426,7 @@ async function checkOfficeCalendar() {
     assert.doesNotMatch(content(box), /祝日は登録されていません/, "a failed read is not an empty year");
   } finally {
     Object.assign(sandbox, previous);
+    document.activeElement = focused;
     Object.assign(home, savedHome);
   }
 }

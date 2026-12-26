@@ -21,7 +21,7 @@ async function pharmacyVisitRun(row, current, stop) {
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
-  let busy = false, refreshing = false, turn = 0, navigate, finishButton;
+  let busy = false, sending = null, refreshing = false, turn = 0, navigate, finishButton;
   const labels = {accompany: "往診に同行したか", accompany_who: "同行した医師か医療機関",
     absence: "同行しない理由", receipt: "処方箋を受け取ったか"};
   function missing(fields) {
@@ -110,7 +110,9 @@ async function pharmacyVisitRun(row, current, stop) {
   async function write(op, values, after) {
     if (!current() || busy || refreshing || phase() === "visit_finished") return;
     if (!hc.actor) {message.textContent = "操作者を選んでください。"; return;}
+    let settle;
     busy = true;
+    sending = new Promise(resolve => {settle = resolve;});
     ++turn;
     const body = {...versions(), ...values};
     message.textContent = "保存しています…";
@@ -153,6 +155,8 @@ async function pharmacyVisitRun(row, current, stop) {
       busy = false;
       section.removeAttribute("aria-busy");
       if (current()) section.inert = false;
+      sending = null;
+      settle();
     }
   }
 
@@ -239,6 +243,8 @@ async function pharmacyVisitRun(row, current, stop) {
       button.disabled = Boolean(gaps.children.length);
     },
     saving: () => busy || refreshing,
+    // Settles once a write that is on its way has been answered, whether or not this editor is still open.
+    sending: () => sending,
     progressed: () => phase() !== opened,
     incomplete: () => busy || refreshing || Boolean(gaps.children.length),
     focusMissing: () => gaps.querySelector("button")?.focus(),

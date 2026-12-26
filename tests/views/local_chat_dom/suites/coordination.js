@@ -627,17 +627,26 @@ async function checkVisitPlanOrder() {
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, readPatientRows: sandbox.readPatientRows};
   const focused = document.activeElement, {reads, read} = heldReads(), submitted = [];
   const input = value => ({value, validity: {valid: true}}), form = new Element("form"), message = new Element("div");
+  const controls = new Element("fieldset");
   const answer = (start, end) => ({proposal: {staff_id: 1, day: "2026-11-27", kind: "visit", visit_minutes: 30, ordering_note: "合成の順序",
     items: [{patient_id: 31, start_time: start, end_time: end}], unplaceable: [], versions: {staff: 1, patients: {31: 3}}}});
   try {
     sandbox.readPatientRows = async () => [{patient_id: 31, name: "合成 いち", status: "active", version: 3}];
     sandbox.hcPost = read;
     const planner = run("visitPlanner")({day: input("2026-11-27"), time: input("09:00"), kind: input("visit"), minutes: input("30"),
-      save: {submit: decision => submitted.push(decision), message}, form, current: () => true, reload() {}});
+      save: {submit: decision => submitted.push(decision), message, controls}, form, current: () => true, reload() {}});
     const {box} = planner, result = box.querySelector(".urgent-result"), progress = box.querySelector(".urgent-status");
     box.open = true; await box.ontoggle();
     const [staff, pick] = box.querySelectorAll("select"), plan = button(box, "予定案を表示");
-    staff.validity = {valid: true}; staff.value = "1"; staff.onchange();
+    // A condition far above keeps the place its focus gave it. The picker is close enough to show the reason as well.
+    staff.validity = {valid: true}; await plan.onclick();
+    assert.equal(document.activeElement, staff);
+    assert.equal(progress.scrollOptions, undefined);
+    staff.value = "1"; staff.onchange(); await plan.onclick();
+    assert.match(content(progress), /訪問する患者を追加してください/);
+    assert.equal(document.activeElement, pick);
+    assert.equal(progress.scrollOptions?.block, "nearest", "the reason is not left behind the bar at the foot of a phone");
+    assert.equal(reads.length, 0);
     pick.value = "31"; pick.onchange();
     const confirm = () => button(result, "登録内容を確認");
     // Changed conditions let the reader ask again while the first plan is still being made.
@@ -677,7 +686,9 @@ async function checkVisitPlanOrder() {
     assert.equal(plan.disabled, false);
     assert.equal(plan.getAttribute("aria-disabled"), null);
     // #1575: the pressed button keeps the focus while the plan is made, and a second press asks nothing.
+    progress.scrollOptions = null;
     asked = plan.onclick(); await plan.onclick();
+    assert.equal(progress.scrollOptions?.block, "nearest", "the progress is in view while the plan is made");
     assert.equal(reads.length, 6);
     assert.equal(plan.disabled, false);
     assert.equal(plan.getAttribute("aria-disabled"), "true");
@@ -693,6 +704,11 @@ async function checkVisitPlanOrder() {
     reads[6].resolve(answer("13:00", "13:30")); await asked;
     assert.match(content(result), /13:00〜13:30/);
     assert.equal(document.activeElement, result);
+    message.scrollOptions = null;
+    submitted[0].onResult({visits: [{visit_id: 1}]});
+    assert.match(content(message), /訪問を1件登録しました/);
+    assert.equal(document.activeElement, message);
+    assert.equal(message.scrollOptions?.block, "nearest", "the finished registration is brought into view");
   } finally {
     run("trackEditor")(form, false); run("holdUrgentDraft(null)");
     Object.assign(sandbox, saved); restore(); document.activeElement = focused;

@@ -877,6 +877,55 @@ function checkVisitProgressLabels() {
     assert.deepEqual([...content(sandbox.roundCard(round)).match(words)], ["訪問中"], "a round's row shows only what was recorded");
   } finally {restore();}
 }
+// Closing a visit after its progress changed reads the day once and returns to the same row.
+async function checkDayAfterVisitRun() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, focused = document.activeElement;
+  const previous = {api: sandbox.api, visitVoiceBorrow: sandbox.visitVoiceBorrow}, date = "2026-06-16";
+  const page = () => document.getElementById("panel-view");
+  const visit = {visit_id: 5, patient_id: 3, patient_name: "合成 三", visit_date: date, kind: "core.other", status: "planned",
+    staff_id: 1, staff_name: "合成 一", start_time: "10:00", version: 1, created_at: 123, round_id: null};
+  const other = {...visit, visit_id: 6, patient_id: 4, patient_name: "合成 四", staff_id: 2, staff_name: "合成 二"};
+  const flow = {steps: [["prepare", "準備"]], initial: "prepare", stage: () => null, after: () => null, next: () => null,
+    shown() {}, depart: () => false, saving: () => false, sending: () => null, progressed: () => true};
+  let rows, reads;
+  const closeAfter = async answer => {
+    rows = [visit, other];
+    await run("showDay")(date);
+    const start = page().querySelector(".visit-run-start");
+    await start.onclick();
+    rows = answer; reads = 0;
+    await button(page().querySelector(".visit-run"), "閉じる").onclick();
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), 1, "the staff filter stays as the reader left it");
+    return document.activeElement;
+  };
+  try {
+    Object.assign(home, {enabled: true, routes: false, readOnly: false, actor: 1, scope: "all", mode: "visits", notice: null,
+      csrf: "synthetic", dayStaff: {actor: 1, key: 1}, modules: {sample: {visitRun: {open: async () => flow}}},
+      staff: [{staff_id: 1, name: "合成 一", active: true}, {staff_id: 2, name: "合成 二", active: true}],
+      meta: {modules: [{name: "sample"}], qualifications: {}, roles: {}, visit_kinds: {"core.other": "合成の訪問"}, event_kinds: {}}});
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.api = async kind => {
+      if (kind === "hc/schedule") {
+        reads++;
+        // Replacing the rows removes the focused button, and a browser then puts the focus on the page.
+        document.activeElement = document.body;
+        return {visits: rows, events: []};
+      }
+      if (kind === "hc/rounds" || kind === "hc/meetings-on") return {items: []};
+      return {days: Array.from({length: 7}, (_, i) => ({date: `2026-06-${16 + i}`, planned: 2, done: 0, cancelled: 0}))};
+    };
+    const row = await closeAfter([visit, other]);
+    assert.equal(row, page().querySelector(".day-planned-target"));
+    assert.equal(row.dataset.visitId, "5");
+    const note = content(await closeAfter([{...visit, version: 2}, other]));
+    assert.match(note, /閉じた訪問を現在の一覧で確認できません/);
+    assert.doesNotMatch(note, /変更した訪問/, "nothing on this visit was changed by closing it");
+  } finally {
+    Object.assign(sandbox, previous); Object.assign(home, before); document.activeElement = focused;
+  }
+}
 async function checkVisitCompletionPending() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc");
   const before = {...home}, original = {api: sandbox.api, visitReceipts: sandbox.visitReceipts, visitProposals: sandbox.visitProposals,
@@ -3731,6 +3780,7 @@ module.exports = [
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("visit completion pending with unchanged defaults", checkVisitCompletionPending),
+  collected("the day after a visit whose progress changed is closed", checkDayAfterVisitRun),
   collected("recorded visit progress labels", checkVisitProgressLabels),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("選択した訪問から記録を開始する", checkRecordFromSchedule)),

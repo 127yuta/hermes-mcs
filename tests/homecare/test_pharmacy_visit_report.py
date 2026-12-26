@@ -1069,6 +1069,7 @@ def test_a_choice_without_a_source_row_is_never_marked_as_uncompared(world):
     done = pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
                              today=TODAY)["document"]
     assert done["problems"] == ["selection_changed"]
+    assert "uncompared" not in json.loads(documents.row(world.db, document["document_id"])["binding_json"])
     assert world.save(document, chosen)["problems"] == ["selection_changed"]
     assert "resaved" not in world.save_event()
 

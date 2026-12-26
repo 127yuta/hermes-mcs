@@ -22,13 +22,14 @@ function officeCalendarCard(current, editable) {
     ...(add ? [add.area] : []), el("div", null, "output-period", previous, label, next), body],
   {wide: true, actions: add ? [add.button] : []});
 
-  async function load(target) {
+  async function load(target, written = false) {
     const seq = ++turn;
     const focused = document.activeElement;
     previous.disabled = target <= 1; next.disabled = target >= 9999;  // the years the server reads
     // The rows are replaced, a saved write has disabled its own button, and a button at the last year stops:
-    // a reader there continues at the card's heading.
-    if (body.contains(focused) || (box.isConnected && focused === document.body) ||
+    // a reader there continues at the card's heading. Safari leaves the focus on the page after any click, so that
+    // alone is no reason to move it.
+    if (body.contains(focused) || (written && box.isConnected && focused === document.body) ||
       [previous, next].some(node => node.disabled && node === focused)) {
       const heading = box.querySelector("h3");
       heading.tabIndex = -1; heading.focus({preventScroll: true});
@@ -60,7 +61,7 @@ function officeCalendarCard(current, editable) {
     const text = [longDay(entry.day), OFFICE_DAY_KINDS[entry.kind] || entry.kind, entry.name].filter(Boolean).join("　");
     const item = el("li", null, "", el("span", text));
     if (!editable) return item;
-    const actions = recordActions(`${text}の操作`, () => load(year));
+    const actions = recordActions(`${text}の操作`, () => load(year, true));
     const drop = el("button", "削除", "text-button", {type: "button", "aria-label": `削除　${text}`});
     drop.onclick = () => actions.submit({
       op: "office-calendar.remove", body: {day: entry.day, expected_version: entry.version},
@@ -75,7 +76,7 @@ function officeCalendarCard(current, editable) {
 
   function yearConfirmation() {
     const {confirmed, version, revision, entries} = data, shown = year;
-    const actions = recordActions(`${shown}年の登録の確認`, () => load(shown));
+    const actions = recordActions(`${shown}年の登録の確認`, () => load(shown, true));
     const name = confirmed ? "確認済みを取り消す" : "この年の登録を確認済みにする";
     const mark = el("button", name, confirmed ? "text-button" : "button", {type: "button"});
     mark.onclick = () => actions.submit({
@@ -108,7 +109,7 @@ function officeCalendarCard(current, editable) {
       form.querySelector('[name="name"]').maxLength = 40;
       form.focusEntry = () => form.querySelector('[name="day"]').focus();
       return form;
-    }, record => load(Number(record.day.slice(0, 4))));
+    }, record => load(Number(record.day.slice(0, 4)), true));
   }
 
   void load(year);

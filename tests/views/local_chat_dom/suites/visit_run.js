@@ -372,6 +372,7 @@ module.exports = [
   whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
   whenPharmacy(collected("visit progress, missing fields and protected writes", checkPharmacyRun)),
   whenPharmacy(collected("a lost answer is read back before anything is sent again", checkLostRunAnswer)),
+  whenPharmacy(collected("closing a visit reads the day's rows again only when its progress may have changed", checkRunRowsReadBack)),
   collected("the next visit of today for the same staff member", checkNextVisit),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
@@ -639,6 +640,103 @@ async function checkLostRunAnswer() {
       assert.equal(writes.length, 1);
     }
   } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
+}
+
+// The day's rows show the recorded progress, so closing a visit whose progress may have changed reads them again, once.
+async function checkRunRowsReadBack() {
+  const sample = require("../../../fixtures/visit_run_reply.json");
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const saved = Object.fromEntries(["api", "hcPost", "visitWork", "visitVoiceBorrow", "visitReceipts", "visitProposals"]
+    .map(key => [key, sandbox[key]]));
+  const host = document.createElement("div");
+  document.body.append(host);
+  let runs, reads, failure, release;
+  const rows = () => {
+    runs = {}; reads = []; failure = null;
+    const starts = [41, 42].map(id => {
+      const visit = {...sample.visit, visit_id: id};
+      runs[id] = {...sample, visit, episode: null, accompany: {...sample.accompany, state: "unknown"}};
+      const wrap = document.createElement("div");
+      wrap.className = "visit-wrap";
+      wrap.append(sandbox.visitRunButton({...visit, visit_date: "2026-12-23", staff_id: 1},
+        unchanged => {reads.push([id, unchanged]);}, {name: "合成 花子"}));
+      return wrap;
+    });
+    host.replaceChildren(...starts);
+    return starts.map(wrap => wrap.firstChild);
+  };
+  const depart = () => button(host, "出発を記録して次へ").onclick();
+  const close = () => button(host.querySelector(".visit-run"), "閉じる").onclick();
+  try {
+    Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
+      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun}}},
+      meta: {modules: [{name: "pharmacy"}], visit_kinds: {[sample.visit.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
+    sandbox.visitWork = () => null;
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.visitReceipts = sandbox.visitProposals = () => document.createElement("div");
+    sandbox.api = async (route, params) => runs[params.visit];
+    sandbox.hcPost = async (op, body) => {
+      if (failure === "hold") await new Promise(resolve => {release = resolve;});
+      else if (failure) throw Object.assign(new Error("合成の失敗"), {code: failure});
+      runs[body.visit] = {...runs[body.visit], episode: {...sample.episode, version: 1, phase: body.to}};
+      return {run: runs[body.visit]};
+    };
+    let [first] = rows(), second, pending;
+    await first.onclick(); await close();
+    assert.deepEqual(reads, [], "a visit that was only looked at changes no row");
+
+    [first, second] = rows();
+    await first.onclick(); await depart(); await second.onclick();
+    assert.deepEqual(reads, [], "a read now would remove the visit that is being opened");
+    assert.equal(host.querySelectorAll(".visit-run").length, 1);
+    assert.equal(host.querySelector(".visit-run").parentNode, second.parentNode);
+    await close();
+    assert.deepEqual(reads, [[42, true]], "the row left behind is read when the next visit closes");
+
+    [first] = rows(); failure = "hold";
+    await first.onclick(); pending = depart(); await close();
+    assert.deepEqual(reads, [], "a read before the reply can still return the old progress");
+    assert.equal(first.disabled, true);
+    assert.match(content(first), /保存結果を確認中/);
+    release(); await pending; await settle();
+    assert.deepEqual(reads, [[41, true]]);
+
+    [first] = rows(); failure = "hold";
+    const typing = document.createElement("input");
+    host.append(typing);
+    await first.onclick(); pending = depart(); await close();
+    sandbox.trackEditor(typing, true, "合成の入力");
+    release(); await pending; await settle();
+    assert.deepEqual(reads, [], "a late reply does not interrupt what is being typed elsewhere");
+    assert.equal(first.disabled, false);
+    assert.match(content(first), /訪問予定を読み直す/);
+    await first.onclick();
+    assert.deepEqual(reads, [[41, true]], "the row's button reads when asked");
+    sandbox.trackEditor(typing, false);
+
+    [first, second] = rows(); failure = "hold";
+    await first.onclick(); pending = depart(); await second.onclick();
+    release(); await pending; await settle();
+    assert.deepEqual(reads, [], "a late reply does not remove the visit opened in the meantime");
+    assert.match(content(first), /開いている訪問を閉じてから読み直す/);
+    await first.onclick();
+    assert.deepEqual(reads, [], "pressing the row left behind does not remove the open visit either");
+    assert.equal(host.querySelector(".visit-run").parentNode, second.parentNode);
+    await close();
+    assert.deepEqual(reads, [[42, true]]);
+    await first.onclick();
+    assert.deepEqual(reads, [[42, true], [41, true]], "the row can still be read by hand if that read failed");
+    assert.match(content(first), /訪問予定を読み直す/);
+
+    [first] = rows(); failure = "version_conflict";
+    await first.onclick(); await depart();
+    assert.match(content(host), /開き直して/);
+    await close();
+    assert.deepEqual(reads, [[41, true]], "another screen's record stopped this one, so the row may be old");
+  } finally {
+    discardRunEditors(host); host.remove();
+    Object.assign(hc, before); Object.assign(sandbox, saved);
+  }
 }
 
 async function checkPharmacyRun() {
