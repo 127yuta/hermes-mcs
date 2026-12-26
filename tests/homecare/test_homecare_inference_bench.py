@@ -1,6 +1,7 @@
 """合成資料の採点と、実機の承認記録を要求する境界をスタブで試す。"""
 import hashlib
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -87,6 +88,55 @@ def test_gate_rejects_runtime_import(tmp_path, monkeypatch):
     gate.MCS.mkdir()
     (gate.MCS / "runtime.py").write_text("import homecare_inference_bench")
     assert any("runtime.py" in error for error in gate.gate_no_eval_import())
+    (gate.MCS / "core").mkdir()
+    (gate.MCS / "core/scheduled_jobs.py").write_text("def job():\n    from homecare_inference_load import measure\n")
+    assert any("scheduled_jobs.py:2" in error for error in gate.gate_no_eval_import())
+
+
+def test_unregistered_or_unevaluated_purposes_never_become_ready(tmp_path, monkeypatch):
+    contract = bench.contract
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE homecare_settings(key, value_json)")
+    criteria = tmp_path / "criteria.json"
+    criteria.write_text("{}")
+    monkeypatch.setattr(contract, "CRITERIA", criteria)
+    monkeypatch.setattr(contract.local_llm, "resolve", lambda cfg: ("", "合成"))
+    registry = bench.homecare_catalog.registry(bench.homecare_catalog.AVAILABLE)
+    folder = tmp_path / "data/homecare_inference"
+    (folder / "receipts").mkdir(parents=True)
+
+    def state(code):
+        return contract.readiness(db, registry, code, {}, root=tmp_path)
+
+    def install(code, purpose):
+        """A perfect, receipted report: only the missing passing level can hold the purpose back."""
+        report = dict(purpose=code, destination="local", approval="owner_manual", cases=1, seconds=1,
+                      metrics=dict.fromkeys(contract.METRICS, 0), model=payload_hash("合成"),
+                      contract=purpose.digest(), corpus=payload_hash(1), criteria=payload_hash(None))
+        if code == "pharmacy.visit_conversation":
+            report.update(retention=1, review=0)
+        receipt = dict(report=payload_hash(report), reason=payload_hash("合成"), at=1)
+        for path, value in ((folder / (code + ".json"), report),
+                            (folder / "receipts" / (receipt["report"] + ".json"), receipt)):
+            path.write_text(json.dumps(value))
+            path.chmod(0o600)
+
+    assert registry.inferences
+    for code, purpose in registry.inferences.items():
+        assert state(code) == "off"
+        db.execute("INSERT INTO homecare_settings VALUES (?, 'true')", (purpose.setting,))
+        assert state(code) == "no_report"
+        install(code, purpose)
+        assert state(code) == "below_level"
+    for code in ("core.suggestion_extract", "pharmacy.document_reading"):
+        assert code not in registry.inferences
+        db.execute("INSERT INTO homecare_settings VALUES (?, 'true')", (code + ".enabled",))
+        install(code, purpose)
+        assert state(code) == "off"
+        with pytest.raises(ValueError):
+            bench.load(code)
+    db.close()
 
 
 def test_cloud_trial_reloads_only_a_pinned_case(monkeypatch):
