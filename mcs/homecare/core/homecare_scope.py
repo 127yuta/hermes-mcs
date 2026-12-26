@@ -53,15 +53,25 @@ def visit_filter(db, scope, *, actor, day=None):
     return None if scope == "all" else scope_patients(db, scope, actor=actor, today=day)
 
 
-def whole_rounds(rounds, scope, patients):
-    """The rounds the scope covers entirely. A round's operations act on every visit, so one that is
-    only partly inside is left out here and its visits stay in the day list one by one."""
+def rounds_in_scope(rounds, scope, patients):
+    """The rounds holding a visit of the scope, each with those visits only.
+
+    A round's operations act on every visit, so one that is not entirely the scope's is ``split``: it carries
+    no digest to operate with, and the day list shows its visits one by one."""
     kind, value = _parse(scope)
     if kind == "all":
         return rounds
     place = {"facility": "facility_id", "unit": "unit_id"}.get(kind)
-    return [row for row in rounds if all(visit["patient_id"] in patients for visit in row["visits"])
-            and (row[place] == value if place else row["visits"])]
+    shown = []
+    for row in rounds:
+        here = place is not None and row[place] == value
+        kept = [visit for visit in row["visits"] if visit["patient_id"] in patients]
+        if len(kept) == len(row["visits"]) and (here if place else kept):
+            shown.append(row)
+        elif kept:
+            shown.append({**row, "visits": kept, "suggested_kind": None, "visits_digest": None,
+                          "partial": True, "split": True})
+    return shown
 
 
 def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None, rooms=None, allowed=None):

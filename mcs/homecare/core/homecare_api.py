@@ -569,7 +569,7 @@ def _read_schedule_checks(db, params, ctx):
         raise records.InvalidFields(["start", "end"])
     if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
         raise ValueError("period_too_long")
-    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=_visit_patients(db, params, ctx))
+    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=_visit_patients(db, params, ctx)(None))
     result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_schedule.VisitRules(db).default.value)
     return {"check": result}
 
@@ -664,10 +664,17 @@ def _ledger_scope(params):
 
 
 def _visit_patients(db, params, ctx):
-    """A function from a visit day to the patients it may show: the launch scope and the selected scope as of that day."""
+    """A function from a visit day to the patients it may show: the launch scope and the selected scope as of that day.
+
+    A read over a period that is not split by day passes None for the scope as of today."""
     scope, actor = _ledger_scope(params)
     inside = links.in_scope_patient_ids(db, ctx.allowed)
-    return lambda day: links.compose_scope(inside, homecare_scope.visit_filter(db, scope, actor=actor, day=day))
+
+    def on(day):
+        if day is not None and not records.calendar_date(day):
+            raise ValueError("bad_request")
+        return links.compose_scope(inside, homecare_scope.visit_filter(db, scope, actor=actor, day=day))
+    return on
 
 
 def _read_days(db, params, ctx):
@@ -922,15 +929,15 @@ def _read_rounds(db, params, ctx):
     scope, actor = _ledger_scope(params)
     items = homecare_rounds.for_day(db, day, facility_id=None if facility in (None, "") else _id(facility),
                                     patients=links.in_scope_patient_ids(db, ctx.allowed))
-    return {"items": homecare_scope.whole_rounds(items, scope,
-                                                 homecare_scope.visit_filter(db, scope, actor=actor, day=day))}
+    return {"items": homecare_scope.rounds_in_scope(items, scope,
+                                                    homecare_scope.visit_filter(db, scope, actor=actor, day=day))}
 
 
 def _read_round_candidates(db, params, ctx):
     unit = params.get("unit")
     return homecare_rounds.candidate_review(db, params.get("date"), facility_id=_id(params.get("facility")),
                                              unit_id=None if unit in (None, "") else _id(unit),
-                                             patients=_visit_patients(db, params, ctx)(params.get("date")))
+                                             patients=_visit_patients(db, params, ctx)(params.get("date") or ""))
 
 
 def _read_visit_batches(db, params, ctx):

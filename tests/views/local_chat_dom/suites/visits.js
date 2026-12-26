@@ -2342,7 +2342,8 @@ async function checkDayFollowsServerScope(visit, scheduleApi) {
     sandbox.api = async (kind, params) => {
       asked[kind] = {...params};
       if (kind === "hc/schedule") return {visits: [member], events: []};
-      if (kind === "hc/rounds") return {items: []};
+      if (kind === "hc/rounds") return {items: [{round_id: 5, round_date: date, facility_id: 5, status: "planned",
+        visits: [member], partial: true, split: true, visits_digest: null}]};
       if (kind === "hc/meetings-on") return {items: [{meeting_id: 1, meeting_date: date, patient_id: 1, staff_ids: [1], start_time: "09:00"}]};
       return scheduleApi(kind, params);
     };

@@ -7,6 +7,7 @@
     "7日分の件数は、日ごとにその日の入居先で数えます。",
     "範囲外の患者の訪問・会議・巡回は、画面で隠すのではなくサーバーが返さないようにしました。起動時の閲覧範囲の制限は変わりません。",
     "一部の患者だけが範囲に入る巡回は、これまでどおり訪問ごとに表示します。",
+    "チャットの「訪問の順に開く」も、選んだ範囲の訪問と巡回だけをサーバーから受け取ります。",
     "巡回に追加する入居者の候補も、巡回日の入居先で絞り込みます。",
     "「自分の担当」で絞ったときは、これまでどおり現在の担当で判定します。患者情報を開けるかどうかも、これまでどおり今日の範囲で判定します。"
   ],
@@ -15,6 +16,7 @@
     "mcs/homecare/core/homecare_api.py",
     "mcs/homecare/core/homecare_outputs.py",
     "mcs/homecare/core/homecare_visits.py",
-    "mcs/views/local_chat/schedule.js"
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/chat.js"
   ]
 }

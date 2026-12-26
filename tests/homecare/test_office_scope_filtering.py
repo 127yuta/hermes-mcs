@@ -154,13 +154,43 @@ def test_rounds_meetings_and_candidates_follow_the_selected_scope_of_their_day(w
     both = {inside, outside}
     for scope in ("all", f"facility:{facility}", f"unit:{unit}"):
         assert shown(scope) == ([2], both, both)
-    # A round acts on all its visits, so a scope that holds only some of them never gets the round.
-    assert shown(f"person:{inside}") == ([], {inside}, {inside})
+    assert shown(f"person:{inside}") == ([1], {inside}, {inside})
+    # A round acts on all its visits, so a scope that holds only some of them gets nothing to operate it with.
+    split, = _read(db, "rounds", {"date": tomorrow, "scope": f"person:{inside}"}, None)["items"]
+    assert split["split"] and split["partial"] and split["visits_digest"] is None
+    whole, = _read(db, "rounds", {"date": tomorrow, "scope": f"facility:{facility}"}, None)["items"]
+    assert "split" not in whole and whole["visits_digest"]
     assert shown("home") == ([], set(), set())
     # The launch scope still hands back a partial round without its digest, for the residents it reaches.
     assert shown(f"facility:{facility}", {11}) == ([1], {inside}, {inside})
     partial, = _read(db, "rounds", {"date": tomorrow}, {11})["items"]
-    assert partial["partial"] and partial["visits_digest"] is None
+    assert partial["partial"] and partial["visits_digest"] is None and "split" not in partial
+
+
+@pytest.mark.parametrize("name,params", [("visits", {"date": "abc"}), ("schedule", {"date": "abc"}),
+                                         ("rounds", {"date": "abc"}), ("meetings-on", {"day": "abc"}),
+                                         ("round-candidates", {"date": "abc", "facility": "1"})])
+def test_an_invalid_day_is_refused_before_its_residents_are_read(world, monkeypatch, name, params):
+    db, *_ = world
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("residents were read for an invalid day")
+    monkeypatch.setattr(facilities, "residents", unexpected)
+    with pytest.raises(ValueError, match="bad_request"):
+        _read(db, name, {**params, "scope": "facility:1"}, None)
+
+
+def test_schedule_checks_accept_every_selected_scope(world):
+    """The checks cover a period, so their scope is as of today."""
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                     "visit_date": TODAY}, actor=actor)
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    facilities.start_residency(db, {"patient_id": inside, "facility_id": facility, "started_on": TODAY}, actor=actor)
+    for scope, count in (("all", 2), (f"facility:{facility}", 1), ("home", 1), (f"person:{inside}", 1)):
+        check = _read(db, "schedule-checks", {"start": TODAY, "end": TODAY, "scope": scope}, None)["check"]
+        assert check["undecidable"]["no_start_time"] == count, scope
 
 
 def _meeting(db, actor, pid):

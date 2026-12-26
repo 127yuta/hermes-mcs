@@ -1589,6 +1589,8 @@ function dayStaffControls(staff, selected, selectStaff, entriesBox) {
 }
 
 function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week} = {}) {
+  // Never present a batch action as applying only to the visible part of a round: a split one is listed visit by visit.
+  if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(round => !round.split)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const retry = () => changeScheduleDay(date);
