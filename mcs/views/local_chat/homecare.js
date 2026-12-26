@@ -36,6 +36,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
   auth_required: "この操作は常駐ログインが必要です",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
+  visit_not_planned: "この訪問は予定ではなくなっています。最新の予定を確認してください。",
   visit_warnings_changed: "注意事項が変わったため、保存していません。入力内容はそのままです。もう一度確認してください。",
   audio_not_allowed: "この訪問はいま録音できません。同意の記録と訪問の予定を確かめてください。手入力はこのまま使えます。",
   audio_out_of_order: "録音の途中で通信が途切れました。届いていない区間があります。",
@@ -178,14 +179,21 @@ function plannedVisitKinds() {
 }
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
-// The contact flag belongs to this appointment, never to the whole round or to the patient.
-function confirmedTimeLabel(visit) {
-  return visit.status === "planned" && visit.start_time && (visit.time_confirmed === 1 || visit.time_confirmed === true)
-    ? "時刻連絡済み" : "";
+// The contact belongs to this appointment, never to the whole round or to the patient. No record is not "not told".
+const VISIT_CONTACT = {none: ["連絡の記録なし", "muted"], in_progress: ["連絡中（未確定）", "warn"], changed: ["連絡後に変更あり", "warn"],
+  confirmed: ["連絡済み", "info"], not_required: ["連絡不要", "muted"]};
+function visitContactState(visit) {
+  if (visit.status !== "planned") return null;
+  const marked = visit.start_time && (visit.time_confirmed === 1 || visit.time_confirmed === true);
+  const state = visit.kind?.includes(".task.") ? "" : visit.contact?.state;
+  // A place that reads no contacts, and a kind that needs none, still shows the staff's own mark.
+  if (!Object.hasOwn(VISIT_CONTACT, state || "") || state === "not_required" && marked) return marked ? ["時刻連絡済み", "info"] : null;
+  return state === "confirmed" && !visit.contact.recorded ? ["連絡済み（記録なし）", "info"] : VISIT_CONTACT[state];
 }
+const confirmedTimeLabel = visit => visitContactState(visit)?.[0] || "";
 function appendConfirmedTime(container, visit) {
-  const label = confirmedTimeLabel(visit);
-  if (label) container.append(chip(label, "info"));
+  const state = visitContactState(visit);
+  if (state) container.append(chip(...state));
 }
 const WEEKDAYS = "日月火水木金土";
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
@@ -323,7 +331,8 @@ function recordActions(label, reload, refreshScope = null) {
         });
         if (asked.reason && refused.reason) asked.reason = {...asked.reason, value: refused.reason};
       }
-      const choice = await reviewAction(asked);
+      // A tap that can be taken back, such as a call without an answer, is saved without a second question.
+      const choice = review === null || await reviewAction(asked);
       if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}

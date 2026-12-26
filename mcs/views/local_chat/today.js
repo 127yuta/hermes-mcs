@@ -1176,6 +1176,7 @@ function todayBoard(screenSignal, reread, origin) {
     const chips = [], controls = [];
     if (visit.status === "done") chips.push(visitChip(visit));
     appendVisitProgress({append: node => chips.push(node)}, visit, true);
+    appendConfirmedTime({append: node => chips.push(node)}, visit);
     const step = visit.status === "planned" && visit.progress && BOARD_STEPS[visit.progress.phase];
     if (visit.status === "planned" && visit.progress === null) {
       // Starting creates the record of the visit's progress, with the cautions the schedule shows beside it.
@@ -1317,6 +1318,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
     host.prepend(visits.line, board.box);
+    if (contactsEnabled()) host.prepend(visitContactPanel(signal, header.read, visits.reread));
   }
   host.prepend(staleBand());
   hcMain(host);

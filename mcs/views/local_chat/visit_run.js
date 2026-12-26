@@ -274,6 +274,23 @@ function visitRunNext(done, current) {
   return box;
 }
 
+// Before completing: a contact that is not settled is recorded now, or the reason for going on is kept. Neither is a stop.
+function visitRunContact(row, active) {
+  const reasons = hc.meta.contact_skip_reasons;
+  if (!row.contact?.ask_before_done || !reasons) return null;
+  const reason = field(["contact_skip", "このまま実施する理由（必須）", "select", {"": "選択してください", ...reasons}], null, "run");
+  const box = el("div", null, "", el("p", "訪問前の連絡の確定が記録されていません。", "state-note"));
+  const add = visitContactAdder({visit: row}, {fixed: true, current: active, onSaved: saved => {
+    Object.assign(row, {version: saved.version, time_confirmed: saved.time_confirmed, contact: saved.contact});
+    if (saved.contact.ask_before_done) {add.close(); add.button.focus(); return;}
+    reason.remove();
+    box.replaceChildren(el("p", "訪問前の連絡を記録しました。", "hc-quiet", {role: "status", tabIndex: -1}));
+    box.firstElementChild.focus();
+  }});
+  if (add) box.append(add.button, add.area);
+  return {box, reason};
+}
+
 function visitRunCompletion(row, root, reload, flow, active, finished, setCompleting) {
   if (!canChange("core.visit", row.status, "done")) return el("p", "現在の訪問の状態からは、実施として記録できません。", "state-note");
   const title = "実施として記録";
@@ -285,13 +302,14 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
   const staff = field(staffSpec, row.staff_id, "run");
   const times = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, null, "run")));
   const submit = el("button", title, "button button-primary", {type: "submit"});
-  actions.controls.append(staff, times, submit);
+  const contact = visitRunContact(row, active);
+  actions.controls.append(staff, times, ...(contact ? [contact.reason] : []), submit);
   flow?.bindFinish(submit);
   form.append(issues.summary, actions.box);
   const allowed = () => canChangeDoneVisit(row.kind);
   const unavailable = canConfirmClinical() ? "実施の記録には、この訪問の種類に必要な資格が要ります。" :
     "この訪問を実施として記録するには、必要な資格を持つ職員が常駐モードでログインしてください。";
-  const area = el("div", null, "", restrictToActor(form, allowed),
+  const area = el("div", null, "", contact?.box, restrictToActor(form, allowed),
     restrictToActor(el("p", unavailable, "state-note"), () => !allowed()));
   const reset = guardForm(form, title, dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : "";
@@ -310,6 +328,8 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     const problems = [];
     if (!person || needed?.length && !person.qualifications?.some(code => needed.includes(code)))
       problems.push({input: input("staff_id"), text: person ? "この訪問に必要な資格を持つ職員を選んでください。" : "実施した職員を選んでください。"});
+    const skip = contact?.reason.isConnected ? input("contact_skip").value : "";
+    if (contact?.reason.isConnected && !skip) problems.push({input: input("contact_skip"), text: "連絡を記録するか、このまま実施する理由を選んでください。"});
     for (const key of visitActualProblems(actual, form))
       problems.push({input: input(key), text: visitActualIssue(key, actual, input(key))});
     if (issues.show(problems)) return;
@@ -330,7 +350,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
           sent = true;
           trackEditor(form, true, title);
           setCompleting(true);
-          return finish?.body || {id: row.visit_id, expected_version: version, values};
+          return {...(finish?.body || {id: row.visit_id, expected_version: version, values}), ...(skip ? {contact_skip: skip} : {})};
         },
         review: {title: "訪問を実施として記録しますか？", accept: title, controls: notice ? [notice] : [],
           fields: [["患者", `${row.patient_name || ""}（患者ID ${row.patient_id}）`], ["訪問", visitWhen(row)],

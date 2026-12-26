@@ -13,6 +13,7 @@ const SETTING_ENUM_LABELS = {
 function formatSettingValue(value, meta = null) {
   if (value == null || value === "") return "未設定";
   if (typeof value === "boolean") return value ? "有効" : "無効";
+  if (meta?.format === "visit_kinds") return value.split(",").map(kindLabel).join("・");
   if (meta?.type === "enum" && Object.hasOwn(SETTING_ENUM_LABELS, value)) return SETTING_ENUM_LABELS[value];
   return String(value);
 }
@@ -45,6 +46,11 @@ function settingControl(key, meta, disabled) {
     else if (meta.nullable) attrs.placeholder = "未設定";
     else attrs.required = true;
     control = el("input", null, "", attrs);
+  } else if (meta.format === "visit_kinds") {
+    const held = (meta.value || "").split(","), kinds = plannedVisitKinds();
+    control = el("fieldset", null, "hc-field hc-checks", {id, name: key, disabled, "aria-label": meta.label},
+      Object.entries(kinds).map(([kind, label]) => el("label", null, "",
+        el("input", null, "", {type: "checkbox", value: kind, checked: held.includes(kind)}), el("span", label))));
   } else if (meta.format === "date") {
     control = el("input", null, "", {id, name: key, type: "date", value: meta.value || "", disabled});
   } else if (meta.multiline) {
@@ -59,6 +65,10 @@ function settingControl(key, meta, disabled) {
 function readSettingControl(control, meta) {
   if (control.validity?.badInput) return {ok: false, message: meta.format === "date" ? "日付を最後まで入力してください。" : "数値を最後まで入力してください。"};
   if (meta.invalid && control.value === "") return {ok: true, unchanged: true};
+  if (meta.format === "visit_kinds") {
+    const chosen = [...control.querySelectorAll("input")].filter(box => box.checked).map(box => box.value).join(",");
+    return meta.invalid && !chosen ? {ok: true, unchanged: true} : {ok: true, value: chosen};
+  }
   if (meta.type === "bool") return {ok: true, value: meta.invalid ? control.value === "true" : Boolean(control.checked)};
   if (meta.type === "int" || meta.type === "number") {
     const raw = control.value.trim();
@@ -334,6 +344,9 @@ async function showOfficeSettings(savedKey = null) {
       if (unset) unset.checked = false;
       if (meta.invalid) control.value = "";
       else if (meta.type === "bool") control.checked = Boolean(meta.value);
+      else if (meta.format === "visit_kinds") {
+        for (const box of control.querySelectorAll("input")) box.checked = (meta.value || "").split(",").includes(box.value);
+      }
       else control.value = meta.value == null ? "" : String(meta.value);
       control.setCustomValidity?.("");
     }

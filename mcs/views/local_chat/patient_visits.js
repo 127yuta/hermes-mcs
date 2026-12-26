@@ -619,6 +619,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           editor.prepend(el("div", null, "schedule-buttons",
             visitQuickTaskButton({...visit, patient_id: patient.patient_id, patient_name: patient.name})));
         }
+        const contact = visitContactAdder({visit: {...visit, patient_name: patient.name}}, {current, saved: () => reload()});
+        if (contact) editor.prepend(contact.button, contact.area);
         const run = visitRunButton(visit, () => reload(), patient);
         if (run) editor.prepend(run);
         const visitFlow = visitWork()?.visitFlow;

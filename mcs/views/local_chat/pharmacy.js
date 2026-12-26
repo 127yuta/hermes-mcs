@@ -12,7 +12,6 @@ Object.assign(HC_ERRORS, {
   not_confirmed: "まだ確定していません。最新の記録を確認してください。",
   already_ended: "この期間はすでに終わっています。",
   bad_transition: "いまの状態からは記録できません。最新の状態を確認してください。",
-  visit_not_planned: "この訪問は予定ではなくなっています。最新の予定を確認してください。",
   episode_closed: "この訪問の進みは終わっています。最新の記録を確認してください。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",

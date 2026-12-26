@@ -2,6 +2,7 @@
 // 連絡の記録と文面（#655）。相手・用件・結果の符号と名前はサーバーが返す。記録と文面は事業所の中に残るだけで、どこへも送らない。
 const CONTACT_KINDS = {patient: "本人", keyperson: "キーパーソン", facility: "施設", organization: "関係機関"};
 const contactsEnabled = () => Boolean(hc.enabled && hc.meta?.contact_purposes);
+const contactPerson = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
 const contactKey = recipient => `${recipient.kind}:${recipient.id}`;
 const contactWhen = row => `${dayLabel(row.contacted_at.slice(0, 10))} ${row.contacted_at.slice(11)}`;
 const contactDue = row => row.due_date && [dayLabel(row.due_date), row.due_time].filter(Boolean).join(" ");
@@ -153,23 +154,18 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
   return form;
 }
 
-// Reads the patient's contacts when it opens, so the numbers and the last record are the current ones.
-function contactAdder(label, patient, {threadId = null, notice = null, current, saved}) {
+// Reads when it opens, so the numbers and the last record are the current ones. ``build(reload)`` reads and makes the form.
+function contactReader(label, build, {current, saved}) {
   const add = adder(label, () => {
     const area = el("div");
     const load = async () => {
       area.replaceChildren(el("p", "連絡先を読み込んでいます…", "hc-quiet", {role: "status"}));
       try {
-        const data = await readContacts(patient.patient_id);
+        const form = await build(async () => {add.close(); add.button.focus({preventScroll: true}); await saved();});
         if (!area.isConnected || !current()) return;
-        // The matter already begun for this notice goes on, instead of a second one beside it.
-        const thread = data.items.find(item => item.last_id && (threadId ? item.thread_id === threadId :
-          notice && item.open && item.rows[0].notice_key === notice.notice_id)) || null;
-        const form = contactForm(patient, data, {thread, notice, current,
-          reload: async () => {add.close(); add.button.focus({preventScroll: true}); await saved();}});
         area.replaceChildren(form);
         // Reading again takes the pressed button away, and focus falls back to the page.
-        if ([add.button, document.body].includes(document.activeElement)) form.querySelector("select").focus();
+        if ([add.button, document.body].includes(document.activeElement)) form.querySelector("select")?.focus();
       } catch (error) {
         if (area.isConnected) area.replaceChildren(readProblem("連絡先を読み込めませんでした。", error, load));
       }
@@ -180,15 +176,196 @@ function contactAdder(label, patient, {threadId = null, notice = null, current, 
   return add;
 }
 
+function contactAdder(label, patient, {threadId = null, notice = null, current, saved}) {
+  return contactReader(label, async reload => {
+    const data = await readContacts(patient.patient_id);
+    // The matter already begun for this notice goes on, instead of a second one beside it.
+    const thread = data.items.find(item => item.last_id && (threadId ? item.thread_id === threadId :
+      notice && item.open && item.rows[0].notice_key === notice.notice_id)) || null;
+    return contactForm(patient, data, {thread, notice, current, reload});
+  }, {current, saved});
+}
+
+// ---- 訪問前の連絡（#1205） ----
+
+// How a date is moved is the schedule's: it lends its preview and its questions here when it loads.
+const visitContactPlan = {};
+const VISIT_CONTACT_OPEN = ["absent", "voicemail", "callback"];
+
+function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, reload, current}) {
+  const people = round ? data.recipients.filter(row => row.kind === "facility") : data.recipients;
+  if (!people.length) return el("p", "施設の窓口の登録がありません。施設の画面で登録してください。", "hc-quiet");
+  const {choices} = data, planned = round ? round.visits.filter(row => row.status === "planned") : [visit];
+  const patientId = planned[0].patient_id, earlier = visit ? visitContactRows(visit, data) : [];
+  const last = earlier.find(row => !row.reversed);
+  const usual = people.find(row => last && row.kind === last.recipient_kind && row.id === last.recipient_id) ||
+    people.find(row => visit?.round_id && row.kind === "facility") || people.find(row => row.urgent) || people[0];
+  const spec = [["recipient", "相手（必須）", "select", contactChoices(people)], ["channel", "手段", "select", choices.channels],
+    ["contacted_at", "連絡した日時（必須）", "datetime-local"]];
+  const more = [["direction", "向き", "select", {out: choices.directions.out, in: choices.directions.in}],
+    ["next_staff_id", "次の担当", "staff"], ["due_date", "期限の日", "date"], ["due_time", "期限の時刻", "time"],
+    ["memo", "メモ（200文字まで）", "textarea"]];
+  const moving = [["visit_date", "変更後の日付（必須）", "date"], ["start_time", "変更後の時刻", "time"]];
+  const label = "訪問前の連絡を記録", actions = recordActions(label, reload), form = el("form", null, "contact-form visit-contact-form");
+  const fields = (items, start) => el("div", null, "work-fields", items.map(item => field(item, start[item[0]], "visit-contact")));
+  const grid = fields(spec, {recipient: contactKey(usual), channel: last?.channel || "phone", contacted_at: siteDateTime()});
+  const others = fields(more, {direction: "out", next_staff_id: last?.next_staff_id, due_date: last?.due_date, due_time: last?.due_time});
+  const input = name => form.querySelector(`[name="${name}"]`);
+  const phone = el("div"), decide = el("div", null, "schedule-buttons", {role: "group", "aria-label": "日時の扱い", hidden: true});
+  const move = el("div", null, "work-fields", {hidden: true});
+  const showPhone = () => {
+    const person = people.find(row => contactKey(row) === input("recipient").value);
+    phone.replaceChildren(withPhone(person.name, person.phone), ...(person.hours ? [el("p", person.hours, "hc-quiet")] : []));
+  };
+  const send = (result, decision = "") => {
+    const {recipient, ...values} = {...formValues(grid, spec), ...formValues(others, more), result, decision,
+      ...(decision === "changed" ? formValues(move, moving) : {})};
+    const person = people.find(row => contactKey(row) === recipient), open = choices.open_results.includes(result);
+    const problem = !values.contacted_at ? ["contacted_at", "連絡した日時を入力してください。"] :
+      values.contacted_at > siteDateTime() ? ["contacted_at", "連絡した日時に先の日時は使えません。"] :
+        open && values.due_time && !values.due_date ? ["due_date", "期限の日を入力してください。"] :
+          decision === "changed" && !values.visit_date ? ["visit_date", "変更後の日付を入力してください。"] :
+            decision === "changed" && values.visit_date === visit.visit_date && values.start_time === (visit.start_time || "") ?
+              ["visit_date", "日付か時刻を変更してください。"] : null;
+    if (problem) {
+      actions.message.textContent = problem[1];
+      const target = input(problem[0]);
+      if (target.closest("details")) target.closest("details").open = true;
+      return target.focus();
+    }
+    if (!open) Object.assign(values, {next_staff_id: null, due_date: "", due_time: ""});
+    Object.assign(values, {recipient_kind: person.kind, recipient_id: person.id});
+    const request = {op: "visit-contact.record", review: null, saved: "訪問前の連絡を記録しました。", clearDraft: reset,
+      body: round ? {round: round.round_id, expected_version: round.version, expected_digest: round.visits_digest, values} :
+        {visit: visit.visit_id, expected_version: visit.version, values},
+      isStale: error => error.code === "visit_not_planned",
+      verify: ({record}) => record?.visits?.length === planned.length && record.visits.every(row => row.contact?.recorded &&
+        planned.some(item => item.visit_id === row.visit_id)),
+      ...(onSaved ? {onResult: ({record}) => {reset(); return onSaved(record.visits[0]);}} : {})};
+    const about = visit && [["患者", contactPerson(visit)], ["訪問", visitWhen(visit)]];
+    const asked = decision === "declined" ? {...request, review: {title: "この訪問を見送りますか", fields: about,
+      description: "訪問の予定は中止になります。", accept: "見送りを記録"}} : decision === "changed" ? async () => {
+      const next = {visit_date: values.visit_date, start_time: values.start_time || null, staff_id: visit.staff_id};
+      const plan = await visitContactPlan.preview(visit, patientId, next);
+      return {...request, body: {...request.body, ...visitContactPlan.tokens(plan, true), expected_leaves_round: plan.leaves_round},
+        review: {title: "この日時に変更しますか", fields: [about[0], ["変更前", visitWhen(visit)], ["変更後", visitWhen(next)]],
+          controls: visitContactPlan.checks(plan, false), accept: "変更と連絡を記録"}};
+    } : request;
+    return actions.submit(asked, {guard: contactGuard(patientId, current)});
+  };
+  const press = (text, onclick, kind = "button") => el("button", text, kind, {type: "button", onclick});
+  const reached = press("連絡がついた", () => {
+    decide.hidden = false;
+    reached.setAttribute("aria-expanded", "true");
+    decide.querySelector("button").focus();
+  }, "button button-primary");
+  reached.setAttribute("aria-expanded", "false");
+  const results = el("div", null, "schedule-buttons", {role: "group", "aria-label": "連絡の結果"}, reached,
+    VISIT_CONTACT_OPEN.map(code => press(choices.results[code], () => send(code))));
+  decide.append(press("この日時で確定", () => send("reached", "confirmed"), "button button-primary"));
+  // A round moves or is dropped as a whole on its own card; one resident's date is settled on that visit.
+  if (visit && !fixed) {
+    move.append(...moving.map(item => field(item, visit[item[0]], "visit-contact")),
+      press("変更後の予定を確認", () => send("reached", "changed")));
+    decide.append(press("日時を変更", () => {move.hidden = false; input("visit_date").focus();}));
+    if (canChange("core.visit", "planned", "cancelled")) decide.append(press("見送る", () => send("reached", "declined")));
+  }
+  decide.append(press("未定のまま", () => send("reached", "undecided")));
+  actions.controls.append(el("p", round ? `予定中の${planned.length}人全員に、同じ連絡を記録します。日時の変更は訪問ごとに記録してください。` :
+    `${visitWhen(visit)}の訪問`), grid, phone, el("details", null, "hc-expand", el("summary", "向き・次の担当・期限・メモ"), others),
+    results, decide, move, ...(earlier.length ? [contactHistory(earlier)] : []));
+  form.append(actions.box);
+  others.querySelector('[name="memo"]').maxLength = 200;
+  const reset = guardForm(form, label);
+  input("recipient").addEventListener("change", showPhone);
+  showPhone(); reset();
+  form.onsubmit = event => event.preventDefault();
+  return form;
+}
+
+// This visit's records, the newest first.
+const visitContactRows = (visit, data) => data.items.flatMap(item => item.rows)
+  .filter(row => row.about && row.visit_id === visit.visit_id).sort((a, b) => b.contact_id - a.contact_id);
+
+// One planned visit, or every planned visit of a round. ``fixed`` keeps the date, for a visit already under way.
+// Null when there is nothing to record or to show.
+function visitContactAdder({visit = null, round = null}, {label = "連絡を記録", fixed = false, onSaved = null, current, saved = () => {}}) {
+  const target = visit || round.visits.find(row => row.status === "planned");
+  if (!contactsEnabled() || !target || target.kind?.includes(".task.")) return null;
+  const writable = target.status === "planned" && canWriteNonclinical();
+  if (!writable && !target.contact?.recorded) return null;
+  const add = contactReader(writable ? label : "連絡の記録を見る", async reload => {
+    const [data, read] = await Promise.all([readContacts(target.patient_id),
+      visit && api("hc/visits", {patient: visit.patient_id, visit: visit.visit_id})]);
+    const row = visit && read?.items?.find(item => item.visit_id === visit.visit_id);
+    if (visit && !row || fixed && row.version !== visit.version) throw new Error(HC_ERRORS.version_conflict);
+    if (writable && (round || row.status === "planned")) {
+      return visitContactForm({visit: row && {...row, patient_name: visit.patient_name}, round}, data, {fixed, onSaved, reload, current});
+    }
+    const rows = visitContactRows(row, data);
+    return el("div", null, "", writable ? el("p", HC_ERRORS.visit_not_planned, "state-note") : null,
+      rows.length ? contactHistory(rows, true) : el("p", "連絡の記録はありません。", "hc-quiet"));
+  }, {current, saved});
+  add.button.setAttribute("aria-label", `${add.button.textContent}　${round ? "巡回の全員" : contactPerson(visit)}`);
+  return add;
+}
+
+// 「今日」: today's and tomorrow's visits whose contact is not settled, one line for a round. Hidden while there is none.
+function visitContactPanel(screenSignal, read, changed) {
+  const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
+  const entry = rows => {
+    const [visit] = rows, round = rows.length > 1, when = `${dayLabel(visit.visit_date)} ${visit.start_time || "時刻未定"}`;
+    const name = round ? `${visit.facility_name}　巡回 ${rows.length}人` : contactPerson(visit);
+    const states = new Map(rows.map(row => visitContactState({...row, status: "planned"})).filter(Boolean).map(state => [state[0], state]));
+    const open = el("button", name, "text-button notice-patient", {type: "button", onclick: () => round ?
+      setScreen("visits", {date: visit.visit_date}) : scopeAllowsPatient(visit.patient_id) && openPatient(visit.patient_id,
+        {back: {screen: "today"}, tab: "visits", section: {visit: visit.visit_id, date: visit.visit_date}})});
+    const line = el("li", null, "notice-row", el("div", null, "notice-info",
+      el("div", null, "notice-title", [...states.values()].map(state => chip(...state)), open),
+      el("p", `${when}　${kindLabel(visit.kind)}　担当 ${visit.staff_name || "未定"}`),
+      visit.contact.contacted_at && !round ? el("p", `前回　${visit.contact.result_label}　${contactWhen(visit.contact)}　${visit.contact.recipient_name}`, "hc-quiet") : null));
+    const add = round ? null : visitContactAdder({visit: {...visit, status: "planned"}}, {current: () => line.isConnected,
+      saved: () => Promise.all([load(), changed()])});
+    if (add) line.append(el("div", null, "notice-actions", add.button), add.area);
+    Object.assign(line, {threadId: visit.visit_id, resume: add?.button || open});
+    return line;
+  };
+  async function load() {
+    const {signal, current} = reads.begin();
+    try {
+      const data = await read("hc/visit-contacts", {}, {signal});
+      if (!current()) return;
+      if (!Array.isArray(data?.items)) throw new Error("訪問前の連絡を確認できませんでした。");
+      const groups = new Map();
+      for (const row of scopedRows(data.items, "patient")) {
+        const key = row.round_id ? `round:${row.round_id}` : row.visit_id;
+        groups.set(key, [...groups.get(key) || [], row]);
+      }
+      const heading = el("h3", `今日・明日の連絡が未確定の訪問 ${[...groups.values()].flat().length}件`, "", {tabIndex: -1});
+      redrawContacts(box, ".notice-row", [el("div", null, "card-head", heading),
+        el("ul", null, "hc-notice-list", [...groups.values()].map(entry))], () => groups.size ? heading : $("patient-name"));
+      box.hidden = !groups.size;
+    } catch (error) {
+      if (!current()) return;
+      redrawContacts(box, ".notice-row", [readProblem("訪問前の連絡を読み込めませんでした。", error, load)], () => box.querySelector("button"));
+      box.hidden = false;
+    }
+  }
+  void load();
+  return box;
+}
+
 // 「連絡する」 on a ledger notice. Recording a contact leaves the notice as it is.
 function noticeContact(line, info, actions, row, patient) {
   const ended = row.ended_contact;
   if (ended) info.append(el("p", `前の連絡は、返事の記録がないまま終わっています（${ended.result_label}　${contactWhen(ended)}　${ended.recipient_name}）`, "hc-quiet"));
   if (!contactsEnabled() || !canWriteNonclinical() || !row.patient_id) return;
-  const add = contactAdder("連絡する", {patient_id: row.patient_id, name: row.patient}, {notice: row,
-    current: () => line.isConnected, saved: () => hc.page?.querySelector(".contact-followups")?.reread()});
+  const place = {current: () => line.isConnected, saved: () => hc.page?.querySelector(".contact-replies")?.reread()};
+  const add = row.rule === "core.visit_contact" ?
+    visitContactAdder({visit: {visit_id: row.visit_id, patient_id: row.patient_id, patient_name: row.patient, status: "planned"}}, {label: "連絡を記録", ...place}) :
+    contactAdder("連絡する", {patient_id: row.patient_id, name: row.patient}, {notice: row, ...place});
   add.button.classList.add("notice-action");
-  add.button.setAttribute("aria-label", `連絡する　${patient}`);
+  add.button.setAttribute("aria-label", `${add.button.textContent}　${patient}`);
   actions.append(add.button);
   line.append(add.area);
 }
@@ -203,18 +380,24 @@ function redrawContacts(box, lines, nodes, fallback) {
 
 // 「今日」: the matters without a recorded reply. The card is hidden while there is none.
 function contactFollowups(screenSignal, read = api) {
-  const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
+  const box = el("section", null, "card contact-followups contact-replies", {hidden: true}), reads = panelReads(screenSignal);
   const entry = row => {
     const patient = {patient_id: row.patient_id, name: row.patient}, name = ledgerIdentity(row.patient, row.patient_id);
     const open = el("button", name, "text-button notice-patient", {type: "button",
       onclick: () => scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today"}})});
     const line = el("li", null, "notice-row", el("div", null, "notice-info",
       el("div", null, "notice-title", row.overdue ? chip("期限超過", "warn") : null, open),
-      el("p", `${row.purpose_label}　${row.recipient_name}`),
+      el("p", `${row.purpose_label}　${row.recipient_name}${row.others ? `　ほか${row.others}人の訪問` : ""}`),
       el("p", `返事の記録がありません（${row.result_label}　${contactWhen(row)}）`),
       el("p", [row.next_staff_name && `担当　${row.next_staff_name}`, row.due_date && `期限　${contactDue(row)}`].filter(Boolean).join("　"), "hc-quiet")));
-    if (canWriteNonclinical()) {
-      const add = contactAdder("続きを記録", patient, {threadId: row.thread_id, current: () => line.isConnected, saved: load});
+    if (row.others) {
+      const day = el("button", "訪問予定を開く", "button", {type: "button", onclick: () => setScreen("visits", {date: row.visit_date})});
+      line.append(el("div", null, "notice-actions", day));
+      Object.assign(line, {threadId: row.thread_id, resume: day});
+    } else if (canWriteNonclinical()) {
+      const place = {current: () => line.isConnected, saved: load};
+      const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", ...place}) :
+        contactAdder("続きを記録", patient, {threadId: row.thread_id, ...place});
       add.button.setAttribute("aria-label", `続きを記録　${name}`);
       line.append(el("div", null, "notice-actions", add.button), add.area);
       Object.assign(line, {threadId: row.thread_id, resume: add.button});
@@ -245,6 +428,17 @@ function contactFollowups(screenSignal, read = api) {
   return box;
 }
 
+const contactMatter = row => row.about ? `${row.purpose_label}　${dayLabel(row.about.visit_date)} ${row.about.start_time || "時刻未定"}の訪問` : row.purpose_label;
+function contactHistory(rows, open = false) {
+  const list = el("ul", null, "staff-assignments-list");
+  for (const row of rows) {
+    list.append(el("li", null, "", el("span", [contactWhen(row), row.direction_label, row.channel_label, row.recipient_name, row.result_label,
+      row.decision_label, row.about && `訪問　${dayLabel(row.about.visit_date)} ${row.about.start_time || "時刻未定"}`, row.memo,
+      `記録　${row.actor_name}`, row.reversed && `取消し（${row.reversed.reason}）`].filter(Boolean).join("　"))));
+  }
+  return el("details", null, "hc-expand", {open}, el("summary", `履歴（${rows.length}件）`), list);
+}
+
 // The patient's page: every matter with its records, the ones without a reply first.
 function patientContactsCard(patient, sheetCurrent) {
   const id = patient.patient_id, body = el("div"), current = () => sheetCurrent() && hc.patient === id;
@@ -269,29 +463,25 @@ function patientContactsCard(patient, sheetCurrent) {
     if (data.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
     redrawContacts(body, ".ledger-entry", nodes, () => body.querySelector("button"));
   }
-  function history(rows) {
-    const list = el("ul", null, "staff-assignments-list");
-    for (const row of rows) {
-      list.append(el("li", null, "", el("span", [contactWhen(row), row.direction_label, row.channel_label, row.recipient_name, row.result_label,
-        row.decision_label, row.memo, `記録　${row.actor_name}`, row.reversed && `取消し（${row.reversed.reason}）`].filter(Boolean).join("　"))));
-    }
-    return el("details", null, "hc-expand", el("summary", `履歴（${rows.length}件）`), list);
-  }
   function entry(item) {
     const last = item.rows.find(row => row.contact_id === item.last_id), shown = last || item.rows[0];
-    const node = el("article", null, "ledger-entry", el("h4", null, "", el("span", shown.purpose_label),
+    const node = el("article", null, "ledger-entry", el("h4", null, "", el("span", contactMatter(shown)),
       item.open ? chip("返事の記録なし", "warn") : null, last ? null : chip("取消し")));
     if (last) {
       node.append(kv([["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`], ["決まったこと", last.decision_label],
         ["次の担当", last.next_staff_name], ["期限", contactDue(last)], ["メモ", last.memo]]));
       if (item.settled) node.append(el("p", "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
+      if (item.visit_over) node.append(el("p", "訪問の予定が終わりました。", "hc-quiet"));
       if (canWriteNonclinical()) {
-        const add = contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
+        const add = item.of_visit && !item.visit_over ?
+          visitContactAdder({visit: {visit_id: last.visit_id, patient_id: id, patient_name: patient.name, status: "planned"}}, {label: "続きを記録", current, saved: load}) :
+          contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
         // The pressed button is off while it saves, so focus waits on the result until the matter is drawn again.
         const actions = recordActions(`${shown.purpose_label}の操作`, () => {actions.message.focus({preventScroll: true}); return load();});
         actions.controls.append(add.button, el("button", "最後の記録を取り消す", "text-button", {type: "button", onclick: () => actions.submit({
           op: "contact.reverse", body: reason => ({id: last.contact_id, reason}),
-          review: {title: "最後の記録を取り消しますか", accept: "取り消す", reason: {label: "理由（必須・200文字まで）", limit: 200},
+          review: {title: "最後の記録を取り消しますか", accept: "取り消す", ...(last.about ? {description:
+            `${last.about.call_size > 1 ? `同じ連絡の${last.about.call_size}人分をまとめて取り消します。` : ""}連絡済みの印も直します。動かした日時や中止した予定は元に戻りません。`} : {}), reason: {label: "理由（必須・200文字まで）", limit: 200},
             fields: [patientRef(patient), ["用件", last.purpose_label], ["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`]]},
           verify: ({record}) => record?.reverses_id === last.contact_id && record.patient_id === id,
           saved: "記録を取り消しました。"}, {guard: contactGuard(id, current)})}));
@@ -299,7 +489,7 @@ function patientContactsCard(patient, sheetCurrent) {
         Object.assign(node, {threadId: item.thread_id, resume: add.button});
       }
     }
-    node.append(history(item.rows));
+    node.append(contactHistory(item.rows));
     return node;
   }
   void load();

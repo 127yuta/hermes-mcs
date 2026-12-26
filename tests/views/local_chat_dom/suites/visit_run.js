@@ -82,6 +82,23 @@ async function checkVisitRun() {
     const refused = completion({"core.visit": {planned: ["cancelled"]}});
     assert.equal(button(refused, "実施として記録"), null);
     assert.match(content(refused), /実施として記録できません/);
+    // An open contact asks for a record or a reason; it never stops the completion.
+    delete hc.meta.transitions;
+    hc.meta.contact_skip_reasons = {urgent: "急な訪問"};
+    const ask = run("visitRunCompletion")({...visit, version: 4, contact: {state: "none", ask_before_done: true}},
+      box, () => {}, null, () => true, () => {}, () => {});
+    discardRunEditors(box);
+    box.replaceChildren(ask);
+    const last = ask.querySelector("form"), before = sent;
+    assert.match(content(ask), /訪問前の連絡の確定が記録されていません/);
+    last.querySelector('[name="staff_id"]').value = "1";
+    await last.onsubmit({preventDefault() {}});
+    assert.match(content(last), /このまま実施する理由を選んでください/);
+    assert.equal(sent, before);
+    last.querySelector('[name="contact_skip"]').value = "urgent";
+    await last.onsubmit({preventDefault() {}});
+    assert.equal(sent.contact_skip, "urgent");
+    assert.equal(completion(undefined).querySelector('[name="contact_skip"]'), null);
   } finally {discardRunEditors(box); box.remove(); Object.assign(hc, saved); Object.assign(sandbox, savedActions);}
 }
 
