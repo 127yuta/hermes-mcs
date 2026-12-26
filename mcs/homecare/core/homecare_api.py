@@ -2126,16 +2126,9 @@ def _write_series_generate(db, body, op, ctx):
 
 def _write_settings_update(db, body, op, ctx):
     actor = body.get("actor")
-    # resident/auth_method are derived on the server; the body can never spoof them (#455 design 8)
-    context = ctx.actor_context or {}
-    session_member = context.get("staff_id")
-    if context.get("resident") and session_member is not None and session_member != actor:
-        raise ValueError("actor_required")  # the claimed actor must be the session's member, never someone else
     with transaction(db):
-        admin = records.actor_is_admin(db, actor)
-        result = homecare_settings.update_tx(db, ctx.registry, actor, body.get("changes"),
-                                             reason=body.get("reason"), admin=admin,
-                                             resident=context.get("resident") is True)
+        result = homecare_settings.update_tx(db, ctx.registry, actor, body.get("changes"), reason=body.get("reason"),
+                                             **homecare_settings.write_rights(db, actor, ctx.actor_context))
     # After the save: a person who turned recording on after a hold has looked at the consents, so the held mark
     # becomes the count again now, not at the next read or purge. The save is already committed: a busy ledger or a
     # folder that cannot be written leaves the hold, and the periodic purge tries again.

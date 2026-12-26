@@ -62,6 +62,9 @@ TABLES = {
     # 事業所の休業日・祝日と、年ごとの登録確認（#1178）。
     "office_calendar": Table(MUTABLE_ROOT, audit="audited as office_calendar.save and .remove"),
     "office_calendar_years": Table(MUTABLE_ROOT, audit="audited as office_calendar.confirm_year and .unconfirm_year"),
+    # 文書の表し方の改善候補（#1113）と、その根拠にした修正の記録の番号。
+    "document_adaptation_proposals": Table(MUTABLE_ROOT, audit="audited as document_adaptation.*"),
+    "document_adaptation_evidence": Table(CHILD),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -178,7 +181,8 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions", "document_feedback", "document_sessions", "documents",
+    "developer_links", "developer_sessions", "document_adaptation_evidence",
+    "document_adaptation_proposals", "document_feedback", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "office_calendar", "office_calendar_years", "organization_contacts", "organizations", "output_event_chain",

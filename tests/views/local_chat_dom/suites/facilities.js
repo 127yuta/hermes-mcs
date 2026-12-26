@@ -420,6 +420,72 @@ async function checkOfficeCalendar() {
   }
 }
 
+// ---------- Proposed ways of writing documents (document_adaptations.js, #1113) ----------
+async function checkDocumentAdaptations() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), savedHome = {...home};
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
+  const open = {proposal_id: 7, version: 2, status: "proposed", patient_count: 3, evidence_count: 4, expires_at: 1790000000,
+    scope_label: "合成 職員", document_label: "合成の文書", label: "文末", value_label: "敬体", default_label: "常体"};
+  let page = {available: true, collecting: true, items: [open, {...open, proposal_id: 8, status: "approved"}]};
+  const asked = [], posts = [], reviews = [], notices = [];
+  const names = box => box.querySelectorAll("button").map(node => node.textContent);
+  try {
+    Object.assign(home, {actor: 1, resident: true, officeWide: true});
+    sandbox.showNotice = text => {notices.push(text);};
+    sandbox.api = async (path, query) => {asked.push([path, query.actor]); return page;};
+    sandbox.reviewAction = async review => {reviews.push(review); return "合成の理由";};
+    sandbox.hcPost = async (op, body) => {
+      posts.push(JSON.parse(JSON.stringify({op, body})));
+      return op.endsWith("collect") ? {created: 0} :
+        {record: {proposal_id: body.id, status: op.endsWith("approve") ? "approved" : "dismissed", version: 3}};
+    };
+    const box = run("documentAdaptationsCard")(() => true, true);
+    assert.equal(box.hidden, true, "nothing is shown before the office is known to have a declared way of writing");
+    await settle();
+    assert.equal(box.hidden, false);
+    assert.deepEqual(asked, [["hc/document-adaptations", 1]]);
+    assert.match(content(box), /文末: 敬体[\s\S]*標準は常体　患者3人・修正4件/);
+    assert.deepEqual(names(box), ["承認する", "見送る", "候補を集める"], "a decided proposal has no operation");
+    button(box, "承認する").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.approve", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
+    assert.match(reviews[0].description, /文書の作り方はまだ変わりません/);
+    button(box, "見送る").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.dismiss", body: {id: 7, expected_version: 2, reason: "合成の理由"}});
+    button(box, "候補を集める").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "document-adaptation.collect", body: {}});
+    assert.equal(notices.at(-1), "新しい候補はありません。");
+    assert.equal(reviews.length, 2, "collecting asks for no confirmation");
+
+    home.resident = false;
+    const reader = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.deepEqual(names(reader), [], "a launch without a sign-in only reads");
+    home.resident = true;
+    page = {available: true, collecting: false, items: []};
+    const off = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.match(content(off), /候補はありません[\s\S]*有効にします/);
+    assert.deepEqual(names(off), []);
+    page = {available: false, collecting: false, items: []};
+    const none = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.equal(none.hidden, true);
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    const failed = run("documentAdaptationsCard")(() => true, true);
+    await settle();
+    assert.equal(failed.hidden, false);
+    assert.match(content(failed), /読み込めませんでした/);
+    assert.doesNotMatch(content(failed), /候補はありません/, "a failed read is not an empty list");
+    const count = asked.length;
+    assert.equal(run("documentAdaptationsCard")(() => true, false).hidden, true);
+    assert.equal(asked.length, count, "only an administrator asks");
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(home, savedHome);
+  }
+}
+
 async function checkMapViewport() {
   const home = vm.runInContext("hc", sandbox), savedHome = {...home}, badgeReads = [];
   const saved = {csrfPost: sandbox.csrfPost, api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
@@ -1382,4 +1448,5 @@ module.exports = [
   direct(checkFacilityBoard),
   direct(checkSettingsHistory),
   direct(checkOfficeCalendar),
+  direct(checkDocumentAdaptations),
 ];

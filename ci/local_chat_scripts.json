@@ -2766,6 +2766,32 @@
    "needs_at_load": {}
   },
   {
+   "name": "document_adaptations.js",
+   "provides": [
+    "ADAPTATION_STATES",
+    "documentAdaptationsCard"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "chip",
+     "el",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost",
+     "recordActions",
+     "showNotice"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "settings.js",
    "provides": [
     "SETTING_ENUM_LABELS",
@@ -2828,6 +2854,9 @@
     ],
     "office_calendar.js": [
      "officeCalendarCard"
+    ],
+    "document_adaptations.js": [
+     "documentAdaptationsCard"
     ],
     "resident_session.js": [
      "checkResidentSession"

@@ -16,7 +16,11 @@ SUGGESTION = {"pending": frozenset({"adopted", "rejected"}), "adopted": frozense
 # 取り下げ（discarded）は一度も確定していない下書きだけで、元へは戻さない。
 DOCUMENT = {"draft": frozenset({"confirmed", "discarded"}), "confirmed": frozenset({"correcting"}),
             "correcting": frozenset({"confirmed"}), "discarded": frozenset()}
-CORE = {"core.visit": VISIT, "core.suggestion": SUGGESTION, "core.document": DOCUMENT}
+# 文書の表し方の改善候補（#1113）。決めた候補と期限の切れた候補は戻さず、必要なら新しい候補として出し直す。
+DOCUMENT_ADAPTATION = {"proposed": frozenset({"approved", "dismissed", "expired"}), "approved": frozenset(),
+                       "dismissed": frozenset(), "expired": frozenset()}
+CORE = {"core.visit": VISIT, "core.suggestion": SUGGESTION, "core.document": DOCUMENT,
+        "core.document_adaptation": DOCUMENT_ADAPTATION}
 
 
 def well_formed(table) -> bool:
