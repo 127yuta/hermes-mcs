@@ -215,6 +215,22 @@ def test_the_warning_goes_with_a_new_version_and_returns_with_its_reversal(world
     assert shown["priority"] == "high" and "2026年6月24日まで" in shown["detail"] and shown["due"] == ""
 
 
+def test_a_notice_outside_the_scope_is_neither_shown_nor_acknowledged(world):
+    db, actor, patient, outside, office = world
+    ours, theirs = (_receive(db, actor, who, office, valid_until="2026-06-01") for who in (patient, outside))
+
+    def shown(allowed):
+        items = homecare_api.read(db, "notices", {}, registry=REGISTRY, allowed=allowed)["items"]
+        return {row["key"]: row["notice_id"] for row in items if row["rule"].startswith("core.received")}
+    every, inside = shown(None), shown({11})
+    our_key, their_key = f"received:{ours['receipt_id']}", f"received:{theirs['receipt_id']}"
+    assert set(every) == {our_key, their_key} and set(inside) == {our_key}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "notice.ack", allowed={11}, actor=actor, values={"notice_id": every[their_key], "note": "合成"})
+    _write(db, "notice.ack", allowed={11}, actor=actor, values={"notice_id": inside[our_key], "note": "合成"})
+    assert shown({11}) == {} and set(shown(None)) == {their_key}
+
+
 def test_the_days_before_the_warning_are_the_modules_setting(world):
     db, actor, patient, _outside, office = world
     _receive(db, actor, patient, office, valid_until="2026-06-13")

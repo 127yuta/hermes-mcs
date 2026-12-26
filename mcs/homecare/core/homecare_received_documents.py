@@ -187,7 +187,8 @@ def outlook(db, registry, patient_ids, today):
 def for_patient(db, registry, patient_id, *, today=None):
     """What one patient's screen shows: every receipt, newest first, and what a new one may name.
 
-    A reversal is told on the receipt it undoes. A disabled module's receipts stay readable and offer nothing."""
+    A reversal is told on the receipt it undoes. A disabled module's receipts stay readable and offer nothing,
+    and their periods are no longer told, as in the notices."""
     today, warnings = today or site_today(), _warnings(db, registry)
     items = []
     for row in db.execute(
@@ -198,14 +199,16 @@ def for_patient(db, registry, patient_id, *, today=None):
             "WHERE d.patient_id=? AND d.reverses IS NULL ORDER BY d.received_on DESC,d.receipt_id DESC", (patient_id,)):
         declared = registry.known_received_kinds.get(row["kind"])
         state = "reversed" if row["reversed_at"] is not None else "superseded" if row["followed"] else "current"
+        enabled = row["kind"] in registry.received_kinds
         items.append({
             **{key: row[key] for key in ("receipt_id", "patient_id", "kind", "received_on", "organization_id",
                                          "organization_name", "document_version", "issued_on", "valid_from",
                                          "valid_until", "supersedes", "note", "staff_name", "created_at",
                                          "reversed_at", "reversed_by")},
             "label": declared.label if declared else "今は使っていない種類", "state": state,
-            "enabled": row["kind"] in registry.received_kinds,
-            "standing": _standing(row["valid_until"], warnings.get(row["kind"]), today) if state == "current" else "",
+            "enabled": enabled,
+            "standing": _standing(row["valid_until"], warnings[row["kind"]], today)
+            if enabled and state == "current" else "",
             "file": {"file_id": row["file_id"], "title": row["title"], "format": row["format"],
                      "orientation": row["orientation"], "withdrawn": row["withdrawn_at"] is not None}
             if row["file_id"] else None})
