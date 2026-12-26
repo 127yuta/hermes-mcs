@@ -14,6 +14,7 @@ from mcs_util import positive
 STATUSES = {"pending": "確認待ち", "adopted": "採用", "rejected": "不採用"}
 REJECT_REASONS = {"incorrect": "内容が違う", "duplicate": "重複している", "not_needed": "必要ない",
                   "unclear": "投稿では分からない", "other": "その他"}
+MANUAL = "manual"  # mechanism of a staff proposal: its kind is text the caller chose, not a code we declared
 RETENTION_DAYS = 90  # 確認待ちのまま画面から外れるまでの目安。記録は消さない
 
 
