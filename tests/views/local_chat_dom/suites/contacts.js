@@ -57,7 +57,8 @@ const input = (node, name) => node.querySelector(`[name="${name}"]`);
 const pick = (node, name, value) => {const control = input(node, name); control.value = value; control.listeners?.change?.({target: control});};
 
 async function checkFollowups({hc, host, posts}) {
-  const box = sandbox.contactFollowups(null);
+  // The card keeps the reader it was made with, so pass one that follows the answers replaced below.
+  const box = sandbox.contactFollowups(null, (...args) => sandbox.api(...args));
   host.append(box);
   assert.equal(box.hidden, true, "nothing is shown before the answer");
   await settle();
