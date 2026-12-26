@@ -207,9 +207,62 @@ def test_auto_repair_caps_targets_at_remaining_receipt_budget(monkeypatch):
     batches = []
     monkeypatch.setattr(notify_auto_repair, '_apply_chunk',
                         lambda db, cfg, targets, now: batches.append(targets) or (len(targets), {}))
-    result, _cursor = notify_auto_repair._drain(None, SLACK, NOW, {'cursor': 0})
+    result, cursor = notify_auto_repair._drain(None, SLACK, NOW, {'cursor': 0})
     assert len(batches) == 1 and len(batches[0]) == 1
     assert result['scanned'] == 1 and result['eligible'] == 1 and result['applied'] == 1
+    assert cursor == 1
+
+
+def test_auto_repair_resumes_at_first_unchecked_part_after_deadline(monkeypatch):
+    import notify_auto_repair as repair
+    rows = [{'delivery_id': _uuid(980), 'part_id': part} for part in ('one', 'two', 'three')]
+    checked, applied = [], []
+
+    def acknowledged(db, row, receipts, cfg):
+        checked.append(row['part_id'])
+        return row['part_id'] in receipts
+
+    def apply_chunk(db, cfg, targets, now):
+        applied.extend(item['part_id'] for item in targets)
+        return len(targets), {}
+
+    monkeypatch.setattr(repair, '_candidate_rows', lambda db, cfg: rows)
+    monkeypatch.setattr(repair, 'time', SimpleNamespace(monotonic=lambda: 4 * len(checked)))
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: 1)
+    monkeypatch.setattr(tracking, 'receipt_targets', lambda db: {'one', 'two'})
+    monkeypatch.setattr(tracking, 'acknowledged', acknowledged)
+    monkeypatch.setattr(tracking, 'target', lambda db, delivery_id, part_id, cfg: {'part_id': part_id})
+    monkeypatch.setattr(repair, '_apply_chunk', apply_chunk)
+
+    first, cursor = repair._drain(None, SLACK, NOW, {'cursor': 0}, budget_s=8)
+    assert checked == ['one', 'two'] and not applied
+    assert first['deadline_exceeded'] and first['scanned'] == first['acknowledged'] == 2
+    assert first['applied'] == 0 and cursor == 2
+
+    second, cursor = repair._drain(None, SLACK, NOW + 600, {'cursor': cursor}, budget_s=8)
+    assert checked == ['one', 'two', 'three', 'one'] and applied == ['three']
+    assert second['deadline_exceeded'] and second['scanned'] == 2 and cursor == 1
+    assert second['acknowledged'] == second['eligible'] == second['applied'] == 1
+
+
+def test_auto_repair_keeps_cursor_when_receipt_index_uses_entire_budget(monkeypatch):
+    import notify_auto_repair as repair
+    elapsed = 0
+
+    def receipt_targets(db):
+        nonlocal elapsed
+        elapsed += 8
+        return {}
+
+    monkeypatch.setattr(repair, '_candidate_rows', lambda db, cfg: [{}, {}])
+    monkeypatch.setattr(repair, 'time', SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: 0)
+    monkeypatch.setattr(tracking, 'receipt_targets', receipt_targets)
+    monkeypatch.setattr(tracking, 'acknowledged', lambda *a, **kw: pytest.fail('checked after deadline'))
+
+    result, cursor = repair._drain(None, SLACK, NOW, {'cursor': 1}, budget_s=8)
+    assert result['deadline_exceeded'] and result['scanned'] == result['applied'] == 0
+    assert cursor == 1
 
 
 def test_auto_repair_stops_before_receipt_observation_budget(history, monkeypatch):
