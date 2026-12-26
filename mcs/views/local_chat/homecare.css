@@ -4607,7 +4607,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .today-board-name > .text-button:first-child { margin-inline-start: calc(-1 * var(--space-6)); }
 .today-board-row small { color: var(--ink-2); }
 .today-board-row .card-actions .button, .today-board-more { min-height: var(--size-44); }
-.today-board-finished > summary { min-height: var(--size-44); display: list-item; align-content: center; cursor: pointer; }
+.today-board-finished > summary { min-height: var(--size-44); display: list-item; align-content: center; cursor: pointer; font-weight: 700; }
 @container today-board (min-width: 57rem) {
   .today-board:has(> .today-board-part:not([hidden]) + .today-board-part) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .today-board-finished { grid-column: 1 / -1; }

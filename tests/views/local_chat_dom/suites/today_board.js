@@ -158,6 +158,41 @@ async function checkBoardFilterAndReturn() {
   });
 }
 
+// A list above the opened line is still being read: the line waits for it, or that list would push it out of view.
+async function checkBoardReturnWaitsForListsAbove() {
+  await withBoard(async h => {
+    const schedule = () => ({visits: [visit(1, {progress: null})]});
+    const items = workAnswer([work(1), work(2)], {done: [work(9, {status: "done", completed_at: 1781568000})]});
+    const tasks = () => part(h.home.page, "やること"), finished = () => h.home.page.querySelector(".today-board-finished");
+    const line = (list, key) => list.querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === key)?.querySelector("button");
+    for (const [route, above, list, key] of [
+      ["hc/schedule", () => part(h.home.page, "今日の訪問の一覧"), tasks, "work:2"],
+      ["hc/pharmacy/work-items", tasks, finished, "work:9"],
+    ]) {
+      const answers = {"hc/schedule": schedule, "hc/pharmacy/work-items": items};
+      Object.assign(h.answers, answers);
+      await h.open();
+      line(list(), key).onclick();
+      let release;
+      const held = new Promise(resolve => {release = resolve;});
+      // Only the list above is held. The finished work comes from the same route and arrives first.
+      h.answers[route] = params => params.completed_on ? answers[route](params) : held.then(() => answers[route](params));
+      try {
+        await h.open({noticeTarget: h.moves.at(-1)[1].chartOrigin});
+        assert.equal(above().querySelectorAll(".today-board-row").length, 0, `${route} is still being read`);
+        assert.ok(line(list(), key), "the opened line is already drawn");
+        assert.equal(document.activeElement, document.getElementById("patient-name"));
+        assert.equal(line(list(), key).scrollOptions, undefined, "nothing scrolls while a list above can still grow");
+      } finally {release();}
+      await settle();
+      assert.ok(above().querySelectorAll(".today-board-row").length);
+      assert.equal(document.activeElement, line(list(), key), "the line takes the focus once the list above is there");
+      assert.equal(document.activeElement.scrollOptions?.block, "center");
+    }
+    assert.equal(finished().open, true, "the folded list opens for its line");
+  });
+}
+
 async function checkBoardFailuresStayApart() {
   await withBoard(async h => {
     h.home.scope = "mine";
@@ -339,6 +374,7 @@ async function checkTodayWalkthrough() {
 module.exports = [
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
+  whenPharmacy(collected("today board return waits for the lists above", checkBoardReturnWaitsForListsAbove)),
   whenPharmacy(collected("today board failures stay apart", checkBoardFailuresStayApart)),
   collected("today board without a module", checkBoardWithoutModule),
   whenPharmacy(collected("today board records", checkBoardRecords)),
