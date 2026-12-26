@@ -1265,11 +1265,9 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     # resident backlog workers own background extraction. They spend no
     # scan time at all when their jobs wrote no derive input.
     if not _code_changed(result):
-        jobs_data_unchanged = False
-        if args.jobs_only:
-            import derive_inputs
-            jobs_data_unchanged = (jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
-                                   or not jobs_input_written)
+        jobs_data_unchanged = args.jobs_only and (
+            not jobs_input_written
+            or jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db))
         if jobs_data_unchanged:
             result["derive"] = {"skipped": "jobs_data_unchanged"}
             _run_stage(result, "derive", deadline, lambda: result["derive"])
