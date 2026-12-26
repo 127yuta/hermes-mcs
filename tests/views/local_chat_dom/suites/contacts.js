@@ -7,7 +7,7 @@ const {collected} = require("../registry");
 const CHOICES = {channels: {phone: "電話", fax: "FAX"}, directions: {out: "こちらから", in: "相手から", missed: "着信あり（出られず）"},
   results: {replied: "返事があった", reached: "連絡がついた", absent: "不在", voicemail: "留守電", callback: "折り返し待ち"},
   open_results: ["absent", "voicemail", "callback"],
-  decisions: {confirmed: "日時確定"}};
+  decisions: {confirmed: "日時確定"}, visit_purpose: "core.previsit"};
 const RECIPIENTS = [{kind: "keyperson", id: 4, name: "合成 家族", phone: "000-1", hours: "", group: "general", note: "長女"},
   {kind: "organization", id: 9, name: "合成医院 合成 医師", phone: "000-2", hours: "午後", group: "medical"}];
 const day = {name: "new_date", label: "変更後の日", kind: "date", required: true, limit: 0};
@@ -124,7 +124,10 @@ async function checkMissedCall({host, posts}) {
   await form.onsubmit({preventDefault() {}});
   assert.match(content(form), /用件を入力してください/);
   assert.equal(posts.length, 0);
-  pick(form, "purpose", "core.previsit"); pick(form, "recipient", "keyperson:4"); pick(form, "direction", "missed");
+  assert.deepEqual(input(form, "purpose").querySelectorAll("option").map(option => option.value).filter(Boolean),
+    ["pharmacy.proposal", "core.schedule_change"], "a contact about a visit's date starts on the visit");
+  assert.match(content(form), /その訪問の「連絡を記録」から記録します/);
+  pick(form, "purpose", "core.schedule_change"); pick(form, "recipient", "keyperson:4"); pick(form, "direction", "missed");
   assert.match(content(form), /000-1/);
   assert.equal(input(form, "result").value, "callback");
   await form.onsubmit({preventDefault() {}});
@@ -170,6 +173,12 @@ async function checkNotice({hc}) {
   const notice = {notice_id: "core:core.no_next_visit:patient:3", rule: "core.no_next_visit", patient_id: 3, patient: "合成 花子"};
   const line = undo => sandbox.noticeRow(new Element("section"), undo ? {...notice, ack: {ack_id: 1}} : notice, undo);
   assert.ok(button(line(false), "連絡する"));
+  // Only an occupation's own notice fills the purpose in.
+  for (const [rule, purpose] of [["core.no_next_visit", ""], ["pharmacy.rx_overdue", "pharmacy.proposal"]]) {
+    const form = sandbox.contactForm({patient_id: 3, name: "合成 花子"}, {recipients: RECIPIENTS, choices: CHOICES},
+      {notice: {...notice, rule}, reload() {}, current: () => true});
+    assert.equal(input(form, "purpose").value, purpose);
+  }
   assert.equal(button(line(true), "連絡する"), null, "an acknowledged notice asks for nothing");
   assert.doesNotMatch(content(line(false)), /前の連絡/);
   notice.ended_contact = {result_label: "折り返し待ち", contacted_at: "2026-12-10T09:00", recipient_name: "合成 家族"};
@@ -179,6 +188,19 @@ async function checkNotice({hc}) {
   hc.readOnly = false;
   hc.meta = {...hc.meta, contact_purposes: undefined};
   assert.equal(button(line(false), "連絡する"), null);
+}
+
+async function checkEnded({host}) {
+  const read = sandbox.api;
+  for (const [change, words] of [[{inquiry_id: 5}, /提案・照会を取り下げたため、終わりました/],
+    [{inquiry_id: null, notice_key: "core:core.no_next_visit:patient:3"}, /元のお知らせが台帳の変更で消えたため、終わりました/]]) {
+    sandbox.api = async (...args) => ({...await read(...args),
+      items: [{...thread, open: false, settled: true, rows: [{...row, ...change}]}]});
+    const card = sandbox.patientContactsCard({patient_id: 3, name: "合成 花子"}, () => true);
+    host.append(card);
+    await settle();
+    assert.match(content(card), words);
+  }
 }
 
 const COPY = value => JSON.parse(JSON.stringify(value));
@@ -458,6 +480,7 @@ module.exports = [
   collected("a missed call and a reversal", withContacts(checkMissedCall)),
   collected("the text for a recipient", withContacts(checkText)),
   collected("contact from a notice", withContacts(checkNotice)),
+  collected("why a matter ended", withContacts(checkEnded)),
   collected("a visit confirmed in two presses", withContacts(checkVisitTwoTaps)),
   collected("a call without an answer before a visit", withContacts(checkVisitMissed)),
   collected("a visit moved while on the phone", withContacts(checkVisitMoved)),

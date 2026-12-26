@@ -4,7 +4,7 @@
 今の状態になる。不在・留守電・折り返し待ち・返事待ちの用件は、返事を記録するか、元のお知らせの条件が台帳の変更で
 消えるまで残る。日がたっただけでは閉じない。お知らせが消えて終わった用件には、消した書込みの直後に終わりの行を足す。
 同じ番号のお知らせが後で再び出ても、終わった用件は戻らず、そのお知らせに前の連絡として示す。お知らせが消えた後に人が
-続きを記録した用件は、返事を記録するまで残る。
+続きを記録した用件は、返事を記録するまで残る。取り下げた照会の用件も、同じ終わりの行で終わる。
 
 連絡を記録しても、お知らせと照会の状態は変えない。記録と文面は事業所の中に残るだけで、どこへも送らない。
 
@@ -189,6 +189,8 @@ def _clean(db, registry, patient_id, values, last):
                 notice["notice_id"] == row["notice_key"] and notice["patient_id"] == patient_id
                 for notice in homecare_notices.compute(db, registry, visits.site_today())):
             bad.append("notice_key")
+        if row["purpose"] == _VISIT_PURPOSE and row["visit_id"] is None:
+            bad.append("purpose")  # 訪問に結ばない記録では、訪問が「連絡の記録なし」のまま残る
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     return row
@@ -202,13 +204,15 @@ def _insert(db, row, *, actor):
            "created_at": visits.site_now().timestamp()}
     db.execute(f"INSERT INTO contact_logs({','.join(row)}) VALUES({','.join('?' for _ in row)})", tuple(row.values()))
     # メモと相手の名前は、変更の履歴へ写さない。
-    kind = "contact.reverse" if row["reverses_id"] else "contact.settle" if row["settles_id"] else "contact.record"
+    kind = ("contact.reverse" if row["reverses_id"] else "contact.record" if not row["settles_id"]
+            else "contact.settle" if row["notice_key"] else "contact.withdraw")
     audit(db, actor, kind, ident, None, {field: row[field] for field in _AUDITED})
     return row
 
 
 def _end(db, last, *, actor):
-    """The row that says a matter's notice was gone after its record ``last``."""
+    """The row that says a matter ended after its record ``last``: its notice was gone, or without a notice, its
+    inquiry was withdrawn."""
     _insert(db, {**{field: last[field] for field in last if field != "ended"}, "memo": "",
                  "settles_id": last["contact_id"]}, actor=actor)
 
@@ -263,17 +267,28 @@ def _add(db, registry, patient_id, values, last, *, actor, inquiry_id=None, visi
     return saved
 
 
+def _open_of_inquiry(db, inquiry_id):
+    """The last record of each matter of the inquiry that still waits for a reply."""
+    threads = [row[0] for row in db.execute("SELECT DISTINCT thread_id FROM contact_logs WHERE inquiry_id=?", (inquiry_id,))]
+    return [last for last in (_last(db, thread_id) for thread_id in threads) if last and last["result"] in OPEN]
+
+
 def record_reply_tx(db, inquiry_id, answered_at, *, actor):
     """Close the matter of an inquiry whose answer staff just recorded, so that they do not enter it twice.
     Without an open matter there is nothing to add."""
     _require_write(db, actor)
-    threads = [row[0] for row in db.execute("SELECT DISTINCT thread_id FROM contact_logs WHERE inquiry_id=?", (inquiry_id,))]
-    for last in filter(None, (_last(db, thread_id) for thread_id in threads)):
-        if last["result"] in OPEN:
-            kept = ("thread_id", "patient_id", "purpose", "recipient_kind", "recipient_id", "recipient_name", "channel",
-                    "notice_key", "inquiry_id")
-            _insert(db, {**{field: last[field] for field in kept}, "direction": "in", "result": "replied",
-                         "contacted_at": answered_at, "next_staff_id": None, "due_date": "", "due_time": ""}, actor=actor)
+    for last in _open_of_inquiry(db, inquiry_id):
+        kept = ("thread_id", "patient_id", "purpose", "recipient_kind", "recipient_id", "recipient_name", "channel",
+                "notice_key", "inquiry_id")
+        _insert(db, {**{field: last[field] for field in kept}, "direction": "in", "result": "replied",
+                     "contacted_at": answered_at, "next_staff_id": None, "due_date": "", "due_time": ""}, actor=actor)
+
+
+def end_inquiry_tx(db, inquiry_id, *, actor):
+    """End the matter of an inquiry staff just withdrew: nobody waits for its answer, and none is said to have come."""
+    _require_write(db, actor)
+    for last in _open_of_inquiry(db, inquiry_id):
+        _end(db, last, actor=actor)
 
 
 def reverse_tx(db, registry, contact_id, reason, *, actor):
@@ -692,7 +707,8 @@ def for_patient(db, registry, patient_id, *, today=None):
     # 返事の記録がない用件は、件数の上限で隠さない。
     items.sort(key=lambda item: (not item["open"], -item["rows"][0]["contact_id"]))
     kept = max(THREADS_SHOWN, len(opened))
-    return {"items": items[:kept], "omitted": max(0, len(items) - kept), "recipients": whom, "choices": CHOICES}
+    return {"items": items[:kept], "omitted": max(0, len(items) - kept), "recipients": whom,
+            "choices": {**CHOICES, "visit_purpose": _VISIT_PURPOSE}}
 
 
 def open_followups(db, registry, *, today=None, patients=None):

@@ -84,8 +84,9 @@ async function contactTextPanel(patientId, code, defaults) {
 // One contact. ``thread`` continues a matter: its purpose stays, and the last recipient, assignee and deadline are kept.
 function contactForm(patient, data, {thread = null, notice = null, reload, current}) {
   const id = patient.patient_id, last = thread?.rows.find(row => row.contact_id === thread.last_id) || null;
-  const purposes = hc.meta.contact_purposes, codes = Object.keys(purposes);
   const options = contactChoices(data.recipients), {choices} = data;
+  // The contact about a visit's date is recorded on that visit, so it starts no matter here.
+  const purposes = hc.meta.contact_purposes, codes = Object.keys(purposes).filter(code => code !== choices.visit_purpose);
   const spec = [...(last ? [] : [["purpose", "用件（必須）", "select",
     {"": "選択してください", ...Object.fromEntries(codes.map(code => [code, purposes[code].label]))}]]),
   ["recipient", "相手（必須）", "select", {"": "選択してください", ...options}],
@@ -95,9 +96,10 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
   ["decision", "決まったこと", "select", {"": "なし", ...choices.decisions}],
   ["next_staff_id", "次の担当", "staff"], ["due_date", "期限の日", "date"], ["due_time", "期限の時刻", "time"],
   ["memo", "メモ（200文字まで）", "textarea"]];
+  // Only an occupation's own notice says what the contact is about; for one of the core, staff choose.
   const start = last ? {recipient: `${last.recipient_kind}:${last.recipient_id}`, channel: last.channel,
     next_staff_id: last.next_staff_id, due_date: last.due_date, due_time: last.due_time} :
-    {purpose: codes.find(code => notice && code.startsWith(notice.rule.split(".")[0] + ".")) || "", channel: "phone"};
+    {purpose: codes.find(code => notice && !code.startsWith("core.") && code.startsWith(notice.rule.split(".")[0] + ".")) || "", channel: "phone"};
   // A recipient taken off the register since the last contact has to be chosen again.
   if (!options[start.recipient]) start.recipient = "";
   const label = last ? "続きを記録" : "連絡を記録", actions = recordActions(label, reload);
@@ -108,7 +110,8 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
   const recipient = () => data.recipients.find(row => contactKey(row) === input("recipient").value);
   const purpose = () => last ? last.purpose : input("purpose").value;
   input("memo").maxLength = 200;
-  actions.controls.append(...(last ? [el("p", `用件　${last.purpose_label}`)] : []), grid, phone, text,
+  actions.controls.append(...(last ? [el("p", `用件　${last.purpose_label}`)] :
+    [el("p", "訪問の日時を伝えた連絡は、その訪問の「連絡を記録」から記録します。", "hc-quiet")]), grid, phone, text,
     el("button", label, "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, label);
@@ -538,7 +541,8 @@ function patientContactsCard(patient, sheetCurrent) {
     if (last) {
       node.append(kv([["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`], ["決まったこと", last.decision_label],
         ["次の担当", item.open || last.next_staff_id ? contactStaff(last) : ""], ["期限", contactDue(last)], ["メモ", last.memo]]));
-      if (item.settled) node.append(el("p", "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
+      if (item.settled) node.append(el("p", last.inquiry_id && !last.notice_key ? "提案・照会を取り下げたため、終わりました。" :
+        "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
       if (item.visit_over) node.append(el("p", "訪問の予定が終わりました。", "hc-quiet"));
       if (canWriteNonclinical()) {
         const add = item.of_visit && !item.visit_over ?

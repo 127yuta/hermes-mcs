@@ -437,6 +437,20 @@ def test_another_member_of_staff_brings_an_acknowledged_notice_back_and_ends_no_
     assert db.execute("SELECT count(*) FROM notice_acks WHERE unacked_at IS NULL").fetchone()[0] == 2
 
 
+def test_a_contact_about_a_visits_date_needs_its_visit(world):
+    db, actor, patient, _ = world
+    values = _values(patient, "absent", "", purpose="core.previsit")
+    with pytest.raises(InvalidFields) as refused:
+        _write(db, actor, "contact.record", patient=patient, values=values)
+    assert refused.value.fields == ["purpose"] and not db.execute("SELECT 1 FROM contact_logs").fetchone()
+    assert _read(db, "patient-contacts", patient=str(patient))["choices"]["visit_purpose"] == "core.previsit"
+    _contact(db, actor, _visit(db, actor, patient), "absent", "")
+    (thread,) = _read(db, "patient-contacts", patient=str(patient))["items"]
+    del values["purpose"]
+    _write(db, actor, "contact.record", patient=patient, after=thread["last_id"], values=values)
+    assert len(_open(db)) == 1
+
+
 def test_the_panel_lists_today_and_tomorrow_inside_the_scope(world):
     db, actor, patient, outside = world
     done = _visit(db, actor, patient, visit_date=TODAY)

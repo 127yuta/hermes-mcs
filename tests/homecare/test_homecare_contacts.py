@@ -496,6 +496,26 @@ def test_sending_an_inquiry_records_the_contact_once_and_its_answer_closes_it(wo
     assert db.execute("SELECT count(*) FROM contact_logs").fetchone()[0] == 3
 
 
+def test_withdrawing_an_inquiry_ends_its_matter_without_a_reply(world):
+    db, actor, patient, _outside, family = world
+    doctor = _office(db, actor, patient)
+    other = _record(db, actor, patient, family)
+    draft = _draft(db, actor, patient)
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+           contact={"recipient_kind": "organization", "recipient_id": doctor})
+    assert len(_open(db)) == 2
+    with pytest.raises(InvalidFields):
+        _write(db, actor, "pharmacy/inquiry.withdraw", id=draft["inquiry_id"], expected_version=2, reason="")
+    assert len(_open(db)) == 2
+    record = _write(db, actor, "pharmacy/inquiry.withdraw", id=draft["inquiry_id"], expected_version=2, reason="合成の理由")["record"]
+    assert record["status"] == "withdrawn" and _open(db) == [other["contact_id"]]
+    thread = next(item for item in _threads(db, patient) if item["rows"][0]["inquiry_id"])
+    assert (thread["open"], thread["settled"], [row["result"] for row in thread["rows"]]) == (False, True, ["waiting"])
+    kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind GLOB 'contact.*' ORDER BY event_id")]
+    assert kinds == ["contact.record", "contact.record", "contact.withdraw"]
+    assert homecare_history.kind_label("contact.withdraw") == "照会の取下げによる連絡の終了"
+
+
 def test_an_inquiry_without_a_recipient_is_sent_as_before_and_a_wrong_one_saves_neither(world):
     db, actor, patient, _outside, family = world
     draft = _draft(db, actor, patient)

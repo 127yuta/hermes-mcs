@@ -1532,6 +1532,8 @@ def _write_inquiry(db, body, op, ctx):
                 raise InvalidFields(["sent_at" if name == "contacted_at" else name for name in exc.fields]) from exc
         elif op == "inquiry.answer":
             homecare_contacts.record_reply_tx(db, record["inquiry_id"], record["answered_at"], actor=ctx.actor)
+        elif op == "inquiry.withdraw":
+            homecare_contacts.end_inquiry_tx(db, record["inquiry_id"], actor=ctx.actor)
         return {"record": record}
 
 
