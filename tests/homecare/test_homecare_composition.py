@@ -649,6 +649,57 @@ def test_several_imports_share_one_batch(tmp_path, monkeypatch):
     assert calls[-1][2] == 20 // 3
 
 
+def test_an_import_that_uses_up_its_time_leaves_the_next_one_its_share(tmp_path, monkeypatch):
+    calls, clock = [], [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def tick():
+        clock[0] += 0.01
+        return 1
+
+    def endless(code, ledger_db, homecare_db, registry, *, limit):
+        # Stands for a long first history: far more than the whole budget, so only the deadline stops it.
+        ledger_db.create_function("tick", 0, tick)
+        ledger_db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) "
+                          "SELECT SUM(tick()) FROM n").fetchone()
+
+    result = run_synthetic_imports(monkeypatch, tmp_path, {"nursing": endless, "clinic": recording_import(calls)})
+    assert result["deferred_stages"] == ["derive_homecare_cooperation.nursing.posts"]
+    assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
+    # Half of the 30 seconds, plus the few statements that run between two deadline checks.
+    assert 1015 <= clock[0] < 1020
+
+
+def test_the_whole_derive_stage_runs_several_imports(tmp_path, monkeypatch):
+    import drug_map
+    import extract
+    import mcs_signals
+    import run_derive
+    from extract_testkit import _ledger
+    calls = []
+    for name, error in (("nursing", ValueError("合成の本文")), ("clinic", None)):
+        monkeypatch.setitem(homecare_catalog.AVAILABLE, name, homecare_modules.Module(
+            name, f"合成{name}", importers={f"{name}.posts": "合成の取込"},
+            api=SimpleNamespace(run_importer=recording_import(calls, error))))
+    monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
+    monkeypatch.setattr(extract, "run_pending", lambda *a, **k: {"done": 0, "pids": []})
+    monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
+    monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
+    monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
+    path = homecare_store.default_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(path, homecare_catalog.registry(["nursing", "clinic"]).modules).close()
+    result = {"errors": []}
+    with contextlib.closing(_ledger(tmp_path)) as store:
+        run_derive.stage_derive(store, result, time.monotonic() + 600,
+                                {"homecare": {"modules": ["nursing", "clinic"]}}, llm_budget_cap=0)
+    assert [code for code, _, _ in calls] == ["nursing.posts", "clinic.posts"]
+    assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
+    assert result["errors"] == ["homecare_cooperation: nursing.posts: ValueError"]
+    assert {"derive_homecare_cooperation.nursing.posts",
+            "derive_homecare_cooperation.clinic.posts"} <= result["stage_elapsed_s"].keys()
+
+
 def test_imports_past_the_deadline_are_deferred_by_name(tmp_path, monkeypatch):
     calls = []
     result = run_synthetic_imports(monkeypatch, tmp_path, {

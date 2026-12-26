@@ -180,7 +180,8 @@ def _run_homecare_importer(ledger, work_deadline, path, registry, code):
         db = homecare_store.connect(path, registry.modules)
         # Template parsing is deterministic and small; the fixed batch keeps a long
         # initial history from crowding out signals and follow-up derivation.
-        # The time left only shrinks, so the shares never add up to more than one importer's batch.
+        # The time left only shrinks, so the shares add up to at most one importer's batch, unless more
+        # importers are enabled than the batch has posts: each still reads one.
         batch = min(200, max(20, int((work_deadline - time.monotonic()) * 20)))
         return module.api.run_importer(
             code, ledger.db, db, registry, limit=max(1, batch // len(registry.importers)))
@@ -192,16 +193,19 @@ def _run_homecare_importer(ledger, work_deadline, path, registry, code):
 def _derive_homecare_cooperation(ledger, result, work_deadline, path, names):
     """Run every import the enabled modules declare into an initialized home-care ledger (#1019 stage 3).
 
-    Each import is a stage of its own, so one that fails or runs out of time stops no other. A single import
+    Each import is a stage of its own with an even share of the time left, so one that fails or uses its time
+    up stops no other; what an import leaves unused goes to those after it. A single import
     keeps the historical result, stage and error; with several, each of them carries the import's code."""
     import homecare_catalog
     registry = homecare_catalog.registry(names)
     several = len(registry.importers) > 1
-    for code in registry.importers:
+    for left, code in zip(range(len(registry.importers), 0, -1), registry.importers):
         _require_closed_transaction(ledger, result)
+        now = time.monotonic()
+        share_deadline = work_deadline if left == 1 else now + (work_deadline - now) / left
         try:
             outcome = _run_stage(
-                result, "derive_homecare_cooperation" + (f".{code}" if several else ""), work_deadline,
+                result, "derive_homecare_cooperation" + (f".{code}" if several else ""), share_deadline,
                 _run_homecare_importer, ledger, work_deadline, path, registry, code, stop_sql=ledger.db)
         except Exception as e:
             result["errors"].append(f"homecare_cooperation: {f'{code}: ' if several else ''}{type(e).__name__}")
