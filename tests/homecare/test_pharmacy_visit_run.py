@@ -262,6 +262,24 @@ def test_linking_the_last_receipt_completes_the_entry_and_unlinking_reopens_it(d
     assert entries() == [("done", w.clerk)] * 2
 
 
+@pytest.mark.parametrize("linked, expected", [(True, "done"), (False, "open")])
+def test_cancelling_the_last_waiting_receipt_completes_the_entry_only_when_another_is_linked(desk, linked, expected):
+    w = desk
+    vid = write(w, start(w), "progress", to="departed")["run"]["visit"]["visit_id"]
+    rx = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                     "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    with store.transaction(w.db):
+        first, second = [receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                         "received_at": "2026-11-24T09:00"}, actor=w.clerk) for _ in range(2)]
+        if linked:
+            receipts.link_tx(w.db, first["receipt_id"], rx, expected_version=1, actor=w.clerk)
+        for row in (second,) if linked else (first, second):
+            assert [x["status"] for x in episodes.work_items(w.db) if x["kind"] == "entry"] == ["open"]
+            receipts.change_tx(w.db, "receipt.cancel", {"id": row["receipt_id"], "expected_version": 1,
+                                                        "reason": "合成の誤記録"}, actor=w.clerk)
+    assert [x["status"] for x in episodes.work_items(w.db) if x["kind"] == "entry"] == [expected]
+
+
 @pytest.mark.parametrize("state", ["no_episode", "blocked_entry", "cancelled_visit"])
 def test_linking_a_receipt_succeeds_where_no_entry_can_be_completed(desk, state):
     w = desk
