@@ -218,6 +218,28 @@ def _collapse_fixed(body, link, release_version):
             + body[end:])
 
 
+def _fold_change_lists(body):
+    """長い一覧だけを折りたたむ。各分類の冒頭2件とセキュリティ項目は常に表示する。"""
+    def fold(match):
+        heading, label, content = match.groups()
+        intro, *entries = re.split(r"(?=^- \*\*)", content, flags=re.M)
+        if len(entries) < 8 or re.search(r"^- (?!\*\*)", content, re.M):
+            return match[0]
+        visible, more = [], []
+        for entry in entries:
+            if entry.startswith("- **セキュリティ：") or len(visible) < 2:
+                visible.append(entry)
+            else:
+                more.append(entry)
+        if len(more) < 2:
+            return match[0]
+        return (heading + intro + "".join(visible).rstrip("\n")
+                + f"\n\n<details>\n<summary>ほかの{label}を読む（{len(more)}件）</summary>\n\n"
+                + "".join(more).rstrip("\n") + "\n\n</details>\n\n")
+
+    return re.sub(r"^(### (新機能|改善|不具合修正)\n)(.*?)(?=^### |\Z)", fold, body, flags=re.M | re.S)
+
+
 def release_body(text, release_version):
     """公開用の本文。上限内はCHANGELOGの節そのまま、超える版だけ要約へ置き換える。"""
     body = section(text, release_version)
@@ -233,6 +255,12 @@ def release_body(text, release_version):
         short = _collapse_fixed(short, link, release_version)
     if len(short) > BODY_LIMIT:
         raise ValueError(f"Release本文が{BODY_LIMIT}文字の上限を超えています")
+    # v1.5.1以前を再同期しても公開済みの本文は変えない。
+    if (tuple(map(int, release_version.split("."))) >= (1, 5, 2)
+            and _supplement_file_link(release_version) in short):
+        folded = _fold_change_lists(short)
+        if len(folded) <= BODY_LIMIT:
+            return folded
     return short
 
 
@@ -394,6 +422,16 @@ def _preserved_blocks(body, records):
     return result
 
 
+def _candidate_links(previous, candidate):
+    """未公開の原稿で移転が決まったリンクだけを、周囲の文面を保って照合する。"""
+    previous = previous.replace(FORMER_REPOSITORY_PATH, REPOSITORY_PATH)
+    if candidate == "1.5.2":
+        prefix = "- **架空の薬局でケアボードを試す**\n  [体験版]"
+        previous = previous.replace(prefix + "(https://127yuta.github.io/hermes-mcs/)",
+                                    prefix + "(https://careboard-demo.phcs.workers.dev/)", 1)
+    return previous
+
+
 def _candidate_fragments(root, base, candidate, old, current, *, supplement=False):
     if (_git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
             or _git(root, "tag", "--list", f"v{candidate}").strip()):
@@ -403,8 +441,7 @@ def _candidate_fragments(root, base, candidate, old, current, *, supplement=Fals
     if not paths and not supplement:
         return False
     previous = section(old, candidate) if re.search(rf"^## \[{re.escape(candidate)}\]", old, re.M) else ""
-    # 公開前の版のリンクは、アカウント名の変更にだけ追従する。ほかの記述は変えられない。
-    previous = previous.replace(FORMER_REPOSITORY_PATH, REPOSITORY_PATH)
+    previous = _candidate_links(previous, candidate)
     seen_headings = set(previous.splitlines())
     body = section(current, candidate)
     sections = _sections(body)

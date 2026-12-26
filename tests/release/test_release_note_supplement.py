@@ -135,6 +135,19 @@ class SupplementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "既存の記述"):
             notes.require_fragment(self.root, base)
 
+    def test_trial_update_is_bound_to_one_link_in_the_untagged_152_guide(self):
+        address = "https://127yuta.github.io/hermes-mcs/"
+        trial = "https://careboard-demo.phcs.workers.dev/"
+        block = "- **架空の薬局でケアボードを試す**\n  [体験版](" + address + ")を開きます。"
+        other = "\n\n- **別の案内**\n  [体験版](" + address + ")"
+        previous = block + other
+        self.assertEqual(notes._candidate_links(previous, "1.5.2"), block.replace(address, trial) + other)
+        for version in ("1.5.1", "1.5.3"):
+            self.assertEqual(notes._candidate_links(previous, version), previous)
+        self.assertEqual(notes._candidate_links(other, "1.5.2"), other)
+        migrated = block.replace(address, trial)
+        self.assertEqual(notes._candidate_links(migrated, "1.5.2"), migrated)
+
     def test_published_versions_keep_the_repository_name_they_were_released_under(self):
         for version, repository in (("1.5.1", notes.FORMER_REPOSITORY_PATH),
                                     ("1.5.2", notes.REPOSITORY_PATH), ("1.10.0", notes.REPOSITORY_PATH)):
