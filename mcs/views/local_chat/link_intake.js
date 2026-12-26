@@ -70,7 +70,7 @@ async function changeRoomLevels(body, outcome, live) {
     outcome.textContent = "記録の結果を確認できません。再送せずに処理結果を確認してください。";
     result = await checkNotifyLevelReceipt(run, outcome, live);
   }
-  if (result?.outcome === "applied") return {state: "applied", text: `${body.project_ids.length}室の通知レベルを変更しました。`};
+  if (result?.outcome === "applied") return {state: "applied", text: `${body.project_ids.length}室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります。`};
   if (result?.outcome === "rejected") {
     return {state: "rejected", text: `どの部屋も変更していません。${requestErrors[result.error] || "読み直して確かめてください。"}`};
   }

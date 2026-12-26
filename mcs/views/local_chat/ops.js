@@ -451,7 +451,7 @@ Object.assign(requestErrors, {
   bad_notify_level: "通知レベルを選び直してください。",
   bad_review_after_days: "再確認までの日数を1から365の間で入力してください。",
   project_not_found: "患者を確認できませんでした。一覧を開き直してください。",
-  notify_level_changed: "確認のあとで通知レベルが変わった部屋があります。どの部屋も変更していません。読み直してからやり直してください。",
+  notify_level_changed: "一覧に表示した通知レベルが最新ではない部屋があるため、今回は変更していません。すでに変更済みの場合もあります。次にMCSの情報を取得したあとで、一覧を読み直してください。",
   bad_project_ids: "対象の部屋を選び直してください。",
 });
 

@@ -169,7 +169,7 @@ async function checkQuietRooms() {
     assert.deepEqual(calls[0][1].project_ids, [11, 12, 13]);
     const shown = JSON.stringify(review.fields);
     for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
-    assert.match(content(form), /3室の通知レベルを変更しました/);
+    assert.match(content(form), /3室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります/);
   } finally {
     run("hc.user = __quietUser; hc.resident = __quietResident; hc.readOnly = __quietReadOnly; delete globalThis.__quietUser; delete globalThis.__quietResident; delete globalThis.__quietReadOnly");
     Object.assign(sandbox, {api, opsPost, reviewAction});
