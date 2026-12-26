@@ -200,7 +200,7 @@ const checkPrevisitPlaceEndsElsewhere = () => withCheck(async ({run, hc, answers
   const stubs = Object.fromEntries(names.map(name => [name, sandbox[name]]));
   const before = Object.fromEntries(["mode", "patientView", "patientSection", "infoProject", "calendarMonth", "chartOrigin", "notice", "page"]
     .map(key => [key, hc[key]]));
-  const state = run("state"), project = state.project, listKind = document.body.dataset.listKind;
+  const state = run("state"), {project, patients} = state, listKind = document.body.dataset.listKind;
   const go = options => run("setScreen")("patients", options);
   const leave = async () => {
     await (await show()).querySelector('[data-post="31"]').onclick();
@@ -211,7 +211,7 @@ const checkPrevisitPlaceEndsElsewhere = () => withCheck(async ({run, hc, answers
     hc.page = null;
     await leave();
     const {patient, valid} = hc.previsitPlace;
-    await go({view: "mcs", project: 11, linked: {patient, project_id: 11}, openRoom: true});
+    await go({view: "mcs", project: 11, linked: run("linkedRoom")(patient, LINK), openRoom: true});
     await go({patient, fromPatient: true});
     assert.ok(hc.previsitPlace && valid(), "the room of the post and the same patient keep the place");
     for (const elsewhere of [{directory: true}, {patient: 8}, {view: "mcs", project: 12, openRoom: true}]) {
@@ -223,7 +223,8 @@ const checkPrevisitPlaceEndsElsewhere = () => withCheck(async ({run, hc, answers
   } finally {
     Object.assign(sandbox, stubs);
     Object.assign(hc, before);
-    state.project = project;
+    Object.assign(state, {project, patients});
+    if (hc.mode) run("shell").setMode(hc.mode, hc.mode === "patients" ? hc.patientView : "");
     if (listKind === undefined) delete document.body.dataset.listKind; else document.body.dataset.listKind = listKind;
   }
 });
