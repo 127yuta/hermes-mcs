@@ -699,6 +699,33 @@ async function checkCandidatesOfAnOlderVersionAreDropped() {
   });
 }
 
+// A comparison can move the draft on without redrawing the editor. The candidates of the older version leave then.
+async function checkComparisonDropsTheCandidates() {
+  await withCandidates(async h => {
+    h.value = {candidates: {summary: "合成のまとめ。"}, held: {kept: heldBack("合成の保留。", "label_before")}};
+    const box = await open(h);
+    await button(box, "候補を作る").onclick();
+    await settle();
+    assert.ok(named(box, "kept"));
+    assert.ok(button(box, "入力欄に写す"));
+    type(box, "observed", "合成の自分の所見");
+    h.write = async () => {throw Object.assign(new Error("更新済み"), {code: "version_conflict", fields: []});};
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.ok(named(box, "kept"), "the draft on screen has not moved yet");
+    h.answers = [{...h.record, version: 5, values: {...h.record.values, tasks: ["合成の別の人の作業"]}}];
+    await button(box, "最新の記録と比べる").onclick();
+    await settle();
+    assert.equal(named(box, "observed").value, "合成の自分の所見", "the editor was not redrawn");
+    assert.equal(box.querySelector("form").dataset.unsaved, "true");
+    assert.equal(named(box, "kept"), null);
+    assert.equal(button(box, "入力欄に写す"), null);
+    assert.equal(button(box, "選択をまとめて保存"), null);
+    assert.doesNotMatch(content(box), /合成の保留。/);
+    box.remove();
+  });
+}
+
 // Escape stops the request and returns to its button; Enter in a field never submits the form; confirming returns the
 // focus to the heading.
 async function checkCandidateKeyboard() {
@@ -2664,7 +2691,7 @@ async function checkVisitReportMakerEdges() {
     await settle();
     // A recipient's line says what changed without claiming a re-read, and how to go on; going on reads again.
     const failedLine = content(find(box, node => node.className === "visit-report-results"));
-    assert.match(failedLine, /主治医　合成 診療所：作れませんでした（下書きを作った後に、この訪問で載せない処方の選び方が変わりました。）/);
+    assert.match(failedLine, /主治医　合成 診療所：作れませんでした（下書きを作った後に、書面に載せる内容の選び方が変わりました。）/);
     assert.match(failedLine, /下書きは残っています。下の「材料を読み直して続きを作る」/);
     assert.doesNotMatch(failedLine, /読み直したので/);
     const readsBefore = h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length;
@@ -3739,6 +3766,7 @@ module.exports = [
   each(checkHeldCandidateIsAdoptedOrPassed),
   each(checkCandidateIsCopiedIntoItsInput),
   each(checkCandidatesOfAnOlderVersionAreDropped),
+  each(checkComparisonDropsTheCandidates),
   each(checkCandidateKeyboard),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),

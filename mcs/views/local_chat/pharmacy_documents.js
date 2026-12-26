@@ -121,7 +121,7 @@ const VISIT_REPORT_KINDS = {regular: "定期", temporary: "臨時", "": "定期�
 // A recipient's line in the answer: nothing was read again here, so these never say so. The line also says how to go on.
 const VISIT_REPORT_RESULT_PROBLEMS = {
   version_conflict: "作っている途中に訪問か記録が変わりました。",
-  selection_changed: "下書きを作った後に、この訪問で載せない処方の選び方が変わりました。",
+  selection_changed: "下書きを作った後に、書面に載せる内容の選び方が変わりました。",
   evidence_corrected: "下書きを作った後に元の記録（処方・保険の登録など）が変わりました。",
   evidence_missing: "下書きの元の記録が見つかりません。",
   visit_changed: "対象の訪問の日付か状態が変わりました。",

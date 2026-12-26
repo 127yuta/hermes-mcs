@@ -943,8 +943,30 @@ def test_an_adopted_held_excerpt_counts_only_for_the_record_it_was_compared_with
                                    reason="合成の理由", expected_version=record["version"], actor=world.pharmacist)
     for _ in range(2):
         assert world.generate(document)["values"]["guidance"] == corrected
-    world.save(document, {"guidance_excerpt": ""})
-    world.generate(document)
+    world.save(document, {"consultation_excerpt": ""})
+    assert world.generate(document)["values"]["guidance"] == corrected  # ほかの欄の保存は採り直しでない
+    assert suggest()["held"] == {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}}
+    readopted = world.save(document, {"guidance_excerpt": held})  # 保存済みと同じ文を採り直す
+    assert readopted["problems"] == ["selection_changed"]
+    for _ in range(2):
+        shown = world.generate(document)
+        assert (shown["values"]["guidance"], shown["problems"]) == (held, [])
+    assert world.save(document, {"guidance_excerpt": held})["problems"] == []  # 使っている選択の保存では求めない
+
+
+def test_a_held_excerpt_adopted_before_a_handover_can_be_adopted_again(world):
+    """担当の交代は束縛を外すので、保留の採用は全文に戻る。同じ文を採り直せば、また書面に使う。"""
+    original, held = "合成の見出し\n合成の説明。用紙を整理。", "合成の説明。"
+    _, _, document = drafted(world, "caremanager", guidance=original)
+    world.save(document, {"guidance_excerpt": held})
+    assert world.generate(document)["values"]["guidance"] == held
+    contact = world.db.execute("SELECT contact_id FROM patient_organizations WHERE organization_id=?",
+                               (world.manager,)).fetchone()[0]
+    with homecare_store.transaction(world.db):
+        lifecycle.retarget_draft_tx(world.db, REGISTRY, document["document_id"], contact, actor=world.pharmacist,
+                                    expected_version=world.get(document)["version"], today=TODAY)
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == original
     world.save(document, {"guidance_excerpt": held})
     assert world.generate(document)["values"]["guidance"] == held
 
