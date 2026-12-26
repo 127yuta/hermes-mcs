@@ -1,6 +1,7 @@
 """個人部屋の投稿からの入院・退院・退去の候補（#568） — 完全合成。"""
 import hashlib
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -383,8 +384,9 @@ def source(tmp_path, monkeypatch):
     with store.db:
         store.db.execute("UPDATE patients SET fetch_state='complete',fetch_reason=NULL,history_floor=-1")
 
-    def save(mid, body, *kinds, extracted=True, posted_at="2026-12-10T09:00:00+09:00"):
-        store.save_messages([_message(mid=mid, project_id=ROOM, body=body, posted_at=posted_at)], project_id=ROOM)
+    def save(mid, body, *kinds, extracted=True, posted_at="2026-12-10T09:00:00+09:00", sender=None):
+        message = _message(mid=mid, project_id=ROOM, body=body, posted_at=posted_at)
+        store.save_messages([message if sender is None else replace(message, sender_id=sender)], project_id=ROOM)
         if not extracted:
             return
         row = dict(store.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone())
@@ -436,6 +438,17 @@ def test_the_reader_returns_verified_events_without_inference_and_the_present_ha
     reader, room = _read(db, source.publish())
     assert reader.content_hash(ROOM, 2) != hashlib.sha256(body.encode()).hexdigest()
     assert room["state"] == "partial", "an edited post that is not extracted yet is not 'nothing found'"
+
+
+@pytest.mark.parametrize("roster, own", [((), {2: True, 3: False}), ((8,), {2: True, 3: True})])
+def test_the_operators_own_post_is_known_even_without_a_roster(db, source, monkeypatch, roster, own):
+    import self_identity
+    monkeypatch.setattr(self_identity, "self_sender_id", lambda _db: 7)
+    monkeypatch.setattr(self_identity, "own_sender_ids", lambda _db: frozenset(roster))
+    for mid, sender in ((2, 7), (3, 8)):
+        source.save(mid, "本人は本日入院しました。", "admission", sender=sender)
+    room = _read(db, source.publish())[1]
+    assert {post["id"]: post["own_office"] for post in room["posts"]} == own
 
 
 def test_the_reader_keeps_to_the_scope_and_refuses_an_unrecorded_read(db, source, tmp_path):

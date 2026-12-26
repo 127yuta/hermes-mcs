@@ -634,7 +634,7 @@ def care_event_reader(db, snapshot, allowed, *, record_access=None):
             with closing(View(snapshot)) as view:
                 unavailable = homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed)
                 self_id, colleagues = view._identity()
-                own = colleagues | {self_id} if colleagues and self_id else colleagues
+                own = colleagues | {self_id} if self_id else colleagues  # known even without a roster
                 for patient, projects in rooms.items():
                     states, posts = [], []
                     for project in projects:
