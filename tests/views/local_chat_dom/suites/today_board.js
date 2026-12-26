@@ -410,7 +410,40 @@ async function checkContactReturn() {
   });
 }
 
+// A visit whose contact is open is named once, in the list above the notices, and never in neither of the two.
+async function checkOpenContactsNamedOnce() {
+  await withBoard(async h => {
+    Object.assign(h.home.meta, {contact_purposes: {}});
+    const contact = {state: "none", recorded: false}, member = {contact, round_id: 8, facility_name: "合成施設"};
+    const notice = (id, due) => ({notice_id: "core:core.visit_contact:visit:" + id, rule: "core.visit_contact", priority: "normal",
+      label: "訪問前の連絡の確定が記録されていない", detail: "訪問前の連絡の記録がありません", patient_id: id, patient: "合成 患者" + id, visit_id: id, due});
+    h.answers["hc/notices"] = () => ({acked_items: [{...notice(4, DAY), ack: {ack_id: 1, note: "合成の理由"}}], items: [notice(1, DAY), notice(2, DAY),
+      notice(3, DAY), notice(9, "2026-06-18"),
+      {notice_id: "core:core.no_next_visit:patient:1", rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない", patient_id: 1, patient: "合成 患者1"}]});
+    const answered = () => ({items: [visit(1, {contact}), visit(2, member), visit(3, member), visit(4, {contact})]});
+    h.answers["hc/visit-contacts"] = answered;
+    const panel = () => h.home.page.querySelectorAll(".contact-followups").find(box => !box.matches(".contact-replies"));
+    const notices = () => h.home.page.querySelector(".hc-notices");
+    const named = () => notices().querySelectorAll(".notice-row").map(row => row.noticeId);
+    const kept = ["core:core.no_next_visit:patient:1", "core:core.visit_contact:visit:9"];
+    await h.open();
+    assert.match(content(panel()), /連絡が未確定の訪問 4件/, "an acknowledged notice does not take its visit off the list");
+    assert.deepEqual([...named()], kept, "a later day is only in the notices");
+    assert.match(content(notices()), /台帳のお知らせ 2件[^]*確認済みのお知らせ 1件/);
+    // Without the list, every notice stays; read again, the two are in step.
+    h.answers["hc/visit-contacts"] = () => {throw new Error("合成の失敗");};
+    await h.open();
+    assert.match(content(panel()), /訪問前の連絡を読み込めませんでした/);
+    assert.match(content(notices()), /台帳のお知らせ 5件/);
+    h.answers["hc/visit-contacts"] = answered;
+    await button(panel(), "もう一度読み込む").onclick(); await settle();
+    assert.match(content(panel()), /連絡が未確定の訪問 4件/);
+    assert.deepEqual([...named()], kept);
+  });
+}
+
 module.exports = [
+  collected("today names an open contact once", checkOpenContactsNamedOnce),
   collected("today board return to a waiting contact", checkContactReturn),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),

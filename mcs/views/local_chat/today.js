@@ -874,10 +874,13 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     card.replaceChildren(...nodes);
   };
   try {
-    const data = await read("hc/notices", {acked: "1"}, {signal});
+    const [data] = await Promise.all([read("hc/notices", {acked: "1"}, {signal}), card.visitContacts?.loaded]);
     if (!current()) return;
     if (!Array.isArray(data.items) || !Array.isArray(data.acked_items)) throw new Error("invalid_notices");
-    const items = scopedRows(data.items, "patient"), acked = scopedRows(data.acked_items, "patient");
+    // A visit in the list of open contacts above is not named twice. Without that list its notice stays.
+    const listed = card.visitContacts?.listed;
+    const items = scopedRows(data.items, "patient").filter(row => row.rule !== "core.visit_contact" || !listed?.has(row.visit_id));
+    const acked = scopedRows(data.acked_items, "patient");
     const total = items.length;
     const high = items.filter(row => row.priority === "high");
     const rows = [...high, ...items.filter(row => row.priority !== "high")];
@@ -933,10 +936,11 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
   }
 }
 
-function noticesCard({highCount, toQueue, signal, read}) {
+function noticesCard({highCount, toQueue, signal, read, visitContacts = null}) {
   const card = el("section", null, "card hc-notices");
   card.highCount = highCount;
   card.toQueue = toQueue;
+  card.visitContacts = visitContacts;
   card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
   // A record made elsewhere on this screen. One being saved here reads the list again by itself.
   Object.assign(card, {readName: "台帳のお知らせ", reread: () => card.saving || loadNotices(card, {from: card})});
@@ -1322,9 +1326,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
   let board = null;
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
+  const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read) : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
-    host.prepend(visits.line, board.box, ...(contactsEnabled() ? [visitContactPanel(signal, header.read)] : []));
+    host.prepend(visits.line, board.box, ...(visitContacts ? [visitContacts] : []));
   }
   host.prepend(staleBand());
   hcMain(host);
@@ -1458,7 +1463,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       heading.tabIndex = -1;
       focusReadingStart(heading, queue);
     };
-    notices = noticesCard({highCount, toQueue, signal, read: header.read});
+    notices = noticesCard({highCount, toQueue, signal, read: header.read, visitContacts});
     controls.append(jump, band);
     host.append(notices);
   }

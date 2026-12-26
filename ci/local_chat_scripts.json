@@ -1773,6 +1773,7 @@
    "name": "contacts.js",
    "provides": [
     "CONTACT_KINDS",
+    "VISIT_CONTACT_LINES",
     "VISIT_CONTACT_OPEN",
     "contactAdder",
     "contactChoices",

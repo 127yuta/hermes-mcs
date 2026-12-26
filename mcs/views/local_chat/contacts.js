@@ -190,6 +190,7 @@ function contactAdder(label, patient, {threadId = null, notice = null, current, 
 
 // How a date is moved is the schedule's: it lends its preview and its questions here when it loads.
 const visitContactPlan = {};
+const VISIT_CONTACT_LINES = 20;
 const VISIT_CONTACT_OPEN = ["absent", "voicemail", "callback"];
 
 function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, reload, current}) {
@@ -331,6 +332,7 @@ function rereadVisitContacts() {
 }
 
 // 「今日」: today's and tomorrow's visits whose contact is not settled, one line for a round. Hidden while there is none.
+// ``listed`` holds the visits it shows once ``loaded`` settles, for the notices to leave out; null while they are unknown.
 function visitContactPanel(screenSignal, read) {
   const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
   const entry = rows => {
@@ -350,6 +352,21 @@ function visitContactPanel(screenSignal, read) {
     Object.assign(line, {threadId: visit.visit_id, resume: add?.button || open});
     return line;
   };
+  // What was opened stays open when a record draws the list again. The rest is counted in visits, as the heading is.
+  let shown = VISIT_CONTACT_LINES;
+  const listOf = groups => {
+    const list = el("ul", null, "hc-notice-list"), more = el("button", null, "text-button output-more", {type: "button"});
+    const draw = () => {
+      const lines = groups.slice(list.children.length, shown).map(entry), left = groups.slice(shown).flat().length;
+      list.append(...lines);
+      more.hidden = !left;
+      more.textContent = `続きを表示（残り${left}件）`;
+      return lines;
+    };
+    more.onclick = () => {shown += VISIT_CONTACT_LINES; draw()[0].querySelector("button").focus();};
+    draw();
+    return [list, more];
+  };
   async function load(from = read) {
     const {signal, current} = reads.begin();
     try {
@@ -361,19 +378,23 @@ function visitContactPanel(screenSignal, read) {
         const key = row.round_id ? `round:${row.round_id}` : row.visit_id;
         groups.set(key, [...groups.get(key) || [], row]);
       }
-      const heading = el("h3", `今日・明日の連絡が未確定の訪問 ${[...groups.values()].flat().length}件`, "", {tabIndex: -1});
-      redrawContacts(box, ".notice-row", [el("div", null, "card-head", heading),
-        el("ul", null, "hc-notice-list", [...groups.values()].map(entry))], () => groups.size ? heading : $("patient-name"));
+      const visits = [...groups.values()].flat();
+      const heading = el("h3", `今日・明日の連絡が未確定の訪問 ${visits.length}件`, "", {tabIndex: -1});
+      redrawContacts(box, ".notice-row", [el("div", null, "card-head", heading), ...listOf([...groups.values()])],
+        () => groups.size ? heading : $("patient-name"));
+      box.listed = new Set(visits.map(visit => visit.visit_id));
       box.hidden = !groups.size;
     } catch (error) {
       if (!current()) return;
-      redrawContacts(box, ".notice-row", [readProblem("訪問前の連絡を読み込めませんでした。", error, load)], () => box.querySelector("button"));
+      box.listed = null;
+      // The notices name these visits meanwhile, so they are read again with this list.
+      redrawContacts(box, ".notice-row", [readProblem("訪問前の連絡を読み込めませんでした。", error, rereadVisitContacts)], () => box.querySelector("button"));
       box.hidden = false;
     }
   }
   // Never joins a read begun before the save.
-  Object.assign(box, {readName: "訪問前の連絡", reread: () => load(api)});
-  void load();
+  Object.assign(box, {readName: "訪問前の連絡", listed: null, reread: () => box.loaded = load(api)});
+  box.loaded = load();
   return box;
 }
 
@@ -424,7 +445,7 @@ function contactFollowups(screenSignal, read = api) {
     if (row.others) {
       const day = el("button", "訪問予定を開く", "button", {type: "button", onclick: () => setScreen("visits", {date: row.visit_date})});
       line.append(el("div", null, "notice-actions", day));
-      Object.assign(line, {threadId: row.thread_id, resume: day});
+      line.resume = day;
     } else if (canWriteNonclinical()) {
       const current = () => line.isConnected;
       const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
