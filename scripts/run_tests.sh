@@ -43,7 +43,14 @@ if [ "${1:-}" = "--synthetic-benchmark" ]; then
     fi
     case "$1" in /*) benchmark=$1 ;; *) benchmark=$repo_root/$1 ;; esac
     shift
-    case "$test_python" in /*) ;; */*) test_python=$repo_root/$test_python ;; esac
+    case "$test_python" in
+        */*) ;;
+        *) test_python=$(command -v "$test_python") || {
+            echo "Benchmark Python not found on PATH." >&2
+            exit 127
+        } ;;
+    esac
+    case "$test_python" in /*) ;; *) test_python=$repo_root/$test_python ;; esac
 else
     if [ "$#" -eq 0 ]; then
         set -- tests integration

@@ -165,3 +165,25 @@ def test_synthetic_benchmark_removes_only_its_own_files(tmp_path, status):
     assert result.returncode == status, result.stderr
     assert list(parent.iterdir()) == [sibling]
     assert script.exists()
+
+
+def test_benchmark_resolves_python_on_relative_path_before_chdir(tmp_path):
+    runner = tmp_path / "scripts" / "run_tests.sh"
+    runner.parent.mkdir()
+    runner.write_bytes(RUNNER.read_bytes())
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    python = tools / "bench-python"
+    python.write_text('#!/bin/sh\necho "$1"\n')
+    python.chmod(0o755)
+    script = tmp_path / "bench.py"
+    script.touch()
+    result = subprocess.run(
+        ["/bin/sh", str(runner), "--synthetic-benchmark", script.name],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={"MCS_TEST_TMPDIR": str(tmp_path), "MCS_TEST_PYTHON": python.name,
+             "PATH": "bin:/usr/bin:/bin"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).resolve() == script.resolve()
+    assert not list(tmp_path.glob("mcs-test-home.*"))
