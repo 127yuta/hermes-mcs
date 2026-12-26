@@ -623,9 +623,12 @@ function workItemLine(item, state, onclick) {
 }
 
 
+// A visit's own notice carries its planned day; any other date is a forecast.
+const noticeDateLabel = row => row.visit_id ? "予定日" : "見込み日";
+
 // A reason alone applies as long as this exact notice exists. A date includes the chosen day.
 function noticeReview(row, patient, undo) {
-  const fields = [["患者", patient], ["お知らせ", row.detail || row.label], ["予定日", row.due && dayLabel(row.due)]];
+  const fields = [["患者", patient], ["お知らせ", row.detail || row.label], [noticeDateLabel(row), row.due && dayLabel(row.due)]];
   if (undo) return reviewAction({title: "確認を取り消す", fields: [...fields, ["期限", row.ack.until], ["理由", row.ack.note]],
     description: "このお知らせを未確認に戻します。", accept: "未確認に戻す"});
   const until = el("input"), note = el("textarea");
@@ -662,14 +665,14 @@ function noticeRow(card, row, undo) {
   const info = el("div", null, "notice-info", el("div", null, "notice-title", priority, head));
   const description = row.detail || row.label;
   if (description) info.append(el("p", description));
-  if (row.due) info.append(el("p", `予定日　${dayLabel(row.due)}`, "hc-quiet"));
+  if (row.due) info.append(el("p", `${noticeDateLabel(row)}　${dayLabel(row.due)}`, "hc-quiet"));
   if (undo) {
     const ack = row.ack;
     info.append(el("p", [ack.until && `${dayLabel(ack.until)}まで`, ack.note].filter(Boolean).join("　"), "hc-quiet"));
   }
   const actions = el("div", null, "notice-actions");
-  // An acknowledgement does not settle this one: the row leads to where the visit is planned.
-  if (!undo && row.rule === NO_NEXT_VISIT && row.patient_id && !hc.readOnly) {
+  // An acknowledgement does not settle this one, nor a module's notice in its place: the row leads to where the visit is planned.
+  if (!undo && [row.rule, row.supersedes].includes(NO_NEXT_VISIT) && row.patient_id && !hc.readOnly) {
     actions.append(el("button", "訪問を予定する", "text-button notice-plan", {type: "button",
       "aria-label": `訪問を予定する　${patient}`,
       onclick: () => open("visits")}));
@@ -814,6 +817,25 @@ function noticeGroups(card, rows) {
   return nodes;
 }
 
+// Patients a module counts beside its notices, by reason: a count that opens to their names, never one more notice.
+function noticeTallies(card, tallies) {
+  const opened = card.openNoticeGroups ||= new Set();
+  return (tallies || []).flatMap(({label, patients}) => {
+    const rows = scopedRows(patients, "patient"), left = rows.filter(row => !row.recorded);
+    if (!rows.length) return [];
+    const people = [...new Map(left.map(row => [row.patient_id, row])).values()];
+    const text = "recorded" in rows[0] ? `${label} ${rows.length}件中${rows.length - left.length}件` : `${label} ${people.length}人`;
+    if (!people.length) return [el("p", text, "hc-quiet")];
+    const list = el("ul", null, "hc-notice-list");
+    for (const row of people) list.append(el("li", null, "", el("button", ledgerIdentity(row.patient, row.patient_id), "text-button notice-patient", {
+      type: "button", onclick: () => list.isConnected && scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today"}}),
+    })));
+    const group = el("details", null, "hc-details notice-group", {open: opened.has(label)}, el("summary", null, "", el("span", text)), list);
+    group.ontoggle = () => {if (group.open) opened.add(label); else opened.delete(label);};
+    return [group];
+  });
+}
+
 async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
   const reads = card.noticeReads ||= panelReads(screenSignal);
   const {current, signal} = reads.begin();
@@ -870,6 +892,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
       tools.append(toggle);
       card.append(saved);
     }
+    card.append(...noticeTallies(card, data.tallies));
     if (total) card.append(...noticeGroups(card, rows));
     else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
     if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;

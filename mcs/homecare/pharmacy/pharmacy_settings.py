@@ -52,6 +52,27 @@ SETTINGS = {
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": False,
     },
+    # #627: 処方の入力が少ない事業所で一斉に出ないよう、規則ごとに管理者が有効にする。
+    "pharmacy.notices.rx_overdue": {
+        "label": "見込み日を過ぎて処方の記録がない患者を知らせる", "type": "bool", "default": False,
+        "description": "見込み日から猶予の日数を過ぎても次の処方の記録が見つからないとき、「今日」のお知らせに出します。施設の入居者は対象外です",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.notices.rx_grace_days": {
+        "label": "処方の見込み日からの猶予（日）", "type": "int", "default": 1, "min": 1, "max": 14,
+        "description": "猶予の翌日からお知らせに出します。猶予から14日を過ぎた患者は、お知らせではなく人数で示します",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.notices.runout_before_visit": {
+        "label": "次の訪問より前に薬が切れる見込みの患者を知らせる", "type": "bool", "default": False,
+        "description": "薬が切れる見込みの日が次の訪問・配薬の予定日より前のとき、「今日」のお知らせに出します。施設の入居者は対象外です",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.notices.rx_without_visit": {
+        "label": "処方のあとの訪問の予定がない患者を知らせる", "type": "bool", "default": False,
+        "description": "処方の交付日以降に訪問・配薬の予定や実施の記録が見つからないとき、「今日」のお知らせに出します。同じ患者の「次の訪問が決まっていない」とは1件にまとめます。施設の入居者は対象外です",
+        "admin_only": True, "implemented": True,
+    },
     "pharmacy.report.footer_note": {
         "label": "報告書に出す事業所の固定文言", "type": "str", "default": "", "max_length": 500,
         "multiline": True,

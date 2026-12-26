@@ -73,19 +73,26 @@ def _module_rules(registry):
     return rules
 
 
-def _module_notices(db, registry, today):
-    """Collect notices from occupation modules' hooks; a failed hook is named in the returned
-    ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike."""
-    if registry is None:
-        return [], []
-    out, unavailable = [], []
-    for module in registry.modules:
-        hook = getattr(module.api, "notices", None)
+def _module_reads(db, registry, today, name):
+    """Each enabled module that has the hook ``name``, with its rows, or None when the read failed."""
+    for module in registry.modules if registry is not None else ():
+        hook = getattr(module.api, name, None)
         if hook is None:
             continue
         items = read_hook(hook, db, today)
+        yield module, items if isinstance(items, (list, tuple)) else None
+
+
+def _module_notices(db, registry, today):
+    """Collect notices from occupation modules' hooks; a failed hook is named in the returned
+    ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike.
+
+    The third value holds the core notices the kept rows already answer, as (rule, key): a row that names
+    ``supersedes`` replaces that patient's own notice of the core rule, never another module's part of it."""
+    out, unavailable, answered = [], [], set()
+    for module, items in _module_reads(db, registry, today, "notices"):
         problem = {"module": module.name, "label": module.label}
-        if not isinstance(items, (list, tuple)):
+        if items is None:
             unavailable.append(problem)
             continue
         previous = len(out)
@@ -122,10 +129,26 @@ def _module_notices(db, registry, today):
                 "label": label,
                 "notice_id": f"{module.name}:{rule}:{key}",
             })
+            if (covered := item.get("supersedes")) in RULES:
+                out[-1]["supersedes"] = covered  # the screen offers what it offers on the replaced notice
+                answered |= {(covered, f"patient:{patient_id}"), (covered, f"patient:{patient_id}/{module.name}")}
         if len(out) - previous != len(items):
             # Keep usable entries, but never claim a complete count after discarding malformed rows.
             unavailable.append(problem)
-    return out, unavailable
+    return out, unavailable, answered
+
+
+def _module_tallies(db, registry, today, failed):
+    """What modules count beside their notices: a label and its patients. An unreadable one joins ``failed``."""
+    out = []
+    for module, items in _module_reads(db, registry, today, "notice_tallies"):
+        if items is None:
+            problem = {"module": module.name, "label": module.label}
+            if problem not in failed:
+                failed.append(problem)
+            continue
+        out.extend(items)
+    return out
 
 
 def compute(db, registry=None, today=None, *, unavailable=None):
@@ -142,8 +165,8 @@ def compute(db, registry=None, today=None, *, unavailable=None):
         row["priority"] = rule["priority"]
         row["label"] = rule["label"]
         row["notice_id"] = f"{row['module']}:{row['rule']}:{row['key']}"
-    module_rows, failed = _module_notices(db, registry, today)
-    rows.extend(module_rows)
+    module_rows, failed, answered = _module_notices(db, registry, today)
+    rows = [row for row in rows if (row["rule"], row["key"]) not in answered] + module_rows
     if unavailable is not None:
         unavailable.extend(failed)
     return rows
@@ -164,16 +187,21 @@ def listing(db, registry, today, *, include_acked=False, patients=None):
     """Notices for the screen: live ones minus suppressed, with counts by weight.
 
     ``patients`` limits the rows to those patients (None includes all, empty none) (#1206).
-    A module whose read failed is named in ``unavailable`` — never folded into zero."""
+    A module whose read failed is named in ``unavailable`` — never folded into zero. ``tallies``, when any module
+    has one, lists the patients it counts beside its notices; they are in no other count."""
     failed = []
     rows = compute(db, registry, today, unavailable=failed)
     if patients is not None:
         rows = [row for row in rows if row["patient_id"] in patients]
+    tallies = [{"label": tally["label"], "patients": [dict(row) for row in tally["patients"]
+                                                      if patients is None or row["patient_id"] in patients]}
+               for tally in _module_tallies(db, registry, today, failed)]
+    tallied = [row for tally in tallies for row in tally["patients"]]
     acks = live_acks(db, today)
     names = {row["patient_id"]: row["name"] for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE patient_id IN (%s)"
-        % ",".join(str(int(pid)) for pid in sorted({row["patient_id"] for row in rows}) or [0])).fetchall()}
-    for row in rows:
+        % ",".join(str(int(pid)) for pid in sorted({row["patient_id"] for row in rows + tallied}) or [0])).fetchall()}
+    for row in rows + tallied:
         row["patient"] = names.get(row["patient_id"], "")
     items, acked = [], []
     for row in rows:
@@ -190,6 +218,8 @@ def listing(db, registry, today, *, include_acked=False, patients=None):
               "rules": rules}
     if include_acked:
         result["acked_items"] = acked
+    if tallied:
+        result["tallies"] = [tally for tally in tallies if tally["patients"]]
     if failed:
         result["unavailable"] = failed
     return result
