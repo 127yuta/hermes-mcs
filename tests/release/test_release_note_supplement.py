@@ -148,13 +148,23 @@ class SupplementTest(unittest.TestCase):
         migrated = block.replace(address, trial)
         self.assertEqual(notes._candidate_links(migrated, "1.5.2"), migrated)
 
+    def test_launch_keeps_both_demo_links_above_the_plain_text_app_sections(self):
+        source = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+        release = notes.release_body(source.read_text(encoding="utf-8"), "1.5.2")
+        intro, marker, sections = release.partition("### 新機能")
+        self.assertTrue(marker)
+        for host in ("machisoi-demo", "careboard-demo"):
+            url = f"https://{host}.phcs.workers.dev/"
+            self.assertIn(f"]({url})", intro)
+            self.assertNotIn(url, sections)
+
     def test_launch_separates_the_two_demos_without_rewriting_other_links(self):
         suffix = "実際の個人情報は入力しないでください。https://careboard-demo.phcs.workers.dev/"
         for previous, revised in (
             ("- **架空の薬局でケアボードを試す**\n  [体験版](https://careboard-demo.phcs.workers.dev/)",
-             "- **架空の薬局でまちそいを試す**\n  [まちそいの体験版](https://machisoi-demo.phcs.workers.dev/)"),
+             "- **架空の薬局でまちそいを試す**\n  まちそいの体験版"),
             ("- **体験版を Cloudflare で公開開始**\n  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。",
-             "- **従来のケアボードも試せます**\n  [旧体験版](https://careboard-demo.phcs.workers.dev/)はv1.5.1の画面です。"),
+             "- **従来のケアボードも試せます**\n  旧体験版はv1.5.1の画面です。"),
         ):
             old, new = previous + suffix, revised + suffix
             self.assertEqual(notes._candidate_prose(old, "1.5.2"), new)
