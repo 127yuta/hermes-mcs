@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from homecare_modules import read_hook
+import homecare_received_documents as received
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
 from homecare_visits import CARE_VISITS, site_today
@@ -18,10 +19,14 @@ RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない",
 WORKFLOW_RULES = {"core.workflow_overdue": {"label": "工程の期限を過ぎている", "priority": "high"},
                   "core.workflow_soon": {"label": "工程の期限が近い", "priority": "normal"},
                   "core.workflow_missing": {"label": "月ごとの工程の記録が見つからない", "priority": "normal"}}
+# Rules of the received documents' periods (#1181), in the same way only while a module declares a kind of them.
+RECEIVED_RULES = {"core.received_expired": {"label": "受け取った文書の有効期間が過ぎている", "priority": "high"},
+                  "core.received_soon": {"label": "受け取った文書の有効期間の終わりが近い", "priority": "normal"}}
 
 
 def _core_rules(registry):
-    return {**RULES, **WORKFLOW_RULES} if getattr(registry, "workflows", None) else RULES
+    return {**RULES, **(WORKFLOW_RULES if getattr(registry, "workflows", None) else {}),
+            **(RECEIVED_RULES if getattr(registry, "received_kinds", None) else {})}
 
 
 def _overdue(db, registry, today):
@@ -75,6 +80,15 @@ def _workflows(db, registry, today):
                      else f"workflow:{row['patient_id']}/{row['kind']}/{row['period']}"),
              "visit_id": None, "due": "", "detail": row["text"]}
             for row in homecare_workflows.alerts(db, registry, today)]
+
+
+def _received(db, registry, today):
+    """One notice per received document in force whose period has ended or is near its end. Its key names the
+    reversal that put the document back in force, so an acknowledgement from before the newer version does not hide it."""
+    return [{"rule": f"core.received_{row['standing']}", "module": "core", "patient_id": row["patient_id"],
+             "key": f"received:{row['receipt_id']}" + (f"/{row['restored_by']}" if row["restored_by"] else ""),
+             "visit_id": None, "due": "", "detail": row["text"]}
+            for row in received.alerts(db, registry, today)]
 
 
 def _declared_rule(code, meta):
@@ -179,7 +193,8 @@ def compute(db, registry=None, today=None, *, unavailable=None):
     today = today or site_today()
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
-    rows = _overdue(db, registry, today) + _no_next(db, registry, today, actives) + _workflows(db, registry, today)
+    rows = (_overdue(db, registry, today) + _no_next(db, registry, today, actives) + _workflows(db, registry, today)
+            + _received(db, registry, today))
     core_rules = _core_rules(registry)
     for row in rows:
         rule = core_rules[row["rule"]]

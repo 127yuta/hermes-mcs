@@ -1753,6 +1753,52 @@
    "needs_at_load": {}
   },
   {
+   "name": "received_documents.js",
+   "provides": [
+    "RECEIVED_STANDING",
+    "RECEIVED_STATE",
+    "receivedDocumentEditor",
+    "receivedDocumentEntry",
+    "receivedDocumentsSection",
+    "receivedPeriod",
+    "receivedTitle"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "kv",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "preserveEditors",
+     "recordForm"
+    ],
+    "coordination.js": [
+     "organizationLabel"
+    ],
+    "patient_files.js": [
+     "canOpenPatientFiles",
+     "fileViewer",
+     "sharedPdfNotice"
+    ],
+    "homecare.js": [
+     "adder",
+     "longDay",
+     "patientRef",
+     "recordActions",
+     "registerSection",
+     "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "state_actions.js",
    "provides": [
     "canChange",
@@ -3878,6 +3924,7 @@
     "patientFilter",
     "patientHeading",
     "patientListTransition",
+    "patientOutlook",
     "patientRef",
     "patientScopeDenied",
     "patientTabs",
@@ -3942,6 +3989,7 @@
     "showRoomInfo",
     "siteDateTime",
     "siteToday",
+    "syncPatientSort",
     "syncScopeName",
     "telLink",
     "unlinkedPatientsCard",
@@ -4362,6 +4410,9 @@
      "careTeam",
      "mcsLink",
      "relationshipSection"
+    ],
+    "received_documents.js": [
+     "receivedDocumentsSection"
     ],
     "patient_visits.js": [
      "patientVisitSection"

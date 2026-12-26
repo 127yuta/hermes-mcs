@@ -1,0 +1,102 @@
+"use strict";
+// 「受け取った文書」: which copy came from which office, when, and until when it is valid (#1181). The kinds come from
+// the server; no occupation is named here. A register without a declared kind has no section.
+const RECEIVED_STANDING = {expired: ["期限切れ", "warn"], soon: ["期限が近い", "warn"]};
+const RECEIVED_STATE = {superseded: ["前の版", "muted"], reversed: ["打ち消し済み", "muted"]};
+
+function receivedPeriod(row) {
+  if (!row.valid_from && !row.valid_until) return "";
+  return `${row.valid_from ? longDay(row.valid_from) : ""} 〜 ${row.valid_until ? longDay(row.valid_until) : ""}`.trim();
+}
+const receivedTitle = row => [row.label, row.document_version].filter(Boolean).join("　");
+
+// Choices are read when the form opens, so an office linked a moment ago on the same page can be chosen.
+// ``previous`` is the version a new one follows: its kind stays and its office is filled in.
+function receivedDocumentEditor(patient, saved, current, reload, previous = null) {
+  const editor = el("div");
+  async function load() {
+    editor.replaceChildren(el("p", "登録の準備をしています…", "hc-quiet", {role: "status"}));
+    const data = await api("hc/received-documents", {patient: patient.patient_id}).catch(() => null);
+    if (!current() || !editor.isConnected) return;
+    if (!Array.isArray(data?.organizations) || !Array.isArray(data.files) || !data.kinds) {
+      editor.replaceChildren(readProblem("登録に使う一覧を読み込めませんでした。", null, load)); return;
+    }
+    if (!data.organizations.length) {
+      editor.replaceChildren(el("p", "先に「関係機関」で、文書を受け取った相手を紐付けてください。", "hc-quiet")); return;
+    }
+    const kinds = Object.entries(data.kinds);
+    const offices = Object.fromEntries(data.organizations.map(org => [org.organization_id, organizationLabel(org, data.organizations)]));
+    const files = Object.fromEntries(data.files.map(file => [file.file_id,
+      [file.title, file.taken_on, `番号 ${file.file_id}`].filter(Boolean).join(" · ")]));
+    const spec = [
+      ...(previous ? [] : [["kind", "文書の種類（必須）", "select", {"": "種類を選択", ...data.kinds}]]),
+      ["organization_id", "受け取った相手（必須）", "organization", {"": "事業所を選択", ...offices}],
+      ["received_on", "受け取った日（必須）", "date"], ["document_version", "版・番号（相手の表記）"],
+      ["issued_on", "文書の日付", "date"], ["valid_from", "有効期間の開始", "date"], ["valid_until", "有効期間の終わり", "date"],
+      ["file_id", "写しのファイル", "organization", {"": "指定なし", ...files}], ["note", "メモ", "textarea"],
+    ];
+    const form = recordForm("received-document", spec, null, saved, {idField: "receipt_id",
+      fixed: {patient_id: patient.patient_id, ...(previous ? {kind: previous.kind, supersedes: previous.receipt_id} : {})},
+      defaults: {kind: kinds.length === 1 ? kinds[0][0] : "", organization_id: previous?.organization_id ?? ""},
+      request: (_row, values) => ({op: "received-document.record", body: {values}}), onConflict: reload});
+    const limits = {document_version: 60, note: 200};
+    for (const [name, limit] of Object.entries(limits)) form.querySelector(`[name="${name}"]`).maxLength = limit;
+    form.querySelector('[name="received_on"]').max = siteToday();
+    if (previous) form.prepend(el("p", `${receivedTitle(previous)}（${longDay(previous.received_on)}受け取り）の次の版です。前の版の記録は残ります。`, "hc-quiet"));
+    editor.replaceChildren(form);
+  }
+  load();
+  return editor;
+}
+
+function receivedDocumentEntry(patient, row, current, reload) {
+  const title = receivedTitle(row), marks = [RECEIVED_STATE[row.state], RECEIVED_STANDING[row.standing]].filter(Boolean);
+  const node = el("article", null, "contact-entry", el("h4", null, "", el("span", title), ...marks.map(mark => chip(...mark))));
+  node.append(kv([["受け取った日", longDay(row.received_on)], ["相手", row.organization_name],
+    ["文書の日付", row.issued_on && longDay(row.issued_on)], ["有効期間", receivedPeriod(row)],
+    ["ファイル", row.file && row.file.title + (row.file.withdrawn ? "（取り下げ済み）" : "")], ["メモ", row.note],
+    ["記録", `${row.staff_name}　${postTime(row.created_at)}`],
+    ["打ち消し", row.state === "reversed" && `${row.reversed_by}　${postTime(row.reversed_at)}`]].filter(([, value]) => value)));
+  const actions = recordActions(`${title}の操作`, reload);
+  if (row.file && !row.file.withdrawn && canOpenPatientFiles()) actions.controls.append(fileViewer(patient, row.file));
+  let next = null;
+  if (row.state === "current" && row.enabled) {
+    next = adder("新しい版を受け取った", () => receivedDocumentEditor(patient, reload, current, reload, row));
+    const undo = el("button", "この記録を打ち消す", "text-button", {type: "button", "aria-label": `${title}の記録を打ち消す`});
+    undo.onclick = () => actions.submit({op: "received-document.reverse", body: {id: row.receipt_id},
+      verify: ({record}) => record?.patient_id === patient.patient_id && record.reverses === row.receipt_id,
+      review: {title: "この受け取りの記録を打ち消しますか", fields: [patientRef(patient), ["文書", title],
+        ["受け取った日", longDay(row.received_on)], ["相手", row.organization_name]],
+        description: "元の記録は残ります。" + (row.supersedes ? "前の版が今の版に戻ります。" : ""), accept: "記録を打ち消す"},
+      saved: "受け取りの記録を打ち消しました。"});
+    actions.controls.append(next.button, undo);
+  }
+  if (actions.controls.childElementCount) node.append(actions.box);
+  if (next) node.append(next.area);
+  return node;
+}
+
+function receivedDocumentsSection(patient, current) {
+  const title = "受け取った文書", reads = sectionRuntime({turn: 0}, "turn");
+  let refresh = null;
+  return registerSection(title, async (box, reload, initial, add) => {
+    refresh = reload;
+    if (initial) box.replaceChildren(el("p", "受け取った文書を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const read = reads.begin(current);
+    let data = null, failure = null;
+    try {data = await api("hc/received-documents", {patient: patient.patient_id});} catch (error) {failure = error;}
+    if (!read.current() || preserveEditors(box, reload, title)) return;
+    if (!Array.isArray(data?.items)) {
+      box.replaceChildren(readProblem("受け取った文書を読み込めませんでした。", failure, reload)); return;
+    }
+    add.button.hidden = !Object.keys(data.kinds || {}).length;
+    const entry = row => receivedDocumentEntry(patient, row, current, reload);
+    const now = data.items.filter(row => row.state === "current"), past = data.items.filter(row => row.state !== "current");
+    const nodes = now.map(entry);
+    if (!now.length) nodes.push(el("p", past.length ? "今の版の記録はありません。" : "記録はありません。", "hc-quiet"));
+    if (past.length) nodes.push(el("details", null, "clinical-history", el("summary", `前の版・打ち消した記録（${past.length}件）`), past.map(entry)));
+    const notice = canOpenPatientFiles() && sharedPdfNotice(data.items.map(row => row.file).filter(file => file && !file.withdrawn));
+    if (notice) nodes.push(el("p", notice, "hc-quiet"));
+    box.replaceChildren(...nodes);
+  }, {label: "＋ 受け取りを記録", form: added => receivedDocumentEditor(patient, added, current, () => refresh?.())});
+}

@@ -62,6 +62,7 @@ KIND_LABELS = {
     "document_adaptation.apply": "文書の表し方の適用", "document_adaptation.stop": "文書の表し方の停止",
     "document_adaptation.rollback": "文書の表し方を前の版へ戻す操作",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
+    "received_document.record": "受け取った文書の記録", "received_document.reverse": "受け取った文書の記録の打ち消し",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",
