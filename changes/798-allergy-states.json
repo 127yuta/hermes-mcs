@@ -3,5 +3,6 @@
   "title": "アレルギー・副作用歴の表示の判定を1か所にまとめる",
   "summary": "患者情報、訪問カード、処方の入力画面で、アレルギー・副作用歴の「登録あり」「確認してなし」「確認の記録なし」を同じ判定で表示します。表示する語と色は変わりません。",
   "upgrade": "追加操作は不要です。",
+  "details": ["3か所の画面で別々に持っていた判定を1つの関数にまとめました。"],
   "refs": ["mcs/views/local_chat/clinical.js", "mcs/views/local_chat/patient_profile.js"]
 }
