@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "カード通知の本文や添付を送る際の重複した確認を削減",
+  "summary": "Slack、Discord、LINE WORKSのカード通知で、本文や添付を1件ずつ送るたびに添付の一覧を調べる処理を省きました。通知の内容、送信順、保留や再開の条件は変わりません。",
+  "upgrade": "設定の変更は不要です。カード通知を使っている場合は、更新後に次の操作を行ってください。SlackとDiscordでは利用中の独立アダプターかHermes gatewayを再起動します。LINE WORKSではcheckの後に独立アダプターを再起動します。",
+  "details": [
+    "Slackで添付をまとめて共有する直前に、履歴から復元したファイルIDと今回の送信で得たファイルIDを使い、不足がないかを確認します。"
+  ],
+  "refs": ["adapters/common/worker_parts.py"]
+}
