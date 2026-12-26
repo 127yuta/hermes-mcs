@@ -47,7 +47,7 @@ def _clean(values):
 
 def _overlap(db, patient_id, started_on, ended_on, exclude=None):
     """Rows whose period crosses the given one; an open end reaches indefinitely."""
-    rows = db.execute("SELECT coverage_id,started_on,ended_on FROM pharmacy_patient_coverages WHERE patient_id=?",
+    rows = db.execute("SELECT coverage_id,started_on,ended_on FROM patient_coverages WHERE patient_id=?",
                       (patient_id,)).fetchall()
     for row in rows:
         if exclude is not None and row["coverage_id"] == exclude:
@@ -60,7 +60,7 @@ def _overlap(db, patient_id, started_on, ended_on, exclude=None):
 
 
 def coverage(db, coverage_id):
-    row = db.execute(f"SELECT {_LISTED} FROM pharmacy_patient_coverages WHERE coverage_id=?", (coverage_id,)).fetchone()
+    row = db.execute(f"SELECT {_LISTED} FROM patient_coverages WHERE coverage_id=?", (coverage_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
     return dict(row)
@@ -68,13 +68,13 @@ def coverage(db, coverage_id):
 
 def for_patient(db, patient_id):
     return [dict(row) for row in db.execute(
-            f"SELECT {_LISTED} FROM pharmacy_patient_coverages WHERE patient_id=? ORDER BY started_on DESC", (patient_id,))]
+            f"SELECT {_LISTED} FROM patient_coverages WHERE patient_id=? ORDER BY started_on DESC", (patient_id,))]
 
 
 def on_day(db, patient_id, day):
     """The insurance covering that day, or None; nothing is assumed when nothing is registered."""
     row = db.execute(
-        f"SELECT {_LISTED} FROM pharmacy_patient_coverages WHERE patient_id=? AND started_on<=? "
+        f"SELECT {_LISTED} FROM patient_coverages WHERE patient_id=? AND started_on<=? "
         "AND (ended_on='' OR ended_on>=?) ORDER BY started_on DESC LIMIT 1", (patient_id, day, day)).fetchone()
     return None if row is None else dict(row)
 
@@ -96,7 +96,7 @@ def create_tx(db, values, *, actor):
     if _overlap(db, row["patient_id"], row["started_on"], row["ended_on"]):
         raise ValueError("coverage_overlap")
     coverage_id = db.execute(
-        f"INSERT INTO pharmacy_patient_coverages({','.join(row)}) VALUES({','.join('?' * len(row))})",
+        f"INSERT INTO patient_coverages({','.join(row)}) VALUES({','.join('?' * len(row))})",
         tuple(row.values())).lastrowid
     audit(db, actor, "pharmacy.coverage.create", coverage_id, None, {"patient_id": row["patient_id"], "kind": row["kind"]})
     return coverage(db, coverage_id)
@@ -121,7 +121,7 @@ def update_tx(db, coverage_id, values, *, expected_version, actor):
     if _overlap(db, before["patient_id"], row["started_on"], row["ended_on"], exclude=coverage_id):
         raise ValueError("coverage_overlap")
     changed = db.execute(
-        "UPDATE pharmacy_patient_coverages SET kind=?,care_level=?,started_on=?,ended_on=?,cert_valid_until=?,"
+        "UPDATE patient_coverages SET kind=?,care_level=?,started_on=?,ended_on=?,cert_valid_until=?,"
         "confirmed_on=?,confirmed_method=?,note=?,version=version+1 "
         "WHERE coverage_id=? AND version=?",
         (row["kind"], row["care_level"], row["started_on"], row["ended_on"], row["cert_valid_until"],

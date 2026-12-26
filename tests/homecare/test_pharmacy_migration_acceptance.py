@@ -4,16 +4,25 @@
 移行後の読み（訪問前の1枚・比較・写しの確認と出力）が新規DBと同じ形で返ることを検証する。"""
 import dataclasses
 import shutil
+import sqlite3
 import time
+from contextlib import closing
 
+import pytest
+
+import homecare_api
 import homecare_catalog
+import homecare_files as files
 import homecare_modules
 import homecare_records
+import homecare_schema_contract as contract
 import homecare_store
 import pharmacy_copy as copying
 import pharmacy_module
 import pharmacy_previsit as previsit
 import pharmacy_prescriptions as prescriptions
+import pharmacy_visit_report as visit_report
+from homecare_document_context import PIN_UNCHANGED, EvidencePin, revalidate_pin
 from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -120,3 +129,124 @@ def test_the_same_scenario_on_a_fresh_and_a_migrated_ledger(tmp_path):
         assert rows and all("合成" not in row["scope_json"] for row in rows)
     fresh.close()
     migrated.close()
+
+
+# ---- 保険の別を core の表へ写す移行（#1186） ----
+
+COVERAGE_COLUMNS = ("coverage_id,patient_id,kind,care_level,started_on,ended_on,cert_valid_until,confirmed_on,"
+                    "confirmed_method,note,version")
+LEGACY = "pharmacy_patient_coverages"
+
+
+def _through(module, stem, folder, *, before, extra=""):
+    """``stem`` の移行まで（before なら直前まで）を持つ版のモジュール。extra は最後の移行に足す文。"""
+    names = [name for _number, name, _sql, _digest in homecare_store._compiled_migrations(module.migrations)]
+    last = [name.split("_", 1)[1] for name in names].index(stem + ".sql") + (0 if before else 1)
+    folder.mkdir()
+    for name in names[:last]:
+        shutil.copy(module.migrations / name, folder / name)
+    if extra:
+        with (folder / names[last - 1]).open("a", encoding="utf-8") as stream:
+            stream.write(extra)
+    return dataclasses.replace(module, migrations=folder)
+
+
+def before_the_move(tmp_path):
+    """保険の別が薬局の表だけにある版のモジュールの組。"""
+    core, pharmacy = REGISTRY.modules
+    return [_through(core, "patient_coverages", tmp_path / "core-before", before=True),
+            _through(pharmacy, "coverages_to_core", tmp_path / "pharmacy-before", before=True)]
+
+
+def seed_coverages(path, modules):
+    """番号が飛び、版が進み、後で医療保険に直した期間と取り下げた証の確認記録もある、移行前の台帳。"""
+    with closing(homecare_store.connect(path, modules)) as db:
+        actor, pid = _staff_and_patient(db, REGISTRY)
+        other = homecare_records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                                        registry=REGISTRY)["patient_id"]
+        for number in (1, 2):
+            files.add(db, {"patient_id": pid, "kind": "document", "title": f"合成の証{number}"},
+                      b"%PDF-1.4\n% synthetic " + str(number).encode(), actor=actor)
+        assert [row[0] for row in db.execute("SELECT file_id FROM patient_files ORDER BY 1")] == [1, 2]
+        db.executemany(f"INSERT INTO {LEGACY}({COVERAGE_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+            (3, pid, "care", "要介護1", "2025-01-01", "2025-12-31", "2025-12-31", "2025-01-01", "card", "合成のメモ", 4),
+            (7, pid, "care", "要介護2", "2026-01-01", "", "2027-12-31", "2026-01-01", "online", "", 1),
+            (12, other, "care", "", "2026-02-01", "", "", "2026-02-01", "hearing", "", 2)])
+        db.executemany("INSERT INTO pharmacy_care_reviews(review_id,patient_id,state,reviewed_on,coverage_id,care_level,"
+                       "started_on,certificate_id,share_percent,actor_staff_id,at) VALUES(?,?,?,?,?,?,?,?,?,?,1)", [
+                           (2, pid, "applying", "2025-01-01", None, "", "", None, None, actor),
+                           (5, pid, "verified", "2025-01-02", 3, "要介護1", "2025-01-01", 1, 10, actor),
+                           (6, pid, "verified", "2026-01-02", 7, "要介護2", "2026-01-01", 2, 20, actor),
+                           (9, other, "archive", "2026-02-02", 12, "", "2026-02-01", None, None, actor)])
+        # どちらも、いま登録し直せば挿入の検査が拒む行。
+        db.execute(f"UPDATE {LEGACY} SET kind='medical' WHERE coverage_id=12")
+        db.execute("UPDATE patient_files SET withdrawn_at=5 WHERE file_id=2")
+        return actor, pid, _rows(db, LEGACY), _rows(db, "pharmacy_care_reviews")
+
+
+def _rows(db, table):
+    return [tuple(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY 1")]
+
+
+def test_the_coverages_move_to_the_core_with_their_ids_versions_and_reviews(tmp_path):
+    path = tmp_path / "homecare.db"
+    actor, pid, coverages, reviews = seed_coverages(path, before_the_move(tmp_path))
+    source = dataclasses.replace(visit_report.COVERAGE, table=LEGACY)
+    with closing(homecare_store.connect_readonly(path)) as db:
+        seen = {key: source.observe(db, key) for key in (3, 7, 12)}
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db, \
+            closing(homecare_store.connect(tmp_path / "fresh.db", REGISTRY.modules)) as fresh:
+        assert len(coverages) == 3 and len(reviews) == 4
+        assert _rows(db, "patient_coverages") == _rows(db, LEGACY) == coverages
+        assert _rows(db, "pharmacy_care_reviews") == reviews
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert contract.schema_dump(db) == contract.schema_dump(fresh)
+        # 保存済みの文書が固定した根拠は、移行の後も変わっていない。
+        for key, old in seen.items():
+            pin = EvidencePin("pharmacy.coverage", key, old.version, old.status, 1.0, 1)
+            assert revalidate_pin(db, visit_report.COVERAGE, pin) == PIN_UNCHANGED
+        # 元の表は控えで、もう書けない。
+        for statement in (f"INSERT INTO {LEGACY}(patient_id,kind,started_on,confirmed_on,confirmed_method) "
+                          "VALUES(1,'care','2030-01-01','2030-01-01','card')",
+                          f"UPDATE {LEGACY} SET note='x'", f"DELETE FROM {LEGACY}"):
+            with pytest.raises(sqlite3.IntegrityError, match="moved_to_core"):
+                db.execute(statement)
+        for statement in ("UPDATE pharmacy_care_reviews SET state=state", "DELETE FROM pharmacy_care_reviews"):
+            with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+                db.execute(statement)
+
+        def write(op, **body):
+            return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **body}, registry=REGISTRY,
+                                      allowed=None)["record"]
+
+        # 移行の後に登録した期間は次の番号になり、確認記録を結べる。
+        write("coverage.update", id=7, expected_version=1, values={"ended_on": "2026-06-30"})
+        added = write("coverage.create", values={"patient_id": pid, "kind": "care", "care_level": "要介護3",
+                                                 "started_on": "2026-07-01", "confirmed_on": "2026-07-01",
+                                                 "confirmed_method": "card"})
+        assert (added["coverage_id"], added["version"]) == (13, 1)
+        panel = homecare_api.read(db, "pharmacy/coverages", {"patient": str(pid)}, registry=REGISTRY)
+        assert [row["coverage_id"] for row in panel["items"]] == [13, 7, 3]
+        assert [row["review_id"] for row in panel["reviews"]] == [6, 5, 2]
+        db.execute("INSERT INTO pharmacy_care_reviews(patient_id,state,reviewed_on,coverage_id,actor_staff_id,at) "
+                   "VALUES(?,'verified','2026-07-02',13,?,1)", (pid, actor))
+        with pytest.raises(sqlite3.IntegrityError, match="patient_mismatch"):
+            db.execute("INSERT INTO pharmacy_care_reviews(patient_id,state,reviewed_on,coverage_id,actor_staff_id,at) "
+                       "VALUES(?,'verified','2026-07-02',12,?,1)", (pid, actor))
+
+
+def test_a_failure_in_the_move_restores_the_core_and_the_pharmacy(tmp_path):
+    path = tmp_path / "homecare.db"
+    _actor, _pid, coverages, reviews = seed_coverages(path, before_the_move(tmp_path))
+    with closing(homecare_store.connect_readonly(path)) as db:
+        before = contract.schema_dump(db), _rows(db, "schema_migrations")
+    core, pharmacy = REGISTRY.modules
+    broken = _through(pharmacy, "coverages_to_core", tmp_path / "broken", before=False,
+                      extra="INSERT INTO patient_coverages SELECT * FROM pharmacy_patient_coverages;\n")
+    with pytest.raises(sqlite3.IntegrityError):
+        homecare_store.connect(path, [core, broken])
+    with closing(homecare_store.connect_readonly(path)) as db:
+        assert (contract.schema_dump(db), _rows(db, "schema_migrations")) == before
+        assert (_rows(db, LEGACY), _rows(db, "pharmacy_care_reviews")) == (coverages, reviews)
+    homecare_store.connect(path, REGISTRY.modules).close()  # 直した版で開けば、そのまま移る

@@ -181,8 +181,10 @@ class VisitTasksTest(VisitMapCase):
             actor = records.create(old, "staff", {"name": "合成 職員"}, actor=None, registry=self.registry)["staff_id"]
             pid = records.create(old, "patient", {"name": "合成 患者", "phone": "000"},
                                  actor=actor, registry=self.registry)["patient_id"]
-            coverage = periods.create(old, {"patient_id": pid, "kind": "care", "started_on": "2026-10-01",
-                                            "confirmed_on": DAY, "confirmed_method": "card"}, actor=actor)
+            # 0050 の前の保険は薬局の表にある（#1186）。
+            old.execute("INSERT INTO pharmacy_patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method)"
+                        " VALUES(?,'care','2026-10-01',?,'card')", (pid, DAY))
+            coverage = dict(old.execute("SELECT * FROM pharmacy_patient_coverages").fetchone())
             files.add(old, {"patient_id": pid, "kind": "document", "title": "合成の旧証"},
                       b"%PDF-1.4\n% synthetic", actor=actor)
             documents = files.of_patient(old, pid)

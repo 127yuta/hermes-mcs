@@ -32,6 +32,10 @@ TABLES = {
     "organizations": Table(MUTABLE_ROOT, audit="audited as organization.*"),
     "organization_contacts": Table(MUTABLE_ROOT, audit="audited as organization_contact.*"),
     "patient_absences": Table(MUTABLE_ROOT, audit="audited as absence.*"),
+    # 保険の別（#1186）。
+    "patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*, or <module>.coverage.* through a module's route",
+                               allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                               note="keeps the columns of the module table its rows were copied from, which recorded no timestamps"),
     "patient_allergies": Table(MUTABLE_ROOT, audit="audited as allergy.*"),
     "patient_conditions": Table(MUTABLE_ROOT, audit="audited as condition.*"),
     "patient_keypersons": Table(MUTABLE_ROOT, audit="audited as keyperson.*"),
@@ -190,6 +194,7 @@ BACKUP_TABLES = {
     "received_documents": 73,
     "received_orders": 74,
     "contact_logs": 75,
+    "patient_coverages": 76,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

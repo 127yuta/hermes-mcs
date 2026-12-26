@@ -440,6 +440,7 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         "received_documents": 0,
         "received_orders": 0,
         "contact_logs": 0,
+        "patient_coverages": 0,
         "pharmacy_chart_copies": 0, "pharmacy_visit_run_details": 0,
         "pharmacy_change_causes": 0, "pharmacy_supply_observations": 0}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
