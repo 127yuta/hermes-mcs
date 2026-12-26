@@ -1,4 +1,5 @@
 """Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -27,6 +28,7 @@ import update_preflight
 import update_reservation as reservation
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 from ledger import Ledger
+from ledger_table_ddl import REQUEST_SCHEMA
 from mcs_update_testkit import _apply_env
 from mcs_update_testkit import updater as updater
 from ops_testkit import _git, patch_updater
@@ -240,6 +242,47 @@ def test_the_status_follows_the_journal(intake):
     assert status(req["not_before"], executed={cid: {"result": "applied"}}) == "applied"
     intake(_cancel(cid))
     assert status(req["not_before"]) == "cancelled"
+
+
+def test_recent_approvals_skip_old_history_but_keep_commit_order(tmp_path):
+    now = _at(12)
+    cutoff = now - reservation.LOOKBACK_S
+    path = tmp_path / "synthetic.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(REQUEST_SCHEMA)
+        insert = ("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+                  " VALUES(?,'synthetic',?,'applied',?)")
+        db.executemany(insert, ((str(i), "{}", cutoff - i) for i in range(1, 5001)))
+        # Even with no approval to find, reading recent notices must not scan the whole history.
+        db.set_progress_handler(lambda: 1, 2000)
+        try:
+            assert reservation.latest(db, {}, now=now) is None
+        finally:
+            db.set_progress_handler(None, 0)
+        req = _schedule(now=now - 30)
+        earlier = _schedule(now=now - 10)
+        old = _schedule(now=cutoff - 1)
+        for cmd, at in [(earlier, now - 10), (req, now - 30), (_cancel(req["command_id"]), cutoff), (old, cutoff - 1)]:
+            db.execute(insert, (cmd["command_id"], json.dumps({**cmd, "scheduled": True}), at))
+        db.commit()
+        latest = reservation.latest(db, {}, now=now)
+        assert (latest["command_id"], latest["status"]) == (req["command_id"], "cancelled")
+        longer = reservation.latest(db, {}, now=now, lookback=reservation.LOOKBACK_S + 1)
+        assert (longer["command_id"], longer["status"]) == (old["command_id"], "expired")
+    assert reservation.cancelled(path, req["command_id"], now=now)
+    assert not reservation.cancelled(path, req["command_id"], now=now + 1)
+
+
+def test_undated_cancellation_still_counts_without_a_time_index(tmp_path):
+    path = tmp_path / "legacy.db"
+    target = str(uuid.uuid4())
+    stop = _cancel(target)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE command_receipts(command_id TEXT,receipt_json TEXT,outcome TEXT,processed_at REAL)")
+        db.execute("INSERT INTO command_receipts VALUES(?,?,'applied',NULL)",
+                   (stop["command_id"], json.dumps({**stop, "scheduled": True})))
+        db.commit()
+    assert reservation.cancelled(path, target, now=_at(12))
 
 
 @pytest.fixture

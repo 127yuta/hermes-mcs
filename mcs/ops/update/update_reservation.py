@@ -87,10 +87,18 @@ def launches_updater(receipt) -> bool:
 
 def _recent(db, now, lookback=LOOKBACK_S):
     """(command_id, receipt, committed_at) of care-board receipts taken in within ``lookback`` seconds, newest first."""
-    for cid, raw, at in db.execute("SELECT command_id,receipt_json,processed_at FROM command_receipts"
-                                   " WHERE outcome='applied' ORDER BY rowid DESC"):
-        if type(at) in (int, float) and at < now - lookback:
-            continue
+    # Select ids by time (idx_receipts_processed), but read in commit order even if
+    # the clock went backwards. A legacy cancellation without a time still counts.
+    rows = db.execute("""
+        SELECT command_id, receipt_json, processed_at FROM command_receipts
+        WHERE outcome='applied' AND rowid IN (
+            SELECT rowid FROM command_receipts WHERE processed_at >= ?
+            UNION ALL
+            SELECT rowid FROM command_receipts WHERE processed_at IS NULL
+        )
+        ORDER BY rowid DESC
+    """, (now - lookback,))
+    for cid, raw, at in rows:
         if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
             continue
         receipt = read_scheduled_receipt(raw, cid)
