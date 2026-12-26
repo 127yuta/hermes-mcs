@@ -209,10 +209,27 @@ def test_the_warning_goes_with_a_new_version_and_returns_with_its_reversal(world
     assert _told(db, "2026-06-25") == [("core.received_expired", key)]
     second = _receive(db, actor, patient, office, supersedes=first["receipt_id"], valid_until="2027-06-24")
     assert _told(db, "2026-06-25") == []
-    _reverse(db, actor, second)
+    key += f"/{_reverse(db, actor, second)['receipt_id']}"
     assert _told(db, "2026-06-25") == [("core.received_expired", key)]
     shown = next(row for row in notices.listing(db, REGISTRY, "2026-06-25")["items"] if row["key"] == key)
     assert shown["priority"] == "high" and "2026年6月24日まで" in shown["detail"] and shown["due"] == ""
+
+
+def test_an_acknowledgement_ends_when_a_reversal_puts_the_version_back(world):
+    db, actor, patient, _outside, office = world
+
+    def shown():
+        return [row["notice_id"] for row in notices.listing(db, REGISTRY, TODAY)["items"]
+                if row["rule"] == "core.received_expired"]
+    first = _receive(db, actor, patient, office, valid_until="2026-06-01")
+    for _ in range(2):  # every return is a state of its own
+        [notice] = shown()
+        _write(db, "notice.ack", actor=actor, values={"notice_id": notice, "note": "合成"})
+        assert shown() == []
+        newer = _receive(db, actor, patient, office, supersedes=first["receipt_id"], valid_until="2027-06-01")
+        assert shown() == []
+        _reverse(db, actor, newer)
+        assert len(shown()) == 1 and shown() != [notice]
 
 
 def test_a_notice_outside_the_scope_is_neither_shown_nor_acknowledged(world):

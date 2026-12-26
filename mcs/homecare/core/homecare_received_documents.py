@@ -24,6 +24,9 @@ _FOLLOWED = ("EXISTS(SELECT 1 FROM received_documents n WHERE n.supersedes=d.rec
              "SELECT 1 FROM received_documents u WHERE u.reverses=n.receipt_id))")
 # A receipt in force: no reversal row, not reversed, and no newer version that still stands. ``d`` is received_documents.
 _CURRENT = f"d.reverses IS NULL AND NOT {_REVERSED} AND NOT {_FOLLOWED}"
+# The reversal that last put a receipt back in force, NULL when none did.
+_RESTORED_BY = ("(SELECT MAX(u.receipt_id) FROM received_documents n JOIN received_documents u ON u.reverses=n.receipt_id "
+                "WHERE n.supersedes=d.receipt_id)")
 
 
 # ---- writes ----
@@ -149,13 +152,15 @@ def _ending(db, registry, patient_ids=None):
     clause, params = ("", ()) if patient_ids is None else (
         " AND d.patient_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(patient_ids)),))
     return [row for row in db.execute(
-        "SELECT d.* FROM received_documents d JOIN patients p USING(patient_id) WHERE p.status='active' "
+        f"SELECT d.*,{_RESTORED_BY} AS restored_by FROM received_documents d JOIN patients p USING(patient_id) WHERE p.status='active' "
         f"AND d.valid_until IS NOT NULL AND {_CURRENT}{clause} ORDER BY d.valid_until,d.receipt_id", params)
         if row["kind"] in registry.received_kinds]
 
 
 def alerts(db, registry, today):
     """The receipts whose period has ended or is near its end, each with the one sentence a notice shows.
+
+    ``restored_by`` is the reversal that put the receipt back in force, or None.
 
     The number of queries does not depend on the number of patients, and nothing is read when no kind is declared."""
     if not getattr(registry, "received_kinds", None):
@@ -169,7 +174,7 @@ def alerts(db, registry, today):
                     f"{end.year}年{end.month}月{end.day}日まで")
             said += "でした。新しい版の記録が見つかりません。" if standing == "expired" else "です。"
             out.append({"receipt_id": row["receipt_id"], "patient_id": row["patient_id"], "standing": standing,
-                        "text": said})
+                        "restored_by": row["restored_by"], "text": said})
     return out
 
 

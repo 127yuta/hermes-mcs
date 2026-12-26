@@ -83,9 +83,11 @@ def _workflows(db, registry, today):
 
 
 def _received(db, registry, today):
-    """One notice per received document in force whose period has ended or is near its end."""
+    """One notice per received document in force whose period has ended or is near its end. Its key names the
+    reversal that put the document back in force, so an acknowledgement from before the newer version does not hide it."""
     return [{"rule": f"core.received_{row['standing']}", "module": "core", "patient_id": row["patient_id"],
-             "key": f"received:{row['receipt_id']}", "visit_id": None, "due": "", "detail": row["text"]}
+             "key": f"received:{row['receipt_id']}" + (f"/{row['restored_by']}" if row["restored_by"] else ""),
+             "visit_id": None, "due": "", "detail": row["text"]}
             for row in received.alerts(db, registry, today)]
 
 
