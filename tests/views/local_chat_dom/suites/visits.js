@@ -779,7 +779,13 @@ function checkVisitProgressLabels() {
     assert.equal(card({}), null, "a visit whose module records no progress says nothing");
     assert.equal(card({progress: {phase: "onsite"}, status: "done"}), null);
     const grid = rows => content(sandbox.timeGrid(today, rows, [], [])).match(words);
-    assert.deepEqual([...grid([{...row, progress: {phase: "departed"}}, {...row, visit_id: 6, progress: null}])], ["移動中"]);
+    assert.deepEqual([...grid([{...row, progress: {phase: "departed"}}, {...row, visit_id: 6, progress: null},
+      {...row, visit_id: 7, progress: {phase: "planned"}}])], ["移動中"]);
+    const people = ["onsite", "planned", null].map((phase, index) => ({...row, visit_id: 10 + index, patient_id: 10 + index,
+      progress: phase && {phase}}));
+    const round = {round_id: 1, facility_id: 1, facility_name: "合成施設", round_date: today, start_time: "10:00", staff_id: 2,
+      status: "planned", version: 1, visits: people};
+    assert.deepEqual([...content(sandbox.roundCard(round)).match(words)], ["訪問中"], "a round's row shows only what was recorded");
   } finally {restore();}
 }
 async function checkVisitCompletionPending() {

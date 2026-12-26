@@ -433,21 +433,22 @@ function focusScheduleEntry(list, row, label) {
 }
 // Only what was recorded: a visit without a record is never called "not started". A later day has nothing to record yet.
 const VISIT_PROGRESS = {departed: ["移動中", "info"], onsite: ["訪問中", "info"], blocked: ["中断", "warn"]};
-function visitProgress(visit) {
+// Only the visit's own card asks for the missing record too; a round's row and the time grid show what was recorded.
+function visitProgress(visit, missing = false) {
   if (visit.status !== "planned" || visit.progress === undefined) return null;
   const phase = visit.progress ? visit.progress.phase : "planned";
-  if (phase === "planned") return visit.visit_date <= siteToday() ? ["進行の記録なし", "muted"] : null;
+  if (phase === "planned") return missing && visit.visit_date <= siteToday() ? ["進行の記録なし", "muted"] : null;
   return Object.hasOwn(VISIT_PROGRESS, phase) ? VISIT_PROGRESS[phase] : ["進み不明", "warn"];
 }
-function appendVisitProgress(container, visit) {
-  const progress = visitProgress(visit);
+function appendVisitProgress(container, visit, missing) {
+  const progress = visitProgress(visit, missing);
   if (progress) container.append(chip(...progress));
 }
 function visitCard(visit) {
   const box = dayVisitButton(visit, `visit-card visit-${visit.status}`, visit.status === "planned");
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
   top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
-  appendVisitProgress(top, visit);
+  appendVisitProgress(top, visit, true);
   appendConfirmedTime(top, visit);
   const plan = el("span", null, "visit-top visit-plan", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${scheduledStaffName(visit)}`, "visit-line"));
@@ -730,7 +731,7 @@ function roundCard(round, date = round.round_date) {
     if (difference && visit.status === "planned") mismatched = true;
     const name = named(visit), where = [roundMemberLabel(visit, name), difference].filter(Boolean);
     const person = el("span", null, "round-person", el("b", name), el("small", where.join("・")));
-    if (visit.progress) appendVisitProgress(person, visit);
+    appendVisitProgress(person, visit);
     appendConfirmedTime(person, visit);
     const actual = visitActualText(visit);
     if (actual) person.append(el("small", actual, "visit-actual-time"));
@@ -1225,7 +1226,7 @@ function revealTimeCell(button, block = "nearest") {
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
   const entries = [
     ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id, gridTime: gridVisitTime(v), label: visitIdentity(v),
-      gridState: [VISIT_STATUS[v.status] || v.status, v.progress && visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
+      gridState: [VISIT_STATUS[v.status] || v.status, visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, gridKey: "event:" + e.event_id, card: cards.get(e), label: e.title})),
