@@ -248,7 +248,7 @@ const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", 
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先",
   staff: "職員", "staff-event": "職員の予定", "office-calendar": "休業日・祝日", "received-document": "受け取った文書",
-  communication: "伝達の記録", "communication-confirmation": "相手の確認"};
+  communication: "伝達の記録", "communication-confirmation": "相手の確認", tag: "患者のタグ"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -309,6 +309,8 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
       birth.addEventListener("input", refreshAge);
       refreshAge();
     }
+    const first = current()?.first_visit_on;
+    if (first) input("care_started_on")?.parentNode.firstChild.append(el("span", `（空欄なら初回の訪問日 ${longDay(first)}）`, "field-age"));
     const sync = () => {
       requiredField(input("phone"), contact.value === "patient" && !current()?.awaiting_phone);
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
@@ -431,6 +433,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }
+  if (key === "name" && input.id?.startsWith("hc-tag-") && registered) return "同じ名前のタグがすでにあります。";
   if (key === "tailscale_login") return staffLoginIssue(input.value) ||
     "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
   // A chosen kind is refused only while the meeting has, or may have, the items of the kind it was entered for.
@@ -438,7 +441,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
-  if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  if (input.type === "date" && ["end_date", "ended_on", "care_ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
   if (input.type === "date" && !input.value && !input.validity?.badInput) return `${label}を入力してください。`;
   if (key === "valid_until") return periodEndIssue(input, label);
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;

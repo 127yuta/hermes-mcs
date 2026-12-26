@@ -459,6 +459,8 @@ function visitCard(visit) {
   body.append(top, plan);
   const marks = visitWork()?.marks(visit);
   if (marks) body.append(marks);
+  const tags = tagChips(visit.tags);
+  if (tags) body.append(tags);
   if (visit.manual_destination) body.append(el("span", "訪問先は個別に確認", "visit-caution"));
   const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
   const details = el("span", null, "visit-top visit-background");

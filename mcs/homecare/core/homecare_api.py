@@ -83,6 +83,7 @@ import homecare_series
 import homecare_sessions
 import homecare_stats
 import homecare_suggestions as suggestions
+import homecare_tags
 import homecare_tasks
 import homecare_urgent
 
@@ -621,8 +622,12 @@ def _day_cards(db, items, day, ctx, *, patients, schedule):
         for row in items:
             row["memo"] = memos.get(row["visit_id"])
     progress = visits.progress(db, ctx.registry, [row["visit_id"] for row in items])
+    tags = homecare_tags.for_patients(db, ids, "list")
     for row in items:
         pid = row["patient_id"]
+        # A visit whose place is agreed each time shows nothing else of the home either (visit_history.attach_tasks).
+        if pid in tags and row["kind"] not in ctx.registry.manual_destinations:
+            row["tags"] = tags[pid]
         if row["visit_id"] in progress:
             row["progress"] = progress[row["visit_id"]]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
@@ -1059,6 +1064,11 @@ def _read_patients(db, params, ctx):
                          **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
                             if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
                         for row in eligible]}
+    tags = homecare_tags.for_patients(
+        db, [row["patient_id"] for row in result["items"] if row.get("in_launch_scope", True)], "list")
+    for row in result["items"]:
+        if row["patient_id"] in tags:
+            row["tags"] = tags[row["patient_id"]]
     if mcs_unavailable:
         # The link states above are the ledger's decisions alone, unverified against the MCS rooms.
         result["mcs_unavailable"] = True
@@ -1110,6 +1120,7 @@ def _read_patient(db, params, ctx):
         keys = ("patient_id", "version") if channel.get("out_of_scope") else ("patient_id", "version", "name")
         return {"patient": {key: row[key] for key in keys}, "clinical_restricted": True, **link_data}
     row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
+    row["first_visit_on"] = visits.first_done_date(db, patient_id)
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
@@ -3000,6 +3011,8 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
         if part != "chat":
             patient["current_residency"] = homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)
             patient["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
+            patient["first_visit_on"] = visits.first_done_date(db, patient_id)
+            patient["tags"] = homecare_tags.for_patients(db, [patient_id], "visit_sheet").get(patient_id, [])
         result["patient"] = {
             **patient,
             "conditions": homecare_conditions.for_patient(db, patient_id),

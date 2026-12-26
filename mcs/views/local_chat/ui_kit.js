@@ -538,6 +538,10 @@ function watchActionFocus(origin, {reading = false} = {}) {
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
+// A patient's tags as the server sent them for this screen. Nothing is drawn without one: no tag is not "none applies".
+function tagChips(tags) {
+  return Array.isArray(tags) && tags.length ? el("span", null, "chips", tags.map(name => chip(name))) : null;
+}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
   const box = el("section", null, ["card", wide && "card-wide", tone && `card-${tone}`].filter(Boolean).join(" "));
   const head = el("div", null, "card-head");

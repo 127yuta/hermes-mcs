@@ -4,7 +4,7 @@
 // closes it, tells the Mac why, and says in the band fixed to the screen what reached the board. A piece without an
 // answer is sent again, holding at most 10 seconds. The consent form preselects nothing a person did not choose.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, listeners, sandbox, content, find, findAll, button, settle, runTimers} = require("../runtime");
+const {document, listeners, sandbox, content, find, findAll, button, settle, runTimers, withoutTags} = require("../runtime");
 const {collected} = require("../registry");
 
 const run = code => vm.runInContext(code, sandbox);
@@ -474,14 +474,14 @@ async function checkRunStopsBeforeReturningToAnOpenRow() {
     fakeBoard(posts);
     const made = fakeBrowser([]);
     let clip;
-    sandbox.api = async path => {
+    sandbox.api = withoutTags(async path => {
       if (path === "hc/audio-status") return status();
       if (path === "hc/transcript") return {recordings: [{audio_id: 5, version: 2, state: "ready",
         created_at: 1700000000, samples: 16000, playable: true}]};
       if (path === "hc/transcript-segments") return {items: [{n: 0, start_sample: 0, end_sample: 16000, text: "合成"}]};
       if (path === "hc/audio-clip") return new Promise(resolve => {clip = resolve;});
       return {};
-    };
+    });
     const voice = run("visitVoice")(VISIT, PATIENT);
     const start = run("visitRunButton")(VISIT, () => {}, PATIENT);
     host.append(start, voice);

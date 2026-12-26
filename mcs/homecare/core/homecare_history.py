@@ -44,6 +44,8 @@ FIELD_LABELS = {
     "communication_id": "伝達の記録", "handover_id": "予定表を渡した記録", "provision_id": "文書の提供の記録",
     "confirmed_on": "確かめた日", "confirmed_version": "確かめた版", "reverses": "打ち消した記録",
     "name": "名前", "confirmed": "確認済み", "deadline": "期限",
+    "tag_ids": "タグ番号", "visibility": "表示する場所",
+    "care_started_on": "開始日", "care_ended_on": "終了日",
 }
 # core の監査の種類の表示名。職種の種類はモジュールが audit_kinds・audit_nouns で宣言する。
 KIND_LABELS = {
@@ -75,6 +77,7 @@ KIND_LABELS = {
     "communication.confirm": "相手の確認の記録", "communication.confirm_reverse": "相手の確認の記録の打ち消し",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
     "received_document.record": "受け取った文書の記録", "received_document.reverse": "受け取った文書の記録の打ち消し",
+    "tag.create": "タグの登録", "tag.update": "タグの変更", "patient_tag.update": "患者のタグの変更",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",

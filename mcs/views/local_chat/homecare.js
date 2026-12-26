@@ -23,7 +23,8 @@ const PATIENT_SEX = {"": "未登録", male: "男性", female: "女性"};
 // The patient form is grouped by meaning; the flat spec is what is read back and sent.
 const PATIENT_GROUPS = [
   ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"],
-    ["sex", "性別", "select", PATIENT_SEX], ["status", "利用状態", "select", PATIENT_STATUS]]],
+    ["sex", "性別", "select", PATIENT_SEX], ["status", "利用状態", "select", PATIENT_STATUS],
+    ["care_started_on", "開始日", "date"], ["care_ended_on", "終了日", "date"]]],
   ["連絡先", [["phone", "本人電話", "tel"], ["preferred_contact", "優先連絡先", "select", CONTACTS],
     ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["contact_note", "連絡しやすい時間など"]]],
   ["訪問先", [["postal_code", "郵便番号"], ["address", "住所"], ["residence", "施設・部屋"],
@@ -691,6 +692,7 @@ function patientChoice(person, unified, onChoose, outlookUnreadable = false) {
     notes.append(chip(`${ended ? "終了後の予定" : "次回"} ${dayLabel(person.next_visit.visit_date)}`, ended ? "warn" : "planned"));
   }
   if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
+  notes.append(...(person.tags || []).map(name => chip(name)));
   if (person.activity) {
     const {latest_at, message_count, waiting} = person.activity;
     if (waiting !== undefined && waiting !== 0) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, "warn"));

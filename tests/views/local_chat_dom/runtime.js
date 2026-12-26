@@ -213,8 +213,11 @@ const reply = (data, ok = true, status = ok ? 200 : 400) => ({ok, status, json: 
 const lostAnswers = () => [async () => {throw new TypeError("Failed to fetch");},
   async () => ({ok: false, status: 502, json: async () => {throw new SyntaxError("not JSON");}}),
   async () => ({ok: true, status: 200, json: async () => {throw new SyntaxError("not JSON");}})];
+// An opened visit also reads the patient's tags. This answers that read with a patient who carries none.
+const withoutTags = answer => async (route, params, options) => route === "hc/patient-tags" ?
+  {patient_id: params.patient, tags: [], tag_ids: [], choices: [], limit: 5, revision: "0:"} : answer(route, params, options);
 const buttonTexts = node => node.children.filter(child => child.tagName === "button").map(child => child.textContent);
 
 module.exports = {Element, StubEvent, nodes, listeners, document, timers, Option, ioFire, sandbox, storageUses,
   chatBreakpoint, originalMobileColumns, realApi, realOpsPost, content, find, findAll, button, tick,
-  pharmacyLoaded, settle, runTimers, reply, lostAnswers, buttonTexts};
+  pharmacyLoaded, settle, runTimers, reply, lostAnswers, withoutTags, buttonTexts};
