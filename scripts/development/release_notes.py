@@ -458,6 +458,9 @@ def _candidate_prose(block, candidate):
     if block.startswith("- **在宅台帳も更新前の状態に戻せるように変更**\n"):
         return block.replace("台帳の形式が変わる更新も、元の版へ戻せます。",
                              "台帳の形式が変わった場合も、更新前のコピーがあり、復旧条件を満たせば直前の版へ戻せます。", 1)
+    if block.startswith("- 通常の更新では操作は不要です。旧名のURLに認証情報が含まれている場合は、"):
+        return block.replace("UPGRADE_AGENT.md)の「2. 起動役の取得と計画」にあるコマンド",
+                             "UPGRADE_AGENT.md#update-plan)の§2にあるコマンド", 1)
     if block.startswith("- 共通の操作：反映には "):
         return block.replace("v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。",
                              "v1.0.3〜v1.5.1からはMacの端末で移行先の更新ツールを使います。"

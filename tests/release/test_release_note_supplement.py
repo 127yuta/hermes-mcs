@@ -176,6 +176,12 @@ class SupplementTest(unittest.TestCase):
         original = header + "台帳の形式が変わる更新も、元の版へ戻せます。" + lost
         self.assertEqual(notes._candidate_prose(original, "1.5.2"),
                          header + "台帳の形式が変わった場合も、更新前のコピーがあり、復旧条件を満たせば直前の版へ戻せます。" + lost)
+        warning = "- 通常の更新では操作は不要です。旧名のURLに認証情報が含まれている場合は、管理者に依頼します。"
+        link = "[更新手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md"
+        prior = warning + link + ")の「2. 起動役の取得と計画」にあるコマンドを使ってください。"
+        self.assertEqual(notes._candidate_prose(prior, "1.5.2"),
+                         warning + link + "#update-plan)の§2にあるコマンドを使ってください。")
+        self.assertEqual(notes._candidate_prose(prior, "1.5.1"), prior)
 
     def test_published_versions_keep_the_repository_name_they_were_released_under(self):
         for version, repository in (("1.5.1", notes.FORMER_REPOSITORY_PATH),
