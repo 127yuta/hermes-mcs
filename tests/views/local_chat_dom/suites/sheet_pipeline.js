@@ -67,7 +67,8 @@ async function checkRecordRetention() {
 async function checkPatientWorkflows() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const before = {patient: hc.patient, actor: hc.actor, meta: hc.meta, staff: hc.staff, readOnly: hc.readOnly,
-    patientApi: sandbox.patientApi};
+    scope: hc.scope, patientApi: sandbox.patientApi, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver};
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
   const event = {from_label: null, to_label: "課題の把握", reason: "合成の理由", staff_name: "合成 甲", at: 1797000000};
   const row = {workflow_id: 7, period: "", round: 1, version: 3, due_on: "2026-12-20", due_unconfirmed: true,
     state_label: "課題の把握", standing: "overdue", events: [event],
@@ -83,7 +84,7 @@ async function checkPatientWorkflows() {
     return box;
   };
   try {
-    Object.assign(hc, {patient: 3, actor: 1, readOnly: false, staff: [{staff_id: 1, active: 1, qualifications: []}],
+    Object.assign(hc, {patient: 3, actor: 1, scope: "all", readOnly: false, staff: [{staff_id: 1, active: 1, qualifications: []}],
       meta: {...hc.meta, write_level: "clinical_confirm", qualification_labels: {"nursing.nurse": "合成看護職"}}});
     const box = await show(() => ({items: [plan, month]}));
     assert.deepEqual(asked[0], ["hc/patient-workflows", 3]);
@@ -96,6 +97,26 @@ async function checkPatientWorkflows() {
     assert.ok(button(box, "始める"));
     assert.equal(button(box, "「同意」にする"), null, "a step that asks for a qualification is not offered without it");
     assert.match(content(box), /「同意」にできるのは、職員認証でログインした合成看護職だけです/);
+    // The reason is optional: the real dialog, accepted with an empty one, still saves.
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    const posts = [];
+    sandbox.hcPost = async (op, data) => {posts.push([op, data]); throw Error("合成の保存失敗");};
+    for (const label of ["始める", "「原案」にする"]) {
+      button(box, label).onclick();
+      await settle();
+      document.body.querySelector(".action-review").querySelector("form").onsubmit({preventDefault() {}});
+      await settle();
+    }
+    assert.equal(JSON.stringify(posts), JSON.stringify([
+      ["workflow.start", {patient: 3, expected_round: 0, values: {kind: "nursing.month", period: "2026-12", reason: ""}}],
+      ["workflow.advance", {id: 7, expected_version: 3, values: {state: "draft", reason: ""}}]]));
+    button(box, "「原案」にする").onclick();
+    await settle();
+    button(document.body.querySelector(".action-review"), "戻る").onclick();
+    await settle();
+    assert.equal(posts.length, 2, "a cancelled confirmation saves nothing");
     hc.staff = [{staff_id: 1, active: 1, qualifications: ["nursing.nurse"]}];
     assert.ok(button(await show(() => ({items: [plan]})), "「同意」にする"));
     const off = await show(() => ({items: [{...plan, enabled: false, rows: [{...row, next: []}]}]}));
@@ -111,8 +132,9 @@ async function checkPatientWorkflows() {
     await settle();
     assert.doesNotMatch(content(late), /合成の計画/, "an answer for the previous patient is dropped");
   } finally {
-    Object.assign(hc, {patient: before.patient, actor: before.actor, meta: before.meta, staff: before.staff, readOnly: before.readOnly});
-    sandbox.patientApi = before.patientApi;
+    Object.assign(hc, {patient: before.patient, actor: before.actor, scope: before.scope, meta: before.meta, staff: before.staff, readOnly: before.readOnly});
+    Object.assign(sandbox, {patientApi: before.patientApi, hcPost: before.hcPost, ResizeObserver: before.ResizeObserver});
+    Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
   }
 }
 

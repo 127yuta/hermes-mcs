@@ -59,11 +59,12 @@ function patientWorkflowsCard(patient, current) {
     const button = el("button", label, "button", {type: "button", "aria-label": `${title}　${label}`});
     button.onclick = () => {
       const reason = el("textarea", null, "", {rows: 2, maxLength: 200, autocomplete: "off"});
-      actions.submit({op, body: text => request(text),
+      actions.submit({op, body: choice => request(choice.reason),
         verify: result => result?.record?.patient_id === id,
         review: {title: ask, fields: [patientRef(patient), ["工程", title], ...(from ? [["いまの状態", from]] : [])],
           controls: [reviewField("理由・メモ（任意・200文字まで）", reason)], accept: "記録する",
-          collect: () => reason.value.trim()},
+          // An object: an empty reason is still an acceptance.
+          collect: () => ({reason: reason.value.trim()})},
         saved: "記録しました。"}, {guard: patientWriteGuard(id)});
     };
     actions.controls.append(button);
