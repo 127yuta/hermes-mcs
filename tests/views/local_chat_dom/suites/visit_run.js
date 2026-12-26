@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle} = require("../runtime");
+const {document, sandbox, content, button, settle, withoutTags} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
 // The synthetic DOM does not mark descendants disconnected when their container is removed.
@@ -21,7 +21,7 @@ async function checkVisitRun() {
     hc.meta.visit_purposes = {sample: "合成の目的"};
     const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23",
       purposes: ["sample"], purpose_note: "合成の一言"};
-    sandbox.api = async () => ({items: [{patient_id: 7, state: "open", body: "合成の申し送り", from_visit_date: "2026-12-22"}]});
+    sandbox.api = withoutTags(async () => ({items: [{patient_id: 7, state: "open", body: "合成の申し送り", from_visit_date: "2026-12-22"}]}));
     let updated, sent;
     sandbox.visitWork = () => ({
       control: (row, reload, afterSave) => {updated = afterSave; return null;},
@@ -675,7 +675,7 @@ async function checkRunRowsReadBack() {
     sandbox.visitWork = () => null;
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
     sandbox.visitReceipts = sandbox.visitProposals = () => document.createElement("div");
-    sandbox.api = async (route, params) => runs[params.visit];
+    sandbox.api = withoutTags(async (route, params) => runs[params.visit]);
     sandbox.hcPost = async (op, body) => {
       if (failure === "hold") await new Promise(resolve => {release = resolve;});
       else if (failure) throw Object.assign(new Error("合成の失敗"), {code: failure});
@@ -781,11 +781,11 @@ async function checkPharmacyRun() {
     sandbox.visitReceipts = (visit, current, changed) => {receiptChanged = changed; return document.createElement("div");};
     sandbox.visitProposals = () => document.createElement("div");
     sandbox.reviewAction = async () => true;
-    sandbox.api = async (route, params) => {
+    sandbox.api = withoutTags(async (route, params) => {
       assert.equal(route, "hc/pharmacy/visit-run");
       assert.equal(params.patient, 7); assert.equal(params.visit, 41);
       return run;
-    };
+    });
     sandbox.hcPost = async (op, body, {verify}) => {
       writes.push({op, body});
       if (failure === "hold") await new Promise(resolve => {release = resolve;});

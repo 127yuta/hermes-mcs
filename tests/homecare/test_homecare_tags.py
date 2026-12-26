@@ -1,5 +1,6 @@
 """患者のタグと開始日・終了日（#645）。合成の一時台帳だけを使う。"""
 import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -19,8 +20,9 @@ from homecare_testkit import REGISTRY, first_staff, patient, staff
 
 TODAY = "2026-12-15"
 KEY, EVERYWHERE = "合成の裏口の鍵", "合成の集金"
-# The visit sheet and the two screens that change tags. Every other answer leaves out what is limited to the sheet.
-WITH_SHEET_TAGS = {"sheet", "patient-tags", "tags"}
+# The visit sheet, the workspace that carries the whole sheet, and the two screens that change tags.
+# Every other answer leaves out what is limited to the sheet.
+WITH_SHEET_TAGS = {"sheet", "patient-workspace", "patient-tags", "tags"}
 
 
 @pytest.fixture
@@ -34,8 +36,14 @@ def _write(db, op, body, *, allowed=None):
     return homecare_api.write(db, op, body, registry=REGISTRY, allowed=allowed, mcs_patients=list)
 
 
+@contextmanager
+def _no_rooms(_projects):
+    yield (), None
+
+
 def _read(db, route, *, allowed=None, **params):
-    return homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=list)
+    return homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=list,
+                             sheet_reader=_no_rooms)
 
 
 def _tag(db, actor, name, visibility="everywhere", category="other"):
@@ -186,6 +194,8 @@ def test_no_answer_but_the_visit_sheet_carries_a_tag_limited_to_it(marked):
     assert {"schedule", "visits", "patients", "patient", "audit-log", *WITH_SHEET_TAGS} <= answered
     # The audit trail names the tag where an administrator added it, and never which patient carries it.
     assert leaked - {"audit-log"} == WITH_SHEET_TAGS
+    # The chat screen asks for its own part of the workspace, which names no tag at all.
+    assert "tags" not in _read(db, "patient-workspace", patient=str(pid), part="chat")["patient"]
     given = db.execute("SELECT after_json FROM audit_events WHERE kind='patient_tag.update'").fetchall()
     assert given and all(set(json.loads(event[0])) == {"patient_id", "tag_ids"} for event in given)
 

@@ -1,7 +1,7 @@
 "use strict";
 // Routes, the day schedule and its output, patient visits and actual visit times.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox, realApi, content, find, button, pharmacyLoaded, settle, reply
+const {Element, StubEvent, document, sandbox, realApi, content, find, button, pharmacyLoaded, settle, reply, withoutTags
 } = require("../runtime");
 const {direct, collected, whenPharmacy} = require("../registry");
 
@@ -913,7 +913,7 @@ async function checkDayAfterVisitRun() {
       staff: [{staff_id: 1, name: "合成 一", active: true}, {staff_id: 2, name: "合成 二", active: true}],
       meta: {modules: [{name: "sample"}], qualifications: {}, roles: {}, visit_kinds: {"core.other": "合成の訪問"}, event_kinds: {}}});
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
-    sandbox.api = async kind => {
+    sandbox.api = withoutTags(async kind => {
       if (kind === "hc/schedule") {
         reads++;
         // Replacing the rows removes the focused button, and a browser then puts the focus on the page.
@@ -922,7 +922,7 @@ async function checkDayAfterVisitRun() {
       }
       if (kind === "hc/rounds" || kind === "hc/meetings-on") return {items: []};
       return {days: Array.from({length: 7}, (_, i) => ({date: `2026-06-${16 + i}`, planned: 2, done: 0, cancelled: 0}))};
-    };
+    });
     const row = await closeAfter([visit, other]);
     assert.equal(row, page().querySelector(".day-planned-target"));
     assert.equal(row.dataset.visitId, "5");
@@ -960,7 +960,7 @@ async function checkVisitCompletionPending() {
       const visit = pharmacy ? {...base, kind: sample.visit.kind} : base;
       const operation = pharmacy ? "pharmacy/visit-run.finish" : "visit.update";
       home.meta.modules = pharmacy ? [{name: "pharmacy"}] : [];
-      sandbox.api = async () => ({...sample, visit, missing: []});
+      sandbox.api = withoutTags(async () => ({...sample, visit, missing: []}));
       const checks = [], posts = [];
       let respond, reads = 0, done = false;
       sandbox.reviewAction = async review => {
