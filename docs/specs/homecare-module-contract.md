@@ -49,6 +49,8 @@
 
 `api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 
+`visit_progress(db, visit_ids)` も省略できる。訪問ごとに `{phase, departed_at, onsite_at, version}` を返し、進みを記録できるがまだ無い訪問は `None`、記録できない訪問はキーを入れない。訪問数によらず問い合わせは1回にする。core は日の訪問一覧の `progress` に載せ、`phase` が `planned` 以外の訪問を経路の計算と提案で動かさない。
+
 これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。定型投稿の取得順・本文待ち・再照合は core の `homecare_post_imports.py` が受け持つ。モジュールは表の名前、投稿の判定、患者への反映を `PostImport` で渡し、表は自分の migration で持つ。`drafters` は文書の作り手の検査にも使う。`Registry` は、同梱の全モジュールの `api.DRAFTERS` について、種別がそのモジュールの `documents` と `drafters` の両方にあり、作り手が `collect` と `compose` を持つことを確かめ、違えば拒む。`drafters` だけを宣言して作り手を持たない符号は拒まない。生成に使うのは有効なモジュールの作り手（`document_drafters`）だけで、流れは `homecare-document-pipeline.md` のとおり。
 
 ## core の訪問
