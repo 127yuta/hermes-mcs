@@ -1,7 +1,11 @@
 """recovery_postcheck: 復旧の「適用済み」に対する1回だけの事後検証。"""
 import json
 import os
+import sqlite3
 import sys
+from contextlib import closing
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "mcs", "ops"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "mcs", "core"))
@@ -103,6 +107,65 @@ def test_never_opens_write_mode_ledger(monkeypatch, tmp_path):
     import update_execution
     core_src = inspect.getsource(update_execution._postcheck_core)
     assert "ledger.Ledger(" not in core_src
+
+
+@pytest.mark.parametrize(("directory", "journal"), [
+    ("case#2", "delete"),
+    ("case?2", "delete"),
+    ("case%20x", "delete"),
+    ("日本語 # ? %20", "wal"),
+])
+def test_probe_opens_only_the_requested_ledger_readonly(monkeypatch, tmp_path, directory, journal):
+    import update_execution
+
+    ledger = tmp_path / directory / "data" / "ledger.db"
+    ledger.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(ledger)) as db:
+        assert db.execute(f"PRAGMA journal_mode={journal}").fetchone()[0] == journal
+        db.execute("CREATE TABLE synthetic(id INTEGER)")
+    if directory == "case%20x":
+        # A decoded path can open successfully without creating a file.
+        other = tmp_path / "case x" / "data" / "ledger.db"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(ledger.read_bytes())
+    before = set(tmp_path.rglob("*"))
+    connect = sqlite3.connect
+    opened = []
+
+    def observe(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        main = db.execute("PRAGMA database_list").fetchone()[2]
+        write_error = None
+        try:
+            db.execute("INSERT INTO synthetic DEFAULT VALUES")
+        except sqlite3.OperationalError as exc:
+            write_error = exc.sqlite_errorcode
+        finally:
+            db.rollback()
+        opened.append((main, write_error))
+        return db
+
+    monkeypatch.setattr(update_execution, "LEDGER", str(ledger))
+    monkeypatch.setattr(sqlite3, "connect", observe)
+    assert recovery_postcheck._ledger_readonly_errors() == []
+    assert len(opened) == 1
+    main, write_error = opened[0]
+    assert ledger.samefile(main)
+    assert write_error == sqlite3.SQLITE_READONLY
+    # SQLite may create its own WAL sidecars even for a read-only connection.
+    sidecars = set()
+    if journal == "wal":
+        sidecars = {ledger.with_name(ledger.name + suffix) for suffix in ("-wal", "-shm")}
+    assert before.symmetric_difference(tmp_path.rglob("*")) <= sidecars
+
+
+def test_probe_reports_unreadable_ledger(monkeypatch, tmp_path):
+    import update_execution
+
+    ledger = tmp_path / "ledger.db"
+    ledger.write_bytes(b"not a SQLite database")
+    monkeypatch.setattr(update_execution, "LEDGER", str(ledger))
+    assert recovery_postcheck._ledger_readonly_errors() == ["ledger_open_failed"]
 
 
 def test_pass_of_newer_recovery_clears_failure(monkeypatch, tmp_path):
