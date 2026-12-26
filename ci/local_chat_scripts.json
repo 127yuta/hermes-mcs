@@ -3276,7 +3276,9 @@
    "provides": [
     "ROUND_ISSUES",
     "ROUND_MISMATCH",
+    "VISIT_PROGRESS",
     "absentLabel",
+    "appendVisitProgress",
     "appendVisitShortcuts",
     "assignedName",
     "bindVisitTime",
@@ -3341,6 +3343,7 @@
     "visitIdentity",
     "visitMoveWrap",
     "visitPreview",
+    "visitProgress",
     "visitReview",
     "visitReviewList",
     "visitReviewTokens",

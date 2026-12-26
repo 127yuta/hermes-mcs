@@ -17,7 +17,7 @@ import homecare_visits
 from homecare_records import (
     InvalidFields, calendar_date, get, optional_positive_id, require_actor, require_write_target, text_field, unknown_fields,
 )
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
@@ -93,6 +93,20 @@ def episode_of_visit(db, visit_id, *, patient_id=None):
     if row is not None and patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
     return None if row is None else dict(row)
+
+
+def visit_progress(db, visit_ids):
+    """Where each visit stands: None when a visit that can have an episode has none, no key when it cannot have one."""
+    if not visit_ids:
+        return {}
+    marks, params = in_values(visit_ids)
+    kinds = ",".join("?" * len(EPISODE_KINDS))
+    return {row["visit_id"]: {key: row[key] for key in ("phase", "departed_at", "onsite_at", "version")}
+            if row["phase"] is not None else None for row in db.execute(
+        "SELECT v.visit_id,e.phase,e.departed_at,e.onsite_at,e.version FROM visits v "
+        "LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
+        f"WHERE v.visit_id IN ({marks}) AND (e.episode_id IS NOT NULL OR v.kind IN ({kinds}))",
+        (*params, *EPISODE_KINDS))}
 
 
 def work_item(db, work_item_id):

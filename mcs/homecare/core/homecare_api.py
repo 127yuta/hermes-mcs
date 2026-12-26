@@ -621,8 +621,11 @@ def _day_cards(db, items, day, ctx, *, schedule):
         memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
         for row in items:
             row["memo"] = memos.get(row["visit_id"])
+    progress = visits.progress(db, ctx.registry, [row["visit_id"] for row in items])
     for row in items:
         pid = row["patient_id"]
+        if row["visit_id"] in progress:
+            row["progress"] = progress[row["visit_id"]]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
     return visit_history.attach_tasks(db, items, ctx.registry)

@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 import homecare_api
+import homecare_catalog
 import homecare_external_visits as external
+import homecare_modules
 import homecare_organizations as organizations
 import homecare_records as records
 import homecare_store as store
@@ -188,3 +190,40 @@ def test_switching_call_also_switches_the_organization_unless_named(desk):
     assert run["accompany"]["organization"] == "合成 第二医院"
     run = write(desk, run, "save", accompany={"external_id": first["external_id"], "organization": "合成 分院"})["run"]
     assert run["accompany"]["organization"] == "合成 分院"
+
+
+def day_rows(w, registry=REGISTRY, route="schedule"):
+    rows = homecare_api.read(w.db, route, {"date": "2026-11-24"}, registry=registry, allowed=None)
+    return {row["visit_id"]: row for row in rows["visits" if route == "schedule" else "items"]}
+
+
+def test_day_list_shows_recorded_progress_with_one_read(desk):
+    w = desk
+    plain, away, online = (start(w, kind)["visit"]["visit_id"] for kind in ("home_visit", "emergency_visit", "online"))
+    write(w, read(w, away), "progress", to="departed")
+
+    def reads():
+        queries = []
+        w.db.set_trace_callback(queries.append)
+        try:
+            rows = day_rows(w)
+        finally:
+            w.db.set_trace_callback(None)
+        return rows, sum("pharmacy_visit_episodes" in query for query in queries)
+
+    rows, few = reads()
+    assert rows[plain]["progress"] is None and "progress" not in rows[online]
+    progress = rows[away]["progress"]
+    assert set(progress) == {"phase", "departed_at", "onsite_at", "version"}
+    assert progress["phase"] == "departed" and progress["departed_at"] and progress["onsite_at"] is None
+    assert day_rows(w, route="visits")[away]["progress"] == progress
+    for _ in range(5):
+        start(w)
+    rows, many = reads()
+    assert len(rows) == 8 and few == many == 1
+
+
+def test_day_list_without_the_module_is_unchanged(desk):
+    vid = start(desk)["visit"]["visit_id"]
+    write(desk, read(desk, vid), "progress", to="departed")
+    assert "progress" not in day_rows(desk, homecare_modules.Registry([], bundled=homecare_catalog.AVAILABLE.values()))[vid]

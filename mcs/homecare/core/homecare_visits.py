@@ -97,6 +97,21 @@ def visit_row(row):
     return {**row, "purposes": json.loads(row["purposes"]) if "purposes" in row.keys() else []}
 
 
+def progress(db, registry, visit_ids):
+    """What the enabled modules recorded about visits under way. No key: the visit's module records none."""
+    ids, found = [key for key in visit_ids if key > 0], {}  # a route draft numbers its unsaved visits below zero
+    for module in registry.modules:
+        read = getattr(module.api, "visit_progress", None)
+        if read is not None and ids:
+            found.update(read(db, ids))
+    return found
+
+
+def under_way(record):
+    """Whether a planned visit's progress forbids moving it automatically. Only no record or "planned" allows it."""
+    return record is not None and record["phase"] != "planned"
+
+
 def purpose_labels(registry, purposes):
     """Ordered report labels from either a stored JSON array or a decoded visit."""
     codes = json.loads(purposes) if isinstance(purposes, str) else purposes

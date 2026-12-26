@@ -191,12 +191,12 @@ def _changes(data, result):
         for vid in stop["visit_ids"]:
             row = data["sources"][vid]
             start = stop["arrival"]
-            if row["round_id"] or row["time_confirmed"]:
+            if row["round_id"] or row["time_confirmed"] or vid in data["protected"]:
                 if start != row["start_time"]:
                     raise ValueError("route_failed")
             if vid > 0 and row["staff_id"] == data["staff"] and row["start_time"] == start:
                 continue
-            if row["round_id"] or row["staff_id"] not in (None, data["staff"]):
+            if row["round_id"] or vid in data["protected"] or row["staff_id"] not in (None, data["staff"]):
                 raise ValueError("route_failed")
             values = {"staff_id": data["staff"], "start_time": start}
             if vid < 0:
@@ -216,9 +216,13 @@ def _changes(data, result):
 def _review(data, controls, result, body):
     changes, operations = _changes(data, result)
     requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
+    for row in result["excluded"]:
+        # Its booked time stays reserved in the plan, and someone may be on the way there: nothing to fix first.
+        if row["visit_id"] in data["protected"] and row["start_time"] and row["reason"] != "started":
+            row.update(reason="in_progress", conflict=None)
     blocked = result["break_unavailable"] or any(
         row["visit_id"] in requested
-        or row["visit_id"] > 0 and row["reason"] not in ("started", "manual_destination")
+        or row["visit_id"] > 0 and row["reason"] not in ("started", "in_progress", "manual_destination")
         or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
     added = sum(not row["assigned"] for row in changes)
     result.update(changes=changes, can_apply=bool(operations) and not blocked, blocked=blocked,
