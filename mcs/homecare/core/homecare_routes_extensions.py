@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import homecare_adaptation_routes
 import homecare_calendar_routes
+import homecare_facility_sheet_routes
 import homecare_retention_routes
 import homecare_transcript_routes
 
@@ -23,6 +24,7 @@ MODULES = (
     homecare_calendar_routes,
     homecare_adaptation_routes,
     homecare_retention_routes,
+    homecare_facility_sheet_routes,
 )
 
 

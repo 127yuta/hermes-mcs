@@ -180,7 +180,7 @@ def _seed(db, actor, patient_id, facility_id, text):
     recording = _seed_transcript(db, actor, patient_id, visit, text)
     return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order,
-            "audio": recording}
+            "audio": recording, "facility": facility_id}
 
 
 @pytest.fixture
@@ -217,6 +217,8 @@ def _named(route, ids):
     if route in ("transcript", "transcript-segments", "audio-clip"):
         return {"patient": str(ids["patient"]), "visit": str(ids["visit"]), "audio": str(ids["audio"]), "version": "1",
                 "segment": "0"} if route != "transcript" else {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
+    if route == "facility-sheet":
+        return {"facility": str(ids["facility"]), "day": TODAY}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -248,6 +250,15 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
               for how, params in (("in-scope patient", _named(route, inside)), ("no patient", SHARED), ("bare", {}))
               if _marked(_ask(db, route, params, {11}))}
     assert leaked == set()
+
+
+def test_the_facility_sheet_only_counts_the_resident_outside_the_launch(world):
+    """The control for the probe above: the sheet really answers, and the mark is there without the restriction."""
+    db, inside, _outside = world
+    params = _named("facility-sheet", inside)
+    answer = json.loads(_ask(db, "facility-sheet", params, {11}))
+    assert [row["patient_id"] for row in answer["items"]] == [inside["patient"]] and answer["outside"] == 1
+    assert _marked(_ask(db, "facility-sheet", params, None))
 
 
 def test_document_suggestion_run_cannot_be_polled_for_an_outside_patient(world):

@@ -514,6 +514,90 @@ async function checkDocumentAdaptations() {
   }
 }
 
+// ---------- The facility's one sheet (facility_sheet.js, #1184) ----------
+async function checkFacilitySheet() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const item = values => ({label: "合成の変更点", value: "合成錠A 1錠 → 2錠", started_on: "2026-12-15", caution: "", basis: [], ...values});
+  const row = (patient_id, display_name, modules) => ({patient_id, display_name, unit_id: 5, room_label: "201", round_order: 1, modules});
+  const page = {day: "2026-12-20", facility: {facility_id: 2, name: "見本ホーム"}, unit_id: null, outside: 1,
+    modules: [{module: "first", label: "合成職種A"}, {module: "second", label: "合成職種B"}], unavailable: [], items: [
+      row(11, "合成 花子（201・ゴウセイ ハナコ）", {first: [item()], second: [item({value: "合成職種Bの項目", started_on: null})]}),
+      row(12, "見本 太郎", {first: [item({value: "比べられません。", started_on: null, caution: "確かめてください。"})]})]};
+  sandbox.sheetFacility = {facility_id: 2, name: "見本ホーム", units: [{unit_id: 5, name: "北棟", active: 1}, {unit_id: 9, name: "旧棟", active: 0}]};
+  sandbox.sheetOpened = [];
+  const asked = [];
+  let answer = page;
+  try {
+    home.scope = "all";
+    sandbox.api = async (path, query) => {asked.push([path, {...query}]); if (answer instanceof Error) throw answer; return answer;};
+    const box = run("facilitySheet(sheetFacility, id => sheetOpened.push(id))");
+    await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: run("siteToday()")}]);
+    const text = content(box);
+    assert.match(text, /入居者 2人[\s\S]*MCS表示範囲外　1人/);
+    assert.match(text, /合成 花子（201・ゴウセイ ハナコ）[\s\S]*北棟　201[\s\S]*合成職種A[\s\S]*合成錠A 1錠 → 2錠[\s\S]*開始日 2026年12月15日[\s\S]*合成職種B[\s\S]*合成職種Bの項目/);
+    assert.match(text, /見本 太郎[\s\S]*比べられません。[\s\S]*確かめてください。[\s\S]*合成職種B[\s\S]*項目はありません。/);
+    box.querySelectorAll(".resident-name")[1].onclick();
+    assert.deepEqual([...sandbox.sheetOpened], [12]);
+
+    const day = box.querySelector('[name="day"]'), unit = box.querySelector('[name="unit"]');
+    assert.deepEqual(unit.options.map(option => option.textContent), ["すべてのユニット", "北棟"], "an ended unit is not offered");
+    // A module that could not be read is named at the top and beside each resident, never as an absence of items.
+    answer = {...page, modules: [page.modules[0]], unavailable: [page.modules[1]]};
+    day.value = "2026-12-21"; unit.value = "5"; day.onchange(); await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: "2026-12-21", unit: "5"}]);
+    assert.match(content(box), /合成職種Bの項目を読み込めませんでした。/);
+    assert.match(content(box).split("見本 太郎")[1], /合成職種Bの項目は読み込めませんでした。/);
+    assert.doesNotMatch(content(box), /項目はありません/);
+
+    answer = new Error("合成の失敗");
+    unit.onchange(); await settle();
+    assert.match(content(box), /申し送り項目を読み込めませんでした。/);
+    assert.doesNotMatch(content(box), /入居者 \d+人/);
+    const before = asked.length;
+    day.value = ""; day.onchange(); await settle();
+    assert.equal(asked.length, before, "no day, no read");
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(home, savedHome);
+    delete sandbox.sheetFacility; delete sandbox.sheetOpened;
+  }
+}
+
+// ---------- The facility's windows above the tabs (facilities.js facilityWindows, #593) ----------
+async function checkFacilityWindows() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const contact = (contact_id, role, time_band, phone) => ({contact_id, role, time_band, phone, name: "", note: ""});
+  const place = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 0, absent: 0, units: [], residencies: []};
+  const strip = contacts => {
+    sandbox.windowFacility = {...place, contacts};
+    return run('facilityCard(windowFacility, [], "info")');
+  };
+  try {
+    home.scope = "all";
+    sandbox.api = async () => ({items: []});
+    const empty = strip([]);
+    assert.match(content(empty.querySelector(".facility-windows")), /窓口の登録がありません/);
+    const card = strip([contact(1, "看護の窓口", "日中", "03-0000-0001"), contact(2, "夜間の窓口", "", "内線 2"),
+      contact(3, "事務", "平日", "03-0000-0003"), contact(4, "相談員", "", "03-0000-0004")]);
+    const box = card.querySelector(".facility-windows"), text = content(box);
+    assert.match(text, /看護の窓口　日中[\s\S]*03-0000-0001[\s\S]*夜間の窓口[\s\S]*内線 2[\s\S]*事務　平日/);
+    assert.doesNotMatch(text, /相談員|窓口の登録がありません/);
+    assert.deepEqual(box.querySelectorAll(".tel").map(node => node.href), ["tel:0300000001", "tel:0300000003"]);
+    await button(box, "連絡先を開く（ほか1件）").onclick();
+    assert.match(content(card.querySelector(".facility-contacts")), /相談員/);
+    assert.equal(button(card, "連絡先").getAttribute("aria-pressed"), "true");
+    // A facility no longer used has no 連絡先 tab to lead to.
+    sandbox.windowFacility = {...place, active: 0, contacts: []};
+    assert.equal(run('facilityCard(windowFacility, [], "info")').querySelector(".facility-windows"), null);
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(home, savedHome);
+    delete sandbox.windowFacility;
+    run("hc.facilityView = null");
+  }
+}
+
 async function checkMapViewport() {
   const home = vm.runInContext("hc", sandbox), savedHome = {...home}, badgeReads = [];
   const saved = {csrfPost: sandbox.csrfPost, api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
@@ -1068,6 +1152,11 @@ async function checkFacilityBoard() {
   assert.equal(round.textContent, `次の施設訪問　${run('dayLabel("2026-11-20")')} 10:00　北棟`);
   round.onclick();
   assert.deepEqual(moves.pop(), ["visits", {date: "2026-11-20"}]);
+  // From 申し送り項目 the way back names that panel and keeps its day and unit.
+  run('openFacilityResident(facility, 11, "", {day: "2026-11-19", unit: "5"})');
+  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
+  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームの申し送り項目へ戻る");
+  assert.equal(run("JSON.stringify(hc.facilityView.back.sheet)"), JSON.stringify({day: "2026-11-19", unit: "5"}));
   sandbox.setScreen = savedSetScreen;
   sandbox.boardData.snapshot = {generation_id: "g", generated_at: 1793664600};
   assert.match(content(run("facilityBoardView(boardData)").querySelector(".board-tools")), new RegExp(`MCS集計 ${run("postTime(1793664600)")}時点`));
@@ -1197,6 +1286,63 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  // Back to 申し送り項目: its day, unit, scroll and focus return with the first read, and with that read only.
+  {
+    const before = sandbox.api, asked = [], left = {day: "2026-11-19", unit: "5"};
+    const sheetPage = {day: left.day, facility: {facility_id: 2, name: "見本ホーム"}, unit_id: 5, outside: 0,
+      modules: [{module: "first", label: "合成職種A"}], unavailable: [], items: [11, 12].map(patient_id => (
+        {patient_id, display_name: `合成 ${patient_id}`, unit_id: 5, room_label: "201", round_order: 1, modules: {}}))};
+    let answers;
+    sandbox.api = async (kind, values) => {
+      if (kind !== "hc/facility-sheet") return before(kind, values);
+      asked.push({...values});
+      return answers.shift()();
+    };
+    const comeBack = async (...reads) => {
+      answers = reads; asked.length = 0; document.activeElement = null;
+      sandbox.sheetLeft = left;
+      run('hc.facilityView = {id: 2, panel: "sheet", board: null, returning: false, back: {facility_id: 2, patient_id: 12, scroll: 360, sheet: sheetLeft}}');
+      run('hc.facilityReturn = {facility_id: 2, name: "見本ホームの申し送り項目", patient_id: 12, request: state.patientRequest}');
+      sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
+      await run("facilityReturnAction(12)")[0].onclick();
+      sandbox.setScreen = realSetScreen;
+      await tick();
+      return page.querySelector(".facility-sheet");
+    };
+    const ready = () => sheetPage;
+    let sheet = await comeBack(ready);
+    assert.deepEqual(asked, [{facility: 2, ...left}]);
+    assert.equal(sheet.querySelector('[name="day"]').value, left.day);
+    assert.equal(sheet.querySelector('[name="unit"]').value, left.unit);
+    assert.equal(run("scroller().scrollTop"), 360);
+    const resident = sheet.querySelectorAll(".resident-name")[1];
+    assert.equal(resident.dataset.patientId, "12");
+    assert.equal(document.activeElement, resident);
+    // The first read fails: the retry lists the same day and unit, without jumping to the old place.
+    sheet = await comeBack(() => {throw new Error("合成の失敗");}, ready);
+    assert.match(content(sheet), /申し送り項目を読み込めませんでした/);
+    sheet.querySelectorAll("button").at(-1).onclick();
+    await tick();
+    assert.deepEqual(asked, [{facility: 2, ...left}, {facility: 2, ...left}]);
+    assert.match(content(sheet), /入居者 2人/);
+    assert.equal(run("scroller().scrollTop"), 0);
+    assert.ok(!sheet.querySelectorAll(".resident-name").includes(document.activeElement));
+    // Another day is chosen before the first read answers: neither answer moves the reader.
+    let finish;
+    sheet = await comeBack(() => new Promise(resolve => {finish = resolve;}), ready);
+    const day = sheet.querySelector('[name="day"]');
+    day.value = "2026-11-20"; day.onchange();
+    await tick();
+    finish(sheetPage);
+    await tick();
+    assert.equal(asked.at(-1).day, "2026-11-20");
+    assert.match(content(sheet), /入居者 2人/);
+    assert.equal(run("scroller().scrollTop"), 0);
+    assert.equal(document.activeElement, null);
+    sandbox.api = before;
+    delete sandbox.sheetLeft;
+    run('hc.facilityView = null; hc.facilityReturn = null');
+  }
   // A scope-bound read may still be pending when the actor changes, including A -> B -> A.
   {
     const before = sandbox.api, reads = [], late = [];
@@ -1477,4 +1623,6 @@ module.exports = [
   direct(checkSettingsHistory),
   direct(checkOfficeCalendar),
   direct(checkDocumentAdaptations),
+  direct(checkFacilitySheet),
+  direct(checkFacilityWindows),
 ];

@@ -1,9 +1,9 @@
 """台帳のお知らせ: 保存する記録ではなく、台帳の今の状態から読むたびに計算する。確認済みの事実だけを残す。"""
 from __future__ import annotations
 
-import sqlite3
 import time
 
+from homecare_modules import read_hook
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
 from homecare_visits import CARE_VISITS, site_today
@@ -83,10 +83,7 @@ def _module_notices(db, registry, today):
         hook = getattr(module.api, "notices", None)
         if hook is None:
             continue
-        try:
-            items = hook(db, today)
-        except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
-            items = None
+        items = read_hook(hook, db, today)
         problem = {"module": module.name, "label": module.label}
         if not isinstance(items, (list, tuple)):
             unavailable.append(problem)

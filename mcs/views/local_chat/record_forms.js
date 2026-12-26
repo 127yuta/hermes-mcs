@@ -240,6 +240,7 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
   }
   content.append(nav, panel);
   show(panels.has(initial) ? initial : panels.keys().next().value);
+  return buttons;
 }
 
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",

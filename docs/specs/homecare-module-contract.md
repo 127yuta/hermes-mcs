@@ -66,6 +66,20 @@
 
 これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `outputs` は `api.REPORTS` の帳票の照合にも、`importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。取込みは宣言の順に、それぞれ別の接続で動かし、1つが失敗しても次へ進む。1回に読む件数の上限（最大200件）は、有効な取込みの数で等分する（どの取込みも最低1件は読む）。時間も、残りをまだ動かしていない取込みの数で等分する。割り当てを使い切った取込みは次回へ持ち越し、余った時間は後の取込みへ回す。結果の `homecare_cooperation` は、取込みが1つなら取込みの戻り値そのまま、2つ以上なら符号ごとの戻り値になる。2つ以上のときは、エラーと持ち越しの記録にも符号を付ける。定型投稿の取得順・本文待ち・再照合は core の `homecare_post_imports.py` が受け持つ。モジュールは表の名前、投稿の判定、患者への反映を `PostImport` で渡し、表は自分の migration で持つ。`drafters` は文書の作り手の検査にも使う。`Registry` は、同梱の全モジュールの `api.DRAFTERS` について、種別がそのモジュールの `documents` と `drafters` の両方にあり、作り手が `collect` と `compose` を持つことを確かめ、違えば拒む。`drafters` だけを宣言して作り手を持たない符号は拒まない。生成に使うのは有効なモジュールの作り手（`document_drafters`）だけで、流れは `homecare-document-pipeline.md` のとおり。
 
+`facility_sheet(db, patient_ids, day)` も省略できる。施設の1枚（`api/hc/facility-sheet`）へ、`day` の時点の項目を `{patient_id: [項目]}` で返す。
+
+- 項目は次の5つのキーだけを持つ。
+  - `label`（表示名）と `value`（値）: 空でない文字。
+  - `started_on`（開始日）: `YYYY-MM-DD` か `None`。
+  - `caution`（注意点）: なければ空文字。
+  - `basis`（根拠）: `{"kind": "<module>.…", "id": 行ID}` の並び。根拠になる行がなければ空にする。
+- `patient_ids` は起動時の患者範囲に入る入居者だけで、hook はモジュールごとに1回呼ぶ。問い合わせの数を入居者の数で増やさない。
+- 例外、形の違う項目、渡していない患者の項目があれば、core はそのモジュールの項目をすべて捨て、`unavailable` に名前を出す。
+- 判断できないときは項目を省かず、確かめるよう `caution` に書く。
+- 病名は載せない。core は保存・確定・印刷をしない。
+
+薬局は `pharmacy_facility_sheet.py` で処方の変更点を返す。
+
 ## core の訪問
 
 - 訪問（`visits`）は core が持ち、書ける欄は `homecare_visits.py` の `FIELDS` が決める。モジュールは種類（`visit_kinds`）、目的（`visit_purposes`）、緊急の種類（`urgent_kinds`）を宣言する。

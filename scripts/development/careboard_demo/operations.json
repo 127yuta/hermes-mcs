@@ -32,6 +32,7 @@
     "GET api/hc/external-visits",
     "GET api/hc/facilities",
     "GET api/hc/facility-candidates",
+    "GET api/hc/facility-sheet",
     "GET api/hc/files",
     "GET api/hc/followup-marks",
     "GET api/hc/free-slots",
