@@ -1264,8 +1264,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                        " AND COALESCE(p.is_archived,0)!=0)")
         return [r[0] for r in ledger.db.execute(
             "SELECT m.project_id FROM messages m "
-            f"WHERE m.project_id IS NOT NULL AND {arch_clause} "
-            "GROUP BY m.project_id HAVING MAX(m.posted_at_ts) >= ? "
+            "WHERE m.project_id IS NOT NULL AND m.posted_at_ts >= ? "
+            f"GROUP BY m.project_id HAVING {arch_clause} "
             "ORDER BY MAX(m.posted_at_ts) DESC, m.project_id ASC",
             (recent_since,)).fetchall()]
 

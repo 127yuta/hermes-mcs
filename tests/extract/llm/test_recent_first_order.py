@@ -78,8 +78,9 @@ def env(tmp_path, monkeypatch):
     led.close()
 
 
-def _local(led, *, limit=50, oldest_first=False):
-    rows, _fresh = selection._select_pending(led, limit, None, None, oldest_first, prioritize_patients=True)
+def _local(led, *, limit=50, oldest_first=False, archived_first=False):
+    rows, _fresh = selection._select_pending(
+        led, limit, None, None, oldest_first, prioritize_patients=True, archived_first=archived_first)
     return [row["message_id"] for row in rows]
 
 
@@ -120,6 +121,17 @@ def test_local_selection_takes_every_patients_recent_posts_before_any_history(en
     # released holds and archived patients still wait behind the classes ahead of them
     assert _local(led) == ORDER
     assert _local(led, limit=3) == [1, 2, 6]
+
+
+def test_local_activity_ties_keep_a_missing_patient_in_active_id_order(env):
+    led, _clock = env
+    with led.db:
+        led.db.execute("DELETE FROM patients WHERE project_id=1")
+        led.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=6", (NOW - DAY,))
+    # Patients 1 and 2 tie. The post at the 30-day boundary stays with patient 1.
+    assert _local(led, limit=1) == [1]
+    assert _local(led, limit=8) == [1, 2, 6, 3, 4, 5, 7, 8]
+    assert _local(led, limit=8, archived_first=True) == ARCHIVED + [1, 2, 6, 3, 4]
 
 
 @pytest.mark.parametrize("page", [1, 2, 128])
