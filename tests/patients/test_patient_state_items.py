@@ -96,6 +96,24 @@ def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     ("nutrition", "先週は半量だったが本日電話で確認すると全量とのこと。"),
     ("nutrition", "先週は半量、本日確認したところ全量。"),
     ("nutrition", "先週は半量だったが本日は全量と報告あり。"),
+    # Compared with the last visit, in the same clause as today.
+    ("nutrition", "本日、前回訪問時より食事量は増加。"),
+    ("nutrition", "本日、前回訪問時と同様に全量摂取。"),
+    ("nutrition", "本日の食事量は前回訪問時と変わらない。"),
+    ("nutrition", "本日、前回訪問時と比べ食事量は増加。"),
+    ("nutrition", "本日の食事は前回の半分。"),
+    ("excretion", "本日、前回の排便から3日空いている。"),
+    ("medication_management", "本日、前回の残薬と合わせて管理している。"),
+    # Today's observation has its own clause; the earlier time comes after it.
+    ("nutrition", "本日は全量摂取、先週は半量。"),
+    ("nutrition", "本日は全量だが先週は半量。"),
+    ("nutrition", "本日昼食8割摂取、前回は5割。"),
+    ("nutrition", "本日、長女より食事は全量、先週は半量と報告あり。"),
+    ("nutrition", "本日、訪問看護師より食事は全量と連絡あり。先週は半量。"),
+    ("nutrition", "現在は全量摂取、先週は半量だった。"),
+    ("excretion", "本日排便あり、前回排便から3日ぶり。"),
+    ("excretion", "本日、排便あり。前回は3日前。"),
+    ("excretion", "本日、排便あり（前回は10/12）。"),
 ])
 def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, text):
     today = _fact(2, category, text)
@@ -105,7 +123,64 @@ def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, t
         assert row["source_kind"] != "quoted"
     # Beside a record of three days ago it keeps its day, and the older one is not the last report.
     rows = _by_post(_rows(_fact(1, category, "本日、変わりなし。", day=-3), today))
-    assert rows[2]["observed_day"] == "2026-10-15" and rows[1]["state"] != "latest"
+    assert rows[2]["observed_day"] == "2026-10-15" and rows[2]["state"] != "time_unknown"
+    assert rows[1]["state"] != "latest"
+
+
+@pytest.mark.parametrize("text", [
+    "本日訪問。先週は半量だった。",
+    "本日の訪問時に確認、先週は半量だった。",
+    "本日、先週は半量だったと話あり。",
+    "本日、長女より先週は半量だったと報告あり。",
+    "本日、長女より食事は先週半量だったと報告あり。",
+    "本日、訪問看護師より電話あり。先週は半量だったとのこと。",
+    "本日長女と面談し、先週は半量だったと伺った。",
+    "本日、本人は先週転倒したと話す。",
+    "本日残薬を確認したところ、先週は飲み忘れあり。",
+    "本日、長女より前回受診から3日後に転倒したと報告あり。",
+])
+def test_meeting_or_asking_someone_today_does_not_make_last_week_today(text):
+    for bodies in ({2: text}, {}):
+        rows = _by_post(_rows(_fact(1, "nutrition", "本日、食事は半量。", day=-3), _fact(2, "nutrition", text), bodies=bodies))
+        assert (rows[2]["state"], rows[2]["observed_day"]) == ("time_unknown", None)
+        assert rows[2]["observed_text"] in ("先週", "前回")
+
+
+@pytest.mark.parametrize("text,state", [
+    ("本日、合成薬Aを中止しました（前回受診で指示）。", "ended"),
+    ("本日、合成薬Aを中止しました。前回受診で指示。", "ended"),
+    ("本日も合成薬Aを服用中、前回訪問時から変更なし。", "latest"),
+    ("本日、合成薬Aを服用しています（前回は飲み忘れ）。", "latest"),
+])
+def test_an_aside_about_the_last_visit_leaves_todays_medication_record_standing(text, state):
+    rows = _by_post(_rows(_fact(1, "medications", "本日、合成薬Aを服用しています。", day=-3, details=DRUG),
+                          _fact(2, "medications", text, details=DRUG)))
+    assert (rows[2]["state"], rows[2]["observed_day"], rows[2]["text"]) == (state, "2026-10-15", text)
+    assert rows[1]["state"] == "history"
+
+
+@pytest.mark.parametrize("text", [
+    "本日、合成薬Bを中止、合成薬Aは先週中止。",
+    "本日、前回の受診で合成薬Aを中止したと報告あり。",
+])
+def test_the_clause_that_names_the_drug_decides_its_time(text):
+    row, = _rows(_fact(1, "medications", text, details=DRUG))
+    assert (row["state"], row["observed_day"]) == ("time_unknown", None)
+
+
+def test_a_newer_dated_record_that_settles_nothing_still_ends_the_older_last_report():
+    old = _fact(1, "medications", "本日、合成薬Aを服用しています。", day=-3, details=DRUG)
+    rows = _by_post(_rows(old, _fact(2, "medications", "本日、合成薬Aを中止しました（医師の指示）。", details=DRUG)))
+    assert rows[1]["state"] == rows[2]["state"] == "unconfirmed"
+    rows = _by_post(_rows(_fact(1, "nutrition", "本日、食事は半量。", day=-3), _fact(2, "nutrition", "昨日の食事は全量。")))
+    assert rows[1]["state"] == rows[2]["state"] == "history"
+
+
+def test_a_corrected_record_with_an_aside_is_still_found_by_its_own_words():
+    text = "本日、合成薬Aを中止しました（前回受診で指示）。"
+    result = states.project_items([_fact(1, "medications", text, day=-1, details=DRUG),
+                                   _fact(2, "medications", f"投稿#1の「{text}」を撤回しました。", details=DRUG)])
+    assert result["replaced"] == 1 and [row["message_id"] for row in result["rows"]] == [2]
 
 
 @pytest.mark.parametrize("text,cue", [
