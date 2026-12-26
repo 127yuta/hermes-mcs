@@ -19,6 +19,7 @@ import homecare_series as series
 import homecare_schedule as schedule
 import homecare_store
 import homecare_visits
+import homecare_workflows
 
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _TARGET = re.compile(r"[a-z][a-z_-]{0,31}(:[A-Za-z0-9_.-]{1,32}){1,3}")
@@ -297,6 +298,19 @@ def _limit_findings(registry, rows, findings):
                              dependencies=[rule.unit, rule.limit])
 
 
+def _workflow_findings(db, registry, start, end, findings):
+    """Workflow deadlines as they stand today: listed for a period that has today or the deadline in it."""
+    today = homecare_visits.site_today()
+    for row in homecare_workflows.alerts(db, registry, today):
+        due = row["due_on"]
+        if start <= today <= end or due and start <= due <= end:
+            target = (f"workflow:{row['workflow_id']}" if row["workflow_id"]
+                      else f"workflow-missing:{row['patient_id']}:{row['kind']}:{row['period']}")
+            _finding(findings, f"workflow_{row['standing']}", target, [],
+                     {"patient_id": row["patient_id"], "patient_name": row["patient_name"], "text": row["text"]},
+                     dependencies=[row["version"], due])
+
+
 def run(db, registry, start, end, *, patient_ids=None):
     """選択期間の予定と職種別の判定を、同じ表示範囲・確認記録で照合する。"""
     rows = _load(db, start, end)
@@ -334,6 +348,7 @@ def run(db, registry, start, end, *, patient_ids=None):
         if module_checks is not None:
             findings.extend(module_checks(db, registry, start, end))
     _limit_findings(registry, rows, findings)
+    _workflow_findings(db, registry, start, end, findings)
     return homecare_check_results.report(db, start, end, rows, findings, patient_ids)
 
 

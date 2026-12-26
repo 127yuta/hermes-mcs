@@ -66,6 +66,7 @@
     "GET api/hc/patient-organizations",
     "GET api/hc/patient-preferences",
     "GET api/hc/patient-profile-fields",
+    "GET api/hc/patient-workflows",
     "GET api/hc/patient-workspace",
     "GET api/hc/patients",
     "GET api/hc/pharmacy/adopted-drugs",
@@ -424,7 +425,9 @@
     "POST api/hc/visit.update",
     "POST api/hc/visit_carryover.add",
     "POST api/hc/visit_carryover.mark",
-    "POST api/hc/visit_memo.add"
+    "POST api/hc/visit_memo.add",
+    "POST api/hc/workflow.advance",
+    "POST api/hc/workflow.start"
   ],
   "simulate": [
     "POST api/hc/document.provided",
