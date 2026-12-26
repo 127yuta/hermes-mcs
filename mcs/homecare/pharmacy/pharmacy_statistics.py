@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import date
 import json
 
+import homecare_coverages
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
@@ -65,12 +66,14 @@ def office_counts(db):
 
 
 def overview(db, day, month_start, month_end):
-    """The ledger overview's pharmacy items: patients without today's insurance, and drafts of its documents."""
+    """The ledger overview's pharmacy items: patients without today's insurance, and drafts of its documents.
+
+    ``no_coverage`` stays None while the insurance periods are not yet moved to the core's table: they are unread, not absent."""
     patients = {"no_coverage": None}
-    if table_exists(db, "pharmacy_patient_coverages"):
+    if table_exists(db, "patient_coverages") and not homecare_coverages.migration_pending(db):
         patients["no_coverage"] = _scalar(
             db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' AND NOT EXISTS (SELECT 1 FROM "
-                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id "
+                "patient_coverages c WHERE c.patient_id=p.patient_id "
                 "AND c.started_on<=? AND (c.ended_on IS NULL OR c.ended_on='' OR c.ended_on>=?))",
             (day, day))
     records = {}
@@ -99,9 +102,12 @@ def _text_day(value):
 
 
 def coverage_rows(db, day):
-    """``(patient_id, kind)`` of the insurance periods covering ``day``; an absent table raises as the report expects."""
+    """``(patient_id, kind)`` of the insurance periods covering ``day``; an absent table, or periods not yet moved to it,
+    raises as the report expects."""
+    if homecare_coverages.migration_pending(db):
+        raise ValueError("coverage_migration_pending")
     return db.execute(
-        "SELECT patient_id,kind FROM pharmacy_patient_coverages "
+        "SELECT patient_id,kind FROM patient_coverages "
         "WHERE started_on<=? AND (ended_on='' OR ended_on>=?)", (day, day)).fetchall()
 
 

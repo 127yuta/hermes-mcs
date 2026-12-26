@@ -14,6 +14,7 @@ import homecare_links as links
 import homecare_notices as notices
 import homecare_records as records
 import homecare_store
+import homecare_testkit
 import homecare_workflows as workflows
 import pharmacy_episodes
 from homecare_modules import DueRule, Module, Registry, Workflow
@@ -372,7 +373,7 @@ def test_a_module_declares_workflows_in_its_own_namespace_with_known_qualificati
 
 
 def test_a_ledger_before_the_workflows_upgrades_with_its_rows(tmp_path):
-    core, *others = REGISTRY.modules
+    core, pharmacy = REGISTRY.modules[0], homecare_testkit.pharmacy_before_core_coverages(tmp_path)
     entries = homecare_store._compiled_migrations(core.migrations)
     (number,) = [entry[0] for entry in entries if entry[1].endswith("_patient_workflows.sql")]
     folder = tmp_path / "before"
@@ -380,7 +381,7 @@ def test_a_ledger_before_the_workflows_upgrades_with_its_rows(tmp_path):
     for _number, name, sql, _digest in entries[:number - 1]:
         (folder / name).write_text(sql, encoding="utf-8")
     path = tmp_path / "homecare.db"
-    with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])) as db:
+    with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])) as db:
         actor = records.create(db, "staff", {"name": "合成"}, actor=None, registry=REGISTRY)["staff_id"]
         patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
                                  registry=REGISTRY)["patient_id"]

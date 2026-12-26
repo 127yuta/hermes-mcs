@@ -26,9 +26,8 @@ TABLES = {
     "pharmacy_adopted_drugs": Table(MUTABLE_ROOT, audit="audited as pharmacy.adopted-drug.*"),
     # Removing keeps the row (active 0); 0025 inserts general usages with no staff as their author (#1084).
     "pharmacy_usage_presets": Table(MUTABLE_ROOT, audit="audited as pharmacy.usage-preset.*"),
-    "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as pharmacy.coverage.*",
-                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
-                                        note=_PREDATES_TIMESTAMPS),
+    # 0050 で core の patient_coverages へ写した元の行（#1186）。読み書きせず、写しの控えとして残す。
+    "pharmacy_patient_coverages": Table(APPEND_ONLY),
     "pharmacy_care_reviews": Table(APPEND_ONLY),
     "pharmacy_visit_tasks": Table(APPEND_ONLY),
     # 「薬歴へ写した」の印と打ち消し（0045）。文は持たない。

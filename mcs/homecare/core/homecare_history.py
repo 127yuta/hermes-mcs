@@ -100,7 +100,7 @@ BATCH_KIND_LABELS = {
 _KIND_NOUNS = {
     "absence": "不在", "allergy": "アレルギー", "availability": "稼働予定", "bookmark": "ブックマーク",
     "building": "建物", "care_plan": "ケアプラン", "care_team": "ケアチーム", "check": "確認項目",
-    "condition": "病名", "core": "基本データ", "document": "文書", "duty": "当番", "external_visit": "他事業所の訪問",
+    "condition": "病名", "core": "基本データ", "coverage": "保険の別", "document": "文書", "duty": "当番", "external_visit": "他事業所の訪問",
     "facility": "施設", "facility_contact": "施設の連絡先", "facility_unit": "施設のユニット", "file": "ファイル",
     "followup_item": "確認項目", "handover": "申し送り", "identity": "外部ID", "import.mcs_channel": "MCSの部屋",
     "import.mcs_patient": "MCSの患者", "keyperson": "キーパーソン", "meeting": "会議", "monthly": "月の実績",

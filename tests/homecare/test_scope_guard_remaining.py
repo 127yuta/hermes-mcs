@@ -161,7 +161,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
     assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == before, "拒否された登録は残らない"
-    assert not db.execute("SELECT 1 FROM pharmacy_patient_coverages WHERE patient_id=?", (outside,)).fetchone()
+    assert not db.execute("SELECT 1 FROM patient_coverages WHERE patient_id=?", (outside,)).fetchone()
     assert not db.execute("SELECT 1 FROM pharmacy_building_confirmations").fetchone()
 
 

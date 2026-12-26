@@ -242,7 +242,8 @@ def _core_with(folder, count, **extra):
         (folder / name).write_text(sql, encoding="utf-8")
     for name, sql in extra.items():
         (folder / f"{name}.sql").write_text(sql, encoding="utf-8")
-    return [dataclasses.replace(core, migrations=folder), *REGISTRY.modules[1:]]
+    pharmacy = homecare_testkit.pharmacy_before_core_coverages(folder)
+    return [dataclasses.replace(core, migrations=folder), pharmacy]
 
 
 def _state(db):

@@ -208,7 +208,7 @@ def test_the_title_and_insurance_follow_the_coverage_on_the_visit_day(world, kin
     world.coverage("medical" if kind == "care" else "care", "" if kind == "care" else "要介護1",
                    started_on="2026-01-01")
     db = world.db
-    db.execute("UPDATE pharmacy_patient_coverages SET ended_on='2026-12-09'")
+    db.execute("UPDATE patient_coverages SET ended_on='2026-12-09'")
     covering = world.coverage(kind, level, started_on="2026-12-10")
     visit, _record, document = drafted(world)
     assert (document["values"]["title"], document["values"]["insurance"]) == (title, insurance)
