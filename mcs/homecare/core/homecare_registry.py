@@ -3,8 +3,9 @@
 A route is one entry in a plain dict: reads map their route name to a ``read`` entry, writes map
 their op name to a ``write`` entry. Adding a route means adding one entry and its handler; the
 dispatcher in ``homecare_api`` / the module api never grows a branch. The metadata mirrors the
-current actor requirement and transaction shape of each route, plus what each write asks of a launch
-without a sign-in (#452, #457). Roles and audit of reads are not modelled here (tracked in #457).
+current actor requirement and transaction shape of each route, plus what each route asks of a launch
+without a sign-in (#452, #457) and whether it hands information out. What each launch may do is tabled in
+docs/specs/homecare-permission-matrix.md.
 """
 from __future__ import annotations
 
@@ -15,9 +16,17 @@ import homecare_auth
 
 
 SUBJECTS = frozenset({"patient", "office", "reference", "self"})
+EFFECTS = frozenset({None, "output"})
 
 
-def read(handler, *, actor="none", subject):
+def _require_declaration(level, effect):
+    if level not in homecare_auth.LEVELS:
+        raise ValueError(f"unknown route level: {level!r}")
+    if effect not in EFFECTS:
+        raise ValueError(f"unknown route effect: {effect!r}")
+
+
+def read(handler, *, actor="none", subject, level="read_only", effect=None):
     """One read route's entry: the handler takes ``(db, params, ctx)`` inside a ledger snapshot.
 
     ``subject`` declares whose information the route answers (#1147); it is required so a new read
@@ -28,14 +37,19 @@ def read(handler, *, actor="none", subject):
     scope. ``"reference"`` answers no patient data at all. ``"self"`` implements its own scope
     answer — the register and the linking workflow scrub what they reach beyond the launch scope —
     and skips the central refusal; it belongs to the core's linking routes and never to a module's
-    clinical data."""
+    clinical data.
+
+    ``level`` is what a launch must be allowed to do to use the route, in the same steps as a write's. The default,
+    the lowest, is open to every launch. ``effect`` is as for a write."""
     if subject not in SUBJECTS:
         raise ValueError(f"unknown read subject: {subject!r}")
+    _require_declaration(level, effect)
     return {"handler": handler, "actor": actor, "transactional": False, "idempotent": True, "kind": "read",
-            "subject": subject}
+            "subject": subject, "level": level, "effect": effect}
 
 
-def write(handler, *, actor="required", transactional=True, idempotent=False, level, dated_request_key=False):
+def write(handler, *, actor="required", transactional=True, idempotent=False, level, dated_request_key=False,
+          effect=None):
     """One write op's entry: the handler takes ``(db, body, op, ctx)``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its
@@ -48,12 +62,13 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
     ``clinical_confirm``; one that confirms only for some input declares its floor and the check sits where it confirms.
     ``dated_request_key`` marks a module op whose handler stores its answer through ``homecare_write_requests.once``
     under a key that starts with the time it was issued, so a key older than the stored answers is refused.
+    ``effect="output"`` marks an op that hands information out of the ledger (print, CSV, copied text) and leaves an
+    output record. It says what the op does, not who may run it: that stays with ``level`` (#457).
     """
-    if level not in homecare_auth.LEVELS:
-        raise ValueError(f"unknown write level: {level!r}")
+    _require_declaration(level, effect)
     return {"handler": handler, "actor": actor, "transactional": transactional,
             "idempotent": idempotent, "kind": "write", "level": level,
-            "dated_request_key": dated_request_key}
+            "dated_request_key": dated_request_key, "effect": effect}
 
 
 def context(**values):
@@ -62,11 +77,14 @@ def context(**values):
 
 
 def initial_reads(db, ctx, reads, requests):
-    """Run a fixed, server-owned set of first pages in the caller's read transaction."""
+    """Run a fixed, server-owned set of first pages in the caller's read transaction.
+
+    The dispatcher checked the level of the page that carries them, not theirs, so only the lowest may ride along."""
     result = {}
     for name, params in requests.items():
         spec = reads[name]
-        if spec["kind"] != "read" or spec["actor"] != "none" or spec["transactional"] or not spec["idempotent"]:
+        if (spec["kind"] != "read" or spec["actor"] != "none" or spec["transactional"] or not spec["idempotent"]
+                or spec["level"] != homecare_auth.LEVELS[0]):
             raise RuntimeError("invalid_initial_read")
         try:
             page = spec["handler"](db, params, ctx)

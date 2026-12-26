@@ -149,6 +149,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         rooms = mcs_patients()
         return rooms if allowed is None else [row for row in rooms if row["project_id"] in allowed]
 
+    _require_read_level(db, registry, route, actor_context)
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
@@ -179,6 +180,19 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
             return registry.module(module).api.read(db, sub_route, params, registry=registry,
                                                     mcs_patients=visible_rooms, allowed=allowed, actor_context=actor_context)
         raise ValueError("bad_request")
+
+
+def _require_read_level(db, registry, route, actor_context):
+    """Refuse a read that asks for more than this launch may do (#457). Every launch reaches the lowest level, so only a
+    route above it looks up the office's setting. A name nobody declared is refused where it is dispatched."""
+    entry = READS.get(route)
+    module, _, sub_route = route.partition("/")
+    if entry is None and sub_route:
+        entry = getattr(registry.module(module).api, "READS", {}).get(sub_route)
+    if entry is None or entry["level"] == homecare_auth.LEVELS[0]:
+        return
+    with homecare_auth.bounded(launch_level(db, registry, actor_context)):
+        homecare_auth.require_level(entry["level"])
 
 
 def _require_office_wide(ctx):
@@ -2777,7 +2791,7 @@ WRITES = {
     "meeting.update": homecare_registry.write(_write_meeting_update, level="nonclinical_write"),
     "meeting.transfer-discharge": homecare_registry.write(_write_meeting_transfer_discharge, level="nonclinical_write"),
     "meeting.transfer-first-visit": homecare_registry.write(_write_meeting_transfer_first_visit, level="nonclinical_write"),
-    "meeting.answer-document": homecare_registry.write(_write_meeting_answer_document, level="nonclinical_write"),
+    "meeting.answer-document": homecare_registry.write(_write_meeting_answer_document, level="nonclinical_write", effect="output"),
     "visit-suggestions.generate": homecare_registry.write(_write_visit_suggestions_generate, level="nonclinical_write"),
     "suggestion.accept": homecare_registry.write(_write_suggestion_accept, level="nonclinical_write"),
     "suggestion.reject": homecare_registry.write(_write_suggestion_reject, level="nonclinical_write"),
@@ -2798,7 +2812,7 @@ WRITES = {
     "monthly-review.mark": homecare_registry.write(_write_monthly_review_mark, level="nonclinical_write"),
     "handover.record": homecare_registry.write(_write_handover_record, level="nonclinical_write"),
     "handover.reverse": homecare_registry.write(_write_handover_reverse, level="nonclinical_write"),
-    "recipient-schedule.issue": homecare_registry.write(_write_recipient_schedule_issue, level="nonclinical_write"),
+    "recipient-schedule.issue": homecare_registry.write(_write_recipient_schedule_issue, level="nonclinical_write", effect="output"),
     "check.dismiss": homecare_registry.write(_write_check_decision, level="nonclinical_write"),
     "check.restore": homecare_registry.write(_write_check_decision, level="nonclinical_write"),
     "statistics.favorite": homecare_registry.write(_write_statistics_favorite, idempotent=True, level="nonclinical_write"),
@@ -2870,8 +2884,8 @@ WRITES = {
     "document.confirm": homecare_registry.write(document_routes.write_confirm, level="clinical_confirm"),
     "document.correct": homecare_registry.write(document_routes.write_correct, level="clinical_confirm"),
     "document.correct-cancel": homecare_registry.write(document_routes.write_correct_cancel, level="clinical_confirm"),
-    "document.output": homecare_registry.write(document_routes.write_output, level="nonclinical_write"),
-    "document.output-bundle": homecare_registry.write(document_routes.write_output_bundle, level="nonclinical_write"),
+    "document.output": homecare_registry.write(document_routes.write_output, level="nonclinical_write", effect="output"),
+    "document.output-bundle": homecare_registry.write(document_routes.write_output_bundle, level="nonclinical_write", effect="output"),
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),
@@ -2890,7 +2904,7 @@ WRITES = {
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),
     "visit.update": homecare_registry.write(_write_visit_update, level="nonclinical_write"),
-    "output": homecare_registry.write(_write_output, level="nonclinical_write"),
+    "output": homecare_registry.write(_write_output, level="nonclinical_write", effect="output"),
     "staff-event.create": homecare_registry.write(_write_staff_event_create, level="nonclinical_write"),
     "staff-event.update": homecare_registry.write(_write_staff_event_update, level="nonclinical_write"),
     "staff-event.delete": homecare_registry.write(_write_staff_event_delete, level="nonclinical_write"),

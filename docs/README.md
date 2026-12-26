@@ -49,6 +49,7 @@
 | 文書の下書きの保存と生成の流れを確認する | [在宅文書の下書きと生成パイプラインの契約](specs/homecare-document-pipeline.md) |
 | 文書の候補の検査と共通の検証の分担を確認する | [在宅文書の共通検証と職種固有検証の契約](specs/homecare-document-checks.md) |
 | 文書の確定・訂正と、出力・提供の記録を確認する | [在宅文書の確定・訂正・出力・提供の契約](specs/homecare-document-lifecycle.md) |
+| 起動の形ごとに、できる操作と出力の宣言を確認する | [在宅台帳の権限の表](specs/homecare-permission-matrix.md) |
 | 推論の候補を人がどう扱ったかの記録を確認する | [推論の候補の扱いを残す記録の契約](specs/homecare-document-feedback.md) |
 | 薬局の訪問の報告書の項目・宛先・値の起こし方を確認する | [訪問の報告書の様式と作り手](specs/pharmacy-visit-report.md) |
 | 訪問地図の資材の利用条件・通信先・試験表を確認する | [訪問地図の資材と通信先](specs/visit-map-materials.md) |
