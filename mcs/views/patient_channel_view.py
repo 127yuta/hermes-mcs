@@ -114,6 +114,9 @@ def combined_panel(projects, panels, title, page=0):
                            for panel in panels])
     empty = _source_notes([[panel["empty"]] if not panel.get("items") and panel.get("empty")
                            and page < (panel.get("pages") or 1) else [] for panel in panels])
+    # Counted only when both rooms were: a partial sum would pass for the whole channel.
+    counts = {"total": sum(panel["total"] for panel in panels)} if all(
+        type(panel.get("total")) is int for panel in panels) else {}
     more, structured = 0, {field: [] for field in ROW_FIELDS if any(field in panel for panel in panels)}
     for project, kind, label, panel in zip(projects, ROOM_TYPES, ROOM_LABELS, panels, strict=True):
         if page >= (panel.get("pages") or 1):
@@ -135,4 +138,5 @@ def combined_panel(projects, panels, title, page=0):
         notes.extend(empty)
     return {"title": title, "head": head, "body": "\n".join(bodies) or None, "items": items,
             **structured,
-            "notes": notes, "empty": "\n".join(empty), "more": more, "page": page, "pages": pages}
+            "notes": notes, "empty": "\n".join(empty), "more": more, "page": page, "pages": pages,
+            **({**counts, "shown": len(items)} if counts else {})}

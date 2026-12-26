@@ -113,3 +113,21 @@ def test_the_brief_reads_the_replies_and_care_events_once_for_every_section(snap
         view.close()
     assert brief["sections"] == alone
     assert calls == {"replies": [1, 1, 1], "care_events": [1, 1, 1]}
+
+
+def test_every_section_and_the_signals_say_how_many_rows_there_are_and_are_shown(snapshot):
+    brief = _brief(snapshot)
+    for card in (*brief["sections"], brief["signals"]):
+        assert card["shown"] == len(card["items"]) <= card["total"]
+
+
+def test_a_later_page_keeps_the_count_of_the_whole_section(snapshot):
+    import local_chat_view
+
+    view = mcs_view.View(snapshot)
+    try:
+        for key in ("changes", "signals"):
+            panel = local_chat_view.panel(view, {1}, 1, key)["panel"]
+            assert panel["shown"] == len(panel["items"]) <= panel["total"]
+    finally:
+        view.close()

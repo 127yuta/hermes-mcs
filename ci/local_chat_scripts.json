@@ -108,6 +108,7 @@
     "helpSequence",
     "hideConnectionBand",
     "holdFocus",
+    "holdReadPlace",
     "icon",
     "itemRow",
     "jstDayStart",
@@ -505,6 +506,7 @@
     "renderRegistered",
     "requestsTab",
     "revealTab",
+    "rowPost",
     "sameRegisteredRow",
     "searchItem",
     "searchNotes",
@@ -517,6 +519,7 @@
     "showPanelStart",
     "showSenderMatches",
     "showView",
+    "shownCount",
     "sideCard",
     "sideLimit",
     "sideViews",
@@ -2047,6 +2050,8 @@
      "visitWhen"
     ],
     "patient_sheet.js": [
+     "openCarryovers",
+     "previsitCheck",
      "readSheetBrief",
      "sheetBrief"
     ]
@@ -3852,6 +3857,8 @@
     "LEGACY_MODE_MAP",
     "LOOKUPS",
     "LOOKUP_FAILED",
+    "OUTPUT_FAILED",
+    "OUTPUT_UNKNOWN",
     "PARTICIPATION_PAGE_SIZE",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
@@ -3914,6 +3921,7 @@
     "extraScreenMenu",
     "facilityOptionsRevision",
     "facilityScopeChoices",
+    "failureTexts",
     "focusOperator",
     "focusPatientTab",
     "followupTotal",
@@ -4263,11 +4271,17 @@
     "latestPosts",
     "mcsCard",
     "mcsRoomNotices",
+    "openCarryovers",
     "patientReader",
     "preferredContact",
+    "previsitBaseline",
+    "previsitCarryovers",
+    "previsitCheck",
+    "previsitPlace",
     "readSheetBrief",
     "recordRetentionCard",
     "replaceSheet",
+    "requestsBySince",
     "restoreSheetDetails",
     "roomName",
     "sheetBrief",
@@ -4314,7 +4328,9 @@
     ],
     "panels.js": [
      "panelNotes",
-     "renderPanel"
+     "renderPanel",
+     "rowPost",
+     "shownCount"
     ],
     "record_forms.js": [
      "hasEditors",
@@ -4355,6 +4371,7 @@
      "CONTACTS",
      "VISIT_STATUS",
      "appendConfirmedTime",
+     "careScopeGuard",
      "dayLabel",
      "drawPatient",
      "drawPatientData",
@@ -6189,12 +6206,18 @@
   {
    "name": "pharmacy_previsit.js",
    "provides": [
+    "PREVISIT_RESIDUALS",
     "SUPPLY_COVERS",
     "SUPPLY_DATES",
     "SUPPLY_SKIPPED",
     "SUPPLY_STALE",
     "canCorrectSupply",
+    "pharmacyPrevisit",
     "pharmacyRunDiff",
+    "previsitCarry",
+    "previsitChange",
+    "previsitNext",
+    "previsitRead",
     "previsitReview",
     "supplyCorrections",
     "supplyCount",
@@ -6217,6 +6240,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "panels.js": [
+     "shownCount"
     ],
     "record_forms.js": [
      "canConfirmClinical",
@@ -6248,6 +6274,9 @@
     ],
     "pharmacy_receipts.js": [
      "rxPaperForm"
+    ],
+    "pharmacy_residuals.js": [
+     "residualDescription"
     ],
     "pharmacy_history.js": [
      "RX_DIFF_EXCLUDED",
@@ -7184,6 +7213,7 @@
      "pharmacyRequirements"
     ],
     "pharmacy_previsit.js": [
+     "pharmacyPrevisit",
      "previsitReview",
      "supplyDayActions",
      "visitSupplyDays"
@@ -7226,6 +7256,9 @@
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"
+    ],
+    "pharmacy_previsit.js": [
+     "pharmacyPrevisit"
     ],
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"

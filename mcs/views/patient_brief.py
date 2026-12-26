@@ -10,7 +10,9 @@ from patient_context import DETAIL_LABELS
 
 # The visit sheet's default order: what to check today, what changed, who the patient is, open contacts.
 VISIT_SECTIONS = ("previsit", "changes", "background", "replies")
-ITEM_KEYS = ("group", "text", "quotes", "source", "message_id")
+ITEM_KEYS = ("group", "text", "quotes", "source", "message_id", "posted_at_ts")
+# How many rows a card found and how many this page shows.
+COUNT_KEYS = ("total", "shown")
 # Sections the care board shows and the chat cards do not: notify_views.CONTEXT_SECTIONS also lists
 # every card's destinations, so an entry there would change the notifications.
 BOARD_SECTIONS = {"states": "患者の状態"}
@@ -65,7 +67,7 @@ def _card(project_id, key, result):
     items = [{**{k: item.get(k) for k in ITEM_KEYS}, "message_id": item.get("message_id") or item.get("parent_message_id")}
              for item in result.get("items") or [] if item.get("project_id", project_id) == project_id]
     return {"key": key, "label": notify_views.CONTEXT_SECTIONS[key],
-            **{k: result.get(k) for k in ("title", "head", "empty", "more", "notes", "page", "pages")},
+            **{k: result.get(k) for k in ("title", "head", "empty", "more", "notes", "page", "pages", *COUNT_KEYS)},
             "items": items}
 
 
@@ -135,7 +137,7 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
         head.append(f"全{len(rows)}件中 {page * size + 1}〜{page * size + len(states)}件目")
     label = BOARD_SECTIONS[key]
     # ``items`` is the plain form every panel has; ``states`` keeps the fields apart.
-    items = [{**{k: row[k] for k in ITEM_KEYS},
+    items = [{**{k: row.get(k) for k in ITEM_KEYS},
               "group": " · ".join(part for part in (row["group"], row["state_label"]) if part)} for row in states]
     return {"key": key, "label": label, "title": f"{notify_views.patient_label(db, project_id)} — {label}",
             "head": head, "items": items, "states": states, "more": None,
@@ -168,7 +170,7 @@ def open_signals(db, project_id, *, limit=50) -> dict:
     if found["errors"]:
         notes.append("一部のシグナルの状態を読み取れません。")
     return {"key": "signals", "label": "未解消のシグナル", "title": "未解消のシグナル", "head": [],
-            "items": items, "notes": notes,
+            "items": items, "notes": notes, "total": found.get("total"), "shown": len(items),
             "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 

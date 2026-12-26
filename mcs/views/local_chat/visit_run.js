@@ -155,6 +155,7 @@ function visitRunButton(visit, reload, patient = null) {
             };
             section.append(posts);
           }
+          section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active));
         }
         const part = flow?.stage(slot, go);
         if (part) section.append(part);
@@ -344,11 +345,8 @@ function visitRunCarryovers(visit, current, preview = false) {
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
     try {
-      const {items} = await api("hc/visit-carryovers", {patient: visit.patient_id});
+      const open = await openCarryovers(visit.patient_id, visit);
       if (!current() || !box.isConnected) return;
-      if (items.some(item => item.patient_id !== visit.patient_id)) throw new Error();
-      const open = items.filter(item => item.state === "open" && item.from_visit_id !== visit.visit_id &&
-        item.from_visit_date < visit.visit_date);
       if (preview) {
         box.replaceChildren();
         if (open.length) box.append(el("h4", "前回からの申し送り"),

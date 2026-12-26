@@ -390,6 +390,7 @@ hc.modules.pharmacy = {
     onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
       el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current), visitSupplyDays(row, current)) : null,
   },
+  previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
   dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),
   routeSuggestions: pharmacyRouteSuggestions,

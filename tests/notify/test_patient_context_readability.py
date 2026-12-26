@@ -83,3 +83,22 @@ def test_dates_drop_the_year_only_within_the_current_year(ctx):
     same_year = datetime.fromtimestamp(T0 + DAY).year == datetime.fromtimestamp(NOW).year
     assert any(("/" in r["source"].split(" ")[0]) for r in rows)
     assert all(r["source"][:4].isdigit() != same_year for r in rows if r["source"][:1].isdigit())
+
+
+def test_only_a_reader_that_links_posts_gets_the_counts_and_post_times(ctx):
+    extra = {mid: f"病名: 架空病{mid}" for mid in range(20, 32)}
+    ctx.db.save_messages([_message(mid, body=body) for mid, body in extra.items()], project_id=1)
+    for mid in extra:
+        body = ctx.db.db.execute("SELECT body_text FROM messages WHERE message_id=?", (mid,)).fetchone()[0]
+        _artifact(ctx.db, "extract_v1", mid, {"patient_context": extract_context(body)}, {"hash": _hash_of(ctx.db, mid)})
+    card = _view(ctx, "background")
+    assert not {"total", "shown"} & set(card) and not any("posted_at_ts" in row for row in card["items"])
+    pages = [_view(ctx, "background", page=page, keep_message_id=True) for page in range(card["pages"])]
+    assert len(pages) > 1 and {view["total"] for view in pages} == {sum(view["shown"] for view in pages)}
+    assert all(view["shown"] == len(view["items"]) for view in pages)
+    stored = dict(ctx.db.db.execute("SELECT message_id, posted_at_ts FROM messages").fetchall())
+    posts = [row for view in pages for row in view["items"] if row.get("message_id")]
+    assert posts and all(row["posted_at_ts"] == pytest.approx(stored[row["message_id"]], abs=1) for row in posts)
+    # What a chat card shows is the same with and without them.
+    assert [row["text"] for row in pages[0]["items"]] == [row["text"] for row in card["items"]]
+    assert (pages[0]["head"], pages[0]["title"]) == (card["head"], card["title"])
