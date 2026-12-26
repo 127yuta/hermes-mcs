@@ -1341,6 +1341,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 /* Record tables: a row opens its edit form on the row below. */
 .ledger-entry { padding-block: var(--space-14); overflow-wrap: anywhere; }
 :is(.ledger-entry, .workflow-note) + .ledger-entry { border-top: 1px solid var(--line); }
+.workflow-note:has(+ .ledger-entry) { padding-bottom: var(--space-14); }
 .ledger-entry h4, .ledger-entry p { margin: 0 0 var(--space-4); }
 .ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .ledger-entry .record-operations { margin-top: var(--space-12); }
