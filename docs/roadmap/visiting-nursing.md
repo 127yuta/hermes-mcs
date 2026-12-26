@@ -142,7 +142,7 @@ PT/OT/STの訪問は「看護業務の一環としてのリハビリテーショ
 
 - **訪問（`visits`, 0002）**: patient_id・staff_id・kind・日付・開始時刻・状態。kind は `<module>.<name>` の GLOB で、訪問看護の種類を `nursing.*` として宣言できる。
 - **訪問シリーズ（`visit_series`, 0023）**: weekly/biweekly/monthly＋weekday＋exceptions。週2回の定期訪問の予定は表現できる。
-- **職員・資格（`staff`, `staff_qualifications`）**: 資格は `<module>.<name>` のコード式で、`nursing.nurse`（看護師）・`nursing.assistant_nurse`（准看護師）・`nursing.pt` 等を追加できる。done_requires は**訪問を実施済みにできる資格**の制約で、計画書の作成には効かない（`homecare_visits` が完了書込みにだけ適用する）。計画書を作れるのは准看護師を除く看護職員、という制約は、薬局が `pharmacy_care_plans.py` の作成経路で `require_pharmacist` を別途呼んでいるのと同じように、モジュール側の作成経路で資格を検査する必要がある。
+- **職員・資格（`staff`, `staff_qualifications`）**: 共通の資格 `core.nurse`（看護師）・`core.assistant_nurse`（准看護師）は `shared_qualifications` で宣言して使い、`nursing.pt` 等の固有の資格は `<module>.<name>` のコード式で追加できる。done_requires は**訪問を実施済みにできる資格**の制約で、計画書の作成には効かない（`homecare_visits` が完了書込みにだけ適用する）。計画書を作れるのは准看護師を除く看護職員、という制約は、薬局が `pharmacy_care_plans.py` の作成経路で `require_pharmacist` を別途呼んでいるのと同じように、モジュール側の作成経路で資格を検査する必要がある。
 - **勤務時間帯（`staff_duties`, 0014）**: start_min/end_min の毎日繰り返し・跨日可。オンコール待機の型として使える可能性がある（ただしオンコールは勤務時間と別概念で、当番の性質が違う——不足の章）。
 - **他事業所の訪問（`external_visits`, 0031）**: kind に nursing があり、他ステーションやリハ事業所の訪問予定を重ねて見られる。
 - **会議（`patient_meetings`, 0033+0034）**: サービス担当者会議・退院前カンファレンスは core の meeting_kinds に既にある。
@@ -167,7 +167,7 @@ PT/OT/STの訪問は「看護業務の一環としてのリハビリテーショ
 **実装に進むことを勧めます。** ただし範囲を3段に分け、最初の版は記録と書類の環に絞ります。
 
 1. **第1段: 訪問記録と指示書〜計画書〜報告書の環。**
-   - `nursing` モジュールを Module 契約で宣言: qualifications に `nursing.nurse`（看護師）・`nursing.assistant_nurse`（准看護師）・`nursing.pt`・`nursing.ot`・`nursing.st`（・`nursing.pharmacist` は薬局側）。roles に管理者（看護師以上が必要）。
+   - `nursing` モジュールを Module 契約で宣言: shared_qualifications に `core.nurse`（看護師）・`core.assistant_nurse`（准看護師）、qualifications に `nursing.pt`・`nursing.ot`・`nursing.st`（・`nursing.pharmacist` は薬局側）。roles に管理者（看護師以上が必要）。
    - **core 側の変更として `visits` に実際の開始・終了時刻を足す**提案。今の `start_time` は予定時刻で、完了時に実績へ直す経路はない——このまま終了時刻だけ足すと、予定の9:00が実績として記録書に出てしまう。予定（start_time）と実績（実際の開始・終了）を別の項目にする。訪問看護に限らず薬局の訪問記録にも時間帯判定は効く。module 固有にせず core の資産にするのが構造として正しい（全職種の訪問が開始/終了を持つ業務だから）。
    - 指示書: `nursing_instructions` — 種類（usual/mental/special/mental_special/infusion）・指示医・交付日・有効期間（valid_from/valid_to、特別は14日）・装着医療機器（指示書の13項目のコード列）・リハ指示（1日分数×週回数）・他ステーション指示の有無。有効期限が近い・切れた指示書の警告は、モジュールの `api.schedule_checks` で出す（schedule_checks スロットの dict は表示名だけ）。
    - 計画書・報告書: 薬局の計画書+revisions の型を踏襲し、目標・課題/支援内容・評価・衛生材料・訪問予定職種を持つ。revisions は append-only（「訂正した者、内容、日時等が分かるように」の要件に一致）。報告書は月の暦に訪問日を記号で並べる出力（帳票の経路は末尾の追補「訂正」。医療保険は○◇△◎□・介護保険は○△×）。

@@ -19,7 +19,9 @@
 | --- | --- |
 | `migrations`・`tables` | モジュールの表を作り、表の分類を検査する |
 | `qualifications`・`roles`・`done_requires` | 職員の資格、患者ごとの担当の役割、実施済みにできる資格 |
+| `shared_qualifications` | 複数の職種で使う共通の資格（看護師・准看護師・医師）のうち、使うもの |
 | `visit_kinds`・`visit_counting` | 訪問の種類と、月・週の回数に数える種類 |
+| `visit_limits` | 患者か職員の週・月ごとの回数・日数と、予定チェックで確かめる上限 |
 | `event_kinds`・`unavailable_events`・`meeting_kinds` | 訪問以外の予定と会議の種類 |
 | `system_actors` | 取込みなど人でない実行者と、書いてよい監査の種類 |
 | `settings`・`errors` | システム設定のキーと、ブラウザへ返してよいエラーコード |
@@ -42,17 +44,18 @@
 
 | 宣言 | 案 |
 | --- | --- |
-| `qualifications` | `nursing.nurse`（看護師・保健師・助産師）・`nursing.assistant_nurse`（准看護師）・`nursing.pt`・`nursing.ot`・`nursing.st` |
-| `roles` | `nursing.primary_nurse`（担当看護師。`nursing.nurse` か `nursing.assistant_nurse`）・`nursing.manager`（管理者。`nursing.nurse`） |
+| `shared_qualifications` | `core.nurse`（看護師・保健師・助産師）・`core.assistant_nurse`（准看護師） |
+| `qualifications` | `nursing.pt`・`nursing.ot`・`nursing.st` |
+| `roles` | `nursing.primary_nurse`（担当看護師。`core.nurse` か `core.assistant_nurse`）・`nursing.manager`（管理者。`core.nurse`） |
 | `visit_kinds` | `nursing.regular`・`nursing.emergency`・`nursing.rehab`・`nursing.mental`（精神科訪問看護。第1段に入れるかは未定） |
 | `done_requires` | 上の全種類。`nursing.rehab` はリハビリ職と看護職員 |
-| `visit_counting` | `nursing.weekly`（週の日数の目安に数える種類） |
+| `visit_limits` | `nursing.weekly_days`（患者の週の日数の目安。単位は `days`） |
 | `outlook_kinds` | `nursing.order_expiry`（指示書の有効期間の終わり） |
 | `event_kinds` | `nursing.oncall`（オンコール当番。訪問に出られる予定なので `unavailable_events` には入れない） |
 | `check_rules` | `nursing_order_expired`・`nursing_order_expiring`・`nursing_weekly_days`（週の日数の目安を超える） |
 | `settings` | `nursing.order.expiry_warning_days` など |
 | 表 | 指示書（`nursing_orders`、種類・指示医・交付日・有効期間・装着医療機器・リハ指示、版は追記専用）、計画書・報告書（薬局の計画書と版の型を踏襲）、訪問記録（訪問1件ごと） |
-| `api` | `read`・`write`・`sheet`（今日の指示書と計画）・`schedule_checks`（指示書の期限と週の日数）・`outlook` |
+| `api` | `read`・`write`・`sheet`（今日の指示書と計画）・`schedule_checks`（指示書の期限。週の日数は `visit_limits` の宣言だけで点検する）・`outlook` |
 | `statistics` | 指示書の期限切れ・計画書と報告書の下書きの件数 |
 | `report_words` | 「看護」「訪看」「バイタル」など（訪問看護の訪問の種類にだけ使う） |
 
@@ -62,10 +65,10 @@
 
 | 宣言 | 案 |
 | --- | --- |
-| `qualifications` | `clinic.doctor`・`clinic.nurse`・`clinic.clerk` |
-| `roles` | `clinic.attending`（主治医。`clinic.doctor`）・`clinic.deputy`（代医。`clinic.doctor`） |
+| `shared_qualifications` | `core.physician`・`core.nurse`（事務は core の `core.clerk`） |
+| `roles` | `clinic.attending`（主治医。`core.physician`）・`clinic.deputy`（代医。`core.physician`） |
 | `visit_kinds` | `clinic.regular`（定期の訪問診療）・`clinic.house_call`（臨時の往診） |
-| `done_requires` | 両方とも `clinic.doctor` |
+| `done_requires` | 両方とも `core.physician` |
 | `visit_counting` | `clinic.monthly`（月2回以上の判定に数える種類） |
 | `outlook_kinds` | `clinic.order_expiry`（発行した指示書の有効期間の終わり） |
 | `event_kinds` | `clinic.oncall`（24時間体制の当番） |
@@ -111,9 +114,9 @@
 | --- | --- | --- | --- | --- |
 | 1 | 投稿の語（`report_words`）の職種別化 | 4職種とも | 対応済み（#1176）。`Registry.report_words_for` が、訪問の種類を宣言したモジュールの語だけを返す | 追加の作業なし |
 | 2 | 出力・点検・お知らせの宣言が表示名だけ | 4職種とも | `outputs`・`schedule_checks`・`notices` などの dict は `describe()` で画面へ渡すだけ。帳票は `homecare_outputs.REPORTS` の1種類 | 帳票をモジュールが寄与する口（`statistics` と同じ形）を足す |
-| 3 | 週の日数の数え方 | 訪問看護 | `visit_counting` は回数を数える種類の束で、週に何日訪問したか（同じ日の2回を1日と数える）は表せない | 数え方（回数・日数）を宣言に持たせる |
+| 3 | 週の日数の数え方 | 訪問看護 | 対応済み（#1187）。`visit_limits` に回数・日数の数え方と上限を宣言すると、予定チェックが超えた週・月を出す | 追加の作業なし |
 | 4 | 複数名での訪問 | 訪問看護・薬局 | `visits` は1行に職員1人。2人が同時に居たことを表せない | 同行の職員を訪問に結ぶ子の表 |
-| 5 | 資格の重複 | 訪問看護・クリニック | 資格の符号はモジュールごとに名前空間が分かれ、同じ人が看護師として2つのモジュールにいると資格を2つ持つことになる | 職員の資格をモジュールをまたいで対応づけるか、共通の資格を core に置く |
+| 5 | 資格の重複 | 訪問看護・クリニック | 対応済み（#1189）。共通の資格を core の `SHARED_QUALIFICATIONS` に置き、モジュールは使うものを `shared_qualifications` に宣言する | 追加の作業なし |
 | 6 | 進行状態の宣言口 | ケアマネ・訪問看護 | 訪問と予定の状態は core が持つが、「計画がどこまで進んだか」のような利用者ごとの工程を宣言する口がない | 工程の状態と遷移をモジュールが宣言し、期限の警告を共通にする |
 | 7 | 会議の種類ごとの項目 | ケアマネ・クリニック | `meeting_kinds` は表示名だけ。会議の種類ごとに要る項目（招集の相手、回答）を持てない | 会議の種類にモジュールの子の表を結ぶ口 |
 | 8 | 営業日 | 4職種とも | 事業所の休業日・祝日の扱いを共通に持たない。期限の計算（翌月10日、14日間）が職種ごとに分かれる | 事業所の暦を core に置く |
