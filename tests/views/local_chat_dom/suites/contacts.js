@@ -56,7 +56,7 @@ const withContacts = check => async () => {
 const input = (node, name) => node.querySelector(`[name="${name}"]`);
 const pick = (node, name, value) => {const control = input(node, name); control.value = value; control.listeners?.change?.({target: control});};
 
-async function checkFollowups({host, posts}) {
+async function checkFollowups({hc, host, posts}) {
   const box = sandbox.contactFollowups(null);
   host.append(box);
   assert.equal(box.hidden, true, "nothing is shown before the answer");
@@ -77,13 +77,21 @@ async function checkFollowups({host, posts}) {
   assert.deepEqual([body.patient, body.after, body.values.result, body.values.next_staff_id, body.values.due_date], [3, 21, "replied", null, ""]);
   assert.equal("purpose" in body.values, false);
   assert.equal(document.activeElement, button(box, "続きを記録"), "focus stays on the matter drawn again");
+  assert.match(content(box), /担当　合成 甲　期限/);
+  hc.staff = [...hc.staff, {staff_id: 2, active: true, name: "合成 甲", qualifications: []}];
+  sandbox.api = async () => ({items: [row, {...row, thread_id: 30, next_staff_id: null, next_staff_name: "", due_date: ""}], omitted: 0});
+  await box.reread();
+  assert.match(content(box), /担当　合成 甲（職員ID 1）[^]*担当未定/, "staff of one name are told apart, and nobody is said");
   sandbox.api = async () => ({items: [], omitted: 0});
   await box.reread();
   assert.equal(box.hidden, true, "no card while nothing waits");
+  assert.equal(document.activeElement, document.getElementById("patient-name"), "the focus does not fall back to the page");
+  box.querySelector("h3").focus();
   sandbox.api = async () => {throw Error("合成の失敗");};
   await box.reread();
   assert.equal(box.hidden, false, "a failed read is not shown as nothing waiting");
   assert.match(content(box), /読み込めませんでした/);
+  assert.equal(document.activeElement, box.querySelector("button"), "the retry takes the focus");
 }
 
 async function checkMissedCall({host, posts}) {
@@ -105,9 +113,20 @@ async function checkMissedCall({host, posts}) {
   assert.deepEqual([values.direction, values.channel, values.result, values.recipient_kind, values.recipient_id],
     ["missed", "phone", "callback", "keyperson", 4]);
   assert.equal(JSON.stringify(values).includes("000-1"), false, "the browser sends no number");
-  button(host, "最後の記録を取り消す").onclick();
-  await settle();
+  const reverse = async () => {
+    const press = button(host, "最後の記録を取り消す");
+    press.focus(); press.onclick();
+    await settle();
+  };
+  await reverse();
   assert.deepEqual(posts[1], ["contact.reverse", {id: 21, reason: "合成の理由"}]);
+  assert.equal(document.activeElement, button(host, "続きを記録"), "the matter drawn again keeps the focus");
+  const field = document.createElement("input"), review = sandbox.reviewAction;
+  document.body.append(field);
+  sandbox.reviewAction = async request => {field.focus(); return review(request);};
+  await reverse();
+  assert.equal(document.activeElement, field, "a reader who has moved on is left alone");
+  field.remove();
 }
 
 async function checkText({host, posts}) {

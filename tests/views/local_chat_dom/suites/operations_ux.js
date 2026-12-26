@@ -1497,7 +1497,7 @@ async function checkRoundBatches() {
 // The closing names contacts without a recorded reply and who follows up; a ledger it could not read is not zero.
 async function checkClosingContacts() {
   const run = code => vm.runInContext(code, sandbox);
-  const previous = {opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction}, staff = run("hc.staff");
+  const previous = {opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction}, staff = run("hc.staff"), scope = run("hc.scope");
   const payload = {command_id: "synthetic", close_date: "2026-11-21", input_hash: "input", project_ids: null};
   let contacts, review;
   sandbox.opsPost = async () => ({payload, payload_hash: "hash", closing: {counts: {}, input_hash: "input", uncounted_count: 0,
@@ -1511,10 +1511,14 @@ async function checkClosingContacts() {
     return review.fields.find(([name]) => name === "返事の記録がない連絡")?.[1];
   };
   try {
-    run('hc.staff = [{staff_id: 2, name: "合成 担当", active: 1}]');
+    run('hc.scope = "all"; hc.staff = [{staff_id: 2, name: "合成 担当", active: 1}]');
     assert.equal(await shown({total: 3, by_staff: [{staff_id: 2, count: 1}, {staff_id: null, count: 1}]}),
       "3件（合成 担当 1件、担当未定 1件、ほか 1件）");
     assert.match(review.description, /返事の記録がない連絡は、締めには記録せず「今日」に残ります/);
+    assert.doesNotMatch(review.description, /全体/);
+    run('hc.scope = "mine"');
+    await shown({total: 1, by_staff: []});
+    assert.match(review.description, /「今日」に残ります（患者の範囲を「全体」にすると見られます）。/);
     assert.equal(await shown({total: null, by_staff: []}), "未取得");
     assert.doesNotMatch(review.description, /返事の記録がない連絡/, "an unread ledger does not claim that contacts remain");
     assert.equal(await shown({total: 0, by_staff: []}), "0件");
@@ -1523,6 +1527,7 @@ async function checkClosingContacts() {
   } finally {
     Object.assign(sandbox, previous);
     sandbox.savedStaff = staff; run("hc.staff = savedStaff"); delete sandbox.savedStaff;
+    run("hc").scope = scope;
   }
 }
 

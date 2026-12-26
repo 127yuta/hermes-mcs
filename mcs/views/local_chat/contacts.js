@@ -198,26 +198,34 @@ function redrawContacts(box, lines, nodes, fallback) {
   const active = document.activeElement, held = box.contains(active);
   const place = [...box.querySelectorAll(lines)].find(line => line.contains(active))?.threadId;
   box.replaceChildren(...nodes);
-  if (held) ([...box.querySelectorAll(lines)].find(line => line.threadId === place)?.resume || fallback())?.focus();
+  if (!held) return;
+  const resume = [...box.querySelectorAll(lines)].find(line => line.threadId === place)?.resume;
+  if (resume) resume.focus();
+  else fallback()?.focus({preventScroll: true});
 }
+// Who follows up, as the closing names them: staff of one name carry their IDs, and nobody is said to be nobody.
+const contactStaff = row => row.next_staff_id ? staffLabel(row.next_staff_id) : "担当未定";
 
 // 「今日」: the matters without a recorded reply. The card is hidden while there is none.
 function contactFollowups(screenSignal, read = api) {
   const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
+  // Where focus goes when its matter is no longer listed.
+  let place = () => null;
   const entry = row => {
     const patient = {patient_id: row.patient_id, name: row.patient}, name = ledgerIdentity(row.patient, row.patient_id);
     const open = el("button", name, "text-button notice-patient", {type: "button",
-      onclick: () => scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today"}})});
+      onclick: () => scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today", contact: row.thread_id}})});
     const line = el("li", null, "notice-row", el("div", null, "notice-info",
       el("div", null, "notice-title", row.overdue ? chip("期限超過", "warn") : null, open),
       el("p", `${row.purpose_label}　${row.recipient_name}`),
       el("p", `返事の記録がありません（${row.result_label}　${contactWhen(row)}）`),
-      el("p", [row.next_staff_name && `担当　${row.next_staff_name}`, row.due_date && `期限　${contactDue(row)}`].filter(Boolean).join("　"), "hc-quiet")));
+      el("p", [row.next_staff_id ? `担当　${contactStaff(row)}` : contactStaff(row), row.due_date && `期限　${contactDue(row)}`].filter(Boolean).join("　"), "hc-quiet")));
+    Object.assign(line, {threadId: row.thread_id, resume: open});
     if (canWriteNonclinical()) {
       const add = contactAdder("続きを記録", patient, {threadId: row.thread_id, current: () => line.isConnected, saved: load});
       add.button.setAttribute("aria-label", `続きを記録　${name}`);
       line.append(el("div", null, "notice-actions", add.button), add.area);
-      Object.assign(line, {threadId: row.thread_id, resume: add.button});
+      line.resume = add.button;
     }
     return line;
   };
@@ -232,16 +240,23 @@ function contactFollowups(screenSignal, read = api) {
       const nodes = [el("div", null, "card-head", heading), el("ul", null, "hc-notice-list", rows.map(entry))];
       if (data.omitted) nodes.push(el("p", `ほかに${data.omitted}件あります。患者の「連絡の記録」で確かめてください。`, "hc-quiet"));
       const empty = !rows.length && !data.omitted;
-      redrawContacts(box, ".notice-row", nodes, () => empty ? $("patient-name") : heading);
+      place = () => empty ? $("patient-name") : heading;
+      redrawContacts(box, ".notice-row", nodes, place);
       box.hidden = empty;
     } catch (error) {
       if (!current()) return;
-      redrawContacts(box, ".notice-row", [readProblem("連絡の返事待ちを読み込めませんでした。", error, load)], () => box.querySelector("button"));
+      place = () => box.querySelector("button");
+      redrawContacts(box, ".notice-row", [readProblem("連絡の返事待ちを読み込めませんでした。", error, load)], place);
       box.hidden = false;
     }
   }
   box.reread = load;
-  void load();
+  box.returnTo = thread => {
+    const line = [...box.querySelectorAll(".notice-row")].find(row => row.threadId === thread);
+    if (box.hidden) place()?.focus({preventScroll: true});
+    else focusReadingStart(line ? line.querySelector(".notice-patient") : place(), line);
+  };
+  box.loaded = load();
   return box;
 }
 
@@ -283,12 +298,16 @@ function patientContactsCard(patient, sheetCurrent) {
       item.open ? chip("返事の記録なし", "warn") : null, last ? null : chip("取消し")));
     if (last) {
       node.append(kv([["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`], ["決まったこと", last.decision_label],
-        ["次の担当", last.next_staff_name], ["期限", contactDue(last)], ["メモ", last.memo]]));
+        ["次の担当", item.open || last.next_staff_id ? contactStaff(last) : ""], ["期限", contactDue(last)], ["メモ", last.memo]]));
       if (item.settled) node.append(el("p", "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
       if (canWriteNonclinical()) {
         const add = contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
         // The pressed button is off while it saves, so focus waits on the result until the matter is drawn again.
-        const actions = recordActions(`${shown.purpose_label}の操作`, () => {actions.message.focus({preventScroll: true}); return load();});
+        // A reader who has moved on is left alone.
+        const actions = recordActions(`${shown.purpose_label}の操作`, () => {
+          if (document.activeElement === document.body || actions.box.contains(document.activeElement)) actions.message.focus({preventScroll: true});
+          return load();
+        });
         actions.controls.append(add.button, el("button", "最後の記録を取り消す", "text-button", {type: "button", onclick: () => actions.submit({
           op: "contact.reverse", body: reason => ({id: last.contact_id, reason}),
           review: {title: "最後の記録を取り消しますか", accept: "取り消す", reason: {label: "理由（必須・200文字まで）", limit: 200},

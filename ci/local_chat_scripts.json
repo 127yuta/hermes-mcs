@@ -1775,6 +1775,7 @@
     "contactForm",
     "contactGuard",
     "contactKey",
+    "contactStaff",
     "contactText",
     "contactTextPanel",
     "contactWhen",
@@ -1796,7 +1797,8 @@
      "reviewField"
     ],
     "app.js": [
-     "api"
+     "api",
+     "focusReadingStart"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
@@ -4102,6 +4104,8 @@
     "renderScreenNav",
     "restoreScreenFromHash",
     "returnToDirectoryRow",
+    "reviewKey",
+    "reviewNotes",
     "roleLabel",
     "sameAssignments",
     "sameNameLabels",
