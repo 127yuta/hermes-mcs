@@ -1104,6 +1104,22 @@ class _ExtractPass:
         r["_commit_hold"] = True
         _release(self.ledger, r, lease)
 
+    @contextlib.contextmanager
+    def _preserve_claim_error(self, primary):
+        """Protect only an exception already escaping this cloud operation."""
+        try:
+            yield
+        except sqlite3.Error as secondary:
+            if not self.cloud_only or primary is None:
+                raise
+            # Keep the original chain (including "from None") or the first failed release.
+            if (primary is not secondary and primary.__cause__ is None
+                    and not primary.__suppress_context__ and primary.__context__ is None):
+                if secondary.__context__ is primary:
+                    secondary.__context__ = None
+                primary.__cause__ = secondary
+                del primary  # Its new cause holds this frame through the traceback.
+
     def _handle(self, r, ctx, d, integrity, lease, chunks_out, qc=None):
         ctx = r.get("_context", ctx)
         keep_lease = False
@@ -1112,6 +1128,7 @@ class _ExtractPass:
         settled = r.pop("_settled_repeat", False) is True
         provider_stop_eligible = r.pop("_provider_stop_eligible", False) is True
         r["_replacement_freed"] = False
+        release_guard = contextlib.nullcontext()
         try:
             if not _owns_current_source(self.ledger, r, lease):
                 if r.get("_cloud_discard"):
@@ -1425,11 +1442,15 @@ class _ExtractPass:
             self.lock_lost += 1
             keep_lease = True
             self.pending_writes.append((r, d, ctx, integrity, qc, lease, tuple(chunks_out)))
+        except BaseException as failure:
+            release_guard = self._preserve_claim_error(failure)
+            raise
         finally:
-            if (not keep_lease and (not self.cloud_only or _writer_current(full=True))
-                    and lease is not None and not self.ledger.db.in_transaction):
-                _release(self.ledger, r, lease)
-                self.keep_claims.add(id(r))
+            with release_guard:
+                if (not keep_lease and (not self.cloud_only or _writer_current(full=True))
+                        and lease is not None and not self.ledger.db.in_transaction):
+                    _release(self.ledger, r, lease)
+                    self.keep_claims.add(id(r))
 
     def _claim_admitted(self):
         """Apply the breaker and disk gates, then claim the first wave of candidates."""
@@ -1549,12 +1570,8 @@ class _ExtractPass:
             # Refills already have an execution finally. Only the first wave
             # needs to release its committed claims here.
             if release_on_error:
-                try:
+                with self._preserve_claim_error(preparation_error):
                     self._release_remaining_claims()
-                except sqlite3.Error as cleanup_error:
-                    if not self.cloud_only:
-                        raise
-                    raise preparation_error from cleanup_error
             raise
         return self.claimed[first:]
 
@@ -1653,6 +1670,7 @@ class _ExtractPass:
     def _execute(self):
         """Run claimed units, write the lock-bound tail, then flush checkpoints and release claims."""
         previous_transport = getattr(_CALL_NOTES, "transport_context", contextlib.nullcontext)
+        release_guard = contextlib.nullcontext()
         try:
             if self.run_lock_fd is not None:
                 _CALL_NOTES.transport_context = functools.partial(
@@ -1676,13 +1694,22 @@ class _ExtractPass:
             # A lost writer fence also forbids checkpoint and claim cleanup writes.
             self.writer_stopped = True
             raise
+        except BaseException as failure:
+            release_guard = self._preserve_claim_error(failure)
+            raise
         finally:
             _CALL_NOTES.transport_context = previous_transport
             if self._check_cleanup_writer():
                 try:
                     self._flush_checkpoints()
+                except BaseException as failure:
+                    # A failed flush still takes precedence over an execution failure.
+                    release_guard = self._preserve_claim_error(failure)
+                    raise
                 finally:
-                    self._release_remaining_claims()
+                    with release_guard:
+                        self._release_remaining_claims()
+            del release_guard  # A stopped writer never entered the guard holding the exception.
 
     def _check_cleanup_writer(self) -> bool:
         """A stopped writer stays stopped even if a later check succeeds."""

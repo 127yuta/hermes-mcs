@@ -759,3 +759,117 @@ def test_cloud_cleanup_checks_for_updates_after_flush_even_with_an_open_transact
         assert not _current_artifacts(led) and calls == reservations == results == []
     finally:
         led.db.rollback()
+
+
+@pytest.fixture
+def busy_claim_release(cloud_candidates, monkeypatch):
+    """Let the test take the write lock after admission and observe each real release failure."""
+    led, _, calls, reservations, results = cloud_candidates
+    original_release = extract_llm_runner._release
+    failures = []
+
+    def release(ledger, row, lease):
+        try:
+            original_release(ledger, row, lease)
+        except sqlite3.OperationalError as error:
+            assert error.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            failures.append(error)
+            raise
+
+    monkeypatch.setattr(extract_llm_runner, '_release', release)
+    path = led.db.execute('PRAGMA database_list').fetchone()[2]
+    led.db.execute('PRAGMA busy_timeout=0')
+    with closing(sqlite3.connect(path, timeout=0)) as other:
+        yield led, other, failures
+    assert not led.db.in_transaction and _claim_count(led) == 1
+    assert not _current_artifacts(led) and calls == reservations == results == []
+
+
+@pytest.mark.parametrize('chain', ['explicit', 'implicit', 'suppressed'])
+def test_cloud_cleanup_preserves_preparation_chain(busy_claim_release, monkeypatch, chain):
+    led, other, releases = busy_claim_release
+    failure, prior = RuntimeError('synthetic preparation failure'), ValueError('synthetic cause')
+
+    def prepare(ledger, row, hints):
+        other.execute('BEGIN IMMEDIATE')
+        if chain == 'explicit':
+            raise failure from prior
+        if chain == 'suppressed':
+            raise failure from None
+        try:
+            raise prior
+        except ValueError:
+            raise failure
+
+    monkeypatch.setattr(extract_llm_runner, '_ensure_v1', prepare)
+    with pytest.raises(RuntimeError) as caught:
+        _cloud_pass(led)
+    assert caught.value is failure and len(releases) == 1
+    assert failure.__cause__ is (prior if chain == 'explicit' else None)
+    assert failure.__context__ is (prior if chain == 'implicit' else None)
+    assert failure.__suppress_context__ is (chain != 'implicit')
+
+
+@pytest.mark.parametrize('step', ['extract_commit', 'extract_failure', 'extract_checkpoint'])
+def test_cloud_cleanup_reports_the_contended_write(busy_claim_release, monkeypatch, step):
+    from cloud_backlog_codes import _exception_observation
+
+    led, other, releases = busy_claim_release
+    worker_error = RuntimeError('synthetic before flush')
+
+    def extract(self, item):
+        index, (row, *_) = item
+        other.execute('BEGIN IMMEDIATE')
+        if step == 'extract_checkpoint':
+            self._queue_checkpoint(index, 0, {})
+            raise worker_error
+        if step == 'extract_failure':
+            row['_transport'] = 'expired'
+            return None, {}
+        return {}, {}
+
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_extract', extract)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        _cloud_pass(led)
+    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    assert _exception_observation(caught.value)['sqlite_step'] == step
+    if step == 'extract_checkpoint':
+        assert len(releases) == 1
+        assert caught.value.__context__ is worker_error and caught.value.__cause__ is None
+    else:
+        assert len(releases) == 2 and caught.value.__cause__ is releases[0]
+        assert releases[0].__context__ is None
+        assert _exception_observation(releases[0])['sqlite_step'] == 'extract_release'
+
+
+@pytest.mark.parametrize('error_type', [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_cloud_cleanup_does_not_replace_worker_failure(busy_claim_release, monkeypatch, error_type):
+    led, other, releases = busy_claim_release
+    failure = error_type()
+
+    def extract(self, item):
+        other.execute('BEGIN IMMEDIATE')
+        raise failure
+
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_extract', extract)
+    with pytest.raises(error_type) as caught:
+        _cloud_pass(led)
+    assert caught.value is failure and len(releases) == 1
+    assert failure.__cause__ is releases[0] and releases[0].__context__ is None
+
+
+def test_cloud_release_failure_escapes_an_unrelated_exception_handler(busy_claim_release, monkeypatch):
+    led, other, releases = busy_claim_release
+
+    def defer(self, item):
+        other.execute('BEGIN IMMEDIATE')
+        return extract_llm_runner._DEFERRED, {}
+
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_extract', defer)
+    try:
+        raise LookupError('unrelated caller')
+    except LookupError as caller:
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            _cloud_pass(led)
+        assert len(releases) == 2 and caught.value is releases[0]
+        assert caught.value.__context__ is caller and caught.value.__cause__ is None
