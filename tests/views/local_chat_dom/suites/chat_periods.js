@@ -5,6 +5,7 @@ const {document, sandbox, content} = require("../runtime");
 const {a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2Post, a2ForgetUnits, a2Close, a2bPanel,
   a2bVisitApi} = require("../chat_support");
 const {collected} = require("../registry");
+const {visitParts} = require("./visit_parts");
 
 // ---------- 波2b (A2-6〜A2-20, #1067・#1070・#1071): periods, the visit flow and the comparison, each run through collectCheck ----------
 // A wall-clock time in Japan, as the datetime field writes it, and the epoch second it names.
@@ -156,7 +157,7 @@ function a2bVisit(id, patient, time, staff, date) {
 // A2-13 (#1070): 「訪問メモを開く」 names the step's own visit. Two visits of one patient on one day: from
 // the second step, the patient's 訪問・業務 lists that day and the second visit's row is open and focused.
 async function checkChatA2bMemoOpensItsVisit() {
-  const saved = a1Saved();
+  const saved = a1Saved(), parts = visitParts();
   const date = a1Run("siteToday()");
   const visits = [a2bVisit(21, 1, "09:00", 7, date), a2bVisit(22, 1, "15:00", 7, date)];
   const asked = [];
@@ -173,6 +174,7 @@ async function checkChatA2bMemoOpensItsVisit() {
     a1Col("p201").querySelector(".chat-flow-memo").onclick();
     await a1Flush();
     const main = document.getElementById("panel-view");
+    parts.keep(main.querySelector(".visit-edit"));
     const row = time => main.querySelectorAll(".hc-toggle").find(node => content(node).includes(time));
     assert.ok(row("15:00") && row("09:00"), "the day's two visits are listed");
     assert.equal(document.activeElement, row("15:00"), "the second visit's row has the focus");
@@ -181,7 +183,7 @@ async function checkChatA2bMemoOpensItsVisit() {
     assert.ok(asked.length && asked.every(values => values.on === date), "the history is read for the visit's day");
   } finally {
     a1Run("chatFlow = null");
-    await a1Close(saved);
+    try {await a1Close(saved);} finally {parts.close();}
   }
 }
 
@@ -479,7 +481,7 @@ async function checkChatA2bSinceFieldRules() {
 // A2-13 (#1070): the visit stays the target until its day is drawn: a first read that failed and is read
 // again still lands on the visit. A visit not in its day's records opens no other row and says so.
 async function checkChatA2bMemoLandsAfterRetry(mode) {
-  const saved = a1Saved();
+  const saved = a1Saved(), parts = visitParts();
   const date = a1Run("siteToday()");
   const visits = [a2bVisit(21, 1, "09:00", 7, date), a2bVisit(22, 1, "15:00", 7, date), a2bVisit(23, 1, "18:00", 7, date)];
   let failures = mode === "retry" ? 1 : 0;
@@ -504,6 +506,7 @@ async function checkChatA2bMemoLandsAfterRetry(mode) {
       assert.ok(problem, "the first read failed and offers to read again");
       await problem.querySelector("button").onclick();
       await a1Flush();
+      parts.keep(main.querySelector(".visit-edit"));
       assert.ok(row("15:00"), "the day is drawn after reading again");
       assert.equal(document.activeElement, row("15:00"), "and still lands on the visit");
       assert.equal(row("15:00").getAttribute("aria-expanded"), "true");
@@ -515,7 +518,7 @@ async function checkChatA2bMemoLandsAfterRetry(mode) {
     }
   } finally {
     a1Run("chatFlow = null");
-    await a1Close(saved);
+    try {await a1Close(saved);} finally {parts.close();}
   }
 }
 

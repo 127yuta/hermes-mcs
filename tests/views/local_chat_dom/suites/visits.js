@@ -4,6 +4,7 @@ const vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, StubEvent, document, sandbox, realApi, content, find, button, pharmacyLoaded, settle, reply
 } = require("../runtime");
 const {direct, collected, whenPharmacy} = require("../registry");
+const {visitParts} = require("./visit_parts");
 
 async function checkBulkLinkReview() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -943,7 +944,7 @@ async function checkVisitActualTimesForm() {
 }
 async function checkVisitPurposeHistory() {
   const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
-  const previous = sandbox.api, home = run("hc");
+  const previous = sandbox.api, home = run("hc"), parts = visitParts();
   const visit = {visit_id: 17, patient_id: 4, visit_date: "2026-12-17", kind: "pharmacy.home_visit", status: "done",
     staff_id: 2, version: 1, note: "合成の旧メモ", carryovers: [{body: "合成の次回", state: "open", carried: 1}]};
   try {
@@ -1031,6 +1032,7 @@ async function checkVisitPurposeHistory() {
     assert.match(content(box), /印を確認できませんでした/);
     const cancelled = box.querySelectorAll(".hc-open").at(-1);
     cancelled.onclick({target: cancelled});
+    parts.keep(box);
     assert.ok(button(box, "取り下げる"));
     assert.equal(button(box, "申し送りを追加"), null);
     const filter = button(box, "印が欠けている訪問だけ");
@@ -1043,6 +1045,7 @@ async function checkVisitPurposeHistory() {
     run("changedEditors.clear(); syncUnloadGuard()"); // the edited visit form was never saved
     sandbox.api = previous;
     restore();
+    parts.close();
   }
 }
 
@@ -1092,13 +1095,14 @@ async function checkVisitTargetReads() {
   const run = code => vm.runInContext(code, sandbox);
   const hc = run("hc"), before = {...hc}, api = sandbox.api, focus = document.activeElement;
   const patient = {patient_id: 4, name: "合成 太郎", status: "active"};
-  const date = "2026-12-17", reads = [];
+  const date = "2026-12-17", reads = [], parts = visitParts();
   const visit = {visit_id: 30, patient_id: 4, visit_date: date, start_time: "09:00", kind: "core.other",
     status: "planned", staff_id: 2, version: 1, note: ""};
   const page = {items: [visit], more: false, next_visit: null};
   const open = async target => {
     await run("showHcPatient")(4, "visits", target);
     await hc.page.querySelector(".card").registerReady;
+    parts.keep(hc.page.querySelector(".card"));
     return hc.page.querySelector(".hc-toggle");
   };
   try {
@@ -1126,6 +1130,7 @@ async function checkVisitTargetReads() {
       await sandbox.showHcPatient(4, "synthetic", "", null, null, work);
       await button(run('$("heading-actions")'), "訪問・業務").onclick();
       await hc.page.querySelector(".card").registerReady;
+      parts.keep(hc.page.querySelector(".card"));
       assert.equal(hc.page.querySelector(".hc-toggle").getAttribute("aria-expanded"), String(created === 123));
       assert.deepEqual(reads.splice(0).at(-1), ["hc/visits", {patient: 4, on: date}]);
     }
@@ -1136,13 +1141,14 @@ async function checkVisitTargetReads() {
     sandbox.api = api;
     Object.assign(hc, before);
     document.activeElement = focus;
+    parts.close();
   }
 }
 
 // Two rows that carry the same visit ID (never expected) land on the first, not the last.
 async function checkVisitTargetFirstRow() {
   const run = code => vm.runInContext(code, sandbox);
-  const restore = visitTimesSetup(run);
+  const restore = visitTimesSetup(run), parts = visitParts();
   const row = time => ({visit_id: 30, patient_id: 4, visit_date: "2026-12-17", start_time: time, kind: "core.other",
     status: "planned", staff_id: 2, version: 1, note: ""});
   try {
@@ -1150,18 +1156,19 @@ async function checkVisitTargetFirstRow() {
     await run("patientVisits")(box, {patient_id: 4, name: "合成 太郎"}, async () => {}, () => true, true, "2026-12-17",
       async () => {}, async () => ({items: [row("09:00"), row("15:00")], more: false, next_visit: null}),
       {visit: 30, date: "2026-12-17"});
+    parts.keep(box);
     const toggles = box.querySelectorAll(".hc-toggle");
     assert.equal(toggles.length, 2);
     assert.equal(toggles[0].getAttribute("aria-expanded"), "true", "the first row with the visit's ID opens");
     assert.equal(toggles[1].getAttribute("aria-expanded"), "false", "a repeated row stays closed");
     assert.equal(document.activeElement, toggles[0]);
-  } finally {restore();}
+  } finally {restore(); parts.close();}
 }
 async function checkScheduleFromOrder() {
   const run = code => vm.runInContext(code, sandbox), model = run("hc"), prior = {...model};
   const previous = {patientVisitForm: sandbox.patientVisitForm, loadHcPatients: sandbox.loadHcPatients,
     setScreen: sandbox.setScreen, visitWork: sandbox.visitWork};
-  const host = document.createElement("div");
+  const host = document.createElement("div"), parts = visitParts();
   document.body.append(host);
   try {
     visitTimesSetup(run);
@@ -1194,6 +1201,7 @@ async function checkScheduleFromOrder() {
         sandbox.pharmacyRegisterFlow(card, 4, turn, "prescriptions");
       }
       await section.card.registerReady;
+      parts.keep(section.card);
       const menu = () => host.querySelector(".pharmacy-flow");
       assert.match(content(menu()), /13:00/);
       for (const mismatch of [{created_at: 126}, {patient_id: 7}, {visit_id: 18}]) {
@@ -1202,6 +1210,7 @@ async function checkScheduleFromOrder() {
       }
       latest = moved;
       await update(moved);
+      parts.keep(section.card);
       assert.match(content(menu()), /12\/18.*15:45/);
       assert.equal(section.card.querySelector(".visit-history-date").querySelector("input").value, moved.visit_date);
       button(menu(), "調剤").click();
@@ -1210,9 +1219,11 @@ async function checkScheduleFromOrder() {
       assert.equal(destination.workTarget.order, 9);
       latest = {...moved, staff_id: 3, version: 3};
       await update(latest);
+      parts.keep(section.card);
       assert.equal(turn.workTarget.back.staff, "all");
       latest = {...latest, status: "cancelled", version: 4};
       await update(latest);
+      parts.keep(section.card);
       assert.doesNotMatch(content(menu()), /訪問ID 19|指図 9/);
       assert.match(content(menu()), /処方ID 23/);
     }
@@ -1225,6 +1236,7 @@ async function checkScheduleFromOrder() {
       await card.registerReady;
       button(card, "＋ 訪問を予定する").click();
       await save(created);
+      parts.keep(card);
       const flow = card.querySelector(".pharmacy-flow");
       button(flow, "調剤").click();
       assert.equal(destination.screen, "pharmacy.dispensing");
@@ -1246,10 +1258,12 @@ async function checkScheduleFromOrder() {
     await card.registerReady;
     const rows = card.querySelectorAll(".hc-open");
     rows[0].onclick({target: rows[0]});
+    parts.keep(card);
     const editor = card.querySelector(".visit-edit");
     assert.match(content(editor.querySelector(".pharmacy-flow")), /処方ID 23/);
     sandbox.pharmacySelectWork(current, {patient: 4, prescription: 24, current});
     rows[1].onclick({target: rows[1]});
+    parts.keep(card);
     assert.equal(card.querySelector(".visit-edit"), editor, "selection changes preserve open visit editors");
     const menus = card.querySelectorAll(".pharmacy-flow");
     assert.equal(menus.length, 2);
@@ -1266,6 +1280,7 @@ async function checkScheduleFromOrder() {
     host.remove();
     Object.assign(sandbox, previous);
     Object.assign(model, prior);
+    parts.close();
   }
 }
 
@@ -1275,7 +1290,7 @@ async function checkRecordFromSchedule() {
   const visit = {patient_id: 4, visit_id: 41, visit_date: "2026-12-17", kind: "pharmacy.home_visit",
     status: "done", created_at: 123, version: 2, start_time: "11:00"};
   const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 1000]));
-  const host = document.createElement("div");
+  const host = document.createElement("div"), parts = visitParts();
   document.body.append(host);
   try {
     visitTimesSetup(run);
@@ -1295,17 +1310,25 @@ async function checkRecordFromSchedule() {
       assert.equal((await open()).disabled, true);
       assert.match(content(host), /選んだ訪問を確認できません/);
     }
-    sandbox.api = async (route, params) => {
-      assert.equal(route, "hc/visits");
-      if (params.visit) return {items: [visit]};
-      assert.equal(params.on, visit.visit_date);
-      return {items: [visit, {...visit, visit_id: 42}, {...visit, visit_id: 43, status: "cancelled"}]};
+    // The picker, actual times and saved memo read visits. The conversation has a separate request.
+    const reads = [];
+    const visitRead = id => ["hc/visits", {patient: 4, visit: id}];
+    const transcriptRead = id => ["hc/transcript", {patient: 4, visit: id}];
+    const dayRead = ["hc/visits", {patient: 4, on: visit.visit_date, offset: 0}];
+    const board = (selected, day) => async (route, params) => {
+      reads.push([route, {...params}]);
+      if (route === "hc/transcript") return {patient_id: 4, visit_id: selected.visit_id, recordings: []};
+      if (route !== "hc/visits") throw new Error(`unexpected ${route}`);
+      return {items: params.visit ? day.filter(row => row.visit_id === params.visit) : day};
     };
+    sandbox.api = board(visit, [visit, {...visit, visit_id: 42}, {...visit, visit_id: 43, status: "cancelled"}]);
     const start = await open();
     assert.equal(start.disabled, false);
+    assert.deepEqual(reads.splice(0), [visitRead(41)]);
     const filter = host.querySelector(".visit-choice-filter");
     assert.equal(filter.hidden, true);
     start.click();
+    parts.keep(host.querySelector(".pharmacy-note-form"));
     assert.ok(host.querySelector('[name="patient_specific"]'));
     const index = host.querySelector(".visit-record-index");
     for (const [title, items] of run("PHARMACY_RECORD_GROUPS")) {
@@ -1318,14 +1341,15 @@ async function checkRecordFromSchedule() {
     await settle();
     assert.equal(filter.hidden, false);
     assert.equal(host.querySelector('[name="visit_id"]').children.length, 3);
+    assert.deepEqual(reads.splice(0), [visitRead(41), visitRead(41), transcriptRead(41), dayRead]);
     const second = {...visit, visit_id: 42, created_at: 127, actual_start_time: null};
-    sandbox.api = async (route, params) => ({items: params.visit ? [visit] : [visit, second]});
+    sandbox.api = board(second, [visit, second]);
     sandbox.reviewAction = async () => true;
     for (const [created, interrupt, mismatch] of [[126, false], [127, false], [127, true], [127, "changed"],
       [127, false, {record_id: 15}], [127, true, {version: 2}], [127, true, {visit_status: "cancelled"}]]) {
       const turn = sandbox.careScopeGuard();
       turn.workTarget = {...current.workTarget, prescription: 7, order: 9};
-      const records = [];
+      const records = [], writes = [];
       let offline = false;
       const read = async path => {
         if (path === "hc/pharmacy/visit-records") {
@@ -1345,21 +1369,23 @@ async function checkRecordFromSchedule() {
       picker.value = "42";
       picker.onchange();
       button(notes, "この訪問の記録を書く").click();
+      const form = parts.keep(notes.querySelector("form"));
       assert.equal(turn.workTarget.visit, 41);
+      assert.deepEqual(reads.splice(0), [visitRead(41), dayRead, visitRead(42), transcriptRead(42)]);
       sandbox.hcPost = async (op, body) => {
-        assert.equal(op, "pharmacy/visit-record.create");
-        assert.equal(body.values.visit_id, 42);
+        writes.push([op, body.values.patient_id, body.values.visit_id, body.expected_visit_version]);
         const record = {...second, status: "draft", visit_kind: second.kind, visit_status: "done",
           record_id: 13, version: 1, visit_created_at: created};
         records.push({...record, start_time: "16:45", ...mismatch});
         offline = Boolean(interrupt);
         return {record, warnings: []};
       };
-      const form = notes.querySelector("form");
       form.querySelector('[name="patient_specific"]').value = "合成の記録";
       await form.onsubmit({preventDefault() {}});
       await settle();
+      assert.deepEqual(writes, [["pharmacy/visit-record.create", 4, 42, 2]]);
       assert.equal(records.length, 1);
+      assert.match(content(form), /この訪問に保存済みのメモは見つかりません/);
       if (interrupt) {
         assert.equal(turn.workTarget.visit, 41);
         offline = false;
@@ -1368,6 +1394,7 @@ async function checkRecordFromSchedule() {
         await settle();
         assert.equal(records.length, 1);
         if (interrupt === "changed") {
+          assert.deepEqual(reads.splice(0), [visitRead(41)]);
           assert.equal(turn.workTarget.prescription, 8);
           assert.equal(turn.workTarget.visit, 41);
           assert.ok(!notes.querySelector(".pharmacy-entry").open);
@@ -1393,6 +1420,7 @@ async function checkRecordFromSchedule() {
         assert.doesNotMatch(content(card.querySelector(".pharmacy-flow")), /訪問ID 41|処方ID 7|指図 9/);
       }
     }
+    assert.deepEqual(reads, []);
     // Opening an existing entry, then editing or confirming it, also changes the working visit.
     model.meta.write_level = "clinical_confirm";
     model.staff[0].qualifications = ["pharmacy.pharmacist"];
@@ -1402,11 +1430,10 @@ async function checkRecordFromSchedule() {
       const draft = row => ({patient_id: 4, visit_id: row.visit_id, visit_date: row.visit_date,
         visit_created_at: row.created_at, visit_version: row.version, visit_kind: row.kind, visit_status: row.status,
         record_id: row.visit_id + 100, created_at: 999, version: 1, status: "draft", patient_specific: "合成"});
-      const records = [draft(visit), draft(second)];
-      sandbox.api = async () => ({items: [second]});
+      const records = [draft(visit), draft(second)], writes = [];
+      sandbox.api = board(second, [second]);
       sandbox.hcPost = async (op, body) => {
-        assert.equal(op, confirm ? "pharmacy/visit-record.confirm" : "pharmacy/visit-record.update");
-        assert.equal(body.id, 142);
+        writes.push([op, body.id]);
         records[1] = {...records[1], ...body.values, status: confirm ? "confirmed" : "draft", version: 2};
         return {record: records[1]};
       };
@@ -1419,12 +1446,14 @@ async function checkRecordFromSchedule() {
       if (confirm) await button(other, "記録を確定する").onclick();
       else {
         button(other, "下書きを編集").click();
+        const form = parts.keep(other.querySelector("form"));
         await settle();
-        const form = other.querySelector("form");
         form.querySelector('[name="patient_specific"]').value = "合成の追記";
         await form.onsubmit({preventDefault() {}});
       }
       await settle();
+      assert.deepEqual(writes, [[confirm ? "pharmacy/visit-record.confirm" : "pharmacy/visit-record.update", 142]]);
+      assert.deepEqual(reads.splice(0), confirm ? [] : [visitRead(42), visitRead(42), transcriptRead(42)]);
       assert.equal(records[1].version, 2);
       assert.equal(turn.workTarget.visit, 42);
       assert.equal(turn.workTarget.created, second.created_at);
@@ -1450,6 +1479,7 @@ async function checkRecordFromSchedule() {
     host.remove();
     Object.assign(sandbox, {api, hcPost, reviewAction});
     Object.assign(model, prior);
+    parts.close();
   }
 }
 
@@ -1458,7 +1488,8 @@ async function checkPharmacyVisitActualTimes() {
   if (!pharmacyLoaded) return;
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
-  const restore = visitTimesSetup(run);
+  const restore = visitTimesSetup(run), parts = visitParts();
+  const recordForm = (...args) => parts.keep(sandbox.visitRecordForm(...args));
   const keys = run("PHARMACY_RECORD_FIELDS").map(([key]) => key);
   const limits = Object.fromEntries(keys.map(key => [key, 1000]));
   const visit = {visit_id: 41, patient_id: 4, kind: "pharmacy.home_visit", status: "done", staff_id: 2, staff_name: "合成 二",
@@ -1527,7 +1558,7 @@ async function checkPharmacyVisitActualTimes() {
     assert.match(content(encounter), /候補を読み込めませんでした/);
     sandbox.api = previous.api;
 
-    const form = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    const form = recordForm(4, {...visit}, null, limits, async () => {});
     assert.ok(actualField(form, "actual_start_time")?.closest(".visit-actual"), "the pharmacy record uses the same actual-time fields");
     const adverse = actualField(form, "adverse_event"), adjustment = actualField(form, "leftover_adjustment");
     for (const select of [adverse, adjustment]) {
@@ -1557,7 +1588,7 @@ async function checkPharmacyVisitActualTimes() {
     assert.doesNotMatch(content(form), /版違い|更新されています/);
     // The visit saved, the record did not: the screen says the times are kept.
     writes.length = 0; recordError = Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
-    const second = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    const second = recordForm(4, {...visit}, null, limits, async () => {});
     fill(second);
     await second.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
@@ -1573,7 +1604,7 @@ async function checkPharmacyVisitActualTimes() {
     for (const [code, text] of [["outcome_unknown", /実際の時刻は保存しました。記録は保存できたか確認できません/],
       ["version_conflict", /実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません/]]) {
       writes.length = 0; recordError = Object.assign(new Error("合成の失敗"), {code});
-      const lost = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+      const lost = recordForm(4, {...visit}, null, limits, async () => {});
       fill(lost);
       await lost.onsubmit({preventDefault() {}}); await settle();
       assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
@@ -1596,7 +1627,7 @@ async function checkPharmacyVisitActualTimes() {
     const record = {record_id: 8, visit_id: 41, patient_id: 4, version: 2, visit_version: 5, visit_status: "done",
       visit_kind: "pharmacy.home_visit", status: "draft", visit_date: "2026-12-17", start_time: "23:30", staff_name: "合成 二",
       leftover_none: 0, ...Object.fromEntries(keys.map(key => [key, ""])), patient_specific: "合成の確認結果"};
-    const edit = run("visitRecordForm")(4, record, record, limits, async () => {});
+    const edit = recordForm(4, record, record, limits, async () => {});
     await settle();
     assert.equal(reads[0]?.[0], "hc/visits"); assert.equal(reads[0][1].visit, 41);
     assert.equal(actualField(edit, "actual_start_time").value, "08:00", "the stored times are shown");
@@ -1620,7 +1651,7 @@ async function checkPharmacyVisitActualTimes() {
     for (const typed of ["", "合成の理由"]) {
       writes.length = 0; question = null;
       const confirmed = {...record, status: "confirmed", version: 3};
-      const fix = run("visitRecordForm")(4, confirmed, confirmed, limits, async () => {});
+      const fix = recordForm(4, confirmed, confirmed, limits, async () => {});
       await settle();
       fix.querySelector('[name="reason"]').value = typed;
       actualField(fix, "actual_end_time").value = "08:50";
@@ -1631,7 +1662,7 @@ async function checkPharmacyVisitActualTimes() {
       if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
     }
     const original = {...record, status: "confirmed", version: 3, adverse_event: "yes", leftover_adjustment: "not_needed"};
-    const correction = run("visitRecordForm")(4, original, original, limits, async () => {});
+    const correction = recordForm(4, original, original, limits, async () => {});
     await settle();
     assert.equal(actualField(correction, "adverse_event").value, "yes");
     assert.equal(actualField(correction, "leftover_adjustment").value, "not_needed");
@@ -1647,7 +1678,7 @@ async function checkPharmacyVisitActualTimes() {
     } finally {sandbox.reviewAction = saveReview;}
     // A deliberate clear is still allowed, with the existing review.
     writes.length = 0; question = null;
-    const clear = run("visitRecordForm")(4, record, record, limits, async () => {});
+    const clear = recordForm(4, record, record, limits, async () => {});
     await settle();
     actualField(clear, "actual_end_time").value = "";
     await clear.onsubmit({preventDefault() {}});
@@ -1667,7 +1698,7 @@ async function checkPharmacyVisitActualTimes() {
       sandbox.api = path => path === "hc/visits"
         ? new Promise(resolve => answers.push(resolve)) : Promise.resolve({recordings: []});
       const source = {...record, visit_created_at: 123};
-      const stale = run("visitRecordForm")(4, source, source, limits, async () => {reloads++;});
+      const stale = recordForm(4, source, source, limits, async () => {reloads++;});
       const check = button(stale, "下書きを確認");
       type(stale, "patient_specific", "読み込み前の合成入力");
       assert.equal(check.disabled, true);
@@ -1691,7 +1722,7 @@ async function checkPharmacyVisitActualTimes() {
     // Saving the visit alone moves only the actual-time baseline. A later input is not acknowledged.
     const overnight = {...visit, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
     sandbox.api = async () => ({items: [overnight]});
-    const partial = run("visitRecordForm")(4, record, record, limits, async () => {});
+    const partial = recordForm(4, record, record, limits, async () => {});
     await settle();
     type(partial, "patient_specific", "合成の変更");
     type(partial, "actual_end_time", "00:45");
@@ -1730,7 +1761,7 @@ async function checkPharmacyVisitActualTimes() {
     run("hc").meta.done_requires = {"pharmacy.home_visit": ["pharmacy.pharmacist"]};
     run("hc").staff = [{staff_id: 2, name: "合成 二", active: true, qualifications: []}];
     writes.length = 0;
-    const clerk = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    const clerk = recordForm(4, {...visit}, null, limits, async () => {});
     const clerkTimes = actualField(clerk, "actual_start_time").closest(".visit-actual");
     assert.equal(clerkTimes.hidden, true, "the times are hidden from staff who cannot record the visit");
     assert.match(content(clerk), /資格/);
@@ -1739,12 +1770,12 @@ async function checkPharmacyVisitActualTimes() {
     assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "the draft still saves, without the times");
     assert.equal(writes[0].body.expected_visit_version, 5, "with the visit's version unchanged");
     // A visit that is not done offers no times.
-    const plannedForm = run("visitRecordForm")(4, {...visit, status: "planned"}, null, limits, async () => {});
+    const plannedForm = recordForm(4, {...visit, status: "planned"}, null, limits, async () => {});
     assert.equal(actualField(plannedForm, "actual_start_time"), null);
     assert.match(content(plannedForm), /実施済みにすると/);
   } finally {
     restore(); Object.assign(sandbox, previous);
-    run("typeof transcriptBoxes !== 'undefined' && transcriptBoxes.clear()");
+    parts.close();
   }
 }
 async function checkDayAvailability() {

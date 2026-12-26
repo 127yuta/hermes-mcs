@@ -2,18 +2,36 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
+const {visitParts} = require("./visit_parts");
 
 // The synthetic DOM does not mark descendants disconnected when their container is removed.
-function discardRunEditors(host) {
+function discardRunEditors(host, parts = visitParts()) {
   for (const editor of sandbox.editingControls(host)) sandbox.trackEditor(editor, false);
-  for (const box of [...host.querySelectorAll(".visit-transcript")]) box.remove();
+  parts.keep(host);
+  parts.close();
+}
+
+// A failure to unregister a visit must not leave the next check using this actor or API.
+function finishRun(host, restore, parts = visitParts()) {
+  try {
+    discardRunEditors(host, parts);
+  } catch (error) {
+    // A partial close may have left one of our controls registered. Keep the first failure.
+    try {parts.close();} catch (cleanup) {
+      throw new AggregateError([error, cleanup], [error.message, cleanup.message].join("\n"));
+    }
+    throw error;
+  } finally {
+    host.remove();
+    restore();
+  }
 }
 
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly};
   const savedActions = {visitWork: sandbox.visitWork, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost, api: sandbox.api};
-  const box = document.createElement("div");
+  const box = document.createElement("div"), parts = visitParts();
   document.body.append(box);
   try {
     Object.assign(hc, {readOnly: false, actor: 1, staff: [{staff_id: 1, active: true, qualifications: []}],
@@ -30,6 +48,7 @@ async function checkVisitRun() {
     const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子", phone: "000-1111"});
     box.append(start);
     await start.onclick();
+    parts.keep(box.querySelector(".visit-voice"));
     await settle();
     assert.match(content(box), /合成 花子/);
     assert.match(content(box), /合成の目的、合成の一言/);
@@ -72,7 +91,9 @@ async function checkVisitRun() {
     await button(box, "閉じる").onclick();
     assert.equal(document.activeElement, start);
     assert.equal(run("visitRunButton")({...visit, status: "done"}), null);
-  } finally {discardRunEditors(box); box.remove(); Object.assign(hc, saved); Object.assign(sandbox, savedActions);}
+  } finally {
+    finishRun(box, () => {Object.assign(hc, saved); Object.assign(sandbox, savedActions);}, parts);
+  }
 }
 
 function checkVisitChoices() {
@@ -139,9 +160,7 @@ async function checkChoiceDraft() {
     assert.equal(form.querySelector('[name="support"]').value, "家族へ説明");
     assert.match(content(form), /保存できていません/);
   } finally {
-    discardRunEditors(formHost); formHost.remove();
-    Object.assign(hc, old);
-    Object.assign(sandbox, saved);
+    finishRun(formHost, () => {Object.assign(hc, old); Object.assign(sandbox, saved);});
   }
 }
 
@@ -149,7 +168,7 @@ async function checkMemoDraft() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const old = {actor: hc.actor, meta: hc.meta};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, pollUntil: sandbox.pollUntil, reviewAction: sandbox.reviewAction};
-  const host = document.createElement("div");
+  const host = document.createElement("div"), parts = visitParts();
   document.body.append(host);
   try {
     hc.actor = 1;
@@ -158,7 +177,7 @@ async function checkMemoDraft() {
       visit_date: "2026-12-02", version: 1, actual_start_time: null,
       memo: {latest: {memo_id: 8, body: "合成。残り。"}}};
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
-    const form = () => run("visitRecordForm")(4, row, null, limits, () => {});
+    const form = () => parts.keep(sandbox.visitRecordForm(4, row, null, limits, () => {}));
     const label = "メモを項目に分ける";
     sandbox.api = async () => ({memo_id: 8, marks: [{start: 0, end: 2, kind: "drug", match: false}]});
     const manual = form();
@@ -239,7 +258,7 @@ async function checkMemoDraft() {
     assert.equal(await poll(2), true);
     assert.equal(button(next, "保管の状況に追加"), null);
   } finally {
-    discardRunEditors(host); host.remove(); Object.assign(hc, old); Object.assign(sandbox, saved);
+    finishRun(host, () => {Object.assign(hc, old); Object.assign(sandbox, saved);}, parts);
   }
 }
 
@@ -354,7 +373,7 @@ async function checkConversationDraft() {
     await poll(0);
     assert.match(content(host), /会話を見ながら入力できます/);
   } finally {
-    discardRunEditors(host); host.remove(); Object.assign(hc, old); Object.assign(sandbox, saved);
+    finishRun(host, () => {Object.assign(hc, old); Object.assign(sandbox, saved);});
   }
 }
 
@@ -466,7 +485,9 @@ async function checkVisitTodo() {
       await settle();
       assert.match(content(box), pattern);
     }
-  } finally {discardRunEditors(host); host.remove(); Object.assign(sandbox, old);}
+  } finally {
+    finishRun(host, () => Object.assign(sandbox, old));
+  }
 }
 
 async function checkRunResiduals() {
@@ -528,7 +549,9 @@ async function checkRunResiduals() {
     assert.equal(writes[2].op, "pharmacy/residual.check");
     assert.equal(writes[2].body.values.state, "none");
     assert.equal(writes[2].body.expected_version, 0);
-  } finally {discardRunEditors(box); box.remove(); hc.actor = actor; Object.assign(sandbox, old);}
+  } finally {
+    finishRun(box, () => {hc.actor = actor; Object.assign(sandbox, old);});
+  }
 }
 
 async function checkPharmacyRun() {
@@ -715,11 +738,12 @@ async function checkPharmacyRun() {
     assert.match(content(editor), /開き直して/);
     assert.equal(uses.length, count);
   } finally {
-    discardRunEditors(host); host.remove();
-    Object.assign(hc, before);
-    for (const [key, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(sandbox, key, descriptor);
-      else delete sandbox[key];
-    }
+    finishRun(host, () => {
+      Object.assign(hc, before);
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(sandbox, key, descriptor);
+        else delete sandbox[key];
+      }
+    });
   }
 }
