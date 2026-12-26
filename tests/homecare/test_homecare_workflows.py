@@ -220,6 +220,23 @@ def test_a_deadline_is_soon_then_overdue_and_ends_with_the_step(world):
     assert key not in _alerts(db, "2026-06-25")
 
 
+def test_a_record_in_a_state_the_declaration_dropped_raises_no_notice_and_stays_shown(world):
+    db, manager, _other, patient, _outside = world
+    row = _start(db, manager, patient)
+    kept = [state for state in PLAN.states if state != "assessment"]
+    shorter = Workflow(PLAN.label, {state: PLAN.states[state] for state in kept},
+                       {state: PLAN.transitions[state] for state in kept}, "draft", due={"consent": DueRule(days=3)})
+    registry = Registry([dataclasses.replace(CARE, workflows={"care.plan": shorter})])
+    assert ("care.plan", patient) in _alerts(db, "2026-06-25")
+    with pytest.raises(records.InvalidFields):
+        _advance(db, manager, row, "draft", registry=registry)
+    _start(db, manager, patient, last=1, registry=registry)  # the next round does not end the old notice
+    assert workflows.alerts(db, registry, "2026-06-25") == []
+    shown = _items(db, patient, registry=registry)["care.plan"]["rows"][1]
+    assert (shown["workflow_id"], shown["due_on"], shown["state_label"], shown["next"]) == (
+        row["workflow_id"], "2026-06-24", "今は使っていない状態", [])
+
+
 def test_a_month_without_a_record_is_missing_and_overdue_after_its_last_business_day(world):
     db, manager, _other, patient, outside = world
     key = ("care.monitoring", patient)

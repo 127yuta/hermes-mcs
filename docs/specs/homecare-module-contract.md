@@ -180,7 +180,7 @@
 - `requires` は状態から資格への対応である。書いた状態へ変えるには、職員認証でのログインと、いずれかの資格が要る。
 - 宣言にない遷移は `invalid_fields`、画面を開いたあとに別の人が変えていたときは `version_conflict` で拒む。変更の履歴は追記だけで残す。理由・メモは履歴にだけ残し、監査ログには写さない。
 - 経路は `patient-workflows`（読取り。`patient` が必須）と `workflow.start`・`workflow.advance`（書込み）である。無効にしたモジュールの工程は、記録があれば読めるが、変更は `module_disabled` で拒む。
-- お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。職種モジュールが2つ以上あるとき、月ごとの工程の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
+- お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。宣言から外れた状態に残った記録は、進められないので対象にしない。患者の画面には残る。職種モジュールが2つ以上あるとき、月ごとの工程の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
 - 宣言したモジュールがなければ `meta` に `workflows` は出ず、画面・お知らせ・予定チェックは変わらない。薬局は宣言しておらず、訪問の進行（`pharmacy.episode`）も工程へ移していない。
 
 ## 伝達と確認の記録

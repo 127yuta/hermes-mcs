@@ -303,7 +303,8 @@ def alerts(db, registry, today):
     """Open workflows of active patients whose deadline has passed or is near, and the waited months that have no record.
 
     Each is ``standing`` ``overdue``, ``soon`` or ``missing``; a missing one past its deadline is ``overdue``
-    until ``_months`` lets it go. The number of queries does not depend on the number of patients, and nothing is read
+    until ``_months`` lets it go. A record in a state the declaration no longer has a step from is left out: nobody could
+    end its notice. The number of queries does not depend on the number of patients, and nothing is read
     when no workflow is declared."""
     flows = getattr(registry, "workflows", None)
     if not flows:
@@ -314,7 +315,7 @@ def alerts(db, registry, today):
         "SELECT patient_id,name,created_at FROM patients WHERE status='active' ORDER BY patient_id")}
     found = [dict(row) for row in db.execute(
         "SELECT * FROM patient_workflows WHERE due_on IS NOT NULL ORDER BY due_on,workflow_id")
-        if row["patient_id"] in actives and row["kind"] in flows]
+        if row["patient_id"] in actives and row["kind"] in flows and flows[row["kind"]].transitions.get(row["state"])]
     if waited:
         registered = {patient_id: _registered(row["created_at"]) for patient_id, row in actives.items()}
         concerned = _concerned(db, registry, actives)
