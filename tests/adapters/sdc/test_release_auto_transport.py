@@ -2,6 +2,8 @@
 import hashlib
 import io
 import json
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,6 +83,138 @@ def api_error(code='RATE_LIMITED', retry=1500, status=429):
     body = json.dumps({'schema_version': 'mcs.release-error.v3', 'code': code,
                        'retry_after_ms': retry}).encode()
     return FakeResponse(status, body, {'Content-Type': 'application/json'})
+
+
+# --- deadline -----------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def alarm(monkeypatch):
+    """Keep the process timer and signal handlers untouched throughout these tests."""
+    state = SimpleNamespace(now=100.0, handler=lambda *_: None, timer=(0, 0), timers=[])
+
+    def get_handler(sig):
+        assert sig == state.signals.SIGALRM
+        return state.handler
+
+    def get_timer(which):
+        assert which == state.signals.ITIMER_REAL
+        return state.timer
+
+    def install(sig, handler):
+        assert sig == state.signals.SIGALRM
+        state.handler = handler
+
+    def set_timer(which, delay, repeat=0):
+        assert which == state.signals.ITIMER_REAL
+        state.timer = (delay, repeat)
+        state.timers.append(state.timer)
+
+    monkeypatch.setattr(t, 'time', SimpleNamespace(monotonic=lambda: state.now))
+    state.signals = SimpleNamespace(
+        SIGALRM=t.signal.SIGALRM, ITIMER_REAL=t.signal.ITIMER_REAL,
+        getsignal=get_handler, getitimer=get_timer,
+        signal=install, setitimer=set_timer)
+    monkeypatch.setattr(t, 'signal', state.signals)
+    return state
+
+
+@pytest.mark.parametrize('path', ['/v3/mcs/releases/status', t.ARTIFACT_PATH])
+def test_rejected_handler_leaves_parent_alarm_untouched_before_request(alarm, path):
+    alarm.timer = (8, 5)
+    previous = alarm.handler
+    attempts = []
+
+    def reject(sig, handler):
+        assert sig == alarm.signals.SIGALRM
+        attempts.append(handler)
+        raise ValueError('synthetic registration refusal')
+
+    alarm.signals.signal = reject
+    transport = transport_with()
+    with pytest.raises(t.ReleaseAutoError) as error:
+        if path == t.ARTIFACT_PATH:
+            fetch(transport, b'payload')
+        else:
+            transport.send_json(path, *request(path))
+    assert (error.value.status, error.value.code) == (0, 'MAIN_THREAD_REQUIRED')
+    assert len(attempts) == 1 and alarm.timers == []
+    assert alarm.handler is previous and alarm.timer == (8, 5)
+    assert transport.opener.requests == []
+
+
+def test_other_installation_errors_still_restore_parent_alarm(alarm):
+    alarm.timer = (8, 5)
+    previous = alarm.handler
+
+    def install(sig, handler):
+        assert sig == alarm.signals.SIGALRM
+        alarm.handler = handler
+        if handler is not previous:
+            raise OSError('synthetic installation error')
+
+    alarm.signals.signal = install
+    with pytest.raises(OSError, match='synthetic installation error'):
+        with t._deadline(10):
+            pytest.fail('request started despite installation error')
+    assert alarm.handler is previous
+    assert alarm.timers == [(0, 0), (8, 5)]
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_deadline_restores_remaining_time_on_exit(alarm, fail):
+    alarm.timer = (30, 5)
+    previous = alarm.handler
+    outcome = pytest.raises(ValueError, match='synthetic body') if fail else nullcontext()
+    with outcome:
+        with t._deadline(10):
+            alarm.now += 3
+            if fail:
+                raise ValueError('synthetic body')
+    assert alarm.handler is previous
+    assert alarm.timers == [(10, 0), (0, 0), (0, 0), (27, 5)]
+
+
+@pytest.mark.parametrize('phase', ['install', 'body', 'cancel'])
+@pytest.mark.parametrize('interval', [0, 5])
+def test_interrupted_deadline_delegates_once_and_preserves_parent_alarm(alarm, phase, interval):
+    fired = []
+
+    def previous(signum, frame):
+        fired.append(signum)
+        raise TimeoutError('synthetic parent deadline')
+
+    alarm.handler = previous
+    alarm.timer = (2, interval)
+
+    def interrupt():
+        alarm.now = 102.25
+        alarm.handler(t.signal.SIGALRM, None)
+
+    if phase == 'install':
+        def install(sig, handler):
+            assert sig == alarm.signals.SIGALRM
+            alarm.handler = handler
+            if handler is not previous:
+                interrupt()
+        alarm.signals.signal = install
+    elif phase == 'cancel':
+        set_timer = alarm.signals.setitimer
+
+        def cancel(which, delay, repeat=0):
+            set_timer(which, delay, repeat)
+            if delay == 0 and not fired:
+                interrupt()
+        alarm.signals.setitimer = cancel
+
+    with pytest.raises(TimeoutError, match='synthetic parent deadline'):
+        with t._deadline(10):
+            assert phase != 'install'
+            if phase == 'body':
+                interrupt()
+    assert fired == [t.signal.SIGALRM]
+    assert alarm.handler is previous
+    expected = [(0, 0)] if phase == 'install' else [(2, 0), (0, 0), (0, 0)]
+    assert alarm.timers == expected + ([(4.75, 5)] if interval else [])
 
 
 # --- request validation -------------------------------------------------

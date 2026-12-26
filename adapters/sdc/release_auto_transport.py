@@ -64,10 +64,12 @@ def _deadline(seconds):
             previous_fired = True
         raise _DeadlineExpired(signum, frame)
 
+    installed = True  # A signal may arrive immediately after installing the handler.
     try:
         try:
             signal.signal(signal.SIGALRM, expired)
         except ValueError:
+            installed = False
             raise ReleaseAutoError(0, 'MAIN_THREAD_REQUIRED') from None
         deadline = min(started + seconds, previous_deadline) if previous_deadline else started + seconds
         delay = deadline - time.monotonic()
@@ -83,16 +85,17 @@ def _deadline(seconds):
             previous_handler(*error.args)
         raise ReleaseAutoError(0, 'DEADLINE_EXCEEDED') from None
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous_handler)
-        if previous_deadline is not None:
-            remaining = previous_deadline - time.monotonic()
-            if previous_fired:
-                if previous_interval:
-                    signal.setitimer(signal.ITIMER_REAL,
-                                     max(1e-6, remaining % previous_interval), previous_interval)
-            else:
-                signal.setitimer(signal.ITIMER_REAL, max(1e-6, remaining), previous_interval)
+        if installed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_deadline is not None:
+                remaining = previous_deadline - time.monotonic()
+                if previous_fired:
+                    if previous_interval:
+                        signal.setitimer(signal.ITIMER_REAL,
+                                         max(1e-6, remaining % previous_interval), previous_interval)
+                else:
+                    signal.setitimer(signal.ITIMER_REAL, max(1e-6, remaining), previous_interval)
 
 
 def _check_request(path, raw, headers, *, paths, max_bytes):
