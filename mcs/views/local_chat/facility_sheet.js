@@ -10,6 +10,7 @@ function facilitySheetResident(row, data, {units, openResident}) {
   const open = el("button", row.display_name, "text-button resident-name", {type: "button",
     "aria-label": `${row.display_name}（患者ID ${row.patient_id}）の患者情報を開く`,
     onclick: () => openResident(row.patient_id)});
+  open.dataset.patientId = String(row.patient_id);
   const info = el("div", null, "resident-info", el("div", null, "resident-heading", open),
     el("p", residencyLabel(row, units), "hc-quiet"));
   for (const module of data.modules) {
@@ -33,12 +34,15 @@ function facilitySheetView(data, place, retry) {
   return box;
 }
 // ``openResident`` opens a resident's chart with the way back to this facility (facilities.js).
-function facilitySheet(facility, openResident) {
+// ``left``: the day and unit shown before that trip; ``drawn`` puts the reader back once the residents are listed.
+function facilitySheet(facility, openResident, left = null, drawn = null) {
   const host = el("div", null, "facility-sheet"), body = el("div");
-  const dayField = field(["day", "日付", "date"], siteToday(), "facility-sheet"), day = dayField.querySelector("input");
+  const dayField = field(["day", "日付", "date"], left?.day || siteToday(), "facility-sheet"), day = dayField.querySelector("input");
   const units = {"": "すべてのユニット"};
   const unitField = field(["unit", "ユニット", "select", units], "", "facility-sheet"), unit = unitField.querySelector("select");
   for (const row of facility.units.filter(row => row.active)) unit.append(el("option", row.name, "", {value: String(row.unit_id)}));
+  if (left) unit.value = left.unit;
+  const open = id => openResident(id, {day: day.value, unit: unit.value});
   let turn = 0;
   const read = async () => {
     const request = ++turn, current = () => request === turn && host.isConnected;
@@ -48,7 +52,9 @@ function facilitySheet(facility, openResident) {
     if (unit.value) query.unit = unit.value;
     try {
       const data = await api("hc/facility-sheet", query);
-      if (current()) body.replaceChildren(facilitySheetView(data, {units: facility.units, openResident}, read));
+      if (!current()) return;
+      body.replaceChildren(facilitySheetView(data, {units: facility.units, openResident: open}, read));
+      drawn?.(host);
     } catch (error) {
       if (current()) body.replaceChildren(readProblem("申し送り項目を読み込めませんでした。", error, read));
     }

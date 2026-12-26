@@ -1732,6 +1732,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .resident-heading .hc-quiet { margin: 0; font-variant-numeric: tabular-nums; }
 .facility-windows { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-16); padding-block: var(--space-8); font-size: var(--fs-sm); }
 /* The one sheet per facility: each module's items under the resident they belong to. */
+.facility-sheet > .hc-form { margin-bottom: var(--space-8); }
 .facility-sheet h4 { margin: var(--space-8) 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
 .facility-sheet-items { list-style: none; padding: 0; margin: 0; }
 .facility-sheet-item { padding-block: var(--space-4); }

@@ -1047,6 +1047,11 @@ async function checkFacilityBoard() {
   assert.equal(round.textContent, `次の施設訪問　${run('dayLabel("2026-11-20")')} 10:00　北棟`);
   round.onclick();
   assert.deepEqual(moves.pop(), ["visits", {date: "2026-11-20"}]);
+  // From 申し送り項目 the way back names that panel and keeps its day and unit.
+  run('openFacilityResident(facility, 11, "", {day: "2026-11-19", unit: "5"})');
+  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
+  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームの申し送り項目へ戻る");
+  assert.equal(run("JSON.stringify(hc.facilityView.back.sheet)"), JSON.stringify({day: "2026-11-19", unit: "5"}));
   sandbox.setScreen = savedSetScreen;
   sandbox.boardData.snapshot = {generation_id: "g", generated_at: 1793664600};
   assert.match(content(run("facilityBoardView(boardData)").querySelector(".board-tools")), new RegExp(`MCS集計 ${run("postTime(1793664600)")}時点`));
