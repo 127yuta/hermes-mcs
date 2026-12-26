@@ -197,6 +197,12 @@ class MetadataIndex:
         return self._definitions[key]
 
 
+class _RegisteredMetadataIndex(MetadataIndex):
+    """Private to one patient in one registered_data call. Never share the pinned rows with callers."""
+
+    _last_definition: tuple[int, dict, str] | None = None
+
+
 def get_project_metadata(db, project_id: int, dataset: str, *,
                          item_id: int | None = None, show_names: bool = False,
                          include_chat: bool = False,
@@ -385,7 +391,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                     if not _valid_id(pin):
                         raise SchemaError("metadata view: definition generation invalid")
                     mapped = _definition_pin_mapped(db, project_id, target, item_id, payload, pin,
-                                                    index=index, now=now, max_age_s=max_age_s)
+                                                    index=index, now=now, max_age_s=max_age_s,
+                                                    complete_record=True)
                     result["definition_source_artifact_id"] = pin
                     result["definition_binding"] = "current" if mapped else "mapping_changed"
                     if not mapped:
@@ -450,7 +457,8 @@ def _failed_item_definition(index, target, item_id, content, now, max_age_s):
         return None  # A damaged reference does not erase the failed attempt or its reason.
 
 
-def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s):
+def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s,
+                           complete_record=False):
     """Whether an observation_values read pinned to definition ``pin`` still maps ``item_id`` to the
     patient's current item definition; raises SchemaError when the pinned source cannot be trusted."""
     # the newest complete item list and its read come from the same patient index
@@ -461,6 +469,9 @@ def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, ind
     if "definition_fingerprint" in payload:
         # A successful re-fetch is not a changed clinical definition.
         # Prove the original pin and latest normalized definitions equal.
+        private = type(index) is _RegisteredMetadataIndex
+        if private:
+            del latest_definition
         pin_row = db.execute(
             "SELECT content FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
             (pin, ARTIFACT_KIND, project_id)).fetchone()
@@ -473,14 +484,35 @@ def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, ind
                 or old.get("reason") is not None or old.get("http_status") is not None):
             raise SchemaError("metadata view: definition source invalid")
         old_rows = normalize_rows("observation_items", old["rows"])
+        if private:
+            del pin_row, old
         old_items = {row["lab_test_item"]["id"]: row for row in old_rows}
         new_items = {row["lab_test_item"]["id"]: row for row in definition["rows"]}
         if len(old_items) != len(old_rows) or len(new_items) != len(definition["rows"]):
             raise SchemaError("metadata view: duplicate definition")
         fingerprint = payload["definition_fingerprint"]
-        mapped = (isinstance(fingerprint, str) and item_id in old_items and item_id in new_items
-                  and clinical_definition_fingerprint(target["entity_id"], old_items) == fingerprint
-                  and clinical_definition_fingerprint(target["entity_id"], new_items) == fingerprint)
+        if not isinstance(fingerprint, str) or item_id not in old_items or item_id not in new_items:
+            return False
+
+        # Only a private list has unshared JSON rows. Never reuse a calculation for a failed item's name.
+        entity_id = target["entity_id"]
+        reuse = complete_record and private
+        previous = index._last_definition if reuse else None
+        if previous is not None and previous[0] == entity_id and previous[1] == old_items:
+            calculated = previous[2]
+        else:
+            calculated = clinical_definition_fingerprint(entity_id, old_items)
+            if reuse:
+                # Remember the calculation, never the stored fingerprint or the match decision.
+                index._last_definition = entity_id, old_items, calculated
+        if calculated != fingerprint:
+            return False
+        if reuse and old_items == new_items:
+            # Revalidate the current rows even when the calculation would be identical.
+            rows = list(new_items.values())
+            if normalize_rows("observation_items", rows) == rows:
+                return True
+        return clinical_definition_fingerprint(entity_id, new_items) == fingerprint
     return mapped
 
 

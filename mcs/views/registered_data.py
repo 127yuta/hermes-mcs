@@ -40,8 +40,8 @@ class _Indexes(dict):
         self.db = db
 
     def __missing__(self, project_id):
-        from project_metadata_view import MetadataIndex
-        self[project_id] = MetadataIndex(self.db, project_id)
+        from project_metadata_view import _RegisteredMetadataIndex
+        self[project_id] = _RegisteredMetadataIndex(self.db, project_id)
         return self[project_id]
 
 
