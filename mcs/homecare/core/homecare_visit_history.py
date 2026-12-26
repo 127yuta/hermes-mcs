@@ -28,8 +28,7 @@ def page(db, registry, patient_id, params, fetch, *, visit_id=None):
         rows = fetch(limit, offset)
         memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
         # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
-        residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)
-                       for day in {row["visit_date"] for row in rows}}
+        residencies = homecare_facilities.residencies_by_date(db, patient_id, (row["visit_date"] for row in rows))
         return [{**row, "current_residency": residencies[row["visit_date"]],
                  "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                  "memo": memos.get(row["visit_id"])} for row in rows]

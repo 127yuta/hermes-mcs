@@ -1,4 +1,5 @@
 """施設・ユニット・入居期間と施設の連絡先の台帳操作を監査つきで提供する。"""
+import json
 import re
 import string
 import time
@@ -14,11 +15,12 @@ from mcs_util import positive, search_fold
 # Imported stays can share a boundary day. Resolve the stay before filtering by facility or
 # unit, so neither a schedule nor a route can include the departing facility as well.
 _RESIDENCY = """r.residency_id=(SELECT stay.residency_id FROM patient_residencies stay
-    WHERE stay.patient_id=r.patient_id AND stay.started_on<={day}
+    WHERE stay.patient_id={patient_id} AND stay.started_on<={day}
       AND (stay.ended_on IS NULL OR stay.ended_on>={day})
     ORDER BY stay.started_on DESC, stay.residency_id DESC LIMIT 1)"""
-RESIDENT_ON = _RESIDENCY.format(day="?")
-RESIDENT_ON_VISIT = _RESIDENCY.format(day="v.visit_date")
+RESIDENT_ON = _RESIDENCY.format(patient_id="r.patient_id", day="?")
+RESIDENT_ON_VISIT = _RESIDENCY.format(patient_id="r.patient_id", day="v.visit_date")
+_RESIDENT_ON_WANTED_DAY = _RESIDENCY.format(patient_id="v.patient_id", day="v.visit_date")
 # The list and the checks before closing a facility or unit include every scheduled stay.
 _CURRENT_OR_FUTURE = f"(r.started_on>? OR {RESIDENT_ON})"
 FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note")
@@ -552,6 +554,18 @@ def update_contact(db, contact_id, values, *, expected_version, actor):
     return after
 
 
+_RESIDENCY_COLUMNS = """r.patient_id,r.residency_id,r.facility_id,r.unit_id,r.started_on,r.ended_on,r.room_label,
+                   f.name AS facility_name,u.name AS unit_name"""
+_RESIDENCY_JOINS = """JOIN facilities f ON f.facility_id=r.facility_id
+            LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id"""
+
+
+def _labeled_residency(row):
+    found = dict(row)
+    found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
+    return found
+
+
 def residencies_on(db, patient_ids, on_date):
     """The residency visible on ``on_date`` for each requested patient, as ``{patient_id: row}``.
 
@@ -563,18 +577,36 @@ def residencies_on(db, patient_ids, on_date):
         return {}
     marks = ",".join("?" for _ in ids)
     rows = db.execute(
-        f"""SELECT r.patient_id,r.residency_id,r.facility_id,r.unit_id,r.started_on,r.ended_on,r.room_label,
-                   f.name AS facility_name,u.name AS unit_name
-            FROM patient_residencies r JOIN facilities f ON f.facility_id=r.facility_id
-            LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id
+        f"""SELECT {_RESIDENCY_COLUMNS}
+            FROM patient_residencies r {_RESIDENCY_JOINS}
             WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
         [*ids, on_date, on_date])
-    out = {}
+    return {row["patient_id"]: _labeled_residency(row) for row in rows}
+
+
+def residencies_by_date(db, patient_id, days):
+    """One patient's visit days mapped to the stay on each day, or None for gaps and invalid dates."""
+    by_day: dict[str | None, dict | None] = dict.fromkeys(days)
+    valid = sorted(day for day in by_day if day is not None and records.calendar_date(day))
+    if not valid or not positive(patient_id):
+        return by_day
+    if len(valid) == 1:
+        day, = valid
+        by_day[day] = residencies_on(db, [patient_id], day).get(patient_id)
+        return by_day
+
+    # Drive the lookup from the requested days. Correlating on v lets SQLite find the winning
+    # stay once per day instead of repeating the search for each of the patient's stays.
+    rows = db.execute(
+        f"""WITH wanted(patient_id,visit_date) AS (SELECT ?,value FROM json_each(?))
+            SELECT v.visit_date,{_RESIDENCY_COLUMNS}
+            FROM wanted v CROSS JOIN patient_residencies r ON r.patient_id=v.patient_id AND {_RESIDENT_ON_WANTED_DAY}
+            {_RESIDENCY_JOINS}""",
+        (patient_id, json.dumps(valid)))
     for row in rows:
-        found = dict(row)
-        found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
-        out[found["patient_id"]] = found
-    return out
+        found = _labeled_residency(row)
+        by_day[found.pop("visit_date")] = found
+    return by_day
 
 
 def list_facilities(db, *, today=None, patients=None):
