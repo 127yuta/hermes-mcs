@@ -473,12 +473,18 @@ function visitCard(visit) {
   return box;
 }
 
+const OUTPUT_FIELDSETS = {standard: "基本", address: "住所あり", contact: "連絡先あり"};
 // Capture both filters for the request and its label. A late result must never be printed for a new selection.
 function dayOutputForm(date, selectAll = null) {
   const form = el("form", null, "output-form"), target = el("p", null, "output-target");
   let staff, busy = false;
   const fieldset = el("select"), encoding = el("select");
-  for (const [value, label] of [["standard", "基本"], ["address", "住所あり"], ["contact", "連絡先あり"]]) fieldset.append(new Option(label, value));
+  // The visit list is the core's. A module's own reports are chosen beside it, and only where one is declared.
+  const reports = {"daily-visits": {label: "訪問一覧", formats: ["print", "csv"], fieldsets: OUTPUT_FIELDSETS,
+    expects_visits: true}, ...hc.meta?.reports};
+  const contributed = Object.keys(reports).length > 1;
+  const report = el("select"), own = () => !contributed || report.value === "daily-visits";
+  for (const [value, {label}] of Object.entries(reports)) report.append(new Option(label, value));
   for (const [value, label] of [["utf-8-sig", "UTF-8"], ["cp932", "Shift_JIS系"]]) encoding.append(new Option(label, value));
   const print = el("button", "印刷する", "button"), csv = el("button", "CSVを出力", "button");
   const message = el("p", null, "state-note"); message.setAttribute("role", "status");
@@ -494,14 +500,26 @@ function dayOutputForm(date, selectAll = null) {
   };
   const reload = el("button", "訪問一覧を読み直す", "button", {type: "button"});
   reload.onclick = () => changeScheduleDay(date);
+  const encodingField = el("label", "CSVの文字コード", null, encoding);
+  report.onchange = () => {
+    const {formats, fieldsets} = reports[report.value];
+    fieldset.replaceChildren(...Object.entries(fieldsets).map(([value, columns]) =>
+      new Option(OUTPUT_FIELDSETS[value] || columns.join("・"), value)));
+    print.hidden = !formats.includes("print");
+    csv.hidden = encodingField.hidden = !formats.includes("csv");
+    message.textContent = "";
+  };
+  report.value = "daily-visits";
+  report.onchange();
   const run = async format => {
     if (busy || !reload.hidden) return;
     if (staff.key === "none") {message.textContent = none; return;}
     const selected = staff, scope = hc.scope, actor = hc.actor, label = scopeLabel();
     const current = () => form.isConnected && staff === selected && scope === hc.scope && actor === hc.actor;
-    const body = {report: "daily-visits", format, fieldset: fieldset.value, expected_visits: selected.visits,
+    const visits = own(), code = visits ? "daily-visits" : report.value;
+    const body = {report: code, format, fieldset: fieldset.value, ...(reports[code].expects_visits ? {expected_visits: selected.visits} : {}),
       scope: {date, staff_id: selected.key === "all" ? null : selected.key, ...patientFilter()}};
-    busy = print.disabled = csv.disabled = fieldset.disabled = encoding.disabled = true;
+    busy = print.disabled = csv.disabled = report.disabled = fieldset.disabled = encoding.disabled = true;
     message.textContent = format === "print" ? "印刷用の一覧を準備しています…" : "CSVを準備しています…";
     try {
       if (format === "print") {
@@ -509,13 +527,13 @@ function dayOutputForm(date, selectAll = null) {
         if (current()) {
           message.textContent = "";
           options.open = true;
-          printSheet(result, selected.name, label, print);
+          printSheet(result, selected.name, label, print, visits ? undefined : "この条件に該当する項目はありません。");
         }
       } else {
         const result = await hcOutput({...body, encoding: encoding.value});
         if (current()) {
           const found = /filename="([^"]+)"/.exec(result.disposition);
-          downloadBlob(result.blob, found?.[1] || `daily-visits-${date}.csv`);
+          downloadBlob(result.blob, found?.[1] || `${code}-${date}.csv`);
           message.textContent = "CSVのダウンロードを開始しました。";
         }
       }
@@ -531,15 +549,16 @@ function dayOutputForm(date, selectAll = null) {
         message.textContent = "訪問が多すぎます。担当か患者の範囲を絞ってください。";
       } else message.textContent = error.message;
     } finally {
-      busy = print.disabled = csv.disabled = fieldset.disabled = encoding.disabled = false;
+      busy = print.disabled = csv.disabled = report.disabled = fieldset.disabled = encoding.disabled = false;
     }
   };
   print.type = csv.type = "button";
   print.onclick = () => run("print"); csv.onclick = () => run("csv");
-  form.append(el("label", "出力する項目", null, fieldset), el("label", "CSVの文字コード", null, encoding), print, csv);
+  if (contributed) form.append(el("label", "帳票", null, report));
+  form.append(el("label", "出力する項目", null, fieldset), encodingField, print, csv);
   const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
   const notes = el("div", null, "output-notes");
-  const options = el("details", null, "day-output", el("summary", "訪問一覧の印刷・CSV", "button"), form, notes);
+  const options = el("details", null, "day-output", el("summary", contributed ? "帳票の印刷・CSV" : "訪問一覧の印刷・CSV", "button"), form, notes);
   const pick = (key, name, shown = []) => {
     staff = {key, name, visits: shown.map(({visit_id, version}) => ({visit_id, version}))};
     reload.hidden = true;
@@ -559,7 +578,7 @@ function dayOutputForm(date, selectAll = null) {
   };
   pick("all", "全員");
   box.append(target, warning, options, message, all, reload);
-  notes.append(el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
+  notes.append(el("p", (contributed ? "訪問一覧の" : "") + "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
     el("p", "個人情報を含みます。紙やファイルの置き忘れに注意し、使用後は回収・廃棄してください。", "hc-quiet"));
   return {box, pick};
 }

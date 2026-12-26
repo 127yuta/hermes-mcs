@@ -350,6 +350,18 @@ async function checkStaffSecurityScreens() {
     }
     assert.match(content(entries.at(-1)), /処方全体: 4行/);
     assert.match(content(entries.at(-2)), /写した文: 4行/);
+    // A module's own report and its items are named by its declaration, which outlives the module's being enabled.
+    const beforeMeta = workspace.meta;
+    sandbox.api = async () => ({...output, items: [{...output.items[0], report: "nursing.notes", format: "csv", fieldset: "nursing_detail"}]});
+    for (const [fieldsets, items] of [[{nursing_detail: ["患者", "電話"]}, "患者・電話"], [{standard: ["患者"]}, "その他"]]) {
+      workspace.meta = {...beforeMeta, reports: undefined, known_reports: {"nursing.notes": {label: "合成の一覧", fieldsets}}};
+      await form.onsubmit({preventDefault() {}});
+      await tick(); await tick();
+      const [entry] = root.querySelectorAll(".audit-log-row");
+      assert.match(content(entry), /合成の一覧（CSV）/);
+      assert.ok(content(entry).includes("項目: " + items));
+    }
+    workspace.meta = beforeMeta;
     sandbox.api = beforeTypes;
 
     // Rejecting the period also retires the previous tab's rows, export and paging controls.

@@ -816,9 +816,11 @@ const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan
 const AUDIT_COPIES = {"pharmacy.prescription.copy-text": rows => `処方全体: ${rows}行`,
   "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`};
 function auditOutput(row) {
-  const copy = AUDIT_COPIES[row.report];
-  return {title: AUDIT_REPORTS[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
-    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
+  const copy = AUDIT_COPIES[row.report], contributed = hc.meta?.known_reports?.[row.report];
+  // A report a module contributed is named by its declaration, and its items by their column names, even while disabled.
+  return {title: AUDIT_REPORTS[row.report] || contributed?.label, format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
+    fields: AUDIT_FIELDSETS[row.fieldset] || contributed?.fieldsets[row.fieldset]?.join("・") || "その他",
+    count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
 }
 const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
 const auditWord = (words, value) => words[value] || "その他";

@@ -1353,7 +1353,7 @@ function showPrintPreview(label, trigger, ...parts) {
 }
 // No paper outlives the screen beneath it: a later patient or scope must not inherit the earlier patient's sheet.
 function closePrintSheet() {hc.printSheet?.shut({navigating: true});}
-function printSheet(result, staffName, patientScope, trigger) {
+function printSheet(result, staffName, patientScope, trigger, empty = "この条件に該当する訪問はありません。") {
   const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});
   for (const values of result.rows) {
     const row = el("tr"); row.setAttribute("role", "row");
@@ -1364,7 +1364,7 @@ function printSheet(result, staffName, patientScope, trigger) {
     }
     body.append(row);
   }
-  if (!result.rows.length) body.append(emptyRow("この条件に該当する訪問はありません。", result.columns.length));
+  if (!result.rows.length) body.append(emptyRow(empty, result.columns.length));
   showPrintSheet("印刷用の一覧", trigger, el("h1", result.title),
     el("p", longDay(result.date), "print-head"),
     el("p", null, "print-selection", el("span", `患者の範囲　${patientScope}`), el("span", `担当　${staffName}`), el("b", `${result.count}件`)), table,

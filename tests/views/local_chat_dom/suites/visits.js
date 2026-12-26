@@ -455,6 +455,63 @@ function checkPatientLabels() {
   assert.equal(sandbox.patientIdentity(101, {project_id: 101}), "MCS ID 101");
 }
 
+// A module's own report is chosen beside the visit list. Without one the form is the visit list's alone.
+async function checkContributedReports() {
+  const home = vm.runInContext("hc", sandbox);
+  const saved = {meta: home.meta, scope: home.scope, hcPost: sandbox.hcPost, hcOutput: sandbox.hcOutput,
+    printSheet: sandbox.printSheet, downloadBlob: sandbox.downloadBlob};
+  const sent = [], sheets = [], files = [];
+  const labels = output => output.box.querySelectorAll("label").map(node => content(node));
+  try {
+    home.scope = "all";
+    const {reports, known_reports, ...plain} = home.meta;
+    home.meta = plain;
+    const before = sandbox.dayOutputForm("2026-12-04");
+    assert.ok(!labels(before).some(label => label.startsWith("帳票")), "no choice without a contributed report");
+    assert.match(content(before.box.querySelector("summary")), /^訪問一覧の印刷・CSV$/);
+
+    home.meta = {...plain, reports: {"nursing.notes": {label: "合成の一覧", formats: ["csv"],
+      fieldsets: {standard: ["患者", "メモ"], nursing_detail: ["患者", "電話"]}, expects_visits: false},
+      "nursing.visits": {label: "合成の訪問", formats: ["csv"], fieldsets: {standard: ["患者"]}, expects_visits: true}}};
+    sandbox.hcPost = async (op, body) => {sent.push(JSON.parse(JSON.stringify(body))); return {};};
+    sandbox.hcOutput = async body => {sent.push(JSON.parse(JSON.stringify(body))); return {blob: "csv", disposition: ""};};
+    sandbox.printSheet = (...args) => sheets.push(args);
+    sandbox.downloadBlob = (...args) => files.push(args);
+    const output = sandbox.dayOutputForm("2026-12-04");
+    document.body.append(output.box);
+    output.pick(2, "合成 二", [{visit_id: 12, version: 4, patient_id: 3, patient_name: "合成 花子"}]);
+    const [choice, fieldset] = output.box.querySelectorAll("select");
+    const print = button(output.box, "印刷する"), csv = button(output.box, "CSVを出力");
+    await print.onclick();
+    assert.equal(sent[0].report, "daily-visits", "the visit list stays the first choice");
+    assert.deepEqual(sent[0].expected_visits, [{visit_id: 12, version: 4}]);
+    assert.equal(sheets.length, 1);
+
+    choice.value = "nursing.notes";
+    choice.onchange();
+    assert.equal(print.hidden, true, "a format the report does not declare is not offered");
+    assert.equal(csv.hidden, false);
+    assert.deepEqual(fieldset.children.map(option => option.textContent), ["基本", "患者・電話"]);
+    fieldset.value = "nursing_detail";
+    await csv.onclick();
+    const {encoding, ...body} = sent[1];
+    assert.deepEqual(body, {report: "nursing.notes", format: "csv", fieldset: "nursing_detail",
+      scope: {date: "2026-12-04", staff_id: 2}});
+    assert.equal(files[0][1], "nursing.notes-2026-12-04.csv");
+
+    choice.value = "nursing.visits";
+    choice.onchange();
+    await csv.onclick();
+    assert.equal(sent[2].report, "nursing.visits");
+    assert.deepEqual(sent[2].expected_visits, [{visit_id: 12, version: 4}], "a report over the shown visits checks them");
+    output.box.remove();
+  } finally {
+    const {meta, scope, ...functions} = saved;
+    Object.assign(home, {meta, scope});
+    Object.assign(sandbox, functions);
+  }
+}
+
 // A visit without its own minutes shows where the assumed time comes from, and follows the server's answer for the day.
 async function checkVisitSlotMinutes() {
   const home = vm.runInContext("hc", sandbox), previous = {staff: home.staff, meta: home.meta, api: sandbox.api};
@@ -3669,6 +3726,7 @@ module.exports = [
   direct(checkPatientVisitReview),
   direct(checkPatientLabels),
   direct(checkVisitSlots),
+  collected("contributed reports beside the visit list", checkContributedReports),
   collected("checkVisitSlotMinutes", checkVisitSlotMinutes),
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
