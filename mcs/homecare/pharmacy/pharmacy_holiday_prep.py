@@ -10,11 +10,6 @@ import pharmacy_expected as expected
 from pharmacy_prescriptions import EFFECTIVE
 
 
-def _basis(expectation):
-    """The one date the screens lead with: the trend-adjusted day when the history gives one, else the calculation."""
-    return expectation.get("adjusted") or expectation["expected"]
-
-
 def _row(patient_id, name, expectation):
     row = {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
            "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
@@ -48,7 +43,7 @@ def _expectations(db, *, reception=False):
         if reception:
             expectation, readings = expectation
             sources.extend({**_row(patient_id, name, item), "source": item["source"]} for item in readings)
-        if expectation is None or _basis(expectation) is None:
+        if expectation is None or expected.leading_date(expectation) is None:
             uncomputable.append({"patient_id": patient_id, "name": name})
         else:
             computed.append(_row(patient_id, name, expectation))
@@ -62,7 +57,7 @@ def due_during(db, start, end):
     so the office can ask for the prescription early and finish the delivery before the holiday. Patients whose
     prescriptions give no computable date are returned apart as `uncomputable`, never dropped silently."""
     computed, uncomputable, _ = _expectations(db)
-    inside = [row for row in computed if start <= _basis(row) <= end]
+    inside = [row for row in computed if start <= expected.leading_date(row) <= end]
     # The planned visits of every listed patient in one read, however many patients are listed (#624):
     # grouping in Python keeps the query count independent of the patient count.
     visits_by_patient = {row["patient_id"]: [] for row in inside}
@@ -76,7 +71,7 @@ def due_during(db, start, end):
                 {"visit_id": visit["visit_id"], "visit_date": visit["visit_date"],
                  "start_time": visit["start_time"], "status": visit["status"]})
     out = [{**row, "visits_in_period": visits_by_patient[row["patient_id"]]} for row in inside]
-    out.sort(key=_basis)
+    out.sort(key=expected.leading_date)
     return {"start": start, "end": end, "patients": out, "uncomputable": uncomputable}
 
 
@@ -89,10 +84,11 @@ def overdue(db, today):
     start = datetime.date.fromisoformat(today)
 
     def past(items):
-        return [{**row, "days_past": (start - datetime.date.fromisoformat(_basis(row))).days}
-                for row in sorted(items, key=lambda item: (_basis(item), item["patient_id"])) if _basis(row) < today]
+        late = [row for row in items if expected.leading_date(row) < today]
+        return [{**row, "days_past": (start - datetime.date.fromisoformat(expected.leading_date(row))).days}
+                for row in sorted(late, key=lambda item: (expected.leading_date(item), item["patient_id"]))]
 
-    upcoming = [row for row in sources if 0 <= (datetime.date.fromisoformat(_basis(row)) - start).days <= 14]
-    upcoming.sort(key=lambda row: (_basis(row), row["patient_id"]))
+    upcoming = [row for row in sources if 0 <= (datetime.date.fromisoformat(expected.leading_date(row)) - start).days <= 14]
+    upcoming.sort(key=lambda row: (expected.leading_date(row), row["patient_id"]))
     return {"today": today, "patients": past(computed), "uncomputable": uncomputable,
             "upcoming": upcoming, "past_by_source": past(sources)}

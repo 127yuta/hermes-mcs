@@ -13,7 +13,7 @@ import pharmacy_sources as sources
 # Only lines taken every day set the expectation: a long prn, topical or injection line is not a supply that runs out.
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
 _COUNTED_KINDS = ("regular", "")
-_FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
+FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
 
 
 def _interval_without_end(line):
@@ -116,7 +116,7 @@ def _first_runout(ends):
 
 def _forecast_rows(db, scope, args):
     """Read the same effective prescriptions and directions for a whole history or one issue day."""
-    where = f"{scope} AND {_FORECAST}"
+    where = f"{scope} AND {FORECAST}"
     prescriptions = [dict(row, lines=[]) for row in db.execute(
         "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
         f"FROM pharmacy_prescriptions p WHERE {where} "
@@ -169,7 +169,7 @@ def expected_next(db, patient_id):
     if patient != patient_id:
         return None
     scope = ("p.patient_id=:patient AND p.issued_on=("
-             f"SELECT max(issued_on) FROM pharmacy_prescriptions WHERE patient_id=:patient AND {_FORECAST})")
+             f"SELECT max(issued_on) FROM pharmacy_prescriptions WHERE patient_id=:patient AND {FORECAST})")
     return _next(_forecast_rows(db, scope, {"patient": patient}))
 
 
@@ -367,8 +367,19 @@ def _read_many(db, patient_ids, calculate):
             for patient_id, rows in histories.items()}
 
 
-def _reception(prescriptions, adjustments):
-    """Keep the patient-wide reading intact. Calculate each source with only its own trend and corrections."""
+def leading_date(expectation):
+    """The one date the screens lead with: the trend-adjusted day when the history gives one, else the calculation."""
+    return expectation.get("adjusted") or expectation["expected"]
+
+
+def source_key(reading):
+    """The series key of one reading from ``_source_readings``."""
+    source = reading["source"]
+    return sources.group_key(source["effective_source_id"], source["institution"], source["department"])
+
+
+def _source_readings(prescriptions, adjustments):
+    """Calculate each source with only its own trend and corrections; a source without a date is absent."""
     readings = []
     by_id = {row["prescription_id"]: row for row in prescriptions}
     by_source = {}
@@ -385,9 +396,26 @@ def _reception(prescriptions, adjustments):
                              ("prescription_id", "version", "issued_on", "institution", "department")}
         reading["source"]["effective_source_id"] = owner["_source_key"]
         readings.append(reading)
-    return _with_width(prescriptions, adjustments, split=False), readings
+    return readings
+
+
+def _reception(prescriptions, adjustments):
+    """Keep the patient-wide reading intact beside the readings of each source."""
+    return _with_width(prescriptions, adjustments, split=False), _source_readings(prescriptions, adjustments)
+
+
+def _cycles(prescriptions, adjustments):
+    """Each source's reading now, and as it stood before that source's newest issue day."""
+    newest = {_source_group_key(row): row["issued_on"] for row in prescriptions}  # ordered by issue day
+    earlier = [row for row in prescriptions if row["issued_on"] < newest[_source_group_key(row)]]
+    return _source_readings(prescriptions, adjustments), _source_readings(earlier, adjustments)
 
 
 def reception_many(db, patient_ids):
     """Read both office lists from the same batch, including patients whose latest source has no date."""
     return _read_many(db, patient_ids, _reception)
+
+
+def cycles_many(db, patient_ids):
+    """The current and the previous reading of every source, for the notices about the next prescription (#627)."""
+    return _read_many(db, patient_ids, _cycles)
