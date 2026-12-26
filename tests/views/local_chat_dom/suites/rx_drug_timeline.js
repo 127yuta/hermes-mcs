@@ -1169,6 +1169,142 @@ async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
   });
 }
 
+async function dtOpenChanges(box) {
+  await button(box, "年表を開く").onclick();
+  button(box, "変化のあった回").onclick();
+  return box.querySelectorAll(".dt-change");
+}
+
+async function checkDrugTimelineProtectsNearInquiryEdits() {
+  for (const [action, name] of [["回答を記録", "answer"], ["回答を訂正", "reason"], ["記録を取り消す", "reason"]]) {
+    const data = dtMarked({inquiries_through: "2026-08-28"});
+    const inquiry = data.inquiries.find(row => row.inquiry_id === 21);
+    if (action === "回答を訂正") Object.assign(inquiry, {answered_at: "2026-09-01T09:30", answer: "合成の回答", answer_source: "合成医"});
+    const reply = {day: "2026-09-01", inquiries: [inquiry], inquiries_through: null};
+    let finish;
+    const editor = rxWorkspaceHarness({pharmacist: true});
+    const h = dtHarness([data, () => new Promise(resolve => {finish = resolve;}), () => Promise.resolve(reply)]);
+    try {
+      const [row] = await dtOpenChanges(h.box), list = row.querySelector(".dt-near-inquiries");
+      const read = button(row, "この回の前後14日の照会・提案を読む"), open = button(list, "疑義照会を開く");
+      const pending = read.onclick();
+      await read.onclick();
+      open.onclick();
+      button(list, action).onclick();
+      await settle();
+      const input = list.querySelector(`[name="${name}"]`);
+      input.value = "未保存の合成入力";
+      input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+      if (action === "回答を訂正") button(list, action).onclick(); // Fold without discarding the correction.
+      else input.focus();
+      finish({...reply, inquiries: []});
+      await pending;
+      assert.ok(list.querySelector("form") === input.closest("form"), action + " must survive an empty late reply");
+      assert.ok(sandbox.hasEditors(list));
+      if (action !== "回答を訂正") assert.equal(document.activeElement, input);
+      assert.match(content(row), /読み切れていません/);
+      assert.match(content(row), /保留/);
+      assert.ok(button(row, read.textContent) === read);
+      await read.onclick();
+      assert.equal(h.requests.length, 2, "no duplicate or new read over an unsaved edit");
+      assert.equal(editor.reviews.length + editor.posts.length, 0);
+      editor.review(() => false);
+      await open.onclick();
+      assert.equal(input.value, "未保存の合成入力");
+      assert.ok(sandbox.hasEditors(list));
+      editor.review(() => true);
+      await open.onclick();
+      assert.equal(editor.reviews.at(-1).accept, "入力を破棄して閉じる");
+      assert.ok(!sandbox.hasEditors(list));
+      read.focus();
+      await read.onclick();
+      assert.equal(h.requests.length, 3);
+      assert.match(content(row), /すべて読みました/);
+      assert.equal(document.activeElement, button(list, "疑義照会を開く"));
+    } finally {h.leave(); editor.restore();}
+  }
+}
+
+async function checkDrugTimelineReadsOnlyTheRequestedCandidates() {
+  const data = dtMarked({inquiries_through: "2026-08-28"});
+  // Another change on the very same day has the same inquiry among its candidates.
+  const rx = data.prescriptions.find(row => row.prescription_id === 12);
+  data.prescriptions.push({...rx, prescription_id: 10});
+  const line = data.rows.find(row => row.items.some(item => item.prescription_id === 12 && item.changes?.length));
+  line.items.push({...line.items.find(item => item.prescription_id === 12), prescription_id: 10, lane: line.lanes++});
+  const reply = {day: rx.issued_on, inquiries: data.inquiries, inquiries_through: null};
+  const editor = rxWorkspaceHarness(), h = dtHarness([data, new Error("合成の読取失敗"), () => Promise.resolve(reply)]);
+  try {
+    const [first, other] = await dtOpenChanges(h.box), list = first.querySelector(".dt-near-inquiries");
+    const read = "この回の前後14日の照会・提案を読む";
+    await button(first, read).onclick();
+    button(list, "疑義照会を開く").onclick();
+    button(list, "回答を記録").onclick();
+    await settle();
+    const input = list.querySelector("textarea");
+    input.value = "合成の下書き";
+    input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    await button(first, "もう一度読み込む").onclick();
+    assert.equal(h.requests.length, 2, "retry checks this list again before requesting");
+    assert.equal(document.activeElement, button(first, read));
+    const pending = button(other, read).onclick();
+    input.focus();
+    await pending;
+    assert.match(content(other), /すべて読みました/);
+    assert.equal(other.querySelector(".dt-near-inquiries").children.length, 2);
+    assert.ok(sandbox.hasEditors(list));
+    assert.equal(document.activeElement, input, "do not pull focus away from the other prescription");
+    assert.equal(h.requests.length, 3);
+  } finally {h.leave(); editor.restore();}
+}
+
+async function checkDrugTimelineExpiresNearReads() {
+  const data = dtMarked({inquiries_through: "2026-08-28"}), answers = [data];
+  const reply = {day: "2026-09-01", inquiries: data.inquiries, inquiries_through: null};
+  const h = dtHarness(answers), model = vm.runInContext("hc", sandbox);
+  const selectActor = actor => {
+    model.actor = actor;
+    for (const node of findAll(h.box, n => n.classList.contains("actor-restricted"))) node.refreshActor();
+  };
+  try {
+    const [row] = await dtOpenChanges(h.box), more = row.querySelector(".dt-near-more");
+    const read = button(more, "この回の前後14日の照会・提案を読む"), before = content(more);
+    for (const change of ["operator", "patient", "range", "period"]) {
+      for (const failed of [false, true]) {
+        answers.push(failed ? new Error("合成の遅着") : () => Promise.resolve(reply));
+        const pending = read.onclick();
+        if (change === "operator") {selectActor(2); selectActor(1);}
+        if (change === "patient") model.patient = 2;
+        if (change === "range") model.scope = "mine";
+        if (change === "period") {
+          answers.push(new Error("合成の期間取得失敗"));
+          await button(h.box, "前の期間").onclick();
+        }
+        await pending;
+        assert.equal(content(more), before, change + " invalidates both success and failure");
+        Object.assign(model, {patient: 1, scope: "all"});
+      }
+    }
+    for (const wrong of [{day: "2026-09-02"}, {inquiries: [{...data.inquiries[0], patient_id: 2}]}]) {
+      answers.push(() => Promise.resolve({...reply, ...wrong}));
+      await read.onclick();
+      assert.ok(button(more, "もう一度読み込む"));
+    }
+    selectActor(null);
+    answers.push(() => Promise.resolve(reply));
+    const pending = button(more, "もう一度読み込む").onclick();
+    selectActor(1);
+    button(h.box, "年表").onclick();
+    const date = h.box.querySelector(".dt-day").querySelector("input");
+    date.focus(); date.value = "2026-09-10"; date.onchange();
+    await pending;
+    assert.match(content(more), /すべて読みました/, "first choice of operator keeps the read");
+    assert.equal(h.requests.at(-1).params.day, reply.day);
+    assert.equal(document.activeElement, date);
+    assert.ok(button(h.box.querySelector(".dt-failure"), "もう一度読み込む"), "the failed period has its own retry");
+  } finally {h.leave();}
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -1202,4 +1338,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineListsAChangeSharedByTwoDrugsOnce", checkDrugTimelineListsAChangeSharedByTwoDrugsOnce)),
   whenPharmacy(collected("1425 checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges", checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges)),
   whenPharmacy(collected("1425 checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn", checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn)),
+  whenPharmacy(collected("1425 checkDrugTimelineProtectsNearInquiryEdits", checkDrugTimelineProtectsNearInquiryEdits)),
+  whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyTheRequestedCandidates", checkDrugTimelineReadsOnlyTheRequestedCandidates)),
+  whenPharmacy(collected("1425 checkDrugTimelineExpiresNearReads", checkDrugTimelineExpiresNearReads)),
 ];
