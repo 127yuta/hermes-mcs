@@ -88,20 +88,11 @@ def _checked_gzip(path, region):
     data = _read(path, inspect.LIMIT_BYTES)
     if not inspect._single_gzip(region, {"bytes": len(data), "sha256": sha256(data).hexdigest()}):
         raise ValueError("map archive mismatch")
-    # gzip.open accepts concatenated members and padding. Require a single CRC-checked member,
-    # with bounded input and output chunks even if the claimed expansion is enormous.
-    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
     digest, size = sha256(), 0
-    for start in range(0, len(data), 65536):
-        pending = data[start:start + 65536]
-        while pending:
-            block = decoder.decompress(pending, min(1024**2, region["bytes"] - size + 1))
-            size += len(block)
-            if decoder.unused_data or size > region["bytes"]:
-                raise ValueError("unexpected map data")
-            digest.update(block)
-            pending = decoder.unconsumed_tail
-    if not decoder.eof or size != region["bytes"] or digest.hexdigest() != region["digest"]:
+    for block in inspect._expand(data, region["bytes"]):
+        size += len(block)
+        digest.update(block)
+    if size != region["bytes"] or digest.hexdigest() != region["digest"]:
         raise ValueError("map content mismatch")
     return data
 

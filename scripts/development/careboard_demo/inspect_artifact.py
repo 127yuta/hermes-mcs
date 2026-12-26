@@ -88,18 +88,26 @@ def _single_gzip(region, asset):
 
 
 def _expand(data, limit):
-    """Browsers unpack exactly one gzip member. Never expand beyond the declared size."""
+    """Yield at most limit bytes from exactly one complete, CRC-checked gzip member."""
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    size = 0
-    while not decoder.eof:
-        block = decoder.decompress(data, 1024 * 1024)
-        data = decoder.unconsumed_tail
-        size += len(block)
-        if size > limit or not block and not data and not decoder.eof:
-            raise ValueError("expanded_size")
-        yield block
-    if decoder.unused_data:
-        raise ValueError("trailing_data")
+    # zlib copies unconsumed_tail, so bound the input as well as the output.
+    view = memoryview(data)
+    chunk = 64 * 1024
+    for start in range(0, len(view), chunk):
+        pending = view[start:start + chunk]
+        while pending:
+            block = decoder.decompress(pending, min(1024 * 1024, limit + 1))
+            limit -= len(block)
+            if limit < 0:
+                raise ValueError("expanded_size")
+            # At a chunk boundary the next member or padding is still outside zlib.
+            if decoder.unused_data or (decoder.eof and start + chunk < len(view)):
+                raise ValueError("trailing_data")
+            if block:
+                yield block
+            pending = decoder.unconsumed_tail
+    if not decoder.eof:
+        raise ValueError("expanded_size")
 
 
 def _check_map(parts):

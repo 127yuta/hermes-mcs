@@ -99,6 +99,19 @@ class MapCacheTest(unittest.TestCase):
             self.assertIsNone(self.restore())
         self.assertFalse(list(self.site.iterdir()))
 
+    def test_bad_crc_neither_replaces_a_good_entry_nor_publishes_a_file(self):
+        self.save()
+        damaged = self.data[:-8] + bytes([self.data[-8] ^ 1]) + self.data[-7:]
+        region = self.region | _archive(damaged)
+        (self.output / cache.ROAD).write_bytes(damaged)
+        cache.save(self.directory, self.identity, self.output, region)
+        self.assertEqual(self.road.read_bytes(), self.data)
+        self.assertEqual(self.manifest.read_bytes(), cache._manifest(self.identity, self.region))
+        self.road.write_bytes(damaged)
+        self.manifest.write_bytes(cache._manifest(self.identity, region))
+        self.assertIsNone(self.restore())
+        self.assertFalse(list(self.site.iterdir()))
+
     def test_partial_and_corrupt_entries_are_replaceable(self):
         self.save()
         manifest = json.loads(self.manifest.read_bytes())
