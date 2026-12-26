@@ -8,6 +8,7 @@ import re
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
 import homecare_inference_contract as inference_contract
+from homecare_report_contract import Report
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
@@ -76,6 +77,8 @@ class Module:
     ``write(db, op, body, *, actor, registry, staff_id, allowed)`` and, when it has a part of the visit sheet,
     ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
+    ``REPORTS`` on it (a code of ``outputs`` -> homecare_report_contract.Report) are the lists the module adds to the
+    core's output (#1177).
 
     ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
     (section labels for the office counts), ``office_counts(db)``, ``overview(db, day, month_start, month_end)``
@@ -343,6 +346,22 @@ class Registry:
                     raise ValueError(f"{module.name} requires a review function for its own document kind")
                 if module in self.modules:
                     self.document_reviews[kind] = provider
+        # The reports the core prints and saves for a module (#1177). A report is offered only while its module is
+        # enabled; its name stays known, because the output history outlives that.
+        self.reports, self.report_labels = {}, {}
+        for module in self.bundled:
+            reports = getattr(module.api, "REPORTS", {})
+            if not isinstance(reports, dict):
+                raise ValueError(f"{module.name} requires a dict of reports")
+            for code, report in reports.items():
+                # ``outputs`` already refused a code outside the namespace, so no report can replace another's.
+                # The output record holds a code of up to 60 characters.
+                if (not isinstance(report, Report) or code not in module.outputs or len(code) > 60
+                        or report.label != module.outputs[code]):
+                    raise ValueError(f"{module.name} contributes a report that its outputs do not declare: {code}")
+                self.report_labels[code] = report.label
+                if module in self.modules:
+                    self.reports[code] = report
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
         for module in self.bundled:
             self._refuse_bad_checks(module)
@@ -408,6 +427,11 @@ class Registry:
                 "suggesters": self.suggesters,
                 "drafters": self.drafters,
                 "outputs": self.outputs,
+                # Present only when a module contributes a report, so an installation without one reads as before.
+                **({"reports": {code: {"label": report.label, "formats": list(report.formats),
+                                       "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
+                                for code, report in self.reports.items()}} if self.reports else {}),
+                **({"report_labels": self.report_labels} if self.report_labels else {}),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,

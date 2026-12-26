@@ -13,9 +13,13 @@ import homecare_api
 import homecare_catalog
 import homecare_checks
 import homecare_counting
+import homecare_links as links
 import homecare_modules
+import homecare_output_chain
+import homecare_outputs
 import homecare_records as records
 import homecare_registry
+from homecare_report_contract import Report
 import homecare_schema_contract as contract
 import homecare_settings
 import homecare_store
@@ -713,3 +717,129 @@ def test_a_weekly_limit_in_days_is_checked_by_declaration_alone(tmp_path):
         assert found() == [] and len(found(registry_of(2))) == 1  # accepted at three days, not at another limit
     finally:
         db.close()
+
+
+# --- reports a module contributes (#1177) -------------------------------------------------------------------------
+
+DAY = "2026-11-24"
+
+
+def _notes_rows(db, registry, scope, *, actor, allowed):
+    """One row per patient of the synthetic list, limited as the contract asks."""
+    patients = homecare_outputs.scoped_patients(db, scope, actor=actor, allowed=allowed)
+    return [{"standard": [row["name"], "=1+1"], "nursing_detail": [row["name"], None, row["phone"]]}
+            for row in db.execute("SELECT patient_id,name,phone FROM patients ORDER BY patient_id")
+            if patients is None or row["patient_id"] in patients]
+
+
+def _notes_report(**changes):
+    values = {"label": "合成の一覧", "formats": ("print", "csv"),
+              "fieldsets": {"standard": ("患者", "メモ"), "nursing_detail": ("患者", "メモ", "電話")},
+              "clean_scope": homecare_outputs.day_scope, "rows": _notes_rows, **changes}
+    return Report(**values)
+
+
+def reporting_nursing(reports=None, outputs=None):
+    return nursing_with(outputs={"nursing.notes": "合成の一覧"} if outputs is None else outputs,
+                        api=SimpleNamespace(REPORTS={"nursing.notes": _notes_report()} if reports is None else reports))
+
+
+@pytest.fixture
+def reporting(tmp_path):
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, reporting_nursing()])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+    yield db, registry, actor
+    db.close()
+
+
+def _report(db, registry, actor, *, allowed=None, **body):
+    return homecare_api.write(db, "output", {"actor": actor, "report": "nursing.notes", "format": "print",
+                                             "scope": {"date": DAY}, **body}, registry=registry, allowed=allowed)
+
+
+def test_a_contributed_report_prints_and_saves_through_the_core_and_is_recorded(reporting):
+    db, registry, actor = reporting
+    patient(db, registry, actor)
+    assert _report(db, registry, actor, fieldset="nursing_detail") == {
+        "title": "合成の一覧", "date": DAY, "columns": ["患者", "メモ", "電話"],
+        "rows": [["合成 花子", "", "000-0000-0000"]], "count": 1}
+    saved = _report(db, registry, actor, format="csv")
+    assert saved.data.decode("utf-8-sig") == "患者,メモ\r\n合成 花子,'=1+1\r\n"  # the core's formula guard
+    assert saved.headers == (("Content-Disposition", f'attachment; filename="nursing.notes-{DAY}.csv"'),)
+    assert [tuple(row) for row in db.execute(
+        "SELECT report,format,fieldset,row_count,actor_staff_id FROM output_events ORDER BY output_id")] == [
+        ("nursing.notes", "print", "nursing_detail", 1, actor), ("nursing.notes", "csv", "standard", 1, actor)]
+    assert db.execute("SELECT count(*) FROM output_event_chain").fetchone()[0] == 2
+    assert homecare_output_chain.verify(db)["ok"]
+
+
+def test_a_contributed_report_keeps_the_launch_scope(reporting):
+    db, registry, actor = reporting
+    inside = patient(db, registry, actor)["patient_id"]
+    outside = records.create(db, "patient", {"name": "範囲外 太郎", "kana": "ハンイガイ", "phone": "0"},
+                             actor=actor, registry=registry)["patient_id"]
+    links.link(db, inside, 11, actor=actor)
+    links.link(db, outside, 12, actor=actor)
+    assert _report(db, registry, actor)["count"] == 2
+    assert [row[0] for row in _report(db, registry, actor, allowed={11})["rows"]] == ["合成 花子"]
+
+
+def test_a_contributed_report_refuses_what_it_cannot_check(reporting):
+    db, registry, actor = reporting
+    for change in ({"expected_visits": []}, {"fieldset": "address"}, {"scope": {"date": "2026-02-30"}},
+                   {"scope": {"date": DAY, "note": "合成"}}, {"format": "pdf"}):
+        with pytest.raises(records.InvalidFields):
+            _report(db, registry, actor, **change)
+    disabled = homecare_modules.Registry([pharmacy_module.MODULE], bundled=(pharmacy_module.MODULE, reporting_nursing()))
+    with pytest.raises(ValueError, match="output_unknown"):
+        _report(db, disabled, actor)
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+    # The history still names what the disabled module printed.
+    assert disabled.describe()["report_labels"] == {"nursing.notes": "合成の一覧"}
+    assert "reports" not in disabled.describe()
+
+
+def test_a_report_whose_rows_do_not_match_its_columns_is_neither_given_nor_recorded(tmp_path):
+    broken = _notes_report(rows=lambda *_args, **_kwargs: [{"standard": ["列が足りない"]}])
+    registry = homecare_modules.Registry([reporting_nursing({"nursing.notes": broken})])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+        with pytest.raises(RuntimeError, match="does not match its columns"):
+            _report(db, registry, actor)
+        assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_the_screen_learns_of_contributed_reports_only_when_there_are_any():
+    described = homecare_modules.Registry([pharmacy_module.MODULE, reporting_nursing()]).describe()
+    assert described["reports"] == {"nursing.notes": {
+        "label": "合成の一覧", "formats": ["print", "csv"],
+        "fieldsets": {"standard": ["患者", "メモ"], "nursing_detail": ["患者", "メモ", "電話"]}}}
+    assert {"reports", "report_labels"}.isdisjoint(homecare_catalog.registry(["pharmacy"]).describe())
+
+
+@pytest.mark.parametrize("reports,outputs", [
+    ([], None),
+    ({"nursing.other": _notes_report()}, None),
+    ({"pharmacy.notes": _notes_report()}, None),
+    ({"daily-visits": _notes_report()}, None),
+    ({"nursing.notes": {"label": "合成の一覧"}}, None),
+    ({"nursing.notes": _notes_report(label="別の名前")}, None),
+    ({"nursing." + "n" * 60: _notes_report()}, {"nursing." + "n" * 60: "合成の一覧"}),
+])
+def test_a_report_its_module_does_not_declare_is_refused_even_while_disabled(reports, outputs):
+    module = reporting_nursing(reports, outputs)
+    for given in ({"modules": [module]}, {"modules": [], "bundled": (module,)}):
+        with pytest.raises(ValueError, match="report"):
+            homecare_modules.Registry(**given)
+
+
+@pytest.mark.parametrize("change", [
+    {"label": ""}, {"formats": ()}, {"formats": ("pdf",)}, {"formats": ["print"]}, {"fieldsets": {}},
+    {"fieldsets": {"standard": ()}}, {"fieldsets": {"n" * 41: ("患者",)}}, {"rows": None}, {"clean_scope": None}])
+def test_a_malformed_report_is_refused(change):
+    with pytest.raises(ValueError, match="malformed report"):
+        _notes_report(**change)

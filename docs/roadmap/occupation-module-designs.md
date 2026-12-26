@@ -32,7 +32,7 @@
 | `regular_kinds`・`urgent_kinds`・`record_kinds` | 事業所レポートと台帳の統計で数える、定期の訪問・緊急の訪問・訪問記録を伴う訪問 |
 | `api` | `read`・`write`、省略できる `sheet`・`schedule_checks`・`notices`・`outlook`・`tasks` |
 
-`outlook_kinds`・`notices`・`schedule_checks`・`suggesters`・`drafters`・`outputs` の dict は符号と表示名の対応を画面へ渡すだけです。点検はモジュールの `api.schedule_checks`、お知らせは `api.notices` が動かします。帳票は core の `homecare_outputs.py` の `REPORTS` が持ち、今は「その日の訪問の一覧」だけです。
+`outlook_kinds`・`notices`・`schedule_checks`・`suggesters`・`drafters`・`outputs` の dict は符号と表示名の対応を画面へ渡すだけです。点検はモジュールの `api.schedule_checks`、お知らせは `api.notices` が動かします。帳票はモジュールの `api.REPORTS` で足せます。core は「その日の訪問の一覧」を持ち、薬局が足している帳票はありません。
 
 訪問の実際の開始・終了時刻は所有者の決定（2026-12-19）にもとづいて core の `visits` に予定とは別の欄として入りました（`0049_visit_actual_times.sql`）。4職種の調査が「最重要の不足」とした点は、この欄で受けます。
 
@@ -113,7 +113,7 @@
 | # | 足りないもの | 必要な職種 | 今のコード | 方向の案 |
 | --- | --- | --- | --- | --- |
 | 1 | 投稿の語（`report_words`）の職種別化 | 4職種とも | 対応済み（#1176）。`Registry.report_words_for` が、訪問の種類を宣言したモジュールの語だけを返す | 追加の作業なし |
-| 2 | 出力・点検・お知らせの宣言が表示名だけ | 4職種とも | `outputs`・`schedule_checks`・`notices` などの dict は `describe()` で画面へ渡すだけ。帳票は `homecare_outputs.REPORTS` の1種類 | 帳票をモジュールが寄与する口（`statistics` と同じ形）を足す |
+| 2 | 出力・点検・お知らせの宣言が表示名だけ | 4職種とも | 対応済み（#1177）。帳票は `api.REPORTS`、点検は `api.schedule_checks`、お知らせは `api.notices` で中身を足せる | 追加の作業なし |
 | 3 | 週の日数の数え方 | 訪問看護 | 対応済み（#1187）。`visit_limits` に回数・日数の数え方と上限を宣言すると、予定チェックが超えた週・月を出す | 追加の作業なし |
 | 4 | 複数名での訪問 | 訪問看護・薬局 | `visits` は1行に職員1人。2人が同時に居たことを表せない | 同行の職員を訪問に結ぶ子の表 |
 | 5 | 資格の重複 | 訪問看護・クリニック | 対応済み（#1189）。共通の資格を core の `SHARED_QUALIFICATIONS` に置き、モジュールは使うものを `shared_qualifications` に宣言する | 追加の作業なし |

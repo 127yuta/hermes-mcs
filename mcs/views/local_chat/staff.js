@@ -817,8 +817,10 @@ const AUDIT_COPIES = {"pharmacy.prescription.copy-text": rows => `処方全体: 
   "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`};
 function auditOutput(row) {
   const copy = AUDIT_COPIES[row.report];
-  return {title: AUDIT_REPORTS[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
-    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
+  // A report a module contributed is named by its declaration, and its items by their column names.
+  return {title: AUDIT_REPORTS[row.report] || hc.meta?.report_labels?.[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
+    fields: AUDIT_FIELDSETS[row.fieldset] || hc.meta?.reports?.[row.report]?.fieldsets?.[row.fieldset]?.join("・") || "その他",
+    count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
 }
 const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
 const auditWord = (words, value) => words[value] || "その他";

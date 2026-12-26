@@ -32,7 +32,7 @@
 | `importers` | 外のシステムのファイルを読む取込の符号。宣言したモジュールは `api.run_importer(code, ledger_db, homecare_db, registry, *, limit)` を持つ（無いと `Registry` が拒む）。段階1（#1019）では、有効なモジュール全体で取込みは1つまで |
 | `suggesters` / `drafters` | 候補を作る読取りの符号と、下書きを作れる文書種別の符号。`drafters` の作り手は `api.DRAFTERS`（種別 → `homecare_document_pipeline.Drafter`）に置く |
 | `api.DOCUMENT_CHECKS` | 文書の候補の検査（名前 → 関数。`homecare-document-checks.md`）。`Module` の項目ではなく `api` に置き、名前は `<module>.<name>` の形で、自分のモジュールの名前で始める。スキーマの項目が、登録されていない検査を挙げていれば `Registry` が拒む |
-| `outputs` | 印刷用表示・CSVへ出す帳票の符号 |
+| `outputs` | 印刷・CSVに出す帳票の符号（60字まで）と表示名。帳票の中身は `api.REPORTS` に置く（「帳票」を参照）。符号だけの宣言もできるが、出力はできない |
 | `document_open_settings` | 文書の種別ごとに、新規作成を許可する自モジュールの真偽設定を指定する。指定がない種別には設定による制限がない。`meta.open_documents` は新規作成できる種別だけを返し、該当がなければ省略する。保存済みの文書を読むための `documents` は残る |
 | `documents` | 型付き文書種別の宣言（#1101）。`homecare_document_contract.Schema` の並びで、種別は `<module>.` の名前空間を持ち、版ごとの項目・生成方式・確認条件・対象は文書契約（`homecare-document-contract.md`）のとおり。`drafters`・`outputs` の符号宣言とは別に、文書の構造と版を担う |
 | `event_kinds` | 訪問以外の予定の種類 |
@@ -53,7 +53,7 @@
 
 `visit_progress(db, visit_ids)` も省略できる。訪問ごとに `{phase, departed_at, onsite_at, version}` を返し、進みを記録できるがまだ無い訪問は `None`、記録できない訪問はキーを入れない。訪問数によらず問い合わせは1回にする。core は日の訪問一覧の `progress` に載せ、`phase` が `planned` 以外の訪問を経路の計算と提案で動かさない。
 
-これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。定型投稿の取得順・本文待ち・再照合は core の `homecare_post_imports.py` が受け持つ。モジュールは表の名前、投稿の判定、患者への反映を `PostImport` で渡し、表は自分の migration で持つ。`drafters` は文書の作り手の検査にも使う。`Registry` は、同梱の全モジュールの `api.DRAFTERS` について、種別がそのモジュールの `documents` と `drafters` の両方にあり、作り手が `collect` と `compose` を持つことを確かめ、違えば拒む。`drafters` だけを宣言して作り手を持たない符号は拒まない。生成に使うのは有効なモジュールの作り手（`document_drafters`）だけで、流れは `homecare-document-pipeline.md` のとおり。
+これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `outputs` は `api.REPORTS` の帳票の照合にも、`importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。定型投稿の取得順・本文待ち・再照合は core の `homecare_post_imports.py` が受け持つ。モジュールは表の名前、投稿の判定、患者への反映を `PostImport` で渡し、表は自分の migration で持つ。`drafters` は文書の作り手の検査にも使う。`Registry` は、同梱の全モジュールの `api.DRAFTERS` について、種別がそのモジュールの `documents` と `drafters` の両方にあり、作り手が `collect` と `compose` を持つことを確かめ、違えば拒む。`drafters` だけを宣言して作り手を持たない符号は拒まない。生成に使うのは有効なモジュールの作り手（`document_drafters`）だけで、流れは `homecare-document-pipeline.md` のとおり。
 
 ## core の訪問
 
@@ -64,6 +64,26 @@
 - 実施済みの訪問は、予定の開始時刻（`start_time`）とは別に、実際の開始（`actual_start_time`）・実際の終了（`actual_end_time`）・終了は翌日（`actual_end_next_day`）を持てる（`ACTUAL_FIELDS`）。時刻は `HH:MM` か未入力、印は 0・1 か未入力である。終了には開始が要り、印がなければ開始より後、印があれば開始より前の時刻とする。実施済みでない訪問は3欄を持たない。
 - 3欄は訪問の版つき更新と監査の経路だけで書く。入口は `visit.update` と、巡回の実施（`round.complete`）の `actuals` の2つで、どちらも同じ検査を通る。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
 - 集計・帳票・点検の日付は開始日（`visit_date`）のままで、帳票の列に3欄は出さない。
+
+## 帳票
+
+文書（`documents`）は患者1人の書類、帳票（`outputs`）は一覧の出力である。1人の患者へ渡す書類を帳票で作らない。
+
+モジュールは `api.REPORTS` に、符号から `homecare_report_contract.Report` への対応を置く。符号と表示名は `outputs` の宣言と一致させる。宣言にない符号や形の違う帳票は `Registry` が拒む。
+
+| 項目 | 内容 |
+| --- | --- |
+| `label` | 表示名。`outputs` と同じ文字列 |
+| `formats` | `print`・`csv` のうち出せるもの |
+| `fieldsets` | 項目の組の名前（40字まで）と列名の並び。先頭の組が既定になる |
+| `clean_scope(scope)` | 範囲を検査して返す。必ず `date` を含め、誤りは `InvalidFields` で拒む。返した値は出力の記録に残るので、氏名を入れず id と日付だけにする |
+| `rows(db, registry, scope, *, actor, allowed)` | 1行ごとに「項目の組の名前 → 値の並び」を返す。`allowed` は起動の範囲で、範囲外の患者の行を返さない |
+| `expects_visits` | 真なら、画面に出ていた訪問の版（`expected_visits`）を `rows` で照合する。偽の帳票に送ると拒む |
+
+- 訪問予定の画面は、選んだ日・担当・患者の範囲を `date`・`staff_id`・`patient_scope` で送る。この範囲を使う帳票は `clean_scope` に `homecare_outputs.day_scope`、患者の絞り込みに `homecare_outputs.scoped_patients` を使う。
+- 操作者の検査、CSV の数式対策と文字コード、出力の記録と連鎖は `homecare_outputs.output` の共通の処理が行う。モジュールは行だけを作る。
+- 出力できるのは有効なモジュールの帳票だけで、無効なら `output_unknown` になる。過去の出力の表示名は同梱の全モジュールから引く（`meta.report_labels`）。
+- 帳票を足したモジュールがなければ `meta` に `reports`・`report_labels` は出ず、画面も変わらない。
 
 ## 記録の状態
 
