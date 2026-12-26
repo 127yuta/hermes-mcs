@@ -111,6 +111,9 @@ def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     ("nutrition", "本日、長女より食事は全量、先週は半量と報告あり。"),
     ("nutrition", "本日、訪問看護師より食事は全量と連絡あり。先週は半量。"),
     ("nutrition", "現在は全量摂取、先週は半量だった。"),
+    ("nutrition", "本日、食欲あり。先週は食欲なし。"),
+    ("nutrition", "本日確認したところ全量摂取、前回は半量。"),
+    ("excretion", "本日は下痢なし（先週は3回）。"),
     ("excretion", "本日排便あり、前回排便から3日ぶり。"),
     ("excretion", "本日、排便あり。前回は3日前。"),
     ("excretion", "本日、排便あり（前回は10/12）。"),
@@ -138,8 +141,18 @@ def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, t
     "本日、本人は先週転倒したと話す。",
     "本日残薬を確認したところ、先週は飲み忘れあり。",
     "本日、長女より前回受診から3日後に転倒したと報告あり。",
+    "本日、嫁より、前回受診後に下痢があったと報告あり。",
+    "本日、長女より先週ヘルパーと同行受診したと報告あり。",
+    # A clause that holds no known observation never makes it today's, whatever it says.
+    "本日は雨。先週は半量だった。",
+    "本日、ケアマネと自宅を訪問。先週は半量だった。",
+    "本日、佐藤さんが先週は半量だったと話された。",
+    "本日、本人は不在、先週は半量だったと長女より。",
+    "本日、合成薬Aを7錠お渡し。先週は半量だった。",
+    "本日、下痢について相談あり。先週は食事が摂れなかった。",
+    "本日、服薬指導を実施。先週は飲み忘れあり。",
 ])
-def test_meeting_or_asking_someone_today_does_not_make_last_week_today(text):
+def test_a_visit_or_an_errand_today_does_not_make_last_week_today(text):
     for bodies in ({2: text}, {}):
         rows = _by_post(_rows(_fact(1, "nutrition", "本日、食事は半量。", day=-3), _fact(2, "nutrition", text), bodies=bodies))
         assert (rows[2]["state"], rows[2]["observed_day"]) == ("time_unknown", None)

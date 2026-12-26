@@ -38,9 +38,9 @@ _NUM = r"[0-9０-９]"
 # 「前回同様」「先週と変わらず」「前回処方分」 and 「1/2量」 name no time at all; both this view and the shared
 # projection would read them as one, so they are masked before either looks for a time.
 _NOT_A_TIME = re.compile(
-    rf"(?:{_EARLIER})と?同じく?|(?:{_EARLIER})(?=(?:の?[^、。\sはがもを]{{0,8}}?)?(?:と(?:比|同|変わ|変化|合わせ|違|異な)|に(?:比|続|引)|同様|同じ|並み|通り|どおり"
+    rf"(?:{_EARLIER})と?同じく?|(?:{_EARLIER})(?=(?:の[^、。\sはがもを]{{0,8}}?|(?:訪問|受診|来局|往診|測定|排便|排尿)[時日]?)?(?:と(?:比|同(?![行居席伴])|変わ|変化|合わせ|違|異な)|に(?:比|続|引)|同様|同じ|並み|通り|どおり"
     r"|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下|高|軽)|から(?:の?(?:変|著変)|[^、。\s]{0,4}(?:空い|空き|ぶり))"
-    r"|の(?:半分|[0-9０-９]割)(?=[、。]|程度|ほど|くらい|以下|$))|の?(?:処方|受診|訪問)[^、。\s]{0,2}(?:分|薬|後|以降))"
+    r"|の(?:半分|[0-9０-９]割)(?=[、。]|程度|ほど|くらい|以下|$))|の?(?:処方|受診|訪問)[^、。\s]{0,2}(?:分|薬|後(?!に)|以降))"
     rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2２]|[12１２][/／][3３]|[13１３][/／][4４]|[1-4１-４][/／][5５])(?!{_NUM}|[/／日])"
     r"(?:(?=の?(?:量|程度|ほど|くらい|ぐらい|以上|以下|摂取|錠|包))|(?<=[食事量菜]は...)(?=[。、）\s]|$))")
 # A day dates a record only when it is written as that record's own day (「5日の記録では」「10/5付の報告に」),
@@ -69,15 +69,15 @@ _ONLY_TOLD = re.compile(rf"(?:に|は|の|、|\s)*(?:{_TELLER})?(?=[^。]*(?:{_T
                         r"|あり|ある|あっ|まし|ます|され|[いうえおきくけしすせたてでにをがのっだりる、\s（）()」』:：])*$")
 _ASIDE = "＃"
 _SENTENCE_END = "。！？!?\n"
-_BREAK = re.compile(rf"[、。，,（）()！？!?\s」』]|(?<=[だたるいすん])が|けれども?|けど|(?:(?<=[でして])|(?<=[^よ]り))(?={_EARLIER})")
-# What a clause may hold besides an observation: who was met or asked, how, and plain grammar.
-_PERSON = rf"[ごお]?(?:{FAMILY_PERSON}|本人|患者|利用者|[一-龯ァ-ヶー]{{0,8}}(?:看護師|薬剤師|医師|職員|員|者|担当))(?:さん|様)?"
-_NO_CONTENT = re.compile(rf"{_PERSON}"
-                         rf"|[一-龯ァ-ヶー]{{1,12}}(?:さん|様)?(?:より|から)|{_TELL}|{_PASS_ON}|{_NOW.pattern}|定期|臨時|訪問|来局|来所|来院|受診|往診|診察"
-                         r"|面談|会議|カンファレンス|状況|状態|様子|体調|ため|とのこと|こと|ところ|時|際|後|受け|頂|いただ|くださ|ござ|でき"
-                         r"|[はがをにでとへのもやしてたありっるいますんれさだ]")
-# 「残薬を確認したところ」 leads to what follows; 「全量と報告あり」 is itself a report.
-_ASKED = re.compile(rf"(?:(?<!と)(?:{_TELL})|確認|見)(?:[ぁ-ん]{{0,4}}(?:ところ|と|て|で|た|が|り|し))?$|(?:時|際)に?$|[はもをの]$")
+_BREAK = re.compile(rf"[、。，,（）()！？!?\s」』]|(?<=[だたるいすん])が|けれども?|けど|ところ|すると|(?:(?<=[でして])|(?<=[^よ]り))(?={_EARLIER})")
+# Words that report the patient's own state. Only these make a clause today's observation, so a clause
+# this list does not know (a visit, the weather, a delivery) never turns last week into today.
+_FINDING = r"排便|排尿|便秘|下痢|発熱|嘔吐|嘔気|吐き気|むせ|ふらつき|転倒|疼痛|腰痛|頭痛|痛み|浮腫|むくみ|かゆみ|しびれ|咳|飲み忘れ|残薬|食欲|不眠"
+_OBSERVED = re.compile(rf"全量|半量|少量|多量|完食|摂取(?!量|状況)|[0-9０-９]+(?:割|％|%|錠|包|kg|ｋｇ|ml|mL|cc)|良好|不良|変わりな|異常な"
+                       r"|(?:増加|減少|低下|改善|悪化)(?:し|傾向|あり|$)|(?:服用|内服|中止|開始|再開|継続|休薬|増量|減量)(?:中|し|でき|な[しくい]|と(?!の|は)|$)"
+                       rf"|(?:{_FINDING})(?:が|は|も)?(?:[0-9０-９]|あり(?!方)|あっ|ある|な[しくい]|見られ|みられ|続|$)|眠れ(?:て|た|な|ず)")
+# Handing something over, explaining or asking is about the visit, whatever words it carries.
+_ERRAND = re.compile(rf"説明|指導|依頼|予定|渡し|配薬|配達|届け|受け取|処方|かどうか|(?<!と)(?:{_TELL}|確認)")
 _PATIENT_SAID = re.compile(r"(?:ご本人|本人|患者(?:さん|様)?|利用者(?:さん|様)?)(?:より|から|は|が)?[^。\n]{0,40}?"
                            r"(?:[」』]\s*と|と(?:話|言|訴|おっしゃ|の発言|の訴え))")
 _HEARSAY = re.compile(r"とのこと|だそう|そうです|によると|によれば|と(?:聞|伺|言|話|訴)|(?:より|から)[^。\n]{0,30}?(?:報告|連絡|聴取|聞|伺)"
@@ -109,7 +109,7 @@ def _present(fact):
 
     A clause about 「先週」「前回」 is an aside when the same quote already reports today in a
     clause of its own (「本日は全量、先週は半量」, 「本日、中止（前回受診で指示）」). It is not one when
-    today only says when someone was met or asked, when both stand in one clause, when it
+    today's clause holds no observation (「本日訪問」), when both stand in one clause, when it
     cites a record, or when only that clause names the drug or symptom the fact is about."""
     quote = fact.get("evidence") or fact.get("quote") or ""
     text = _masked(quote)
@@ -124,8 +124,7 @@ def _present(fact):
         now = next((m for m in reversed(todays) if m.end() <= start), None)
         if past.start() in cited or now is None or any(name not in quote[:start] for name in names):
             continue
-        if any(re.search(r"\w", _NO_CONTENT.sub("", clause))
-               and not _ASKED.search(re.sub(rf"{_PERSON}と", "", clause))
+        if any(_OBSERVED.search(clause) and not _ERRAND.search(clause)
                for clause in _BREAK.split(text[now.end():start])):
             text = text[:past.start()] + _ASIDE * (stop - past.start()) + text[stop:]
     return text
