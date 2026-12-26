@@ -384,7 +384,9 @@ sh scripts/mcs install --mode standalone
 
 ## v1.5.1からv1.5.2へ更新する
 
-v1.5.2の公開後に、**配信元のMacで移行先の更新ツールを使います。** v1.5.1の `mcs update` では、新たに管理対象になるファイルの確認で止まります。該当ファイルを削除せず、[v1.5.2への更新手順](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)から進めてください。
+v1.5.2の公開後に、**配信元のMacで移行先の更新ツールを使います。** v1.5.1の `mcs update` では、新たに管理対象になるファイルの確認で止まります。該当ファイルは削除しないでください。
+
+v1.5.0以前をお使いの場合は、[現在の版と導入形態に合う手順](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)を先に確認してください。**v1.1.2以前からは直接更新できません。**
 
 1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。外部AIを使っている場合は、保存済みの投稿を再解析するときの送信範囲と費用上限も確かめてください。
 2. [移行先の更新ツールを取り出し、計画を確認](docs/guides/UPGRADE_AGENT.md#update-plan)します。MCS単独では `plan` と `apply` の直前に `--target-standalone` を付けます。Hermes連携では付けません。
