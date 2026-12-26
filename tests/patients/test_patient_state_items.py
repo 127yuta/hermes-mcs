@@ -97,6 +97,7 @@ def test_the_words_after_a_short_evidence_still_say_when_it_was_told():
     ("nutrition", "本日、前回訪問時と同様に全量摂取。"),
     ("nutrition", "本日の食事量は前回訪問時と変わらない。"),
     ("nutrition", "本日、前回訪問時と比べ食事量は増加。"),
+    ("nutrition", "本日午前、2時間ほどかけて食事を半量摂取。"),
 ])
 def test_an_amount_a_duration_or_a_comparison_is_not_an_earlier_time(category, text):
     today = _fact(2, category, text)
@@ -200,7 +201,7 @@ def test_an_end_or_another_topic_of_last_week_is_never_stated_as_now(category, d
 
 
 # One reading for every word order and every way of passing the words on.
-EARLIER = ("先週", "前回", "先日", "以前", "3日前", "10/5")
+EARLIER = ("先週", "前回", "先日", "以前", "3日前", "半月前", "10日程前", "1年以上前", "10/5")
 TOLD = ("本日長女より電話あり", "本日の訪問時に聴取", "本日、佐藤さんが話された", "本日共有", "昨日長女より連絡あり", "")
 ORDERS = ("{e}は{fact}だったと{t}。", "{e}は{fact}、{t}。", "{e}は{fact}とのこと、{t}。", "{t}、{e}{fact}。", "{t}。{e}は{fact}。",
           "{name}{link}、{e}{said}、{t}。", "{fact}（{e}）{t}。", "{fact}と{t}、{e}のこと。", "本日は変わりなし、{e}は{fact}、{t}。")
@@ -224,6 +225,18 @@ def test_no_word_order_or_telling_turns_an_earlier_time_into_now(category, detai
             assert rows[2]["state"] in STANDING, text   # the direct record of the same day stands
             rows = _by_post(_rows(_fact(3, category, today, day=-3, details=details), quoted))
             assert rows[3]["state"] == "unconfirmed", text
+
+
+@pytest.mark.parametrize("ago", [
+    "半月前", "半年前", "10日程前", "1年以上前", "1ヶ月半前", "2か月位前", "何日か前", "数時間前", "数十年も前", "2 週間ほど前"])
+def test_every_way_of_writing_how_long_ago_is_an_earlier_time(ago):
+    earlier = _fact(1, "symptoms", f"{ago}に腰痛あり。", details=PAIN)
+    row, = _rows(earlier)
+    assert (row["state"], row["observed_day"], row["observed_text"]) == ("time_unknown", None, ago)
+    # It never takes the place of a direct observation, posted the same day or before it.
+    for day, state in ((0, "latest"), (-2, "unconfirmed")):
+        rows = _by_post(_rows(earlier, _fact(2, "symptoms", "本日、腰痛なし。", day=day, details=PAIN)))
+        assert (rows[1]["state"], rows[2]["state"]) == ("time_unknown", state)
 
 
 @pytest.mark.parametrize("category,key,mine,other,standing,undecided", [
@@ -432,6 +445,14 @@ def test_the_panel_keeps_each_field_and_opens_the_original(ledger_db, monkeypatc
     assert "記録 10/15" in quoted["source"] and "過去の記録の引用" in quoted["source"]
     assert [set(item) for item in panel["items"]] == [set(patient_brief.ITEM_KEYS)] * 2
     assert any("記載が見つからない項目" in line and "睡眠" in line for line in panel["head"])
+
+
+def test_a_plain_symptom_is_not_headed_as_a_side_effect(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    facts = [{**fact, "details": [{"key": "symptom", "value": "腰痛"}]} for fact in ev["context_facts"]]
+    panel = _panel(ledger_db, evidence={**ev, "context_facts": facts})
+    assert [row["attributes"] for row in panel["states"]] == [["症状 腰痛"]] * 2
 
 
 def test_an_edited_or_deleted_post_leaves_the_panel_and_is_counted(ledger_db, monkeypatch):

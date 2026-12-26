@@ -34,8 +34,11 @@ STATES = ("conflicting", "ongoing", "latest", "ended", "unconfirmed", "time_unkn
 _DATE_KEYS = frozenset({"measured_on", "observed_on", "onset", "last_confirmed_on", "valid_period", "due_text"})
 
 _NUM = r"[0-9０-９]"
+# 「N前」 by its parts: an amount, a unit, any rounding words, 前 (「半月前」「10日程前」「1年半以上前」「何日か前」).
+_AGO = (r"(?:半月|[0-9０-９一二三四五六七八九十百数半何幾]+[ 　]?(?:時間|日|週間?|[かヶカヵケ箇]月|年))"
+        r"(?:半|以上|余り|あまり|近く|ほど|程|くらい|ぐらい|位|か|も)*前")
 _EARLIER = (r"先々週|先週|先々月|先月|前々回|前回|前週|前月|前日|前夜|以前|過去|先日|一昨年|昨年|去年|一昨日|おととい|昨夜|昨晩|当時"
-            r"|(?:[0-9０-９一二三四五六七八九十]+|数)(?:日|週間?|[かヶカヵ]月|年)(?:ほど|くらい)?前")
+            rf"|{_AGO}")
 _CONTINUES = r"続いて(?:いる|いま(?!せん)|おり|る)|続く(?!よう|なら|場合|と)|持続(?:中|して(?:いる|いま(?!せん)|おり))|継続中|今も"
 # 「前回同様」「先週と変わらず」「前回より増加」 compare, 「先週から続いている」 continues and 「1/2量」 is an amount.
 # None is a time, but the shared reading would take them as one. Any form not listed here stays a time.
