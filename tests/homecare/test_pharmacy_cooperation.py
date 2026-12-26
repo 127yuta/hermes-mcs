@@ -419,10 +419,13 @@ def test_derive_stage_scans_an_initialized_homecare_ledger(db, ledger, tmp_path,
     monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
     path, names, skipped = run_derive._homecare_cooperation_target({"homecare": {"modules": ["pharmacy"]}})
     assert skipped is None and path == homecare_store.default_path(tmp_path) and names == ("pharmacy",)
-    outcome = run_derive._derive_homecare_cooperation(
-        SimpleNamespace(db=ledger), {"homecare": {"modules": ["pharmacy"]}}, time.monotonic() + 30,
-        homecare_store.default_path(tmp_path), ("pharmacy",))
-    assert outcome["imported"] == 1 and outcome["unlinked"] == 0
+    ledger.commit()
+    result = {"errors": []}
+    run_derive._derive_homecare_cooperation(SimpleNamespace(db=ledger), result, time.monotonic() + 30, path, names)
+    # The only import of an installation keeps the flat result and the stage name it always had.
+    assert result["homecare_cooperation"] == {"done": 1, "imported": 1, "unlinked": 0, "relinked": 0, "pending": 0,
+                                              "last_message_id": 1, "left": 0}
+    assert result["errors"] == [] and list(result["stage_elapsed_s"]) == ["derive_homecare_cooperation"]
 
 
 def test_copy_ready_templates_and_api_routes_keep_personal_review_before_mcs(db):

@@ -158,7 +158,7 @@ def _derive_realtime_llm(ledger, result, deadline, work_deadline, cfg, llm_budge
 
 
 def _homecare_cooperation_target(cfg):
-    """``(path, names, skip_reason)`` for the import an enabled home-care module declares (#1019 stage 1)."""
+    """``(path, names, skip_reason)`` for the imports the enabled home-care modules declare (#1019)."""
     import homecare_catalog
     import homecare_store
     names = homecare_catalog.configured(cfg or {})
@@ -171,24 +171,47 @@ def _homecare_cooperation_target(cfg):
     return path, names, None
 
 
-def _derive_homecare_cooperation(ledger, cfg, work_deadline, path, names):
-    """Run the declared import of the enabled modules into an initialized home-care ledger."""
+def _run_homecare_importer(ledger, work_deadline, path, registry, code):
+    """Run one declared import on its own connection, within its even share of the posts read per run."""
     db = None
     try:
-        import homecare_catalog
         import homecare_store
-        registry = homecare_catalog.registry(names)
-        # The registry allows one enabled importer in this stage; its module runs it through its api.
-        code = next(iter(registry.importers))
         module = next(module for module in registry.modules if code in module.importers)
         db = homecare_store.connect(path, registry.modules)
         # Template parsing is deterministic and small; the fixed batch keeps a long
         # initial history from crowding out signals and follow-up derivation.
+        # The time left only shrinks, so the shares never add up to more than one importer's batch.
+        batch = min(200, max(20, int((work_deadline - time.monotonic()) * 20)))
         return module.api.run_importer(
-            code, ledger.db, db, registry, limit=min(200, max(20, int((work_deadline - time.monotonic()) * 20))))
+            code, ledger.db, db, registry, limit=max(1, batch // len(registry.importers)))
     finally:
         if db is not None:
             db.close()
+
+
+def _derive_homecare_cooperation(ledger, result, work_deadline, path, names):
+    """Run every import the enabled modules declare into an initialized home-care ledger (#1019 stage 3).
+
+    Each import is a stage of its own, so one that fails or runs out of time stops no other. A single import
+    keeps the historical result, stage and error; with several, each of them carries the import's code."""
+    import homecare_catalog
+    registry = homecare_catalog.registry(names)
+    several = len(registry.importers) > 1
+    for code in registry.importers:
+        _require_closed_transaction(ledger, result)
+        try:
+            outcome = _run_stage(
+                result, "derive_homecare_cooperation" + (f".{code}" if several else ""), work_deadline,
+                _run_homecare_importer, ledger, work_deadline, path, registry, code, stop_sql=ledger.db)
+        except Exception as e:
+            result["errors"].append(f"homecare_cooperation: {f'{code}: ' if several else ''}{type(e).__name__}")
+            continue
+        if outcome is None:
+            continue
+        if several:
+            result.setdefault("homecare_cooperation", {})[code] = outcome
+        else:
+            result["homecare_cooperation"] = outcome
 
 
 def _derive_rollups(ledger, result, work_deadline, cfg):
@@ -477,10 +500,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
         if skipped:
             result["homecare_cooperation"] = {"skipped": skipped}
         else:
-            outcome = _run_stage(result, "derive_homecare_cooperation", work_deadline, _derive_homecare_cooperation,
-                                 ledger, cfg or {}, work_deadline, path, names, stop_sql=ledger.db)
-            if outcome is not None:
-                result["homecare_cooperation"] = outcome
+            _derive_homecare_cooperation(ledger, result, work_deadline, path, names)
     except Exception as e:
         result["errors"].append(f"homecare_cooperation: {type(e).__name__}")
     transaction_pending()

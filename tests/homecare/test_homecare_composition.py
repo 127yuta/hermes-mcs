@@ -6,6 +6,8 @@ module's visit kind never accepts the other module's qualification, and the brow
 describes both. The dummy module is synthetic-only and never ships in ``homecare_catalog.AVAILABLE``.
 """
 import datetime
+import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -569,11 +571,12 @@ def test_a_declared_importer_runs_through_its_modules_api(tmp_path, monkeypatch)
     homecare_store.connect(path, homecare_catalog.registry(["nursing"]).modules).close()
     target, names, skipped = run_derive._homecare_cooperation_target(cfg)
     assert skipped is None and target == path and names == ("nursing",)
-    ledger = SimpleNamespace(db=object())
-    outcome = run_derive._derive_homecare_cooperation(ledger, cfg, __import__("time").monotonic() + 30, path, names)
-    assert outcome == {"imported": 0, "synthetic": True}
+    ledger = SimpleNamespace(db=sqlite3.connect(":memory:"))
+    result = {"errors": []}
+    run_derive._derive_homecare_cooperation(ledger, result, time.monotonic() + 30, path, names)
+    assert result["homecare_cooperation"] == {"imported": 0, "synthetic": True} and result["errors"] == []
     assert [(code, db, names) for code, db, _, names in calls] == [("nursing.claims", ledger.db, ["core", "nursing"])]
-    assert 20 <= calls[0][2] <= 200
+    assert calls[0][2] == 200
 
 
 def test_a_configuration_without_importers_runs_nothing_and_keeps_the_skip_reason(tmp_path, monkeypatch):
@@ -591,11 +594,77 @@ def test_an_importer_without_a_run_function_is_refused():
         homecare_modules.Registry([bare])
 
 
-def test_only_one_importer_may_be_enabled_in_this_stage():
-    with pytest.raises(ValueError, match="one importer"):
-        homecare_modules.Registry([pharmacy_module.MODULE, importing_nursing([])])
-    # A bundled but disabled module's importer does not count.
-    homecare_modules.Registry([pharmacy_module.MODULE], bundled=[importing_nursing([])])
+def run_synthetic_imports(monkeypatch, tmp_path, runs, *, seconds=30):
+    """The derive stage's result with one synthetic module per ``{name: run}``, in that order."""
+    import run_derive
+    for name, run in runs.items():
+        monkeypatch.setitem(homecare_catalog.AVAILABLE, name, homecare_modules.Module(
+            name, f"合成{name}", importers={f"{name}.posts": "合成の取込"}, api=SimpleNamespace(run_importer=run)))
+    path = homecare_store.default_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(path, homecare_catalog.registry(list(runs)).modules).close()
+    result = {"errors": []}
+    run_derive._derive_homecare_cooperation(SimpleNamespace(db=sqlite3.connect(":memory:")), result,
+                                            time.monotonic() + seconds, path, tuple(runs))
+    return result
+
+
+def recording_import(calls, error=None):
+    def run(code, ledger_db, homecare_db, registry, *, limit):
+        calls.append((code, homecare_db, limit))
+        if error is not None:
+            raise error
+        return {"imported": 1}
+    return run
+
+
+def test_a_failed_import_does_not_stop_the_next_one(tmp_path, monkeypatch):
+    calls = []
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        "nursing": recording_import(calls, ValueError("合成の本文")), "clinic": recording_import(calls)})
+    assert [code for code, _, _ in calls] == ["nursing.posts", "clinic.posts"]
+    assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
+    # The failure names its import and the error type, never the message.
+    assert result["errors"] == ["homecare_cooperation: nursing.posts: ValueError"]
+    assert calls[0][1] is not calls[1][1]
+    for _, connection, _ in calls:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
+
+
+def test_several_imports_share_one_batch(tmp_path, monkeypatch):
+    import run_derive
+    calls = []
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        name: recording_import(calls) for name in ("nursing", "clinic", "care")})
+    assert list(result["homecare_cooperation"]) == ["nursing.posts", "clinic.posts", "care.posts"]
+    assert [limit for _, _, limit in calls] == [200 // 3] * 3
+    # With hardly any time left the smallest batch (20) is what they share.
+    registry = homecare_catalog.registry(["nursing", "clinic", "care"])
+    run_derive._run_homecare_importer(SimpleNamespace(db=None), time.monotonic(), homecare_store.default_path(tmp_path),
+                                      registry, "care.posts")
+    assert calls[-1][2] == 20 // 3
+
+
+def test_imports_past_the_deadline_are_deferred_by_name(tmp_path, monkeypatch):
+    calls = []
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        "nursing": recording_import(calls), "clinic": recording_import(calls)}, seconds=-1)
+    assert calls == [] and "homecare_cooperation" not in result
+    assert result["deferred_stages"] == ["derive_homecare_cooperation.nursing.posts",
+                                         "derive_homecare_cooperation.clinic.posts"]
+
+
+def test_the_only_import_keeps_its_historical_error(tmp_path, monkeypatch):
+    result = run_synthetic_imports(monkeypatch, tmp_path, {"nursing": recording_import([], ValueError("合成の本文"))})
+    assert result["errors"] == ["homecare_cooperation: ValueError"] and "homecare_cooperation" not in result
+
+
+def test_only_enabled_modules_importers_are_registered():
+    both = homecare_modules.Registry([pharmacy_module.MODULE, importing_nursing([])])
+    assert list(both.importers) == ["pharmacy.cooperation_import", "nursing.claims"]
+    alone = homecare_modules.Registry([pharmacy_module.MODULE], bundled=[importing_nursing([])])
+    assert list(alone.importers) == ["pharmacy.cooperation_import"]
 
 
 # --- a qualification two occupations share (#1189) ----------------------------------------------------------------
