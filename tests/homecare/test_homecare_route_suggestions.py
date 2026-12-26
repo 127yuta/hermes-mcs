@@ -504,7 +504,7 @@ class SuggestionTest(VisitMapCase):
             visits.update(self.db, self.registry, visit["visit_id"], {"status": "done"}, expected_version=1, actor=self.actor)
         self.assertFalse(visits.done(self.db, self.a))
         self.assertEqual(set(counting.month_counts(self.db, pharmacy_module.MODULE, self.a, DAY[:7])["groups"].values()), {0})
-        self.assertEqual(stats._visit_stats(self.db, self.now.date())["today"]["total"], 0)
+        self.assertEqual(stats._visit_stats(self.db, self.registry, self.now.date())["today"]["total"], 0)
         self.assertEqual(stats._record_stats(self.db, self.now.date())["memo_missing"], 0)
 
     def test_meeting_travel_blocks_slots_and_changes_invalidate_review(self):

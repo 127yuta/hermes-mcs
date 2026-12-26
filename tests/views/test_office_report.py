@@ -4,6 +4,7 @@ Synthetic only — a real ledger and its published snapshot, never any live data
 from datetime import date, datetime
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -629,3 +630,37 @@ def test_old_ledger_without_documents_keeps_legacy_counts(tmp_path, monkeypatch)
     assert reports["報告書合計（通数）"] == (1, "通")
     assert reports["医師へ提供"] == (1,)
     assert reports["提供までの平均日数"] == (2.0, "日")
+
+
+def test_a_second_modules_visits_are_sorted_by_its_declaration(tmp_path, monkeypatch):
+    import homecare_catalog
+    import homecare_modules
+
+    for name in ("before", "after"):
+        (tmp_path / name).mkdir()
+    before = build_mutated(tmp_path / "before", monkeypatch)
+    received = []
+    nursing = homecare_modules.Module(
+        "nursing", "合成職種",
+        visit_kinds={"nursing.routine": "合成の定期", "nursing.sudden_call": "合成の急な訪問", "nursing.errand": "合成の届け物"},
+        regular_kinds=("nursing.routine",), urgent_kinds=("nursing.sudden_call",),
+        record_kinds=("nursing.routine", "nursing.sudden_call"),
+        statistics=SimpleNamespace(office_report={"documents": lambda r, db, done, *_: received.append(done)}))
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", nursing)
+
+    def add(db):
+        db.executemany("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,status,created_at,updated_at)"
+                       " VALUES(?,1,1,?,'2026-12-04','done',1,1)",
+                       [(21, "nursing.routine"), (22, "nursing.sudden_call"), (23, "nursing.errand")])
+
+    after = build_mutated(tmp_path / "after", monkeypatch, mutate_homecare=add)
+    was, now = (rows_of(result["selected"], "訪問日別の実績") for result in (before, after))
+    assert now["実施"][0] == was["実施"][0] + 3
+    assert now["定期訪問"][0] == was["定期訪問"][0] + 1
+    assert now["緊急訪問・緊急共同指導"][0] == was["緊急訪問・緊急共同指導"][0] + 1
+    title = "薬局の訪問記録・配薬のみを除く"
+    assert rows_of(after["selected"], title) == rows_of(before["selected"], title)
+    assert {21: "2026-12-04", 22: "2026-12-04"} in received
+    assert all(set(done) <= {21, 22} for done in received)
+    load, = (row for row in after["selected"]["tables"]["staff_load"] if row["staff_id"] == 1)
+    assert load["emergency"] == 1

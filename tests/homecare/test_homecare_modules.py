@@ -301,6 +301,18 @@ def test_inner_team_functions_check_their_input(db):
     assert team.current(db, row["patient_id"]) == []
 
 
+# --- how the office report sorts a module's visits (#1180) -------------------------------------------------------
+
+@pytest.mark.parametrize("slots, message", [
+    ({"regular_kinds": ("nursing.unknown",)}, "does not declare"),
+    ({"record_kinds": ("nursing.unknown",)}, "does not declare"),
+    ({"regular_kinds": ("nursing.visit",), "urgent_kinds": ("nursing.visit",)}, "both regular and urgent"),
+])
+def test_visit_classes_name_declared_kinds_and_never_overlap(slots, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, **slots)
+
+
 # --- core screen text and names do not name a profession (#620) ---------------------------------------------------
 
 _PROFESSION = re.compile(r"薬剤師|薬局")

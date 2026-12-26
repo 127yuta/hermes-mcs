@@ -255,7 +255,7 @@ async function checkSuggestedLocation() {
   let editor, switched = false, placeKey = target.key;
   try {
     Element.prototype.reportValidity = () => true;
-    home.meta = {...home.meta, visit_kinds: {"pharmacy.home_visit": "訪問"}, meeting_kinds: {"core.care_team": "会議"}};
+    home.meta = {...home.meta, modules: [{name: "pharmacy"}], visit_kinds: {"pharmacy.home_visit": "訪問"}, meeting_kinds: {"core.care_team": "会議"}};
     home.staff = [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true}];
     sandbox.changeScheduleDay = () => {switched = true;};
     sandbox.visitDrawing = () => ({draw() {}, edit() {}, clear() {}});
@@ -3039,7 +3039,7 @@ async function withRoutePanel(date, answers, check) {
     sandbox.MutationObserver = class {observe() {} disconnect() {}};
     Object.assign(home, {enabled: true, routes: true, visitMap: true, actor: 2, scope: "all", csrf: "synthetic",
       staff: [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true}],
-      meta: {...home.meta, visit_kinds: {"pharmacy.home_visit": "訪問"}, meeting_kinds: {"core.care_team": "会議"}}});
+      meta: {...home.meta, modules: [{name: "pharmacy"}], visit_kinds: {"pharmacy.home_visit": "訪問"}, meeting_kinds: {"core.care_team": "会議"}}});
     sandbox.visitDrawing = () => {pens.open++; return {draw() {}, edit() {}, clear() {pens.open--;}};};
     sandbox.hcPost = async (op, params) => {
       requests.push([op, params]);

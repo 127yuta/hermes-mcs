@@ -16,10 +16,18 @@ from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
 
 
+def _hook(module, name):
+    return (getattr(module.statistics, "office_report", None) or {}).get(name)
+
+
 def _hooks(name):
     """The shipped modules' office-report hooks of one name, in catalog order."""
-    return [hook for module in homecare_catalog.AVAILABLE.values()
-            if (hook := (getattr(module.statistics, "office_report", None) or {}).get(name)) is not None]
+    return [hook for module in homecare_catalog.AVAILABLE.values() if (hook := _hook(module, name)) is not None]
+
+
+def _kinds(slot):
+    """The visit kinds the shipped modules sort under one declaration (``regular_kinds``, ``urgent_kinds``)."""
+    return {kind for module in homecare_catalog.AVAILABLE.values() for kind in getattr(module, slot)}
 
 
 def _visit_where(r):
@@ -79,6 +87,7 @@ def patients(r, db, today, linked):
 
 
 def visits(r, db, today=None):
+    """Add the visit sections; returns the done visits each module expects a record of, as {module: {visit_id: day}}."""
     cohort, cohort_args = _visit_where(r)
     args = [r.start.isoformat(), r.end.isoformat(), *cohort_args]
     rows = [dict(row) for row in db.execute(
@@ -109,8 +118,8 @@ def visits(r, db, today=None):
     r.trend("訪問実施", (v["visit_date"] for v in done))
     r.trend("訪問予定", (v["visit_date"] for v in planned))
     r.trend("訪問中止", (v["visit_date"] for v in rows if v["status"] == "cancelled"))
-    emergency = kinds["pharmacy.emergency_visit"] + kinds["pharmacy.emergency_joint"]
-    regular = kinds["pharmacy.home_visit"]
+    emergency = sum(kinds[kind] for kind in _kinds("urgent_kinds"))
+    regular = sum(kinds[kind] for kind in _kinds("regular_kinds"))
     r.add("訪問の予実対比", ("予定合計（中止を含む）", len(rows)), ("実施", len(done)),
           ("未実施・予定", len(planned)), ("期日超過（予定のまま）", overdue_planned),
           ("中止", cancelled), ("達成率（中止を除く）", ratio(len(done), len(done) + len(planned)), "%"))
@@ -140,14 +149,16 @@ def visits(r, db, today=None):
     patient_days = Counter((v["patient_id"], v["visit_date"]) for v in planned)
     r.add("予定の変更", ("期間内の訪問で日時・担当を期間内に変更", changes, "回"),
           ("同じ患者に同日の予定が2件以上ある日", sum(n > 1 for n in patient_days.values()), "件"))
-    return {v["visit_id"]: v["visit_date"] for v in done if v["kind"].startswith("pharmacy.")
-            and v["kind"] != "pharmacy.delivery"}
+    return {name: {v["visit_id"]: v["visit_date"] for v in done if v["kind"] in module.record_kinds}
+            for name, module in homecare_catalog.AVAILABLE.items()}
 
 
 def documents(r, db, done):
     cohort, cohort_args = _visit_where(r)
-    for hook in _hooks("documents"):
-        hook(r, db, done, cohort, cohort_args)
+    for name, module in homecare_catalog.AVAILABLE.items():
+        hook = _hook(module, "documents")
+        if hook is not None:
+            hook(r, db, done[name], cohort, cohort_args)
 
 
 def current_documents(r, db):
@@ -300,6 +311,7 @@ def staff_period_load(r, db):
     cohort, cohort_args = _visit_where(r)
     args = [r.start.isoformat(), r.end.isoformat(), *cohort_args]
     visit_units = defaultdict(set)
+    urgent = _kinds("urgent_kinds")
     emergency = Counter()
     staff_ids = set()
     for vid, sid, kind, round_id in db.execute(
@@ -308,7 +320,7 @@ def staff_period_load(r, db):
             args):
         staff_ids.add(sid)
         visit_units[sid].add(("r", round_id) if round_id is not None else ("v", vid))
-        if "emergency" in (kind or ""):
+        if kind in urgent:
             emergency[sid] += 1
     records_confirmed = Counter()
     has_records = False

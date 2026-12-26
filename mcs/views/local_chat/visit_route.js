@@ -742,12 +742,12 @@ function routeCard(date) {
     const same = sameScreen();
     return () => same() && !document.hidden && !recovery;
   };
-  const suggests = typeof pharmacyRouteSuggestions === "function" && !!hc.meta.visit_kinds?.["pharmacy.home_visit"];
+  const routeSuggestions = hc.meta.modules?.map(module => hc.modules[module.name]?.routeSuggestions).find(Boolean);
   const places = visitPlaces({query: () => ({date, staff, population: population.value, ...patientFilter()}),
     snapshot, opened: () => panel.open, reset: clear, loaded: (data, keep) => trial.use(data, keep)});
   const trial = routeTrial({date, person: () => staff, refusal, snapshot, places, reset: clear,
     // The next screen plans from today on, and only for a pharmacist. It must not quietly switch to someone else.
-    onward: () => suggests && date >= siteToday() && routePharmacists().some(p => p.staff_id === staff) ?
+    onward: () => routeSuggestions && date >= siteToday() && routePharmacists().some(p => p.staff_id === staff) ?
       mapAction("この担当と日付で自動提案を開く", () => propose.onclick()) : null});
   const reload = mapAction("更新", () => {notice.textContent = ""; return places.refresh();});
   const normal = el("div", null, "route-standard",
@@ -764,7 +764,7 @@ function routeCard(date) {
       const shown = places.overview(), roads = shown ? routeReady(shown) : true;
       clear();
       switchView(true);
-      proposal = pharmacyRouteSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
+      proposal = routeSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
         restarted: () => {notice.textContent = "";}});
     });
   });
@@ -804,7 +804,7 @@ function routeCard(date) {
   switchView(false);
   const content = el("div"), notice = el("p", null, "route-resume", {role: "status"});
   panel.append(summary, notice, content);
-  if (suggests) content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
+  if (routeSuggestions) content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
   content.append(normal, suggestions);
   card.append(panel);
   function showStaff() {
