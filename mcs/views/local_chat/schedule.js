@@ -336,6 +336,10 @@ function visitReviewList(rows, label) {
   }
   return list;
 }
+// A change to many visits at once leaves those already under way; each can still be changed on its own.
+function underWayVisits(rows) {
+  return rows?.length ? [el("h3", `進行の記録があるため残す予定　${rows.length}件`), visitReviewList(rows, "進行の記録があるため残す訪問予定")] : [];
+}
 
 const visitIdentity = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
 function visitActionLabel(action, visit) {

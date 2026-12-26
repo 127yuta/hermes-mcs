@@ -9,7 +9,8 @@ import homecare_records as records
 import homecare_rounds
 import homecare_store
 import homecare_visits
-from homecare_testkit import confirm_place, day_route
+import pharmacy_episodes as episodes
+from homecare_testkit import confirm_place, day_route, reach
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-11-24"
@@ -738,3 +739,46 @@ def test_the_day_list_reads_absences_without_one_variable_per_resident(db):
     assert all(visit["absence_kind"] is None for unit in (units[0], units[2]) for visit in limited[unit]["visits"])
     assert {unit: row["visits_digest"] for unit, row in limited.items()} == {
         row["unit_id"]: row["visits_digest"] for row in homecare_rounds.for_day(db, DAY)}
+
+
+def test_a_round_with_a_visit_under_way_is_neither_moved_nor_cancelled(db):
+    actor = _staff(db)
+    other = _staff(db, "合成 別の薬剤師", actor=actor)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="10:00")["record"]
+    first, second = (visit["visit_id"] for visit in made["visits"])
+    target = {"id": made["round_id"], "expected_version": 1}
+    run = reach(db, actor, first, "departed")
+    before = [homecare_visits.visit(db, vid) for vid in (first, second)]
+    for op, values in (("round.update", {"start_time": "11:00"}), ("round.update", {"staff_id": other}), ("round.cancel", None)):
+        with pytest.raises(homecare_store.Conflict, match="round_under_way") as refused:
+            _write(db, op, {**target, **({"values": values} if values else {})}, actor)
+        assert homecare_api.error_body(refused.value) == {"error": "round_under_way"}
+        assert [homecare_visits.visit(db, vid) for vid in (first, second)] == before
+        assert homecare_rounds.round_row(db, made["round_id"])["version"] == 1
+    noted = _write(db, "round.update", {**target, "values": {"note": "合成メモ"}}, actor)["record"]
+    assert (noted["note"], noted["version"], noted["under_way"]) == ("合成メモ", 2, [])
+    assert [homecare_visits.visit(db, vid) for vid in (first, second)] == before
+    # Back at "planned" the whole round moves again.
+    for phase in ("blocked", "planned"):
+        run = episodes.transition_episode(db, REGISTRY, run["episode_id"], phase, reason="合成の理由",
+                                          expected_version=run["version"], actor=actor)
+    _write(db, "round.update", {**target, "expected_version": 2, "values": {"start_time": "11:00"}}, actor)
+    assert [homecare_visits.visit(db, vid)["start_time"] for vid in (first, second)] == ["11:00", "11:00"]
+    _write(db, "round.cancel", {**target, "expected_version": 3}, actor)
+    assert [homecare_visits.visit(db, vid)["status"] for vid in (first, second)] == ["cancelled", "cancelled"]
+
+
+def test_a_note_does_not_realign_a_visit_under_way(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="10:00")["record"]
+    first, second = (visit["visit_id"] for visit in made["visits"])
+    db.execute("UPDATE visits SET start_time='09:00'")  # members an older version left at another time
+    db.commit()
+    reach(db, actor, first, "departed")
+    saved = _write(db, "round.update", {"id": made["round_id"], "expected_version": 1, "values": {"note": "合成メモ"}}, actor)
+    assert saved["record"]["under_way"] == [first]
+    assert [homecare_visits.visit(db, vid)["start_time"] for vid in (first, second)] == ["09:00", "10:00"]

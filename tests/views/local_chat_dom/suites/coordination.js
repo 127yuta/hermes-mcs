@@ -308,7 +308,14 @@ async function checkAbsenceCancelAndUndo() {
   assert.equal(question.controls[0].children.length, 2);
   assert.match(content(question.controls[0]), /10:15/);
   assert.deepEqual(posted, [], "returning from the review writes nothing");
+  preview = {...preview, under_way: [{visit_id: 5, visit_date: "2026-12-12", start_time: "09:00"}]};
+  await cancel();
+  assert.match(content(question.controls[1]), /進行の記録があるため残す予定　1件/);
+  assert.match(content(question.controls[2]), /12\/12.*09:00.*訪問番号 5/);
   accept = true;
+  await cancel();
+  assert.match(run("hc.notice.text"), /2件取り消しました。進行の記録がある1件は残しています。/);
+  posted.length = 0; delete preview.under_way;
   await cancel();
   assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, expected_digest: "d".repeat(64), actor: 1}]);
   assert.match(run("hc.notice.text"), /2件取り消しました。/, "the result survives the section reload");
@@ -333,6 +340,11 @@ async function checkAbsenceCancelAndUndo() {
   await cancel();
   assert.equal(question, null); assert.deepEqual(posted, []);
   assert.match(content(body), /対象となる訪問予定はありません/);
+  assert.doesNotMatch(content(body), /進行の記録/);
+  preview = {...preview, under_way: [visits[0]]};
+  await cancel();
+  assert.match(content(body), /対象となる訪問予定はありません。進行の記録がある1件/);
+  assert.equal(question, null); assert.deepEqual(posted, []);
   const undo = () => button(body, "元に戻す").onclick();
   accept = false;
   await undo();
@@ -370,6 +382,9 @@ async function checkAbsenceCancelAndUndo() {
   question = null; posted.length = 0;
   await undo();
   assert.match(content(body), /元に戻せる訪問予定はありません/);
+  plan.items = plan.items.map(row => ({...row, skip_reason: "under_way"}));
+  await undo();
+  assert.match(content(body), /進行の記録があるため変更しません/);
   assert.equal(question, null); assert.deepEqual(posted, []);
   plan.items[0].skip_reason = "restore_staff_unavailable";
   plan.items[1].skip_reason = "restore_kind_unavailable";

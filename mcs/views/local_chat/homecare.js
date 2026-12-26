@@ -70,6 +70,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   no_open_absence: "終了日を移せる入院の期間が見つかりません。患者の入院の記録を確かめてください。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
   round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
+  round_under_way: "進行の記録がある訪問を含む巡回は、担当・時刻の変更と取り消しができません。訪問ごとに変更してください。",
   round_already_planned: "同じ施設・ユニット・日付・開始時刻の巡回がすでに登録されています。画面を読み直して確かめてください。",
   round_has_no_visits: "この巡回の訪問はすべて中止になっているため、実施済みにできません。取り消すか、入居者を追加してください。",
   unit_in_use: "このユニットにはまだ入居者がいます。先にユニットを移すか退去を記録してください。",

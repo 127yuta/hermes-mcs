@@ -1441,6 +1441,7 @@
      "staffLabel"
     ],
     "schedule.js": [
+     "underWayVisits",
      "visitReviewList"
     ],
     "homecare.js": [
@@ -1499,6 +1500,7 @@
      "visitActualText"
     ],
     "schedule.js": [
+     "underWayVisits",
      "visitReviewList"
     ],
     "homecare.js": [
@@ -3843,6 +3845,7 @@
     "staffEventForm",
     "timeGrid",
     "timeGridPicker",
+    "underWayVisits",
     "validVisitWeek",
     "visitActionLabel",
     "visitCard",

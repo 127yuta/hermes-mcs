@@ -191,6 +191,12 @@ def under_way(record):
     return record is not None and record["phase"] != "planned"
 
 
+def under_way_ids(db, registry, visit_ids):
+    """The planned visits among ``visit_ids`` that a change made to many visits at once leaves as they are, in one read.
+    A person can still change each of them on its own."""
+    return {vid for vid, record in progress(db, registry, visit_ids).items() if under_way(record)}
+
+
 def purpose_labels(registry, purposes):
     """Ordered report labels from either a stored JSON array or a decoded visit."""
     codes = json.loads(purposes) if isinstance(purposes, str) else purposes
