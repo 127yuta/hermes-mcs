@@ -421,3 +421,29 @@ def test_registered_data_refuses_a_bounded_unfetched_listing(context_db, monkeyp
     _clinical(context_db, monkeypatch)
     with pytest.raises(ValueError, match="^registered_unfetched_items_limit$"):
         registered_data(context_db.db, "detail", 1, 8, unfetched_items=True)
+
+
+@pytest.mark.parametrize("unfetched_items", [False, True])
+def test_registered_data_releases_finished_patient_indexes_without_rereads(context_db, monkeypatch, unfetched_items):
+    import registered_data as projection
+
+    _clinical(context_db, monkeypatch)
+    with context_db.db:
+        context_db.db.execute("UPDATE patients SET project_type='medical',karte_id=20 WHERE project_id=2")
+    _metadata(context_db, "observation_items", [DEFINITION])  # one unattempted item for patient 1
+    built = []
+    last_seen = {}
+
+    class TrackingIndexes(projection._Indexes):
+        def __getitem__(self, pid):
+            if pid not in self:
+                built.append(pid)
+            index = super().__getitem__(pid)
+            last_seen[pid] = set(self)
+            return index
+
+    monkeypatch.setattr(projection, "_Indexes", TrackingIndexes)
+    result = registered_data(context_db.db, "detail", None, None, unfetched_items=unfetched_items)
+    assert [r["project_id"] for r in result["records"]] == ([1, 1, 1, 2, 2] if unfetched_items else [1, 1, 2, 2])
+    assert built == [1, 2]
+    assert last_seen == {1: {1, 2} if unfetched_items else {1}, 2: {2}}
