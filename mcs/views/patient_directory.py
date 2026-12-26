@@ -1,21 +1,42 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
+import homecare_outlook
 import homecare_visits
 import local_chat_view
 from patient_name_search import matches_patient, patient_name_key
 import patient_channels
 
+# Orders of the ledger's own dates. A room has none of them, so the MCS list does not take these.
+DATE_SORTS = ("outlook", "next_visit", "no_visit")
+
+
+def _sort_by_date(rows, sort, visible):
+    """Order by one of the ledger's dates; everyone without it stays, in name order, at the end."""
+    if sort == "no_visit":
+        # A visit is only missing where it was looked for: not in a room alone, nor outside the launch scope.
+        rows.sort(key=lambda row: not (row["patient_id"] in visible and row["status"] == "active"
+                                       and "next_visit" not in row))
+        return
+    def day(row):
+        return (homecare_outlook.nearest(row.get("outlook")) if sort == "outlook"
+                else row.get("next_visit", {}).get("visit_date"))
+    rows.sort(key=lambda row: day(row) or "9999-99-99")
+
 
 def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=None, partial_id=False,
-           sort="name", filters=(), station=""):
+           sort="name", filters=(), station="", registry=None):
     """Unified patient rows without joining the two databases.
 
     ``hc`` is a read-only home-care ledger connection. Rows carry no contact or clinical details;
     a linked MCS room outside the launch scope keeps the person visible but is not exposed as a room.
+    The dates of ``registry``'s modules join the next visit (homecare_outlook), for ``schedule_patients`` only.
     """
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     filters = set(filters)
+    date_sort = sort if sort in DATE_SORTS else None
+    if date_sort:
+        sort = "name"  # the rooms' own order has no part in it; the dates are applied last
     local_chat_view.validate_patient_filters(sort, filters, station)
     if "mine" in filters and patient_ids is None:
         raise ValueError("bad_scope")
@@ -118,12 +139,14 @@ def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=N
     # residents can share one room and a held link can be reassigned later.
     visible = [row["patient_id"] for row in rows if row["ledger"]
                and (schedule_patients is None or row["patient_id"] in schedule_patients)]
+    unavailable = []
     if visible:
-        dates = homecare_visits.next_planned_dates(hc, homecare_visits.site_today(), visible)
+        dates, unavailable = homecare_outlook.for_patients(hc, registry, visible, homecare_visits.site_today())
         for row in rows:
-            if row["patient_id"] in dates:
-                row["next_visit"] = {"visit_date": dates[row["patient_id"]]}
-    return {"snapshot": view.meta, "items": rows,
+            row.update(dates.get(row["patient_id"], {}))
+    if date_sort:
+        _sort_by_date(rows, date_sort, set(visible))
+    return {"snapshot": view.meta, "items": rows, **({"outlook_unavailable": unavailable} if unavailable else {}),
             "counts": {"total": len(rows), "both": sum(row["ledger"] and row["mcs"] for row in rows),
                        "ledger_only": sum(row["ledger"] and not row["mcs"] for row in rows),
                        "mcs_only": sum(not row["ledger"] and row["mcs"] for row in rows)}}

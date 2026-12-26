@@ -54,6 +54,7 @@ import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_memo_draft
 import pharmacy_notices
+import pharmacy_outlook
 import pharmacy_report_shorten
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
@@ -122,6 +123,11 @@ def notices(db, today):
 def notice_tallies(db, today):
     """The patients the enabled forecast rules leave out of the notices, by reason."""
     return pharmacy_notices.tallies(db, today)
+
+
+def outlook(db, patient_ids, today):
+    """The pharmacy's dates beside each patient's next visit on the patient list (#625)."""
+    return pharmacy_outlook.rows(db, patient_ids, today)
 
 
 def route_rules():
