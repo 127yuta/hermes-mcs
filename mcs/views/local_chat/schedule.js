@@ -188,7 +188,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
         event.created_at === eventTarget.created && (eventTarget.version == null || event.version === eventTarget.version)) : [];
     const found = hits.length === 1 ? hits[0] : null;
     const fromList = shortcut?.current() && canFocusCareTarget() && shortcut.date === date ? shortcut : null;
-    const visitTarget = saved?.visit ? {next: saved.visit, source: "saved"} : fromList;
+    const visitTarget = saved?.visit ? {next: saved.visit, source: saved.source || "saved"} : fromList;
     if (chartTarget && (chartTarget.date !== date || !awaitingChartReturn(chartTarget))) chartTarget = null;
     board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget,
       returnStaff: chartTarget?.staff, signal, week: strip});
@@ -1174,7 +1174,7 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   // The same row stays in place when only its recorded progress changed.
   const date = visit.visit_date;
   appendVisitShortcuts(wrap, visit, link, visitRunButton(visit, unchanged => !unchanged ? reload() :
-    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, visit: dayVisitRef(visit)}})));
+    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, source: "progress", visit: dayVisitRef(visit)}})));
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.
@@ -1583,7 +1583,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const retry = () => changeScheduleDay(date);
-  const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
+  const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" : visitTarget?.source === "progress" ? "閉じた訪問" :
     visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : visitTarget?.source === "next" ? "次の訪問" : "「今日の対応」で選んだ訪問予定";
   list.setAttribute("aria-label", "この日の訪問・会議と職員の予定");
   // Meetings do not depend on the visits below: a day whose visits cannot be shown still lists them.
@@ -1621,8 +1621,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
     const {source, next, allStaff} = visitTarget;
-    const visit = next && (source === "saved" || source === "checks" || date === siteToday()) && matchDayVisit(data.items, date, next);
-    if (who !== "all") who = visit && !allStaff ? (visit.staff_id ?? "none") : "all";
+    const visit = next && (["saved", "checks", "progress"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
+    // Closing a visit is no request to see another list, so a row that is gone leaves the filter alone.
+    if (who !== "all" && (visit || source !== "progress")) who = visit && !allStaff ? (visit.staff_id ?? "none") : "all";
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
       focusScheduleEntry(entriesBox, row, targetLabel);

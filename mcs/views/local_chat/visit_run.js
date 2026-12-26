@@ -19,11 +19,15 @@ function visitRunButton(visit, reload, patient = null) {
     const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
     const current = () => root.isConnected && sameVisit();
-    let completing = false, needsReadBack = false;
-    const readBack = async () => {
+    let completing = false, needsReadBack = false, unchanged = false;
+    root.outdated = outdated;
+    const readBack = async (settled = false) => {
       if (!start.isConnected) return;
       start.disabled = true;
-      if (sameVisit()) await refreshAfterWrite(reload, false);
+      // Reading now would remove a visit opened in the meantime. It reads the rows when it closes.
+      const opened = settled && document.body.querySelector(".visit-run");
+      if (opened) opened.outdated = true;
+      else if (sameVisit()) await refreshAfterWrite(() => reload(unchanged), false);
       if (!start.isConnected) return;
       start.disabled = !sameVisit();
       start.textContent = start.disabled ? "訪問予定を更新してください" : "訪問予定を読み直す";
@@ -32,13 +36,21 @@ function visitRunButton(visit, reload, patient = null) {
       completing = pending;
       needsReadBack = locked;
       // A confirmed early close detached the normal receipt. Read only after the write has settled.
-      if (!pending && root.hidden) return readBack();
+      if (!pending && root.hidden) return readBack(true);
     };
     const close = switching => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
       if (typeof audioRecheck === "function") audioRecheck();
       root.remove(); voice.giveBack(); start.hidden = false;
+      // Setting out or arriving changes the row's progress without a new version of the visit itself.
+      root.outdated ||= Boolean(flow?.progressed());
+      const sending = flow?.sending();
+      if (sending) {
+        completing = true;
+        unchanged = row.version === visit.version;
+        void sending.then(() => setCompleting(false));
+      }
       if (completing || needsReadBack) {
         start.disabled = true;
         start.textContent = "保存結果を確認中…";
@@ -47,8 +59,6 @@ function visitRunButton(visit, reload, patient = null) {
       }
       start.focus();
       if (row.version !== visit.version) return reload();
-      // Setting out or arriving changes the row's progress without a new version of the visit itself.
-      root.outdated = outdated || Boolean(flow?.progressed());
       // Reading again now would remove the visit that is being opened. It reads the rows when it closes.
       if (root.outdated && !switching) return reload(true);
     }, {current: () => root.isConnected}).catch(fail);
@@ -89,7 +99,11 @@ function visitRunButton(visit, reload, patient = null) {
     let flow;
     try {
       for (const module of modules) {
-        if (module.open) flow = await module.open(row, active, stop);
+        if (module.open) flow = await module.open(row, active, text => {
+          // The record no longer matches what this editor last read, so the row may not either.
+          root.outdated = true;
+          stop(text);
+        });
         if (!active()) return;
         if (flow) break;
       }
