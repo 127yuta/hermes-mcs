@@ -918,8 +918,11 @@ function rxGrid(record, options = {}) {
   }
   function openMoveMenu(row, back) {
     const here = grid.rpOf(row);
-    const items = rps().filter(rp => rp !== here).map((rp, index) => ({label: `${rp.getAttribute("aria-label")}へ`, hint: String(index + 1),
-      keys: [String(index + 1)], run: () => {grid.moveRow(row, rp); back.focus();}}));
+    const items = rps().filter(rp => rp !== here).map((rp, index) => {
+      const hint = index < 9 ? String(index + 1) : "";
+      return {label: `${rp.getAttribute("aria-label")}へ`, hint, keys: hint ? [hint] : [],
+        run: () => {grid.moveRow(row, rp); back.focus();}};
+    });
     items.push({label: "新しい剤へ", hint: "N", keys: ["n", "N"], run: () => {grid.moveRow(row, null); back.focus();}});
     grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", "移す先の剤", items, back, row.op);
   }
