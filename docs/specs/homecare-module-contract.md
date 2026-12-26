@@ -123,14 +123,14 @@
 「計画がどこまで進んだか」のような、患者1人ごとの工程の状態と期限を持つ仕組みである。状態の名前・遷移・期限はモジュールが宣言し、保存・検査・期限の警告は core の `homecare_workflows` が行う。
 
 - `Workflow` の `states` は符号から表示名への対応、`transitions` は状態ごとの変えてよい先（「記録の状態」と同じ形）である。変えてよい先のない状態に着くと、その回は終わる。終わったあとは次の回を始められる。
-- `period` は `once`（既定）か `month` とする。`month` の工程は毎月1回あるものとして扱い、当月の記録が見つからない患者を知らせる。先の月は始められない。
+- `period` は `once`（既定）か `month` とする。`month` の工程は毎月1回あるものとして扱い、記録が見つからない患者を知らせる。最初の状態に `month_day` の期限があれば、当月から `months_after` + 1 か月前までの記録を待ち、期限を過ぎた月は「超過」として出す。期限がなければ当月だけを待つ。患者を登録した月より前の分は知らせない。先の月と、待つ範囲より古い月は始められず、`period` の `invalid_fields` で拒む。
 - `due` は状態から `DueRule` への対応である。`days`（その状態になった日からの暦日数）か、`month_day` と `months_after`（対象の月から数えた月の日。31は月末。`month` の工程だけ）で書く。期限が休業日に当たるときの扱いは `closed` に `keep`・`before`・`after` で書く。
 - 期限の日は、その状態になったときに決めて保存する。あとから暦を変えても動かさない。
 - `warn_days` は、期限の何営業日前から「期限が近い」とするかである。営業日は `homecare_calendar` で数え、確認済みにしていない年が入るときは画面と文に示す。
 - `requires` は状態から資格への対応である。書いた状態へ変えるには、職員認証でのログインと、いずれかの資格が要る。
 - 宣言にない遷移は `invalid_fields`、画面を開いたあとに別の人が変えていたときは `version_conflict` で拒む。変更の履歴は追記だけで残す。理由・メモは履歴にだけ残し、監査ログには写さない。
 - 経路は `patient-workflows`（読取り。`patient` が必須）と `workflow.start`・`workflow.advance`（書込み）である。無効にしたモジュールの工程は、記録があれば読めるが、変更は `module_disabled` で拒む。
-- お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。職種モジュールが2つ以上あるとき、当月の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
+- お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。職種モジュールが2つ以上あるとき、月ごとの工程の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
 - 宣言したモジュールがなければ `meta` に `workflows` は出ず、画面・お知らせ・予定チェックは変わらない。薬局は宣言しておらず、訪問の進行（`pharmacy.episode`）も工程へ移していない。
 
 ## 記録の状態

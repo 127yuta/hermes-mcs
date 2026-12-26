@@ -9,7 +9,7 @@ const CHECK_RULES = {
   availability_outside_preferred_day: "希望曜日以外の訪問", availability_before_preferred_hours: "希望時間より早い訪問",
   availability_after_preferred_hours: "希望時間より遅い訪問",
   no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定",
-  workflow_overdue: "工程の期限を過ぎている", workflow_soon: "工程の期限が近い", workflow_missing: "今月の工程の記録が見つからない"
+  workflow_overdue: "工程の期限を過ぎている", workflow_soon: "工程の期限が近い", workflow_missing: "月ごとの工程の記録が見つからない"
 };
 
 // An occupation module's finding kinds are labelled by its declaration (meta.check_rules) and explained by its own script.

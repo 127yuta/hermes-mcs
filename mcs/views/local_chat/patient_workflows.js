@@ -80,8 +80,8 @@ function patientWorkflowsCard(patient, current) {
   }
   const standing = row => WORKFLOW_STANDING[row.standing] ? [chip(...WORKFLOW_STANDING[row.standing])] : [];
 
-  function startEntry(item) {
-    const {start} = item, next = {...start, round: start.round + 1}, title = workflowTitle(item, next);
+  function startEntry(item, start) {
+    const next = {...start, round: start.round + 1}, title = workflowTitle(item, next);
     const actions = recordActions(`${title}の操作`, load);
     step(actions, {title, label: start.round ? "次の回を始める" : "始める",
       ask: start.round ? "次の回を始めますか" : "始めますか", needs: start, op: "workflow.start",
@@ -99,8 +99,7 @@ function patientWorkflowsCard(patient, current) {
     return entry(title, [chip(row.state_label), ...standing(row)], [["期限", workflowDue(row)]], notes, actions, workflowHistory(row));
   }
   function entries(item) {
-    const nodes = item.rows.map(row => rowEntry(item, row));
-    if (item.start) nodes.unshift(startEntry(item));
+    const nodes = [...item.starts.map(start => startEntry(item, start)), ...item.rows.map(row => rowEntry(item, row))];
     if (!item.enabled) nodes.push(el("p", `${item.label}の機能はいま使われていません。記録だけを表示しています。`, "hc-quiet"));
     if (item.omitted) nodes.push(el("p", `${item.label}の終わった回がほかに${item.omitted}件あります。`, "hc-quiet"));
     return nodes;

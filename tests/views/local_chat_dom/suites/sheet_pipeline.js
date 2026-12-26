@@ -74,8 +74,8 @@ async function checkPatientWorkflows() {
     state_label: "課題の把握", standing: "overdue", events: [event],
     next: [{state: "draft", label: "原案", requires: []}, {state: "consent", label: "同意", requires: ["nursing.nurse"]}]};
   const start = {period: "2026-12", round: 0, state_label: "予定", requires: [], due_on: null, due_unconfirmed: false, standing: ""};
-  const plan = {kind: "nursing.plan", label: "合成の計画", enabled: true, start: null, rows: [row], omitted: 0};
-  const month = {kind: "nursing.month", label: "合成の月次", enabled: true, start, rows: [], omitted: 0};
+  const plan = {kind: "nursing.plan", label: "合成の計画", enabled: true, starts: [], rows: [row], omitted: 0};
+  const month = {kind: "nursing.month", label: "合成の月次", enabled: true, starts: [start, {...start, period: "2026-11", due_on: "2026-12-10", standing: "overdue"}], rows: [], omitted: 0};
   const asked = [], patient = {patient_id: 3, name: "合成 花子"};
   const show = async answer => {
     sandbox.patientApi = async (kind, params) => {asked.push([kind, params.patient]); return answer();};
@@ -93,6 +93,8 @@ async function checkPatientWorkflows() {
     assert.match(content(box), /休業日・祝日の登録が未確認/);
     assert.match(content(box), /合成 甲[^]*合成の理由/);
     assert.match(content(box), /記録が見つかりません/);
+    assert.equal(box.querySelectorAll("button").filter(node => content(node) === "始める").length, 2,
+      "an earlier month still waited for can be started too");
     assert.ok(button(box, "「原案」にする"));
     assert.ok(button(box, "始める"));
     assert.equal(button(box, "「同意」にする"), null, "a step that asks for a qualification is not offered without it");

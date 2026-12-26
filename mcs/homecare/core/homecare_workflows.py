@@ -6,7 +6,7 @@ A deadline is fixed when its state is entered; a later change of the office's ca
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import time
 
 import homecare_calendar as office
@@ -14,7 +14,7 @@ import homecare_records as records
 import homecare_states as states
 from homecare_auth import require_level
 from homecare_store import Conflict, audit, in_values
-from homecare_visits import CARE_VISITS, site_today
+from homecare_visits import CARE_VISITS, SITE_TIME, site_today
 
 REASON_LIMIT = 200
 SHOWN_ROUNDS = 12  # ended rounds of one workflow on the patient's screen; open ones are always shown
@@ -22,7 +22,28 @@ SHOWN_ROUNDS = 12  # ended rounds of one workflow on the patient's screen; open 
 _REACH = timedelta(days=366)
 
 
-# ---- deadlines ----
+# ---- months and deadlines ----
+
+def _month(period, shift):
+    """The ``YYYY-MM`` month ``shift`` months after ``period``."""
+    months = int(period[:4]) * 12 + int(period[5:]) - 1 + shift
+    return f"{months // 12:04d}-{months % 12 + 1:02d}"
+
+
+def _months(flow, today):
+    """The months of a monthly workflow a record is waited for on ``today``, this month first.
+
+    A month is kept until the end of the month after the one its deadline is declared in, so that it is told as
+    overdue before it leaves the lists. Without a deadline to wait for, only this month is."""
+    rule = flow.due.get(flow.initial)
+    back = rule.months_after + 1 if rule and rule.month_day is not None else 0
+    return [_month(today[:7], -shift) for shift in range(back + 1)]
+
+
+def _registered(created_at):
+    """The month a patient was registered in: no record is waited for in an earlier one."""
+    return datetime.fromtimestamp(created_at, SITE_TIME).date().isoformat()[:7]
+
 
 def _deadline(db, flow, state, period, entered):
     """The deadline of ``state``, or None: without a rule, or counted from a day (``entered``) that is not known."""
@@ -32,8 +53,7 @@ def _deadline(db, flow, state, period, entered):
     if rule.days is not None:
         day = entered + timedelta(days=rule.days)
     else:
-        months = int(period[:4]) * 12 + int(period[5:]) - 1 + rule.months_after
-        last = date.fromisoformat(records.month_bounds(f"{months // 12:04d}-{months % 12 + 1:02d}")[1])
+        last = date.fromisoformat(records.month_bounds(_month(period, rule.months_after))[1])
         day = last.replace(day=min(rule.month_day, last.day))
     if rule.closed == "keep":
         return office.Deadline(day, False)
@@ -105,8 +125,8 @@ def start_tx(db, registry, patient_id, values, *, expected_round, actor, today=N
     today = today or site_today()
     kind, period = values["kind"], values.get("period", "")
     flow = _enabled(registry, kind)
-    # A coming month is not started ahead: its deadline would then be read as this month's.
-    if not (records.calendar_month(period) and period <= today[:7] if flow.period == "month" else period == ""):
+    # Only a month that is waited for: neither a coming one nor one that has left the lists.
+    if period not in (_months(flow, today) if flow.period == "month" else [""]):
         bad.append("period")
     reason = records.text_field(values, bad, "reason", REASON_LIMIT)
     if bad:
@@ -168,7 +188,7 @@ def of_patient(db, registry, patient_id, *, today=None):
     """Every declared workflow of one patient, named by its declaration, with its rounds and what may be done next.
 
     A disabled module's workflow is listed only when it has a record, and offers nothing. ``omitted`` counts the
-    older ended rounds left out. ``start`` is the round that can be started; its ``round`` is the last one stored."""
+    older ended rounds left out. ``starts`` are the rounds that can be started; ``round`` there is the last one stored."""
     if not registry.known_workflows:
         return []
     today = date.fromisoformat(today or site_today())
@@ -176,40 +196,45 @@ def of_patient(db, registry, patient_id, *, today=None):
     for row in db.execute("SELECT * FROM patient_workflows WHERE patient_id=? ORDER BY period DESC,round DESC",
                           (patient_id,)):
         stored.setdefault(row["kind"], []).append(dict(row))
-    dues = [date.fromisoformat(row["due_on"]) for rows in stored.values() for row in rows if row["due_on"]]
-    items = []
+    patient = db.execute("SELECT created_at FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
+    if patient is None:
+        raise ValueError("not_found")
+    registered, items = _registered(patient["created_at"]), []
     for kind, flow in registry.known_workflows.items():
         enabled, rows = kind in registry.workflows, stored.get(kind, [])
         if not enabled and not rows:
             continue
         still_open = [bool(flow.transitions.get(row["state"])) for row in rows]
         shown = [row for index, row in enumerate(rows) if still_open[index] or index < SHOWN_ROUNDS]
-        start = _startable(db, flow, rows, today) if enabled else None
-        items.append({"kind": kind, "label": flow.label, "enabled": enabled, "start": start,
+        starts = _startable(db, flow, rows, today, registered) if enabled else []
+        items.append({"kind": kind, "label": flow.label, "enabled": enabled, "starts": starts,
                       "rows": shown, "omitted": len(rows) - len(shown)})
-    calendar = _calendar(db, [*dues, *(date.fromisoformat(item["start"]["due_on"]) for item in items
-                                       if item["start"] and item["start"]["due_on"])], today)
+    calendar = _calendar(db, [date.fromisoformat(row["due_on"]) for item in items
+                              for row in (*item["rows"], *item["starts"]) if row["due_on"]], today)
     history = _events(db, [row["workflow_id"] for item in items for row in item["rows"]])
     for item in items:
         flow = registry.known_workflows[item["kind"]]
         item["rows"] = [_shown(row, flow, item["enabled"], history.get(row["workflow_id"], []), today, calendar)
                         for row in item["rows"]]
-        if item["start"]:
-            item["start"].update(_due_fields(item["start"], flow, today, calendar))
+        for start in item["starts"]:
+            start.update(_due_fields(start, flow, today, calendar))
     return items
 
 
-def _startable(db, flow, rows, today):
-    """The round that may start now: this month's, or the next one after the last has ended."""
-    period = today.isoformat()[:7] if flow.period == "month" else ""
-    last = next((row for row in rows if row["period"] == period), None)
-    if last and flow.transitions.get(last["state"]):
-        return None
-    # Only a month without any record is waited for, so only its deadline is told.
-    due = _deadline(db, flow, flow.initial, period, None) if period and not last else None
-    due_on, unconfirmed = _stored(due)
-    return {"period": period, "round": last["round"] if last else 0, "state_label": flow.states[flow.initial],
-            "requires": list(flow.requires.get(flow.initial, ())), "due_on": due_on, "due_unconfirmed": unconfirmed}
+def _startable(db, flow, rows, today, registered):
+    """The rounds that may start now: the waited months without a record, and the next one after the last has ended."""
+    current, *earlier = _months(flow, today.isoformat()) if flow.period == "month" else [""]
+    found = []
+    for period in (current, *(month for month in earlier if month >= registered)):
+        last = next((row for row in rows if row["period"] == period), None)
+        if last and (period != current or flow.transitions.get(last["state"])):
+            continue
+        # Only a month without any record is waited for, so only its deadline is told.
+        due_on, unconfirmed = _stored(_deadline(db, flow, flow.initial, period, None) if period and not last else None)
+        found.append({"period": period, "round": last["round"] if last else 0, "state_label": flow.states[flow.initial],
+                      "requires": list(flow.requires.get(flow.initial, ())), "due_on": due_on,
+                      "due_unconfirmed": unconfirmed})
+    return found
 
 
 def _due_fields(row, flow, today, calendar):
@@ -275,35 +300,40 @@ def _text(flow, alert):
 
 
 def alerts(db, registry, today):
-    """Open workflows of active patients whose deadline has passed or is near, and this month's that have no record.
+    """Open workflows of active patients whose deadline has passed or is near, and the waited months that have no record.
 
-    Each is ``standing`` ``overdue``, ``soon`` or ``missing``; a missing one past its deadline is ``overdue``. The
-    number of queries does not depend on the number of patients, and nothing is read when no workflow is declared."""
+    Each is ``standing`` ``overdue``, ``soon`` or ``missing``; a missing one past its deadline is ``overdue``
+    until ``_months`` lets it go. The number of queries does not depend on the number of patients, and nothing is read
+    when no workflow is declared."""
     flows = getattr(registry, "workflows", None)
     if not flows:
         return []
-    month, today = today[:7], date.fromisoformat(today)
-    actives = {row["patient_id"]: row["name"] for row in db.execute(
-        "SELECT patient_id,name FROM patients WHERE status='active' ORDER BY patient_id")}
+    waited = {kind: _months(flow, today) for kind, flow in flows.items() if flow.period == "month"}
+    today = date.fromisoformat(today)
+    actives = {row["patient_id"]: row for row in db.execute(
+        "SELECT patient_id,name,created_at FROM patients WHERE status='active' ORDER BY patient_id")}
     found = [dict(row) for row in db.execute(
         "SELECT * FROM patient_workflows WHERE due_on IS NOT NULL ORDER BY due_on,workflow_id")
         if row["patient_id"] in actives and row["kind"] in flows]
-    monthly = {kind: flow for kind, flow in flows.items() if flow.period == "month"}
-    if monthly:
+    if waited:
+        registered = {patient_id: _registered(row["created_at"]) for patient_id, row in actives.items()}
         concerned = _concerned(db, registry, actives)
-        started = {(row["patient_id"], row["kind"]) for row in db.execute(
-            "SELECT patient_id,kind FROM patient_workflows WHERE period=?", (month,))}
-        for kind, flow in monthly.items():
-            due_on, unconfirmed = _stored(_deadline(db, flow, flow.initial, month, None))
-            found.extend({"workflow_id": None, "patient_id": patient_id, "kind": kind, "period": month, "round": 0,
-                          "state": None, "version": 0, "due_on": due_on, "due_unconfirmed": unconfirmed}
-                         for patient_id in sorted(concerned[kind.partition(".")[0]])
-                         if (patient_id, kind) not in started)
+        started = {tuple(row) for row in db.execute(
+            "SELECT DISTINCT patient_id,kind,period FROM patient_workflows WHERE period>=?",
+            (min(months[-1] for months in waited.values()),))}
+        for kind, months in waited.items():
+            for month in months:
+                due_on, unconfirmed = _stored(_deadline(db, flows[kind], flows[kind].initial, month, None))
+                found.extend({"workflow_id": None, "patient_id": patient_id, "kind": kind, "period": month, "round": 0,
+                              "state": None, "version": 0, "due_on": due_on, "due_unconfirmed": unconfirmed}
+                             for patient_id in sorted(concerned[kind.partition(".")[0]])
+                             if (month == months[0] or month >= registered[patient_id])
+                             and (patient_id, kind, month) not in started)
     calendar = _calendar(db, [date.fromisoformat(row["due_on"]) for row in found if row["due_on"]], today)
     out = []
     for row in found:
         flow = flows[row["kind"]]
-        alert = {**row, **_due_fields(row, flow, today, calendar), "patient_name": actives[row["patient_id"]],
+        alert = {**row, **_due_fields(row, flow, today, calendar), "patient_name": actives[row["patient_id"]]["name"],
                  "state_label": _state_label(flow, row["state"])}
         if alert["state"] is None and alert["standing"] != "overdue":
             alert["standing"] = "missing"

@@ -17,7 +17,7 @@ RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない",
 # while an enabled module declares a workflow.
 WORKFLOW_RULES = {"core.workflow_overdue": {"label": "工程の期限を過ぎている", "priority": "high"},
                   "core.workflow_soon": {"label": "工程の期限が近い", "priority": "normal"},
-                  "core.workflow_missing": {"label": "今月の工程の記録が見つからない", "priority": "normal"}}
+                  "core.workflow_missing": {"label": "月ごとの工程の記録が見つからない", "priority": "normal"}}
 
 
 def _core_rules(registry):

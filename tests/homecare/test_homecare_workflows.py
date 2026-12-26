@@ -1,6 +1,7 @@
 """利用者ごとの工程（#1190）: 宣言・遷移・版・期限・お知らせ・予定チェック・患者の範囲 — 完全合成の職種モジュールで確かめる。"""
 from contextlib import closing
 import dataclasses
+from datetime import datetime, timezone
 import sqlite3
 
 import pytest
@@ -114,10 +115,10 @@ def test_a_round_ends_before_the_next_one_starts_and_history_stays(world):
         _start(db, manager, patient, last=1)  # still open
     for state in ("draft", "meeting", "draft", "meeting", "consent", "delivered"):
         row = _advance(db, manager, row, state)
-    assert _items(db, patient)["care.plan"]["start"]["round"] == 1
+    assert [start["round"] for start in _items(db, patient)["care.plan"]["starts"]] == [1]
     assert _start(db, manager, patient, last=1)["round"] == 2
     item = _items(db, patient)["care.plan"]
-    assert item["start"] is None and [shown["round"] for shown in item["rows"]] == [2, 1]
+    assert item["starts"] == [] and [shown["round"] for shown in item["rows"]] == [2, 1]
     first = item["rows"][1]["events"][-1]
     assert (first["from_label"], first["to_label"], first["reason"], first["staff_name"]) == (
         None, "課題の把握", "合成の理由", "合成 乙")
@@ -173,8 +174,8 @@ def test_a_disabled_module_keeps_its_records_readable_and_refuses_changes(world)
     off = Registry([], bundled=[CARE])
     item = _items(db, patient, registry=off)
     assert list(item) == ["care.plan"]  # one without a record is not named
-    assert (item["care.plan"]["enabled"], item["care.plan"]["start"], item["care.plan"]["rows"][0]["next"]) == (
-        False, None, [])
+    assert (item["care.plan"]["enabled"], item["care.plan"]["starts"], item["care.plan"]["rows"][0]["next"]) == (
+        False, [], [])
     with pytest.raises(ValueError, match="module_disabled"):
         _advance(db, manager, row, "draft", registry=off)
     with pytest.raises(ValueError, match="module_disabled"):
@@ -232,21 +233,58 @@ def test_a_month_without_a_record_is_missing_and_overdue_after_its_last_business
     assert ("care.monitoring", outside) not in _alerts(db, TODAY)
 
 
-@pytest.mark.parametrize("period", ["2026-07", "2026-6", "", None])
-def test_a_coming_or_malformed_month_is_not_started(world, period):
+@pytest.mark.parametrize("period", ["2026-07", "2026-6", "", None, 202606, "2026-04", "0001-01", "0000-01"])
+def test_a_month_that_is_not_waited_for_is_not_started(world, period):
     db, manager, _other, patient, _outside = world
     with pytest.raises(records.InvalidFields) as refused:
         _start(db, manager, patient, "care.monitoring", period=period)
     assert refused.value.fields == ["period"]
 
 
+@pytest.mark.parametrize("months_after, due_on, last_day, gone", [
+    (0, "2026-11-10", "2026-12-31", "2027-01-01"), (1, "2026-12-10", "2027-01-31", "2027-02-01")])
+def test_a_month_without_a_record_stays_until_the_month_after_its_deadline_ends(
+        world, monkeypatch, months_after, due_on, last_day, gone):
+    db, manager, _other, patient, _outside = world
+    late = Workflow("合成の月次", MONITORING.states, MONITORING.transitions, "open", period="month",
+                    due={"open": DueRule(month_day=10, months_after=months_after)})
+    registry = Registry([dataclasses.replace(CARE, workflows={"care.monitoring": late})])
+    # Registered on 2026-11-01 at the site, still October in UTC.
+    db.execute("UPDATE patients SET created_at=? WHERE patient_id=?",
+               (datetime(2026, 10, 31, 15, tzinfo=timezone.utc).timestamp(), patient))
+    db.commit()
+
+    def waited(today):
+        monkeypatch.setattr(workflows, "site_today", lambda: today)
+        found = {row["period"]: (row["standing"], row["due_on"]) for row in workflows.alerts(db, registry, today)
+                 if row["patient_id"] == patient}
+        starts = _items(db, patient, registry=registry)["care.monitoring"]["starts"]
+        assert {start["period"]: start["due_on"] for start in starts} == {
+            period: due for period, (_standing, due) in found.items()}
+        return found
+
+    assert waited("2026-11-01") == {"2026-11": ("missing", due_on)}  # nothing before the registration
+    if months_after:
+        assert waited("2026-12-01")["2026-11"] == ("missing", due_on)
+    assert waited("2026-12-11")["2026-11"] == ("overdue", due_on)
+    assert waited(last_day)["2026-11"] == ("overdue", due_on)
+    assert "2026-11" not in waited(gone)
+    waited(last_day)
+    row = _start(db, manager, patient, "care.monitoring", period="2026-11", registry=registry)
+    assert row["due_on"] == due_on
+    assert "2026-11" not in {start["period"] for start in _items(
+        db, patient, registry=registry)["care.monitoring"]["starts"]}
+    (alert,) = [found for found in workflows.alerts(db, registry, last_day) if found["workflow_id"] == row["workflow_id"]]
+    assert alert["standing"] == "overdue"
+
+
 def test_an_unconfirmed_year_is_marked_until_the_office_confirms_it(world):
     db, manager, _other, patient, _outside = world
-    assert _items(db, patient)["care.monitoring"]["start"]["due_unconfirmed"] is True
+    assert _items(db, patient)["care.monitoring"]["starts"][0]["due_unconfirmed"] is True
     assert "未確認の年" in _alerts(db, TODAY)[("care.monitoring", patient)]["text"]
     _write(db, "office-calendar.confirm-year", actor=manager, year=2026, confirmed=True, expected_version=0,
            expected_revision=0)
-    assert _items(db, patient)["care.monitoring"]["start"]["due_unconfirmed"] is False
+    assert _items(db, patient)["care.monitoring"]["starts"][0]["due_unconfirmed"] is False
     assert "未確認の年" not in _alerts(db, TODAY)[("care.monitoring", patient)]["text"]
 
 
