@@ -736,6 +736,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory-actions .short-action { display: inline; }
   .directory-count { grid-column: 2; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 9px var(--space-12); }
+  .directory #patients > .state-note { padding-inline: var(--space-12); }
   /* The filter already says how many people, but not how many of them have no date in this order. */
   .directory .directory-filter:not(:empty) + .directory-count.has-undated { grid-area: auto / 1 / auto / -1; max-width: none; }
   .directory-filter:not(:empty) + .directory-count:not(.has-undated) {
@@ -793,6 +794,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
     column-gap: var(--space-4);
   }
   .directory #directory-tools:has(.directory-filter:empty) .patient-filters:not([open]) + .directory-actions { grid-column: 2; }
+  /* The reserved column fits a plain count only. */
+  .directory .directory-count.has-undated:not(:empty) { grid-area: auto / 1 / auto / -1; max-width: none; }
   .directory .patient-filters:not([open]) .filter-label > span {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
