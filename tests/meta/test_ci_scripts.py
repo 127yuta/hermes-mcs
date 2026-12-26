@@ -667,3 +667,15 @@ def test_update_readme_mod_docline_fast_path_matches_ast(tmp_path, source, expec
     path = tmp_path / "sample.py"
     path.write_text(source, encoding="utf-8")
     assert ur._mod_docline(path) == expected
+
+
+def test_agents_size_gate_counts_bytes_and_fails_closed(monkeypatch, tmp_path):
+    gates = _load("ci_gates_agents_size", "ci/gates.py")
+    monkeypatch.setattr(gates, "ROOT", tmp_path)
+    assert len(gates.gate_agents_size()) == 1   # missing file
+    text = "あ" * 5461 + "x"   # 16,384 bytes but far fewer characters
+    (tmp_path / "AGENTS.md").write_text(text, encoding="utf-8")
+    assert gates.gate_agents_size() == []
+    (tmp_path / "AGENTS.md").write_text(text + "x", encoding="utf-8")
+    assert "16385 bytes" in gates.gate_agents_size()[0]
+    assert gates.GATES["agents_size"] is gates.gate_agents_size
