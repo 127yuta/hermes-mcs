@@ -6,10 +6,12 @@
   "details": [
     "登録・削除・年の確認は管理者だけができ、監査の記録に残る。ほかの画面で先に変わっていたときは保存しない。",
     "祝日は人が登録する。外部からは取得しない。",
-    "登録を確認済みにしていない年は、計算の結果に未確認の印を付け、祝日がないとは扱わない。"
+    "登録を確認済みにしていない年は、計算の結果に未確認の印を付け、祝日がないとは扱わない。",
+    "期間の開始が終了より後のときのエラーは、ログに `invalid_period` と記録する。"
   ],
   "refs": [
     "#1178",
+    "mcs/core/error_codes.py",
     "mcs/homecare/core/homecare_calendar.py",
     "mcs/homecare/core/homecare_calendar_routes.py",
     "mcs/homecare/core/migrations/0068_office_calendar.sql",
