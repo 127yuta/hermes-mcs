@@ -339,6 +339,72 @@ async function checkSettingsHistory() {
   await checkMapCoverageHints();
 }
 
+// ---------- The office's closed days and holidays (office_calendar.js, #1178) ----------
+async function checkOfficeCalendar() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), savedHome = {...home};
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
+  const thisYear = Number(run("siteToday()").slice(0, 4));
+  const day = {entry_id: 4, day: `${thisYear}-01-01`, kind: "holiday", name: "元日", version: 3};
+  const pages = {[thisYear]: {year: thisYear, entries: [day], revision: 3, confirmed: false, version: 0}};
+  const asked = [], posts = [], reviews = [];
+  const plain = value => JSON.parse(JSON.stringify(value));
+  try {
+    home.actor = 1;
+    sandbox.showNotice = () => {};
+    sandbox.api = async (path, query) => {
+      asked.push([path, query.year]);
+      return pages[query.year] || {year: Number(query.year), entries: [], revision: 0, confirmed: false, version: 0};
+    };
+    sandbox.reviewAction = async review => {reviews.push(review); return true;};
+    sandbox.hcPost = async (op, body) => {
+      posts.push(plain({op, body}));
+      return {record: {entry_id: 9, version: 1, ...body.values, year: body.year, confirmed: body.confirmed}};
+    };
+    const reader = run("officeCalendarCard")(() => true, false);
+    await settle();
+    assert.deepEqual(asked, [["hc/office-calendar", String(thisYear)]]);
+    assert.match(content(reader), /祝日　元日/);
+    assert.match(content(reader), /この年の登録は未確認です/);
+    assert.deepEqual(reader.querySelectorAll("button").map(node => node.textContent), ["前年", "翌年"], "a reader only reads");
+
+    const box = run("officeCalendarCard")(() => true, true);
+    await settle();
+    button(box, "この年の登録を確認済みにする").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "office-calendar.confirm-year",
+      body: {year: thisYear, confirmed: true, expected_version: 0, expected_revision: 3}});
+    assert.match(content(box), /祝日　元日/, "the list is read again after a write");
+    button(box, "削除").onclick(); await settle();
+    assert.deepEqual(posts.pop(), {op: "office-calendar.remove", body: {day: day.day, expected_version: 3}});
+    assert.equal(reviews.length, 2);
+
+    button(box, "＋ 日を追加").onclick();
+    const form = box.querySelector("form"), field = name => form.querySelector(`[name="${name}"]`);
+    field("day").value = day.day;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 0, "a registered day is not sent again");
+    assert.match(content(form), /この日は登録済みです/);
+    field("day").value = `${thisYear + 1}-01-02`; field("kind").value = "closed"; field("name").value = "年始休み";
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(posts.pop(), {op: "office-calendar.save", body: {expected_version: 0,
+      values: {day: `${thisYear + 1}-01-02`, kind: "closed", name: "年始休み"}}});
+    assert.equal(asked.at(-1)[1], String(thisYear + 1), "the saved day's year is shown");
+    assert.match(content(box), /土日だけを休みとして数えます。祝日は登録されていません。/);
+
+    pages[thisYear] = {year: thisYear, entries: [], revision: 5, confirmed: true, version: 1};
+    button(box, "前年").onclick(); await settle();
+    assert.match(content(box), /この年の登録は確認済みです。登録した日はありません。/);
+    assert.ok(button(box, "確認済みを取り消す"));
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    button(box, "翌年").onclick(); await settle();
+    assert.match(content(box), /休業日・祝日を読み込めませんでした/);
+    assert.doesNotMatch(content(box), /祝日は登録されていません/, "a failed read is not an empty year");
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(home, savedHome);
+  }
+}
+
 async function checkMapViewport() {
   const home = vm.runInContext("hc", sandbox), savedHome = {...home}, badgeReads = [];
   const saved = {csrfPost: sandbox.csrfPost, api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
@@ -1289,4 +1355,5 @@ module.exports = [
   direct(checkRoundActualTimes),
   direct(checkFacilityBoard),
   direct(checkSettingsHistory),
+  direct(checkOfficeCalendar),
 ];
