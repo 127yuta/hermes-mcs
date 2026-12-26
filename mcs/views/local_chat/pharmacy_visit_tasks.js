@@ -430,6 +430,10 @@ function outstandingVisitTasks(date) {
 }
 
 const VISIT_WORK_STATUSES = {...TASK_STATUSES, blocked: "中断"};
+// The kinds a work item is stored with (pharmacy_episodes.WORK_ITEM_KINDS).
+const VISIT_WORK_KINDS = {entry: "入力", packaging: "一包化", audit: "監査", stapling: "ホチキス止め", set: "セット", delivery: "配達",
+  drug_history: "薬歴", report: "報告書", plan_review: "計画の見直し", dispensing_exception: "調剤の例外対応", remaining_medication: "残薬"};
+const visitWorkKind = kind => VISIT_WORK_KINDS[kind] || "その他の業務";
 
 // Unfinished work up to a day. A row outside the range asked for means the answer is not this list's.
 async function visitWorkPage(params, offset, options) {
@@ -442,41 +446,50 @@ async function visitWorkPage(params, offset, options) {
 
 async function outstandingWork(results, through, staff, current, reload) {
   const params = scopeParams({through, ...(staff === "all" ? {} : {assignee: staff})});
-  const page = offset => visitWorkPage(params, offset);
   const refresh = async () => {
     if (!current()) return;
     await reload();
     if (results.isConnected) results.focus();
   };
+  const work = el("div"), missing = el("div");
   results.tabIndex = -1;
-  results.replaceChildren(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
+  results.replaceChildren(work, missing);
+  work.append(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
+  await Promise.all([
+    outstandingWorkPart(work, "訪問業務を取得できませんでした。", offset => visitWorkPage(params, offset),
+      row => visitWorkRow(row, current, refresh), current, reload,
+      list => list ? [list] : [el("p", "該当する未完了の訪問業務はありません。", "hc-quiet", {role: "status"})]),
+    outstandingWorkPart(missing, "薬歴・報告書の記録を確認できない訪問を取得できませんでした。",
+      offset => unrecordedVisitPage(params, offset), row => unrecordedVisitRow(row, {date: through, staff, task: "work", method: ""}),
+      current, reload, list => list ? [el("h4", "確定した薬歴・報告書を確認できない訪問"), list] : []),
+  ]);
+}
+// The work and the visits without records are read and continued apart: neither hides the other when it fails.
+async function outstandingWorkPart(box, problem, page, row, current, reload, layout) {
   try {
-    const data = await visitWorkPage({...params, unrecorded: 1}, 0);
+    const data = await page(0);
     if (!current()) return;
-    const missing = unrecordedVisits(data.unrecorded, {date: through, staff, task: "work", method: ""});
-    if (!data.items.length) {
-      results.replaceChildren(el("p", "該当する未完了の訪問業務はありません。", "hc-quiet", {role: "status"}), ...missing);
-      return;
-    }
+    if (!data.items.length) return box.replaceChildren(...layout(null));
     const list = el("ol", null, "care-records");
-    results.replaceChildren(list, historyPages(list, data, row => visitWorkRow(row, current, refresh),
-      page, "さらに表示", current, reload), ...missing);
+    const more = historyPages(list, data, row, page, "さらに表示", current, reload);
+    box.replaceChildren(...layout(list), more);
   } catch (error) {
-    if (current()) results.replaceChildren(readProblem("訪問業務を取得できませんでした。", error, reload));
+    if (current()) box.replaceChildren(readProblem(problem, error, reload));
   }
 }
 
 // Read from the records themselves, with no work item behind them: what the board has not seen confirmed, not what was left undone.
-function unrecordedVisits({items, more}, origin) {
-  if (items.some(row => !scopeAllowsPatient(row.patient_id))) throw new Error();
-  if (!items.length) return [];
-  const names = {drug_history: "薬歴", report: "報告書"};
-  return [el("h4", "確定した薬歴・報告書を確認できない訪問"),
-    ...(more ? [el("p", "新しい順に" + items.length + "件を表示中。ほかにもあります。", "visit-caution")] : []),
-    el("ol", null, "care-records", items.map(row => el("li", null, "outstanding-visit",
-      el("small", visitWhen(row) + "　" + kindLabel(row.kind) + "　" + (row.staff_name || "担当未定")),
-      el("button", visitIdentity(row), "text-button", {type: "button", onclick: () => openVisitTasks(row, origin)}),
-      el("span", row.missing.map(kind => names[kind]).join("・") + " 確定の記録なし"))))];
+async function unrecordedVisitPage(params, offset) {
+  const data = await api("hc/pharmacy/work-items", {...params, unrecorded: 1, offset});
+  if (!Array.isArray(data?.items) || data.items.some(row => !scopeAllowsPatient(row.patient_id) || !Array.isArray(row.missing)))
+    throw new Error();
+  return data;
+}
+function unrecordedVisitRow(row, origin) {
+  return el("li", null, "outstanding-visit",
+    el("small", visitWhen(row) + "　" + kindLabel(row.kind) + "　" + (row.staff_name || "担当未定")),
+    el("button", visitIdentity(row), "text-button", {type: "button", onclick: () => openVisitTasks(row, origin)}),
+    el("span", row.missing.map(visitWorkKind).join("・") + " 確定の記録なし"));
 }
 
 function visitWorkRow(row, current, reload) {

@@ -39,7 +39,7 @@ def read(db, params, ctx):
     return {"items": items}
 
 
-def unrecorded(db, *, through, patient_ids=None, assignee=None, limit=episodes.PAGE_SIZE):
+def unrecorded(db, *, through, patient_ids=None, assignee=None, limit, offset=0):
     """Finished visits up to ``through`` without a confirmed drug history or report, newest first.
 
     Derived from the records at read time and never stored. A step that already has a work item is that item's to show."""
@@ -61,11 +61,11 @@ def unrecorded(db, *, through, patient_ids=None, assignee=None, limit=episodes.P
         f"{tracked.format('report')} AS report "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
         f"WHERE v.status='done' AND v.visit_date<=? AND v.kind IN ({','.join('?' * len(episodes.EPISODE_KINDS))}){clause}) "
-        "WHERE drug_history OR report ORDER BY visit_date DESC,visit_id DESC LIMIT ?",
-        (through, *episodes.EPISODE_KINDS, *args, limit + 1))]
+        "WHERE drug_history OR report ORDER BY visit_date DESC,visit_id DESC LIMIT ? OFFSET ?",
+        (through, *episodes.EPISODE_KINDS, *args, limit, offset))]
     for row in rows:
         row["missing"] = [kind for kind in ("drug_history", "report") if row.pop(kind)]
-    return {"items": rows[:limit], "more": len(rows) > limit}
+    return rows
 
 
 def missing(db, params, ctx):

@@ -205,6 +205,8 @@ def test_board_lists_what_was_finished_on_one_day_in_japan(desk):
     {"through": "2026-11-24", "overdue": "0"}, {"through": "2026-11-24", "order": "due", "before": "3"},
     {"through": "2026-11-24", "completed_on": "2026-11-24"}, {"completed_on": "2026-11-31"},
     {"unrecorded": "1"}, {"through": "2026-11-24", "unrecorded": "0"}, {"completed_on": "2026-11-24", "unrecorded": "1"},
+    {"through": "2026-11-24", "unrecorded": "1", "order": "due"}, {"through": "2026-11-24", "unrecorded": "1", "status": "open"},
+    {"through": "2026-11-24", "unrecorded": "1", "before": "3"},
     {"completed_on": "2026-11-24", "order": "due"}, {"completed_on": "2026-11-24", "before": "3"},
 ])
 def test_board_refuses_mixed_or_unknown_filters(desk, params):
@@ -225,7 +227,7 @@ def test_finished_visits_without_confirmed_records_are_derived_not_stored(desk):
     w.db.commit()
 
     def derived(**params):
-        rows = board(w, through="2026-11-24", unrecorded="1", **params)["unrecorded"]
+        rows = board(w, through="2026-11-24", unrecorded="1", **params)
         assert rows["more"] is False
         return {row["visit_id"]: row["missing"] for row in rows["items"]}
 
@@ -233,8 +235,20 @@ def test_finished_visits_without_confirmed_records_are_derived_not_stored(desk):
     assert derived() == {plain: ["report"], tracked: ["drug_history"]}, "作業がある工程は作業の行だけに出す"
     assert derived(assignee=str(w.pharmacist)) == derived() and derived(assignee="none") == {}
     assert "\n".join(w.db.iterdump()) == before, "読むだけで作業を作らない"
-    assert "unrecorded" not in board(w, through="2026-11-24")
     assert online not in derived()
+
+
+def test_every_finished_visit_without_records_can_be_paged_to(desk):
+    w = desk
+    ids = [start(w)["visit"]["visit_id"] for _ in range(episodes.PAGE_SIZE + 2)]
+    w.db.execute("UPDATE visits SET status='done'")
+    w.db.execute("UPDATE visits SET visit_date='2025-01-06' WHERE visit_id=?", (ids[-1],))
+    w.db.commit()
+    first = board(w, through="2026-11-24", unrecorded="1")
+    rest = board(w, through="2026-11-24", unrecorded="1", offset=str(len(first["items"])))
+    assert (len(first["items"]), first["more"], rest["more"]) == (episodes.PAGE_SIZE, True, False)
+    assert [row["visit_id"] for row in first["items"] + rest["items"]] == [*reversed(ids[:-1]), ids[-1]]
+    assert first["history_revision"] == rest["history_revision"] and "next_before" not in first
 
 
 def test_board_query_accepts_every_filter_at_once():

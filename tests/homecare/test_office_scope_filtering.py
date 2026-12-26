@@ -241,7 +241,7 @@ def test_work_items_list_drops_out_of_scope_rows(world):
     ordered = {"through": TODAY, "order": "due"}
     db.execute("UPDATE visits SET status='done'")
     db.commit()
-    missing = _read(db, "pharmacy/work-items", {**ordered, "unrecorded": "1"}, {11})["unrecorded"]["items"]
+    missing = _read(db, "pharmacy/work-items", {"through": TODAY, "unrecorded": "1"}, {11})["items"]
     assert [row["patient_id"] for row in missing] == [inside]
     board = _read(db, "pharmacy/work-items", ordered, {11})
     assert {row["patient_id"] for row in board["items"]} == {inside} and board["totals"]["count"] == 1
