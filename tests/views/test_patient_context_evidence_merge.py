@@ -18,14 +18,14 @@ def _source(db, mid):
     return {**row, "source": "chat"}
 
 
-def _seed(db, body, subject=None):
-    db.save_messages([_message(1, body=body)], project_id=1)
+def _seed(db, body, subject=None, *, mid=1):
+    db.save_messages([_message(mid, body=body)], project_id=1)
     items = extract_context(body)
     if subject:
         for item in items:
             item["subject"] = subject
-    _artifact(db, "extract_v1", 1, {"patient_context": items}, {"hash": _hash_of(db, 1)})
-    source = _source(db, 1)
+    _artifact(db, "extract_v1", mid, {"patient_context": items}, {"hash": _hash_of(db, mid)})
+    source = _source(db, mid)
     # A published overview carries the read-time interpretation of its facts.
     facts = [context_projection.with_temporal(fact, source["body_text"]) for fact in context_plan.source_facts(
         source, items, workday_id="2026-10-01", discovery="new_report", found_at=refresh.time.time())]
@@ -55,6 +55,49 @@ def test_identical_real_source_fact_has_one_visible_row_and_retains_annotations(
         assert rows[0]["view_bucket"] == "unknown"
         assert ev["context_facts"][0]["id"] == fact["id"]
         assert ev["coverage"]["context"]["analyzed"] == 1
+
+
+def test_evidence_only_compares_assertions_from_the_same_post_revision(tmp_path, monkeypatch):
+    with closing(_db(tmp_path, ())) as db:
+        body = "生活環境: 本人は居室で過ごす。\n\n生活環境: 家族は庭で過ごす。"
+        facts = []
+        for mid in range(1, 9):
+            _, pair = _seed(db, body, mid=mid)
+            assert len(pair) == 2
+            facts.extend(pair)
+        updated = {**facts[0], "discovery": "backfill_found"}
+        expected = sorted(deepcopy([updated, *facts[1:]]), key=lambda f: f["message_id"], reverse=True)
+        _publish(monkeypatch, [*facts, updated])
+        calls = 0
+        real_key = views._assertion_key
+
+        def counted(item):
+            nonlocal calls
+            calls += 1
+            return real_key(item)
+
+        monkeypatch.setattr(views, "_assertion_key", counted)
+        rows = views.evidence(db.db, 1)["items"]
+        fields = ("source", "message_id", "content_hash", "category", "text", "quote", "evidence", "evidence_span",
+                  "subject", "reported_subject", "details", "discovery", "temporal", "found_at")
+        assert [tuple(row[k] for k in fields) for row in rows] == [tuple(f[k] for k in fields) for f in expected]
+        # One fact key and at most two candidates in each of the two passes.
+        assert calls <= 5 * (len(facts) + 1)
+
+
+def test_annotations_reach_all_matches_including_updated_and_appended_rows(tmp_path, monkeypatch):
+    with closing(_db(tmp_path, ())) as db:
+        source, facts = _seed(db, "生活環境: 室内で過ごす。", subject="patient")
+        records, coverage, meta = views._records_coverage(db.db, "detail", 1, None)
+        records[0]["patient_context"] *= 2
+        monkeypatch.setattr(views, "_records_coverage", lambda *args: (records, coverage, meta))
+        first = facts[0]
+        other, = context_plan.source_facts(source, [{**first, "subject": "family"}],
+                                           workday_id="2026-10-01", discovery="new_report", found_at=2)
+        _publish(monkeypatch, [first, other, {**first, "found_at": 3}, {**other, "found_at": 4}])
+        rows = views.evidence(db.db, 1)["items"]
+        assert [(r["reported_subject"], r["found_at"]) for r in rows] == [
+            ("patient", 3), ("patient", 3), ("family", 4)]
 
 
 @pytest.mark.parametrize("subject,body", [
