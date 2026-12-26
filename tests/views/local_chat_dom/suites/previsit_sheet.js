@@ -65,7 +65,7 @@ const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
   assert.match(text, /合成 花子（患者ID 7）[\s\S]*1\/20[\s\S]*13:00[\s\S]*2026年1月10日\(土\) 10:00（予定時刻を起点） ・ 訪問[\s\S]*時点[\s\S]*台帳の読取り/);
   assert.match(text, /要確認・食い違い[\s\S]*前回からの変化[\s\S]*前回の持越し/);
   assert.match(text, /対象3件・表示3件・残り0件/);
-  assert.match(text, /対象9件・表示1件・残り8件/);
+  assert.match(text, /1〜1件目 \/ 9件/, "a panel of several pages says which rows it shows");
   assert.doesNotMatch(text, /全9件中|載せない節|閉じた申し送り/);
   assert.match(text, /前回の訪問より後の依頼[\s\S]*電話済み・返答待ちの依頼[\s\S]*前回の訪問より前からの依頼[\s\S]*前からの依頼[\s\S]*投稿日時未確認の依頼[\s\S]*時刻のない依頼/);
   assert.match(text, /申し送り　対象1件・表示1件・残り0件[\s\S]*合成の申し送り/);
@@ -81,6 +81,7 @@ const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answe
   assert.match(content(alone), /予定なし[\s\S]*未連携または閲覧範囲外[\s\S]*変化と連絡は確認していません[\s\S]*MCS の記録は未確認です/);
   assert.doesNotMatch(content(alone), /前回なし|見つかりません/, "an unlinked room is neither a first visit nor no change");
   assert.match(content(alone), /合成の申し送り/);
+  assert.match(content(alone), /未解消のシグナル[\s\S]*連絡・返答の確認[\s\S]*MCSの投稿・記録/, "each panel keeps its heading");
   assert.ok(!calls.some(([kind]) => kind === "hc/sheet-brief"));
   const first = {project_id: 11, kind: "patient_room", since: null};
   answers["hc/sheet-brief"] = () => brief(first);
@@ -114,6 +115,18 @@ const checkPrevisitFailuresStayApart = () => withCheck(async ({show, answers}) =
   assert.match(content(await show()), /共有しています[\s\S]*訂正された報告[\s\S]*合成の訂正[\s\S]*後から取得した記録[\s\S]*合成の遅着[\s\S]*解析失敗 1件/);
 });
 
+// Nothing found in an unfinished reading is unconfirmed, never a count of zero.
+const checkPrevisitUnconfirmedIsNotZero = () => withCheck(async ({show, answers}) => {
+  const unread = "解析が完了していないため、該当する記録の有無は未確認です";
+  answers["hc/sheet-brief"] = () => brief(LINK, [card("changes", [], {empty: unread}), card("replies", [], {empty: unread}),
+    card("signals", [], {empty: "確認できた範囲では該当なし。", notes: ["判定完了は未確認です。"]})]);
+  const text = content(await show());
+  assert.doesNotMatch(text, /対象0件/);
+  assert.match(text, /未解消のシグナル\s*有無は未確認です。[\s\S]*確認できた範囲では該当なし/);
+  answers["hc/sheet-brief"] = () => brief(LINK, ["changes", "replies", "signals"].map(key => card(key, [])));
+  assert.match(content(await show()), /対象0件・表示0件・残り0件[\s\S]*見つかりません/, "a finished reading still counts zero");
+});
+
 const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show, answers}) => {
   answers["hc/sheet-brief"] = ({section, page}) => !section ? brief() : {...brief(), data: {...brief().data, sections: undefined, section,
     panel: card(section, [row(32, LINK.since + 90, "2ページ目の変化")], {page, pages: 2, total: 9})}};
@@ -131,6 +144,17 @@ const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show
   assert.equal(document.activeElement, back.querySelector('[data-post="32"]'));
   assert.equal(document.activeElement.scrollOptions.block, "center");
   assert.equal((await show({open: false})).open, undefined, "the place is used once");
+  // A page that cannot be read keeps the heading of its panel.
+  const paged = answers["hc/sheet-brief"], broken = await show();
+  answers["hc/sheet-brief"] = () => {throw new Error("合成の失敗");};
+  await button(broken, "次のページ").onclick(); await settle();
+  assert.match(content(broken), /MCSの投稿・記録[\s\S]*続きを確認できませんでした/);
+  answers["hc/sheet-brief"] = paged;
+  // Unsaved input keeps the reader here, so no place is left behind.
+  const staying = await show(), leaveEditors = sandbox.leaveEditors, before = opened.length;
+  sandbox.leaveEditors = async () => false;
+  try {await staying.querySelector('[data-post="31"]').onclick();} finally {sandbox.leaveEditors = leaveEditors;}
+  assert.deepEqual([hc.previsitPlace, opened.length], [null, before]);
   // Another room answers now: the page and the row of the old one do not come back.
   await leave(await show());
   const moved = {...LINK, project_id: 12};
@@ -186,7 +210,8 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   const offsets = [];
   answers["hc/pharmacy/residuals"] = ({offset}) => {
     offsets.push(offset);
-    return {items: pages[offset ? 1 : 0], more: !offset};
+    // A record added in the meantime moves the last one of the first page onto the second.
+    return {items: offset ? [pages[0].at(-1), pages[1][0], ...pages[1]] : pages[0], more: !offset};
   };
   const all = content(await show());
   assert.deepEqual(offsets, [0, 50]);
@@ -233,6 +258,7 @@ module.exports = [
   collected("previsit check order and counts", checkPrevisitOrder),
   collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
+  collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),
   collected("previsit check return", checkPrevisitReturn),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),

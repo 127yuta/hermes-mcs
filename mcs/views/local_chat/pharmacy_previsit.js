@@ -319,14 +319,17 @@ function previsitReview(patientId, current, readPart = api) {
 const PREVISIT_RESIDUALS = 5;
 // Every page, so the counts cover all records and not only the newest ones.
 async function previsitResiduals(patientId, current) {
-  const items = [];
+  const items = new Map();
+  let offset = 0;
   while (current()) {
-    const page = await api("hc/pharmacy/residuals", {patient: patientId, offset: items.length});
+    const page = await api("hc/pharmacy/residuals", {patient: patientId, offset});
     if (page.items.some(row => row.patient_id !== patientId) || page.more && !page.items.length) throw new Error();
-    items.push(...page.items);
+    // A record added between two pages moves one already read onto the next page.
+    for (const row of page.items) items.set(row.item_key, row);
+    offset += page.items.length;
     if (!page.more) break;
   }
-  return items;
+  return [...items.values()];
 }
 function pharmacyPrevisit(patientId, current) {
   let pending = null;
