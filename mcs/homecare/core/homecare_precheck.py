@@ -5,9 +5,12 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 import clinical_medication_text as medication
-from homecare_document_checks import MAX_SOURCE_CHARS, figure_spans
+from homecare_document_checks import figure_spans
 from mcs_util import fold_map
 from referral_document import written_dates
+
+# 照合する書面の1項目の上限（文字）。
+MAX_SOURCE_CHARS = 200_000
 
 
 @dataclass(frozen=True)

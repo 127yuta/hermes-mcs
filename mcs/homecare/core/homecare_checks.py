@@ -11,6 +11,7 @@ import time
 
 import homecare_availability as availability
 import homecare_check_results
+import homecare_counting
 import homecare_facilities as facilities
 import homecare_preferences as preferences
 import homecare_records as records
@@ -280,6 +281,22 @@ def _without_plans(db, start, end, visits, findings, patient_ids):
                      dependencies=[pid, patient["version"], *sorted(blocked)])
 
 
+def _limit_findings(registry, rows, findings):
+    """The tallies over a limit the modules declare; like the module checks, a week or month at the edge of the
+    selected period is counted within the period only."""
+    for module in registry.modules:
+        for code, rule in module.visit_limits.items():
+            if rule.limit is None:
+                continue
+            for (subject, first), counted in homecare_counting.by_period(rule, rows, module.week_first_day).items():
+                count = homecare_counting.tally(rule, counted, merge_rounds=False)
+                if count > rule.limit:
+                    _finding(findings, code.replace(".", "_"), f"{rule.period}:{subject}:{first}", counted,
+                             {f"{rule.subject}_id": subject, "period": rule.period, "from": first, "count": count,
+                              "limit": rule.limit, "unit": rule.unit, "label": rule.label},
+                             dependencies=[rule.unit, rule.limit])
+
+
 def run(db, registry, start, end, *, patient_ids=None):
     """選択期間の予定と職種別の判定を、同じ表示範囲・確認記録で照合する。"""
     rows = _load(db, start, end)
@@ -316,6 +333,7 @@ def run(db, registry, start, end, *, patient_ids=None):
         module_checks = getattr(getattr(module, "api", None), "schedule_checks", None)
         if module_checks is not None:
             findings.extend(module_checks(db, registry, start, end))
+    _limit_findings(registry, rows, findings)
     return homecare_check_results.report(db, start, end, rows, findings, patient_ids)
 
 

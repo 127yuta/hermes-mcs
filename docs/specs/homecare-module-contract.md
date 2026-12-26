@@ -13,17 +13,19 @@
 
 ## モジュールが宣言するもの
 
-`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。符号の宣言のうち例外は `errors` と `check_rules` である。
+`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。符号の宣言のうち例外は `errors`・`check_rules` と、core の共通資格を指す `shared_qualifications` である。
 
 | 宣言 | 用途 |
 | --- | --- |
 | `migrations` | モジュールの forward-only 移行 |
-| `qualifications` | 職員の資格 |
+| `qualifications` | 職員の資格。同じ表示名の資格が2つになる宣言は、登録時に拒む |
+| `shared_qualifications` | 複数の職種で使う共通の資格のうち、このモジュールが使うもの。符号と表示名は core の `SHARED_QUALIFICATIONS`（`core.nurse` 看護師・`core.assistant_nurse` 准看護師・`core.physician` 医師）だけが持ち、ほかの符号は拒む。選べる資格（`meta.qualifications`）には、有効なモジュールが宣言したものだけが1回ずつ入る。`roles` と `done_requires` で指定できるのは、自分の資格・宣言した共通資格・`core.clerk`・`core.other` である。無効にしたモジュールの資格も職員に残り、表示名は同梱の全モジュールの `meta.qualification_labels` から引く |
 | `roles` | 患者ごとの担当の役割 |
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
 | `urgent_kinds` / `regular_kinds` / `record_kinds` | `visit_kinds` のうち、緊急の訪問、定期の訪問、訪問記録を伴う訪問。事業所レポートと台帳の統計はこの宣言で数え、種類の名前では判定しない。宣言していない種類や、定期と緊急の両方に入る種類は登録時に拒む。どちらにもない種類は、どちらの件数にも入らない。`record_kinds` は資格の条件（`done_requires`）とは別の宣言で、事業所レポートの `documents` のフックには自分のモジュールの `record_kinds` に当たる実施済みの訪問だけを渡す |
 | `report_words` | 部屋の投稿を自分の訪問の報告と読む語。`Registry.report_words_for(種類)` が、訪問の種類を宣言したモジュールの語だけを返す。語のないモジュールや無効なモジュールの訪問には候補を作らない。core の種類（`core.other`）には有効な全モジュールの語を使い、どのモジュールにも語がなければ語では絞らない |
 | `visit_counting` / `week_first_day` | 月・週の回数に数える訪問の種類と、週の回数を数える週の始まりの曜日（`date.weekday()` の番号。既定は月曜の0、薬局は日曜の6）。週の始まりは `homecare_records.week_start` で求める |
+| `visit_limits` | 訪問の数え方と上限の宣言（`CountRule`）。数える種類・単位（`visits` 回数、`days` 日数。既定は回数）・対象（`patient` か `staff`）・期間（`week` か `month`）・上限・表示名を持つ。日数では同じ日の複数の訪問を1日と数え、翌日に終わる訪問は開始日に数える。中止は数えない。上限があれば、予定チェックが超えた週・月を種別 `<module>_<符号>` で出すので、同じ種別の表示名を `check_rules` に宣言する。集計は `homecare_counting.py` が行い、期間の端の週・月は選択期間内の訪問だけを数える。`visit_counting` とは別の宣言で、統計の職員の週40回には入らない |
 | `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す。薬局の3符号は宣言だけで、`api.outlook` はまだない（#625） |
 | `notices` | お知らせの規則の符号と表示名。重さも決めるときは `{"label": 表示名, "priority": "high"}` の形で書く。表示名だけなら `normal` になる。薬局の3符号は宣言だけで、行を作る `api.notices` はまだない（#627） |
 | `schedule_checks` | 予定チェックの規則の符号 |
@@ -38,7 +40,7 @@
 | `system_actors` | 定期ジョブや取込など、人でない実行者の符号と `SystemActor`（表示名と、書いてよい監査の種類。`.` で終わる符号はその下の種類すべて） |
 | `settings` | システム設定のキーと宣言（表示名・型・既定値・範囲・権限の印。形は `homecare_settings.py` の説明のとおり）。core の設定は `CORE_SCHEMA`、薬局は `pharmacy_settings.py` |
 | `errors` | モジュールの経路がブラウザへ返してよい固定のエラーコード。従来の文字列を変えないため名前空間の検査はせず、2つのモジュールが同じコードを宣言すると `Registry` が拒む |
-| `check_rules` | 予定チェックの判定の種別（`api.schedule_checks` が返す `rule`）と表示名。種別は保存済みの確認記録のキーなので従来の綴り `<module>_` のまま変えず、この接頭辞で始まることを検査する。画面は `describe` の `check_rules` から表示名を、モジュールの画面スクリプトの `checkExplanation`・`checkHelp` から説明文を出す |
+| `check_rules` | 予定チェックの判定の種別（`api.schedule_checks` が返す `rule`）と表示名。種別は保存済みの確認記録のキーなので従来の綴り `<module>_` のまま変えず、この接頭辞で始まることを検査する。画面は `describe` の `check_rules` から表示名を、モジュールの画面スクリプトの `checkExplanation`・`checkHelp` から説明文を出す。`visit_limits` の判定は、モジュールの説明文がなければ共通の説明文（数・上限・単位）を出す |
 | `transitions` | 記録の状態と、状態ごとに変えてよい先の表。符号は `<module>.<record>`。形の検査と判定は `homecare_states`、表そのものは各モジュールが持つ（「記録の状態」を参照） |
 | `code_labels` | 記録に保存する符号の表示名。符号は `<module>.<record>.<column>` で、値は保存する符号 → 表示名。訪問の状態（`core.visit.status`）と処方の取消しの理由（`pharmacy.prescription.void_kind`）を宣言している |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |

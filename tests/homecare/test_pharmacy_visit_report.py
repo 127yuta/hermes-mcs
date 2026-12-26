@@ -906,7 +906,7 @@ def test_report_excerpts_are_choices_from_the_current_record(world):
     _, record, document = drafted(world, "caremanager", guidance=original)
     job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
     result = pipeline.complete(world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True,
-                               ask=lambda data: {"candidates": {"guidance": "合成の説明。"}}, today=TODAY)
+                               ask=lambda data: {"candidates": {"guidance": "合成の説明。"}, "held": {}}, today=TODAY)
     assert result["candidates"] == {"guidance_excerpt": "合成の説明。"}
     assert result["document"]["values"]["guidance"] == original
     for selection, expected in (("合成の説明。", "合成の説明。"), ("", original), ("言い換え。", original),
@@ -917,6 +917,36 @@ def test_report_excerpts_are_choices_from_the_current_record(world):
         records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": "訂正した説明。"},
                                    reason="合成の理由", expected_version=record["version"], actor=world.pharmacist)
     assert world.generate(document)["values"]["guidance"] == "訂正した説明。"
+
+
+def test_an_adopted_held_excerpt_counts_only_for_the_record_it_was_compared_with(world):
+    """見出しの下の文は保留になる。薬剤師が採ったら書面に使い、記録が訂正されたら、採り直すまで全文に戻す。"""
+    original, held = "合成の見出し\n合成の説明。用紙を整理。", "合成の説明。"
+    _, record, document = drafted(world, "caremanager", guidance=original)
+
+    def suggest():
+        job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
+        return pipeline.complete(
+            world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True, today=TODAY,
+            ask=lambda data: visit_report.shorten.accept(data, {"guidance": [2], "consultation": [], "points": []}))
+
+    result = suggest()
+    assert (result["candidates"], result["held"]) == (
+        {}, {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}})
+    assert result["document"]["values"]["guidance"] == original
+    world.save(document, {"guidance_excerpt": held})
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == held
+    corrected = "家族の話\n合成の説明。用紙を整理。"
+    with homecare_store.transaction(world.db):
+        records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": corrected},
+                                   reason="合成の理由", expected_version=record["version"], actor=world.pharmacist)
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == corrected
+    world.save(document, {"guidance_excerpt": ""})
+    world.generate(document)
+    world.save(document, {"guidance_excerpt": held})
+    assert world.generate(document)["values"]["guidance"] == held
 
 
 def test_only_a_pharmacist_can_save_or_clear_report_excerpts_in_draft_and_correction(world):
