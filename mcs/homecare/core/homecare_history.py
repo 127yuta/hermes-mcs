@@ -75,6 +75,7 @@ KIND_LABELS = {
     "contact.settle": "お知らせが消えた連絡の終了",
     "communication.record": "伝達の記録", "communication.reverse": "伝達の記録の打ち消し",
     "communication.confirm": "相手の確認の記録", "communication.confirm_reverse": "相手の確認の記録の打ち消し",
+    "visit_contact.skip": "訪問前の連絡の確定なしで実施した理由",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
     "received_document.record": "受け取った文書の記録", "received_document.reverse": "受け取った文書の記録の打ち消し",
     "tag.create": "タグの登録", "tag.update": "タグの変更", "patient_tag.update": "患者のタグの変更",

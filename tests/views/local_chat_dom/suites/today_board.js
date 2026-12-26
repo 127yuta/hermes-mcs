@@ -386,7 +386,7 @@ async function checkContactReturn() {
       recipient_name: "合成 家族", result_label: "不在", contacted_at: "2026-06-15T09:00", next_staff_id: null, due_date: "", overdue: false});
     let items = [contact(1), contact(2)];
     h.answers["hc/contact-followups"] = () => ({items, omitted: 0});
-    const box = () => h.home.page.querySelector(".contact-followups");
+    const box = () => h.home.page.querySelector(".contact-replies");
     const names = () => box().querySelectorAll(".notice-patient"), origin = () => h.moves.at(-1)[1].chartOrigin;
     await h.open();
     names()[1].onclick();

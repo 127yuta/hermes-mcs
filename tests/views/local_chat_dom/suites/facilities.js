@@ -338,6 +338,18 @@ async function checkSettingsHistory() {
   date.setCustomValidity = text => {problem = text;};
   date.listeners.input();
   assert.equal(problem, "");
+  // The kinds of visit are ticked by name, and kept as one value.
+  const kinds = vm.runInContext(`(() => {
+    const saved = hc.meta, meta = {type: "str", format: "visit_kinds", label: "連絡不要の種類", value: "one"};
+    hc.meta = {...saved, visit_kinds: {one: "合成の訪問", two: "合成の配達"}, manual_destinations: []};
+    try {
+      const control = settingControl("kinds", meta, false), boxes = [...control.querySelectorAll("input")];
+      const first = readSettingControl(control, meta).value;
+      boxes[1].checked = true;
+      return [first, readSettingControl(control, meta).value, formatSettingValue("one,two", meta)];
+    } finally {hc.meta = saved;}
+  })()`, sandbox);
+  assert.equal(kinds.join(" / "), "one / one,two / 合成の訪問・合成の配達");
   const api = sandbox.api;
   try {
     sandbox.api = async () => ({items: [{key: "test", reason: "合成再読"}], more: false});

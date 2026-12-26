@@ -938,6 +938,8 @@ function noticesCard({highCount, toQueue, signal, read}) {
   card.highCount = highCount;
   card.toQueue = toQueue;
   card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
+  // A record made elsewhere on this screen. One being saved here reads the list again by itself.
+  Object.assign(card, {readName: "台帳のお知らせ", reread: () => card.saving || loadNotices(card, {from: card})});
   card.loaded = loadNotices(card, {read, screenSignal: signal});
   return card;
 }
@@ -1069,7 +1071,8 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
   }
   // Switching back to a previous operator still needs a fresh request.
   line.refreshActor = () => read();
-  return {line, read: () => read(readHeader), reread: () => read(api, true)};
+  line.reread = () => read(api, true);
+  return {line, read: () => read(readHeader), reread: line.reread};
 }
 
 // ---------- The board under that line: today's visits, the work left, and what is finished ----------
@@ -1177,6 +1180,7 @@ function todayBoard(screenSignal, reread, origin) {
     const chips = [], controls = [];
     if (visit.status === "done") chips.push(visitChip(visit));
     appendVisitProgress({append: node => chips.push(node)}, visit, true);
+    appendConfirmedTime({append: node => chips.push(node)}, visit);
     const step = visit.status === "planned" && visit.progress && BOARD_STEPS[visit.progress.phase];
     if (visit.status === "planned" && visit.progress === null) {
       // Starting creates the record of the visit's progress, with the cautions the schedule shows beside it.
@@ -1320,7 +1324,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget);
-    host.prepend(visits.line, board.box);
+    host.prepend(visits.line, board.box, ...(contactsEnabled() ? [visitContactPanel(signal, header.read)] : []));
   }
   host.prepend(staleBand());
   hcMain(host);

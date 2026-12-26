@@ -836,9 +836,15 @@ function roundCard(round, date = round.round_date) {
     return result;
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
+  const contact = round.visits_digest && visitContactAdder({round}, {label: "施設への連絡を記録", current: () => box.isConnected,
+    saved: () => changeScheduleDay(round.round_date), onSaved: row => {
+      contact.close();
+      return visitContactSaved({...round.visits.find(visit => visit.visit_id === row.visit_id), visit_date: round.round_date}, row);
+    }});
   // The round changes its planned visits together, so its buttons follow the visits' table.
   actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? complete : null,
     canChange("core.visit", "planned", "cancelled") ? cancel : null), kept, edit, roundAdder(round, send));
+  if (contact) box.append(el("div", null, "round-contact", contact.button, contact.area));
   box.append(actions.box);
   return box;
 }
@@ -1095,6 +1101,8 @@ function visitReview(visit, values, plan) {
   return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id && !sameMove(visit, values)), accept: "変更を保存"});
 }
 
+Object.assign(visitContactPlan, {preview: visitPreview, tokens: visitReviewTokens, checks: visitChecks});
+
 async function changeVisit(visit, button, status, reload) {
   if (button.disabled) return;
   if (!hc.actor) {
@@ -1168,13 +1176,25 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
+// The day is drawn again after a contact is saved: go back to that visit while it is still planned on this day.
+function visitContactSaved(visit, row) {
+  showNotice("訪問前の連絡を記録しました。", "done");
+  const date = visit.visit_date, stays = row.status === "planned" && row.visit_date === date;
+  return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, visit: dayVisitRef({...visit, ...row})}} : {});
+}
 function appendVisitShortcuts(parent, visit, link, start = null) {
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
   const flow = visitWork()?.dayFlow?.(visit, () => dayChartTarget(link, link.closest(".day-visits")));
-  if (!start && !task && !chat && !flow) return;
+  const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
+    onSaved: row => {contact.close(); return visitContactSaved(visit, row);}});
+  if (!start && !task && !chat && !flow && !contact) return;
   const tools = el("div", null, "visit-shortcuts");
   parent.append(tools);
   if (start) tools.append(start);
+  if (contact) {
+    tools.append(contact.button);
+    parent.append(contact.area);
+  }
   // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
   if (task) tools.append(visitQuickTaskButton(visit));
   if (chat) tools.append(chatOpenButton(visit.patient_id, visit.patient_name, parent));
@@ -1769,7 +1789,8 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     placed = [
       ...rounds.map(round => ({time: round.start_time, source: round, card: roundCard({...round, visits: round.visits.map(visit =>
         ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks, progress: byId.get(visit.visit_id)?.progress,
-          companions: byId.get(visit.visit_id)?.companions}))}, date)})),
+          companions: byId.get(visit.visit_id)?.companions,
+          contact: byId.get(visit.visit_id)?.contact}))}, date)})),
       ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial)})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, source: event,
         card: eventCard(event, date, event === searchedEvent)})),

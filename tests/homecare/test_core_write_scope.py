@@ -131,6 +131,7 @@ def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
             "direction": "out", "result": "absent", "contacted_at": DAY + "T09:00"}, actor=actor)
     refused = (
         ("contact.reverse", {"id": contact["contact_id"], "reason": "合成"}),
+        ("visit-contact.record", {"visit": visit["visit_id"], "expected_version": visit["version"], "values": {}}),
         ("patient.update", {"id": out, "expected_version": patient["version"], "values": {"phone": "111"}}),
         ("condition.update", {"id": condition["condition_id"], "expected_version": condition["version"],
                               "values": {"name": "合成変更"}}),

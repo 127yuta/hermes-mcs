@@ -12,7 +12,8 @@ DEFAULT_MAX_LENGTH = 500
 
 # 設定は各モジュールの宣言（``Module.settings``。core は下の CORE_SCHEMA）で、registry から引く。
 # 各 key の宣言: label(日本語名), description, type(bool/int/number/str/enum), default,
-# enum は許容値、min/max は数値の範囲、max_length は文字列の上限、format("date"等)、
+# enum は許容値、min/max は数値の範囲、max_length は文字列の上限、
+# format("date"、"visit_kinds"=訪問の種類の符号のコンマ区切り)、
 # nullable(None許容)、multiline(改行許容)、implemented(実動作へ接続済みか)、
 # admin_only, security_sensitive, resident_required, clinical(薬学的設定), reload(再読込が必要)。
 CORE_SCHEMA = {
@@ -98,6 +99,22 @@ CORE_SCHEMA = {
         "enum": ("shift_return", "near_stop"),
         "description": "昼をまたぐ訪問ルートでは、原則12時〜13時に薬局で休憩します。"
                        "訪問時刻や帰着期限を守って戻れない場合の対応を選んでください。手入力した休憩があれば優先します。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.visit_contact.due_days": {
+        "label": "訪問前の連絡の期限（日前）", "type": "int", "default": 1, "min": 0, "max": 30,
+        "description": "訪問日の何日前までに連絡を確定するかです。1なら前日まで、0なら当日までです。過ぎるとお知らせと予定チェックに出ます。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.visit_contact.confirm_before_done": {
+        "label": "実施の前に連絡の記録を確かめる", "type": "bool", "default": True,
+        "description": "連絡の確定がない訪問を実施にするとき、連絡を記録するか理由を選びます。実施は止めません。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.visit_contact.exempt_kinds": {
+        "label": "訪問前の連絡が要らない訪問の種類", "type": "str", "default": "", "max_length": 500,
+        "format": "visit_kinds",
+        "description": "選んだ種類の訪問は「連絡不要」とし、お知らせと予定チェックに出しません。",
         "admin_only": True, "implemented": True,
     },
     "core.schedule.default_visit_minutes": {
@@ -301,6 +318,9 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
             raise ValueError("invalid_fields")
         value = change["value"]
         validate(declaration, value)
+        if (declaration.get("format") == "visit_kinds" and value
+                and not set(value.split(",")) <= set(registry.visit_kinds)):
+            raise ValueError("invalid_fields")
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
         current = row if row else {"version": 0}
         records.require_same_version(current, change.get("expected_version"))

@@ -13,7 +13,8 @@ from mcs_util import positive
 
 # The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
 RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない", "priority": "high"},
-         "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"}}
+         "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"},
+         "core.visit_contact": {"label": "訪問前の連絡の確定が記録されていない", "priority": "normal"}}
 # Rules of the declared workflows (#1190), by what homecare_workflows.alerts found. They exist, on the screen too, only
 # while an enabled module declares a workflow.
 WORKFLOW_RULES = {"core.workflow_overdue": {"label": "工程の期限を過ぎている", "priority": "high"},
@@ -39,6 +40,16 @@ def _overdue(db, registry, today):
              "key": f"visit:{row['visit_id']}", "visit_id": row["visit_id"],
              "due": row["visit_date"], "detail": f"{named(row['kind'])}の予定が残っています"}
             for row in rows]
+
+
+def _visit_contacts(db, today):
+    """One notice per visit whose contact deadline has passed. Its key names the appointment, not the state: a call
+    without an answer changes the state but not what is still to be settled, and a moved visit is another matter."""
+    import homecare_contacts  # 連絡の記録がお知らせを読むので、ここで読み込む
+    return [{"rule": "core.visit_contact", "module": "core", "patient_id": row["patient_id"],
+             "key": f"visit:{row['visit_id']}/{row['visit_date']}/{row['start_time'] or ''}", "visit_id": row["visit_id"],
+             "due": row["visit_date"], "detail": homecare_contacts.PENDING_TEXTS[row["contact"]["state"]]}
+            for row in homecare_contacts.overdue_visits(db, today)]
 
 
 def _visit_modules(registry):
@@ -233,7 +244,7 @@ def compute(db, registry=None, today=None, *, unavailable=None):
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
     rows = (_overdue(db, registry, today) + _no_next(db, registry, today, actives) + _workflows(db, registry, today)
-            + _received(db, registry, today))
+            + _received(db, registry, today) + _visit_contacts(db, today))
     core_rules = _core_rules(registry)
     for row in rows:
         rule = core_rules[row["rule"]]

@@ -84,6 +84,7 @@ TABLES = {
     # 施設・関係機関へ伝えた事実と、その人が確かめた事実の記録（#1185）。誤りは打ち消しの行で直す。
     "communications": Table(APPEND_ONLY),
     "communication_confirmations": Table(APPEND_ONLY),
+    "contact_log_visits": Table(APPEND_ONLY),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -206,6 +207,7 @@ BACKUP_TABLES = {
     "patient_tags": 77,
     "visit_staff": 78,
     "patient_coverages": 79,
+    "contact_log_visits": 80,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

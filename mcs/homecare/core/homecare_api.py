@@ -454,30 +454,6 @@ def _read_free_slots(db, params, ctx):
     return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind), "visit_default": default}
 
 
-def _visit_day(db, row):
-    patient, day = row["patient_id"], row["visit_date"]
-    others = [v for v in visits.for_dates(db, patient, [day])[day] if v["visit_id"] != row["visit_id"]]
-    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
-    kind = absence["kind"] if absence else None
-    snapshot = json.dumps([patient, day, others, kind], sort_keys=True).encode()
-    return {"same_day": others, "absence_kind": kind, "day_token": hashlib.sha256(snapshot).hexdigest()}
-
-
-def _warning_token(warnings):
-    """Bind the preview to just the warnings shown, never to another patient's booking details."""
-    return hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
-
-
-def _checked_visit_warnings(db, registry, body, record):
-    """Check the saved state in the write transaction. Older clients may omit either token."""
-    if "expected_day_token" in body and body["expected_day_token"] != _visit_day(db, record)["day_token"]:
-        raise homecare_store.Conflict("version_conflict")
-    warnings = homecare_schedule.planned_visit_warnings(db, registry, record)
-    if "expected_warning_token" in body and body["expected_warning_token"] != _warning_token(warnings):
-        raise homecare_store.Conflict("visit_warnings_changed")
-    return warnings
-
-
 def _visit_to_move(db, params, ctx):
     visit_id = _id(params.get("id"))
     links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
@@ -555,10 +531,10 @@ def _read_visit_move_preview(db, params, ctx):
             "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
             (row["round_id"], staff, day)).fetchone() is None
     warnings = homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)
-    return {**_visit_day(db, hypothetical), "leaves_round": detached,
+    return {**homecare_schedule.visit_day(db, hypothetical), "leaves_round": detached,
             "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
-            "warnings": warnings, "warning_token": _warning_token(warnings)}
+            "warnings": warnings, "warning_token": homecare_schedule.warning_token(warnings)}
 
 
 def _read_schedule_checks(db, params, ctx):
@@ -638,6 +614,7 @@ def _day_cards(db, items, day, ctx, *, patients, schedule):
             row["progress"] = progress[row["visit_id"]]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
+    homecare_contacts.attach_visit_contacts(db, items)
     return visit_history.attach_tasks(db, items, ctx.registry)
 
 
@@ -881,6 +858,7 @@ def _read_meta(db, params, ctx):
             **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
             **_visit_default(db),
+            "contact_skip_reasons": homecare_contacts.SKIP_REASONS,
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
@@ -926,7 +904,8 @@ def _read_schedule(db, params, ctx):
     if params.get("view") == "overview":
         return {"visits": visits.day_overview(db, day, patients=patients)}
     if params.get("view") == "board":
-        return {"visits": visits.day_board(db, ctx.registry, day, patients=patients)}
+        return {"visits": homecare_contacts.attach_visit_contacts(
+            db, visits.day_board(db, ctx.registry, day, patients=patients))}
     result = homecare_schedule.for_day(db, day)
     result["visits"] = _day_cards(db, result["visits"], day, ctx, patients=patients, schedule=True)
     return result
@@ -2442,7 +2421,7 @@ def _write_visit_create(db, body, op, ctx):
     with transaction(db):
         # ``write`` checks the scope of the request and of the saved record in this same transaction.
         created = visits.create(db, ctx.registry, body.get("values"), actor=actor, check_post=_visit_post_check(db, ctx))
-        warnings = _checked_visit_warnings(db, ctx.registry, body, created)
+        warnings = homecare_schedule.checked_visit_warnings(db, ctx.registry, body, created)
         if "visit_tasks" in body:
             request = body["visit_tasks"]
             if not isinstance(request, dict) or not isinstance(request.get("module"), str):
@@ -2460,7 +2439,11 @@ def _write_visit_update(db, body, op, ctx):
         updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor,
                                 expected_leaves_round=body.get("expected_leaves_round"), check_post=_visit_post_check(db, ctx))
-        warnings = _checked_visit_warnings(db, ctx.registry, body, updated)
+        if "contact_skip" in body:
+            if updated["status"] != "done":
+                raise records.InvalidFields(["contact_skip"])
+            homecare_contacts.skip_tx(db, updated["visit_id"], body["contact_skip"], actor=actor)
+        warnings = homecare_schedule.checked_visit_warnings(db, ctx.registry, body, updated)
     return {"record": updated, "warnings": warnings}
 
 

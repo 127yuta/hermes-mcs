@@ -957,7 +957,8 @@
     "contacts.js": [
      "contactFollowups",
      "contactsEnabled",
-     "noticeContact"
+     "noticeContact",
+     "visitContactPanel"
     ],
     "office_status.js": [
      "closingEntry",
@@ -976,6 +977,7 @@
      "closingSession"
     ],
     "homecare.js": [
+     "appendConfirmedTime",
      "awaitingChartReturn",
      "boardReadScope",
      "careScopeGuard",
@@ -1771,13 +1773,18 @@
    "name": "contacts.js",
    "provides": [
     "CONTACT_KINDS",
+    "VISIT_CONTACT_OPEN",
     "contactAdder",
     "contactChoices",
     "contactDue",
     "contactFollowups",
     "contactForm",
     "contactGuard",
+    "contactHistory",
     "contactKey",
+    "contactMatter",
+    "contactPerson",
+    "contactReader",
     "contactStaff",
     "contactText",
     "contactTextPanel",
@@ -1786,7 +1793,15 @@
     "noticeContact",
     "patientContactsCard",
     "readContacts",
-    "redrawContacts"
+    "redrawContacts",
+    "rereadVisitContacts",
+    "roundContactVisit",
+    "roundLastContact",
+    "visitContactAdder",
+    "visitContactForm",
+    "visitContactPanel",
+    "visitContactPlan",
+    "visitContactRows"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1808,7 +1823,11 @@
      "field",
      "formValues",
      "guardForm",
+     "preserveEditors",
      "staffLabel"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "homecare.js": [
      "HC_ERRORS",
@@ -1820,6 +1839,7 @@
      "hc",
      "hcPost",
      "invalidatePatient",
+     "kindLabel",
      "ledgerIdentity",
      "openPatient",
      "patientRef",
@@ -1827,7 +1847,10 @@
      "recordActions",
      "scopeAllowsPatient",
      "scopedRows",
+     "setScreen",
      "siteDateTime",
+     "visitContactState",
+     "visitWhen",
      "withPhone"
     ]
    },
@@ -2066,6 +2089,9 @@
     "visit_transcript.js": [
      "visitVoice"
     ],
+    "contacts.js": [
+     "visitContactAdder"
+    ],
     "state_actions.js": [
      "canChange"
     ],
@@ -2131,6 +2157,7 @@
     "visitRunButton",
     "visitRunCarryovers",
     "visitRunCompletion",
+    "visitRunContact",
     "visitRunNext"
    ],
    "needs": {
@@ -2173,6 +2200,9 @@
     ],
     "visit_transcript.js": [
      "visitVoiceBorrow"
+    ],
+    "contacts.js": [
+     "visitContactAdder"
     ],
     "state_actions.js": [
      "canChange"
@@ -3245,9 +3275,11 @@
      "hc",
      "hcMain",
      "hcScreen",
+     "kindLabel",
      "markPatient",
      "operatorPrompt",
      "pickList",
+     "plannedVisitKinds",
      "recordActions",
      "setScreen",
      "siteToday"
@@ -3269,6 +3301,7 @@
     "MONTH_FLAGS",
     "OUTPUT_RECIPIENTS",
     "buildCsv",
+    "contactRecordLabel",
     "csvCell",
     "monthLabel",
     "monthReview",
@@ -3803,6 +3836,7 @@
     "visitActionLabel",
     "visitCard",
     "visitChecks",
+    "visitContactSaved",
     "visitIdentity",
     "visitMoveWrap",
     "visitPreview",
@@ -3866,6 +3900,10 @@
     ],
     "absences.js": [
      "ABSENCE_KINDS"
+    ],
+    "contacts.js": [
+     "visitContactAdder",
+     "visitContactPlan"
     ],
     "state_actions.js": [
      "canChange"
@@ -3952,7 +3990,11 @@
      "chatOpenButton"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "contacts.js": [
+     "visitContactPlan"
+    ]
+   }
   },
   {
    "name": "resident_session.js",
@@ -4067,6 +4109,7 @@
     "ROUTE_LOOKUPS",
     "TASK_PRIORITIES",
     "TASK_STATUSES",
+    "VISIT_CONTACT",
     "VISIT_STATUS",
     "WARNING_TEXT",
     "WEEKDAYS",
@@ -4254,6 +4297,7 @@
     "updateAccountMenu",
     "validBoardRow",
     "visitChip",
+    "visitContactState",
     "visitDefault",
     "visitWarning",
     "visitWhen",
