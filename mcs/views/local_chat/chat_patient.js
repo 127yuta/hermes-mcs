@@ -5,9 +5,13 @@ function chatReviewButton(cs) {
   const hasEvents = hc.meta?.modules?.some(({name}) => hc.modules[name]?.reviewEvents);
   const button = el("button", hasEvents ? "処方・経過" : "経過", "chip chip-link chat-review-open",
     {type: "button", "aria-controls": "detail", "aria-expanded": "false"});
+  // The header mounts before the first response identifies all the rooms for this patient.
+  const ready = () => cs.loaded && !cs.stale && cs.generation === state.generation && cs.unit?.includes(cs.project);
+  button.sync = () => {button.disabled = !ready();};
+  button.sync();
   button.onclick = () => {
     if (state.detailPatient?.cs === cs && state.detailOpener === button) return closeDetail();
-    if (!chatColumnShown(cs) || !cs.loaded || cs.stale || !cs.unit?.length || !cs.unit.includes(cs.project)) {
+    if (!chatColumnShown(cs) || !ready()) {
       return showNotice("患者の列を読み直してから開いてください。");
     }
     return openChatReview(cs, button);

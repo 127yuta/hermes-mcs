@@ -283,6 +283,7 @@ function chatDropQueuedRead(cs) {
 function chatSetStale(cs, on) {
   if (on && state.detailPatient?.cs === cs) closeDetail();
   cs.stale = on;
+  cs.headEls?.review?.sync();
   if (!cs.el) return;
   if (on) cs.el.dataset.stale = "true";
   else delete cs.el.dataset.stale;
@@ -1275,6 +1276,7 @@ function chatPreviousWindow(cs) {
 }
 // Status line, the paging button and the new-posts pill reflect the column state.
 function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
+  cs.headEls?.review?.sync();
   const posts = cs.postsEl;
   if (!posts) return;
   const previous = chatPreviousWindow(cs);
@@ -3013,6 +3015,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     fold.onclick = () => chatToggleFeed();
     head.append(chatDeckEntries(), chatDensityControl(cs), fold);
   }
+  const review = !cs.feed && hc.enabled ? chatReviewButton(cs) : null;
   if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link chat-timeline-link", {type: "button"});
     full.title = "患者ごとの画面で投稿・背景・検索を開く";
@@ -3026,7 +3029,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     const entries = chatDeckEntries();
     entries.hidden = true;
     head.append(chatDensityControl(cs));
-    if (hc.enabled) head.append(chatReviewButton(cs), chatPatientInfoButton(cs));
+    if (review) head.append(review, chatPatientInfoButton(cs));
     head.append(full, close, entries, chatArrangeControls(cs));
     chatWireArrangement(section, head, cs);
   }
@@ -3157,7 +3160,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
-  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density};
+  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density, review};
   if (cs.width) chatApplyWidth(cs, cs.width);
   if (render && (cs.items.length || cs.loaded)) renderChatPosts(cs);
   syncChatNewPill(cs);

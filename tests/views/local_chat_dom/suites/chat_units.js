@@ -665,7 +665,10 @@ async function checkChatPatientReview() {
   try {
     a2ForgetUnits();
     home.meta = {...previous, modules: [{name: "pharmacy"}]};
+    let resolveRoom;
+    const firstRoom = new Promise(resolve => {resolveRoom = resolve;});
     await a1Open(async (kind, params) => {
+      if (kind === "chats" && params.project === 101) await firstRoom;
       if (kind === "chats") return params.project === 103 ? a2Column([103], [a2Post(10, 103)]) :
         a2Column([101, 102], [a2Post(9, 101)]);
       if (kind === "hc/patient-workspace") {calls.push({...params}); return answer;}
@@ -681,6 +684,11 @@ async function checkChatPatientReview() {
     sandbox.openLinkedMessage = (project, id, source) => opened.push([project, id, source.patient]);
     column = a1Col("p101");
     const button = column.querySelector(".chat-review-open"), detail = byId("detail-content");
+    assert.equal(button.disabled, true, "wait for the patient's column before offering a review");
+    assert.equal(a1Col("p103").querySelector(".chat-review-open").disabled, false, "other columns stay usable");
+    resolveRoom();
+    await a1Flush();
+    assert.equal(button.disabled, false, "the room is now known");
     assert.equal(calls.length, 0, "no panel reads while opening the deck");
     await button.onclick();
     assert.deepEqual(calls, [{patient: undefined, project: 101, part: "chat"}]);
@@ -781,6 +789,7 @@ async function checkChatPatientReview() {
     const reading = button.onclick();
     await a1Flush();
     a1Run('chatSetStale(chatColumn("p101"), true)');
+    assert.equal(button.disabled, true, "a stale column must wait for a current result");
     finish(data);
     await reading;
     assert.equal(button.getAttribute("aria-expanded"), "false");
