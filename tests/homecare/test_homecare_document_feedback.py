@@ -14,6 +14,7 @@ import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_schema_contract as contract
 import homecare_store
+import homecare_testkit
 from test_homecare_document_pipeline import LETTER, NOTE, REGISTRY, get, new_staff, registry_with, save, world as world
 
 CANDIDATE, HAND_WRITTEN = "SYNTHETICCANDIDATE", "SYNTHETICEDITED"
@@ -250,14 +251,14 @@ def test_values_that_are_not_text_are_compared_too(world):
 
 
 def test_the_ledger_before_this_table_upgrades_or_stays_as_it_was(tmp_path):
-    core, *others = REGISTRY.modules
+    core, pharmacy = REGISTRY.modules[0], homecare_testkit.pharmacy_before_core_coverages(tmp_path)
     entries = homecare_store._compiled_migrations(core.migrations)
     (number,) = [entry[0] for entry in entries if entry[1].endswith("_document_feedback.sql")]
     folder = tmp_path / "before"
     folder.mkdir()
     for _number, name, sql, _digest in entries[:number - 1]:
         (folder / name).write_text(sql, encoding="utf-8")
-    older = [dataclasses.replace(core, migrations=folder), *others]
+    older = [dataclasses.replace(core, migrations=folder), pharmacy]
     path = tmp_path / "homecare.db"
     with contextlib.closing(homecare_store.connect(path, older)) as db:
         before = contract.schema_dump(db)

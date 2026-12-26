@@ -496,7 +496,7 @@ def test_the_audit_kinds_have_names():
 
 
 def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):
-    core, *others = REGISTRY.modules
+    core, pharmacy = REGISTRY.modules[0], kit.pharmacy_before_core_coverages(tmp_path)
     entries = homecare_store._compiled_migrations(core.migrations)
     (number,) = [entry[0] for entry in entries if entry[1].endswith("_contact_logs.sql")]
     folder = tmp_path / "before"
@@ -504,7 +504,7 @@ def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):
     for _number, name, sql, _digest in entries[:number - 1]:
         (folder / name).write_text(sql, encoding="utf-8")
     path = tmp_path / "homecare.db"
-    with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])) as db:
+    with closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])) as db:
         actor, patient = kit.staff_and_patient(db)
     with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
         row = _record(db, actor, patient, None, recipient_kind="patient", recipient_id=patient)

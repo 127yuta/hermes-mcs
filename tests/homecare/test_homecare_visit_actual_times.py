@@ -15,7 +15,7 @@ import homecare_records as records
 import homecare_store
 import homecare_visit_batches as visit_batches
 import homecare_visits as visits
-from homecare_testkit import old_row
+from homecare_testkit import old_row, pharmacy_before_core_coverages
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 KIND = "pharmacy.home_visit"
@@ -64,7 +64,7 @@ def _schema_besides_visits(connection):
 # migration: 追加だけ。既存の行は変わらず、3欄は NULL で読める。
 
 def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_path):
-    core, *others = REGISTRY.modules
+    core, pharmacy = REGISTRY.modules[0], pharmacy_before_core_coverages(tmp_path)
     entries = homecare_store._compiled_migrations(core.migrations)
     (number,) = [entry[0] for entry in entries if entry[1] == MIGRATION]
     assert number == 49
@@ -73,7 +73,7 @@ def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_
     for _number, name, sql, _digest in entries[:number - 1]:
         (folder / name).write_text(sql)
     path = tmp_path / "homecare.db"
-    old = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])
+    old = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])
     columns = [row["name"] for row in old.execute("PRAGMA table_info(visits)")]
     assert not set(ACTUAL) & set(columns)
     actor, patient = _staff(old), old_row(old, "patients", name="合成 花子", phone="000")
@@ -89,7 +89,7 @@ def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_
     # Compare only the schema change under test. Later migrations add their own tables.
     _, name, sql, _ = entries[number - 1]
     (folder / name).write_text(sql)
-    migrated = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])
+    migrated = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])
     try:
         assert [tuple(row) for row in migrated.execute(
             f"SELECT {','.join(columns)} FROM visits ORDER BY visit_id")] == before

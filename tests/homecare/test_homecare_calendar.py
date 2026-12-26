@@ -11,6 +11,7 @@ import homecare_catalog
 import homecare_history
 import homecare_records as records
 import homecare_store
+import homecare_testkit
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 # 2026-12-31 は木曜日。12/29〜1/3 を年末年始の休み、1/11 を祝日、1/16（土）を臨時営業とする。
@@ -204,7 +205,7 @@ def test_the_read_needs_a_four_digit_year(db, year):
 
 
 def test_a_ledger_before_the_calendar_upgrades_with_its_rows(tmp_path):
-    core, *others = REGISTRY.modules
+    core, pharmacy = REGISTRY.modules[0], homecare_testkit.pharmacy_before_core_coverages(tmp_path)
     entries = homecare_store._compiled_migrations(core.migrations)
     (number,) = [entry[0] for entry in entries if entry[1].endswith("_office_calendar.sql")]
     folder = tmp_path / "before"
@@ -212,7 +213,7 @@ def test_a_ledger_before_the_calendar_upgrades_with_its_rows(tmp_path):
     for _number, name, sql, _digest in entries[:number - 1]:
         (folder / name).write_text(sql, encoding="utf-8")
     path = tmp_path / "homecare.db"
-    with contextlib.closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])) as db:
+    with contextlib.closing(homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), pharmacy])) as db:
         admin = records.create(db, "staff", {"name": "合成 管理者"}, actor=None, registry=REGISTRY)["staff_id"]
     with contextlib.closing(homecare_store.connect(path, REGISTRY.modules)) as db:
         assert _page(db, 2027)["entries"] == []

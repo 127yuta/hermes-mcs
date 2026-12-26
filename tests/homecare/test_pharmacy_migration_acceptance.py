@@ -17,6 +17,7 @@ import homecare_modules
 import homecare_records
 import homecare_schema_contract as contract
 import homecare_store
+import homecare_testkit as kit
 import pharmacy_copy as copying
 import pharmacy_module
 import pharmacy_previsit as previsit
@@ -138,24 +139,10 @@ COVERAGE_COLUMNS = ("coverage_id,patient_id,kind,care_level,started_on,ended_on,
 LEGACY = "pharmacy_patient_coverages"
 
 
-def _through(module, stem, folder, *, before, extra=""):
-    """``stem`` の移行まで（before なら直前まで）を持つ版のモジュール。extra は最後の移行に足す文。"""
-    names = [name for _number, name, _sql, _digest in homecare_store._compiled_migrations(module.migrations)]
-    last = [name.split("_", 1)[1] for name in names].index(stem + ".sql") + (0 if before else 1)
-    folder.mkdir()
-    for name in names[:last]:
-        shutil.copy(module.migrations / name, folder / name)
-    if extra:
-        with (folder / names[last - 1]).open("a", encoding="utf-8") as stream:
-            stream.write(extra)
-    return dataclasses.replace(module, migrations=folder)
-
-
 def before_the_move(tmp_path):
     """保険の別が薬局の表だけにある版のモジュールの組。"""
-    core, pharmacy = REGISTRY.modules
-    return [_through(core, "patient_coverages", tmp_path / "core-before", before=True),
-            _through(pharmacy, "coverages_to_core", tmp_path / "pharmacy-before", before=True)]
+    return [kit.through(REGISTRY.modules[0], "patient_coverages", tmp_path / "core-before", before=True),
+            kit.pharmacy_before_core_coverages(tmp_path)]
 
 
 def seed_coverages(path, modules):
@@ -242,8 +229,9 @@ def test_a_failure_in_the_move_restores_the_core_and_the_pharmacy(tmp_path):
     with closing(homecare_store.connect_readonly(path)) as db:
         before = contract.schema_dump(db), _rows(db, "schema_migrations")
     core, pharmacy = REGISTRY.modules
-    broken = _through(pharmacy, "coverages_to_core", tmp_path / "broken", before=False,
-                      extra="INSERT INTO patient_coverages SELECT * FROM pharmacy_patient_coverages;\n")
+    broken = kit.through(pharmacy, "coverages_to_core", tmp_path / "broken")
+    with max(broken.migrations.iterdir()).open("a", encoding="utf-8") as stream:
+        stream.write("INSERT INTO patient_coverages SELECT * FROM pharmacy_patient_coverages;\n")
     with pytest.raises(sqlite3.IntegrityError):
         homecare_store.connect(path, [core, broken])
     with closing(homecare_store.connect_readonly(path)) as db:

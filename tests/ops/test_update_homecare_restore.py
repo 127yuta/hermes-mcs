@@ -59,16 +59,21 @@ def _restore_inputs(tmp_path_factory):
     for module in NEW:
         shutil.copytree(module.migrations, repo / "mcs/homecare" / module.name / "migrations")
     core = repo / "mcs/homecare/core/migrations"
-    added = max(core.iterdir())
-    body = added.read_bytes()
-    added.unlink()
+    # The pharmacy's copy of the coverages needs the core's table, so it arrives with the later revision too (#1186).
+    pharmacy = repo / "mcs/homecare/pharmacy/migrations"
+    (moved,) = pharmacy.glob("*_coverages_to_core.sql")
+    added = {path: path.read_bytes() for path in (max(core.iterdir()), *pharmacy.iterdir())
+             if path.parent == core or path.name >= moved.name}
+    for path in added:
+        path.unlink()
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "before")
     prev = _git(repo, "rev-parse", "HEAD").stdout.strip()
     ledger = root / "previous.db"
-    homecare_store.connect(ledger, [replace(module, migrations=core) if module.name == "core" else module
+    homecare_store.connect(ledger, [replace(module, migrations={"core": core, "pharmacy": pharmacy}[module.name])
                                     for module in NEW]).close()
-    added.write_bytes(body)
+    for path, body in added.items():
+        path.write_bytes(body)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "after")
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()

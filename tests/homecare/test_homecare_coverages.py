@@ -7,6 +7,7 @@ import homecare_api
 import homecare_coverages as coverages
 import homecare_history
 import homecare_modules
+import homecare_records
 import homecare_store
 import homecare_testkit as kit
 import pharmacy_coverages
@@ -80,8 +81,8 @@ def test_the_pharmacy_and_the_core_share_the_periods_and_keep_their_own_audit_ki
 
 def test_the_day_of_many_patients_matches_each_patients_day(db):
     actor, first = kit.staff_and_patient(db)
-    others = [homecare_api.write(db, "patient.create", {"actor": actor, "values": {"name": f"合成 {n}", "phone": "0"}},
-                                 registry=REGISTRY, allowed=None)["record"]["patient_id"] for n in range(2)]
+    others = [homecare_records.create(db, "patient", {"name": f"合成 {n}", "phone": "0"}, actor=actor,
+                                      registry=REGISTRY)["patient_id"] for n in range(2)]
     patients = [first, *others]
     pharmacy_coverages.create(db, _values(first, ended_on="2026-01-31"), actor=actor)
     pharmacy_coverages.create(db, _values(first, started_on="2026-02-01", care_level="要介護2"), actor=actor)

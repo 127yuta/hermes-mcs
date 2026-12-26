@@ -51,6 +51,21 @@ def connect(path):
     return homecare_store.connect(path, REGISTRY.modules)
 
 
+def through(module, stem, folder, *, before=False):
+    """``module`` with its migrations up to ``stem`` (or up to the one before it), copied into ``folder``."""
+    entries = homecare_store._compiled_migrations(module.migrations)
+    last = [name.split("_", 1)[1] for _number, name, _sql, _digest in entries].index(stem + ".sql") + (not before)
+    folder.mkdir()
+    for _number, name, sql, _digest in entries[:last]:
+        (folder / name).write_text(sql, encoding="utf-8")
+    return replace(module, migrations=folder)
+
+
+def pharmacy_before_core_coverages(folder):
+    """The pharmacy as an older core runs with it: ``coverages_to_core`` writes the core's patient_coverages (#1186)."""
+    return through(REGISTRY.modules[1], "coverages_to_core", folder / "pharmacy-before-coverages", before=True)
+
+
 def first_staff(db, **values):
     return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"], **values},
                           actor=None, registry=REGISTRY)
