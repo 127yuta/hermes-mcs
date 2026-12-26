@@ -206,11 +206,11 @@ prereq_hermes_integration() {
 # --- job bodies: ci.yml run lines, verbatim except where noted ---
 prereq_publication_request() { command -v python3 >/dev/null 2>&1 || { reason="python3 が未導入"; return 1; }; }
 job_publication_request() {
-    # ci.ymlではtag push時のみ動くhint生成。localでは合成envで同じscriptを実行する。
+    # ci.ymlではtag push時のみ動くhint生成。localでは合成envで実行し、証跡をcheckout外に残す。
     REPOSITORY_ID=1 REF_NAME=v0.0.0-local \
     SHA=0000000000000000000000000000000000000000 \
     HEAD_COMMIT_ID='' RUN_ID=1 RUN_ATTEMPT=1 \
-        python3 scripts/development/publication_request.py
+        python3 scripts/development/publication_request.py "$out/publication-request.json"
 }
 job_scope() {
     # ci.yml classifies pull requests with ci/ci_scope.py; a local run is full
