@@ -1,6 +1,7 @@
 """Exercise the care-board CI decision with synthetic cumulative path lists, without invoking git."""
 import importlib.util
 from pathlib import Path
+import re
 import unittest
 
 
@@ -35,6 +36,18 @@ class CareBoardSelectionTest(unittest.TestCase):
                          "docs/guides/EASY_SETUP.md", "docs/guides/INSTALLATION.md", "docs/guides/AGENT_START.md",
                          "docs/guides/LOCAL_AGENT_INSTALL.md", "docs/guides/LOCAL_CHAT.md",
                          "docs/guides/SETUP_AGENT.md", "docs/guides/UPGRADE_AGENT.md")
+
+    def test_manual_build_and_install_checks_keep_their_markdown_inputs_in_scope(self):
+        # The build and the install checks use literal paths relative to the repository.
+        # Chapters are covered as a directory, even before a new chapter is referenced.
+        manual = SCRIPT.parent.parent / "manual_site"
+        references = set()
+        for script in ("build.mjs", "intake.test.mjs"):
+            source = (manual / script).read_text(encoding="utf-8")
+            references.update(re.findall(r"""["'`]((?:[\w.-]+/)*[\w.-]+\.md)["'`]""", source))
+        self.assertEqual(selection._MANUAL_INPUTS, {
+            path for path in references if not path.startswith("docs/guides/manual/")})
+        self.check_paths("smoke", *sorted(references))
 
     def test_normal_ui_and_production_inputs_need_only_the_small_map(self):
         self.check_paths("smoke", "mcs/views/local_chat/index.html", "mcs/views/local_chat/enroll.html",
