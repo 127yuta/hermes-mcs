@@ -1,0 +1,22 @@
+{
+  "category": "added",
+  "title": "外から受け取った文書の台帳を、職種モジュールが使えるように追加",
+  "summary": "職種モジュールが文書の種類を宣言すると、患者の画面に「受け取った文書」の欄が出て、いつ、どこから、どの版を受け取ったかと有効期間を記録できます。有効期間が終わった文書と終わりが近い文書は、お知らせと患者一覧に出ます。いまの薬局モジュールは種類を宣言していないため、画面・お知らせ・患者一覧は変わりません。",
+  "upgrade": "追加操作は不要です。更新後の最初の起動で、在宅の台帳に表が1つ増えます。",
+  "details": [
+    "記録は追記だけで残します。新しい版を記録しても前の版は一覧に残り、誤りは打ち消しの記録で取り消します。打ち消すと前の版が今の版に戻り、期限のお知らせも戻ります。",
+    "相手の名称は受け取ったときのものを残します。あとから事業所の名称を変えても変わりません。",
+    "起動の範囲外の患者の記録は、読取りも追加も打ち消しもできません。メモは監査ログに写しません。",
+    "残すのは写しの記録だけです。正本の作成や外部への送信はしません。",
+    "増えた表（received_documents）はバックアップの件数の照合に含めます。"
+  ],
+  "refs": [
+    "#1181",
+    "mcs/homecare/core/homecare_received_documents.py",
+    "mcs/homecare/core/homecare_received_routes.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_notices.py",
+    "mcs/homecare/core/homecare_outlook.py",
+    "mcs/views/local_chat/received_documents.js"
+  ]
+}

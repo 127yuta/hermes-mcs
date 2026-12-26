@@ -1,7 +1,7 @@
 "use strict";
 // Patient sheet, status and activity counts.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, nodes, document, sandbox, content, button, tick, settle, reply} = require("../runtime");
+const {Element, nodes, document, sandbox, content, find, button, tick, settle, reply} = require("../runtime");
 const {collected} = require("../registry");
 
 async function checkMonthlyErrandCount() {
@@ -134,6 +134,74 @@ async function checkPatientWorkflows() {
   } finally {
     Object.assign(hc, {patient: before.patient, actor: before.actor, scope: before.scope, meta: before.meta, staff: before.staff, readOnly: before.readOnly});
     Object.assign(sandbox, {patientApi: before.patientApi, hcPost: before.hcPost, ResizeObserver: before.ResizeObserver});
+    Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
+  }
+}
+
+// The copies received for one patient: the version in force leads, older ones stay, and a new version follows the shown one.
+async function checkReceivedDocuments() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), view = document.getElementById("panel-view");
+  const before = {patient: hc.patient, actor: hc.actor}, saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver};
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const base = {patient_id: 3, kind: "care.plan_copy", label: "合成の計画の写し", received_on: "2026-06-01", organization_id: 5,
+    issued_on: null, valid_from: null, valid_until: null, supersedes: null, note: "", staff_name: "合成 甲", created_at: 1797000000,
+    reversed_at: null, reversed_by: null, enabled: true, standing: "", file: null};
+  const first = {...base, receipt_id: 1, organization_name: "旧名の合成事業所", document_version: "第1版", state: "superseded"};
+  const second = {...base, receipt_id: 2, organization_name: "合成事業所", document_version: "第2版", state: "current", supersedes: 1,
+    valid_until: "2026-06-24", standing: "soon"};
+  const page = {items: [second, first], kinds: {"care.plan_copy": "合成の計画の写し"}, files: [],
+    organizations: [{organization_id: 5, name: "合成事業所"}]};
+  const show = async answer => {
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/received-documents"); assert.equal(params.patient, 3); return answer();
+    };
+    const box = sandbox.receivedDocumentsSection({patient_id: 3, name: "合成 花子"}, () => true);
+    view.replaceChildren(box);
+    await settle();
+    return box;
+  };
+  try {
+    Object.assign(hc, {patient: 3, actor: 1});
+    const box = await show(() => page);
+    const past = find(box, node => node.className === "clinical-history");
+    assert.match(content(past), /前の版・打ち消した記録（1件）[^]*第1版[^]*前の版[^]*旧名の合成事業所/);
+    assert.doesNotMatch(content(past), /第2版/);
+    assert.match(content(box), /第2版[^]*期限が近い/);
+    assert.equal(button(past, "この記録を打ち消す"), null, "a version that was followed offers no change");
+
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    const posts = [];
+    sandbox.hcPost = async (op, data) => {posts.push([op, data]); throw Error("合成の保存失敗");};
+    button(box, "この記録を打ち消す").onclick();
+    await settle();
+    const review = document.body.querySelector(".action-review");
+    assert.match(content(review), /元の記録は残ります。前の版が今の版に戻ります。/);
+    assert.equal(posts.length, 0, "nothing is saved before the confirmation");
+    review.querySelector("form").onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(JSON.stringify(posts), JSON.stringify([["received-document.reverse", {id: 2}]]));
+
+    button(box, "新しい版を受け取った").onclick();
+    await settle();
+    const form = find(box, node => node.tagName === "form");
+    assert.equal(form.querySelector('[name="kind"]'), null, "a new version keeps the kind of the one it follows");
+    assert.equal(String(form.querySelector('[name="organization_id"]').value), "5");
+    assert.match(content(form), /第2版[^]*の次の版です/);
+
+    const off = await show(() => ({...page, items: [{...second, enabled: false, standing: ""}], kinds: {}}));
+    assert.equal(button(off, "この記録を打ち消す"), null);
+    assert.equal(button(off, "新しい版を受け取った"), null);
+    assert.equal(button(off, "＋ 受け取りを記録").hidden, true, "a disabled module offers no new record");
+    assert.match(content(await show(() => ({...page, items: []}))), /記録はありません。/);
+    const failed = content(await show(() => {throw Error("合成の失敗");}));
+    assert.match(failed, /受け取った文書を読み込めませんでした。/);
+    assert.doesNotMatch(failed, /記録はありません/, "a failed read is not shown as no record");
+  } finally {
+    view.replaceChildren();
+    Object.assign(hc, before);
+    Object.assign(sandbox, saved);
     Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
   }
 }
@@ -461,6 +529,7 @@ module.exports = [
   collected("errands beside the month counts", checkMonthlyErrandCount),
   collected("records past their keeping period", checkRecordRetention),
   collected("workflows of one patient", checkPatientWorkflows),
+  collected("documents received for one patient", checkReceivedDocuments),
   collected("pipeline carried on adoption", checkPipelineCarried),
   collected("pipeline band actions", checkPipelineBandActions),
   collected("sheet re-read keeps content", checkSheetRereadKeepsContent),
