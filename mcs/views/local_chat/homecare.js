@@ -192,9 +192,13 @@ function visitContactState(visit) {
   if (visit.status !== "planned") return null;
   const marked = visit.start_time && (visit.time_confirmed === 1 || visit.time_confirmed === true);
   const state = visit.kind?.includes(".task.") ? "" : visit.contact?.state;
-  // A place that reads no contacts, and a kind that needs none, still shows the staff's own mark.
-  if (!Object.hasOwn(VISIT_CONTACT, state || "") || state === "not_required" && marked) return marked ? ["時刻連絡済み", "info"] : null;
-  return state === "confirmed" && !visit.contact.recorded ? ["連絡済み（記録なし）", "info"] : VISIT_CONTACT[state];
+  // An errand, and a kind that needs no contact, still shows the staff's own mark, in the same words as any other visit.
+  const known = Object.hasOwn(VISIT_CONTACT, state || "");
+  if (!known && !marked) return null;
+  // A round's member from another day comes without its contacts: only the mark is known, not that nothing was recorded.
+  if (marked && !visit.contact) return ["時刻連絡済み", "info"];
+  const shown = !known || state === "not_required" && marked ? "confirmed" : state;
+  return shown === "confirmed" && !visit.contact?.recorded ? ["連絡済み（記録なし）", "info"] : VISIT_CONTACT[shown];
 }
 const confirmedTimeLabel = visit => visitContactState(visit)?.[0] || "";
 function appendConfirmedTime(container, visit) {

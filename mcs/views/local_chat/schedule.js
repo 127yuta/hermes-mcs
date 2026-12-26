@@ -1094,10 +1094,14 @@ function visitChecks({warnings, same_day: others, absence_kind: absence, preview
   return controls;
 }
 
+// The staff's own mark as the write leaves it. The state of the contact is worked out again after the save.
+function visitTimeReview(visit, values) {
+  if (!visit?.time_confirmed && !values.time_confirmed) return [];
+  return [["時刻の連絡", (values.time_confirmed ?? visit.time_confirmed) ? "連絡済み・時刻を固定" : "連絡済みの印を外します"]];
+}
 function visitReview(visit, values, plan) {
-  const fields = [["患者", visitIdentity(visit)], ["変更前", moveSummary(visit)], ["変更後", moveSummary(values)]];
-  if (visit.time_confirmed || values.time_confirmed) fields.push(["時刻の連絡",
-    (values.time_confirmed ?? visit.time_confirmed) ? "連絡済み・時刻を固定" : "連絡済みの印を外します"]);
+  const fields = [["患者", visitIdentity(visit)], ["変更前", moveSummary(visit)], ["変更後", moveSummary(values)],
+    ...visitTimeReview(visit, values)];
   return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id && !sameMove(visit, values)), accept: "変更を保存"});
 }
 
@@ -1206,6 +1210,14 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
 function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const link = visitCard(visit);
   const wrap = el("div", null, "visit-wrap", link);
+  // The visit was recorded as done while its editor stays open. The card and its links stay mounted, and so do drafts nearby.
+  const recorded = record => {
+    const card = visitCard(Object.assign(visit, record));
+    link.className = card.className;
+    delete link.dataset.visitId;
+    link.replaceChildren(...card.children);
+    wrap.querySelector(".visit-move-toggle")?.remove();
+  };
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
   const movable = allowMove && visit.status === "planned" && !hc.readOnly;
@@ -1220,7 +1232,7 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   // The same row stays in place when only its recorded progress changed.
   const date = visit.visit_date;
   appendVisitShortcuts(wrap, visit, link, visitRunButton(visit, unchanged => !unchanged ? reload() :
-    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, source: "progress", visit: dayVisitRef(visit)}})));
+    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, source: "progress", visit: dayVisitRef(visit)}}), null, recorded));
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.

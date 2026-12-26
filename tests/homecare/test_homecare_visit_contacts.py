@@ -121,6 +121,20 @@ def test_the_state_follows_the_contacts_and_then_the_moved_plan(world):
     assert _read(db, "contact-followups")["items"] == []
 
 
+def test_the_patient_sheet_names_the_same_state_as_the_day_and_the_board(world):
+    db, actor, patient, _ = world
+    visit = _visit(db, actor, patient)
+    for step in (None, ("absent", ""), ("reached", "confirmed")):
+        if step:
+            _contact(db, actor, visit, *step)
+        listed = homecare_api.sheet(db, patient, registry=REGISTRY, today=TODAY)["next_visits"]
+        rows = [listed[0], _read(db, "visits", patient=str(patient))["items"][0]]
+        rows += [_read(db, "schedule", date=TOMORROW, **view)["visits"][0] for view in ({}, {"view": "board"})]
+        assert [row["visit_id"] for row in rows] == [visit["visit_id"]] * 4
+        assert len({json.dumps(row["contact"], sort_keys=True) for row in rows}) == 1
+    assert listed[0]["contact"]["state"] == "confirmed" and listed[0]["contact"]["recorded"]
+
+
 def test_another_member_of_staff_also_needs_a_new_contact(world):
     db, actor, patient, _ = world
     visit = _visit(db, actor, patient)

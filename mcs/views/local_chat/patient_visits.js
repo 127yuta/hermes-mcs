@@ -105,8 +105,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
 
 function visitDescription(visit) {
   const duration = visit.planned_minutes ? `所要${visit.planned_minutes}分` : "所要時間未指定";
-  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), companionText(visit), duration,
-    visit.time_confirmed ? "時刻連絡済み" : ""].filter(Boolean).join("　");
+  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), companionText(visit), duration].filter(Boolean).join("　");
 }
 
 async function reviewPatientVisit(patient, values, record, form, reviewed = {}, tasks = null) {
@@ -143,7 +142,7 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
       fields.push(["変更前の実際の時刻", visitActualText(record) || "未入力"]);
     }
   }
-  fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
+  fields.push([record ? "変更後" : "登録内容", visitDescription(values)], ...visitTimeReview(record, values));
   fields.push(["目的", visitPurposeText(values)]);
   if (values.cause) fields.push(["きっかけ", [hc.meta.visit_causes[values.cause], visitCauseLabel(values.cause_ref)].filter(Boolean).join("　")]);
   if (hc.meta.urgent_kinds?.includes(values.kind)) fields.push(["要請", visitRequestText(values)]);
@@ -553,25 +552,31 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const columns = ["訪問日", "種類・状態・職員", "目的", "結果", "次回", ...showMarks ? ["印"] : []];
   const {table, body} = rowTable(columns);
   table.classList.add("visit-records");
-  let landing = null;
+  let landing = null, nextLine = nextVisitLine(data, patient.status);
   const summaries = new Map();
   const carryoverChanged = item => summaries.get(item.from_visit_id)?.(item);
   const visitRow = visit => {
     const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
-    const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
-    const actual = visitActualText(visit);
-    if (actual) key.append(el("small", actual, "visit-actual-time"));
-    appendConfirmedTime(key, visit);
-    if (visit.round_id) key.append(chip("施設巡回"));
-    if (visit.series_id) key.append(chip("繰り返し"));
-    const marks = visitWork()?.marks(visit);
-    if (marks) key.append(marks);
+    const key = el("span", null, "memo-key"), details = el("div");
+    // What the row shows. A visit recorded as done from its editor changes only this: the edit form keeps the version it was read with.
+    let shown = visit;
+    const outcome = () => shown.status === "done" ? shown.outcome || "結果は未記入" : "";
+    const fill = () => {
+      const actual = visitActualText(shown), companions = companionText(shown), marks = visitWork()?.marks(shown);
+      key.replaceChildren(el("span", visitWhen(shown)), memo);
+      if (actual) key.append(el("small", actual, "visit-actual-time"));
+      appendConfirmedTime(key, shown);
+      if (shown.round_id) key.append(chip("施設巡回"));
+      if (shown.series_id) key.append(chip("繰り返し"));
+      if (marks) key.append(marks);
+      details.replaceChildren(el("div", kindLabel(shown.kind)), visitChip(shown), el("div", staffLabel(shown.staff_id)));
+      if (companions) details.append(el("div", companions));
+    };
+    fill();
     const changed = dirty => {
       memo.textContent = dirty ? "メモ未保存" : visit.memo?.latest ? "メモあり" : "";
       memo.classList.toggle("memo-dirty", dirty);
     };
-    const details = el("div", null, "", el("div", kindLabel(visit.kind)), visitChip(visit), el("div", staffLabel(visit.staff_id)));
-    if (companionText(visit)) details.append(el("div", companionText(visit)));
     const purpose = el("div", visitPurposeText(visit));
     if (hc.meta.urgent_kinds?.includes(visit.kind)) {
       purpose.append(el("small", visitRequestText(visit), "hc-quiet"));
@@ -586,8 +591,20 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       if (item.state !== "open") actions.get(item.carryover_id)?.remove();
       next.textContent = carryoverSummary(visit);
     });
-    const done = visit.status === "done";
-    const cells = [key, details, purpose, done ? visit.outcome || "結果は未記入" : "", next];
+    // The next visit and the marks are the server's to say. Only these are read again, so the open editor stays.
+    const readAfterDone = async row => {
+      const day = await page(api, {patient: patientId, on: visit.visit_date}).catch(() => null);
+      if (!current()) return;
+      const line = nextVisitLine(day || {}, patient.status);
+      nextLine.after(line);
+      nextLine.remove();
+      nextLine = line;
+      if (showMarks && needsMarks(shown)) {
+        row.children[5].replaceChildren(visitHistoryMarks(day?.items?.find(item => item.visit_id === visit.visit_id)?.marks));
+        row.children[5].classList.remove("hc-none");
+      }
+    };
+    const cells = [key, details, purpose, outcome(), next];
     if (showMarks) cells.push(needsMarks(visit) ? visitHistoryMarks(visit.marks) : "");
     const pair = expandRow(cells,
       () => {
@@ -625,7 +642,13 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         }
         const contact = visitContactAdder({visit: {...visit, patient_name: patient.name}}, {current, saved: () => reload()});
         if (contact) editor.prepend(contact.button, contact.area);
-        const run = visitRunButton(visit, () => reload(), patient);
+        const run = visitRunButton(visit, () => reload(), patient, record => {
+          shown = {...visit, ...record};
+          fill();
+          row.children[3].textContent = outcome();
+          row.children[3].classList.remove("hc-none");
+          return readAfterDone(row);
+        });
         if (run) editor.prepend(run);
         const visitFlow = visitWork()?.visitFlow;
         if (visitFlow) {
@@ -639,9 +662,10 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         }
         return editor;
       }, columns.length);
+    const row = pair.firstChild;
     if (target && !landing && visit.visit_id === target.visit && visit.patient_id === patientId && visit.visit_date === date &&
         (target.created == null || target.created === visit.created_at)) {
-      landing = {visit, open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
+      landing = {visit, open: pair.open, toggle: row?.querySelector(".hc-toggle")};
     }
     return pair;
   };
@@ -657,7 +681,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     if (missing) heading.textContent += "　印が欠けている訪問だけ";
     tools.append(toggle);
   }
-  box.replaceChildren(nextVisitLine(data, patient.status), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
+  box.replaceChildren(nextLine, visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
     historyPages(body, data, visitRow, offset => page(api, {...params, offset}), "以前の訪問を表示", current, reload));
   if (target) {
     const openVisit = () => {

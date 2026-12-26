@@ -1294,6 +1294,14 @@ async function checkAdminUx() {
       staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 45, week_target: 40}],
                    over_weekly_guide: [{staff_id: 1, name: "合成 薬剤師", week_count: 41}]}}));
     const button = label => cards.querySelectorAll("button").find(node => (node["aria-label"] || node.textContent).startsWith(label));
+    const counted = /「今日」の「連絡が未確定の訪問」に出る分も含みます/, meta = run("hc").meta, enabled = run("hc").enabled;
+    try {
+      const shown = (purposes, open) => {
+        Object.assign(run("hc"), {enabled: true, meta: {...meta, contact_purposes: purposes}});
+        return counted.test(content(run("el")("div", null, "", ...run("overviewCards")({notices: {open}}))));
+      };
+      assert.deepEqual([shown({}, 4), shown({}, 0), shown(undefined, 4)], [true, false, false]);
+    } finally {Object.assign(run("hc"), {meta, enabled});}
     // A patient count opens the list of the same patients, each opening that patient's page.
     const listOf = summary => cards.querySelectorAll("details").find(node => node.querySelector("summary").textContent === summary);
     button("次の訪問予定がない患者の一覧").onclick();

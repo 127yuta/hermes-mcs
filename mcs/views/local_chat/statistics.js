@@ -151,9 +151,12 @@ function overviewCards(data) {
   const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today", {focusNotices: true}))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
   if (notices.unavailable) count.push(["取得できなかったモジュール", observedCount(notices.unavailable)]);
+  // 「今日」 names a visit in its list of open contacts only there, so its own count of notices can be smaller.
+  const contacts = notices.open > 0 && contactsEnabled() ?
+    [el("p", "「未確認」には、「今日」の「連絡が未確定の訪問」に出る分も含みます。", "hc-quiet")] : [];
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
-      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
+      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count), ...contacts]), staffOverview(data.staff_load || {}, data.date),
     collabOverview(data.collaboration)];
 }
 
