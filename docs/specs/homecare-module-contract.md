@@ -46,6 +46,7 @@
 | `transitions` | 記録の状態と、状態ごとに変えてよい先の表。符号は `<module>.<record>`。形の検査と判定は `homecare_states`、表そのものは各モジュールが持つ（「記録の状態」を参照） |
 | `code_labels` | 記録に保存する符号の表示名。符号は `<module>.<record>.<column>` で、値は保存する符号 → 表示名。訪問の状態（`core.visit.status`）と処方の取消しの理由（`pharmacy.prescription.void_kind`）を宣言している |
 | `record_retention` | 記録の種類ごとの保存期間（`RecordRetention`）。符号は `<module>.<record>` で、表示名・期間の設定・完結の日の読取りを持つ（「記録の保存期間」を参照） |
+| `workflows` | 利用者ごとの工程（`Workflow`）。符号は `<module>.<workflow>`（全体で32文字まで）で、状態と表示名・遷移表・最初の状態・期限・必要な資格を持つ（「利用者ごとの工程」を参照） |
 | `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
 | `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
@@ -80,6 +81,7 @@
 
 - 期限を営業日で数えるときは、core の `homecare_calendar` を使う。職種モジュールは休業日・祝日の表も営業日の計算も持たない。
 - `load(db, start, end)` で暦を読み、`business_days_before(day, n, calendar)`（n 営業日前）か `next_business_day(day, calendar)`（次の営業日）に渡す。どちらも `day` 自身は数えない。読んだ期間の外へ出る計算は `ValueError` になるので、期間は連休の分も含めて広めに取る。
+- 期限の日が休みのときに前か後の営業日へ移すには、`on_business_day(day, "before" か "after", calendar)` を使う。`day` が営業日ならそのまま返す。
 - 土日は休みとする。登録した休業日（`closed`）と祝日（`holiday`）を休みに加え、臨時営業（`open`）の日は土日でも営業日とする。
 - 戻り値の `unconfirmed` が真なら、登録を確認済みにしていない年の日を数えている。その年は土日と登録済みの日だけで計算するので、呼出し側は祝日がないと断定しない。
 - 暦は管理者が「事業所」の「設定」で登録する。外部からは取得しない。経路は `office-calendar`（読取り）と `office-calendar.save`・`office-calendar.remove`・`office-calendar.confirm-year`（書込み）である。
@@ -115,6 +117,21 @@
 - 完結の日がない記録には期限を推測せず、画面に「完結の日が登録されていません」と出す。
 - 読取りは `record-retention`（`patient` が必須、`subject` は `patient`）で、core は求めた患者以外の行を捨てる。無効にしたモジュールの記録も表示名つきで返す。
 - 宣言したモジュールがなければ `meta` に `record_retention` は出ず、画面は読取りも行わない。薬局は宣言していない。
+
+## 利用者ごとの工程
+
+「計画がどこまで進んだか」のような、患者1人ごとの工程の状態と期限を持つ仕組みである。状態の名前・遷移・期限はモジュールが宣言し、保存・検査・期限の警告は core の `homecare_workflows` が行う。
+
+- `Workflow` の `states` は符号から表示名への対応、`transitions` は状態ごとの変えてよい先（「記録の状態」と同じ形）である。変えてよい先のない状態に着くと、その回は終わる。終わったあとは次の回を始められる。
+- `period` は `once`（既定）か `month` とする。`month` の工程は毎月1回あるものとして扱い、当月の記録が見つからない患者を知らせる。先の月は始められない。
+- `due` は状態から `DueRule` への対応である。`days`（その状態になった日からの暦日数）か、`month_day` と `months_after`（対象の月から数えた月の日。31は月末。`month` の工程だけ）で書く。期限が休業日に当たるときの扱いは `closed` に `keep`・`before`・`after` で書く。
+- 期限の日は、その状態になったときに決めて保存する。あとから暦を変えても動かさない。
+- `warn_days` は、期限の何営業日前から「期限が近い」とするかである。営業日は `homecare_calendar` で数え、確認済みにしていない年が入るときは画面と文に示す。
+- `requires` は状態から資格への対応である。書いた状態へ変えるには、職員認証でのログインと、いずれかの資格が要る。
+- 宣言にない遷移は `invalid_fields`、画面を開いたあとに別の人が変えていたときは `version_conflict` で拒む。変更の履歴は追記だけで残す。理由・メモは履歴にだけ残し、監査ログには写さない。
+- 経路は `patient-workflows`（読取り。`patient` が必須）と `workflow.start`・`workflow.advance`（書込み）である。無効にしたモジュールの工程は、記録があれば読めるが、変更は `module_disabled` で拒む。
+- お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。職種モジュールが2つ以上あるとき、当月の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
+- 宣言したモジュールがなければ `meta` に `workflows` は出ず、画面・お知らせ・予定チェックは変わらない。薬局は宣言しておらず、訪問の進行（`pharmacy.episode`）も工程へ移していない。
 
 ## 記録の状態
 
