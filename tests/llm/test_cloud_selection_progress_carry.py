@@ -10,7 +10,7 @@ import extract_llm_runner
 import extract_llm_selection
 import extract_llm_source_contract
 import extract_llm_store
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import sqlite3
 import time
@@ -23,7 +23,10 @@ import cloud_inference
 from anthropic_client import AnthropicClient
 from test_anthropic_runtime import _assert_legacy_retained as _assert_legacy_retained, _current_artifacts as _current_artifacts, old as old, routed as routed
 from test_cloud_response_recovery import legacy_cloud_routes as legacy_cloud_routes
-from cloud_selection_progress_testkit import _REAL_BLOCK as _REAL_BLOCK, _REAL_RESERVER as _REAL_RESERVER, _REAL_RESULT as _REAL_RESULT, _claim_count as _claim_count, _make_paid_carry as _make_paid_carry, blocked_prefix as blocked_prefix, cloud_candidates as cloud_candidates
+from cloud_selection_progress_testkit import (
+    _REAL_BLOCK, _REAL_RESERVER, _REAL_RESULT, _claim_count, _cloud_pass, _make_paid_carry,
+    blocked_prefix as blocked_prefix, cloud_candidates as cloud_candidates,
+)
 
 
 def test_empty_carry_still_reports_incomplete_selection(cloud_candidates, monkeypatch):
@@ -579,5 +582,72 @@ def test_cloud_handle_exception_preserves_claim_only_after_observed_update(
                     extract_llm.run_pending(led, limit=1, workers=1, budget_s=180,
                         background=True, cloud_only=True, prioritize_patients=True, carry=[])
     assert _claim_count(led) == int(updater_changed)
-    assert len(releases) == (0 if updater_changed else 2)
+    assert len(releases) == int(not updater_changed)
+    assert not _current_artifacts(led) and calls == reservations == results == []
+
+
+def test_cloud_release_failure_retries_the_claim_and_cleans_up_unstarted_work(cloud_candidates, monkeypatch):
+    led, cfg, calls, reservations, results = cloud_candidates
+    cfg['cloud_llm']['max_concurrency'] = 1
+    original_release = extract_llm_runner._release
+    failure = sqlite3.OperationalError('synthetic first release')
+    started, releases = [], []
+
+    def defer(self, item):
+        _, (row, *_) = item
+        started.append(row['message_id'])
+        return extract_llm_runner._DEFERRED, {}
+
+    def release(ledger, row, lease):
+        releases.append(row['message_id'])
+        if len(releases) == 1:
+            raise failure
+        return original_release(ledger, row, lease)
+
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_extract', defer)
+    monkeypatch.setattr(extract_llm_runner, '_release', release)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        _cloud_pass(led, limit=2)
+    assert caught.value is failure
+    assert len(started) == 1 and len(releases) == 3
+    assert releases[0] == started[0] and releases.count(started[0]) == 2
+    assert not led.db.in_transaction and _claim_count(led) == 0
+    assert not _current_artifacts(led) and calls == reservations == results == []
+
+
+def test_cloud_cleanup_does_not_write_again_after_another_connection_takes_the_lock(cloud_candidates, monkeypatch):
+    led, _, calls, reservations, results = cloud_candidates
+    original_release = extract_llm_runner._release
+    path = led.db.execute('PRAGMA database_list').fetchone()[2]
+    led.db.execute('PRAGMA busy_timeout=0')
+    with closing(sqlite3.connect(path, timeout=0)) as other:
+        def release(*args):
+            original_release(*args)
+            other.execute('BEGIN IMMEDIATE')
+
+        monkeypatch.setattr(extract_llm_runner, '_release', release)
+        report = _cloud_pass(led)
+        assert other.in_transaction and _claim_count(led) == 0
+    assert report['done'] == len(_current_artifacts(led)) == 1
+    assert len(calls) == len(reservations) == len(results) == 1
+
+
+def test_cloud_release_keeps_a_hold_ending_at_the_original_expiry(cloud_candidates, monkeypatch):
+    led, _, calls, reservations, results = cloud_candidates
+    expiry = []
+
+    def defer(self, item):
+        index, (row, *_) = item
+        row['_quality_hold'] = True
+        # Make the new wait match the original lease, so a second DELETE would cancel it.
+        expiry.append(self.leases[index])
+        now = self.leases[index] - extract_llm_errors._PREPARE_HOLD_S
+        monkeypatch.setattr(extract_llm_errors, 'time', SimpleNamespace(time=lambda: now))
+        return extract_llm_runner._DEFERRED, {}
+
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_extract', defer)
+    assert _cloud_pass(led)['deferred'] == 1
+    held = led.db.execute("SELECT next_try, updated_at FROM fetch_jobs WHERE kind='extract_claim'").fetchone()
+    assert held is not None and expiry == [held['next_try']]
+    assert held['next_try'] - held['updated_at'] == extract_llm_errors._PREPARE_HOLD_S
     assert not _current_artifacts(led) and calls == reservations == results == []

@@ -1426,8 +1426,10 @@ class _ExtractPass:
             keep_lease = True
             self.pending_writes.append((r, d, ctx, integrity, qc, lease, tuple(chunks_out)))
         finally:
-            if not keep_lease and (not self.cloud_only or _writer_current(full=True)):
+            if (not keep_lease and (not self.cloud_only or _writer_current(full=True))
+                    and lease is not None and not self.ledger.db.in_transaction):
                 _release(self.ledger, r, lease)
+                self.keep_claims.add(id(r))
 
     def _claim_admitted(self):
         """Apply the breaker and disk gates, then claim the first wave of candidates."""
@@ -1682,6 +1684,8 @@ class _ExtractPass:
                     if self.cloud_only and not _writer_current(full=True):
                         self.writer_stopped = True
                     if not self.writer_stopped:
+                        # Skip carried, held and successfully released rows. A skipped or
+                        # interrupted release still gets its cleanup attempt after the flush.
                         for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
                             if id(r) not in self.keep_claims:
                                 _release(self.ledger, r, lease)
