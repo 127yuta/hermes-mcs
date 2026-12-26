@@ -89,7 +89,7 @@ def test_names_are_short_unique_and_where_a_tag_is_shown_stays_fixed(world):
     tag = _tag(db, actor, "あ" * tags.NAME_LIMIT)
     for name in ("あ" * (tags.NAME_LIMIT + 1), "", "　", "鍵・入り方", "改\n行", 5):
         _refused(["name"], tags.create, db, {"name": name, "category": "other", "visibility": "everywhere"}, actor=actor)
-    _refused(["visibility"], tags.update, db, tag["tag_id"], {"visibility": "visit_sheet_only"},
+    _refused(["values"], tags.update, db, tag["tag_id"], {"visibility": "visit_sheet_only"},
              expected_version=1, actor=actor)
     _refused(["name"], tags.update, db, tag["tag_id"], {"name": "鍵・入り方"}, expected_version=1, actor=actor)
     changed = tags.update(db, tag["tag_id"], {"name": "合成の改名"}, expected_version=1, actor=actor)
