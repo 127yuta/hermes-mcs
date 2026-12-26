@@ -298,8 +298,9 @@ def scan_messages(spec, ledger_db, homecare_db, registry, *, limit, now=None):
     as id-only pending rows and retried when acquisition or a later scan supplies the missing predecessor:
     a partial or causally early template is never imported as if complete, and the checkpoint cannot skip it.
     Each post is isolated, so one that cannot be stored or applied never holds the checkpoint back.
-    A ledger read the run deadline interrupts is not such a failure: the whole scan is rolled back and raised, so
-    the next run reads the same posts again.
+    A ledger read the run deadline interrupts is not such a failure: it is raised. Before the commit the whole scan
+    is rolled back and the next run reads the same posts again; in the closing count of what is left, the scan is
+    already saved and the next run continues after it.
     """
     now = time.time() if now is None else now
     state = homecare_db.execute(
