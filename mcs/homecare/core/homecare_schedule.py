@@ -297,12 +297,14 @@ def stop_minutes(rows, fixed=None, per_person=None, *, default=PROVISIONAL):
     """Time on site for the visits of one stop. The guide is never inferred from actuals.
 
     A visit's own minutes always count. With both facility values, the others take ``fixed`` once plus
-    ``per_person`` for each different patient. One value alone counts as unset, and each visit takes ``default``."""
+    ``per_person`` for each patient not yet counted, whatever the order: someone with their own minutes
+    is already counted. One value alone counts as unset, and each visit takes ``default``."""
     formula = fixed is not None and per_person is not None
     if formula:
         check_minutes(fixed)
         check_minutes(per_person)
-    shares, source, people, repeated = [], "individual", set(), False
+    people = {row["patient_id"] for row in rows if row.get("planned_minutes")}
+    shares, source, setup, repeated = [], "individual", fixed, False
     for row in rows:
         own = row.get("planned_minutes")
         if own:
@@ -312,11 +314,11 @@ def stop_minutes(rows, fixed=None, per_person=None, *, default=PROVISIONAL):
             source = default.source
         elif row["patient_id"] in people:
             shares.append(0)
-            repeated = True
+            source, repeated = "facility", True
         else:
-            shares.append(per_person if people else fixed + per_person)
+            shares.append(setup + per_person)
             people.add(row["patient_id"])
-            source = "facility"
+            source, setup = "facility", 0
     return StopMinutes(tuple(shares), source, repeated)
 
 
@@ -431,7 +433,7 @@ def _stop_calendar(db, visit, check_visits):
                 part_of_stop(row)
         return total(), []
     moving = visit.get("visit_id")
-    busy = booked_minutes(db, staff, day, include_done=True, moving_visit=moving, shared=part_of_stop)
+    busy = booked_minutes(db, staff, day, include_done=True, moving_visit=moving, shared=part_of_stop, rules=rules)
     begin, minutes = _minutes_of(visit["start_time"]), total()
     for date, _, _ in _daily_spans(day, begin, begin + minutes):
         if date != day:
@@ -462,9 +464,9 @@ def _booking_spans(rows, rules):
         yield start, end
 
 
-def _booking_calendar(db, staff_ids, first, last, *, include_done, moving_visit, shared=None):
+def _booking_calendar(db, staff_ids, first, last, *, include_done, moving_visit, shared=None, rules=None):
     """Read the range once, including work carried over from the preceding day."""
-    spans, rules = {}, VisitRules(db)
+    spans, rules = {}, rules or VisitRules(db)
     days = _booking_days(db, staff_ids, _previous_or_first(first), last, include_done=include_done)
     for (staff_id, day), rows in days:
         # A shared stop belongs to the day being planned, never to the preceding night.
@@ -477,13 +479,13 @@ def _booking_calendar(db, staff_ids, first, last, *, include_done, moving_visit,
     return spans
 
 
-def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None, shared=None):
+def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None, shared=None, rules=None):
     """Occupied spans, even outside the patient scope. Remove shared visits before summing each stop."""
     return _booking_calendar(db, [staff_id], day, day, include_done=include_done,
-                             moving_visit=moving_visit, shared=shared).get((staff_id, day), [])
+                             moving_visit=moving_visit, shared=shared, rules=rules).get((staff_id, day), [])
 
 
-def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
+def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0, rules=None):
     """Separate the work at selected stops from other bookings, without exposing identities.
 
     Actual spans are retained even for a now-absent resident. Only work near the booked time and
@@ -491,7 +493,7 @@ def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
     Each peer keeps only what ``stop_minutes`` reads, whether it is a guide, and any recorded span.
     """
     selected = set().union(*stops.values())
-    peers, rules = [], VisitRules(db)
+    peers, rules = [], rules or VisitRules(db)
 
     def same_stop(row):
         if row["visit_id"] in selected:
@@ -510,7 +512,7 @@ def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
         peers.append((key, row, span))
         return True
 
-    busy = booked_minutes(db, staff_id, day, include_done=True, shared=same_stop)
+    busy = booked_minutes(db, staff_id, day, include_done=True, shared=same_stop, rules=rules)
     away = homecare_absences.active_on(db, day, [row["patient_id"] for _, row, _ in peers])
     shared = {}
     for key, row, span in peers:

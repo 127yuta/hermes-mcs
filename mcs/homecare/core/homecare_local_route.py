@@ -177,14 +177,14 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
         revisions.append((row["visit_id"], row["version"], None, "manual_destination"))
         excluded.append(_excluded(row, None, "manual_destination"))
     # Exclusion from a route does not cancel a booking, including a visit with no confirmed point.
+    rules = schedule.VisitRules(db)
     shared, booked = schedule.around_stops(
         db, registry, staff_id, day, {key: {r["visit_id"] for r, _ in group} for key, group in groups.items()},
-        tolerance=WINDOW_SECONDS // 60, since=draft["cutoff"] // 60 if draft else 0)
+        tolerance=WINDOW_SECONDS // 60, since=draft["cutoff"] // 60 if draft else 0, rules=rules)
     calendar = schedule.staff_commitments(db, registry, staff_id, day)
     commitments = [(a * 60, b * 60) for (a, b), _ in calendar]
     off_duty = _intervals((a * 60, b * 60) for (a, b), leave in calendar if leave)
     busy = commitments + [(a * 60, b * 60) for a, b in booked]
-    rules = schedule.VisitRules(db)
     jobs = [_job(db, group, weekday, draft, shared.get(key, ()), rules) for key, group in groups.items()]
     jobs.sort(key=lambda job: (job["upper"], job["id"]))
     office = visit_map.origin(db, registry, settings)

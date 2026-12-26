@@ -10,6 +10,7 @@ import homecare_checks
 import homecare_facilities as facilities
 import homecare_proposals as proposals
 import homecare_records as records
+import homecare_rounds as rounds
 import homecare_schedule as schedule
 import homecare_store as store
 import homecare_visits as visits
@@ -34,6 +35,11 @@ def test_facility_minutes_count_people_once_and_keep_individual_minutes():
     assert (twice.shares, twice.repeated) == ((15, 0, 5), True)
     mixed = schedule.stop_minutes(rows((1, 40), (2, None)), 10, 5)
     assert (mixed.shares, mixed.source) == ((40, 15), "facility")
+    # Someone whose own minutes already count adds nothing for another task, whatever the order.
+    for order, shares in ((((1, 40), (1, None)), (40, 0)), (((1, None), (1, 40)), (0, 40)),
+                          (((1, None), (2, None), (1, 40)), (0, 15, 40))):
+        same = schedule.stop_minutes(rows(*order), 10, 5)
+        assert (same.shares, same.source, same.repeated) == (shares, "facility", True)
     own = schedule.stop_minutes(rows((1, 40), (2, 20)), 10, 5)
     assert (own.total, own.source) == (60, "individual")
     assert schedule.stop_minutes([], 10, 5).total == 0
@@ -61,7 +67,7 @@ class VisitMinutesTest(VisitMapCase):
     def setUp(self):
         super().setUp()
         region = synthetic_region()
-        region["edges"] = [[a, b, 600, 1000] for a, b in ((0, 1), (1, 2), (2, 0), (0, 2))]
+        region["edges"] = [[a, b, 600, 1600] for a, b in ((0, 1), (1, 2), (2, 0), (0, 2))]
         self.region_file.write_text(json.dumps(region), encoding="utf-8")
         self.digest = hashlib.sha256(self.region_file.read_bytes()).hexdigest()
         self.settings = self.configure({"mode": "local", "origin": BASE, "region_sha256": self.digest})
@@ -165,6 +171,64 @@ class VisitMinutesTest(VisitMapCase):
         self.visit(self.person("合成 別宅", NORTH), "09:25", minutes=10)
         self.assertEqual(self.overlaps(), 0)
         self.assertEqual([visits.visit(self.db, vid) for vid in held], before)
+
+    def test_route_suggestion_and_candidates_use_the_office_default(self):
+        self.set_minutes(default_visit_minutes=35)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        first = self.visit(self.a, "08:00")
+        visits.update(self.db, self.registry, first, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        args = {"staff": self.actor, "module": "pharmacy"}
+        with patch.object(visits, "site_now", return_value=datetime.fromisoformat(DAY + "T07:30:00+09:00")):
+            found = self.call("route.candidates", **args)
+            self.assertEqual((found["minutes"], found["minutes_source"]), (35, "office"))
+            named = self.call("route.candidates", **args, minutes=20)
+            self.assertEqual((named["minutes"], named["minutes_source"]), (20, "individual"))
+            plan = self.call("route.suggest", **args, urgent_patient_id=self.b, buffer=0,
+                             options={"depart_time": "07:50"})
+        self.assertEqual(plan["visit_default"], {"minutes": 35, "source": "office"})
+        self.assertEqual([(s["arrival"], s["finish"]) for s in plan["stops"]], [("08:00", "08:35"), ("08:45", "09:20")])
+
+    def test_minutes_continue_past_midnight(self):
+        self.set_minutes(default_visit_minutes=35)
+        self.visit(self.a, "23:50")
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, DAY), [(1430, 1440)])
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, "2026-12-22"), [(0, 25)])
+
+    def test_only_one_staff_time_and_round_share_the_fixed_minutes(self):
+        self.set_minutes(facility_fixed_minutes=10, facility_person_minutes=5)
+        fid = self.facility()
+        units = [facilities.create_unit(self.db, {"facility_id": fid, "name": name}, actor=self.actor)["unit_id"]
+                 for name in ("合成1階", "合成2階")]
+        people = [records.create(self.db, "patient", {"name": f"合成 入居{n}", "address": "合成住所", "phone": "000"},
+                                 actor=self.actor, registry=self.registry)["patient_id"] for n in range(4)]
+        for n, pid in enumerate(people):
+            facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "unit_id": units[n // 2],
+                                                 "started_on": DAY}, actor=self.actor)
+
+        def book(pid, start, staff):
+            visits.create(self.db, self.registry, {"patient_id": pid, "kind": KIND, "visit_date": DAY, "start_time": start,
+                                                   "staff_id": staff}, actor=self.actor)
+        book(people[0], "09:00", self.actor)
+        book(people[1], "09:00", self.clerk)
+        book(people[2], "09:00", None)
+        book(people[3], "10:00", self.actor)
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, DAY), [(540, 555), (600, 615)])
+        self.assertEqual(schedule.booked_minutes(self.db, self.clerk, DAY), [(540, 555)])
+        # Two units at the same time are two rounds, each with its own fixed minutes.
+        next_day = "2026-12-22"
+        made = [rounds.create(self.db, self.registry, {"facility_id": fid, "unit_id": unit, "staff_id": self.actor,
+                              "round_date": next_day, "start_time": "09:00", "kind": KIND}, actor=self.actor)
+                for unit in units]
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, next_day), [(540, 560), (540, 560)])
+        # A round with nobody left takes no time, so the fixed minutes alone never cause a warning.
+        header = {"round_id": made[0]["round_id"], "staff_id": self.actor, "visit_date": next_day,
+                  "start_time": "09:00", "status": "planned"}
+        schedule.create(self.db, self.registry, {"staff_id": self.actor, "title": "合成", "event_date": next_day,
+                        "kind": "core.training", "start_time": "09:19", "end_time": "09:30"}, actor=self.actor)
+        self.assertEqual([w["code"] for w in schedule.event_warnings(self.db, self.registry, header)], ["staff_unavailable"])
+        self.db.execute("UPDATE visits SET status='cancelled' WHERE round_id=?", (made[0]["round_id"],))
+        self.assertEqual(schedule.event_warnings(self.db, self.registry, header), [])
 
     def test_unset_office_keeps_the_provisional_hour(self):
         self.visit(self.a, "09:00")
