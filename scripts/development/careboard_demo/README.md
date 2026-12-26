@@ -36,15 +36,17 @@
 | 場所 | 中身 | ブラウザーでの扱い |
 | --- | --- | --- |
 | `index.html`、`version.json`、`NOTICE.txt` | 入口、版の記録、出典 | 毎回、更新を確認する |
-| `assets/ui`、`assets/shell`、`assets/worker` | 本体の画面、体験版の案内、Worker | 内容が同じ間は再取得しない |
-| `assets/runtime` | Pyodideと標準ライブラリ | 内容が同じ間は再取得しない |
-| `assets/office` | 本体のPython、SQL、処方の辞書 | 内容が同じ間は再取得しない |
+| `assets/ui`、`assets/shell`、`assets/worker` | 本体の画面、体験版の案内、Worker | HTTPキャッシュを使う |
+| `assets/runtime` | Pyodideと標準ライブラリ | HTTPキャッシュを使う |
+| `assets/office` | 本体のPython、SQL、処方の辞書 | HTTPキャッシュを使う |
 | `assets/seed`、`assets/map` | 合成の会話台帳、道路データ | 端末に保存し、使う前に毎回照合する |
-| `assets/manifest` | `assets/` にあるファイルの一覧と照合値 | 内容が同じ間は再取得しない |
+| `assets/manifest` | `assets/` にあるファイルの一覧と照合値 | HTTPキャッシュを使う |
 
 `assets/` のURLには、内容から計算したSHA-256が入ります。画面だけを更新したときは、合成データと地図のURLは変わりません。タグとコミットは `version.json` だけに書きます。置き場所と応答ヘッダーは [site_layout.py](site_layout.py) が決めます。
 
-端末に保存するのは、配布した合成データと道路データだけです。[asset_store.js](asset_store.js) が大きさとSHA-256を確かめ、合わないものは取り直します。保存できない環境でも、通常の読み込みで動きます。古い版が消えて読み込めないときは、再読み込みを案内します。
+ブラウザーのHTTPキャッシュにファイルが残っていれば、同じURLからの再取得を省けます。空き容量やファイルの大きさによっては、内容が同じでも再取得します。起動時の通信量を抑えるため、PyodideのWebAssemblyファイルはgzipで圧縮して配布します。WorkerがサイズとSHA-256を確認してから展開します。
+
+体験版が端末のCache Storageに保存するのは、配布した合成データと道路データだけです。[asset_store.js](asset_store.js) が大きさとSHA-256を確かめ、合わないものは取り直します。保存できない環境でも、通常の読み込みで動きます。古い版が消えて読み込めないときは、再読み込みを案内します。
 
 ### 使える操作
 
