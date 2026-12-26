@@ -138,10 +138,11 @@ def _latest(rows):
 
 
 def _countable(lines, issued_on):
-    """The daily lines with an entered start, and how many lines of each kind cannot be counted.
+    """The daily lines with an entered start, how many lines of each kind cannot be counted, and the skipped lines
+    the calculation still has an end for, as the start and end that give their earliest possible runout.
 
     None instead of the lines when one of them makes its whole prescription uncountable."""
-    counted, skipped = [], Counter()
+    counted, skipped, uncertain = [], Counter(), []
     for line in lines:
         period = expected.line_period(line, issued_on)
         if period["mark"] == "point":
@@ -150,26 +151,32 @@ def _countable(lines, issued_on):
             skipped[period["reason"]] += 1
         elif any(pharmacy_directions.spacing(line)):
             skipped["spacing"] += 1
+            uncertain.append((period["end"], period["end"]))
         elif not line["started_on"]:
             skipped["no_start"] += 1
+            # An entered end stays where it is however late the course starts; days run on from the issue day at the earliest.
+            uncertain.append((period["end"] if line["ended_on"] else datetime.date.fromisoformat(issued_on), period["end"]))
         else:
             counted.append((datetime.date.fromisoformat(line["started_on"]), period["end"]))
-    return None if expected.WHOLE_UNKNOWN & skipped.keys() else counted, dict(skipped)
+    return None if expected.WHOLE_UNKNOWN & skipped.keys() else counted, dict(skipped), uncertain
 
 
-def _dates(observation, counted):
+def _dates(observation, counted, uncertain):
     """``next`` and ``runout`` after the remaining days, by the same longest and shortest rule as the calculation.
 
     The remainder is used first: a course that would start meanwhile starts the day after it ends. When
-    everything at hand was counted, the prescribed days are already in it and are not added again."""
+    everything at hand was counted, the prescribed days are already in it and are not added again.
+    ``runout`` is None when a line that could not be counted may run out before the counted ones: leaving a line
+    out can only make the first runout later. It can only make ``next`` earlier, so that date stays."""
     left_until = (datetime.date.fromisoformat(observation["visit_date"])
                   + datetime.timedelta(days=observation["remaining_days"] + (not observation["includes_visit_day"])))
     if observation["covers"] == "all":
-        after = [left_until]
-    else:
-        after = [end + max(datetime.timedelta(0), left_until - start) + datetime.timedelta(days=1)
-                 for start, end in counted]
-    return {"next": max(after).isoformat(), "runout": min(after).isoformat()}
+        return {"next": left_until.isoformat(), "runout": left_until.isoformat()}
+    after, earliest = ([end + max(datetime.timedelta(0), left_until - start) + datetime.timedelta(days=1)
+                        for start, end in lines] for lines in (counted, uncertain))
+    runout = min(after)
+    return {"next": max(after).isoformat(),
+            "runout": None if any(day < runout for day in earliest) else runout.isoformat()}
 
 
 def reading(prescriptions, observations):
@@ -186,11 +193,11 @@ def reading(prescriptions, observations):
     if confirmed:
         issued = newest["issued_on"]
         lines = [line for row in prescriptions if row["issued_on"] == issued for line in row["lines"]]
-        counted, skipped = _countable(lines, issued)
+        counted, skipped, uncertain = _countable(lines, issued)
         dates = None
         if counted:
             try:
-                dates = _dates(confirmed, counted)
+                dates = _dates(confirmed, counted, uncertain)
             except OverflowError:
                 skipped = {**skipped, "out_of_range": len(counted)}
         out["observed"] = {**_shown(confirmed), "derivation": "remaining", "dates": dates, "skipped": skipped,
@@ -225,8 +232,8 @@ def of_visit(db, patient_id, visit_id):
         newest = rows[-1]
         if newest["issued_on"] > day["visit_date"]:
             continue
-        counted, skipped = _countable([line for row in rows if row["issued_on"] == newest["issued_on"]
-                                       for line in row["lines"]], newest["issued_on"])
+        counted, skipped, _uncertain = _countable([line for row in rows if row["issued_on"] == newest["issued_on"]
+                                                   for line in row["lines"]], newest["issued_on"])
         out.append({**{field: newest[field] for field in
                        ("prescription_id", "version", "issued_on", "institution", "department")},
                     "countable": bool(counted), "skipped": skipped, "longest_days": _longest(counted),

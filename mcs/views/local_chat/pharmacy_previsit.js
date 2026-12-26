@@ -99,6 +99,7 @@ function supplyObserved(patientId, sources, reload) {
       if (observed.over_days) node.append(el("span", "処方の日数より多い残りです。日数を確かめてください。", "hc-caution"));
       for (const [kind, label] of Object.entries(SUPPLY_DATES)) {
         const day = observed.dates?.[kind], {calculated, correction} = source.dates[kind];
+        if (observed.dates && !day) node.append(el("span", `${label}は残薬から計算できません。`, "hc-caution"));
         if (!day || correction) continue;
         const reason = `${dayLabel(observed.visit_date)}の訪問で確認（${supplyCount(observed)}）`;
         node.append(el("strong", `${label}　${longDay(day)}（残薬から・確定待ち）`), el("span", `いまの計算日　${supplyDay(calculated)}`),

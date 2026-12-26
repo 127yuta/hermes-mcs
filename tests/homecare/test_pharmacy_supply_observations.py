@@ -241,6 +241,27 @@ def test_lines_that_cannot_be_counted_are_named(world):
     assert observed["over_days"] is True
 
 
+@pytest.mark.parametrize("line,runout", [
+    ({"days": 3}, None),                         # 開始日がなく、早ければ 1/10 に切れる
+    ({"days": 14}, "2026-01-21"),                # 開始日が遅くても 1/21 より前には切れない
+    ({"ended_on": "2026-01-18"}, None),          # 終了日は残りの分だけ延びるとは限らない
+    ({"days": 2, "started_on": START, "ended_on": "2026-01-08", "interval_days": 2}, None),
+])
+def test_a_line_left_out_never_makes_the_runout_later(world, line, runout):
+    db, actor, pid = world
+    rx = _issue(db, actor, pid, lines=[{"drug_name": "合成薬", "days": 14, "started_on": START},
+                                       {"drug_name": "合成の別の薬", **line}])
+    visit = _visit(db, actor, pid)
+    _save(db, actor, visit, rx, 2)
+    observed = _source(db, pid)["observed"]
+    assert observed["dates"] == {"next": "2026-01-21", "runout": runout}
+    if runout is None:
+        with pytest.raises(homecare_records.InvalidFields):
+            _adjust(db, actor, rx, "2026-01-21", observed)
+    _save(db, actor, visit, rx, 2, covers="all", version=1)
+    assert _dates(db, pid)["runout"] == "2026-01-07", "a count of everything at hand needs no line"
+
+
 def test_a_prescription_without_a_start_gives_no_date(world):
     db, actor, pid = world
     rx = _issue(db, actor, pid, lines=[{"drug_name": "合成未定", "days": 14}])
