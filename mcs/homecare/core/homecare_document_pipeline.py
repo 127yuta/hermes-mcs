@@ -45,7 +45,7 @@ class Drafter:
 class Reading:
     """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定し、人の選択を choice で読む。"""
 
-    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None):
+    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None, binding=None):
         self.request = request
         self.patient_id, self.kind, self.version = request.patient_id, request.kind, request.version
         self.visit_id, self.period, self.recipient = request.visit_id, request.period, request.recipient
@@ -54,7 +54,8 @@ class Reading:
         self.evidence = {}
         self.texts = {}
         self.choices = {}
-        self._values = values or {}
+        self.unused = set()
+        self._values, self._binding = values or {}, binding
         self._db, self._sources, self._allowed, self._now = db, sources, allowed, now
 
     def choice(self, item):
@@ -65,6 +66,28 @@ class Reading:
         value = documents.chosen_value(self._values.get(item))
         self.choices[item] = documents.choice_digest(value)
         return value
+
+    def chosen_against(self, item, source, row_id, *, applied_to):
+        """人が item を選んだときに見ていた行の版が、今も同じか。choice と pin の後に呼ぶ。
+
+        前の生成が固定した版と比べる。前の生成の後に人が item を保存していなければ、その選択が applied_to の値に
+        使われていたことも要る。行の訂正で使わなくした選択を、次の生成が人の操作なしに使い始めないためである。
+        偽を返した項目は「使わなかった選択」として束縛に残り、人が同じ値を保存し直しても採り直しと分かる。"""
+        if self._still_chosen(item, (source.code, row_id), applied_to):
+            return True
+        self.unused.add(item)
+        return False
+
+    def _still_chosen(self, item, row, applied_to):
+        try:
+            session, _ = documents.load_binding(self._binding)
+            before = documents.binding_choices(self._binding)
+        except ContextError:
+            return False
+        held, now = ({(pin.source, pin.row_id): pin.version for pin in pins}.get(row)
+                     for pins in (session.pins, self.session.pins))
+        return now is not None and held == now and (
+            before.get(item) != self.choices[item] or self._values.get(applied_to) == self._values[item])
 
     def pin(self, source, row_id, *, items=(), text=None):
         """読んだ行を根拠として固定し、items の項目の根拠として残す。
@@ -138,7 +161,7 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
                                        ttl=timeout, today=today)
         items = documents.allowed_items(schema, request.recipient)
         reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
-                          values=documents.draft_values(row))
+                          values=documents.draft_values(row), binding=row["binding_json"])
         materials = drafter.collect(db, reading)
         if check is not None:
             check(materials)
@@ -156,7 +179,7 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         db.execute("INSERT INTO document_sessions(session_id,document_id,actor_staff_id,state,binding_json,opened_at,"
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
                    (session.session_id, document_id, actor,
-                    documents.dump_binding(session, reading.evidence, reading.choices),
+                    documents.dump_binding(session, reading.evidence, reading.choices, reading.unused),
                     session.opened_at, session.expires_at))
         if on_start is not None:
             on_start(session.session_id)
@@ -216,7 +239,7 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_
         choices = documents.binding_choices(held["binding_json"])
         closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
         binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now,
-                                                choices=choices)
+                                                choices=choices, unused=documents.binding_unused(held["binding_json"]))
     except ContractError as problem:  # B01 の符号と、書く前に分かる document_too_large
         failed = problem.code in ("invalid_generation", "session_expired", "document_too_large")
         return row, {}, type(problem)(problem.code), "failed" if failed else "stale"

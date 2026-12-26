@@ -4,8 +4,10 @@
 // and is never kept in browser storage.
 
 // A profession names the records a kind cites (evidence: {code: {label}}) and the lines its own heading adds to the
-// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note, inputs, confirmation}.
+// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note, inputs, confirmation, suggestion}.
 // A kind can require a qualification specifically to confirm. Starting or cancelling a correction only needs sign-in.
+// suggestion = {purpose, qualification, label, clear, waiting, choose}: who may ask for candidates, and the words
+// for them where they differ from DOCUMENT_SUGGESTION.
 // inputs[item](entry, value, id, record) may draw an item's own control: it returns {node, input, sync}, where input
 // holds the item's text exactly as the shared control would (documentControlText), node is what is shown, and
 // sync() redraws node after the editor wrote input.value.
@@ -15,7 +17,7 @@ const DOCUMENT_PROBLEMS = {
   document_incomplete: "未記入の必須項目があります。印の付いた欄に入力してから確定してください。",
   evidence_corrected: "元の記録が変わりました。「下書きを作り直す」で今の記録から作り直してください。",
   evidence_missing: "元の記録が見つかりません。「下書きを作り直す」で今の記録から作り直してください。",
-  selection_changed: "載せない処方の選び方が変わりました。「下書きを作り直す」を押してください。",
+  selection_changed: "書面に載せる内容の選び方が変わりました。「下書きを作り直す」を押してください。",
   visit_changed: "対象の訪問の日付か状態が変わりました。訪問を確かめてから「下書きを作り直す」を押してください。",
   link_changed: "患者の対応付けが変わりました。対応付けを確かめてから「下書きを作り直す」を押してください。",
   invalid_binding: "下書きの元の記録を確かめられません。「下書きを作り直す」を押してください。",
@@ -36,6 +38,21 @@ function documentMayWrite(entry) {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return !staff || !!staff.qualifications?.includes(entry.qualification);
 }
+
+const DOCUMENT_SUGGESTION = {label: "候補", clear: "保存した文を消す", waiting: "記録から候補を作っています…",
+  choose: "使う候補を欄ごとに選んでください。"};
+// Why a candidate waits for a person to compare it with the source (docs/specs/homecare-document-checks.md).
+const DOCUMENT_HELD_REASONS = {
+  ambiguous_source: "元の記録の2か所以上に同じ文があります。",
+  partial_sentence: "文の一部だけか、すぐ後ろに注記があります。",
+  unmarked_line: "見出しか、途中で切れた文が近くにあります。",
+  label_before: "同じ行の手前に見出しがあります。",
+  digits_differ: "数字の書き方が元の記録と違います。",
+  context_changed: "手前の文で、だれの話か・いつの話かが変わります。",
+  sentences_joined: "元の記録の別々の文をつないでいます。",
+  source_too_large: "文が長いため、元の記録と照合していません。",
+  unsupported_value: "この形の候補は照合できません。",
+};
 
 // ---------- One control per item type. Its value is always a string, so the shared draft guard compares it. ----------
 function documentControlText(entry, value) {
@@ -232,6 +249,8 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   }
 
   const form = el("form", null, "hc-form hc-form-grouped document-form", {noValidate: true});
+  // Enter in a one-line field never submits: only 「変更を保存」 sends, and it sends through the save below.
+  form.onsubmit = event => event.preventDefault();
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
   const problems = formProblems(form, jump);
   form.append(problems.summary);
@@ -268,7 +287,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
       if (editable && entry.method !== "rule") wrap.append(el("p", `${qualificationLabel(entry.qualification)}が書く欄です。`, "hc-quiet"));
     }
     const source = sources.get(entry.item);
-    if (source) wrap.append(documentSourceLink(source, wrap));
+    if (source) wrap.append(documentSourceLink(source));
     grid.append(wrap);
   }
   const layout = el("div", null, "document-layout", materials, form);
@@ -299,7 +318,8 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     if (belongs(data?.record) && data.record.status === "confirmed") refreshDocumentConfirmation(data.record);
     onChanged?.(data ? null : {documentId: record.document_id, uncertain: true});
   };
-  const onDirty = documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here});
+  const onDirty = documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here,
+    editors, sources});
   let save = null;
   if (editable && editors.size) {
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
@@ -360,7 +380,7 @@ function documentSourceRow(record, declared, row) {
   return el("span", null, "document-source", text, open);
 }
 // 「元の記録」 opens the material row; 「欄へ戻る」 returns to the mark. Neither reaches paper, which is built apart.
-function documentSourceLink({item, details}, wrap) {
+function documentSourceLink({item, details}) {
   const open = el("button", "元の記録", "text-button", {type: "button"});
   open.onclick = () => {
     details.open = true;
@@ -499,10 +519,218 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, r
   return {saved, values, record: latest};
 }
 
+// Candidates for the items a model may propose. An item kept off paper is chosen here and saved together; an item with
+// an input of its own takes the candidate into that input, and the person saves it. Nothing is chosen in advance.
+// A held candidate shows why, and says that it needs comparing. Returns {panel, cancel}, or nothing to show.
+function documentCandidates(live, {action, belongs, load, guarded, dirty, unsaved, suggestion, here, editors, sources}) {
+  const record = live.record, id = record.document_id;
+  const words = {...DOCUMENT_SUGGESTION, ...documentKinds[record.kind]?.suggestion};
+  const fields = record.form.filter(entry => entry.method === "llm_candidate" &&
+    (entry.paper === "none" || editors.has(entry.item)));
+  const qualified = !words.qualification ||
+    hc.staff.some(row => row.staff_id === hc.actor && row.qualifications?.includes(words.qualification));
+  if (!words.purpose || !fields.length || !EDITABLE_DOCUMENT.includes(record.status) || !qualified) return;
+  const button = text => el("button", text, "button", {type: "button"});
+  const actor = hc.actor, patient = record.patient_id;
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const panel = el("div", null, "hc-field", status);
+  const unavailable = `今は${words.label}を作れません。`;
+  const alive = () => panel.isConnected && here() && actor === hc.actor;
+  const current = () => alive() && live.record.version === record.version;
+  const controls = [];
+  let cancel = () => {};
+  if (hc.meta?.ready_inferences?.includes(words.purpose)) cancel = requestControls();
+  drawCandidates();
+  if (panel.children.length === 1) return;
+  action.controls.append(panel);
+  return {panel, cancel};
+
+  function requestControls() {
+    const cancelRun = token => {
+      if (token && hc.actor === actor) hcPost("inference.cancel", {patient, run: token}, {quiet: true}).catch(() => {});
+    };
+    const problem = state => state === "stale" ? "書面が変わったので、もう一度作ってください。" :
+      state === "busy" ? "混み合っています。少し待ってからもう一度お試しください。" :
+      state === "daily_limit" ? "本日の回数上限に達しました。" :
+      state === "gone" || state === "expired" ? "期限が切れました。もう一度お試しください。" :
+      unavailable;
+    let generation = 0, activeRun = null;
+    const request = button(`${words.label}を作る`);
+    const stop = el("button", "やめる", "text-button", {type: "button", hidden: true});
+    const finish = () => {
+      activeRun = null;
+      request.disabled = false;
+      for (const control of controls) control.disabled = false;
+      if (document.activeElement === stop) request.focus();
+      stop.hidden = true;
+    };
+    stop.onclick = () => {
+      generation++;
+      const token = activeRun;
+      finish();
+      cancelRun(token);
+      status.textContent = `${words.label}の作成をやめました。`;
+      request.focus();
+    };
+    panel.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || stop.hidden) return;
+      event.preventDefault();
+      stop.onclick();
+    });
+    request.onclick = async () => {
+      if (request.disabled || live.saving || live.operating) return;
+      if (!current()) {if (alive()) status.textContent = "書面が変わったので、もう一度作ってください。"; return;}
+      if (dirty()) {status.textContent = unsaved; return;}
+      const gen = ++generation;
+      const inScope = patientWriteGuard(patient);
+      const stillWaiting = () => {
+        if (gen !== generation) return false;
+        if (!alive() || !inScope()) {
+          if (alive()) status.textContent = "表示する患者や範囲が変わったため、操作を止めました。";
+          return false;
+        }
+        if (live.record.version !== record.version || dirty()) {
+          status.textContent = "書面が変わったので、もう一度作ってください。";
+          return false;
+        }
+        return true;
+      };
+      stop.hidden = false;
+      // A disabled button drops the keyboard's place, and Escape then no longer reaches this panel.
+      if (document.activeElement === request) stop.focus();
+      request.disabled = true;
+      for (const control of controls) control.disabled = true;
+      status.textContent = words.waiting;
+      try {
+        const job = await hcPost("document.suggest", {id}, {quiet: true});
+        if (!stillWaiting()) {cancelRun(job?.run); return;}
+        if (job.state !== "running" || !job.run) {status.textContent = problem(job.state); return;}
+        activeRun = job.run;
+        for (let i = 0; i < 110; i++) {
+          const result = await api("hc/inference-run", {patient, actor, run: job.run});
+          if (gen !== generation) return;
+          if (!stillWaiting()) {cancelRun(job.run); return;}
+          if (result.state === "done" && job.request === result.request && result.run === job.run) {
+            activeRun = null;
+            return load({focus: "heading", suggestion: result.value});
+          }
+          if (result.state !== "running") {status.textContent = problem(result.state); return;}
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          if (gen !== generation) return;
+          if (!stillWaiting()) {cancelRun(job.run); return;}
+        }
+        cancelRun(job.run);
+        status.textContent = unavailable;
+      } catch (error) {
+        if (gen === generation) {
+          cancelRun(activeRun);
+          if (stillWaiting()) status.textContent = documentProblem(error);
+        }
+      } finally {
+        if (gen === generation) finish();
+      }
+    };
+    panel.append(request, stop);
+    return () => {
+      if (!activeRun) return;
+      generation++;
+      cancelRun(activeRun);
+      finish();
+    };
+  }
+
+  function drawCandidates() {
+    const source = suggestion?.document;
+    const matched = belongs(source) && source.kind === record.kind && source.version === record.version &&
+      source.digest === record.digest;
+    const failed = matched && ["unavailable", "invalid"].includes(suggestion.candidate_state);
+    const usable = matched && !failed;
+    const proposed = usable ? suggestion.candidates || {} : {}, held = usable ? suggestion.held || {} : {};
+    const refused = usable ? Object.keys(suggestion.dropped || {}).length : 0;
+    if (failed) status.textContent = unavailable;
+    else if (usable) {
+      status.textContent = (fields.some(({item}) => item in proposed || item in held) ? words.choose : `${words.label}はありません。`) +
+        (refused ? `確かめられない${words.label} ${refused}件は出していません。` : "");
+    } else if (suggestion) status.textContent = `文書が変わりました。${words.label}を作り直してください。`;
+    const choices = [];
+    for (const entry of fields) {
+      const key = entry.item, waiting = held[key], value = waiting ? waiting.value : proposed[key];
+      const saved = !documentBlank(record.values[key]), offered = !documentBlank(value);
+      const kept = entry.paper === "none";
+      if (!offered && !(kept && saved)) continue;
+      const name = documentLabel(entry);
+      const shown = offered ? [el("span", documentValueText(entry, value), "document-value")] : [];
+      const cited = sources.get(key);
+      if (offered && waiting) {
+        shown.push(el("span", DOCUMENT_HELD_REASONS[waiting.reason] || "元の記録と照合しきれませんでした。", "hc-caution"));
+      }
+      // Outside the label: a control inside it would also move the focus to the choice.
+      const compare = offered && waiting && cited ? [documentSourceLink(cited)] : [];
+      if (kept) {
+        const select = el("select", null, "", {name: key}, el("option", "変更しない", "", {value: ""}));
+        if (offered) select.append(el("option", waiting ? "原文と見比べて採用する" : `${words.label}を採用する`, "", {value: "shorten"}));
+        if (saved) select.append(el("option", words.clear, "", {value: "full"}));
+        panel.append(el("label", null, "hc-field", el("span", name), ...shown, select), ...compare);
+        controls.push(select);
+        choices.push({key, value, select});
+      } else {
+        const copy = button(waiting ? "原文と見比べて入力欄に写す" : "入力欄に写す");
+        copy.setAttribute("aria-label", `${name}：${copy.textContent}`);
+        copy.onclick = () => copyCandidate(entry, value);
+        panel.append(el("div", null, "hc-field", el("span", name), ...shown), ...compare, copy);
+        controls.push(copy);
+      }
+    }
+    if (!choices.length) return;
+    const apply = button("選択をまとめて保存");
+    controls.push(apply);
+    apply.onclick = guarded(async () => {
+      if (!current() || dirty()) {status.textContent = unsaved; return;}
+      panel.inert = true;
+      try {await saveChoices(apply, choices);}
+      catch (error) {if (current()) status.textContent = documentProblem(error);}
+      finally {panel.inert = false;}
+    });
+    panel.append(apply);
+  }
+
+  // The input keeps what the person typed: a text that is not the saved one is never replaced.
+  function copyCandidate(entry, value) {
+    if (live.saving || live.operating || !current()) return;
+    const {input, sync} = editors.get(entry.item);
+    const text = documentControlText(entry, value);
+    if (input.value.trim() && ![text, documentControlText(entry, record.values[entry.item])].includes(input.value)) {
+      status.textContent = `「${documentLabel(entry)}」に入力した文があります。消してから写してください。`;
+      return;
+    }
+    input.value = text;
+    sync?.();
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    status.textContent = `「${documentLabel(entry)}」に写しました。確かめてから「変更を保存」を押してください。`;
+    input.focus();
+  }
+
+  async function saveChoices(apply, choices) {
+    if (apply.disabled) return;
+    const values = {};
+    for (const {key, value, select} of choices) {
+      if (select.value === "shorten" && !documentBlank(value)) values[key] = value;
+      if (select.value === "full" && !documentBlank(record.values[key])) values[key] = "";
+    }
+    if (!Object.keys(values).length) {status.textContent = "変更する欄を選んでください。"; return;}
+    status.textContent = "選択を保存しています…";
+    await hcPost("document.save", {id, expected_version: record.version, values}, {quiet: true});
+    if (!current()) return;
+    try {await hcPost("document.generate", {id}, {quiet: true});}
+    catch {showNotice("選択を保存しました。下書きを作り直してください。", "warn");}
+    if (current()) await load({focus: "heading"});
+  }
+}
+
 // Confirm, correct, stop correcting, withdraw and make the draft again. One main button per state. Each reads the
 // version it sends from `live` at the moment it is pressed, so a comparison that moved the draft on is honoured.
 // Returns what the form calls when its unsaved state changes.
-function documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here}) {
+function documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here, editors, sources}) {
   if (!canDraftClinical()) return;
   const record = live.record;
   const button = (text, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button"});
@@ -528,159 +756,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       next?.();
     });
   };
-  let suggestionPanel, cancelSuggestion = () => {};
-  const definition = documentKinds[record.kind]?.suggestion;
-  const fields = record.form.filter(entry => entry.method === "llm_candidate" && entry.paper === "none");
-  if (definition && fields.length && EDITABLE_DOCUMENT.includes(record.status) &&
-      hc.staff.some(row => row.staff_id === hc.actor && row.qualifications?.includes(definition.qualification))) {
-    const actor = hc.actor, patient = record.patient_id;
-    const status = el("p", "", "hc-quiet", {role: "status"});
-    const panel = el("div", null, "hc-field", status);
-    const alive = () => panel.isConnected && here() && actor === hc.actor;
-    const current = () => alive() && live.record.version === record.version;
-    const cancelRun = token => {
-      if (token && hc.actor === actor) hcPost("inference.cancel", {patient, run: token}, {quiet: true}).catch(() => {});
-    };
-    const suggestProblem = state => state === "stale" ? "書面が変わったので、もう一度作ってください。" :
-      state === "busy" ? "混み合っています。少し待ってからもう一度お試しください。" :
-      state === "daily_limit" ? "本日の回数上限に達しました。" :
-      state === "gone" || state === "expired" ? "期限が切れました。もう一度お試しください。" :
-      "今は短縮案を作れません。";
-    const run = task => guarded(async () => {
-      if (!current() || dirty()) {status.textContent = unsaved; return;}
-      panel.inert = true;
-      try {await task();}
-      catch (error) {if (current()) status.textContent = documentProblem(error);}
-      finally {panel.inert = false;}
-    });
-    const choiceControls = [];
-    if (hc.meta?.ready_inferences?.includes(definition.purpose)) {
-      let suggestGen = 0, activeRun = null;
-      const request = button("短縮案を作る");
-      const stop = el("button", "やめる", "text-button", {type: "button", hidden: true});
-      const finishSuggest = () => {
-        activeRun = null;
-        request.disabled = false;
-        for (const control of choiceControls) control.disabled = false;
-        stop.hidden = true;
-      };
-      cancelSuggestion = () => {
-        if (!activeRun) return;
-        suggestGen++;
-        cancelRun(activeRun);
-        finishSuggest();
-      };
-      stop.onclick = () => {
-        suggestGen++;
-        const token = activeRun;
-        finishSuggest();
-        cancelRun(token);
-        status.textContent = "短縮案の作成をやめました。";
-        request.focus();
-      };
-      request.onclick = async () => {
-        if (request.disabled || live.saving || live.operating) return;
-        if (!current()) {if (alive()) status.textContent = "書面が変わったので、もう一度作ってください。"; return;}
-        if (dirty()) {status.textContent = unsaved; return;}
-        const gen = ++suggestGen;
-        const inScope = patientWriteGuard(patient);
-        const stillWaiting = () => {
-          if (gen !== suggestGen) return false;
-          if (!alive() || !inScope()) {
-            if (alive()) status.textContent = "表示する患者や範囲が変わったため、操作を止めました。";
-            return false;
-          }
-          if (live.record.version !== record.version || dirty()) {
-            status.textContent = "書面が変わったので、もう一度作ってください。";
-            return false;
-          }
-          return true;
-        };
-        request.disabled = true;
-        for (const control of choiceControls) control.disabled = true;
-        stop.hidden = false;
-        status.textContent = "記録から残す文を選んでいます…";
-        try {
-          const job = await hcPost("document.suggest", {id}, {quiet: true});
-          if (!stillWaiting()) {cancelRun(job?.run); return;}
-          if (job.state !== "running" || !job.run) {status.textContent = suggestProblem(job.state); return;}
-          activeRun = job.run;
-          for (let i = 0; i < 110; i++) {
-            const result = await api("hc/inference-run", {patient, actor, run: job.run});
-            if (gen !== suggestGen) return;
-            if (!stillWaiting()) {cancelRun(job.run); return;}
-            if (result.state === "done" && job.request === result.request && result.run === job.run) {
-              activeRun = null;
-              return load({focus: "heading", suggestion: result.value});
-            }
-            if (result.state !== "running") {status.textContent = suggestProblem(result.state); return;}
-            await new Promise(resolve => setTimeout(resolve, 2000));
-            if (gen !== suggestGen) return;
-            if (!stillWaiting()) {cancelRun(job.run); return;}
-          }
-          cancelRun(job.run);
-          status.textContent = "今は短縮案を作れません。";
-        } catch (error) {
-          if (gen === suggestGen) {
-            cancelRun(activeRun);
-            if (stillWaiting()) status.textContent = documentProblem(error);
-          }
-        } finally {
-          if (gen === suggestGen) finishSuggest();
-        }
-      };
-      panel.append(request, stop);
-    }
-    const source = suggestion?.document;
-    const matched = belongs(source) && source.kind === record.kind && source.version === record.version &&
-      source.digest === record.digest;
-    const candidateState = matched ? suggestion.candidate_state : null;
-    const failedCandidate = candidateState === "unavailable" || candidateState === "invalid";
-    const proposed = matched && !failedCandidate ? suggestion.candidates : null;
-    if (failedCandidate) status.textContent = "今は短縮案を作れません。";
-    else if (proposed) status.textContent = Object.keys(proposed).length ? "紙面に残す文を欄ごとに選んでください。" : "短縮案はありません。";
-    else if (suggestion) status.textContent = "文書が変わりました。短縮案を作り直してください。";
-    const choices = [];
-    for (const entry of fields) {
-      const key = entry.item, value = proposed?.[key];
-      if (!value && !record.values[key]) continue;
-      const select = el("select", null, "", {name: key}, el("option", "変更しない", "", {value: ""}));
-      const label = el("label", null, "hc-field", el("span", documentLabel(entry)));
-      if (value) {
-        label.append(el("span", value, "document-value"));
-        select.append(el("option", "短縮案を採用する", "", {value: "shorten"}));
-      }
-      if (record.values[key]) select.append(el("option", "全文に戻す", "", {value: "full"}));
-      label.append(select);
-      panel.append(label);
-      choiceControls.push(select);
-      choices.push({key, value, select});
-    }
-    if (choices.length) {
-      const apply = button("選択をまとめて保存");
-      choiceControls.push(apply);
-      apply.onclick = run(async () => {
-        if (apply.disabled) return;
-        const values = {};
-        for (const {key, value, select} of choices) {
-          if (select.value === "shorten" && value) values[key] = value;
-          if (select.value === "full" && record.values[key]) values[key] = "";
-        }
-        if (!Object.keys(values).length) {status.textContent = "変更する欄を選んでください。"; return;}
-        status.textContent = "選択を保存しています…";
-        await hcPost("document.save", {id, expected_version: record.version, values}, {quiet: true});
-        if (!current()) return;
-        try {await hcPost("document.generate", {id}, {quiet: true});}
-        catch {showNotice("選択を保存しました。下書きを作り直してください。", "warn");}
-        if (current()) await load({focus: "heading"});
-      });
-      panel.append(apply);
-    }
-    if (panel.children.length > 1) {
-      suggestionPanel = panel;
-      action.controls.append(panel);
-    }
-  }
+  const proposals = documentCandidates(live, {action, belongs, load, guarded, dirty, unsaved, suggestion, here, editors, sources});
   const generate = button(record.generated ? "下書きを作り直す" : "記録から下書きを作る", !record.generated);
   generate.onclick = guarded(() => action.submit(() => dirty() ? {notice: unsaved} : {op: "document.generate", body: {id},
     review: {title: generate.textContent, fields: [["患者", patient]],
@@ -764,8 +840,8 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
   const sync = blocked => {
     // A comparison can move the draft to a newer version without redrawing the editor.
     if (live.record.version !== record.version) {
-      cancelSuggestion();
-      suggestionPanel?.remove();
+      proposals?.cancel();
+      proposals?.panel.remove();
     }
     for (const control of [confirm, generate]) control.disabled = blocked;
     waitForSave.textContent = blocked ? unsaved : "";
