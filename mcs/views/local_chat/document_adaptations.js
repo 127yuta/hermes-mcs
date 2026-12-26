@@ -79,7 +79,7 @@ function documentAdaptationsCard(current, isAdmin) {
         if ([start, document.body].includes(document.activeElement)) collected.focus();
       }
     };
-    return el("div", null, "hc-actions", start, collected);
+    return el("div", null, "hc-actions adaptation-collect", start, collected);
   }
 
   // One operation on a rule or an approved proposal: a review with the reason, then the answer's own rule is checked.

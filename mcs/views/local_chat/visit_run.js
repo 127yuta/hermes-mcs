@@ -19,7 +19,7 @@ function visitRunButton(visit, reload, patient = null) {
     const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
     const current = () => root.isConnected && sameVisit();
-    let completing = false, needsReadBack = false, unchanged = false;
+    let completing = false, needsReadBack = false, unchanged = false, settling = null;
     root.outdated = outdated;
     const readBack = async (asked = false) => {
       if (!start.isConnected) return;
@@ -44,6 +44,7 @@ function visitRunButton(visit, reload, patient = null) {
     const close = switching => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
+      settling?.disconnect();
       if (typeof audioRecheck === "function") audioRecheck();
       root.remove(); voice.giveBack(); start.hidden = false;
       // Setting out or arriving changes the row's progress without a new version of the visit itself.
@@ -92,6 +93,7 @@ function visitRunButton(visit, reload, patient = null) {
     let expired = false;
     const stop = text => {
       expired = true;
+      settling?.disconnect();
       for (const part of body.querySelectorAll(".visit-run-stage")) part.inert = true;
       foot.replaceChildren(status);
       status.textContent = text + " 訪問予定を読み直して開き直してください。";
@@ -125,7 +127,6 @@ function visitRunButton(visit, reload, patient = null) {
     const handovers = hc.meta.visit_purposes ? el("div") : null;
     const unsaved = "保存できていません。入力した内容を先に保存してください。";
     const held = section => hasEditors(section) || section.querySelector('[aria-busy="true"]');
-    let settling = null;
     // The refusal to move on ends with the save it asked for.
     const clearWhenSaved = section => {
       settling?.disconnect();
@@ -211,6 +212,7 @@ function visitRunButton(visit, reload, patient = null) {
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
       section.revealField = () => show(index);
       foot.replaceChildren(status);
+      settling?.disconnect();
       status.textContent = "";
       flow?.shown(slot, section);
       if (index) foot.append(el("button", "戻る", "button", {type: "button", onclick: () => show(index-1)}));

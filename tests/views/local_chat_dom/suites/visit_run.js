@@ -761,7 +761,9 @@ async function checkPharmacyRun() {
   const host = document.createElement("div");
   document.body.append(host);
   const row = {...sample.visit, patient_id: 7, visit_date: "2026-12-23", staff_id: 1};
-  let run = sample, writes = [], reloads = [], failure, release, receiptChanged;
+  let run = sample, writes = [], reloads = [], failure, release, receiptChanged, notified = 0;
+  const proto = host.constructor.prototype;
+  const attributeWrites = {setAttribute: proto.setAttribute, removeAttribute: proto.removeAttribute};
   const open = async () => {
     const start = sandbox.visitRunButton(row, unchanged => reloads.push(unchanged), {name: "合成 花子", project_id: 17});
     host.replaceChildren(start);
@@ -907,20 +909,40 @@ async function checkPharmacyRun() {
     const watchers = [], waiting = /入力した内容を先に保存してください/;
     sandbox.MutationObserver = class {
       constructor(callback) {this.callback = callback; watchers.push(this);}
-      observe() {this.on = true;}
-      disconnect() {this.on = false;}
+      observe(target, options) {Object.assign(this, {target, options});}
+      disconnect() {this.target = null;}
     };
-    const changes = () => {for (const watcher of watchers) if (watcher.on) watcher.callback();};
-    const joined = host.querySelector('[name="doctor"]');
-    joined.value = "合成 二郎";
-    joined.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
-    await tap("現地へ");
-    changes();
+    // Only the attribute writes of the page itself notify, after the running code, as in a browser.
+    for (const name of Object.keys(attributeWrites)) proto[name] = function(attribute, ...value) {
+      attributeWrites[name].call(this, attribute, ...value);
+      for (const watcher of watchers) {
+        if (!watcher.target?.contains(this) || !watcher.options.attributeFilter.includes(attribute)) continue;
+        queueMicrotask(() => {if (watcher.target) {notified++; watcher.callback();}});
+      }
+    };
+    const refuse = async () => {
+      const joined = host.querySelector('[name="doctor"]');
+      joined.value = "合成 二郎";
+      joined.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      await tap("現地へ");
+      assert.match(content(host), waiting);
+      return joined.closest("form");
+    };
+    await refuse();
+    await tap("閉じる");
+    assert.ok(watchers.length && watchers.every(watcher => !watcher.target), "closing the visit stops the watch");
+    await open();
+    const joinedForm = await refuse();
+    failure = "unavailable";
+    await submit(joinedForm);
+    await settle();
+    assert.ok(notified, "the failed save was noticed");
     assert.match(content(host), waiting, "the input is still unsaved");
     failure = null;
-    await submit(joined.closest("form"));
-    changes();
+    await submit(joinedForm);
+    await settle();
     assert.doesNotMatch(content(host), waiting);
+    assert.ok(watchers.every(watcher => !watcher.target));
     await tap("現地へ");
     failure = "hold";
     const pending = tap("到着を記録");
@@ -962,6 +984,7 @@ async function checkPharmacyRun() {
     assert.match(content(editor), /開き直して/);
     assert.equal(uses.length, count);
   } finally {
+    Object.assign(proto, attributeWrites);
     discardRunEditors(host); host.remove();
     Object.assign(hc, before);
     for (const [key, descriptor] of saved) {
