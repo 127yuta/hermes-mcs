@@ -1010,6 +1010,7 @@
     "canConfirmClinical",
     "canDraftClinical",
     "canWriteNonclinical",
+    "canWriteQualified",
     "changedEditors",
     "changedField",
     "closedEditors",
@@ -1704,6 +1705,48 @@
      "patientRef",
      "recordActions",
      "sectionAdder"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "patient_workflows.js",
+   "provides": [
+    "WORKFLOW_STANDING",
+    "patientWorkflowsCard",
+    "workflowDue",
+    "workflowHistory",
+    "workflowNeeds",
+    "workflowTitle"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "chip",
+     "el",
+     "kv",
+     "postTime",
+     "readProblem",
+     "reviewField"
+    ],
+    "app.js": [
+     "patientApi"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "canWriteQualified"
+    ],
+    "monthly_outputs.js": [
+     "monthLabel"
+    ],
+    "homecare.js": [
+     "hc",
+     "invalidatePatient",
+     "longDay",
+     "patientRef",
+     "patientScopeDenied",
+     "patientWriteGuard",
+     "recordActions"
     ]
    },
    "needs_at_load": {}
@@ -4197,6 +4240,9 @@
     ],
     "patient_files.js": [
      "filesCard"
+    ],
+    "patient_workflows.js": [
+     "patientWorkflowsCard"
     ],
     "patient_visits.js": [
      "visitPurposeText"

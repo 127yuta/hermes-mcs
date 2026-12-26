@@ -79,6 +79,19 @@ def next_business_day(day, calendar) -> Deadline:
     return _count(day, 1, 1, calendar)
 
 
+def on_business_day(day, direction, calendar) -> Deadline:
+    """``day`` itself when the office is open, else the nearest business day ``before`` or ``after`` it.
+
+    Unlike the two counts above ``day`` is looked at here, so the year of ``day`` has to be confirmed too."""
+    if direction not in ("before", "after"):
+        raise ValueError("a direction of before or after is required")
+    unconfirmed = day.year not in calendar.confirmed_years
+    if not is_closed(day, calendar):
+        return Deadline(day, unconfirmed)
+    moved = _count(day, 1, -1 if direction == "before" else 1, calendar)
+    return Deadline(moved.day, moved.unconfirmed or unconfirmed)
+
+
 # ---- the office's own registration ----
 
 def _public(row):
