@@ -1414,8 +1414,9 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const status = el("div", null, "notif-item-status", {role: "status"});
   const controls = [];
   let busy = false;
+  const canWrite = () => !busy && live() && Number.isSafeInteger(id) && id > 0;
   const run = async (control, write, success) => {
-    if (busy || !live() || !Number.isSafeInteger(id) || id <= 0) return;
+    if (!canWrite()) return;
     busy = true;
     status.replaceChildren();
     const lock = value => {
@@ -1509,13 +1510,35 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     if (item.snoozed_active) {
       add(secondary, "再通知解除", "後で再通知する設定を解除", () => snooze({}), change);
     } else {
-      const canEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
+      const evening = new Option("今日の夕方（17:00）", "evening");
+      const refreshEvening = () => {
+        const target = computeSnoozeTarget("evening");
+        if (target.until_ts) return target;
+        // Offer the fallback only as a new choice, never as the result of choosing 17:00.
+        evening.value = "2h";
+        evening.textContent = "2時間後";
+        return null;
+      };
+      refreshEvening();
       const select = el("select", null, "notif-snooze-select", {"aria-label": "この通知を後で再通知する", title: "再通知する時間"},
         new Option("後で", ""), new Option("30分後", "30m"), new Option("1時間後", "1h"),
-        canEvening ? new Option("今日の夕方（17:00）", "evening") : new Option("2時間後", "2h"),
-        new Option("3時間後", "3h"), new Option("明日の朝（09:00）", "morning"));
+        evening, new Option("3時間後", "3h"), new Option("明日の朝（09:00）", "morning"));
+      select.onfocus = () => {
+        if (!select.value && evening.value === "evening" && canWrite()) refreshEvening();
+      };
       select.onchange = () => {
-        if (select.value) return run(select, () => snooze(computeSnoozeTarget(select.value)), change);
+        const choice = select.value;
+        if (!choice || !canWrite()) return;
+        const target = choice === "evening" ? refreshEvening() : computeSnoozeTarget(choice);
+        if (!target) {
+          select.value = "";
+          status.replaceChildren(el("span", "17時は選べません。選び直してください。"));
+          if (document.activeElement === select || document.activeElement === document.body) {
+            status.scrollIntoView?.({block: "nearest", inline: "nearest"});
+          }
+          return;
+        }
+        return run(select, () => snooze(target), change);
       };
       controls.push(select);
       secondary.append(select);

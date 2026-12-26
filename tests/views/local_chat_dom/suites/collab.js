@@ -1401,6 +1401,7 @@ async function checkFeedWriteOrder(run) {
 }
 
 async function checkNoticeActions(run) {
+  const clock = run("Date"), now = clock.now;
   const post = sandbox.hcPost, changed = sandbox.collabChanged, previousFocus = document.activeElement;
   const build = run("buildNotificationCard"), replace = run("replaceNotifications");
   const list = document.createElement("div");
@@ -1469,7 +1470,66 @@ async function checkNoticeActions(run) {
     await read(later).onclick();
     assert.ok(read(later).disabled);
     assert.ok(document.activeElement === later.querySelector(".notif-item-status").querySelector("button"));
+
+    // A picker left open across 16:50 JST must not silently turn today's 17:00 into two hours.
+    const cutoff = Date.parse("2028-02-29T16:50:00+09:00"), effects = [];
+    clock.now = () => cutoff - 1;
+    sandbox.hcPost = async (op, body) => {effects.push([op, {...body}]);};
+    sandbox.collabChanged = () => {effects.push("sync");};
+    const reveals = [], guidance = "17時は選べません。選び直してください。";
+    const picker = id => {
+      const row = card(id, {}, {onChanged: () => effects.push("changed")});
+      const status = row.querySelector(".notif-item-status");
+      status.scrollIntoView = options => reveals.push([id, content(status).trim(), {...options}]);
+      list.append(row);
+      return row.querySelector(".notif-snooze-select");
+    };
+    const choose = (select, label) => {
+      select.value = [...select.options].find(option => option.textContent === label).value;
+      return select.onchange();
+    };
+    const valid = picker(15), stale = picker(16), unfocused = picker(17);
+    const delayed = picker(18), blurred = picker(19);
+    valid.focus();
+    await choose(valid, "今日の夕方（17:00）");
+    assert.deepEqual(effects.splice(0), [["notification.snooze", {
+      notification_id: 15, until_ts: Date.parse("2028-02-29T17:00:00+09:00") / 1000,
+    }], "sync", "changed"]);
+
+    stale.focus();
+    const row = stale.closest(".notif-item"), revision = list.notificationRevision;
+    clock.now = () => cutoff;
+    const refused = choose(stale, "今日の夕方（17:00）");
+    assert.deepEqual(reveals.splice(0), [[16, guidance, {block: "nearest", inline: "nearest"}]]);
+    await refused;
+    assert.deepEqual(effects, []);
+    assert.equal(list.notificationRevision, revision);
+    assert.ok(row.parentNode === list && row.querySelector(".notif-snooze-select") === stale);
+    assert.ok(document.activeElement === stale && !stale.disabled);
+    assert.equal(stale.value, "");
+    assert.equal(content(row.querySelector(".notif-item-status")).trim(), guidance);
+    assert.doesNotMatch(content(stale), /17:00/);
+    await choose(stale, "2時間後");
+    assert.deepEqual(effects.splice(0), [["notification.snooze", {notification_id: 16, minutes: 120}], "sync", "changed"]);
+    assert.equal(content(row.querySelector(".notif-item-status")).trim(), "");
+
+    unfocused.focus();
+    unfocused.onfocus();
+    assert.match(content(unfocused), /2時間後/);
+    assert.doesNotMatch(content(unfocused), /17:00/);
+    assert.equal(unfocused.value, "");
+    assert.deepEqual(reveals, []);
+
+    // A late change must not scroll away from the row the user moved to.
+    await choose(delayed, "今日の夕方（17:00）");
+    assert.ok(document.activeElement === unfocused);
+    assert.deepEqual(reveals, []);
+    document.body.focus();
+    await choose(blurred, "今日の夕方（17:00）");
+    assert.deepEqual(reveals, [[19, guidance, {block: "nearest", inline: "nearest"}]]);
+    assert.deepEqual(effects, []);
   } finally {
+    clock.now = now;
     timers.splice(timerStart);
     sandbox.hcPost = post;
     sandbox.collabChanged = changed;
