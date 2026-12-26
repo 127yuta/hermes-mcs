@@ -72,11 +72,15 @@ def candidates(materials, items, *, ask):
     if not set(EXCERPTS.values()).issubset(items):
         return {}
     result = ask({key: materials["record"][key] or "" for key in FIELDS})
-    return {EXCERPTS[key]: value for key, value in result["candidates"].items()}
+    # 保留も候補として返す。項目の検査が同じ原文から理由を付け直す。
+    held = {key: found["value"] for key, found in result["held"].items()}
+    return {EXCERPTS[key]: value for key, value in (result["candidates"] | held).items()}
 
 
 def selections(reading, source, record):
-    """Revalidate even a manually saved selection against the current confirmed record."""
+    """Revalidate even a manually saved selection against the current confirmed record.
+
+    A held selection counts only while the record is the version the pharmacist compared it with."""
     chosen = {}
     for key, item in EXCERPTS.items():
         if item not in reading.items:
@@ -87,8 +91,10 @@ def selections(reading, source, record):
         if not value or len(value) >= len(text):
             continue
         parts = iter(_parts(text))
-        if (all(line in parts for line in value.split("\n"))
-                and checks.screen(checks.CORE_CHECKS, ("core.excerpt",), value, (text,)) is None):
+        if not all(line in parts for line in value.split("\n")):
+            continue
+        finding = checks.screen(checks.CORE_CHECKS, ("core.excerpt",), value, (text,))
+        if finding is None or finding.held and reading.chosen_against(item, source, record["record_id"], applied_to=key):
             chosen[key] = value
     return chosen
 

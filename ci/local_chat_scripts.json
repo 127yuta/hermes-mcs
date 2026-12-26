@@ -4271,9 +4271,12 @@
   {
    "name": "document_editor.js",
    "provides": [
+    "DOCUMENT_HELD_REASONS",
     "DOCUMENT_PROBLEMS",
+    "DOCUMENT_SUGGESTION",
     "EDITABLE_DOCUMENT",
     "confirmingDocuments",
+    "documentCandidates",
     "documentChoiceText",
     "documentCompare",
     "documentConfirmationBlock",
