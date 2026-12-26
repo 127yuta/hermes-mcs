@@ -391,6 +391,21 @@ async function checkOfficeCalendar() {
     assert.equal(asked.at(-1)[1], String(thisYear + 1), "the saved day's year is shown");
     assert.match(content(box), /土日だけを休みとして数えます。祝日は登録されていません。/);
 
+    for (const [last, stopped, open] of [["9999-12-31", "翌年", "前年"], ["0001-01-01", "前年", "翌年"]]) {
+      button(box, "＋ 日を追加").onclick();
+      const edge = box.querySelector("form");
+      edge.querySelector('[name="day"]').value = last;
+      await edge.onsubmit({preventDefault() {}}); await settle();
+      assert.equal(asked.at(-1)[1], last.slice(0, 4));
+      assert.equal(button(box, stopped).disabled, true, "no step leaves the years the server reads");
+      assert.equal(button(box, open).disabled, false);
+    }
+    button(box, "＋ 日を追加").onclick();
+    const back = box.querySelector("form");
+    back.querySelector('[name="day"]').value = `${thisYear + 1}-01-03`;
+    await back.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(button(box, "前年").disabled, false);
+
     pages[thisYear] = {year: thisYear, entries: [], revision: 5, confirmed: true, version: 1};
     button(box, "前年").onclick(); await settle();
     assert.match(content(box), /この年の登録は確認済みです。登録した日はありません。/);

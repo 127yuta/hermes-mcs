@@ -15,14 +15,17 @@ function officeCalendarCard(current, editable) {
   const body = el("div", null, "hc-section-body");
   const label = el("strong", "", "", {role: "status"});
   const move = (text, step) => el("button", text, "button", {type: "button", onclick: () => load(year + step)});
+  const previous = move("前年", -1), next = move("翌年", 1);
   const box = card("休業日・祝日", [
     el("p", "営業日で期限を数えるための登録です。今の期限・予定・訪問の候補日には反映されません。", "hc-quiet"),
-    el("div", null, "output-period", move("前年", -1), label, move("翌年", 1)), body], {wide: true});
+    el("div", null, "output-period", previous, label, next), body], {wide: true});
 
   async function load(target) {
     const seq = ++turn;
-    // The rows are replaced: a reader inside them continues at the card's heading.
-    if (body.contains(document.activeElement)) {
+    const focused = document.activeElement;
+    previous.disabled = target <= 1; next.disabled = target >= 9999;  // the years the server reads
+    // The rows are replaced and a button at the last year stops: a reader there continues at the card's heading.
+    if (body.contains(focused) || [previous, next].some(node => node.disabled && node === focused)) {
       const heading = box.querySelector("h3");
       heading.tabIndex = -1; heading.focus({preventScroll: true});
     }

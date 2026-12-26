@@ -35,6 +35,7 @@ FIELD_LABELS = {
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
     "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
+    "name": "名前", "confirmed": "確認済み",
 }
 KIND_LABELS = {
     "visit.create": "予定の登録", "visit.update": "予定の変更",
@@ -288,6 +289,10 @@ def _audit_summary(entry):
     before = json.loads(entry["before_json"]) if entry["before_json"] else None
     after = json.loads(entry["after_json"]) if entry["after_json"] else None
     parts = []
+    if entry["kind"].startswith("office_calendar."):
+        # A first registration has no before and a removal no after, so the day comes from the side that is there.
+        shown = after or before or {}
+        parts.append(f"年: {shown['year']}年" if "year" in shown else f"日付: {shown.get('day')}")
     if isinstance(after, dict):
         reason = after.get("reason")
         if isinstance(reason, str) and reason.strip():

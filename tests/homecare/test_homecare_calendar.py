@@ -113,6 +113,17 @@ def test_a_registered_day_is_read_back_loaded_and_audited(db, staff):
     assert len(labels) == 4 and "その他の操作" not in labels
 
 
+def test_the_audit_list_names_the_day_or_the_year(db, staff):
+    admin, _plain = staff
+    _save(db, admin, "2027-01-01", name="元日")
+    _save(db, admin, "2027-01-01", kind="closed", name="年始", version=1)
+    _write(db, "remove", actor=admin, day="2027-01-01", expected_version=2)
+    _write(db, "confirm-year", actor=admin, year=2027, confirmed=True, expected_version=0, expected_revision=3)
+    rows = homecare_history.audit_log(db, kind="office_calendar.")["items"]
+    assert [row["summary"] for row in reversed(rows)] == [
+        "日付: 2027-01-01", "日付: 2027-01-01 ／ 変更: 種類・名前", "日付: 2027-01-01", "年: 2027年 ／ 変更: 確認済み"]
+
+
 def test_a_stale_screen_never_overwrites_a_day(db, staff):
     admin, _plain = staff
     _save(db, admin, "2027-01-01")
