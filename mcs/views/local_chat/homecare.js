@@ -799,6 +799,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     // Those without the date of this order stand at the end. Say how many, so a date is not taken for everyone's.
     const undated = !unified ? 0 : sort === "outlook" ? people.filter(person => !person.outlook?.some(row => !row.recorded)).length
       : sort === "next_visit" ? people.filter(person => !person.next_visit).length : 0;
+    count.classList.toggle("has-undated", undated > 0);
     count.textContent = `${label}${prefix}${visible}人${undated ? `（日付なし ${undated}人）` : ""}`;
     $("patient-count").textContent = String(visible);
   }

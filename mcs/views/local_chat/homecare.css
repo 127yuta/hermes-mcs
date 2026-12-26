@@ -698,6 +698,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
+.directory #patients > .state-note { margin: 0; padding: var(--space-8) var(--space-14); border-bottom: 1px solid var(--line); }
 .directory-return {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12);
   padding: var(--space-8) var(--space-10); border-bottom: 1px solid var(--line); background: var(--warn-bg);
@@ -717,7 +718,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory .hc-patient .hc-side-chips { margin: 0; }
 .directory .patient-go { display: inline-flex; align-items: center; gap: var(--space-8); color: var(--accent); font-size: var(--fs-sm); font-weight: 600; }
 @container patient-directory (min-width: 44rem) {
-  .directory .patient-outlook { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+  .directory .patient-outlook { display: grid; align-items: baseline; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
   .directory .patient-outlook > .outlook-date { display: block; }
 }
 .patient-go .icon { transform: rotate(-90deg); width: 16px; height: 16px; }
@@ -735,7 +736,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory-actions .short-action { display: inline; }
   .directory-count { grid-column: 2; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 9px var(--space-12); }
-  .directory-filter:not(:empty) + .directory-count {
+  /* The filter already says how many people, but not how many of them have no date in this order. */
+  .directory .directory-filter:not(:empty) + .directory-count.has-undated { grid-area: auto / 1 / auto / -1; max-width: none; }
+  .directory-filter:not(:empty) + .directory-count:not(.has-undated) {
     /* A clipped status sits halfway down the grid. It must not pull the
        viewport away from the focused patient as new batches are appended. */
     overflow-anchor: none;
@@ -758,6 +761,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory #patient-form { grid-column: 1 / -1; }
   .directory-actions .button { flex: 1; padding-inline: var(--space-6); }
   .directory-count { font-size: var(--fs-xs); }
+  .directory #patients > .state-note { padding-inline: var(--space-10); }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 7px 9px; gap: var(--space-2) var(--space-6); }
   .directory .hc-patient .patient-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-8); }
   .directory .hc-patient .patient-numbers { display: flex; grid-column: 1 / -1; font-size: var(--fs-xs); }
