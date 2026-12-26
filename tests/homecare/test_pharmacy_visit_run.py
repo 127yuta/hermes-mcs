@@ -57,7 +57,7 @@ def test_run_reply_matches_the_screen_contract(desk):
     w = desk
     org = organizations.create(w.db, {"kind": "medical", "name": "合成 医院"}, actor=w.pharmacist)
     with store.transaction(w.db):
-        call = external.create_tx(w.db, {"patient_id": w.patient, "organization_id": org["organization_id"],
+        call = external.create_tx(w.db, REGISTRY, {"patient_id": w.patient, "organization_id": org["organization_id"],
                                   "kind": "house_call", "start_date": "2026-11-17", "rule": "weekly", "weekday": 1,
                                   "start_time": "13:30", "end_time": "14:00"}, actor=w.pharmacist)
     run = start(w)
@@ -283,7 +283,7 @@ def test_day_board_names_every_visit_and_shows_how_far_it_got(desk):
 def house_call(w, name, patient=None):
     org = organizations.create(w.db, {"kind": "medical", "name": name}, actor=w.pharmacist)
     with store.transaction(w.db):
-        return external.create_tx(w.db, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
+        return external.create_tx(w.db, REGISTRY, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
                                         "kind": "house_call", "start_date": "2026-11-24"}, actor=w.pharmacist)
 
 
@@ -296,7 +296,7 @@ def test_edit_saved_accompaniment_after_call_removed_from_day(desk, change):
     foreign = house_call(w, "合成 第二医院", other["patient_id"])
     run = write(w, start(w), "save", accompany={"state": "yes", "external_id": call["external_id"]})["run"]
     with store.transaction(w.db):
-        external.update_tx(w.db, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
+        external.update_tx(w.db, REGISTRY, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
     current = read(w, run["visit"]["visit_id"])
     assert not current["planned_calls"]
     edited = dict(current["accompany"], left_time="14:00")
