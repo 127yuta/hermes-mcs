@@ -1254,7 +1254,7 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
   const entries = [
     ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id + (v.joined ? ":" + v.staff_id : ""),
       gridTime: gridVisitTime(v), label: visitIdentity(v),
-      gridState: [v.joined && "同行", VISIT_STATUS[v.status] || v.status, visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
+      gridState: [VISIT_STATUS[v.status] || v.status, v.joined && "同行", visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, gridKey: "event:" + e.event_id, card: cards.get(e), label: e.title})),
