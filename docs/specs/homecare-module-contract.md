@@ -47,6 +47,7 @@
 | `code_labels` | 記録に保存する符号の表示名。符号は `<module>.<record>.<column>` で、値は保存する符号 → 表示名。訪問の状態（`core.visit.status`）と処方の取消しの理由（`pharmacy.prescription.void_kind`）を宣言している |
 | `record_retention` | 記録の種類ごとの保存期間（`RecordRetention`）。符号は `<module>.<record>` で、表示名・期間の設定・完結の日の読取りを持つ（「記録の保存期間」を参照） |
 | `workflows` | 利用者ごとの工程（`Workflow`）。符号は `<module>.<workflow>`（全体で32文字まで）で、状態と表示名・遷移表・最初の状態・期限・必要な資格を持つ（「利用者ごとの工程」を参照） |
+| `received_kinds` | 受け取る文書の種類（`ReceivedKind`）。符号は `<module>.<種類>` で、表示名と、期限の何日前から知らせるかの設定（`warn_days`。自分の `settings` にある0〜366日の整数）を持つ。指示書かどうか（`order`）と期間の上限（`max_days`・`max_months` のどちらか一方）も書けるが、いまは形を検査するだけで、受領の記録には使っていない（「受け取った文書の台帳」を参照） |
 | `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
 | `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
@@ -146,6 +147,18 @@
 - 経路は `patient-workflows`（読取り。`patient` が必須）と `workflow.start`・`workflow.advance`（書込み）である。無効にしたモジュールの工程は、記録があれば読めるが、変更は `module_disabled` で拒む。
 - お知らせは `core.workflow_overdue`・`core.workflow_soon`・`core.workflow_missing`、予定チェックは `workflow_overdue`・`workflow_soon`・`workflow_missing` として、同じ計算から出す。対象は利用中の患者だけである。職種モジュールが2つ以上あるとき、当月の記録を待つ患者は、その職種の訪問・担当・工程のどれかがある人に限る。
 - 宣言したモジュールがなければ `meta` に `workflows` は出ず、画面・お知らせ・予定チェックは変わらない。薬局は宣言しておらず、訪問の進行（`pharmacy.episode`）も工程へ移していない。
+
+## 受け取った文書の台帳
+
+外の事業所から受け取った文書の写しについて、いつ、どこから、どの版を受け取ったかを残す仕組みである。種類はモジュールが `received_kinds` で宣言し、保存・検査・期限の知らせは core の `homecare_received_documents` が行う。正本の作成や送信はしない。
+
+- 記録は追記だけで、直さない。新しい版は `supersedes` に前の版を書いて足す。誤りは `reverses` を持つ行で打ち消し、前の版があればそれが今の版に戻る。
+- 今の版とは、打ち消されておらず、打ち消されていない次の版もない記録である。次の版を続けられるのは今の版だけで、すでに次の版があれば `version_conflict` で拒む。次の版がある記録は、次の版を先に打ち消すまで打ち消せない（`not_reversible`）。
+- 相手は、その患者に紐付けた関係機関（終了したものも含む）から選ぶ。受け取ったときの名称を写して残すので、改名しても変わらない。
+- ファイルは、同じ患者の、取り下げていないものだけを指せる。メモは患者の画面にだけ出し、監査ログには写さない。
+- 経路は `received-documents`（読取り。`patient` が必須）と `received-document.record`・`received-document.reverse`（書込み）である。無効にしたモジュールの記録は読めるが、追加と打ち消しは `module_disabled` で拒む。
+- 今の版の有効期間が終わると `core.received_expired`、`warn_days` の日数以内になると `core.received_soon` をお知らせに出す。患者一覧の見込み日には、患者ごとに最も早い終わりの日を `core.received_until` で出す。対象は利用中の患者で、有効なモジュールの種類だけである。
+- 種類を宣言したモジュールがなければ、`meta` の `received_kinds`・画面の欄・お知らせの規則・見込み日の種類は増えない。薬局は宣言していない。
 
 ## 記録の状態
 
