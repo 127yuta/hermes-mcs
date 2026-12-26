@@ -93,6 +93,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                 ("keyperson.reorder", {"patient": target, "keypersons": []}),
                 ("round.create", {"values": {"patient_ids": [p["inside"], target]}}),
                 ("suggestion.propose", {"patient_id": target}),
+                ("coverage.create", {"values": {"patient_id": target}}),
                 ("contact.record", {"patient": target, "values": {}}),
                 ("contact.text", {"patient": target, "values": {}}),
                 ("workflow.start", {"patient": target, "expected_round": 0, "values": {"kind": "sample.steps"}}),

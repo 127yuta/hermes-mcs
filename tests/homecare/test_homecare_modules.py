@@ -391,7 +391,7 @@ def test_opening_settings_must_belong_to_the_module_and_be_boolean():
             replace(module, document_open_settings={kind: key})
 
 
-PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
+PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                    "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                    "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",

@@ -96,7 +96,7 @@ MODULE = Module(
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
-                      "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
+                      "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                       "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                       "cause_already_linked", "office_profile_missing", "report_form_disabled",
