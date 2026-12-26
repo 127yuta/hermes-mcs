@@ -123,6 +123,20 @@ function visitRunButton(visit, reload, patient = null) {
     });
     const go = slot => show(stages.findIndex(stage => stage.slot === slot));
     const handovers = hc.meta.visit_purposes ? el("div") : null;
+    const unsaved = "保存できていません。入力した内容を先に保存してください。";
+    const held = section => hasEditors(section) || section.querySelector('[aria-busy="true"]');
+    let settling = null;
+    // The refusal to move on ends with the save it asked for.
+    const clearWhenSaved = section => {
+      settling?.disconnect();
+      if (typeof MutationObserver === "undefined") return;
+      const observer = settling = new MutationObserver(() => {
+        if (held(section)) return;
+        observer.disconnect();
+        if (status.textContent === unsaved) status.textContent = "";
+      });
+      observer.observe(section, {childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "data-unsaved"]});
+    };
 
     const show = index => {
       if (!active() || flow?.saving() || body.querySelector('form[aria-busy="true"]')) return;
@@ -205,8 +219,9 @@ function visitRunButton(visit, reload, patient = null) {
       }
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || stages[index+1].label + "へ", "button button-primary", {
         type: "button", onclick: () => {
-          if (hasEditors(section) || section.querySelector('[aria-busy="true"]')) {
-            status.textContent = "保存できていません。入力した内容を先に保存してください。";
+          if (held(section)) {
+            status.textContent = unsaved;
+            clearWhenSaved(section);
             return;
           }
           if (!active()) return;

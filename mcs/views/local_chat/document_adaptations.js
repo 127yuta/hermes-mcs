@@ -12,6 +12,7 @@ function documentAdaptationsCard(current, isAdmin) {
     el("p", "確定時の直し方から候補を集めます。承認した候補は、適用すると次に作る下書きから使います。", "hc-quiet"), body], {wide: true});
   // Shown once the office has a document with a declared way of writing, or when that cannot be read.
   box.hidden = true;
+  const collected = el("p", "", "state-note", {role: "status", tabIndex: -1});
   let turn = 0;
 
   async function load() {
@@ -37,11 +38,11 @@ function documentAdaptationsCard(current, isAdmin) {
   }
 
   function draw({items, collecting, rules, applying}) {
-    const list = el("ul", null, "staff-assignments-list");
+    const list = el("ul", null, "staff-assignments-list adaptation-list");
     for (const item of items) list.append(proposalRow(item, applying));
     body.replaceChildren();
     if (rules.length) {
-      const applied = el("ul", null, "staff-assignments-list");
+      const applied = el("ul", null, "staff-assignments-list adaptation-list");
       for (const rule of rules) applied.append(ruleRow(rule, applying));
       body.append(el("h4", "適用の状態"), applied, el("h4", "候補"));
     }
@@ -55,25 +56,30 @@ function documentAdaptationsCard(current, isAdmin) {
   }
 
   function collector() {
-    const result = el("p", "", "state-note", {role: "status", tabIndex: -1});
+    collected.textContent = "";
     const start = el("button", "候補を集める", "button", {type: "button"});
     start.onclick = async () => {
-      start.disabled = true;
-      result.textContent = "集めています…";
+      // A native disabled button would drop the focus: it stays focusable and refuses a second press.
+      if (start.getAttribute("aria-disabled") === "true") return;
+      start.setAttribute("aria-disabled", "true");
+      start.focus({preventScroll: true});
+      collected.textContent = "集めています…";
       try {
         const {created} = await hcPost("document-adaptation.collect", {},
           {quiet: true, verify: data => Number.isInteger(data?.created)});
         if (!current()) return;
-        showNotice(created ? `候補を${created}件追加しました。` : "新しい候補はありません。", "done");
+        const text = created ? `候補を${created}件追加しました。` : "新しい候補はありません。";
+        showNotice(text, "done");
         await load();
+        collected.textContent = text;
       } catch (error) {
         if (!current()) return;
-        result.textContent = error.message;
-        start.disabled = false;
-        result.focus();
+        collected.textContent = error.message;
+        start.removeAttribute("aria-disabled");
+        if ([start, document.body].includes(document.activeElement)) collected.focus();
       }
     };
-    return el("div", null, "hc-actions", start, result);
+    return el("div", null, "hc-actions", start, collected);
   }
 
   // One operation on a rule or an approved proposal: a review with the reason, then the answer's own rule is checked.

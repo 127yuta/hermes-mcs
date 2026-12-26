@@ -803,7 +803,7 @@ function csvSafeCell(value) {
 
 // What the device and output tabs record, in the words of the screen; an unknown value is not shown raw.
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
-const AUDIT_FIELDSETS = {standard: "基本", address: "住所つき", contact: "連絡先つき", document: "書面",
+const AUDIT_FIELDSETS = {standard: "基本", address: "住所あり", contact: "連絡先あり", document: "書面",
   patient: "患者向け", facility: "施設向け", organization: "関係機関向け",
   full: "処方の全体", diff: "前回との違い", line: "1行だけ", drug_timeline: "年表", chart: "記入のある欄すべて"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};

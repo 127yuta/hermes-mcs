@@ -755,7 +755,7 @@ async function checkPharmacyRun() {
   const sample = require("../../../fixtures/visit_run_reply.json");
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
   const keys = ["api", "readSheetBrief", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts",
-    "documentOpener", "openRegisterSearchHit", "setScreen", "indexedDB", "caches"];
+    "documentOpener", "openRegisterSearchHit", "setScreen", "indexedDB", "caches", "MutationObserver"];
   const saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(sandbox, key)]));
   const uses = require("../runtime").storageUses, count = uses.length;
   const host = document.createElement("div");
@@ -903,6 +903,24 @@ async function checkPharmacyRun() {
     run = {...sample, episode: {...sample.episode, phase: "departed"}};
     await open();
     assert.match(document.activeElement.textContent, /2 .*同行/);
+    // The refusal to move on with unsaved input goes away with the save it asked for.
+    const watchers = [], waiting = /入力した内容を先に保存してください/;
+    sandbox.MutationObserver = class {
+      constructor(callback) {this.callback = callback; watchers.push(this);}
+      observe() {this.on = true;}
+      disconnect() {this.on = false;}
+    };
+    const changes = () => {for (const watcher of watchers) if (watcher.on) watcher.callback();};
+    const joined = host.querySelector('[name="doctor"]');
+    joined.value = "合成 二郎";
+    joined.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await tap("現地へ");
+    changes();
+    assert.match(content(host), waiting, "the input is still unsaved");
+    failure = null;
+    await submit(joined.closest("form"));
+    changes();
+    assert.doesNotMatch(content(host), waiting);
     await tap("現地へ");
     failure = "hold";
     const pending = tap("到着を記録");

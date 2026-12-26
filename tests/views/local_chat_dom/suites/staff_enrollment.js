@@ -322,14 +322,15 @@ async function checkStaffSecurityScreens() {
     to.validity = {badInput: false};
     await root.querySelectorAll("button").find(node => node.textContent === "監査イベント").onclick();
     await tick();
-    for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先つき/, /daily-visits|contact/]]) {
+    for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先あり/, /daily-visits|contact/]]) {
       await root.querySelectorAll("button").find(node => node.textContent === label).onclick();
       await tick(); await tick();
       assert.match(content(root.children.find(node => node.className === "audit-log-list")), pattern);
       assert.doesNotMatch(content(root.children.find(node => node.className === "audit-log-list")), raw);
     }
-    assert.equal(sandbox.auditOutput({report: "daily-visits", format: "print", fieldset: "standard", row_count: 1}).fields,
-      vm.runInContext("OUTPUT_FIELDSETS.standard", sandbox), "the history names the items as the output form does");
+    for (const [fieldset, label] of Object.entries(vm.runInContext("OUTPUT_FIELDSETS", sandbox)))
+      assert.equal(sandbox.auditOutput({report: "daily-visits", format: "print", fieldset, row_count: 1}).fields, label,
+        "the history names the items as the output form does");
 
     const beforeTypes = sandbox.api;
     const kindsOfOutput = [["care-plan-document", "document", "薬学的管理指導計画書", "書面"],

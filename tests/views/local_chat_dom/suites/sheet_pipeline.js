@@ -85,9 +85,79 @@ async function checkRecordRetention() {
   }
 }
 
+// A refused save (a busy server) keeps what was typed for the same decision, and the focus stays beside it.
+async function checkRefusedSaveKeepsText(box) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), {actor, notice} = hc, post = sandbox.hcPost;
+  const field = document.createElement("input"), dialog = () => document.body.querySelector(".action-review");
+  let focus = document.body;
+  const answer = async (press, text) => {
+    press(); await settle();
+    const note = dialog().querySelector("textarea"), shown = note.value;
+    if (text == null) button(dialog(), "戻る").onclick();
+    else {note.value = text; dialog().querySelector("form").onsubmit({preventDefault() {}});}
+    await settle();
+    return shown;
+  };
+  try {
+    // The browser drops the focus of a control that is disabled while its write is sent.
+    sandbox.hcPost = async () => {document.activeElement = focus; throw Object.assign(Error("合成の混雑"), {code: "busy", status: 503});};
+    const advance = button(box, "「原案」にする"), press = () => advance.onclick();
+    await answer(press, "合成のメモ");
+    const message = advance.closest(".record-operations").querySelector(".record-result");
+    assert.match(content(message), /合成の混雑/);
+    assert.equal(document.activeElement, message, "the focus is not left on the page");
+    assert.equal(await answer(press), "合成のメモ", "the same decision opens with the text of the refused save");
+    assert.equal(await answer(() => button(box, "始める").onclick()), "", "another record starts empty");
+    focus = field;
+    await answer(press, "合成のメモ");
+    assert.equal(document.activeElement, field, "a reader who moved on is left alone");
+    // The same buttons can decide about another subject, and another person can take over the screen.
+    focus = document.body;
+    const actions = run("recordActions")("合成の操作", async () => {});
+    const decide = subject => () => actions.submit({op: "synthetic", body: {}, saved: "合成の保存",
+      review: {title: "合成の確認", fields: [["対象", subject]], reason: {label: "理由", limit: 200}, accept: "確定"}});
+    await answer(decide("甲"), "合成の理由");
+    assert.equal(await answer(decide("甲")), "合成の理由");
+    assert.equal(await answer(decide("乙")), "", "a reason never moves to another subject");
+    hc.actor = 2;
+    assert.equal(await answer(decide("甲")), "", "nor to another operator");
+    hc.actor = actor;
+    sandbox.hcPost = async () => ({});
+    await answer(decide("甲"), "合成の理由");
+    actions.controls.disabled = false;
+    assert.equal(await answer(decide("甲")), "", "a saved reason is not offered again");
+  } finally {Object.assign(hc, {actor, notice}); sandbox.hcPost = post;}
+}
+
+// A retry that draws its part anew and fails again: the new button is known by the same words.
+async function checkRetryInRedrawnPart() {
+  const problem = vm.runInContext("readProblem", sandbox), focused = document.activeElement;
+  const host = document.createElement("section");
+  document.body.append(host);
+  const retry = async labels => {
+    const part = document.createElement("div");
+    host.replaceChildren(part);
+    part.append(problem("合成の一覧を読み込めませんでした。", null, async () => {
+      part.remove();
+      const drawn = document.createElement("div");
+      drawn.append(...labels.map(label => problem(label, null, () => {})));
+      host.append(drawn);
+      document.activeElement = document.body;
+    }));
+    await part.querySelector("button").onclick();
+    return host.querySelectorAll("button");
+  };
+  try {
+    const [, same] = await retry(["合成の別の欄を読み込めませんでした。", "合成の一覧を読み込めませんでした。"]);
+    assert.equal(document.activeElement, same, "the button of the same failure");
+    await retry(["合成の別の欄を読み込めませんでした。"]);
+    assert.equal(document.activeElement, host, "another failure is not the one that was retried");
+  } finally {host.remove(); document.activeElement = focused;}
+}
+
 // The declared workflows of one patient: what the server allows is offered, against the version that was shown.
 async function checkPatientWorkflows() {
-  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), focused = document.activeElement;
   const before = {patient: hc.patient, actor: hc.actor, meta: hc.meta, staff: hc.staff, readOnly: hc.readOnly,
     scope: hc.scope, patientApi: sandbox.patientApi, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver};
   const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
@@ -141,6 +211,26 @@ async function checkPatientWorkflows() {
     button(document.body.querySelector(".action-review"), "戻る").onclick();
     await settle();
     assert.equal(posts.length, 2, "a cancelled confirmation saves nothing");
+    await checkRefusedSaveKeepsText(box);
+    // A step of a workflow is no appointment: its confirmation speaks of the step.
+    const finding = {visits: [], target_key: "workflow:7", fingerprint: "f", review_version: 1,
+      detail: {patient_id: 3, patient_name: "合成 花子", text: "合成の期限"}};
+    const asks = async (attrs, press) => {
+      const item = run("checkFinding")({...finding, ...attrs}, {start: "2026-12-01", end: "2026-12-31", visits: {}}, () => {}, () => {}, {});
+      button(item, press).onclick();
+      await settle();
+      const dialog = document.body.querySelector(".action-review"), text = content(dialog);
+      button(dialog, "戻る").onclick();
+      await settle();
+      return text;
+    };
+    const step = await asks({rule: "workflow_soon"}, "内容を確認");
+    assert.match(step, /この工程を確認済みにしますか[^]*工程の状態か期限が変わると、再び確認待ちに表示されます/);
+    assert.doesNotMatch(step, /予定/);
+    const undone = await asks({rule: "workflow_soon", decision: {actor: 1, created_at: 1797000000, note: ""}}, "確認を取り消す");
+    assert.match(undone, /工程の記録は変わりません/);
+    assert.doesNotMatch(undone, /訪問予定/);
+    assert.match(await asks({rule: "no_visits_in_period"}, "内容を確認"), /予定をこのままにしますか[^]*対象の予定が変わると/);
     hc.staff = [{staff_id: 1, active: 1, qualifications: ["nursing.nurse"]}];
     assert.ok(button(await show(() => ({items: [plan]})), "「同意」にする"));
     const off = await show(() => ({items: [{...plan, enabled: false, rows: [{...row, next: []}]}]}));
@@ -156,6 +246,7 @@ async function checkPatientWorkflows() {
     await settle();
     assert.doesNotMatch(content(late), /合成の計画/, "an answer for the previous patient is dropped");
   } finally {
+    document.activeElement = focused;
     Object.assign(hc, {patient: before.patient, actor: before.actor, scope: before.scope, meta: before.meta, staff: before.staff, readOnly: before.readOnly});
     Object.assign(sandbox, {patientApi: before.patientApi, hcPost: before.hcPost, ResizeObserver: before.ResizeObserver});
     Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
@@ -558,6 +649,7 @@ function checkBlankChoiceLeads() {
 module.exports = [
   collected("errands beside the month counts", checkMonthlyErrandCount),
   collected("records past their keeping period", checkRecordRetention),
+  collected("a retry in a redrawn part", checkRetryInRedrawnPart),
   collected("workflows of one patient", checkPatientWorkflows),
   collected("documents received for one patient", checkReceivedDocuments),
   collected("pipeline carried on adoption", checkPipelineCarried),

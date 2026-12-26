@@ -166,6 +166,28 @@ async function checkCalendarInVisits() {
   });
 }
 
+async function checkCalendarFocusAfterChange() {
+  let changed;
+  const modules = {synthetic: {dayActions: options => {changed = options.changed; return null;}}};
+  await withPatient(async h => {
+    const calendar = await opened(h);
+    await day(calendar, "2026-06-30").onclick();
+    const chosen = calendar.querySelector(".calendar-chosen"), other = new Element("input");
+    const pressed = new Element("button"), gone = new Element("button"), fieldset = new Element("fieldset");
+    h.host.append(fieldset, other, gone);
+    fieldset.append(pressed); fieldset.disabled = true;
+    gone.remove();
+    for (const [name, node] of [["the page", document.body], ["a control its fieldset disabled", pressed], ["a removed control", gone]]) {
+      document.activeElement = node;
+      await changed();
+      assert.equal(document.activeElement, chosen, name);
+    }
+    other.focus();
+    await changed();
+    assert.equal(document.activeElement, other, "a reader who moved on is left alone");
+  }, {modules, meta: {qualifications: {}, roles: {}, visit_kinds: {}, visit_causes: {}, modules: [{name: "synthetic"}], write_level: "clinical_confirm"}});
+}
+
 async function checkCalendarAddress() {
   await withPatient(async h => {
     const request = text => ({...run("hashScreenRequest")(new URLSearchParams(text)).options});
@@ -324,6 +346,7 @@ module.exports = [
   collected("month grid days and keys", checkMonthGridDaysAndKeys),
   collected("patient calendar reads", checkPatientCalendarReads),
   collected("patient calendar in visits", checkCalendarInVisits),
+  collected("calendar focus after a change", checkCalendarFocusAfterChange),
   collected("patient calendar address", checkCalendarAddress),
   whenPharmacy(collected("supply correction", checkSupplyCorrection)),
   whenPharmacy(collected("supply correction taken back", checkSupplyCorrectionTakenBack)),

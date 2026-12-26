@@ -264,6 +264,13 @@ function patientWriteGuard(patientId) {
 }
 const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、操作を止めました。変更はありません。";
 
+// The free text of a review: a reason or a memo. Choices, dates and confirmation marks are answered anew each time.
+const reviewNotes = controls => (controls || []).flatMap(node => [node, ...(node.querySelectorAll?.("textarea") || [])])
+  .filter(node => node.matches?.("textarea") && !node.readOnly);
+// The same operator deciding the same thing about the same subject, as the review shows it.
+const reviewKey = (actor, op, {title, fields}) => JSON.stringify([actor, op, title,
+  (fields || []).map(([name, value]) => [name, value?.textContent ?? value])]);
+
 // One write per decision. A lost response or stale version leaves only the read-back action available.
 // ``submit(decision, {guard})``: a guard (patientWriteGuard) is checked before the review, after it and before the
 // answer is drawn; a write that has committed by then is only left undrawn.
@@ -278,7 +285,7 @@ function recordActions(label, reload, refreshScope = null) {
     message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(readCurrent, false)}));
     message.focus();
   };
-  let busy = false;
+  let busy = false, refused = null;
   const submit = async (decision, {guard = null, pending = null, onDetached = null} = {}) => {
     if (busy || controls.disabled || !box.isConnected) return;
     const allowed = () => !guard || guard();
@@ -307,7 +314,16 @@ function recordActions(label, reload, refreshScope = null) {
         }
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
-      const choice = await reviewAction({...review, owner: box});
+      const asked = {...review, owner: box}, notes = reviewNotes(asked.controls), key = reviewKey(actor, op, asked);
+      // The text of a refused save comes back when the same decision is opened again.
+      if (refused?.key === key) {
+        notes.forEach((note, index) => {
+          const earlier = refused.notes[index];
+          if (earlier && earlier !== note) note.value = earlier.value;
+        });
+        if (asked.reason && refused.reason) asked.reason = {...asked.reason, value: refused.reason};
+      }
+      const choice = await reviewAction(asked);
       if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
@@ -351,9 +367,15 @@ function recordActions(label, reload, refreshScope = null) {
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
-        else controls.disabled = false;
+        else {
+          refused = {key, notes, reason: asked.reason && typeof choice === "string" ? choice : ""};
+          controls.disabled = false;
+          // Disabling the pressed button dropped its focus. A reader who has moved on is left alone.
+          if (document.activeElement === document.body) message.focus();
+        }
         return;
       } finally {release?.();}
+      refused = null;
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();
       const attached = (!pending || await editorCanContinue(message)) && box.isConnected;
@@ -972,6 +994,7 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = "";
     $("directory-filter").replaceChildren();
+    $("directory-count").classList.remove("has-undated");
   }
   $("patients").setAttribute("aria-busy", "true");
   $("directory-count").textContent = confirming ? "検索中…" : "読み込み中…";

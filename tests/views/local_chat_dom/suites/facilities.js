@@ -483,6 +483,7 @@ async function checkDocumentAdaptations() {
     assert.equal(box.hidden, false);
     const heading = box.querySelector("h3");
     // The browser drops the focus to the page when the pressed button is disabled or removed.
+    const body = () => box.querySelector(".hc-section-body");
     const press = async name => {document.activeElement = document.body; button(box, name).onclick(); await settle();};
     assert.deepEqual(asked, [["hc/document-adaptations", 1]]);
     assert.match(content(box), /文末: 敬体[\s\S]*標準は常体　患者3人・修正4件/);
@@ -498,6 +499,26 @@ async function checkDocumentAdaptations() {
     assert.equal(document.activeElement, heading, "a reader continues at the heading after a write");
     assert.deepEqual(posts.pop(), {op: "document-adaptation.collect", body: {}});
     assert.equal(notices.at(-1), "新しい候補はありません。");
+    assert.match(content(body()), /新しい候補はありません。/, "the section says it too, not only the top of the page");
+    // While the answer is awaited the button keeps the focus and refuses a second press.
+    const post = sandbox.hcPost, waiting = [], elsewhere = document.createElement("input");
+    sandbox.hcPost = () => new Promise((resolve, reject) => waiting.push({resolve, reject}));
+    const start = button(box, "候補を集める");
+    document.activeElement = document.body;
+    start.onclick(); start.onclick();
+    assert.equal(waiting.length, 1);
+    assert.ok(!start.disabled && document.activeElement === start, "a natively disabled button would drop the focus");
+    waiting[0].resolve({created: 2}); await settle();
+    assert.equal(document.activeElement, heading);
+    assert.match(content(body()), /候補を2件追加しました。/);
+    const again = button(box, "候補を集める");
+    again.onclick();
+    document.activeElement = elsewhere;
+    waiting[1].reject(new Error("合成の失敗")); await settle();
+    assert.match(content(body()), /合成の失敗/);
+    assert.equal(document.activeElement, elsewhere, "a reader who moved on is left alone");
+    assert.equal(again.getAttribute("aria-disabled"), null, "it can be pressed again");
+    sandbox.hcPost = post;
     assert.equal(reviews.length, 2, "collecting asks for no confirmation");
 
     // Applying is a separate operation, and a rule in effect can be stopped or replaced by its earlier value.

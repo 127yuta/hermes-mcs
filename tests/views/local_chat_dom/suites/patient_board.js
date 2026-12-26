@@ -194,6 +194,12 @@ async function checkPatientOutlook(rows) {
     sandbox.api = async () => ({items: [dated, rows[1], rows[3]]});
     await run("loadHcPatients()");
     assert.equal(byId("directory-count").textContent, "3人（日付なし 2人）");
+    assert.ok(byId("directory-count").classList.contains("has-undated"));
+    const reading = run("loadHcPatients()");
+    assert.match(byId("directory-count").textContent, /読み込み中/);
+    assert.ok(!byId("directory-count").classList.contains("has-undated"), "the reading text does not take the row of the longer count");
+    await reading;
+    assert.ok(byId("directory-count").classList.contains("has-undated"));
     assert.doesNotMatch(content(list), /確認できな/);
     assert.match(content(list), /薬が切れる見込み[\s\S]*日付なし/);
     // The same rows with a read that failed since: a submitted search must not keep the old number.

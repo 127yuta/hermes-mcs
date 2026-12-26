@@ -256,6 +256,9 @@ async function checkCoordination() {
   const declared = make(patient, {...personal, kind: "care.monitoring"},
     {kinds: {house_call: "往診"}, labels: {house_call: "往診", "care.monitoring": "合成のモニタリング訪問"}}, [], () => {}, () => {});
   assert.match(content(declared.querySelector("h4")), /^合成のモニタリング訪問/, "a kind of a disabled module keeps its name");
+  const unknown = make(patient, {...personal, kind: "gone.kind"}, {kinds: {house_call: "往診"}, labels: {house_call: "往診"}}, [], () => {}, () => {});
+  assert.match(content(unknown.querySelector("h4")), /^外部の予定/, "a kind no module declares reads as it does in the search");
+  assert.doesNotMatch(content(unknown), /gone\.kind/);
   assert.equal(Boolean(button(make(patient, personal, {kinds: {house_call: "往診"}}, [], () => {}, () => {}), "同行の訪問を予定する")),
     run("Boolean(hc.modules.pharmacy)"));
 }
@@ -789,11 +792,13 @@ async function checkCoordinationReadOrder() {
     const visits = heldReads(), list = new Element("div");
     const draw = run("externalVisitSection")(patient, () => live, () => {}, visits.read), refill = () => draw(list, () => {});
     slow = refill(); fast = refill();
+    assert.equal(content(list).match(/他の事業所の予定を読み込んでいます/g)?.length, 1, "the first read says it is reading");
     assert.deepEqual(visits.reads.map(({kind}) => kind),
       ["hc/external-visits", "hc/organizations", "hc/external-visits", "hc/organizations"]);
     visits.reads[2].resolve({items: [], kinds: {}}); visits.reads[3].reject(new Error("合成の読取り失敗")); await fast;
     const newest = content(list);
     assert.match(newest, /事業所の一覧を読み込めませんでした/);
+    assert.doesNotMatch(newest, /読み込んでいます/);
     visits.reads[0].resolve({items: [], kinds: {}}); visits.reads[1].resolve({items: []}); await slow;
     assert.equal(content(list), newest);
   } finally {sandbox.registerSection = registerSection; restore();}
