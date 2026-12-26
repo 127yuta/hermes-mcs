@@ -5,11 +5,13 @@ namespaced declarations, the migrations apply and are tracked per module, a clin
 module's visit kind never accepts the other module's qualification, and the browser's meta surface
 describes both. The dummy module is synthetic-only and never ships in ``homecare_catalog.AVAILABLE``.
 """
+import datetime
 from types import SimpleNamespace
 
 import pytest
 
 import homecare_api
+import homecare_calendar
 import homecare_catalog
 import homecare_checks
 import homecare_counting
@@ -711,5 +713,31 @@ def test_a_weekly_limit_in_days_is_checked_by_declaration_alone(tmp_path):
         assert found(allowed=set()) == []
         homecare_checks.dismiss(db, finding["rule"], finding["target_key"], finding["fingerprint"], note="", actor=me)
         assert found() == [] and len(found(registry_of(2))) == 1  # accepted at three days, not at another limit
+    finally:
+        db.close()
+
+
+def test_a_second_module_counts_its_deadline_with_the_office_calendar(tmp_path):
+    """The module reads the office's own calendar through the core and has no holiday table or counting of its own."""
+    def read(db, route, params, **context):
+        due = datetime.date.fromisoformat(params["due"])
+        loaded = homecare_calendar.load(db, due - datetime.timedelta(days=30), due)
+        return homecare_calendar.business_days_before(due, 2, loaded)._asdict()
+
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, homecare_modules.Module(
+        "nursing", "合成職種", api=SimpleNamespace(read=read, WRITES={}))])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+
+    def target():
+        return homecare_api.read(db, "nursing/deadline", {"due": "2027-02-15"}, registry=registry)
+
+    try:
+        admin = first_staff(db, registry, (), "合成 管理者")["staff_id"]
+        # Weekends alone: the 12th (Friday) and the 11th, in a year nobody has confirmed.
+        assert target() == {"day": datetime.date(2027, 2, 11), "unconfirmed": True}
+        homecare_calendar.save(db, {"day": "2027-02-11", "kind": "holiday", "name": "建国記念の日"}, actor=admin,
+                               expected_version=0)
+        homecare_calendar.confirm_year(db, 2027, True, actor=admin, expected_version=0, expected_revision=1)
+        assert target() == {"day": datetime.date(2027, 2, 10), "unconfirmed": False}
     finally:
         db.close()

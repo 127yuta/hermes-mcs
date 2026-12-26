@@ -59,6 +59,9 @@ TABLES = {
     "external_visits": Table(MUTABLE_ROOT, audit="audited as external_visit.*",
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
+    # 事業所の休業日・祝日と、年ごとの登録確認（#1178）。
+    "office_calendar": Table(MUTABLE_ROOT, audit="audited as office_calendar.save and .remove"),
+    "office_calendar_years": Table(MUTABLE_ROOT, audit="audited as office_calendar.confirm_year and .unconfirm_year"),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -178,7 +181,7 @@ BACKUP_UNCOUNTED = frozenset({
     "developer_links", "developer_sessions", "document_feedback", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
-    "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",
+    "notification_sync_state", "office_calendar", "office_calendar_years", "organization_contacts", "organizations", "output_event_chain",
     "output_events",
     "patient_allergies", "patient_allergy_none", "patient_conditions", "patient_files",
     "patient_keypersons", "patient_mcs_link_sources", "patient_meeting_staff", "patient_meetings",

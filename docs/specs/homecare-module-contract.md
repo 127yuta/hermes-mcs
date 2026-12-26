@@ -66,6 +66,15 @@
 - 3欄は訪問の版つき更新と監査の経路だけで書く。入口は `visit.update` と、巡回の実施（`round.complete`）の `actuals` の2つで、どちらも同じ検査を通る。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
 - 集計・帳票・点検の日付は開始日（`visit_date`）のままで、帳票の列に3欄は出さない。
 
+## 期限と営業日
+
+- 期限を営業日で数えるときは、core の `homecare_calendar` を使う。職種モジュールは休業日・祝日の表も営業日の計算も持たない。
+- `load(db, start, end)` で暦を読み、`business_days_before(day, n, calendar)`（n 営業日前）か `next_business_day(day, calendar)`（次の営業日）に渡す。どちらも `day` 自身は数えない。読んだ期間の外へ出る計算は `ValueError` になるので、期間は連休の分も含めて広めに取る。
+- 土日は休みとする。登録した休業日（`closed`）と祝日（`holiday`）を休みに加え、臨時営業（`open`）の日は土日でも営業日とする。
+- 戻り値の `unconfirmed` が真なら、登録を確認済みにしていない年の日を数えている。その年は土日と登録済みの日だけで計算するので、呼出し側は祝日がないと断定しない。
+- 暦は管理者が「事業所」の「設定」で登録する。外部からは取得しない。経路は `office-calendar`（読取り）と `office-calendar.save`・`office-calendar.remove`・`office-calendar.confirm-year`（書込み）である。
+- 訪問の候補日（`homecare_route_candidates`・`pharmacy_visit_candidates`）と連休前の一覧（`pharmacy_holiday_prep`）は、この暦を使わない。
+
 ## 記録の状態
 
 - 状態を変える処理は、書く前に `homecare_states.allows` へ尋ねる。`describe`（`api/hc/meta`）は同じ表を `transitions` として、変えてよい先を並びにして返す。

@@ -13,10 +13,12 @@
 """
 from __future__ import annotations
 
+import homecare_calendar_routes
 import homecare_transcript_routes
 
 MODULES = (
     homecare_transcript_routes,
+    homecare_calendar_routes,
 )
 
 

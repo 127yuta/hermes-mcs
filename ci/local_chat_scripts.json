@@ -2737,6 +2737,35 @@
    "needs_at_load": {}
   },
   {
+   "name": "office_calendar.js",
+   "provides": [
+    "OFFICE_DAY_FORM",
+    "OFFICE_DAY_KINDS",
+    "officeCalendarCard",
+    "officeYearNote"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "recordForm"
+    ],
+    "homecare.js": [
+     "longDay",
+     "recordActions",
+     "sectionAdder",
+     "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "settings.js",
    "provides": [
     "SETTING_ENUM_LABELS",
@@ -2797,6 +2826,9 @@
     ],
     "map_settings.js": [
      "mapDownloadSettings"
+    ],
+    "office_calendar.js": [
+     "officeCalendarCard"
     ],
     "resident_session.js": [
      "checkResidentSession"
