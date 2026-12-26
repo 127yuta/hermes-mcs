@@ -111,7 +111,9 @@ REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
                "api/ops/notification-retire.confirm": local_chat_notifications.confirm,
                "api/ops/notify-level.preview": local_chat_requests.notify_level_preview,
-               "api/ops/notify-level.confirm": local_chat_requests.confirm}
+               "api/ops/notify-level.confirm": local_chat_requests.confirm,
+               "api/ops/notify-level-batch.preview": local_chat_requests.notify_level_batch_preview,
+               "api/ops/notify-level-batch.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 # How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
 # generation), so a read still running after this is stuck behind a cold disk or a broken room; answering

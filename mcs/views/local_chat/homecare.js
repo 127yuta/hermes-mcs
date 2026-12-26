@@ -2266,42 +2266,8 @@ function linkReviewForm(patients, current, loadTime) {
   return [table, summary, timing, form, message, firstConflict];
 }
 
-async function showLinkReview() {
-  const current = hcScreen(); markPatient(null);
-  shell.heading("MCSとの対応付け", "患者情報");
-  if (hc.scope !== "all") {
-    const all = el("button", "全体に切り替えて候補を見る", "button");
-    all.type = "button"; all.onclick = async () => {
-      if (await applyScope("all") && current()) return setScreen("patients", {section: "links"});
-    };
-    hcMain(card("患者の範囲を確認", [el("p", "対応付け前のMCSの部屋は施設や担当が分からないため、候補は「全体」で確認できます。"), all]));
-    return;
-  }
-  hcMain(el("p", "対応付けの候補を読み込んでいます。", "empty is-loading", {role: "status"}));
-  const started = batchNow();
-  let data;
-  try {data = await api("hc/link-candidates");} catch (error) {
-    if (current()) hcMain(readProblem("対応付けの候補を読み込めませんでした。", error, showLinkReview));
-    return;
-  }
-  if (!current()) return;
-  const candidates = data.patients.filter(row => row.candidates.length);
-  const matched = new Set(candidates.flatMap(row => row.candidates.map(item => item.project_id)));
-  const unmatched = data.rooms.filter(room => !matched.has(room.project_id));
-  const pieces = [];
-  if (candidates.length) {
-    pieces.push(el("p", "氏名が一致する候補だけを並べています。自動では対応付けません。", "hc-quiet"),
-      el("p", "「結ぶ」だけを保存します。「結ばない」「後で」は画面を離れると消えます。", "hc-quiet"),
-      ...linkReviewForm(candidates, current, batchNow() - started));
-  } else pieces.push(el("p", "氏名が一致する未連携の患者はいません。"));
-  pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
-  if (unmatched.length) {
-    const list = el("details", null, "hc-link-unmatched", el("summary", `まちそいに同じ氏名の患者がいないMCSの部屋（${unmatched.length}件）`));
-    for (const room of unmatched) list.append(el("p", `${room.patient_name || "名前未取得"}（${mcsIds(room)}）`));
-    pieces.push(list);
-  }
-  hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
-}
+// A screen whose script loads later registers itself here, so this file never calls into that script.
+const patientSections = {};
 const PARTICIPATION_PAGE_SIZE = 10;
 function participationList(rows, title, describe) {
   const section = el("section", null, "hc-participation-section", el("h3", `${title} ${rows.length}人`));
@@ -2676,7 +2642,7 @@ async function showPatientsScreen(options = {}) {
   }
   if (hc.patientSection === "info") return showRoomInfo(options.project, options.openInfo);
   if (hc.patientSection === "board") return showPatientBoard();
-  if (hc.patientSection === "links") return showLinkReview();
+  if (hc.patientSection === "links") return patientSections.links();
   if (options.newPatient) return showHcPatient(null);
   if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section, options.onShown, null, options.workTarget);
   showDirectory();

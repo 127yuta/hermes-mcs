@@ -871,6 +871,30 @@ def _apply_patient_notify_level_tx(db, req: dict, now: float) -> tuple[str | Non
     return None, {"notify_level": level, "notify_level_change_id": cur.lastrowid,
                   "review_after": review_after}
 
+
+def _apply_patient_notify_level_batch_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Change every reviewed room or none: a rejected receipt still commits, so all are checked before the first write."""
+    import notify_levels
+    current = notify_levels.current_changes(db, [entry["project_id"] for entry in req["entries"]])
+    refused = []
+    for entry in req["entries"]:
+        project = entry["project_id"]
+        error = ("project_not_found" if not _project_exists(db, project)
+                 else "notify_level_changed" if current.get(project, (0,))[0] != entry["expected_change_id"] else None)
+        if error:
+            refused.append({"project_id": project, "error": error})
+    if refused:
+        return refused[0]["error"], {"notify_level": req["level"], "entries": refused}
+    applied = []
+    for entry in req["entries"]:
+        error, result = _apply_patient_notify_level_tx(db, {**req, "project_id": entry["project_id"]}, now)
+        if error:
+            raise RuntimeError(error)  # unreachable after the check above; an exception rolls every room back
+        applied.append({"project_id": entry["project_id"], **result})
+    return None, {"record": "patient_notify_levels", "notify_level": req["level"], "count": len(applied),
+                  "entries": applied}
+
+
 def prepare_update_pins(req: dict) -> dict:
     """Resolve update pin fields (target_sha via ls-remote, base_sha via
     HEAD) BEFORE the write transaction — network I/O must never run
@@ -1057,6 +1081,8 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return log_review_tx(db, req, current)
     if req["cmd"] == "ops.patient_notify_level_set":
         return _apply_patient_notify_level_tx(db, req, current)
+    if req["cmd"] == "ops.patient_notify_level_batch":
+        return _apply_patient_notify_level_batch_tx(db, req, current)
     if req["cmd"] == "ops.scan":
         return _apply_scan_tx(db, req, current)
     if req["cmd"] == "ops.retry":

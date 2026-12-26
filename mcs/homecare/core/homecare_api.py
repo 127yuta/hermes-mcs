@@ -37,6 +37,7 @@ import homecare_schedule
 import homecare_outputs
 import homecare_scope
 import homecare_mcs_context
+import homecare_mcs_import
 import homecare_identities
 import homecare_inference_runs as inference_runs
 import homecare_keypersons
@@ -1190,6 +1191,8 @@ def _read_link_candidates(db, params, ctx):
         public = {key: room[key] for key in ("project_id", "project_ids", "patient_name", "project_type", "fetch_state")
                   if key in room}
         rooms.append({**public, "revision": preview["revision"]})
+    waiting = links.attach_reasons(
+        rooms, scope, homecare_mcs_import.deferrals(db, scope.values(), allowed=ctx.allowed), taken)
     index = links.candidate_index(rooms, taken)
     history = links.history_heads(db)
     patients = []
@@ -1201,7 +1204,7 @@ def _read_link_candidates(db, params, ctx):
                          "expected_patient_version": row["version"], "expected_history": history.get(row["patient_id"], 0),
                          "candidates": links.matching_rooms(row, index)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
-    return {"patients": patients, "rooms": rooms}
+    return {"patients": patients, "rooms": rooms, "waiting": waiting}
 
 
 def _read_participation(db, params, ctx):

@@ -28,13 +28,17 @@ import homecare_notifications
 import homecare_outputs
 import homecare_devices
 import homecare_sessions
+import homecare_settings
 import homecare_store
 import homecare_write_requests
+import homecare_visits
 from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
 import local_chat_access
 import local_chat_view
+import notify_levels
+from snapshot_access import table_exists
 
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
 # same-site), so a sibling device cannot plant a value that shadows the real session.
@@ -322,6 +326,78 @@ def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
         return list(activity.values())
     finally:
         view.close()
+
+
+def _first_seen(view, projects):
+    """When this system first stored a post of each room. The moment a room was recognized is not kept."""
+    return dict(view.db.execute(
+        "SELECT project_id,min(first_seen) FROM messages WHERE project_id IN (SELECT value FROM json_each(?)) "
+        "GROUP BY project_id", (json.dumps(projects),)).fetchall())
+
+
+def _notify_changes(view, projects):
+    """Recorded levels by room; a snapshot from before the levels existed has none."""
+    return notify_levels.current_changes(view.db, projects) if table_exists(view.db, "patient_notify_levels") else {}
+
+
+def quiet_rooms(db, view, allowed, *, days, today=None):
+    """Personal rooms whose last post is more than ``days`` old, with no planned visit and not yet digest-only.
+
+    Both rooms of one patient's channel must be quiet. A room that is not fully fetched, or that has a post
+    without a date, proves nothing: it is counted apart and never listed. The age is measured from this snapshot."""
+    rooms = {row["project_id"]: row for row in patient_channels.rooms(view.db, allowed)
+             if patient_channels.eligible(row)}
+    pairs = homecare_links.snapshot_pairs(db, list(rooms.values()), allowed=allowed)[2]
+    source = ("SELECT project_id,latest_at FROM patient_message_stats" if table_exists(view.db, "patient_message_stats")
+              else "SELECT project_id,max(posted_at_ts) FROM messages GROUP BY project_id")
+    latest = dict(view.db.execute(source).fetchall())
+    undated = {row[0] for row in view.db.execute("SELECT DISTINCT project_id FROM messages WHERE posted_at_ts IS NULL")}
+    levels = _notify_changes(view, sorted(rooms))
+    people = {}
+    for row in homecare_links.reserved_rows(db):
+        people.setdefault(row["project_id"], set()).add(row["patient_id"])
+    cutoff = view.meta["generated_at"] - days * 86400
+    result = {"days": days, "rooms": [], "unfetched": 0, "undated": 0}
+    found = []
+    for project in rooms:
+        ids = list(pairs.get(project, (project,)))
+        if ids[0] != project:
+            continue
+        if any(rooms[pid].get("fetch_state") != "complete" or rooms[pid].get("fetch_reason") for pid in ids):
+            result["unfetched"] += 1
+        elif any(latest.get(pid) is None or pid in undated for pid in ids):
+            result["undated"] += 1
+        elif max(latest[pid] for pid in ids) < cutoff:
+            change = [pid for pid in ids if pid not in levels or levels[pid][1] != "digest_only"]
+            if change:
+                found.append((ids, change, sorted(set().union(*(people.get(pid, ()) for pid in ids)))))
+    planned = homecare_visits.next_planned_dates(db, today or homecare_visits.site_today(),
+                                                sorted({patient for _, _, patients in found for patient in patients}))
+    for ids, change, patients in found:
+        if planned.keys().isdisjoint(patients):
+            result["rooms"].append({
+                "project_id": ids[0], **({"project_ids": ids} if len(ids) > 1 else {}), "change_ids": change,
+                "patient_name": homecare_links.channel_name(rooms, ids), "patient_ids": patients,
+                "latest_at": max(latest[pid] for pid in ids),
+                "notify_levels": {str(pid): levels[pid][1] for pid in change if pid in levels}})
+    result["rooms"].sort(key=lambda row: (row["latest_at"], row["project_id"]))
+    return result
+
+
+def with_room_facts(db, registry, snapshot, allowed, result):
+    """Add what only the snapshot knows to the linking screen: first stored posts, notification levels, quiet rooms."""
+    if snapshot_unpublished(snapshot):
+        return {**result, "quiet": None}
+    days = homecare_settings.value(db, registry, "core.patients.quiet_days")
+    with closing(View(snapshot)) as view:
+        listed = [*result["rooms"], *result["waiting"]]
+        ids = sorted({pid for row in listed for pid in row.get("project_ids") or [row["project_id"]]})
+        seen, levels = _first_seen(view, ids), _notify_changes(view, ids)
+        for row in listed:
+            own = row.get("project_ids") or [row["project_id"]]
+            row["first_seen_at"] = min((seen[pid] for pid in own if seen.get(pid) is not None), default=None)
+            row["notify_levels"] = {str(pid): levels[pid][1] for pid in own if pid in levels}
+        return {**result, "quiet": None if days is None else quiet_rooms(db, view, allowed, days=days)}
 
 
 def _related_rooms(view, allowed, projects):
@@ -1158,7 +1234,9 @@ def mcs_subject(method, route, query, body, result):
         ids = list(dict.fromkeys(_ids([item.get("evidence") for item in result.get("items") or ()])))
         return (None, ids) if ids else None
     if method == "GET" and route == "link-candidates":
-        ids = _ids(result.get("rooms"), channels=True)
+        listed = [*(result.get("rooms") or ()), *(result.get("waiting") or ()),
+                  *((result.get("quiet") or {}).get("rooms") or ())]
+        ids = _ids(listed, channels=True)
         for row in result.get("patients") or ():
             ids += _ids(row.get("candidates"), channels=True)
         ids = list(dict.fromkeys(ids))
@@ -1285,7 +1363,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                             db, actor=actor_id, allowed_projects=server.allowed)
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
-            return homecare_api.read(db, route, params, registry=registry,
+            result = homecare_api.read(db, route, params, registry=registry,
                                      inference_runs=getattr(server, "inference_runs", None),
                                      map_downloads=getattr(server, "map_downloads", None),
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
@@ -1298,6 +1376,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes, actor_context=actor_context,
                                      care_events=care_event_reader(db, server.snapshot, server.allowed))
+            return (with_room_facts(db, registry, server.snapshot, server.allowed, result)
+                    if route == "link-candidates" else result)
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
             sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),

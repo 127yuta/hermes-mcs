@@ -608,6 +608,7 @@
     "localStampControls",
     "lockRequestForm",
     "loopEvidenceSection",
+    "notifyImmediateNotice",
     "notifyLevelChoices",
     "notifyLevelControl",
     "notifyLevelForm",
@@ -1883,6 +1884,7 @@
   {
    "name": "communications.js",
    "provides": [
+    "COMMUNICATION_OUTDATED",
     "COMMUNICATION_TONE",
     "communicationEditor",
     "communicationEntry",
@@ -4181,6 +4183,7 @@
     "patientOutlook",
     "patientRef",
     "patientScopeDenied",
+    "patientSections",
     "patientTabs",
     "patientWriteGuard",
     "pendingBadges",
@@ -4233,7 +4236,6 @@
     "showDirectory",
     "showFollowupCount",
     "showHcPatient",
-    "showLinkReview",
     "showLinkedPharmacyPatient",
     "showNotice",
     "showOutsideUrgent",
@@ -4454,6 +4456,88 @@
     ],
     "office_screens.js": [
      "showOffice"
+    ]
+   }
+  },
+  {
+   "name": "link_intake.js",
+   "provides": [
+    "INTAKE_PAGE",
+    "LEVEL_BATCH_MAX",
+    "LINK_ACCEPTABLE",
+    "LINK_REASONS",
+    "NAME_MAX",
+    "acceptRoomForm",
+    "changeRoomLevels",
+    "intakeActor",
+    "intakeCard",
+    "intakeRow",
+    "levelFields",
+    "lockIntake",
+    "offerReload",
+    "quietCard",
+    "roomIds",
+    "roomLevels",
+    "roomTitle",
+    "showLinkReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "batchNow",
+     "card",
+     "el",
+     "readProblem",
+     "reviewAction",
+     "reviewField",
+     "shortDate"
+    ],
+    "app.js": [
+     "api",
+     "shell"
+    ],
+    "ops.js": [
+     "checkNotifyLevelReceipt",
+     "notifyImmediateNotice",
+     "notifyLevelChoices",
+     "notifyLevelLabel",
+     "opsAvailable",
+     "requestErrorText",
+     "requestErrors",
+     "runOpsCommand"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "field",
+     "formProblems",
+     "guardForm",
+     "halfWidthNumber",
+     "newRequestKey",
+     "staffLabel",
+     "staffOptionLabel"
+    ],
+    "relationships.js": [
+     "teamMemberLabel"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "applyScope",
+     "focusOperator",
+     "hc",
+     "hcMain",
+     "hcPost",
+     "hcScreen",
+     "ledgerIdentity",
+     "linkReviewForm",
+     "loadHcPatients",
+     "markPatient",
+     "patientSections",
+     "roleLabel",
+     "setScreen"
+    ]
+   },
+   "needs_at_load": {
+    "homecare.js": [
+     "patientSections"
     ]
    }
   },

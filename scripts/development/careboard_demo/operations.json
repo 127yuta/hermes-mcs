@@ -533,6 +533,8 @@
     "POST api/ops/model.switch",
     "POST api/ops/notification-retire.confirm",
     "POST api/ops/notification-retire.preview",
+    "POST api/ops/notify-level-batch.confirm",
+    "POST api/ops/notify-level-batch.preview",
     "POST api/ops/notify-level.confirm",
     "POST api/ops/notify-level.preview",
     "POST api/ops/request.confirm",

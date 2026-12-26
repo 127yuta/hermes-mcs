@@ -82,6 +82,12 @@ CORE_SCHEMA = {
         "description": "新規タスクの期限日を作成日の何日後にするかを指定します（1〜90日）。作成時に期限を変更したり、空欄にしたりできます。",
         "admin_only": True, "implemented": True,
     },
+    "core.patients.quiet_days": {
+        "label": "投稿の記録がない部屋を並べる日数", "type": "int", "default": 60, "min": 14, "max": 365,
+        "description": "最後の投稿からこの日数を過ぎ、訪問の予定もない部屋を「MCSの対応付け」に並べます。"
+                       "通知レベルは自動では変わりません。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.show_staff_names": {
         "label": "患者・家族向けの予定表に職員の名前を出す", "type": "bool", "default": True,
         "clinical": False, "security_sensitive": False, "resident_required": False, "admin_only": True,
