@@ -9,10 +9,10 @@
 | 表 | 持つもの | 分類 |
 | --- | --- | --- |
 | `documents` | 文書1件と、その下書き。下書きは項目の値（人が保存した値と、規則で起こした値）と、生成のときに固定した根拠の束縛を持つ | 版つき・監査つき |
-| `document_sessions` | 生成1回ぶんの束縛（用途・読んだ根拠の原本IDと版・digest）と状態。文面は持たない | 一時的な状態。30日で消す |
+| `document_sessions` | 生成1回ぶんの束縛（用途・読んだ根拠の原本IDと版・digest）と状態。候補を返した生成では、候補の digest と検査の結果も持つ（`homecare-document-feedback.md`）。文面は持たない | 一時的な状態。30日で消す |
 
 - 人が保存した下書きは期限を持たず、訪問をまたいで残る（薬局の報告と記録の今の前提と同じ）。
-- 推論の候補は保存しない。候補は生成の応答で返すだけで、人が採って保存した値だけが下書きに残る（`homecare-local-inference.md` の「形2」）。
+- 推論の候補の文面は保存しない。候補は生成の応答で返すだけで、人が採って保存した値だけが下書きに残る（`homecare-local-inference.md` の「形2」）。
 - 監査（`document.create`・`document.save`・`document.generate`）には、文書の用途（ID・期間・関係）と項目の名前だけを残す。項目の値は残さない。
 - 確定版・出力・提供の記録は B04 が持つ（`homecare-document-lifecycle.md`）。
 
@@ -82,7 +82,7 @@
 
 1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。読取りの後に文書の版が進んでいたり、患者の部屋の結びつきや起動の範囲から外れていれば、束縛を保存せずに拒む。
 2. 生成: transaction の外で `compose` を呼ぶ。候補を依頼したときだけ、続けて `candidates` を呼ぶ。
-3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。項目が挙げた検査（`Field.checks`）は、commit の後に transaction の外で掛ける。
+3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。項目が挙げた検査（`Field.checks`）は、commit の後に transaction の外で掛ける。返す候補があれば、最後にその digest を束縛に残す。
 
 `generate` はこの3段を続けて行う。既定の `suggest=False` では規則の値だけを入れ、候補の関数を呼ばない。`document.generate` は常にこの動きになる。
 
