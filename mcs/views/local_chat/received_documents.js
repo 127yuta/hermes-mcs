@@ -124,7 +124,11 @@ function receivedDocumentsSection(patient, current) {
       const held = document.activeElement === document.body || box.contains(document.activeElement);
       await reload();
       const title = held && current() && box.querySelector(`[data-receipt="${id}"]`)?.querySelector("h4");
-      if (title) {title.tabIndex = -1; title.focus({preventScroll: true});}
+      if (!title) return;
+      title.tabIndex = -1;
+      title.focus({preventScroll: true});
+      // The closed form was longer than what replaced it, so the new version can be above the view.
+      title.scrollIntoView({block: "nearest", inline: "nearest"});
     };
     const entry = row => receivedDocumentEntry(patient, row, current, reload, followed);
     const now = data.items.filter(row => row.state === "current"), past = data.items.filter(row => row.state !== "current");
