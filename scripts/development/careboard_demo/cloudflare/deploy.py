@@ -33,6 +33,8 @@ finally:
 
 AGENT = "hermes-mcs-demo-check/1.0"  # workers.dev refuses the default agent of urllib
 WORKFLOW = "careboard-demo.yml"
+LAUNCH_TAG = "v1.5.2"
+LAUNCH_WORKER = "machisoi-demo"
 MARKER = "<!-- careboard-public -->"
 EXIT = {
     **dict.fromkeys(("noop", "disabled", "frozen", "superseded", "needed", "healthy", "checked", "deployed", "rolled_back"), 0),
@@ -312,11 +314,22 @@ def plan(tools, env, *, folder=HERE):
     mode = _mode(env)
     if mode == "disabled":
         raise Stop("disabled", "not_enabled")
-    url, repo = settings(folder)["url"], _repository(env)
+    target, repo = settings(folder), _repository(env)
     release = _github(stable_release, repo, tools.api)
+    url = target["url"]
+    launch = target["worker"] == LAUNCH_WORKER and url is not None
+    if launch and _numbers(release["tag"]) < _numbers(LAUNCH_TAG):
+        raise Stop("disabled", "before_launch")
     commit, inputs = tools.checkout()
     mine = {"tag": release["tag"], "commit": release["commit"], "generator": {"commit": commit, "inputs": inputs}}
     public = read_public(url, tools)
+    if launch and not public and env.get("GITHUB_ACTIONS") == "true":
+        # Only the operator can create the new Worker. Keep scheduled and explicit health
+        # checks reporting a missing site once the launch release has been published.
+        if (release["tag"] == LAUNCH_TAG and env.get("GITHUB_EVENT_NAME") != "schedule"
+                and env.get("FULL") != "true"):
+            raise Stop("disabled", "awaiting_first_delivery")
+        raise Stop("held", "worker_missing")
     result = {"release": release, "candidate": mine, "public": public, "tag": release["tag"]}
     if public and candidate_key(public) == candidate_key(mine):
         return {**result, "state": "noop", "reason": "current"}
@@ -349,9 +362,12 @@ def _only_version(deployment):
     return shares[0][0]
 
 
-def live_version(tools, folder):
+def live_version(tools, folder, *, initial=False):
     reply = _query(tools, folder, "deployments", "status")
-    if reply.code:
+    if reply.code != 0:
+        # "No deployment" is not proof that creating a Worker would be harmless.
+        if initial and (reply.code != 1 or _error_codes(reply) != {10007}):
+            raise Stop("refused", "worker_not_absent")
         return None
     version = _only_version(reply.data)
     if version is None:
@@ -433,6 +449,27 @@ def _verified(site, digest, tools):
     return {**mine, "digest": found, "sha256": site_layout.digest(body), "map_edition": edition}
 
 
+def create_worker(tools, stage, worker, label, evidence, *, expected_url=None):
+    """First delivery is a single write. Recheck absence, then corroborate its reply with live traffic."""
+    if live_version(tools, stage, initial=True) is not None:
+        raise Stop("refused", "worker_not_absent")
+    evidence["changed"] = True
+    reply = tools.wrangler(stage, "deploy", *label)
+    version, now = _uploaded(reply, "deploy"), live_version(tools, stage)
+    records = [record for record in reply.records if record.get("type") == "deploy"]
+    record = records[0] if len(records) == 1 else {}
+    targets = record.get("targets")
+    pattern = rf"https://{re.escape(worker)}\.[a-z0-9-]+\.workers\.dev"
+    if (not version or now != version or record.get("worker_name") != worker
+            or record.get("worker_name_overridden") is not False
+            or not isinstance(targets, list) or len(targets) != 1
+            or not isinstance(targets[0], str) or not re.fullmatch(pattern, targets[0])
+            or expected_url is not None and targets[0] + "/" != expected_url):
+        raise Stop("unknown", "first_delivery")
+    evidence.update(version=version, url=targets[0] + "/")
+    return version
+
+
 def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=HERE, evidence=None):
     """Publish a verified site once. `evidence` is filled in as facts become known, also when this stops early."""
     evidence = {} if evidence is None else evidence
@@ -505,19 +542,8 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
                 evidence["changed"] = False
                 raise Stop("failed", "switch")
         else:
-            evidence["changed"] = True  # the first delivery uploads and publishes in one step
-            reply = tools.wrangler(stage, "deploy", *label)
-            version, now = _uploaded(reply, "deploy"), live_version(tools, stage)
-            if now == previous:
-                evidence["changed"] = False
-                raise Stop("failed", "upload")
-            targets = [target for record in reply.records if record.get("type") == "deploy"
-                       for target in record.get("targets") or ()]
-            pattern = rf"https://{re.escape(configured['worker'])}\.[a-z0-9-]+\.workers\.dev"
-            if not version or now != version or len(targets) != 1 or not re.fullmatch(pattern, targets[0]):
-                raise Stop("unknown", "first_delivery")
-            url = targets[0] + "/"
-            evidence.update(version=version, url=url)
+            version = create_worker(tools, stage, configured["worker"], label, evidence)
+            url = evidence["url"]
 
         problem = _confirm(tools, url, site=stage / "site")
         if not problem:

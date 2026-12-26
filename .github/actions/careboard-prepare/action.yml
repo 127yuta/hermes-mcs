@@ -14,6 +14,9 @@ outputs:
   tag_oid:
     description: Git object fetched from the stable tag ref
     value: ${{ steps.release.outputs.tag_object }}
+  commit:
+    description: Commit fetched and verified against the stable tag
+    value: ${{ steps.release.outputs.commit }}
 runs:
   using: composite
   steps:

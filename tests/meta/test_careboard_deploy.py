@@ -127,7 +127,8 @@ class World:
             records.append({"type": "version-deploy", "version_traffic": {}})
         elif arguments[0] == "deploy" and not dry_run:
             self.history.append(self.upload((folder / "site/version.json").read_bytes()))
-            records.append({"type": "deploy", "version_id": self.history[-1], "targets": [URL.rstrip("/")]})
+            records.append({"type": "deploy", "version_id": self.history[-1], "targets": [URL.rstrip("/")],
+                            "worker_name": WORKER, "worker_name_overridden": False})
         elif arguments[0] != "deploy":
             raise AssertionError(arguments)
         return delivery.Reply(0, records, data)
@@ -216,6 +217,25 @@ class DeliveryTest(unittest.TestCase):
 
 
 class ConvergenceTest(DeliveryTest):
+    def test_an_older_release_never_goes_to_the_new_worker(self):
+        world = World()
+        world.release, world.commit, world.network = "v1.5.1", OLD_COMMIT, False
+        plan = self.plan(world)
+        self.assertEnd(plan, "disabled", "before_launch")
+        self.assertEqual((plan["outputs"]["needed"], plan["notice"]), ("false", {"action": "none"}))
+        self.assertEqual(world.commands, [])
+
+    def test_the_first_release_waits_for_the_two_site_delivery_but_monitoring_still_reports_a_missing_site(self):
+        world = World()
+        plan = self.plan(world)
+        self.assertEnd(plan, "disabled", "awaiting_first_delivery")
+        self.assertEqual((plan["outputs"]["needed"], plan["notice"]), ("false", {"action": "none"}))
+        for check in ({"FULL": "true"}, {"GITHUB_EVENT_NAME": "schedule"}):
+            self.assertEnd(self.plan(world, env={**CI, **check}), "held", "worker_missing")
+        world.release = "v1.5.3"
+        self.assertEnd(self.plan(world), "held", "worker_missing")
+        self.assertEqual(world.changes, [])
+
     def test_a_missed_event_is_made_up_once_by_the_next_comparison(self):
         world = World(OLD)
         plan = self.plan(world)

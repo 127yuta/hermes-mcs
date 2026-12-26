@@ -163,7 +163,7 @@ def version(tag):
     return key
 
 
-def confirm_release(api, expected):
+def match_public_release(api, expected):
     """Follow update_discovery's order. The publisher explicitly sets make_latest=false."""
     candidate = (version(expected["tag"]), expected["tag"])
     tags = {}
@@ -190,8 +190,8 @@ def confirm_release(api, expected):
         if release["draft"] or release["prerelease"]:
             continue
         # A higher public release without matching evidence must block this run, never fall back.
-        require(name == expected["tag"] and _positive(release["id"]) and release["id"] == expected["release_id"]
-                and release["immutable"] is True, "different or unverified public release")
+        require(name == expected["tag"] and _positive(release["id"]) and release["id"] == expected["release_id"],
+                "different or unverified public release")
         ref = api(f"git/ref/tags/{name}")
         target = ref["object"]
         oid = target["sha"]
@@ -203,8 +203,14 @@ def confirm_release(api, expected):
             target = annotated["object"]
         require(target["type"] == "commit" and tags[name] == target["sha"] == expected["commit"],
                 "wrong tag commit")
-        return
+        return release
     raise Refused("registered tag is not publicly released")
+
+
+def confirm_release(api, expected):
+    """Every automated update requires a verified registration and an immutable public release."""
+    release = match_public_release(api, expected)
+    require(release.get("immutable") is True, "different or unverified public release")
 
 
 def verify_record(raw, publisher):

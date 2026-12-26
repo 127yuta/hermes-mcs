@@ -80,6 +80,19 @@ class DeliveryBoundaryTest(unittest.TestCase):
         self.assertEqual(len(report_uses), 1)
         self.assertRegex(report_uses[0], r"^actions/download-artifact@[a-f0-9]{40}$")
 
+    def test_the_first_release_only_builds_both_sites_from_the_same_commit(self):
+        request, build = self.jobs["request"], self.jobs["build"]
+        self.assertIn('RELEASE_TAG: ${{ github.event.release.tag_name }}', request)
+        self.assertIn('if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi', request)
+        self.assertIn('gh workflow run careboard-demo.yml --ref main -f "action=$action"', request)
+        manual, = (step for step in steps(build) if "node build.mjs" in step)
+        self.assertIn("inputs.action == 'build' && github.ref == 'refs/heads/main'", manual)
+        self.assertIn("steps.prepare.outputs.tag == 'v1.5.2' && steps.prepare.outputs.commit == github.sha", manual)
+        self.assertIn('node build.mjs --source "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/manual-site"', manual)
+        self.assertIn("npm test", manual)
+        self.assertIn("${{ runner.temp }}/manual-site", build)
+        self.assertIn("inputs.action != 'build'", self.jobs["resolve"])
+
     def test_notices_travel_via_artifacts_even_when_jobs_fail(self):
         for name in ("resolve", "deploy"):
             upload = [step for step in steps(self.jobs[name]) if "Keep the notice" in step]

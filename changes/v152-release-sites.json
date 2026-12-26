@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "体験版と利用者マニュアルを公開",
+  "summary": "ブラウザーでまちそいを試しながら、15章のマニュアルで操作を検索できます。画面例の拡大、章ごとの印刷、導入状況に合わせたAIへの依頼文の作成もできます。",
+  "upgrade": "Macでの追加操作は不要です。体験版には架空の情報だけを入力してください。再読み込みすると入力は消えます。",
+  "details": [
+    "v1.5.2の初回は正式なGitHub Releaseの公開後に、タグ、コミット、必須CI、新規導入2方式、配布物を照合します。リリース担当が体験版とマニュアルを順に配備し、公開先で内容を確認します。",
+    "すでに一致するサイトは再配備しません。マニュアルの自動更新には引き続き中央登録の成功と変更できない正式リリースが必要です。"
+  ],
+  "refs": [
+    "docs/guides/manual/",
+    "scripts/development/manual_site/",
+    "scripts/development/release_sites.py",
+    "scripts/development/release_site_bundle.py",
+    ".github/workflows/careboard-demo.yml",
+    ".github/workflows/machisoi-manual.yml"
+  ]
+}
