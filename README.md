@@ -363,7 +363,9 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 - **空き容量**　目安は12GB以上です。メモリが32GB以上のMacでは約36GB以上を確保してください。[ローカルモデル別の必要容量](docs/guides/INSTALLATION.md#model-capacity)
 - **アカウント**　施設が利用を認めたMCSアカウントを用意します。固定URLを使う場合は[Tailscaleの準備](docs/guides/EASY_SETUP.md#1-始める前に用意するもの)も必要です。
 
-初めて使うMacでターミナルを開き、まず導入できる状態かを調べます。導入済みの場合は[更新手順](#upgrade)へ進んでください。
+**Claude CodeやCodexに任せる場合**は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」でMacの状況を選び、依頼文をコピーしてください。パスワードや患者情報は入力しないでください。
+
+**自分で導入する場合**は対象のMacでターミナルを開き、まず導入できる状態かを調べます。導入済みの場合は[更新手順](#upgrade)へ進んでください。
 
 ```sh
 git clone https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs
@@ -456,6 +458,8 @@ v1.5.2では、投稿と添付を通常の処理枠で順に解析し直しま�
 
 | 読む目的 | 文書 |
 |---|---|
+| 画面を見ながら操作する | [利用者マニュアル](docs/guides/manual/README.md) · [画面例50枚](docs/screenshots/careboard/README.md) |
+| 前の版の手順や変更箇所を確認する | [過去のマニュアルと変更点](docs/guides/manual/README.md#過去のマニュアルと変更点を調べる) |
 | 使い方・画面・データの読み方 | [利用者ガイド](docs/guides/USER_GUIDE.md) |
 | 自分の端末や共用PCから使う | [まちそいと職員認証](docs/guides/LOCAL_CHAT.md) |
 | 導入・接続・設定 | [初めての導入](docs/guides/EASY_SETUP.md) · [導入ガイド](docs/guides/INSTALLATION.md) · [スタンドアローン](docs/guides/STANDALONE.md) · [LINE WORKS](docs/guides/LINEWORKS.md) |

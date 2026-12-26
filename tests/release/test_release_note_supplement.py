@@ -148,6 +148,22 @@ class SupplementTest(unittest.TestCase):
         migrated = block.replace(address, trial)
         self.assertEqual(notes._candidate_links(migrated, "1.5.2"), migrated)
 
+    def test_launch_separates_the_two_demos_without_rewriting_other_links(self):
+        suffix = "実際の個人情報は入力しないでください。https://careboard-demo.phcs.workers.dev/"
+        for previous, revised in (
+            ("- **架空の薬局でケアボードを試す**\n  [体験版](https://careboard-demo.phcs.workers.dev/)",
+             "- **架空の薬局でまちそいを試す**\n  [まちそいの体験版](https://machisoi-demo.phcs.workers.dev/)"),
+            ("- **体験版を Cloudflare で公開開始**\n  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。",
+             "- **従来のケアボードも試せます**\n  [旧体験版](https://careboard-demo.phcs.workers.dev/)はv1.5.1の画面です。"),
+        ):
+            old, new = previous + suffix, revised + suffix
+            self.assertEqual(notes._candidate_prose(old, "1.5.2"), new)
+            self.assertEqual(notes._candidate_prose(new, "1.5.2"), new)
+            for other in ("1.5.1", "1.5.3"):
+                self.assertEqual(notes._candidate_prose(old, other), old)
+            for unrelated in ("- 別の案内 " + old, old.replace("careboard-demo.", "other.")):
+                self.assertEqual(notes._candidate_prose(unrelated, "1.5.2"), unrelated)
+
     def test_152_instructions_pin_the_new_controls_and_keep_every_other_sentence(self):
         heading = "- **スマホで連絡やタスクの入力をすぐに始める**\n  "
         old = "画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。"

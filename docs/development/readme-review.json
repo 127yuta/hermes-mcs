@@ -29,7 +29,7 @@
       ]
     },
     "demos": {
-      "notes": "公開中の体験版はv1.5.1のケアボードです。起動、訪問地図、患者登録画面と処方履歴を確かめ、案内にまちそいとの版の違いを明記しました。まちそいの画面例18枚には合成データを使い、スマホのアイコンと説明、処方入力、訪問メモ、検索結果などを本文と照合しました。薬剤師2人の共通の空き時間を比べる例は7日分です。訪問地図の例は北九州市の5区の公開住所だけで10件の訪問を試算し、住所や施設名を載せていません。昼休憩と帰着の時刻は試算結果と照合しました。更新管理とシステムのお知らせの例も合成データです。外部通知の例は引き続き使います。",
+      "notes": "2026年12月26日に確認した体験版はv1.5.1のケアボードでした。起動、訪問地図、患者登録画面と処方履歴を確かめ、案内にまちそいとの版の違いを明記しました。まちそいの画面例18枚には合成データを使い、スマホのアイコンと説明、処方入力、訪問メモ、検索結果などを本文と照合しました。薬剤師2人の共通の空き時間を比べる例は7日分です。訪問地図の例は北九州市の5区の公開住所だけで10件の訪問を試算し、住所や施設名を載せていません。昼休憩と帰着の時刻は試算結果と照合しました。更新管理とシステムのお知らせの例も合成データです。外部通知の例は引き続き使います。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
@@ -44,14 +44,20 @@
         "docs/screenshots/careboard/visits.png",
         "docs/screenshots/careboard/mobile-help.png",
         "docs/screenshots/careboard/mobile-create.png",
-        "scripts/development/careboard_demo/exercise.mjs"
+        "scripts/development/careboard_demo/exercise.mjs",
+        "scripts/development/careboard_demo/cloudflare/site.json",
+        "scripts/development/manual_site/screens.json",
+        "docs/development/RELEASE_SITES.md"
       ]
     },
     "quickstart": {
-      "notes": "MCS単独の事前確認とインストールを別の手順にし、固定URLの登録と必要な空き容量を手引きと照合しました。v1.5.1からの更新には移行先のツールを使います。単独とHermes連携で異なる引数、再導入する計画、予約できる時期と復旧条件を確認しました。",
+      "notes": "MCS単独の事前確認とインストールを別の手順にし、固定URLの登録と必要な空き容量を手引きと照合しました。v1.5.1からの更新には移行先のツールを使います。単独とHermes連携で異なる引数、再導入する計画、予約できる時期と復旧条件を確認しました。Claude CodeやCodexに貼り付ける依頼文は、Macの状況に合わせて作成し、コピーできることを確認しました。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
+        "docs/guides/manual/prepare.md",
+        "scripts/development/manual_site/survey.mjs",
+        "scripts/development/manual_site/intake.cjs",
         "docs/guides/EASY_SETUP.md",
         "docs/guides/UPGRADE_AGENT.md",
         "scripts/mcs",
@@ -78,7 +84,7 @@
       ]
     },
     "docs": {
-      "notes": "対象版とリリースへのリンクは変更履歴から生成します。スマホの案内、初めての導入、v1.5.1からの更新には個別の見出しとリンクを設けました。導入・復旧をエージェントに任せる入口は冒頭に残しました。",
+      "notes": "対象版とリリースへのリンクは変更履歴から生成します。スマホの案内、初めての導入、v1.5.1からの更新には個別の見出しとリンクを設けました。導入・復旧をエージェントに任せる入口は冒頭に残しました。マニュアルには合成データで撮影した50枚と図解19点を載せました。過去の48版を選び、変更点から新旧の手順を開けることを確認しました。",
       "sources": [
         "README.md",
         "docs/README.md",
@@ -88,7 +94,10 @@
         "docs/releases/v1.5.2/release-notes-1.5.2.md",
         "docs/releases/v1.5.2/changes-1.5.2.md",
         "docs/guides/AGENT_START.md",
-        "scripts/development/readme_release.py"
+        "scripts/development/readme_release.py",
+        "docs/guides/manual/README.md",
+        "scripts/development/manual_site/revisions.mjs",
+        "scripts/development/manual_site/archive.mjs"
       ]
     }
   }

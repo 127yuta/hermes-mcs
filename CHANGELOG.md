@@ -18,9 +18,11 @@
 | 作成画面へ移動 | スマホ上部の「＋」で選択 | 連絡やタスクをすぐに書く |
 | 訪問が入らない理由を調べる | 地図の横に理由を表示 | 出発時刻や順番を変えて試す |
 
-[スマホの使い方](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/LOCAL_CHAT.md#スマホで使う) · [体験版を開く](https://careboard-demo.phcs.workers.dev/) · [全変更と更新手順](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/releases/v1.5.2/changes-1.5.2.md)
+[体験版を開く](https://machisoi-demo.phcs.workers.dev/) · [利用者マニュアル](https://machisoi-manual.phcs.workers.dev/) · [更新前後の手順を比べる](https://machisoi-manual.phcs.workers.dev/updates/) · [全変更と更新手順](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/releases/v1.5.2/changes-1.5.2.md)
 
-2026年12月26日に確認した体験版はv1.5.1「ケアボード」です。v1.5.2の新しい画面は[まちそいの画面例](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/screenshots/careboard/README.md)で確認できます。体験版には実際の個人情報を入力しないでください。
+体験版とマニュアルは正式リリース後に順次公開します。切り替え中は[旧体験版（v1.5.1）](https://careboard-demo.phcs.workers.dev/)と[まちそいの画面例](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/screenshots/careboard/README.md)をお使いください。実際の個人情報は入力しないでください。
+
+[スマホの使い方](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/LOCAL_CHAT.md#スマホで使う) · [インストールするためのプロンプトを作る](https://machisoi-manual.phcs.workers.dev/setup/)
 
 > **更新前にご確認ください**
 >
@@ -140,11 +142,14 @@
   管理者は「ローカルAI」と「システムの状態」から比較を開始・中止し、情報抽出・対応タスクと期限・要約・JSON形式のそれぞれについて、推薦と理由を確認できます。薬の用量や対象者の取り違えなど重大な誤りが1件でもあるモデルは、速くても推薦しません。採点には架空の症例だけを使います。推薦は参考の表示で、使用するモデルは変わりません。モデルは中身で見分けるため、同じ名前の別の量子化や、差し替えた重みも区別します。
   比較は既定で無効です。使う場合は `profile.json` の `web_switch` と `web_benchmark` を有効にし、候補を登録します。比較中は、通常のAI処理と添付ファイルの読み取りが保留になり、元のモデルに戻ってから続きます。実機のMacで複数のモデルを比べる受入試験は、まだ実行していません。手順は[Inklingの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
 
-- **架空の薬局でケアボードを試す**
-  [体験版](https://careboard-demo.phcs.workers.dev/)では、北九州市の全7区に住む架空の患者100人を使って、処方入力や訪問マップ、訪問メモの保存を試せます。インストールやログインは不要です。実際の個人情報は入力しないでください。入力内容は開いているタブの中にだけ残り、再読み込みすると初期状態に戻ります。
+- **画面や過去のマニュアルから操作を探す**
+  画面例50枚と図解19点から、15章の該当する手順を開けます。「過去のマニュアル」でお使いの版を選び、「変更点」で更新前後の操作を比べられます。Claude CodeやCodexにインストールを依頼するプロンプトも作れます。
 
-- **体験版を Cloudflare で公開開始**
-  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。アカウント登録は不要で、架空の事業所で患者の登録、処方の入力、訪問の準備を試せます。入力した内容を受け取るサーバーはありません。入力した内容は開いているタブの中だけに残り、再読み込みで消えます。
+- **架空の薬局でまちそいを試す**
+  [まちそいの体験版](https://machisoi-demo.phcs.workers.dev/)では、北九州市の全7区に住む架空の患者100人を使って、処方入力や訪問マップ、訪問メモの保存を試せます。インストールやログインは不要です。実際の個人情報は入力しないでください。入力内容は開いているタブの中にだけ残り、再読み込みすると初期状態に戻ります。
+
+- **従来のケアボードも試せます**
+  [旧体験版](https://careboard-demo.phcs.workers.dev/)はv1.5.1の画面です。アカウント登録は不要で、架空の事業所で患者の登録、処方の入力、訪問の準備を試せます。入力した内容を受け取るサーバーはありません。入力した内容は開いているタブの中だけに残り、再読み込みで消えます。
 
 ### 改善
 
@@ -271,6 +276,9 @@
 
 - **体験版を開くときの通信量を削減**
   次回の配信から、体験版の起動に使うファイルを圧縮します。Macに導入したまちそいの設定やデータは変わりません。
+
+- **土日も体験版で訪問ルートを試算**
+  架空の薬剤師の勤務曜日を調整しました。導入先の勤務曜日は変わりません。
 
 ### 不具合修正
 
@@ -4324,6 +4332,25 @@
 
 - 対話形式の更新ツールで、停止理由と --target-standalone の指定に応じて参照先を選びます。
 - 根拠: scripts/mcs_upgrade.py、docs/guides/UPGRADE_AGENT.md
+
+#### テストと合成ベンチマークの一時ファイルを実行後に削除
+
+- 合成ベンチマークでは作業ディレクトリと一時ファイルの保存先をそろえ、実行が終わるとその回の作業領域だけを削除します。
+- 根拠: scripts/run_tests.sh、tests/conftest.py
+
+#### 体験版で土日も訪問ルートを試算
+
+- 体験版では毎日訪問を予定している架空の薬剤師2人の稼働曜日を月曜日から日曜日までに設定します。
+- 道路データの読み込み前でも、7日分の見本の予定から移動時間を手入力して試算できることを確かめます。
+- 根拠: scripts/development/careboard_demo/scenarios.py、scripts/development/careboard_demo/acceptance.py
+
+#### 体験版と利用者マニュアルを公開
+
+- v1.0.0からv1.5.1までの48版の資料と変更点を収録しました。初期の7版は当時のREADMEを掲載しています。再掲載の可否を確認できない画像は説明文のみです。
+- v1.5.2の初回は正式なGitHub Releaseの公開後に、タグ、コミット、必須CI、新規導入2方式、配布物を照合します。リリース担当が体験版とマニュアルを順に配備し、公開先で内容を確認します。
+- GitHubで「Latest」が以前の版に付いたままでも、体験版とマニュアルは正式公開された版をバージョン番号順に確かめます。タグだけの版や下書き、プレリリースは選びません。
+- すでに一致するサイトは再配備しません。マニュアルの自動更新には引き続き中央登録の成功と変更できない正式リリースが必要です。
+- 根拠: docs/guides/manual/、docs/screenshots/careboard/、scripts/development/manual_site/、scripts/development/release_sites.py、scripts/development/release_site_bundle.py、scripts/development/careboard_demo/cloudflare/deploy.py、ci/published_release.py、ci/pr_branch_sync.py、.github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml
 
 </details>
 

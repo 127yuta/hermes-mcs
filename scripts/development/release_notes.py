@@ -436,6 +436,15 @@ def _candidate_prose(block, candidate):
     """未タグの1.5.2で案内が変わった操作を、訂正後の文面に固定する。技術詳細には使わない。"""
     if candidate != "1.5.2":
         return block
+    # 移行前の体験版も残る。名称とリンクをまとめて照合し、以降の説明や注意には触れない。
+    for earlier, revised in (
+        ("- **架空の薬局でケアボードを試す**\n  [体験版](https://careboard-demo.phcs.workers.dev/)",
+         "- **架空の薬局でまちそいを試す**\n  [まちそいの体験版](https://machisoi-demo.phcs.workers.dev/)"),
+        ("- **体験版を Cloudflare で公開開始**\n  ケアボードの体験版が https://careboard-demo.phcs.workers.dev/ で公開されました。",
+         "- **従来のケアボードも試せます**\n  [旧体験版](https://careboard-demo.phcs.workers.dev/)はv1.5.1の画面です。"),
+    ):
+        if block.startswith(earlier):
+            return revised + block[len(earlier):]
     # 本体の案内だけ。体験版、端末に残る旧名、ほかの記述を一括置換しない。
     if block.startswith(("- **患者の記録の解析状況をケアボードで確認**",
                          "- **ケアボードから更新を予約し、始まるまで取り消す**",
