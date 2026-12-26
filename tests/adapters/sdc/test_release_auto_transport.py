@@ -207,11 +207,12 @@ def octet(body, **headers):
 
 
 def test_artifact_happy_path_streams_and_verifies():
-    transport = transport_with(octet(artifact_body()))
-    result, out = fetch(transport, artifact_body())
-    assert result['size'] == len(artifact_body())
-    assert result['sha256'] == hashlib.sha256(artifact_body()).hexdigest()
-    assert out.getvalue() == artifact_body()
+    body = artifact_body()
+    transport = transport_with(octet(body))
+    result, out = fetch(transport, body)
+    assert result['size'] == len(body)
+    assert result['sha256'] == hashlib.sha256(body).hexdigest()
+    assert out.getvalue() == body
 
 
 def test_artifact_content_length_mismatch_aborts():
@@ -231,10 +232,10 @@ def test_artifact_stream_over_expected_aborts():
 
 
 def test_artifact_truncated_stream_aborts():
-    body = artifact_body()[:-100]
-    transport = transport_with(octet(body))
+    body = artifact_body()
+    transport = transport_with(octet(body[:-100]))
     with pytest.raises(t.ReleaseAutoError) as error:
-        fetch(transport, artifact_body())
+        fetch(transport, body)
     assert error.value.code == 'SIZE_MISMATCH'
 
 
@@ -247,24 +248,26 @@ def test_artifact_digest_mismatch_aborts():
 
 
 def test_artifact_wrong_content_type_rejected():
-    transport = transport_with(FakeResponse(200, artifact_body(),
-                                            {'Content-Type': 'text/html'}))
+    body = artifact_body()
+    transport = transport_with(FakeResponse(200, body, {'Content-Type': 'text/html'}))
     with pytest.raises(t.ReleaseAutoError) as error:
-        fetch(transport, artifact_body())
+        fetch(transport, body)
     assert error.value.code == 'CONTENT_TYPE_INVALID'
 
 
 def test_artifact_content_encoding_rejected():
-    transport = transport_with(octet(artifact_body(), **{'Content-Encoding': 'gzip'}))
+    body = artifact_body()
+    transport = transport_with(octet(body, **{'Content-Encoding': 'gzip'}))
     with pytest.raises(t.ReleaseAutoError) as error:
-        fetch(transport, artifact_body())
+        fetch(transport, body)
     assert error.value.code == 'CONTENT_ENCODING_INVALID'
 
 
 def test_artifact_identity_encoding_accepted():
-    transport = transport_with(octet(artifact_body(), **{'Content-Encoding': 'identity'}))
-    result, _ = fetch(transport, artifact_body())
-    assert result['size'] == len(artifact_body())
+    body = artifact_body()
+    transport = transport_with(octet(body, **{'Content-Encoding': 'identity'}))
+    result, _ = fetch(transport, body)
+    assert result['size'] == len(body)
 
 
 def test_artifact_error_response_decoded():
