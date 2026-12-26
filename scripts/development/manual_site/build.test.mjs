@@ -98,6 +98,77 @@ test("every chapter, section and screenshot is reachable offline", () => {
   }
 });
 
+test("manual search leaves IME keys alone and resets interrupted composition on reopen", () => {
+  let followed;
+  class Element extends EventTarget {
+    href = "";
+    append(...children) { this.children = children; }
+    focus() { document.activeElement = this; }
+    click() { followed = this.href; this.dispatchEvent(new Event("click")); }
+  }
+  const input = Object.assign(new Element(), {value: ""});
+  const finder = Object.assign(new EventTarget(), {
+    open: false,
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+  });
+  const matches = {
+    first: null,
+    replaceChildren(...items) { this.first = items[0]?.children[0]; },
+    querySelector(selector) { return selector === "a" ? this.first : null; },
+  };
+  const nodes = {
+    "#finder": finder, "#viewer": new Element(), "#query": input, "#matches": matches, "#search-status": {},
+  };
+  const document = Object.assign(new EventTarget(), {
+    activeElement: null,
+    body: {dataset: {root: "./", index: "test"}},
+    querySelector: selector => nodes[selector], querySelectorAll: () => [], createElement: () => new Element(),
+  });
+  const manualIndex = [["today", "今日"], ["visit", "訪問"]]
+    .map(([id, title]) => ({id, title, label: title, lead: "", sections: []}));
+  runInNewContext(files.get("main.js"), {document, navigator: {}, window: {manualIndexKey: "test", manualIndex}});
+  function press(target, key, props = {}) {
+    const event = Object.assign(new Event("keydown", {cancelable: true}), {key, ...props});
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  function type(value) {
+    input.value = value;
+    input.dispatchEvent(new Event("input"));
+  }
+
+  press(document, "k", {ctrlKey: true});
+  type("今日");
+  input.dispatchEvent(new Event("compositionstart"));
+  type("訪問");
+  assert.equal(matches.first?.href, "./today/index.html");
+  press(input, "Enter");
+  assert.equal(followed, undefined);
+  press(input, "ArrowDown");
+  assert.equal(press(input, "Escape"), false);
+  assert.equal(document.activeElement, input);
+  input.dispatchEvent(new Event("compositionend"));
+  press(input, "Enter", {keyCode: 229});
+  press(input, "Enter", {isComposing: true});
+  assert.equal(followed, undefined);
+  assert.ok(finder.open);
+  press(input, "Enter");
+  assert.equal(followed, "./visit/index.html");
+  assert.ok(!finder.open);
+
+  press(document, "k", {metaKey: true});
+  assert.ok(finder.open);
+  input.dispatchEvent(new Event("compositionstart"));
+  finder.close(); // Reopen before close fires, without a compositionend event.
+  press(document, "k", {ctrlKey: true});
+  type("今日");
+  finder.dispatchEvent(new Event("close"));
+  assert.equal(matches.first?.href, "./today/index.html");
+  assert.equal(press(input, "Escape"), true);
+  assert.ok(!finder.open);
+});
+
 test("the questionnaire is linked, offline and restricted to its matching setup page", () => {
   const path = "setup/index.html";
   const page = files.get(path);
