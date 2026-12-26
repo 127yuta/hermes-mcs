@@ -1174,7 +1174,8 @@ def _read_link_candidates(db, params, ctx):
         public = {key: room[key] for key in ("project_id", "project_ids", "patient_name", "project_type", "fetch_state")
                   if key in room}
         rooms.append({**public, "revision": preview["revision"]})
-    waiting = links.attach_reasons(rooms, scope, homecare_mcs_import.deferrals(db, scope.values(), allowed=ctx.allowed))
+    waiting = links.attach_reasons(
+        rooms, scope, homecare_mcs_import.deferrals(db, scope.values(), allowed=ctx.allowed), taken)
     index = links.candidate_index(rooms, taken)
     history = links.history_heads(db)
     patients = []

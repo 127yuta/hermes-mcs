@@ -123,6 +123,28 @@ def test_link_candidates_show_the_reason_beside_the_room_it_concerns(office):
     assert "karte_id" not in str(result)
 
 
+def test_a_room_without_a_chart_leaves_the_list_once_linked_and_returns_when_unlinked(office):
+    rows = [room(8, chart=None)]
+
+    def read():
+        result = homecare_api.read(office.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+        return [(row["project_id"], row.get("reason")) for row in result["rooms"]], result["waiting"]
+
+    patient = office.patient("合成 花子")
+    assert read() == ([(8, "no_chart")], [])
+    links.link(office.db, patient, 8, actor=office.staff)
+    assert read() == ([], [])
+    links.unlink(office.db, patient, 8, actor=office.staff)
+    assert read() == ([(8, "no_chart")], [])
+
+
+def test_a_linked_room_stays_listed_while_its_chart_is_in_dispute(office):
+    rows = _changed(office)
+    result = homecare_api.read(office.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+    assert links.patient_of(office.db, 1) and result["rooms"] == []
+    assert [(row["project_ids"], row["reason"]) for row in result["waiting"]] == [([1], "room_changed")]
+
+
 @pytest.fixture
 def quiet(office, tmp_path):
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
