@@ -60,9 +60,23 @@ def legacy_checkout(tmp_path_factory):
     return repo, previous, target
 
 
+@pytest.fixture(scope='module')
+def legacy_pycache(tmp_path_factory):
+    # Share bytecode only for the fixed _SOURCE, never for the extracted candidate.
+    cache = tmp_path_factory.mktemp('legacy-pycache')
+    yield str(cache)
+    shutil.rmtree(cache)
+
+
 @pytest.fixture
-def legacy_entry(tmp_path, monkeypatch, legacy_checkout):
-    return _legacy_entry(tmp_path, monkeypatch, legacy_checkout)
+def legacy_entry(tmp_path, monkeypatch, legacy_checkout, legacy_pycache):
+    entry = _legacy_entry(tmp_path, monkeypatch, legacy_checkout)
+    runtime = str(entry['runtime'])
+    entry['child_env'] = {
+        'HOME': runtime, 'MCS_ROOT': runtime, 'MCS_UPDATE_REPO': str(entry['repo']),
+        'PATH': os.environ['PATH'], 'MCS_TEST_SANDBOX': '1', 'PYTHONPYCACHEPREFIX': legacy_pycache,
+    }
+    return entry
 
 
 def _legacy_entry(tmp_path, monkeypatch, checkout):
@@ -238,9 +252,8 @@ def _run_child(fixture, case, *, locked=True):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     extras = []
     try:
-        env = {'HOME': str(runtime), 'MCS_ROOT': str(runtime), 'MCS_UPDATE_REPO': str(fixture['repo']),
-               'PATH': os.environ['PATH'], 'MCS_TEST_SANDBOX': '1', 'PYTHONDONTWRITEBYTECODE': '1',
-               '_MCS_UPDATE_PM': fixture['target'], 'MCS_UPDATE_LOCK_FD': str(descriptors[0]),
+        env = {**fixture['child_env'], '_MCS_UPDATE_PM': fixture['target'],
+               'MCS_UPDATE_LOCK_FD': str(descriptors[0]),
                'MCS_UPDATE_RUN_LOCK_FD': str(descriptors[1])}
         previous = fixture['previous']
         if case in ('already_split', 'missing_required', 'invalid_required') or case.startswith('v2_'):
@@ -639,11 +652,9 @@ def _run_recovery(fixture, case):
             connection.execute('CREATE TABLE synthetic_records (value TEXT NOT NULL)')
             connection.execute('INSERT INTO synthetic_records VALUES (?)', ('synthetic',))
     before_db = db.read_bytes()
-    env = {'HOME': str(runtime), 'MCS_ROOT': str(runtime), 'MCS_UPDATE_REPO': str(fixture['repo']),
-           'PATH': os.environ['PATH'], 'MCS_TEST_SANDBOX': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(_RECOVER_CHILD), str(_SOURCE),
                              str(fixture['repo']), str(runtime), case],
-                            env=env, capture_output=True, text=True, timeout=30)
+                            env=fixture['child_env'], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert db.read_bytes() == before_db
     return json.loads(result.stdout.splitlines()[-1])
