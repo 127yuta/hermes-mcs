@@ -14,6 +14,10 @@ ITEM_KEYS = ("group", "text", "quotes", "source", "message_id")
 # Sections the care board shows and the chat cards do not: notify_views.CONTEXT_SECTIONS also lists
 # every card's destinations, so an entry there would change the notifications.
 BOARD_SECTIONS = {"states": "患者の状態"}
+# 患者の状態 holds no adverse-event records, but the first heading of these keys would call a
+# plain symptom, its care or its outcome a side effect.
+_STATE_ATTRIBUTES = {**{key: labels[0] for key, labels in DETAIL_LABELS.items()},
+                     "symptom": "症状", "response": "対応内容", "outcome": "転帰"}
 
 
 def prepare_reader():
@@ -122,8 +126,8 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
     page = min(page, pages - 1)
     states = []
     for row in rows[page * size:(page + 1) * size]:
-        values = [f"{DETAIL_LABELS[value['key']][0]} {value['value']}{' ' + value['unit'] if value['unit'] else ''}"
-                  for value in row["values"] if value["key"] in DETAIL_LABELS]
+        values = [f"{_STATE_ATTRIBUTES[value['key']]} {value['value']}{' ' + value['unit'] if value['unit'] else ''}"
+                  for value in row["values"] if value["key"] in _STATE_ATTRIBUTES]
         states.append({**row, "group": STATE_ITEMS[row["item"]], "state_label": ITEM_STATES.get(row["state"]),
                        "attributes": values, "quotes": [row["text"]], "source": _state_source(row, now),
                        "message_id": row["message_id"] or row.get("parent_message_id")})
