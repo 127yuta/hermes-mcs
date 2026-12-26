@@ -13,8 +13,9 @@ function documentAdaptationsCard(current, isAdmin) {
 
   async function load() {
     const seq = ++turn;
-    // The rows are replaced: a reader inside them continues at the card's heading.
-    if (body.contains(document.activeElement)) {
+    // The rows are replaced: a reader inside them continues at the card's heading. A button disabled while its
+    // write was sent has already dropped the focus to the page.
+    if (box.isConnected && (body.contains(document.activeElement) || document.activeElement === document.body)) {
       const heading = box.querySelector("h3");
       heading.tabIndex = -1; heading.focus({preventScroll: true});
     }

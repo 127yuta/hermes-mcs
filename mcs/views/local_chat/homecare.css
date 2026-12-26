@@ -151,6 +151,7 @@
 .staff-form .hc-field small, .staff-assignment-form .hc-field small { font-weight: 400; color: var(--muted); }
 .staff-assignments-list { list-style: none; padding: 0; margin-block: var(--space-10); }
 .staff-assignments-list > li { border-block-start: 1px solid var(--line); display: flex; gap: var(--space-4) var(--space-10); flex-wrap: wrap; align-items: center; justify-content: space-between; padding-block: var(--space-6); }
+.staff-assignments-list .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-8); }
 .staff-duty { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: var(--space-10); }
 .staff-assignment-form { max-width: 520px; }
 .staff-assignment-form .record-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
