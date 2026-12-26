@@ -1610,10 +1610,73 @@ function accountDisplayName() {
   if (hc.user?.name) return hc.user.name;
   if (hc.actor) {
     const person = hc.staff.find(staff => staff.staff_id === hc.actor);
-    if (person) return staffOptionLabel(person);
+    if (person) return operatorLabel(person);
   }
   return "操作者";
 }
+
+const compactAppBar = globalThis.matchMedia?.("(max-width: 899px)");
+function installBarHelp() {
+  const help = actionHelp("画面上部のアイコン", "");
+  const note = help.querySelector(".help-bubble");
+  const trigger = help.querySelector(".help-trigger");
+  trigger.tabIndex = 0;
+  const items = [
+    ["open-search-all", "search", "全体検索", "患者名やキーワードで探せます。"],
+    ["hc-create", "plus", "作成", "事業所内の連絡やタスクを作ります。"],
+    ["notif-bell", "bell", "通知", "数字は未読の件数です。"],
+    ["hc-account", "user", "操作者と設定", "名前を押すと患者の範囲を選べます。"],
+  ].map(([id, symbol, title, text]) => {
+    const row = el("span", null, "bar-help-item", icon(symbol), el("span", null, "", el("strong", title), text));
+    note.append(row);
+    return [$(id), row];
+  });
+  // Operator selection can change the available tools without rebuilding the bar.
+  const sync = () => {
+    for (const [control, row] of items) row.hidden = control.hidden;
+    note.scrollTop = 0;
+  };
+  sync();
+  if (note.popover) note.addEventListener("beforetoggle", sync);
+  else help.addEventListener("toggle", sync);
+  // WebKit can skip a scrollable popover opened by touch. Leave the next Tab
+  // and Shift+Tab to the browser, including when the whole note already fits.
+  note.tabIndex = -1;
+  trigger.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+        event.defaultPrevented || note.scrollHeight <= note.clientHeight) return;
+    event.preventDefault();
+    note.focus({preventScroll: true});
+  });
+  $("hc-bar-help").append(help);
+}
+
+// Keep the same select, its pending request and the focused choice on rotation.
+function placeScopePicker() {
+  const account = $("hc-account"), bar = $("hc-scope-bar"), summary = account.querySelector("summary");
+  const compact = compactAppBar?.matches && !account.hidden && !bar.hidden;
+  const guide = $("hc-bar-help");
+  guide.hidden = !compactAppBar?.matches || account.hidden;
+  if (guide.hidden) {
+    guide.querySelector(".help-bubble")?.hidePopover?.();
+    closeDetailsMenu(guide.firstElementChild);
+  }
+  $("hc-account-scope").hidden = !compact;
+  if (compact) summary.setAttribute("aria-describedby", "hc-account-scope");
+  else summary.removeAttribute("aria-describedby");
+  if (account.contains(bar) === Boolean(compact)) return;
+  const focused = bar.contains(document.activeElement);
+  if (compact) account.querySelector(".hc-actor").after(bar);
+  else $("hc-profile").before(bar);
+  if (focused) {
+    account.open = compact;
+    $("hc-scope").focus({preventScroll: true});
+  }
+}
+compactAppBar?.addEventListener?.("change", () => {
+  if (!compactAppBar.matches) closeCreateMenu();
+  placeScopePicker();
+});
 
 function updateAccountMenu() {
   checkCareSearchScope();
@@ -1621,9 +1684,11 @@ function updateAccountMenu() {
   if (!account) return;
   const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
   account.hidden = !hc.enabled || viewer;
+  placeScopePicker();
   const create = $("hc-create");
   create.hidden = !create.dataset.bound || account.hidden || hc.readOnly ||
     !(hc.actor || !hc.resident && hc.staff.some(person => person.active));
+  if (create.hidden) create.open = false;
   const name = accountDisplayName();
   $("hc-account-name").textContent = name;
   account.querySelector("summary")?.setAttribute("aria-label", name === "操作者" ? "操作者と設定" : `${name}: 操作者と設定`);
@@ -1658,6 +1723,7 @@ function installAccountMenu() {
   const account = $("hc-account");
   if (!account || account.dataset.wired) return updateAccountMenu();
   account.dataset.wired = "1";
+  installBarHelp();
   const close = () => {account.open = false;};
   $("account-settings").onclick = () => {close(); return openMenuScreen("office", {section: "settings"});};
   $("account-local-ai").onclick = () => {close(); return openMenuScreen("office", {section: "local-ai"});};
@@ -1810,6 +1876,7 @@ function syncScopeName(scope) {
   const select = $("hc-scope"), bar = $("hc-scope-bar"), choice = bar.querySelector(".scope-choice");
   const label = [...select.options].find(option => option.value === scope)?.textContent || (scope === "all" ? "全体" : "範囲を選択");
   $("scope-name").textContent = label.replace(/^(施設|ユニット): /, "");
+  $("hc-account-scope").textContent = scope ? `範囲 ${$("scope-name").textContent}` : label;
   const title = `患者の範囲: ${label}`;
   const current = scope && scope !== "all" ? label : "";
   $("board-scope").textContent = current;
@@ -1854,6 +1921,7 @@ async function loadScopeBar(facilities = null) {
   }
   if (unavailable) scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
   select.onchange = async () => {
+    if ($("hc-account").contains(select)) closeAccountMenu(true);
     if (!await applyScope(select.value)) return;
     await setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView, section: hc.patientSection} : {});
   };

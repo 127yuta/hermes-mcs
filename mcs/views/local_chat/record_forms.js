@@ -558,9 +558,11 @@ function staffLabel(id) {
   const person = hc.staff.find(staff => staff.staff_id === id);
   return person ? staffOptionLabel(person) : id ? `職員ID ${id}` : "担当未定";
 }
+function hasSameStaffName(person) {
+  return hc.staff.some(other => other.staff_id !== person.staff_id && other.name === person.name);
+}
 function staffOptionLabel(person) {
-  const sameName = hc.staff.some(other => other.staff_id !== person.staff_id && other.name === person.name);
-  return person.name + (sameName ? `（職員ID ${person.staff_id}）` : "") + (person.active ? "" : "（非稼働）");
+  return person.name + (hasSameStaffName(person) ? `（職員ID ${person.staff_id}）` : "") + (person.active ? "" : "（非稼働）");
 }
 
 // The server's half_width_number: a number typed in full width, with a Japanese dash, as ASCII.

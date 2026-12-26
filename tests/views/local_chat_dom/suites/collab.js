@@ -272,9 +272,11 @@ async function checkCollabComposer(run) {
       return {abort: () => watched.delete(dialog)};
     };
     for (const [id, field] of [["create-message", "body"], ["create-task", "title"]]) {
+      create.open = true;
       document.getElementById(id).click();
       const dialogs = quick();
-      assert.equal(dialogs.length, 1, "one tap opens just one editor");
+      assert.equal(create.open, false, "the creation menu closes before editing");
+      assert.equal(dialogs.length, 1, "one choice opens just one editor");
       assert.equal(document.activeElement, input(dialogs[0], field));
       assert.equal(input(dialogs[0], field).value, "");
       assert.ok(watched.has(dialogs[0]));
@@ -282,7 +284,7 @@ async function checkCollabComposer(run) {
       // receive pointer focus or is hidden after a resize.
       document.body.focus();
       dialogs[0].close();
-      assert.equal(document.activeElement, document.getElementById(id));
+      assert.equal(document.activeElement, create.querySelector("summary"), "return to the visible creation control");
       assert.equal(watched.size, 0);
     }
     const hiddenTrigger = {focus() {}};
@@ -311,8 +313,10 @@ async function checkCollabComposer(run) {
     assert.equal(target.textContent, "患者連絡（全体）");
     draftDialog.close();
     assert.equal(watched.size, 0);
+    create.open = true;
     run("hc.readOnly = true; updateAccountMenu()");
     assert.equal(create.hidden, true);
+    assert.equal(create.open, false);
     document.getElementById("create-message").click();
     assert.equal(quick().length, 0);
     run("hc.readOnly = false; updateAccountMenu()");

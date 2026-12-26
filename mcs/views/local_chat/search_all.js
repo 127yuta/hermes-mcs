@@ -714,7 +714,7 @@ function careSearchSection(current, close = null) {
     if (group.value === "all") help.append(el("p", "患者名、薬名、投稿の言葉などを探せます。"));
     help.append(el("p", "「訪問 午前」のように空白で区切ると、すべての語を含む記録に絞れます。"));
     if (links.childElementCount) help.append(el("h3", "種類を選んで探す"), links);
-    if (!close) help.append(el("p", "画面上部の「検索」からも開けます。", "hc-quiet"));
+    if (!close) help.append(el("p", "画面上部の虫眼鏡からも開けます。", "hc-quiet"));
     body.replaceChildren(help);
   }
   box.checkScope = () => {

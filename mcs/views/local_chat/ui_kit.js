@@ -164,10 +164,12 @@ function actionHelp(label, explanation) {
   const button = el("button", null, "help-trigger", {
     type: "button", popovertarget: note.id, "aria-describedby": note.id, ...attrs,
   }, icon("help"));
-  button.onblur = event => {
-    if (event.relatedTarget && note.matches(":popover-open")) note.hidePopover();
-  };
-  return el("span", null, "inline-help", button, note);
+  const help = el("span", null, "inline-help", button, note);
+  // Moving into a scrollable explanation at large text sizes is still inside the help.
+  help.addEventListener("focusout", event => {
+    if (event.relatedTarget && !help.contains(event.relatedTarget) && note.matches(":popover-open")) note.hidePopover();
+  });
+  return help;
 }
 
 // A drawer may become a normal column on resize. Restore only the siblings we made inert.

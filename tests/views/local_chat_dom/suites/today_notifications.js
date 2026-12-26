@@ -1,7 +1,7 @@
 "use strict";
 // Direct targets, notification links, the summary, the patient scope and the today screen.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, listeners, Option, sandbox, realApi, content, find, button, tick, settle, timers, pharmacyLoaded} = require("../runtime");
+const {Element, document, listeners, Option, sandbox, realApi, content, find, button, tick, settle, timers, pharmacyLoaded, chatBreakpoint} = require("../runtime");
 const {residentSession, requestForm} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -1026,15 +1026,58 @@ async function checkPatientScope() {
   release({scope: "home", projects: [12], patients: [2]});
   assert.equal(await late, false);
   assert.equal(byId("scope-name").textContent, "担当");
+  const account = byId("hc-account"), compactScope = byId("hc-account-scope");
+  const oldFocus = document.activeElement;
+  run('hc.mode = "patients"; installAccountMenu()');
+  const guide = byId("hc-bar-help");
+  assert.equal(guide.hidden, true);
+  select.focus();
+  chatBreakpoint.change(true);
+  assert.equal(guide.hidden, false);
+  const helpTrigger = guide.querySelector(".help-trigger"), note = guide.querySelector(".help-bubble");
+  assert.equal(helpTrigger.getAttribute("aria-label"), "画面上部のアイコンの説明");
+  assert.match(content(note), /全体検索[\s\S]*操作者と設定/);
+  assert.equal(account.contains(select), true);
+  assert.equal(account.open, true);
+  assert.equal(document.activeElement, select);
+  assert.equal(compactScope.hidden, false);
+  assert.equal(compactScope.textContent, "範囲 担当", "a late read must not relabel the phone bar");
+  assert.equal(account.querySelector("summary").getAttribute("aria-describedby"), "hc-account-scope");
   select.replaceChildren(new Option("全体", "all"), new Option("施設: さくらホーム", "facility:1"), new Option("ユニット: さくらホーム 東棟", "unit:2"));
   run('syncScopeName("facility:1")');
   assert.equal(byId("scope-name").textContent, "さくらホーム", "the compact label spends its width on the facility name");
   assert.equal(byId("hc-scope").title, "患者の範囲: 施設: さくらホーム");
   run('syncScopeName("unit:2")');
   assert.equal(byId("scope-name").textContent, "さくらホーム 東棟");
+  assert.equal(compactScope.textContent, "範囲 さくらホーム 東棟");
+  const bell = byId("notif-bell"), hidden = bell.hidden;
+  for (const unavailable of [true, false]) {
+    bell.hidden = unavailable;
+    guide.firstElementChild.listeners.toggle();
+    assert.equal(note.children.find(row => content(row).includes("未読")).hidden, unavailable);
+  }
+  bell.hidden = hidden;
+  note.clientHeight = 120;
+  note.scrollHeight = 250;
+  let stopped = 0;
+  const tab = {key: "Tab", preventDefault() {stopped++;}};
+  helpTrigger.listeners.keydown(tab);
+  assert.equal(document.activeElement, note, "a long explanation can be scrolled after a tap");
+  helpTrigger.listeners.keydown({...tab, shiftKey: true});
+  note.scrollHeight = 120;
+  helpTrigger.listeners.keydown(tab);
+  assert.equal(stopped, 1, "a short note and backward navigation keep the native tab order");
+  select.focus();
+  chatBreakpoint.change(false);
+  assert.equal(guide.hidden, true);
+  assert.equal(account.contains(select), false);
+  assert.equal(byId("hc-scope-bar").parentNode, byId("hc-tools"));
+  assert.equal(document.activeElement, select);
+  assert.equal(compactScope.hidden, true);
+  assert.equal(account.querySelector("summary").getAttribute("aria-describedby"), null);
+  document.activeElement = oldFocus;
   select.replaceChildren(new Option("全体", "all"), new Option("担当", "mine"), new Option("個人宅", "home"));
   run('syncScopeName("mine")');
-  run('hc.mode = "patients"');
   await run("refreshNavBadges()");
   assert.deepEqual(badgeReads, [["mine", "counts", 8]], "outside totals share the scoped navigation read");
   assert.match(outside.textContent, /未確定（MCSの投稿に未取得がある部屋 1件）/);
