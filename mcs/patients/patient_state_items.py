@@ -278,6 +278,7 @@ def _doubt(reports):
     """Leave a state unconfirmed when a record posted on a later day may be about the same matter and
     settles nothing (its time, relation or content is undecided).
 
+    A record known to be about another person is another matter; an unknown one may be the same person's.
     Within one item, two records are about different matters only when both name a drug or symptom
     and the names differ. A quote posted on the day of a direct observation does not lower it."""
     open_reports = [r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")]
@@ -287,6 +288,8 @@ def _doubt(reports):
             continue
         names = _names(report["fact"])
         for later in open_reports:
+            if later["subject"] != report["subject"] and "unknown" not in (later["subject"], report["subject"]):
+                continue
             fact = later["fact"]
             posted = (fact.get("temporal") or {}).get("posted_day")
             if (posted is None or posted > report["day"]) and set(later["keys"]) & set(report["keys"]):

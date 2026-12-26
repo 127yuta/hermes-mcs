@@ -231,6 +231,16 @@ def test_no_word_order_or_telling_turns_an_earlier_time_into_now(category, detai
             assert rows[3]["state"] == "unconfirmed", text
 
 
+def test_an_undecided_record_about_the_family_does_not_doubt_the_patients_own_state():
+    own = _fact(1, "nutrition", "本日、本人は食事を全量摂取。")
+    rows = _by_post(_rows(own, _fact(2, "nutrition", "母は先週から食欲がないとのこと。", day=1, reported="family")))
+    assert (rows[1]["subject"], rows[2]["subject"]) == ("patient", "family")
+    assert rows[1]["state"] == "latest" and rows[2]["state"] not in STANDING
+    # The readings disagree about whose record it is, so it may still be the patient's.
+    rows = _by_post(_rows(own, _fact(2, "nutrition", "母は先週から食欲がないとのこと。", day=1, reported="patient")))
+    assert (rows[1]["state"], rows[2]["subject"]) == ("unconfirmed", "unknown")
+
+
 @pytest.mark.parametrize("ago", [
     "半月前", "半年前", "10日程前", "1年以上前", "1ヶ月半前", "2か月位前", "何日か前", "数時間前", "数十年も前", "2 週間ほど前",
     "3日程度前", "10日ばかり前", "3日まえ", "2週間ほどまえ",
