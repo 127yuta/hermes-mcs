@@ -84,7 +84,7 @@ CORE_SCHEMA = {
     },
     "core.patients.quiet_days": {
         "label": "投稿の記録がない部屋を並べる日数", "type": "int", "default": 60, "min": 14, "max": 365,
-        "description": "最後の投稿からこの日数を過ぎ、訪問の予定もない部屋を「MCSの対応付け」の終了候補に並べます。"
+        "description": "最後の投稿からこの日数を過ぎ、訪問の予定もない部屋を「MCSの対応付け」に並べます。"
                        "通知レベルは自動では変わりません。",
         "admin_only": True, "implemented": True,
     },
