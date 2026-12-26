@@ -4671,6 +4671,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .supply-corrections, .supply-corrected { display: grid; gap: var(--space-6); justify-items: start; min-width: 0; }
 .supply-corrections[hidden] { display: none; }
 .supply-corrected + .supply-corrected { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--line); }
-.supply-corrections .hc-adder, .supply-form { width: 100%; min-width: 0; }
+.supply-corrections .hc-adder, .supply-form, .supply-corrected > form { width: 100%; min-width: 0; }
 .supply-corrections .hc-adder[hidden] { display: none; }
+.supply-corrected > form .work-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
 .supply-corrections :is(.button, .text-button) { min-height: var(--size-44); }
