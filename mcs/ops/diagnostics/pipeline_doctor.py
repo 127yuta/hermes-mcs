@@ -127,7 +127,7 @@ def judge_series(points, completions):
     return "stalled", "not_decreasing"
 
 
-def judge_jev(points, done, due, waiting, circuit_open, excluded=0):
+def judge_jev(points, done, due, waiting, stop_reason, excluded=0):
     """Jev from the drain passes' due counts (``points``), the window's completions and the queue now.
 
     A pass's ``left`` counts only jobs due at its end, so a pass that defers every job records 0;
@@ -135,8 +135,8 @@ def judge_jev(points, done, due, waiting, circuit_open, excluded=0):
     reason) are left out of the queue now but may be in a recorded ``left``, which then only bounds the
     scoped jobs from above: a scoped queue at or past the first record did not fall, and below it the
     window's completions alone decide."""
-    if circuit_open:
-        return "stalled", "circuit_open"
+    if stop_reason:
+        return "stalled", stop_reason
     if due == 0 and waiting == 0:
         return "drained", "nothing_left"
     if done == 0:
@@ -234,10 +234,12 @@ class _Ledger:
         return self.rows(f"SELECT {columns} FROM artifacts WHERE kind=? AND created_at>=? ORDER BY created_at",
                          (kind, start))
 
-    def circuit_open(self, kind, now):
+    def jev_stop_reason(self, now):
         self.check()
-        state = cloud_circuit._circuit_state(SimpleNamespace(db=self.db), now, kind=kind)
-        return cloud_circuit._circuit_is_open(state, now)
+        state = cloud_circuit._circuit_state(SimpleNamespace(db=self.db), now)
+        if not cloud_circuit._circuit_is_open(state, now):
+            return None
+        return "payment_required" if state["failure_class"] == "http_402" else "circuit_open"
 
 
 def _json_object(raw):
@@ -493,12 +495,12 @@ def _jev(ledger, cfg, start, now):
                 excluded += pending
                 continue
             due, waiting = due + now_due, waiting + pending - now_due
-        return points, done, due, waiting, excluded, ledger.circuit_open("semantic_circuit", now)
+        return points, done, due, waiting, excluded, ledger.jev_stop_reason(now)
     value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
-    points, done, due, waiting, excluded, circuit = value
-    return _row(*judge_jev(points, done, due, waiting, circuit, excluded), points=[*points, due], completions=done)
+    points, done, due, waiting, excluded, reason = value
+    return _row(*judge_jev(points, done, due, waiting, reason, excluded), points=[*points, due], completions=done)
 
 
 # Per active patient: the latest saved overview and the first post after it (the oldest post it does

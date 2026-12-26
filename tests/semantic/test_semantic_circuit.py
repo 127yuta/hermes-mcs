@@ -135,3 +135,44 @@ def test_payment_required_opens_and_reads_back_as_a_valid_state(tmp_path):
     assert not cloud_circuit.record_circuit_result(db, None, now=1500.0)
     assert not cloud_circuit.circuit_open(db, now=1500.0)
     db.close()
+
+
+def test_one_more_payment_refusal_after_each_wait_extends_only_the_jev_wait(tmp_path):
+    path = str(tmp_path / "ledger.db")
+    db = Ledger(path)
+    err = _error("payment_required", retryable=False, status=402)
+    for offset in range(6):
+        assert cloud_circuit.record_circuit_result(db, err, now=1000 + offset) == (offset == 5)
+    at = 1005
+    for wait in (300, 900, 3600, 3600):
+        state = _state(db)
+        assert state["open_until"] == at + wait and state["failure_class"] == "http_402"
+        assert "TOP_SECRET" not in json.dumps(state)
+        assert cloud_circuit.record_circuit_result(db, err, now=at + wait - 1)
+        assert _state(db) == state
+        assert not cloud_circuit.circuit_open(db, now=at + 1, kind="cloud_circuit")
+        db.close()
+        db = Ledger(path)
+        at += wait
+        assert not cloud_circuit.circuit_open(db, now=at)
+        assert cloud_circuit.record_circuit_result(db, err, now=at)
+    assert not cloud_circuit.record_circuit_result(db, None, now=at + 3600)
+    assert not cloud_circuit.record_circuit_result(db, err, now=at + 3601)
+    assert _state(db)["consecutive_failures"] == 1 and not _state(db)["trips"]
+    db.close()
+
+
+def test_payment_wait_from_a_legacy_row_and_new_transport_failure(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    db.artifact_add("semantic_circuit", json.dumps({
+        "open_until": 1305.0, "consecutive_failures": 6, "failure_class": "http_402",
+    }), model="jev")
+    err = _error("payment_required", retryable=False, status=402)
+    assert cloud_circuit.record_circuit_result(db, err, now=1305)
+    assert _state(db)["open_until"] == 2205 and _state(db)["trips"] == 2
+    assert not cloud_circuit.record_circuit_result(db, _error("transport"), now=2205)
+    assert _state(db)["consecutive_failures"] == 1 and "trips" not in _state(db)
+    for offset in range(1, 6):
+        assert cloud_circuit.record_circuit_result(db, err, now=2205 + offset) == (offset == 5)
+    assert _state(db)["open_until"] == 2510
+    db.close()

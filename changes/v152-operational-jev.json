@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "Jevの支払いエラーが続くときの再試行を削減",
+  "summary": "TypeSafe Jevが支払いを求める応答（HTTP 402）を繰り返すと、再試行までの待ち時間を5分、15分、最長1時間と延ばします。待っている間は、診断コマンドで支払いが必要なことを確認できます。",
+  "upgrade": "設定変更は不要です。mcs doctor pipelines でJevに payment_required と表示されたら、TypeSafeの契約と残高を確認してください。支払いの問題が解消しても、次の処理まで待ち時間が残ることがあります。予算、モデル、送信先は変わりません。",
+  "details": [
+    "最初は従来どおり、通信エラーなどを含む6回の連続失敗で5分待ちます。支払いを理由に待った直後も同じ応答が返ると、次の待ち時間に移ります。再起動しても待ち時間を引き継ぎます。",
+    "送信に成功すると失敗回数をリセットします。別の通信エラーに変わった場合は通常の数え方に戻ります。クラウドLLMの支払いによる停止と再開の手順は変わりません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/llm/admission/cloud_circuit.py",
+    "mcs/ops/diagnostics/pipeline_doctor.py",
+    "tests/semantic/test_semantic_circuit.py",
+    "tests/ops/test_pipeline_doctor.py",
+    "docs/guides/COLLECTION_DIAGNOSTICS.md"
+  ]
+}
