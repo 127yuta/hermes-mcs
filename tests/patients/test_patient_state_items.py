@@ -402,6 +402,14 @@ def test_continuing_and_ended_come_from_the_words(text, state, observed_from):
     assert (row["item"], row["state"], row["observed_from"]) == ("pain", state, observed_from)
 
 
+@pytest.mark.parametrize("text", [
+    "前回の「一昨日から腰痛が続いている」は誤りです。",
+    "投稿#1の「腰痛なし」を訂正。一昨日から腰痛が続いている。",
+])
+def test_a_correction_never_starts_the_day_before_yesterday_at_yesterday(text):
+    assert [row["observed_from"] for row in _rows(_fact(1, "symptoms", text, details=PAIN))] == [None]
+
+
 def test_elapsed_days_never_end_a_state_and_same_day_reports_stay_side_by_side():
     symptom = (("symptom", "腰痛"),)
     old = _fact(1, "symptoms", "腰痛は続いています。", day=-300, details=symptom)

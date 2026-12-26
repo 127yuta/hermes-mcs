@@ -100,12 +100,14 @@ def _timed(fact):
     Only the axes that differ are replaced, so what the shared reading took from the rest
     of the source (person, polarity) stays."""
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
-    masked = _TWO_DAYS_SINCE.sub("＊先週", _masked(quote, _NOT_A_TIME))
-    if not temporal or temporal.get("corrections") or masked == quote:
+    corrections = temporal.get("corrections")   # their spans and the axes read around them stay as they are
+    masked = _TWO_DAYS_SINCE.sub("＊先週", quote if corrections else _masked(quote, _NOT_A_TIME))
+    if not temporal or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}
     before, after = (patient_context_projection.annotate(alone, text) for text in (quote, masked))
-    return {**fact, "temporal": {**temporal, **{k: v for k, v in after.items() if v != before[k]}}}
+    axes = ("event_day", "state_day") if corrections else after
+    return {**fact, "temporal": {**temporal, **{k: after[k] for k in axes if after[k] != before[k]}}}
 
 
 def past_reference(fact, body=None):
