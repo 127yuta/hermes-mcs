@@ -544,7 +544,9 @@ function searchResultSummary(data, count, {picked, groups, retry, filter}) {
     unavailable ? "対象の記録を検索できませんでした。" :
     notes.length ? "検索できた範囲では一致する記録がありません。" : "一致する記録はありません。";
   const limit = picked !== "all" && data.groups.some(g => g.more) ? "（上位" + data.items.length + "件を表示）" : "";
-  const info = el("div", null, "search-summary", el("span", message + limit, "search-count", {role: "status"}));
+  // For one selected type the total is also the group count, including any limit.
+  const heading = count && picked !== "all" ? el("h3", CARE_SEARCH_GROUPS[picked], "search-group-label") : null;
+  const info = el("div", null, "search-summary", heading, el("span", message + limit, "search-count", {role: "status"}));
   if (partial) {
     const pending = retryTypes.size ? `（未完了${retryTypes.size}種類）` : "";
     const details = el("details", null, "search-coverage", el("summary", "検索範囲", "",
@@ -573,15 +575,18 @@ function searchResultGroup(group, rows, {terms, follow, filter, all}) {
   const {source, count, more} = group;
   const label = CARE_SEARCH_GROUPS[source];
   const shown = all ? rows.slice(0, 3) : rows;
-  const heading = el("h3", label, "", el("span", count.toLocaleString("ja-JP"), "hit-count"));
-  const bar = el("div", null, "search-group-head", heading);
-  if (all && (more || rows.length > shown.length)) {
-    const action = count > 100 ? "上位100件を見る" : "一覧表示";
-    bar.append(el("button", action, "text-button search-more", {type: "button",
-      "aria-label": label + "の検索結果を" + action, onclick: () => filter(source)}));
+  const box = el("section", null, "search-group", {"aria-label": label});
+  if (all) {
+    const heading = el("h3", label, "", el("span", count.toLocaleString("ja-JP"), "hit-count"));
+    const bar = el("div", null, "search-group-head", heading);
+    if (more || rows.length > shown.length) {
+      const action = count > 100 ? "上位100件を見る" : "一覧表示";
+      bar.append(el("button", action, "text-button search-more", {type: "button",
+        "aria-label": label + "の検索結果を" + action, onclick: () => filter(source)}));
+    }
+    box.append(bar);
   }
-  const items = el("ul", null, "search-hits", shown.map(row => searchHitRow(row, terms, follow)));
-  const box = el("section", null, "search-group", {"aria-label": label}, bar, items);
+  box.append(el("ul", null, "search-hits", shown.map(row => searchHitRow(row, terms, follow))));
   if (!all && more) box.append(el("p", "上位" + rows.length + "件を表示しています。検索語を足すと絞り込めます。", "hc-quiet"));
   return box;
 }
@@ -644,7 +649,7 @@ function searchFilterLayout(chips, summary, expanded) {
 function careSearchSection(current, close = null) {
   const box = el("section", null, "care-search", {"aria-label": "全体検索"});
   const input = el("input", null, "search-input", {type: "search", "aria-label": "全体検索のキーワード",
-    placeholder: "患者名、薬名、投稿の言葉など", autocomplete: "off", spellcheck: false, enterKeyHint: "search"});
+    placeholder: "検索語を入力", autocomplete: "off", spellcheck: false, enterKeyHint: "search"});
   const clear = el("button", null, "search-clear", {type: "button", "aria-label": "検索語を消す"}, icon("close"));
   const field = el("div", null, "search-entry", icon("search"), input, clear);
   const submit = el("button", "検索", "button button-primary", {type: "submit"});
@@ -705,7 +710,9 @@ function careSearchSection(current, close = null) {
           {type: "button", onclick: () => filter(source)}));
       }
     }
-    const help = el("div", null, "search-guide", el("p", "空白で区切ると、すべての語を含む記録に絞れます。"));
+    const help = el("div", null, "search-guide");
+    if (group.value === "all") help.append(el("p", "患者名、薬名、投稿の言葉などを探せます。"));
+    help.append(el("p", "「訪問 午前」のように空白で区切ると、すべての語を含む記録に絞れます。"));
     if (links.childElementCount) help.append(el("h3", "種類を選んで探す"), links);
     if (!close) help.append(el("p", "画面上部の「検索」からも開けます。", "hc-quiet"));
     body.replaceChildren(help);

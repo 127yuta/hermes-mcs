@@ -494,12 +494,18 @@ async function checkCareSearch() {
     assert.equal(reads[0].actor, 8);
     assert.equal(reads[0].order, "relevance");
     assert.deepEqual(output.querySelectorAll(".search-group").map(g => g.getAttribute("aria-label")), ["タスク", "MCS投稿"]);
+    assert.equal(output.querySelectorAll(".search-group-head").length, 2);
     assert.match(content(output), /10件一致/);
     assert.equal(output.querySelector(".search-filter").getAttribute("aria-label"), "タスク 1件に絞り込む");
     assert.equal(output.querySelector(".search-more").getAttribute("aria-label"), "MCS投稿の検索結果を一覧表示");
     const oldRow = output.querySelector(".search-hit");
     await choose("tasks");
     assert.equal(reset.hidden, false);
+    assert.equal(content(output.querySelector(".search-group-label")), "タスク");
+    assert.equal(output.querySelector(".search-group").getAttribute("aria-label"), "タスク");
+    assert.equal(output.querySelectorAll(".search-group-head").length, 0);
+    assert.equal(output.querySelectorAll(".hit-count").length, 0);
+    assert.equal(content(output.querySelector(".search-count")), "1件一致");
     await oldRow.onclick();
     assert.equal(opened.length, 0);
     assert.equal(reads.length, 1); // A complete group needs no second request.
@@ -510,6 +516,7 @@ async function checkCareSearch() {
     assert.equal(reads[1].limit, 100);
     await choose("all");
     assert.ok(reset.hidden);
+    assert.equal(output.querySelectorAll(".search-group-label").length, 0);
     await reset.onclick();
     assert.equal(reads.length, 2);
     assert.match(content(output.querySelector(".search-count")), /2件一致/, "reuse the unchanged prefix with the new count");

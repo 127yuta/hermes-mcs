@@ -286,7 +286,7 @@ button.chip:hover { filter: brightness(.96); }
   overflow: auto; overscroll-behavior: contain; padding: 0;
   border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg);
 }
-.action-review::backdrop { background: rgb(8 34 47 / 56%); }
+.action-review::backdrop, .care-search-dialog::backdrop { background: rgb(8 34 47 / 56%); }
 /* Leave space for a field and its focus ring. On very short screens the actions scroll with the dialog. */
 .action-review form { display: grid; grid-template-rows: minmax(max(58px, 2rem + 12px), 1fr) auto; gap: var(--space-14); max-height: calc(var(--review-space) - 2px); padding: clamp(16px, 4vw, 24px); overflow-wrap: anywhere; }
 .review-details { overflow-y: auto; scrollbar-width: thin; display: grid; grid-auto-rows: max-content; gap: var(--space-14); padding: 0 var(--space-4) var(--space-4); margin-inline: -4px; }
