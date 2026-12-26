@@ -3,5 +3,6 @@
   "title": "体験版を開くときの通信量を削減",
   "summary": "体験版の起動に使う大きなファイルを圧縮して配ります。初めて開くときや、ブラウザーがファイルを取り直すときの通信量が減ります。",
   "upgrade": "追加操作は不要です。体験版の次回配信から適用されます。Macに導入したまちそいの設定やデータは変わりません。",
+  "details": ["PyodideのWebAssemblyファイルをgzipで圧縮し、WorkerでサイズとSHA-256を照合してから展開します。"],
   "refs": ["scripts/development/careboard_demo/build.py", "scripts/development/careboard_demo/worker.js"]
 }
