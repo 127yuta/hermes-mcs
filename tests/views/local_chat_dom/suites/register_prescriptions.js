@@ -690,30 +690,39 @@ async function checkPatientEditComparison() {
     version: 3, preferred_contact: "patient", phone: "000-001", status: "active", birth_date: null, caution_note: "変更前"};
   const saved = {...before, version: 4, phone: "000-002", address: "試験町", preferred_contact: "other", contact_phone: "000-005",
     caution_note: "保存済みの注意事項"};
-  const writes = [], refreshed = [];
-  let read = saved, proceed = false, reviews = 0;
+  const writes = [], urls = [], refreshed = [], reads = [], reviews = [];
+  const home = run("hc"), clock = run("Date"), now = clock.now;
+  const {scope, scopeResolved, enabled, actor, csrf, navLoaded, navCounts} = home;
+  assert.equal(run("pendingBadges"), null);
+  let read = saved, proceed = false, invalidSelection;
   try {
-    run('hc.scope = "all"; hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+    clock.now = () => Date.UTC(2026, 11, 17, 16);
+    Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, actor: 1, csrf: "synthetic",
+      navLoaded: true, navCounts: {today: 0, visits: 0}});
     sandbox.fetch = async (url, init) => {
-      assert.equal(url, "api/hc/patient.update");
+      urls.push(url);
       const body = JSON.parse(init.body);
       writes.push(body);
       if (body.expected_version !== 4) return reply({error: "version_conflict"}, false, 409);
       return reply({record: {...saved, ...body.values, version: 5}});
     };
     sandbox.api = async (path, params) => {
-      assert.equal(path, "hc/patient"); assert.equal(params.patient, 1);
-      return {patient: read};
+      reads.push([path, structuredClone(params)]);
+      if (path === "hc/patient") return {patient: read};
+      if (path === "followups") return {counts: {task: 2}};
+      if (path === "hc/days") return {days: [{planned: 3, done: 1}]};
+      throw new Error(`unexpected ${path}`);
     };
     sandbox.reviewAction = async options => {
-      ++reviews;
-      assert.match(options.fields[0][1], /患者ID 1/);
+      const review = {};
+      reviews.push(review);
+      review.patient = options.fields[0][1];
       const radios = options.controls[0].querySelectorAll("input");
-      assert.equal(radios.length, 4);
-      assert.ok(radios.every(item => item.required && !item.checked));
+      review.count = radios.length;
+      review.unselected = radios.every(item => item.required && !item.checked);
       if (!proceed) return null;
       for (const radio of radios) radio.validity = {valid: false};
-      assert.equal(options.collect(), null);
+      invalidSelection = options.collect();
       for (const radio of radios) {
         radio.validity.valid = true;
         radio.checked = radio.value === (radio.name === "compare-phone" ? "saved" : "draft");
@@ -729,6 +738,8 @@ async function checkPatientEditComparison() {
     type("phone", "000-003"); type("contact_note", "この端末の入力"); type("caution_note", "");
     await save(); await save();
     assert.equal(writes.length, 1);
+    assert.deepEqual(urls, ["api/hc/patient.update"]);
+    assert.deepEqual(reads, [], "a conflict alone does not load the record or refresh counts");
     assert.equal(writes[0].expected_version, 3);
     for (read of [null, {...saved, patient_id: 2}, {...saved, version: 2}, {...saved, phone: null}]) {
       await compare();
@@ -736,25 +747,43 @@ async function checkPatientEditComparison() {
       assert.equal(input("phone").value, "000-003");
       assert.ok(form.dataset.unsaved);
     }
-    assert.equal(reviews, 0);
+    assert.equal(reviews.length, 0);
     read = saved;
     await compare();
-    assert.equal(reviews, 1); assert.equal(refreshed.length, 0);
+    assert.equal(reviews.length, 1); assert.equal(refreshed.length, 0);
     assert.equal(input("address").value, "");
     proceed = true;
     await compare();
+    assert.equal(reviews.length, 2);
+    for (const review of reviews) {
+      assert.match(review.patient, /患者ID 1/);
+      assert.equal(review.count, 4);
+      assert.ok(review.unselected);
+    }
+    assert.equal(invalidSelection, null);
     assert.equal(refreshed[0].version, 4);
     assert.equal(input("phone").value, "000-002"); assert.equal(input("caution_note").value, "");
     assert.equal(input("address").value, "試験町"); assert.equal(input("contact_note").value, "この端末の入力");
     assert.equal(input("contact_phone")["aria-required"], "true");
     assert.ok(form.dataset.unsaved);
     assert.equal(writes.length, 1, "review never writes");
+    const comparisons = Array(6).fill(["hc/patient", {patient: 1}]);
+    assert.deepEqual(reads, comparisons);
     await save();
+    await run("pendingBadges?.done");
+    assert.deepEqual(reads, [...comparisons, ["followups", {badge: "counts"}], ["hc/days", {from: "2026-12-18", view: "badge"}]]);
+    assert.deepEqual([home.navCounts.today, home.navCounts.visits], [2, 4]);
+    assert.deepEqual(urls, ["api/hc/patient.update", "api/hc/patient.update"]);
     assert.deepEqual(writes.map(row => [row.id, row.expected_version]), [[1, 3], [1, 4]]);
     assert.equal(writes[1].values.caution_note, "");
     assert.equal(refreshed[1].version, 5);
     assert.ok(!form.dataset.unsaved);
-  } finally {Object.assign(sandbox, original);}
+  } finally {
+    clock.now = now;
+    Object.assign(home, {scope, scopeResolved, enabled, actor, csrf, navLoaded, navCounts});
+    Object.assign(sandbox, original);
+    run('renderNavBadges("today"); renderNavBadges("visits")');
+  }
 }
 
 async function checkHomecareCreateOutcomeUnknown() {
