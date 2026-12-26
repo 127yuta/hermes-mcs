@@ -25,6 +25,7 @@ import pytest
 import mcs_update
 import mcs_util
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db
+from mcs_update_testkit import PollClock
 from mcs_update_testkit import _apply_env as _apply_env, _rec as _rec, prepared_run_log as prepared_run_log, updater as updater
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
@@ -788,27 +789,82 @@ def test_post_merge_bail_refuses_sdk_rollback_only_after_install_started(updater
     target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
     monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
     monkeypatch.setattr(update_apply, "_plan_runtime_migration", lambda *_args: None)
-    checked, reports = [], []
+    # An unknown cron listing would leave even the pre-install rollback unfinished.
+    monkeypatch.setattr(service_management, "inspect_cron", lambda _hermes: [])
+    failure = "post_merge_failed: synthetic"
+    clock = PollClock()
+    checked, waits, commands = [], [], []
+    stopped = None
+    wait_stopped, run = update_services._wait_stopped, update_services._run
 
     def child_failed(_sha, *, run_lock_fd):
         if installed:
             state = updater.journal_store.load_state(updater.STATE_PATH)
             state["applying"]["reinstall_started"] = True
             updater.journal_store.save_state(updater.STATE_PATH, state)
-        raise updater.UpdateError("post_merge_failed: synthetic")
+        raise updater.UpdateError(failure)
+
+    def refuse_sdk(entry, cfg):
+        checked.append((entry.get("prev_sha"), entry.get("sha"), entry.get("reinstall_started")))
+        return "standalone_sdk_rollback_unsupported"
+
+    def observe_wait(label, until):
+        nonlocal stopped
+        waits.append((label, until - clock.monotonic()))
+        stopped = wait_stopped(label, until)
+        return stopped
+
+    def observe_run(argv, *args, **kwargs):
+        if len(commands) >= 192:
+            pytest.fail("stop query limit exceeded")
+        result = run(argv, *args, **kwargs)
+        commands.append((tuple(argv), result.returncode, clock.elapsed_ns))
+        return result
 
     monkeypatch.setattr(update_apply, "_run_post_merge", child_failed)
-    monkeypatch.setattr(update_apply, "_standalone_sdk_rollback_error",
-                        lambda entry, cfg: checked.append(True) or "standalone_sdk_rollback_unsupported")
-    monkeypatch.setattr(update_apply, "_report", lambda *a, **k: reports.append(a))
-    assert updater.apply("v1.1.0", target, "cid-sdk") == 1
-    assert bool(checked) is installed
+    monkeypatch.setattr(update_apply, "_standalone_sdk_rollback_error", refuse_sdk)
+    # Keep the real stop check and conftest's launchctl guard. Only this module skips real sleeps.
+    with monkeypatch.context() as poll:
+        poll.setattr(update_services, "time", clock)
+        poll.setattr(update_services, "_wait_stopped", observe_wait)
+        poll.setattr(update_services, "_run", observe_run)
+        assert updater.apply("v1.1.0", target, "cid-sdk") == 1
+
+    assert clock.error is None
+    assert Path(updater.MARKER_PATH).exists() is installed
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    attempt = state["attempts"]["v1.1.0"]
+    assert attempt["result"] == "failed"
     if installed:
+        assert attempt["detail"] == failure
+        assert checked == [(previous, target, True)]
         assert updater._head_sha() == target
-        assert reports[-1][0] == "runtime_restore_blocked"
-        assert "standalone_sdk_rollback_unsupported" in reports[-1][1]
+        label = service_contract.RESIDENT_LABELS[0]
+        service = f"gui/{os.getuid()}/{label}"
+        assert waits == [(label, 15.0)]
+        assert stopped is False
+        assert clock.sleeps == [0.5] * 30
+        assert commands == [(("launchctl", "bootout", service), 97, 0)] + [
+            (("launchctl", "print", service), 97, i * 500_000_000) for i in range(31)
+        ]
+        report = json.loads(Path(updater.REPORT_PATH).read_text())
+        assert report["result"] == "runtime_restore_blocked"
+        assert "standalone_sdk_rollback_unsupported" in report["detail"]
+        assert report["detail"].endswith("stop_unverified: UpdateError")
+        assert report["writers_stopped"] is False
+        assert report["apply_failure"] == failure
+        pending = state["applying"]
+        assert (pending["prev_sha"], pending["sha"]) == (previous, target)
+        assert pending["reinstall_started"] is True
+        assert pending["command_id"] == "cid-sdk" and "cid-sdk" not in state["executed"]
+        assert state["stages"][-1]["stage"] == "post_merge"
     else:
+        assert attempt["detail"].startswith(failure + " (rolled back)")
+        assert not checked and not waits and not commands and not clock.sleeps
         assert updater._head_sha() == previous
+        assert not Path(updater.REPORT_PATH).exists()
+        assert state["applying"] is None and not state["stages"]
+        assert state["executed"]["cid-sdk"]["result"] == "failed"
 
 
 def test_apply_says_when_it_ran_recovery_or_did_not_start(updater, monkeypatch, capsys):
