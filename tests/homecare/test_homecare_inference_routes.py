@@ -7,6 +7,7 @@ import pytest
 import homecare_api as api
 import homecare_inference_runs as runs
 import homecare_links
+import homecare_suggestions as suggestions
 import homecare_testkit as kit
 from homecare_modules import Registry
 
@@ -158,6 +159,34 @@ def test_decisions_are_counts_for_an_unrestricted_admin_only(world):
     assert details(w.actor, None)["decisions"] == {"accepted": 1, "edited": 2, "rejected": 1}
     assert "decisions" not in details(w.other, None)
     assert "decisions" not in details(w.actor, {11})
+
+
+@pytest.mark.parametrize("registered", (True, False))
+def test_suggestion_counts_have_no_staff_or_patient_and_need_an_unrestricted_admin(world, registered):
+    w = world
+    if not registered:
+        w.registry.inferences.clear()
+    decisions = [(w.actor, "adopted", ""), (w.other, "adopted", ""), (w.actor, "rejected", "incorrect"),
+                 (w.other, "rejected", "incorrect"), (w.other, "rejected", "duplicate"), (None, None, None)]
+    with runs.store.transaction(w.db):
+        for number, (who, status, reason) in enumerate(decisions):
+            row = suggestions.propose_tx(w.db, "sample.visit", w.pid, {"op": "合成本文"}, {}, f"synthetic-{number}",
+                                         actor=w.actor)["record"]
+            if status:
+                suggestions.decide_tx(w.db, row["suggestion_id"], status, expected_version=1, actor=who,
+                                      reason=reason, note="合成メモ")
+
+    def read(actor, allowed=None, details="1", signed_in=None):
+        return api.read(w.db, "inference-purposes", dict(details=details, actor=str(actor)), registry=w.registry,
+                        inference_runs=w.manager, allowed=allowed,
+                        actor_context={"staff_id": signed_in} if signed_in else None)
+
+    # Exact equality: a breakdown by staff or patient, or any text of a candidate, would be an extra key.
+    assert read(w.actor)["suggestions"] == {"sample.visit": {
+        "pending": 1, "adopted": 2, "rejected": 3, "reasons": {"incorrect": 2, "duplicate": 1}}}
+    for refused in (read(w.other), read(w.actor, allowed={11}), read(w.actor, details="0"),
+                    read(w.actor, signed_in=w.other)):
+        assert "suggestions" not in refused
 
 
 def test_conversation_requires_the_signed_in_owner_for_start_and_result(world):
