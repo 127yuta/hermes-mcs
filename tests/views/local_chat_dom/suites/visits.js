@@ -888,7 +888,7 @@ async function checkDayAfterVisitRun() {
   const flow = {steps: [["prepare", "準備"]], initial: "prepare", stage: () => null, after: () => null, next: () => null,
     shown() {}, depart: () => false, saving: () => false, sending: () => null, progressed: () => true};
   let rows, reads;
-  const closeAfter = async answer => {
+  const closeAfter = async (answer, unread = false) => {
     rows = [visit, other];
     await run("showDay")(date);
     const start = page().querySelector(".visit-run-start");
@@ -897,7 +897,7 @@ async function checkDayAfterVisitRun() {
     await button(page().querySelector(".visit-run"), "閉じる").onclick();
     await settle();
     assert.equal(reads, 1);
-    assert.equal(page().querySelector(".day-visits").selectedStaff(), 1, "the staff filter stays as the reader left it");
+    if (!unread) assert.equal(page().querySelector(".day-visits").selectedStaff(), 1, "the staff filter stays as the reader left it");
     return document.activeElement;
   };
   try {
@@ -922,6 +922,11 @@ async function checkDayAfterVisitRun() {
     const note = content(await closeAfter([{...visit, version: 2}, other]));
     assert.match(note, /閉じた訪問を現在の一覧で確認できません/);
     assert.doesNotMatch(note, /変更した訪問/, "nothing on this visit was changed by closing it");
+    // The day could not be read: that alone is said, not that the visit is missing from it.
+    const retry = await closeAfter(null, true);
+    assert.equal(retry, button(page().querySelector(".read-problem"), "もう一度読み込む"));
+    assert.match(content(page()), /この日の訪問を読み込めませんでした/);
+    assert.doesNotMatch(content(page()), /現在の一覧で確認できません/);
   } finally {
     Object.assign(sandbox, previous); Object.assign(home, before); document.activeElement = focused;
   }
