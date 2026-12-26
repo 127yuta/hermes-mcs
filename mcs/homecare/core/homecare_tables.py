@@ -65,6 +65,8 @@ TABLES = {
     # 文書の表し方の改善候補（#1113）と、その根拠にした修正の記録の番号。
     "document_adaptation_proposals": Table(MUTABLE_ROOT, audit="audited as document_adaptation.*"),
     "document_adaptation_evidence": Table(CHILD),
+    # 承認した表し方を生成に使う規則の版（#1114）。
+    "document_adaptation_rules": Table(APPEND_ONLY),
     # 利用者ごとの工程（#1190）と、状態を変えた記録。
     "patient_workflows": Table(MUTABLE_ROOT, audit="audited as workflow.start and .advance"),
     "patient_workflow_events": Table(APPEND_ONLY),
@@ -187,7 +189,7 @@ BACKUP_TABLES = {
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
     "developer_links", "developer_sessions", "document_adaptation_evidence",
-    "document_adaptation_proposals", "document_feedback", "document_sessions", "documents",
+    "document_adaptation_proposals", "document_adaptation_rules", "document_feedback", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "office_calendar", "office_calendar_years", "organization_contacts", "organizations", "output_event_chain",

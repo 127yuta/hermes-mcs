@@ -11,6 +11,7 @@ import json
 import math
 import time
 
+import homecare_adaptation_rules as adaptation_rules
 import homecare_document_context as context
 import homecare_links as links
 import homecare_records as records
@@ -33,12 +34,13 @@ def _dumps(value):
 
 # ---- 束縛の保存形式 ----
 
-def dump_binding(session, evidence, choices=None, unused=(), uncompared=()):
+def dump_binding(session, evidence, choices=None, unused=(), uncompared=(), style=None):
     """束縛の保存形式。GenerationSession の全項目と、項目ごとの根拠（{項目: [[符号, 行ID], ...]}）。
 
     choices は作り手が読んだ人の選択（{項目: 正準化した値の digest か None}）で、読んだときだけ持つ。
     unused はそのうち、人が確かめ直すまで使わないと作り手が決めた項目。uncompared は、生成の途中で人が変えた項目のうち、
-    この束縛が固定した版と見比べたと言えないもの。人の書いた文面は束縛に複製しない。"""
+    この束縛が固定した版と見比べたと言えないもの。人の書いた文面は束縛に複製しない。
+    style は生成に使った表し方と規則の版（homecare_adaptation_rules.Style.stored）で、使ったときだけ持つ。"""
     stored = {"session": dataclasses.asdict(session), "evidence": evidence}
     if choices:
         stored["choices"] = choices
@@ -46,7 +48,20 @@ def dump_binding(session, evidence, choices=None, unused=(), uncompared=()):
         stored["unused"] = sorted(unused)
     if uncompared:
         stored["uncompared"] = sorted(uncompared)
+    if style:
+        stored["style"] = style
     return _dumps(stored)
+
+
+def binding_style(text):
+    """束縛に記録した表し方。記録の無い束縛では None。形の壊れたものは invalid_binding。"""
+    try:
+        style = json.loads(text).get("style")
+    except (AttributeError, TypeError, ValueError):
+        raise ContextError("invalid_binding") from None
+    if style is not None and not adaptation_rules.is_stored(style):
+        raise ContextError("invalid_binding")
+    return style
 
 
 def binding_choices(text):
@@ -391,10 +406,12 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     return get(db, registry, document_id, allowed=allowed)
 
 
-def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, now, choices=None, unused=()):
+def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, now, choices=None, unused=(),
+                        style=None):
     """生成の終了が呼ぶ。rule の値をすべて作り直した値に替え、閉じた束縛を写して、その保存形式を返す。
 
-    人が書いた項目は変えない。choices は開始のときに作り手が読んだ人の選択、unused はそのうち使わなかった項目で、束縛に残す。
+    人が書いた項目は変えない。choices は開始のときに作り手が読んだ人の選択、unused はそのうち使わなかった項目、style は開始のときに
+    固定した表し方で、束縛に残す。
     生成の途中で人が保存した項目は、同じ版の行と見比べたものに限り、見比べた選択として引き継ぐ（_carry_saved）。"""
     _require_transaction(db)
     schema = registry.document_schema(row["kind"], row["schema_version"])
@@ -402,7 +419,7 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
     kept = {item: value for item, value in drafted.items() if schema.method(item) != "rule"}
     text = _draft_text(kept | values)
     binding = dump_binding(session, evidence,
-                           *_carry_saved(row["binding_json"], drafted, session, evidence, choices, unused))
+                           *_carry_saved(row["binding_json"], drafted, session, evidence, choices, unused), style=style)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
                (text, binding, now, row["document_id"]))
     audit(db, actor, "document.generate", row["document_id"], None,
@@ -414,17 +431,21 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
 # ---- 読取り ----
 
 def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None, values=None, observations=None):
-    """束縛を今の台帳と照合した問題の符号。期限と閉じ済みは、終わった生成の束縛では問題にしない。
+    """下書きの束縛を今の台帳と照合した問題の符号。期限と閉じ済みは、終わった生成の束縛では問題にしない。
 
-    row は kind と binding_json を持つもの。文書の行か、確定版の束縛を当てた写しを渡す。
+    row は kind と binding_json を持つ文書の行。
     actor は確かめる職員。渡さなければ、下書きを作った職員が退職していても問題にしない。
     values は見せている値（下書きか確定版）。作り手が読んだ人の選択と違えば selection_changed とする。
     作り手が無い（モジュールが無効）ときは根拠を読めないので、照合せずに drafter_unavailable とする。"""
     return _binding_review(db, registry, row, actor=actor, allowed=allowed, today=today,
-                           values=values, observations=observations)[0]
+                           values=values, observations=observations, drafting=True)[0]
 
 
-def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, values=None, observations=None):
+def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, values=None, observations=None,
+                    drafting=False):
+    """(問題の符号, 変わった根拠)。drafting は、まだ確定していない下書きの束縛のとき真にする。
+
+    使った表し方の停止や失効は、下書きでだけ adaptation_changed にする。確定版は、その時の表し方のまま正しい。"""
     if row["binding_json"] is None:
         return [], []
     try:
@@ -433,6 +454,7 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
         return [problem.code], None
     try:
         choices = binding_choices(row["binding_json"])
+        style = binding_style(row["binding_json"])
     except ContextError as problem:
         return [problem.code], None
     drafter = registry.document_drafters.get(row["kind"])
@@ -446,6 +468,8 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
                 if actor is not None or code != "unknown_actor"]
     if values is not None and any(choice_digest(values.get(item)) != chosen for item, chosen in choices.items()):
         problems.append("selection_changed")
+    if drafting and style is not None and not adaptation_rules.still_applies(db, registry, style):
+        problems.append("adaptation_changed")
     return problems, sorted(changed)
 
 
@@ -491,6 +515,14 @@ def _evidence(row, problems):
     if row["binding_json"] is None or "invalid_binding" in problems:
         return {}
     return load_binding(row["binding_json"])[1]
+
+
+def _adaptations(registry, row, problems):
+    """生成に使った表し方。使っていない文書では欄ごと足さず、標準の生成と同じ応答にする。"""
+    if row["binding_json"] is None or "invalid_binding" in problems:
+        return {}
+    style = binding_style(row["binding_json"])
+    return {} if style is None else {"adaptations": adaptation_rules.described(registry, style)}
 
 
 def _as_confirmed(row, found):
@@ -577,7 +609,7 @@ def version(db, registry, document_id, confirmed_version=None, *, allowed=None, 
             "current": found["confirmed_version"] == held["confirmed_version"],
             "items": list(items), "form": schema.form(items), "values": values,
             "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems,
-            "changed": changed}
+            "changed": changed, **_adaptations(registry, shown, problems)}
 
 
 def versions(db, document_id, *, allowed=None):
@@ -607,12 +639,12 @@ def get(db, registry, document_id, *, allowed=None, today=None, observations=Non
                   else content_digest(held, values, shown_header, held["binding_json"]))
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
     problems, changed = _binding_review(db, registry, shown, allowed=allowed, today=today, values=values,
-                                         observations=observations)
+                                         observations=observations, drafting=held["status"] in EDITABLE)
     items = allowed_items(schema, request_of(shown).recipient)
     return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "form": schema.form(items),
             "values": values,
             "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
-            "problems": problems, "changed": changed,
+            "problems": problems, "changed": changed, **_adaptations(registry, shown, problems),
             "header": shown_header, "digest": digest,
             "confirmed": None if latest is None else _confirmation(latest),
             "correction_reason": held["correction_reason"]}

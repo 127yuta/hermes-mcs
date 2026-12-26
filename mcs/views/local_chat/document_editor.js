@@ -18,6 +18,7 @@ const DOCUMENT_PROBLEMS = {
   evidence_corrected: "元の記録が変わりました。「下書きを作り直す」で今の記録から作り直してください。",
   evidence_missing: "元の記録が見つかりません。「下書きを作り直す」で今の記録から作り直してください。",
   selection_changed: "書面に載せる内容の選び方が変わりました。「下書きを作り直す」を押してください。",
+  adaptation_changed: "下書きに使った表し方が、停止か期限切れになりました。「下書きを作り直す」を押してください。",
   visit_changed: "対象の訪問の日付か状態が変わりました。訪問を確かめてから「下書きを作り直す」を押してください。",
   link_changed: "患者の対応付けが変わりました。対応付けを確かめてから「下書きを作り直す」を押してください。",
   invalid_binding: "下書きの元の記録を確かめられません。「下書きを作り直す」を押してください。",
@@ -229,6 +230,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   if (recipient) facts.push(["宛先", documentRecipientText(recipient)]);
   if (record.visit_id) facts.push(["訪問", `訪問番号 ${record.visit_id}`]);
   if (record.period) facts.push(["期間", `${record.period[0]} 〜 ${record.period[1]}`]);
+  if (record.adaptations?.length) facts.push(["表し方", record.adaptations.map(documentAdaptationText).join("、")]);
   const stage = el("strong", documentStage(record), draft || record.status === "discarded" ? "hc-caution" : "hc-quiet");
   const head = el("header", null, "document-head", heading, stage, kv(facts));
   const notice = el("div", null, "document-notice", {role: "status"});
@@ -334,6 +336,12 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   return {nodes, heading, save};
 }
 
+// A way of writing the draft was made with, and the version of the rule behind it (#1114).
+function documentAdaptationText({label, value_label, versions, conflict}) {
+  return conflict ? `${label}は標準の${value_label}（適用中の値が食い違うため）` :
+    `${label}は${value_label}（規則の版 ${versions.join("・")}）`;
+}
+
 // What the answer says about the document as a whole. These codes name no field, so no field is marked.
 function documentNotices(record) {
   const codes = record.problems || [];
@@ -343,6 +351,7 @@ function documentNotices(record) {
     return record.status === "confirmed" ? "確定の後に元の記録が変わりました。必要なら「訂正する」で直してください。" :
       "元の記録が変わりました。「下書きを作り直す」で今の記録から作り直せます。人が書いた欄はそのまま残ります。";
   }
+  if (codes.length === 1 && codes[0] === "adaptation_changed" && canDraftClinical()) return DOCUMENT_PROBLEMS.adaptation_changed;
   if (codes.includes("drafter_unavailable")) return "この文書の種類は今は作り直せません。読むことはできます。";
   if (codes.length) return canDraftClinical() && EDITABLE_DOCUMENT.includes(record.status) ?
     "元の記録を確かめられません。「下書きを作り直す」を押すか、画面を読み直してください。" :

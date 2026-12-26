@@ -149,7 +149,8 @@ def test_nothing_is_collected_while_the_setting_keeps_its_default(desk):
         desk.edit(desk.nurses[0])
     with pytest.raises(ValueError, match="module_disabled"):
         desk.write("document-adaptation.collect")
-    assert desk.rows() == [] and desk.page() == {"available": True, "collecting": False, "items": []}
+    assert desk.rows() == [] and desk.page() == {
+        "available": True, "collecting": False, "items": [], "applying": False, "rules": []}
 
 
 def test_a_staff_members_edits_become_one_proposal_for_that_person(desk):
@@ -237,6 +238,13 @@ def test_a_reading_that_does_not_fit_the_declaration_is_no_evidence(desk, change
     assert desk.collect(registry=registry_of({KEY: {**ENTRY, **change}})) == 0
 
 
+def test_a_declaration_can_name_the_items_it_reads(desk):
+    for _ in range(3):
+        desk.edit(desk.nurses[0])
+    assert desk.collect(registry=registry_of({KEY: {**ENTRY, "items": ("memo",)}})) == 0
+    assert desk.collect(registry=registry_of({KEY: {**ENTRY, "items": ("assessment",)}})) == 1
+
+
 def test_edits_of_someone_who_left_are_not_evidence(desk):
     for _ in range(3):
         desk.edit(desk.nurses[0])
@@ -259,7 +267,7 @@ def test_another_offices_ledger_is_not_read(proposed, tmp_path):
 @pytest.mark.parametrize("change", [
     {"type": "str", "enum": None}, {"type": "str"}, {"default": "formal"}, {"default": ["plain"]}, {"enum": ("plain", "polite")},
     {"enum": {"plain": "常体"}}, {"label": " "}, {"level": "L3"}, {"level": "undetermined"}, {"documents": ()},
-    {"documents": ("pharmacy.visit_report",)}, {"observe": None}, {"prompt": "自由な指示"}, {"type": "bool"},
+    {"documents": ("pharmacy.visit_report",)}, {"observe": None}, {"items": ()}, {"items": ("unknown",)}, {"items": "memo"}, {"prompt": "自由な指示"}, {"type": "bool"},
 ])
 def test_a_malformed_declaration_is_refused(change):
     with pytest.raises(ValueError, match="invalid document adaptation"):

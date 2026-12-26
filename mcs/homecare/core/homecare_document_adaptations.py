@@ -1,7 +1,7 @@
 """文書の表し方の改善候補の集約と、人による承認・見送り（documents D03, #1113）。
 
 確定の記録（homecare_document_feedback）のうち文体・書式だけの修正を、範囲・文書の種別・設定の key・値で集約する。
-承認しても候補の状態が変わるだけで、文書の生成にも事業所の設定にも効かない。表・監査・例外・応答に文面と患者を入れない。
+承認しても候補の状態が変わるだけで、文書の生成に効かせるには別の適用の操作が要る（homecare_adaptation_rules）。表・監査・例外・応答に文面と患者を入れない。
 規則の正本は docs/specs/homecare-document-feedback.md。
 """
 from collections import defaultdict
@@ -31,13 +31,17 @@ def _refuse_malformed(module, key, declared):
     """1件の宣言の形を確かめる。自由文の型と、自分の職種でない文書は許さない。"""
     where = f"{module.name} declares an invalid document adaptation: {key}"
     if (not contract.is_qualified_name(key) or not key.startswith(module.name + ".") or not isinstance(declared, dict)
-            or not _FIELDS <= set(declared) <= _FIELDS | {"enum", "min", "max"} or declared["type"] not in _TYPES):
+            or not _FIELDS <= set(declared) <= _FIELDS | {"enum", "min", "max", "items"} or declared["type"] not in _TYPES):
         raise ValueError(where)
     kinds, choices = declared["documents"], declared.get("enum")
     if (not isinstance(declared["label"], str) or not declared["label"].strip() or not callable(declared["observe"])
             or declared["level"] not in (feedback.STYLE, feedback.FORMAT) or not isinstance(kinds, tuple) or not kinds
             or not set(kinds) <= {schema.kind for schema in module.documents}
             or (declared["type"] == "enum") != (choices is not None)):
+        raise ValueError(where)
+    items = declared.get("items")
+    if items is not None and (not isinstance(items, tuple) or not items or not set(items) <= {
+            entry.item for schema in module.documents if schema.kind in kinds for entry in schema.fields}):
         raise ValueError(where)
     if choices is not None and (not isinstance(choices, dict) or len(choices) < 2 or any(
             not isinstance(text, str) or not text.strip() for pair in choices.items() for text in pair)):
@@ -52,7 +56,8 @@ def declarations(registry):
     """有効なモジュールが api.DOCUMENT_ADAPTATIONS に宣言した表し方（key → 宣言）。形の違う宣言は ValueError。
 
     宣言は設定と同じ label・type・default・min・max に、enum（値 → 表示名）、documents（文書の種別の組）、
-    level（L0 か L1）、observe を加えたもの。observe は確定した文面を受け取り、その文面の表し方の値を返す。
+    level（L0 か L1）、observe を加えたもの。items（項目の組）があれば、その項目の修正だけを根拠にする。
+    observe は確定した文面を受け取り、その文面の表し方の値を返す。
     決められなければ None を返す。書込み transaction の中で呼ぶので、台帳・ファイル・通信に触れないこと。"""
     found = {}
     for module in registry.modules:
@@ -79,7 +84,7 @@ def _observed(declared, text):
 
 # ---- 集約 ----
 
-def _require_manager(db, *, admin, resident):
+def require_manager(db, *, admin, resident):
     """候補を作る・決める権限。設定の書込みと同じく、呼出し側がサーバーで求めた値だけを受け取る。"""
     if not db.in_transaction:
         raise RuntimeError("document adaptation write outside transaction")
@@ -116,6 +121,12 @@ def _events(db, since):
         "ORDER BY f.feedback_id", (feedback.EDITED, feedback.STYLE, feedback.FORMAT, since)).fetchall()
 
 
+def scopes_of(db, staff_id):
+    """この職員に当たる範囲の (範囲, 範囲の値)。資格は今持つもの。"""
+    return [("staff", str(staff_id)), ("office", ""),
+            *(("qualification", code) for code in records.qualifications(db, staff_id))]
+
+
 def _grouped(db, declared, since):
     """(範囲, 範囲の値, 種別, key) → {値の JSON: [(記録の番号, 患者, 職員)]}。"""
     groups = defaultdict(lambda: defaultdict(list))
@@ -126,10 +137,10 @@ def _grouped(db, declared, since):
             continue  # 訂正で置き換わった文面は、今の書き方の根拠にならない
         actor = event["actor"]
         if actor not in held:
-            held[actor] = [("staff", str(actor)), ("office", ""),
-                           *(("qualification", code) for code in records.qualifications(db, actor))]
+            held[actor] = scopes_of(db, actor)
         for key, entry in declared.items():
-            if event["kind"] not in entry["documents"] or event["level"] != entry["level"]:
+            if event["kind"] not in entry["documents"] or event["level"] != entry["level"] or (
+                    "items" in entry and event["item"] not in entry["items"]):
                 continue
             value = _observed(entry, text)
             if value is None:
@@ -152,7 +163,7 @@ def collect_tx(db, registry, actor, *, admin, resident, now=None):
     """修正の記録から候補を作り、作った件数を返す。収集の設定が無効なら拒む。
 
     患者の数は異なる患者で数える。同じ範囲で値が割れた表し方と、既定と同じ値は候補にしない。"""
-    _require_manager(db, admin=admin, resident=resident)
+    require_manager(db, admin=admin, resident=resident)
     if settings.value(db, registry, COLLECT_KEY) is not True:
         raise ValueError("module_disabled")
     now = time.time() if now is None else now
@@ -185,24 +196,35 @@ def collect_tx(db, registry, actor, *, admin, resident, now=None):
 
 # ---- 承認と見送り ----
 
-def _usable(declared, row):
-    """候補の key と値が、今の許可リストでも使えるか。"""
-    entry = declared.get(row["setting_key"])
-    if entry is None or row["document_kind"] not in entry["documents"]:
-        return False
+def fits(entry, value):
+    """値が宣言の型・選択肢・範囲に合うか。"""
     try:
-        settings.validate(entry, json.loads(row["value_json"]))
-    except ValueError:
+        settings.validate(entry, value)
+    except (TypeError, ValueError):
         return False
     return True
 
 
-def _decide_tx(db, registry, proposal_id, target, *, actor, admin, resident, expected_version, reason, now):
-    _require_manager(db, admin=admin, resident=resident)
+def usable(declared, row):
+    """候補か規則の key と値が、今の許可リストでも使えるか。"""
+    entry = declared.get(row["setting_key"])
+    if entry is None or row["document_kind"] not in entry["documents"]:
+        return False
+    return fits(entry, json.loads(row["value_json"]))
+
+
+def clean_reason(reason):
+    """決定の理由。必須で、上限を超えるものは拒む。"""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("reason_required")
     if len(reason.strip()) > REASON_LIMIT:
         raise records.InvalidFields(["reason"])
+    return reason.strip()
+
+
+def _decide_tx(db, registry, proposal_id, target, *, actor, admin, resident, expected_version, reason, now):
+    require_manager(db, admin=admin, resident=resident)
+    reason = clean_reason(reason)
     row = db.execute("SELECT * FROM document_adaptation_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -210,10 +232,10 @@ def _decide_tx(db, registry, proposal_id, target, *, actor, admin, resident, exp
     now = time.time() if now is None else now
     if not states.allows(states.DOCUMENT_ADAPTATION, row["status"], target) or row["expires_at"] <= now:
         raise Conflict("already_decided")
-    if not _usable(declarations(registry), row):
+    if not usable(declarations(registry), row):
         raise ValueError("module_disabled")
     # 見送りの期限は決めた時から数え直す。それまでの修正だけでは、期限の後も同じ候補は出ない。
-    _transition(db, row, actor, target, now, reason=reason.strip(),
+    _transition(db, row, actor, target, now, reason=reason,
                 expires_at=now + RETENTION if target == "dismissed" else row["expires_at"])
     return {"proposal_id": proposal_id, "status": target, "version": row["version"] + 1}
 
@@ -232,13 +254,18 @@ def dismiss_tx(db, registry, proposal_id, *, actor, admin, resident, expected_ve
 
 # ---- 読取り ----
 
-def _value_label(declared, value):
+def value_label(declared, value):
     if declared["type"] == "bool":
         return "する" if value else "しない"
     return declared["enum"][value] if declared["type"] == "enum" else str(value)
 
 
-def _scope_label(db, registry, row):
+def row_value_label(declared, row):
+    """候補か規則の行の値の表示名。停止の版は値を持たない。"""
+    return None if row["value_json"] is None else value_label(declared, json.loads(row["value_json"]))
+
+
+def scope_label(db, registry, row):
     if row["scope"] == "office":
         return "事業所全体"
     if row["scope"] == "qualification":
@@ -252,13 +279,13 @@ def page(db, registry, *, now=None):
     items = []
     for row in db.execute("SELECT * FROM document_adaptation_proposals WHERE status='approved' "
                           "OR status IN ('proposed','dismissed') AND expires_at>? ORDER BY proposal_id DESC", (now,)):
-        if not _usable(declared, row):
+        if not usable(declared, row):
             continue
         entry = declared[row["setting_key"]]
         items.append({**{name: row[name] for name in ("proposal_id", "version", "status", "patient_count",
                                                       "evidence_count", "expires_at")},
-                      "scope_label": _scope_label(db, registry, row), "label": entry["label"],
+                      "scope_label": scope_label(db, registry, row), "label": entry["label"],
                       "document_label": registry.drafters.get(row["document_kind"], "文書"),
-                      "value_label": _value_label(entry, json.loads(row["value_json"])),
-                      "default_label": _value_label(entry, entry["default"])})
+                      "value_label": row_value_label(entry, row),
+                      "default_label": value_label(entry, entry["default"])})
     return {"available": bool(declared), "collecting": settings.value(db, registry, COLLECT_KEY) is True, "items": items}

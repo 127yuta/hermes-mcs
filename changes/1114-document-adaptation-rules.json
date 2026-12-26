@@ -1,0 +1,25 @@
+{
+  "category": "added",
+  "title": "承認した文書の表し方を下書きに使う仕組みを追加",
+  "summary": "文書の作り方は変わりません。管理者が承認した「文末は敬体」のような表し方を、次に作る下書きから使えるようにする仕組みを加えました。使う設定は既定で無効で、対応する文書もまだないため、有効にしても下書きは標準のままです。",
+  "upgrade": "追加操作は不要です。更新すると在宅台帳に表が1つ増えます。「事業所」の「設定」に「承認した表し方を文書に使う」（既定は無効）が増えます。変更できるのは、職員認証付きのまちそいを開いた管理者だけです。",
+  "details": [
+    "承認と適用は別の操作にする。適用・停止・前の版へ戻す操作は、管理者が職員認証付きのまちそいで行い、理由を必須とし、監査の記録に残る。",
+    "適用した表し方は90日で期限が切れ、標準へ戻る。",
+    "職員・資格・事業所の範囲で値が食い違うときは、どれも使わずに標準で作り、設定の画面と文書に示す。",
+    "表し方が停止か期限切れになると、それを使った確定前の下書きは作り直すまで確定できない。確定した文書は変わらない。",
+    "表し方で変えられるのは、文書の種類ごとに宣言した型付きの値だけ。必須の欄・検査・宛先ごとの欄・確定の資格は変えられない。"
+  ],
+  "refs": [
+    "#1114",
+    "mcs/homecare/core/homecare_adaptation_rules.py",
+    "mcs/homecare/core/homecare_adaptation_routes.py",
+    "mcs/homecare/core/homecare_document_adaptations.py",
+    "mcs/homecare/core/homecare_document_pipeline.py",
+    "mcs/homecare/core/homecare_documents.py",
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/core/migrations/0071_document_adaptation_rules.sql",
+    "mcs/views/local_chat/document_adaptations.js",
+    "mcs/views/local_chat/document_editor.js"
+  ]
+}
