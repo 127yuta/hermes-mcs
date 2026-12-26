@@ -418,7 +418,8 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   form.classList.add("patient-visit-form");
   bindVisitTime(form);
   if (hc.meta.visit_purposes && record?.status !== "cancelled") previousCarryovers(form, patient, record, options.carryoverChanged);
-  Object.assign(form.querySelector('[name="planned_minutes"]'), {min: "1", max: "600", step: "1", placeholder: "未入力なら60分で計算"});
+  Object.assign(form.querySelector('[name="planned_minutes"]'), {min: "1", max: "600", step: "1",
+    placeholder: visitDefault().facility ? "未入力なら設定の時間で計算" : `未入力なら${visitDefault().minutes}分で計算`});
   const name = record ? `${visitWhen(record)}の訪問の編集` : options.title || "訪問の登録";
   form.setAttribute("aria-label", name);
   form.prepend(el("div", null, "visit-form-title", el("h4", name), el("span", patientRef(patient)[1], "hc-quiet")));

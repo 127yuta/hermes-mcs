@@ -197,7 +197,7 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   }
   more.onclick = () => {const from = filters.limit; filters.limit += 30; present(from, true);};
   const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
-    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。同じ巡回では全員分の時間を合計します。時刻未定の予定も担当や曜日を確認できます。`),
+    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。${visitDefault().facility ? "施設は固定の時間と人数分で計算します。" : "同じ巡回では全員分の時間を合計します。"}時刻未定の予定も担当や曜日を確認できます。`),
     el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
   for (const module of hc.meta.modules || []) {
     const help = hc.modules[module.name]?.checkHelp?.(module);

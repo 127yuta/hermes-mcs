@@ -159,6 +159,8 @@ function showNotice(text, tone = "warn", action = null) {
 
 // ---------- Labels and dates ----------
 const qualificationLabel = code => hc.meta.qualifications[code] || code;
+// Without the office's own minutes, 60 is only a guide. The server applies the same order.
+const visitDefault = () => hc.meta?.visit_default || {minutes: 60, source: "provisional"};
 const kindLabel = kind => hc.meta.visit_kinds[kind] || kind;
 // These appointments share a destination or start from a previously agreed care plan.
 function plannedVisitKinds() {
