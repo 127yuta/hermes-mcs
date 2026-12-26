@@ -107,7 +107,7 @@
 | 4 | 状態が `draft` か `correcting` か | `document_not_editable` |
 | 5 | digest が、今の下書きと見出しの表示名から計算した値と同じか | `version_conflict` |
 | 6 | 用途が今も成り立つか（患者・訪問・期間・提供先の有効と結びつき。B01 の `validate_request`） | B01 の符号（`unlinked_recipient` など） |
-| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか | 最初の問題の符号（`visit_changed`・`evidence_corrected`・`selection_changed` など） |
+| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか。生成に使った表し方が今も効いているか | 最初の問題の符号（`visit_changed`・`evidence_corrected`・`selection_changed`・`adaptation_changed` など） |
 | 8 | `rule` の値が、束縛の出力 digest と合うか。束縛の無い下書きが `rule` の値を持たないか | `invalid_binding` |
 | 9 | 下書きの値が、提供先の関係の組にある項目だけで、様式の版の型に合うか | `item_not_allowed`、`invalid_instance` |
 | 10 | 必須の項目が埋まっているか | `document_incomplete` |

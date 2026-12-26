@@ -480,6 +480,7 @@
     "clearPostSearch",
     "disconnectRegisteredObservers",
     "isOcrHit",
+    "itemStateTones",
     "loadMain",
     "loadPanel",
     "loadSearch",
@@ -2870,6 +2871,7 @@
   {
    "name": "document_adaptations.js",
    "provides": [
+    "ADAPTATION_RULE_STATES",
     "ADAPTATION_STATES",
     "documentAdaptationsCard"
    ],
@@ -4491,6 +4493,7 @@
     "DOCUMENT_SUGGESTION",
     "EDITABLE_DOCUMENT",
     "confirmingDocuments",
+    "documentAdaptationText",
     "documentCandidates",
     "documentChoiceText",
     "documentCompare",
