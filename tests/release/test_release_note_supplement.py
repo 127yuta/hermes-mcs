@@ -174,6 +174,19 @@ class SupplementTest(unittest.TestCase):
             for unrelated in ("- 別の案内 " + old, old.replace("careboard-demo.", "other.")):
                 self.assertEqual(notes._candidate_prose(unrelated, "1.5.2"), unrelated)
 
+    def test_152_compatibility_notice_replaces_only_the_exact_untagged_rationale(self):
+        draft = ("- 版番号について：新機能を含むため、採番の規則では機能版の番号に当たります。"
+                 "この版は更新とロールバックの安全対策が中心なので、例外としてv1.5.2で公開します。"
+                 "不具合の修正だけの版ではないため、適用する前に「更新前にご確認ください」を読んでください。")
+        revised = notes._candidate_prose(draft, "1.5.2")
+        for term in ("互換性のない変更", "開発者を登録", "自動適用", "人が承認", "v2.0.0", "例外としてv1.5.2"):
+            self.assertIn(term, revised)
+        self.assertEqual(notes._candidate_prose(revised, "1.5.2"), revised)
+        for version in ("1.5.1", "1.5.3"):
+            self.assertEqual(notes._candidate_prose(draft, version), draft)
+        for other in (draft + "別の注意。", draft.replace("更新", "通知")):
+            self.assertEqual(notes._candidate_prose(other, "1.5.2"), other)
+
     def test_152_instructions_pin_the_new_controls_and_keep_every_other_sentence(self):
         heading = "- **スマホで連絡やタスクの入力をすぐに始める**\n  "
         old = "画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。"

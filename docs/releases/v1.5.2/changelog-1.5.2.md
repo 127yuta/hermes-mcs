@@ -529,7 +529,7 @@
 
 **版番号と体験版**
 
-- 版番号について：新機能を含むため、採番の規則では機能版の番号に当たります。この版は更新とロールバックの安全対策が中心なので、例外としてv1.5.2で公開します。不具合の修正だけの版ではないため、適用する前に「更新前にご確認ください」を読んでください。
+- v1.5.2には、v1.5.1と互換性のない変更があります。チャットから更新・ロールバック・DB復元を承認するには、更新後にMacの端末で開発者を登録してください。自動適用を選んでいた場合も、新しい版の通知を受けて人が承認します。通常の採番規則ではv2.0.0に当たります。今回は更新・復旧の安全対策を予定どおり届け、導入手順とマニュアルの版番号をそろえるため、例外としてv1.5.2で公開します。登録方法は冒頭の「更新前にご確認ください」をご覧ください。
 
 - 体験版の更新は、次の配備時に反映されます。導入済みのMacでの操作は不要です。入力内容はそのタブの中だけにあり、再読み込みで消えます。実際の個人情報は入力しないでください。
 
@@ -4299,7 +4299,7 @@
 
 #### 更新の予約を確認するときに古い操作記録を読み込まない
 
-- 操作記録の時刻索引で対象期間の行を選び、書き込みの新しい順に読みます。時計が戻ったときも後から記録した取り消しが優先されます。時刻のない旧形式の取り消しも確認します。
+- 直近の記録を先に調べ、それより古い記録は処理時刻の索引で絞り込みます。確認するのは、確認時点の3日前以降の記録と、時刻のない旧形式の取り消しです。時計が戻っても、対象期間内なら後から書き込んだ取り消しを優先します。処理時刻が3日前より前の取り消しは対象外です。
 - この絞り込みは更新の実行可否を確かめる全履歴の検査には適用しません。テーブル、索引、保存済みの操作記録に変更はありません。
 - 根拠: mcs/ops/update/update_reservation.py、mcs/ops/local_chat/local_chat_news.py、mcs/ops/local_chat/local_chat_update.py、tests/ops/test_update_reservation.py
 
@@ -4343,9 +4343,10 @@
 
 - v1.0.0からv1.5.1までの48版の資料と変更点を収録しました。初期の7版は当時のREADMEを掲載しています。再掲載の可否を確認できない画像は説明文のみです。
 - v1.5.2の初回は正式なGitHub Releaseの公開後に、タグ、コミット、必須CI、新規導入2方式、配布物を照合します。リリース担当が体験版とマニュアルを順に配備し、公開先で内容を確認します。
+- Cloudflare CLI（cf）が警告を先に出した場合も、最後のエラー行を読み取ります。配備先が未作成かどうかを確認できない場合は、初回の配備を中止します。
 - GitHubで「Latest」が以前の版に付いたままでも、体験版とマニュアルは正式公開された版をバージョン番号順に確かめます。タグだけの版や下書き、プレリリースは選びません。
 - すでに一致するサイトは再配備しません。マニュアルの自動更新には引き続き中央登録の成功と変更できない正式リリースが必要です。
-- 根拠: docs/guides/manual/、docs/screenshots/careboard/、scripts/development/manual_site/、scripts/development/release_sites.py、scripts/development/release_site_bundle.py、scripts/development/careboard_demo/cloudflare/deploy.py、ci/published_release.py、ci/pr_branch_sync.py、.github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml
+- 根拠: docs/guides/manual/、docs/screenshots/careboard/、scripts/development/manual_site/、scripts/development/release_sites.py、scripts/development/release_site_bundle.py、scripts/development/careboard_demo/cloudflare/deploy.py、scripts/development/careboard_demo/cloudflare/cf_cli.py、ci/published_release.py、ci/pr_branch_sync.py、.github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml
 
 #### 患者の列を読み込んでから「処方・経過」を開けるように修正
 

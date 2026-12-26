@@ -111,10 +111,12 @@ python3 scripts/development/ci_usage.py --load <保存先.json> --json          
 
 ### 6. 終わりの確認
 
-- `python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、`make lint` が通る。`ci.yml` の6つの必須 lane は、版の実装が揃った後の一括CIで確かめる。
+- `python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、`make lint` が通る。
 - 利用者に見える挙動の差が無い（整備の変更記録がすべて「動作は変わらない」）。
 - 基準の数字を取り直し、前後を issue に書く。残した候補には理由を書く。所要時間の合計と上位20本（ファイル単位）は必ず前後で記録する（所有者の決定 2026-12-20）。所要時間は記録値なので、手順5で `ci/pytest_durations.linux.json` を取り直した後の数字で比べる。
-- この確認が済むまで、その版の機能を `release/<版>` に合流させない。
+
+上の確認と[合流前のレビュー](GITHUB_WORKFLOW.md)を終えてから、整備の変更を `release/<版>` に合流させる。
+各機能を合流させ、版の実装がすべて揃ったら、`main` 向けのPRを1本作り、`ci.yml` の必須6ジョブを一括で確認する。
 
 ## 版の実行計画への組み込み
 
