@@ -1525,7 +1525,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
     import attachment_ocr
     import extract_llm
     import semantic_policy
-    from mcs_queries import attachment_ocr_coverage, paused
+    from mcs_queries import paused
     db = ledger.db
     policy, errors = semantic_policy.runtime_config(cfg)
     policy = semantic_policy.patient_policy(policy, cfg, pid)
@@ -1556,11 +1556,14 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
                     continue
             else:
                 if mid not in checked:
-                    attachments = attachment_ocr_coverage(db, pid, cfg, mid=mid)
+                    if type(mid) is not int or mid <= 0:
+                        raise ValueError('attachment_message_invalid')
+                    # Both callers pass the whole snapshot for cfg. Only the OCR mode is scope-independent.
+                    mode = snapshot['attachment_coverage']['mode']
                     checked[mid] = (mid in rows and mid not in pending
-                        and attachments['mode'] != 'invalid'
+                        and not ocr_invalid and mode != 'invalid'
                         and _message_ready(ledger, rows[mid], cfg, policy, deadline=deadline,
-                                           attachment_mode=attachments['mode'], material=True,
+                                           attachment_mode=mode, material=True,
                                            intake_check=intake_check)
                         and (policy['mode'] == 'off' or policy['extract_qc'] != 'annotate'
                              or _extraction_qc_ready(db, pid, policy, deadline=deadline, message_id=mid)))

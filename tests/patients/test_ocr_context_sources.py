@@ -410,6 +410,95 @@ def test_image_only_post_readiness_releases_after_ocr_inference(source_store, mo
     assert refresh._inference_ready(led, 1, OCR_CFG, deadline=time.monotonic() + 600)
 
 
+def test_selection_reuses_ocr_mode_but_signs_each_scope(source_store, monkeypatch):
+    import time
+    from unittest.mock import patch
+    import patient_context_refresh_readiness as readiness
+    from semantic_testkit import _message
+
+    led, key, result = source_store
+    led.save_messages([_message(1, body='')], project_id=1)
+    _text_pages(led, key, '合成の解析済みページ', '合成の処理待ちページ')
+    monkeypatch.setattr(sys.modules['attachment_extraction'], 'current',
+                        lambda db, pid, page, **kw: dict(result, ready=page == key))
+    deadline = time.monotonic() + 60
+    with refresh._candidate_reader(led, deadline) as reader, patch.object(
+            mcs_queries, 'attachment_ocr_coverage', wraps=mcs_queries.attachment_ocr_coverage) as coverage:
+        whole = refresh._snapshot(reader.db, 1, OCR_CFG, hydrate=False)
+        assert whole['attachment_coverage']['clinical_pending'] == 1
+        keys = readiness._eligible_source_keys(reader, 1, OCR_CFG, whole, deadline=deadline)
+        assert keys == (1, key)
+        coverage.assert_called_once_with(reader.db, 1, OCR_CFG)
+        # A held overview can advance only when another source is ready.
+        for scope, parents, expected in (([1], [1], None), (list(keys), [1, 10], 'held')):
+            part = refresh._snapshot(reader.db, 1, OCR_CFG, hydrate=False, source_keys=scope)
+            coverage.assert_called_with(reader.db, 1, OCR_CFG, message_ids=parents)
+            if key not in scope:
+                assert part['attachment_coverage']['signature'] != whole['attachment_coverage']['signature']
+            progress = dict(source_scope=scope, source_sig=part['source_sig'], input_sig=part['input_sig'],
+                            quality_state='held', next_try=time.time() + 600)
+            assert readiness._summary_quality_hold(reader.db, 1, OCR_CFG, progress, whole, {}) == expected
+        assert all('mid' not in call.kwargs for call in coverage.call_args_list)
+
+
+def test_selection_checks_chat_id_before_rejecting_invalid_ocr(source_store):
+    import math
+    import patient_context_refresh_readiness as readiness
+    from semantic_testkit import _message
+
+    led, _, result = source_store
+    led.save_messages([_message(1, body='')], project_id=1)
+    result['ready'] = True
+    invalid = {**OCR_CFG, 'attachment_ocr': {'enabled': None}}
+    whole = refresh._snapshot(led.db, 1, OCR_CFG, hydrate=False)
+    assert readiness._eligible_source_keys(led, 1, invalid, whole, deadline=math.inf) == ()
+    bad = refresh._snapshot(led.db, 1, invalid, hydrate=False)
+    assert bad['attachment_coverage']['mode'] == 'invalid'
+    assert readiness._eligible_source_keys(led, 1, invalid, bad, deadline=math.inf) == ()
+    for cfg, snapshot in ((OCR_CFG, whole), (invalid, bad)):
+        for mid in (True, 1.0, '1', -1):
+            snapshot['sources'][0]['message_id'] = mid
+            with pytest.raises(ValueError, match='^attachment_message_invalid$'):
+                readiness._eligible_source_keys(led, 1, cfg, snapshot, deadline=math.inf)
+
+
+@pytest.mark.parametrize('separate_writer', [False, True])
+def test_selected_ocr_proof_rechecks_withdrawal_and_read_failures(source_store, separate_writer):
+    import sqlite3
+    import time
+    from contextlib import closing
+    from unittest.mock import patch
+    import patient_context_refresh_readiness as readiness
+
+    led, key, result = source_store
+    result['ready'] = True
+    deadline = time.monotonic() + 60
+    whole = refresh._snapshot(led.db, 1, OCR_CFG, hydrate=False)
+    keys = readiness._eligible_source_keys(led, 1, OCR_CFG, whole, deadline=deadline)
+    assert keys == (key,)
+    scope = dict(complete=None, allow_dependency_repair=True, source_keys=list(keys))
+    ready, proof, _ = readiness._capture_readiness(led, 1, OCR_CFG, deadline=deadline, **scope)
+    assert ready and proof is not None
+
+    def replay(until=deadline):
+        return readiness._readiness_for_write(led, 1, OCR_CFG, proof, deadline=until, **scope)[0]
+
+    withdraw = "UPDATE attachments SET state='withdrawn' WHERE attachment_id=1"
+    if separate_writer:
+        path = led.db.execute('PRAGMA database_list').fetchone()[2]
+        with closing(sqlite3.connect(path)) as other, other:
+            other.execute(withdraw)
+    with led.db:
+        led.db.execute('BEGIN IMMEDIATE')
+        if not separate_writer:
+            assert replay() == 'verified' and replay(0) == 'unknown'
+            led.db.execute(withdraw)
+        assert replay() == 'changed'
+        with patch.object(mcs_queries, 'attachment_ocr_coverage', side_effect=sqlite3.OperationalError):
+            assert replay() == 'unknown'
+    assert not led.db.execute("SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()
+
+
 def test_ready_ocr_page_progresses_while_parent_chat_pending(source_store):
     import time
     import patient_context_refresh_readiness as readiness
