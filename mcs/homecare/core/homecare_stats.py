@@ -5,6 +5,7 @@
 """
 import datetime
 
+import homecare_availability
 import homecare_locations as locations
 import homecare_records as records
 import homecare_statistics
@@ -103,11 +104,15 @@ def _staff_load(db, registry, today):
     guide_counts = [_staff_counts(db, week, kinds) for week, kinds in guides]
     out = []
     over_weekly = []
-    for staff in db.execute("SELECT staff_id,name FROM staff WHERE active=1 ORDER BY name"):
-        availability = db.execute("SELECT weekdays,daily_target FROM staff_availability WHERE staff_id=?",
-                                  (staff["staff_id"],)).fetchone()
-        weekdays = len([d for d in (availability["weekdays"] if availability else "0,1,2,3,4").split(",") if d != ""])
-        target_day = availability["daily_target"] if availability else 8
+    # 既定値は設定行がない職員に限り、保存済みの値が壊れていても補わない。
+    for staff in db.execute(
+            "SELECT s.staff_id,s.name,"
+            "CASE WHEN a.staff_id IS NULL THEN :weekdays ELSE a.weekdays END AS weekdays,"
+            "CASE WHEN a.staff_id IS NULL THEN :daily_target ELSE a.daily_target END AS daily_target "
+            "FROM staff s LEFT JOIN staff_availability a USING(staff_id) WHERE s.active=1 ORDER BY s.name",
+            homecare_availability.DEFAULTS):
+        weekdays = len([d for d in staff["weekdays"].split(",") if d != ""])
+        target_day = staff["daily_target"]
         out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": counts.get(staff["staff_id"], 0),
                     "week_target": weekdays * target_day})
         for counted in guide_counts:
