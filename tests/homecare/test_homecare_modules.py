@@ -313,6 +313,69 @@ def test_visit_classes_name_declared_kinds_and_never_overlap(slots, message):
         homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, **slots)
 
 
+# --- shared qualifications (#1189) and declared tallies (#1187) ---------------------------------------------------
+
+def test_pharmacy_alone_offers_the_same_qualifications_as_before():
+    described = REGISTRY.describe()
+    assert described["qualifications"] == {"core.clerk": "事務", "core.other": "その他", "pharmacy.pharmacist": "薬剤師"}
+    assert described["qualification_labels"] == described["qualifications"]
+    assert REGISTRY.module("pharmacy").visit_limits == {}
+
+
+def _shared(name, **slots):
+    return homecare_modules.Module(name, "合成職種", shared_qualifications=("core.nurse",), **slots)
+
+
+def test_a_shared_qualification_is_offered_once_and_only_while_a_module_uses_it():
+    both = homecare_modules.Registry([_shared("nursing"), _shared("clinic")])
+    assert list(both.qualifications) == ["core.clerk", "core.other", "core.nurse"]
+    disabled = homecare_modules.Registry([], bundled=[_shared("nursing")])
+    assert "core.nurse" not in disabled.qualifications
+    assert disabled.describe()["qualification_labels"]["core.nurse"] == "看護師"
+
+
+@pytest.mark.parametrize("codes", [("core.unknown",), ("core.clerk",), ("nursing.nurse",), "core.nurse"])
+def test_only_a_listed_shared_qualification_can_be_declared(codes):
+    with pytest.raises(ValueError, match="unknown shared qualification"):
+        homecare_modules.Module("nursing", "合成職種", shared_qualifications=codes)
+
+
+def test_a_module_requires_only_the_qualifications_it_employs():
+    kind = {"visit_kinds": {"clinic.visit": "合成の訪問"}}
+    for code in ("core.nurse", "nursing.aide"):  # shared but undeclared here; another module's own
+        clinic = homecare_modules.Module("clinic", "合成職種", done_requires={"clinic.visit": (code,)}, **kind)
+        with pytest.raises(ValueError, match="unknown qualification"):
+            homecare_modules.Registry([_shared("nursing", qualifications={"nursing.aide": "合成補助"}), clinic])
+    homecare_modules.Registry([_shared("clinic", done_requires={"clinic.visit": ("core.nurse", "core.clerk")}, **kind)])
+
+
+def test_two_modules_cannot_register_the_same_qualification_under_their_own_codes():
+    modules = [homecare_modules.Module(name, "合成職種", qualifications={f"{name}.nurse": "合成看護職"})
+               for name in ("nursing", "clinic")]
+    with pytest.raises(ValueError, match="same label"):
+        homecare_modules.Registry(modules)
+    with pytest.raises(ValueError, match="same label"):
+        homecare_modules.Registry(modules[:1], bundled=modules)
+
+
+@pytest.mark.parametrize("change", [{"kinds": ()}, {"kinds": "nursing.visit"}, {"label": ""}, {"unit": "hours"},
+                                    {"subject": "facility"}, {"period": "year"}, {"limit": 0}, {"limit": True}])
+def test_a_malformed_count_rule_is_refused(change):
+    with pytest.raises(ValueError, match="malformed count rule"):
+        homecare_modules.CountRule(**{"kinds": ("nursing.visit",), "label": "訪問日数", **change})
+
+
+@pytest.mark.parametrize("code,kinds,rules,message", [
+    ("clinic.days", ("nursing.visit",), {}, "outside its namespace"),
+    ("nursing.a.b", ("nursing.visit",), {}, "malformed visit limit"),
+    ("nursing.days", ("core.other",), {"nursing_days": "合成"}, "does not declare"),
+    ("nursing.days", ("nursing.visit",), {}, "check_rules label")])
+def test_a_visit_limit_names_its_own_kinds_and_a_labelled_finding(code, kinds, rules, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, check_rules=rules,
+                                visit_limits={code: homecare_modules.CountRule(kinds, "訪問日数", limit=3)})
+
+
 # --- core screen text and names do not name a profession (#620) ---------------------------------------------------
 
 _PROFESSION = re.compile(r"薬剤師|薬局")

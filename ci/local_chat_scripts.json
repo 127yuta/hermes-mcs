@@ -2379,6 +2379,7 @@
     "checkRuleLabel",
     "checkVisits",
     "commitmentTimes",
+    "countExplanation",
     "moduleCheckExplanation",
     "showScheduleChecks"
    ],
@@ -2407,6 +2408,9 @@
     ],
     "staff.js": [
      "dutyTime"
+    ],
+    "monthly_outputs.js": [
+     "monthLabel"
     ],
     "schedule.js": [
      "absentLabel",
