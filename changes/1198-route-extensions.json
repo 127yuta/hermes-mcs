@@ -8,7 +8,7 @@
   ],
   "refs": [
     "#1198",
-    "mcs/homecare/core/homecare_route_extensions.py",
+    "mcs/homecare/core/homecare_routes_extensions.py",
     "mcs/homecare/core/homecare_transcript_routes.py",
     "mcs/homecare/core/homecare_api.py"
   ]

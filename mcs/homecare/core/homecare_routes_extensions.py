@@ -9,6 +9,7 @@
 - ``ERRORS``: ブラウザへ返してよい固定の符号のうち、まだどこにも登録がないもの（frozenset）
 
 経路モジュールを足すときは ``MODULES`` に1行足す。
+ファイル名を ``route``（単数）にすると、careboard の CI 選定（ci_selection.py）が道路の経路の変更とみなす。
 """
 from __future__ import annotations
 

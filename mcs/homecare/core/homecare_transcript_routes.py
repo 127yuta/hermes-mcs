@@ -1,6 +1,6 @@
 """訪問の会話の文字と、選んだ発言の音（api/hc/transcript…）の handler と登録（#1421 #1422）。
 
-登録と段階は末尾の表で宣言し、homecare_route_extensions が homecare_api の表へ合流させる（#1198）。
+登録と段階は末尾の表で宣言し、homecare_routes_extensions が homecare_api の表へ合流させる（#1198）。
 
 文字と音はサインインした職員だけに返す。文字は同意を取り消した後も、音声を消した後も見られる（所有者 2026-12-24）。音は、まだ聞ける録音（homecare_audio.playable）
 の、選んだ1つの発言の中だけを最大10秒ずつ返す。範囲はサーバーが発言から決め、呼出し側の任意の範囲は受けない。

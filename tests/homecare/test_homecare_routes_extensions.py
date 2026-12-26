@@ -1,5 +1,6 @@
 """機能別の経路モジュールの合流（#1198）: 移した経路の宣言、二重登録の拒否、符号の合流 — 完全合成。"""
 import ast
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -8,7 +9,7 @@ import pytest
 
 import homecare_api
 import homecare_registry
-import homecare_route_extensions as extensions
+import homecare_routes_extensions as extensions
 import homecare_transcript_routes as transcript_routes
 
 CORE: dict[str, Any] = {
@@ -82,3 +83,14 @@ def test_no_route_module_imports_the_core_api():
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module)
         assert "homecare_api" not in imported, module.__name__
+
+
+def test_adding_a_route_module_does_not_request_the_road_map_checks():
+    repo = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "careboard_ci_selection", repo / "scripts/development/careboard_demo/ci_selection.py")
+    assert spec and spec.loader
+    selection = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(selection)
+    changed = f"mcs/homecare/core/{extensions.__name__}.py"
+    assert selection.select_with_reason([changed])[0] == "smoke"

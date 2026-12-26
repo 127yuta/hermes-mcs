@@ -24,7 +24,7 @@ import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
 import homecare_route_candidates
-import homecare_route_extensions
+import homecare_routes_extensions
 import homecare_route_suggestions
 import homecare_visit_map
 import homecare_team as team
@@ -2936,8 +2936,8 @@ WRITES = {
     "task.bulk-update": homecare_registry.write(_write_task_bulk_update, level="nonclinical_write"),
 }
 
-# 機能別の経路モジュール（homecare_route_extensions.MODULES）の経路・範囲の分類・符号を足す。
-READS, WRITES, _WRITE_ROW_REFS, _DIRECT_OR_NO_PATIENT_WRITES, ERRORS = homecare_route_extensions.merged(
+# 機能別の経路モジュール（homecare_routes_extensions.MODULES）の経路・範囲の分類・符号を足す。
+READS, WRITES, _WRITE_ROW_REFS, _DIRECT_OR_NO_PATIENT_WRITES, ERRORS = homecare_routes_extensions.merged(
     READS, WRITES, _WRITE_ROW_REFS, _DIRECT_OR_NO_PATIENT_WRITES, ERRORS)
 
 
