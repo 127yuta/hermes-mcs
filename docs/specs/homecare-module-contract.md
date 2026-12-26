@@ -47,6 +47,7 @@
 | `code_labels` | 記録に保存する符号の表示名。符号は `<module>.<record>.<column>` で、値は保存する符号 → 表示名。訪問の状態（`core.visit.status`）と処方の取消しの理由（`pharmacy.prescription.void_kind`）を宣言している |
 | `record_retention` | 記録の種類ごとの保存期間（`RecordRetention`）。符号は `<module>.<record>` で、表示名・期間の設定・完結の日の読取りを持つ（「記録の保存期間」を参照） |
 | `workflows` | 利用者ごとの工程（`Workflow`）。符号は `<module>.<workflow>`（全体で32文字まで）で、状態と表示名・遷移表・最初の状態・期限・必要な資格を持つ（「利用者ごとの工程」を参照） |
+| `external_visit_kinds` | 他の事業所の訪問の種類の符号と表示名。core の4種類（`homecare_external_visits.KINDS`。往診・訪問看護など）は保存済みの符号のままで接頭辞を付けない。新しい予定に選べるのは core の4種類と有効なモジュールの種類だけで、宣言にない種類は `invalid_fields` で断る。無効にしたモジュールの種類の予定は残り、表示名は同梱の全モジュールの宣言から引く（`external-visits` の `labels`）。種類を変えなければ、日程やメモの変更と取り下げもできる。取り下げた予定を有効に戻すことは、新しい予定と同じく `invalid_fields` で断る |
 | `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
 | `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |

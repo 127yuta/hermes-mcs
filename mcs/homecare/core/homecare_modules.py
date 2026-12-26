@@ -243,6 +243,8 @@ class Module:
     room_confirmation: bool = False
     # Courses of steps the core keeps per patient: "<name>.<workflow>" -> declaration (#1190).
     workflows: dict[str, Workflow] = field(default_factory=dict)
+    # Kinds of other offices' visits beside the core's own (homecare_external_visits.KINDS): code -> label (#1179).
+    external_visit_kinds: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -251,7 +253,7 @@ class Module:
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
-                    self.workflows,
+                    self.workflows, self.external_visit_kinds,
                     self.audit_kinds, {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
@@ -399,6 +401,9 @@ class Registry:
             f"{module.name}/{op}" for module in self.modules
             for op, entry in getattr(module.api, "WRITES", {}).items() if entry.get("dated_request_key"))
         self.purpose_labels = {k: v for m in self.bundled for k, v in m.visit_purposes.items()}
+        # Only what modules declare; homecare_external_visits.kinds and .labels put the core's own kinds before these.
+        self.external_visit_kinds = {k: v for m in self.modules for k, v in m.external_visit_kinds.items()}
+        self.external_visit_labels = {k: v for m in self.bundled for k, v in m.external_visit_kinds.items()}
         self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}

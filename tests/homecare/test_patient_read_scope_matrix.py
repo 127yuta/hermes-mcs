@@ -172,7 +172,7 @@ def _seed(db, actor, patient_id, facility_id, text):
                                    "relation": "physician", "started_on": TODAY, "note": text}, actor=actor)
         meetings.create_tx(db, REGISTRY, patient_id, {"meeting_date": TODAY, "kind": "core.discharge_conference",
                                                       "staff_ids": [actor], "note": text}, actor=actor)
-        outside_visit = external.create_tx(db, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
+        outside_visit = external.create_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
                                                 "note": text}, actor=actor)["external_id"]
         count_exceptions.create_tx(db, patient_id, {"started_on": TODAY, "note": text}, actor=actor)
         record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": text},

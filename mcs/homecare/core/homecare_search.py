@@ -165,10 +165,11 @@ class LedgerSearch:
         for row in self.patient_rows("patient_preferences", "x.preferred_start, x.preferred_end, x.avoid_note"):
             self.patient_item("visits", row, "訪問の希望", row["preferred_start"], row["preferred_end"],
                               row["avoid_note"], kind="preference")
+        external_labels = homecare_external_visits.labels(self.registry)
         for row in self.patient_rows(
                 "external_visits", "x.kind,x.rule,x.start_date,x.end_date,x.start_time,x.note,o.name",
                 join="LEFT JOIN organizations o ON o.organization_id=x.organization_id", where="x.active=1"):
-            label = homecare_external_visits.KINDS.get(row["kind"], "外部の予定")
+            label = external_labels.get(row["kind"], "外部の予定")
             self.patient_item("visits", row, _text(label, row["name"]), row["start_date"], row["end_date"],
                               homecare_external_visits.RULES.get(row["rule"]), row["start_time"], row["note"],
                               at=row["start_date"], kind="external")

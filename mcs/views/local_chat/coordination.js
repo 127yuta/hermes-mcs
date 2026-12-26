@@ -156,7 +156,7 @@ function accompanyForm(patient, row, org, op, saved) {
 }
 
 function externalEntry(patient, row, data, organizations, reload, visits) {
-  const kind = data.kinds[row.kind] || row.kind;
+  const kind = data.labels?.[row.kind] || data.kinds[row.kind] || row.kind;
   const source = organizations.find(item => item.organization_id === row.organization_id);
   const org = source ? organizationLabel(source, organizations) : row.organization_id ? `事業所ID ${row.organization_id}（名称を確認できません）` : "事業所の指定なし";
   const shared = Boolean(row.from_facility);

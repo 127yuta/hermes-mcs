@@ -253,6 +253,9 @@ async function checkCoordination() {
   const restricted = make(patient, {...row, facility_read_only: true}, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
   assert.match(content(restricted), /合成施設[\s\S]*患者の範囲では、施設共通の予定を変更できません/);
   assert.equal(restricted.querySelectorAll("button").length, 0);
+  const declared = make(patient, {...personal, kind: "care.monitoring"},
+    {kinds: {house_call: "往診"}, labels: {house_call: "往診", "care.monitoring": "合成のモニタリング訪問"}}, [], () => {}, () => {});
+  assert.match(content(declared.querySelector("h4")), /^合成のモニタリング訪問/, "a kind of a disabled module keeps its name");
   assert.equal(Boolean(button(make(patient, personal, {kinds: {house_call: "往診"}}, [], () => {}, () => {}), "同行の訪問を予定する")),
     run("Boolean(hc.modules.pharmacy)"));
 }
