@@ -226,9 +226,18 @@ async function checkVisitRound({host, posts}) {
   assert.equal(empty.form, null);
   assert.match(content(host), /施設の窓口の登録がありません/);
   const read = sandbox.api, desk = {kind: "facility", id: 6, name: "合成 窓口", phone: "000-3", hours: "", group: "general"};
-  sandbox.api = async (...args) => {const data = await read(...args); return data.recipients ? {...data, recipients: [...RECIPIENTS, desk]} : data;};
+  let items = [];
+  sandbox.api = async (...args) => {const data = await read(...args); return data.recipients ? {...data, items, recipients: [...RECIPIENTS, desk]} : data;};
+  assert.match(content((await openVisitForm(host, {round})).form), /施設への連絡の記録はありません/);
+  // The card still shows no contact, as after a lost answer: the form reads the call that was saved.
+  const call = (contact_id, result_label, call_size, more = {}) => ({...row, contact_id, visit_id: 31, recipient_kind: "facility", recipient_id: 6,
+    recipient_name: "合成 窓口", result_label, about: {visit_date: "2026-12-22", start_time: "10:00", call_size}, ...more});
+  items = [{thread_id: 40, rows: [call(45, "取消し済みの結果", 2, {reversed: {reason: "合成の理由"}}),
+    call(44, "家族の結果", 1, {recipient_kind: "keyperson"}), call(43, "1人だけの結果", 1), call(42, "留守電", 2), call(41, "不在", 2)]}];
   const {form} = await openVisitForm(host, {round});
   assert.match(content(form), /予定中の2人全員/);
+  assert.match(content(form), /前回の施設への連絡（2人分）　留守電　[^]*09:00　合成 窓口/);
+  assert.doesNotMatch(content(form), /取消し済みの結果|家族の結果|1人だけの結果/);
   button(form, "連絡がついた").onclick();
   assert.deepEqual([button(form, "日時を変更"), button(form, "見送る")], [null, null], "a round is not moved from here");
   await button(form, "この日時で確定").onclick();
@@ -354,7 +363,7 @@ async function checkVisitNarrow({host}) {
   assert.ok(place && card.children.includes(place), "the round's contact is one item of the card's grid");
   assert.match(css, /\.round-visits, \.round-contact, \.record-operations \{ grid-column: 1 \/ -1; min-width: 0; \}/);
   const resident = button(card, "連絡を記録").closest("li");
-  assert.ok(resident.children.some(node => node.classList.contains("hc-adder")));
+  assert.ok(resident.children.some(node => node.matches(".hc-adder")));
   assert.match(css, /\.round-visits > li > \.hc-adder \{ flex: 1 1 100%; min-width: 0; \}/);
 }
 

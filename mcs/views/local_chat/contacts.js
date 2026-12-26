@@ -272,7 +272,7 @@ function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, r
   }
   decide.append(press("未定のまま", () => send("reached", "undecided")));
   actions.controls.append(el("p", round ? `予定中の${planned.length}人全員に、同じ連絡を記録します。日時の変更は訪問ごとに記録してください。` :
-    `${visitWhen(visit)}の訪問`), grid, phone, el("details", null, "hc-expand", el("summary", "向き・次の担当・期限・メモ"), others),
+    `${visitWhen(visit)}の訪問`), ...(round ? [roundLastContact(round, data)] : []), grid, phone, el("details", null, "hc-expand", el("summary", "向き・次の担当・期限・メモ"), others),
     results, decide, move, ...(earlier.length ? [contactHistory(earlier)] : []));
   form.append(actions.box);
   others.querySelector('[name="memo"]').maxLength = 200;
@@ -287,10 +287,23 @@ function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, r
 const visitContactRows = (visit, data) => data.items.flatMap(item => item.rows)
   .filter(row => row.about && row.visit_id === visit.visit_id).sort((a, b) => b.contact_id - a.contact_id);
 
+// The planned visit whose records stand for the round's: one already contacted, as a late resident has none yet.
+function roundContactVisit(round) {
+  const planned = round.visits.filter(row => row.status === "planned");
+  return planned.find(row => row.contact?.recorded) || planned[0];
+}
+// The last call to the facility, read as the form opens: one whose answer was lost is seen before it is recorded again.
+function roundLastContact(round, data) {
+  const rows = visitContactRows(roundContactVisit(round), data).filter(row => !row.reversed && row.recipient_kind === "facility");
+  const last = rows.find(row => row.about.call_size > 1) || rows[0];
+  return el("p", last ? `前回の施設への連絡（${last.about.call_size}人分）　${last.result_label}　${contactWhen(last)}　${last.recipient_name}` :
+    "施設への連絡の記録はありません。", "hc-quiet");
+}
+
 // One planned visit, or every planned visit of a round. ``fixed`` keeps the date, for a visit already under way.
 // Null when there is nothing to record or to show. A round's records are read on each resident's own visit.
 function visitContactAdder({visit = null, round = null}, {label = "連絡を記録", fixed = false, onSaved = null, current, saved = () => {}}) {
-  const target = visit || round.visits.find(row => row.status === "planned");
+  const target = visit || roundContactVisit(round);
   if (!contactsEnabled() || !target || target.kind?.includes(".task.")) return null;
   const writable = target.status === "planned" && canWriteNonclinical();
   if (!writable && (round || !target.contact?.recorded)) return null;
