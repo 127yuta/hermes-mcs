@@ -412,16 +412,48 @@ def test_archive_project_archives_without_an_identity_observation(tmp_path):
     db = _ledger(tmp_path)
     db.upsert_patient_info(_unread_patient(64), is_archived=False)
     before = db.db.execute("SELECT * FROM patients WHERE project_id=64").fetchone()
-    assert db.archive_project(64) is True
+    with closing(ledger.LedgerReader(str(tmp_path / "ledger.db"))) as reader:
+        db.db.execute("BEGIN")
+        assert db.archive_project_tx(64) is True
+        assert db.is_archived(64) and not reader.is_archived(64)
+        db.db.rollback()
+        assert not db.is_archived(64) and db.job_state("history_head", 64) is None
+        assert db.archive_project(64) is True
+        assert reader.is_archived(64) and reader.job_state("history_head", 64) == "pending"
     row = db.db.execute("SELECT * FROM patients WHERE project_id=64").fetchone()
     assert row["is_archived"] == 1
     for field in ("patient_name", "disease", "station_name", "url", "karte_id", "last_seen", "created_at"):
         assert row[field] == before[field]
     assert db.job_state("history_head", 64) == "pending"
-    assert db.archive_project(64) is False     # already archived: no second reservation
-    assert db.archive_project(64000) is False  # unknown project
+    # Negative lookups need no writer lock.
+    db.db.execute("PRAGMA busy_timeout=0")
+    with closing(sqlite3.connect(tmp_path / "ledger.db")) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert db.archive_project(64) is False     # already archived: no second reservation
+        assert db.archive_project(64000) is False  # unknown project
     assert [r["project_id"] for r in db.frontier_patients()] == []
     db.close()
+
+
+def test_archive_project_does_not_restart_another_writers_reservation(tmp_path):
+    with closing(_ledger(tmp_path)) as db, closing(_ledger(tmp_path)) as writer:
+        db.ensure_patient(64)
+        db.job_add("semantic_sched", 0, payload={"source_epoch": 0})
+
+        def archive_first(sql):
+            if sql.startswith("BEGIN"):
+                writer.archive_project(64)
+                job = writer.job_pending("history_head", 64)
+                writer.job_defer(job["job_id"], 0, payload={**json.loads(job["payload"]), "page": 7})
+
+        # The standalone lookup saw a live project. A second writer wins before UPDATE.
+        db.db.set_trace_callback(archive_first)
+        try:
+            assert db.archive_project(64) is False
+        finally:
+            db.db.set_trace_callback(None)
+        assert db.job_payload("history_head", 64)["page"] == 7
+        assert db.job_payload("semantic_sched", 0)["source_epoch"] == 1
 
 
 def test_reconcile_skips_only_existing_patient_reservations(tmp_path, monkeypatch):

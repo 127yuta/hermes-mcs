@@ -18,6 +18,7 @@ The recheck does not depend on self_posts: without the self-post probe, backfill
 probes the latest post itself, only for rooms already recorded, so it never starts
 a count but keeps advancing or clearing the ones that exist."""
 import json
+import sqlite3
 
 from mcs_contract import UnreadSnapshot, valid_id
 from mcs_util import loads_dict
@@ -98,9 +99,24 @@ def held_rooms(ledger):
     return {pid for pid, (count, _, _kind) in _previous(row, set()).items() if count >= STRIKES}
 
 
-# One row per auto-archive: the careboard turns these into a staff notification each,
-# so a room archived, restored and archived again is announced every time.
+# One record per transition, including a fresh one after a room is restored.
 ARCHIVE_KIND = "frontier_auto_archive_v1"
+
+
+def _latest_retry(db):
+    return db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND,)).fetchone()
+
+
+def _room_failure(error):
+    # A single value can fail even with SQLITE_ERROR (e.g. integer overflow).
+    # Lock, I/O, interrupt and other connection-wide errors must abort the batch.
+    code = getattr(error, "sqlite_errorcode", None)
+    if code is None:
+        return not isinstance(error, (MemoryError, OSError))
+    return code & 0xff in (sqlite3.SQLITE_CONSTRAINT, sqlite3.SQLITE_ERROR,
+                           sqlite3.SQLITE_MISMATCH, sqlite3.SQLITE_TOOBIG)
 
 
 def archive_expired(ledger, now, result=None) -> list:
@@ -111,53 +127,80 @@ def archive_expired(ledger, now, result=None) -> list:
     one-way door. Rooms that error out keep their record for the next tick.
     Each archived room leaves one ARCHIVE_KIND artifact with the paired failure kind
     its hold recorded, so the notification can tell a removal (403) from a deletion (404)."""
-    row = ledger.db.execute(
-        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
-        (KIND,)).fetchone()
-    previous = _previous(row, set())
-    expired = sorted(pid for pid, (count, at, _kind) in previous.items()
-                     if count == REVIEW_STRIKES and now - at >= ARCHIVE_GRACE_S)
+    db = ledger.db
+    row = _latest_retry(db)
+    expired = {pid: kind for pid, (count, at, kind) in _previous(row, set()).items()
+               if count == REVIEW_STRIKES and now - at >= ARCHIVE_GRACE_S}
     if not expired:
         return []
+    if db.in_transaction:
+        raise RuntimeError("frontier_archive_transaction_open")
+
     entries = loads_dict(row["content"]) or {}
+    cleared = set()
     archived = []
-    for pid in expired:
-        try:
-            ledger.archive_project(pid)
-        except Exception as error:
+    errors = []
+    event_error = None
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        # Both the latest id and its content must still match the observation.
+        current = _latest_retry(db)
+        if current != row:
             if result is not None:
-                result["errors"].append(f"archive {pid}: {type(error).__name__}")
-            continue
-        # already archived or unknown needs no record either
-        entries.pop(str(pid), None)
-        archived.append(pid)
-    if archived:
-        value = json.dumps(entries, separators=(",", ":"))
-        with ledger.db:
-            ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
-            for pid in archived:
-                event = {"project_id": pid, "at": now, "reason": previous[pid][2]}
-                ledger.artifact_add_tx(ARCHIVE_KIND, json.dumps(event, separators=(",", ":")),
-                                       project_id=pid)
-        if result is not None:
+                latest = _previous(current, set())
+                result["frontier_review"] = _review(latest)
+                result["frontier_review_reasons"] = _review_reasons(latest)
+            raise RuntimeError("frontier_retry_changed")
+
+        for pid in sorted(expired):
+            db.execute("SAVEPOINT archive_room")
+            transitioned = False
+            try:
+                transitioned = ledger.archive_project_tx(pid)
+                if transitioned:
+                    event = {"project_id": pid, "at": now, "reason": expired[pid]}
+                    ledger.artifact_add_tx(ARCHIVE_KIND, json.dumps(event, separators=(",", ":")),
+                                           project_id=pid)
+            except Exception as error:
+                if not db.in_transaction or not _room_failure(error):
+                    raise
+                db.execute("ROLLBACK TO archive_room")
+                errors.append(f"archive {pid}: {type(error).__name__}")
+                if transitioned and event_error is None:
+                    event_error = error
+            else:
+                # Unknown and already archived rooms only lose the stale hold.
+                cleared.add(pid)
+                del entries[str(pid)]
+                if transitioned:
+                    archived.append(pid)
+            db.execute("RELEASE archive_room")
+        if cleared:
+            saved = db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                               (json.dumps(entries, separators=(",", ":")), row["artifact_id"]))
+            if saved.rowcount != 1:
+                raise RuntimeError("frontier_retry_not_saved")
+
+    if result is not None:
+        if errors:
+            result.setdefault("errors", []).extend(errors)
+        if archived:
             result["frontier_auto_archived"] = archived
-            # finish() already counted these rooms as review holds this tick; the board
-            # must not keep warning about rooms that no longer need a person's check.
-            review = result.get("frontier_review")
-            if review:
-                result["frontier_review"] = [pid for pid in review if pid not in archived]
-            reasons = result.get("frontier_review_reasons")
-            if reasons:
-                result["frontier_review_reasons"] = {pid: kind for pid, kind in reasons.items()
-                                                     if pid not in archived}
+        # finish() reported these holds before the transaction committed.
+        if result.get("frontier_review"):
+            result["frontier_review"] = [pid for pid in result["frontier_review"] if pid not in cleared]
+        if result.get("frontier_review_reasons"):
+            result["frontier_review_reasons"] = {pid: kind for pid, kind in result["frontier_review_reasons"].items()
+                                                 if pid not in cleared}
+    if event_error is not None:
+        # Keep the collector's failure alert even when other rooms succeeded.
+        raise event_error
     return archived
 
 
 def clear_listed(ledger, listed, result=None):
     """Persist returns before any later fetch can abort the tick."""
-    row = ledger.db.execute(
-        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
-        (KIND,)).fetchone()
+    row = _latest_retry(ledger.db)
     if row and listed:
         entries = loads_dict(row["content"]) or {}
         keys = entries.keys() & {str(pid) for pid in listed if valid_id(pid)}

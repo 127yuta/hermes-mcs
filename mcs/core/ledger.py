@@ -319,14 +319,23 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
         are. The final-sync reservation and the inference epoch move exactly as in the
         listing-driven transition. False when the project is unknown or already archived."""
         with self.db:
-            row = self.db.execute(
-                "SELECT is_archived FROM patients WHERE project_id=?", (project_id,)).fetchone()
-            if row is None or row["is_archived"]:
-                return False
-            self.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=?", (project_id,))
-            self._reserve_archive_head_tx(project_id)
-            self.bump_inference_source_epoch_tx()
-            return True
+            return self.archive_project_tx(project_id)
+
+    def archive_project_tx(self, project_id) -> bool:
+        """Apply the local transition and its reservation in the caller's transaction."""
+        # Keep negative lookups read-only. A competing writer can still win between
+        # the standalone lookup and UPDATE, in which case its reservation must stand.
+        row = self.db.execute(
+            "SELECT is_archived FROM patients WHERE project_id=?", (project_id,)).fetchone()
+        if row is None or row["is_archived"]:
+            return False
+        updated = self.db.execute(
+            "UPDATE patients SET is_archived=1 WHERE project_id=? AND is_archived=0", (project_id,))
+        if updated.rowcount != 1:
+            return False
+        self._reserve_archive_head_tx(project_id)
+        self.bump_inference_source_epoch_tx()
+        return True
 
     def _start_initial_import_tx(self, project_id, observation_ts, now, *, observation_source="server"):
         initial_import_state.start_tx(
