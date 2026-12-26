@@ -638,10 +638,12 @@ def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[st
     if original is None or original["outcome"] != "applied" or original["project_id"] != req["project_id"]:
         return "confirmation_not_found", {}
     receipt = _read_round_receipt(original)
-    if receipt is None or not _is_round_registration(receipt):
+    if receipt is None:
         return "confirmation_changed", {}
-    if receipt["record"] != "notification_triage" or receipt["message_id"] != req["message_id"]:
+    if receipt.get("record") != "notification_triage" or receipt.get("message_id") != req["message_id"]:
         return "confirmation_not_found", {}
+    if not _is_round_registration(receipt):
+        return "confirmation_changed", {}
     card_id = receipt["card_id"]
     revision = receipt.get("triage_revision")
     if (revision is None or revision == 2**63 - 1 or receipt["actor"] != actor

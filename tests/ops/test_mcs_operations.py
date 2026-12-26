@@ -2203,7 +2203,8 @@ def test_round_entry_withdrawal_leaves_a_separate_task_and_later_assignment_inta
     assert _round_owner(round_db) == (3, "assigned", current["actor"])
 
 
-def test_round_entries_can_share_ids_with_applied_and_rejected_refreshes(round_db, monkeypatch):
+@pytest.fixture
+def round_refresh(round_db, monkeypatch):
     import notify_actions
     import notify_cmds
     monkeypatch.setattr(notify_actions.cards, "issue_render", lambda *args, **kwargs: None)
@@ -2213,12 +2214,47 @@ def test_round_entries_can_share_ids_with_applied_and_rejected_refreshes(round_d
         round_db.db.execute("UPDATE notification_cards SET profile=:profile,application_id=:application_id,"
                             "channel_id=:channel_id,guild_id=:guild_id,message_id=:message_id,"
                             "delivery_state='delivered' WHERE card_id=1", origin)
-    batch = _round_batch(100, 101)
-    for entry, post, outcome in zip(batch["entries"], ("post", "missing"), ("applied", "rejected")):
-        refresh = dict(version=1, op="refresh", command_id=entry["entry_command_id"], actor="discord:synthetic",
+
+    def apply(command_id, post="post"):
+        refresh = dict(version=1, op="refresh", command_id=command_id, actor="discord:synthetic",
                        origin={**origin, "message_id": post})
         assert notify_cmds.validate_int(refresh) is None
-        result = notify_actions.apply_refresh(round_db, refresh, {}, now=2000.125)
+        return notify_actions.apply_refresh(round_db, refresh, {}, now=2000.125)
+
+    return apply
+
+
+def test_round_withdraw_distinguishes_unrelated_receipts_from_a_same_post_release(round_db, round_refresh):
+    batch = mcs_requests.apply_command(round_db, _round_batch(100))
+    withdrawn = mcs_requests.apply_command(round_db, _undo_entry(batch))
+    task = _command("request.create", source_message_id=100, source_hash=f"{100:064x}", title="合成作業", reason="依頼")
+    created = mcs_requests.apply_command(round_db, task)
+    refreshed = round_refresh(str(uuid.uuid4()))
+    first = mcs_requests.apply_command(round_db, _round_claim())
+    released = mcs_requests.apply_command(round_db, _undo_round(first))
+    current = mcs_requests.apply_command(round_db, _round_claim())
+
+    lookup = "SELECT * FROM command_receipts WHERE command_id=?"
+    for source, mid, expected in ((created, 100, "confirmation_not_found"),
+                                  (refreshed, 100, "confirmation_not_found"),
+                                  (withdrawn, 100, "confirmation_not_found"),
+                                  (released, 101, "confirmation_not_found"),
+                                  (released, 100, "confirmation_changed")):
+        target = source["command_id"]
+        original = round_db.db.execute(lookup, (target,)).fetchone()
+        assert original["outcome"] == "applied" and original["project_id"] == 1
+        undo = _command("ops.round_confirmation_withdraw", message_id=mid, confirmation_command_id=target,
+                        reason="対象違い")
+        result = mcs_requests.apply_command(round_db, undo)
+        assert result["outcome"] == "rejected" and result["error"] == expected
+        assert round_db.db.execute(lookup, (target,)).fetchone() == original
+        assert _round_owner(round_db) == (3, "assigned", current["actor"])
+
+
+def test_round_entries_can_share_ids_with_applied_and_rejected_refreshes(round_db, round_refresh):
+    batch = _round_batch(100, 101)
+    for entry, post, outcome in zip(batch["entries"], ("post", "missing"), ("applied", "rejected")):
+        result = round_refresh(entry["entry_command_id"], post)
         assert result["outcome"] == outcome and "payload_hash" not in result
     saved = mcs_requests.apply_command(round_db, batch)
     for index, entry in enumerate(saved["entries"]):
