@@ -2,7 +2,7 @@
   "version": "1.5.2",
   "sections": {
     "features": {
-      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホとパソコンでの連絡とタスクの作成手順を画面と照合しました。担当者別のタブと共通の空き時間から会議を入力する手順を確認しました。訪問の変更で、選んだ担当と開始時刻で候補を絞り、重なりの警告から入力に戻る操作も確認しました。投稿の要約と明細が参照する記録と、要約に載せる件数と文字数を確認しました。まちそいで処方を登録したときに作る指図と、訪問の開始、報告書の新様式、コードを使う条件を手引きと照合しました。薬剤師の資格と常駐モードのログインが必要な操作の案内を、実際の保存条件と照合しました。",
+      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホの「？」と「＋」、パソコンでの連絡とタスクの作成手順を画面と照合しました。原文から戻ったときに確認事項の内訳が開いたままになることを確かめました。担当者別のタブと共通の空き時間から会議を入力する手順を確認しました。訪問の変更で、選んだ担当と開始時刻で候補を絞り、重なりの警告から入力に戻る操作も確認しました。投稿の要約と明細が参照する記録と、要約に載せる件数と文字数を確認しました。まちそいで処方を登録したときに作る指図と、訪問の開始、報告書の新様式、コードを使う条件を手引きと照合しました。薬剤師の資格と常駐モードのログインが必要な操作の案内を、実際の保存条件と照合しました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
@@ -23,11 +23,13 @@
         "mcs/views/local_chat/pharmacy_records.js",
         "mcs/views/local_chat/record_forms.js",
         "mcs/views/local_chat/pharmacy_dispensing.js",
-        "mcs/views/local_chat/pharmacy_reports.js"
+        "mcs/views/local_chat/pharmacy_reports.js",
+        "mcs/views/local_chat/index.html",
+        "mcs/views/local_chat/chat_patient.js"
       ]
     },
     "demos": {
-      "notes": "北九州市の5区の実際の道路で、出発地と別に10件の訪問を試算しました。公開住所だけを使い、施設名や住所を画面や代替テキストに載せていません。「更新の管理」と「システムのお知らせ」は合成データの画面例です。まちそいのチャット、今日、全体検索、事業所内の連絡も合成データで撮影しました。スマホの作成ボタン、検索結果の種類と件数、巡回で確認を記録する手順を画面と照合しました。外部通知の例は引き続き使います。5件目を終えて薬局に戻る経路、昼休憩の場所と時刻、最終帰着時刻を試算結果と照合しました。「訪問予定」は、薬剤師2人の共通の空き時間を7日分比べた例です。職員と予定には合成データを使いました。",
+      "notes": "公開中の体験版はv1.5.1のケアボードです。起動、訪問地図、患者登録画面と処方履歴を確かめ、案内にまちそいとの版の違いを明記しました。まちそいの画面例18枚には合成データを使い、スマホのアイコンと説明、処方入力、訪問メモ、検索結果などを本文と照合しました。薬剤師2人の共通の空き時間を比べる例は7日分です。訪問地図の例は北九州市の5区の公開住所だけで10件の訪問を試算し、住所や施設名を載せていません。昼休憩と帰着の時刻は試算結果と照合しました。更新管理とシステムのお知らせの例も合成データです。外部通知の例は引き続き使います。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
@@ -39,11 +41,14 @@
         "docs/releases/v1.5.2/kitakyushu-route-v152.png",
         "mcs/homecare/core/homecare_local_route.py",
         "mcs/views/local_chat/visit_map.js",
-        "docs/screenshots/careboard/visits.png"
+        "docs/screenshots/careboard/visits.png",
+        "docs/screenshots/careboard/mobile-help.png",
+        "docs/screenshots/careboard/mobile-create.png",
+        "scripts/development/careboard_demo/exercise.mjs"
       ]
     },
     "quickstart": {
-      "notes": "新規導入のコマンドと固定URLの手順は変わりません。必要な空き容量に、メモリが32GB以上のMacの目安（約36GB以上）を加えました。v1.5.1からはインストーラーが変わるため、更新計画に従って再導入する手順を案内しました。更新予約はv1.5.2を導入した後に使えます。",
+      "notes": "MCS単独の事前確認とインストールを別の手順にし、固定URLの登録と必要な空き容量を手引きと照合しました。v1.5.1からの更新には移行先のツールを使います。単独とHermes連携で異なる引数、再導入する計画、予約できる時期と復旧条件を確認しました。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
@@ -51,11 +56,14 @@
         "docs/guides/UPGRADE_AGENT.md",
         "scripts/mcs",
         "install.sh",
-        "scripts/mcs_upgrade.py"
+        "scripts/mcs_upgrade.py",
+        "docs/guides/STANDALONE.md",
+        "scripts/install_local.py",
+        "mcs/ops/update/update_preflight.py"
       ]
     },
     "safety": {
-      "notes": "訪問順を端末内で計算すること、地図データを取得する条件、更新と復旧の承認者を確認しました。クラウドのAPIキーを登録する前に送信範囲と費用上限を確認できる手順へのリンクを加えました。旧結果の保管、再解析中の表示条件と、意味解析の再承認が必要な設定を照合しました。",
+      "notes": "訪問順を端末内で計算すること、地図データを取得する条件、更新と復旧の承認者を確認しました。クラウドのAPIキーを登録する前に送信範囲と費用上限を確認できる手順へのリンクを加えました。旧結果の保管、再解析中の表示条件と、意味解析の再承認が必要な設定を照合しました。添付の保管場所、バックアップの対象、台帳を戻すときに失われる入力、通知先とロック画面に表示される情報を本文で説明しました。",
       "sources": [
         "README.md",
         "SECURITY.md",
@@ -64,11 +72,13 @@
         "docs/guides/UPGRADE_AGENT.md",
         "docs/specs/SEALED_CANDIDATE_EVALUATION.md",
         "mcs/core/ledger/inference_baseline.py",
-        "mcs/semantic/semantic_candidate.py"
+        "mcs/semantic/semantic_candidate.py",
+        "docs/guides/BACKUP.md",
+        "mcs/homecare/core/homecare_store.py"
       ]
     },
     "docs": {
-      "notes": "リリース欄は変更履歴から生成しました。版別の変更一覧、変更ごとの説明、更新時の注意と、訪問ルートの自動提案を含む3枚の画面例をリリース記録から開けます。",
+      "notes": "対象版とリリースへのリンクは変更履歴から生成します。スマホの案内、初めての導入、v1.5.1からの更新には個別の見出しとリンクを設けました。導入・復旧をエージェントに任せる入口は冒頭に残しました。",
       "sources": [
         "README.md",
         "docs/README.md",
@@ -76,7 +86,9 @@
         "docs/guides/LOCAL_CHAT.md",
         "docs/releases/v1.5.2/changelog-1.5.2.md",
         "docs/releases/v1.5.2/release-notes-1.5.2.md",
-        "docs/releases/v1.5.2/changes-1.5.2.md"
+        "docs/releases/v1.5.2/changes-1.5.2.md",
+        "docs/guides/AGENT_START.md",
+        "scripts/development/readme_release.py"
       ]
     }
   }
