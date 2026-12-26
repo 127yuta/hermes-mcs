@@ -665,8 +665,10 @@ async function checkVisitPlanOrder() {
     assert.equal(submitted.length, 0, "a plan belongs to the operator who asked for it");
     confirm().click();
     assert.deepEqual(submitted.map(({op, body}) => [op, body.proposal.items[0].start_time]), [["visit-proposal.confirm", "12:00"]]);
-    submitted[0].hold();
+    const release = submitted[0].hold();
     assert.equal(document.activeElement, message, "the focus waits on the progress while the controls are off");
+    release();
+    assert.equal(message.scrollOptions?.block, "nearest", "an outcome longer than the progress is brought into view");
     // A failure after the conditions changed is not shown, and the reader can ask again.
     asked = plan.onclick(); planner.reset();
     reads[4].reject(new Error("合成の読取り失敗")); await asked;
