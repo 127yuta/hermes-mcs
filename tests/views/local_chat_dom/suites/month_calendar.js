@@ -300,6 +300,34 @@ async function checkSupplyObserved() {
   });
 }
 
+async function checkSupplyCorrectionAfterRecount() {
+  await withPatient(async h => {
+    const show = (observed, attrs = {}) => {
+      const correction = {adjustment_id: 9, version: 1, adjusted_on: "2026-07-20", reason: "合成の残薬", ...attrs};
+      const sources = [source(1, {observed, dates: {next: dated("2026-07-14"), runout: dated("2026-07-14", correction)}})];
+      const parts = ["supplyObserved", "supplyCorrections"].map(name => run(name)(4, sources, async () => {}));
+      h.host.replaceChildren(...parts.filter(Boolean));
+      return parts.map(node => node ? content(node) : "");
+    };
+    const at = (runout, attrs = {}) => counted({dates: {next: "2026-07-21", runout}, ...attrs});
+    let [counts, corrections] = show(at("2026-07-15", {version: 3}), {observation_state: "recounted"});
+    assert.match(counts, /薬が切れる見込み　残薬からは2026年7月15日\(水\)です。補正は2026年7月20日\(月\)です。[\s\S]*「補正を取り消す」を押してから/);
+    assert.equal(h.host.querySelectorAll("button").filter(entry => entry.textContent === "この日に確定する").length, 1,
+      "a day already corrected is not offered again");
+    assert.match(corrections, /7月20日\(月\)（補正）[\s\S]*元にした残薬の記録が変わりました/);
+    [counts, corrections] = show(at("2026-07-20", {version: 3}), {observation_state: "recounted"});
+    assert.doesNotMatch(counts + corrections, /残薬からは|補正を取り消す」|元にした残薬/, "the same day adds nothing");
+    [counts, corrections] = show(undefined, {observation_state: "withdrawn"});
+    assert.equal(counts, "");
+    assert.match(corrections, /元にした残薬の記録は使えなくなりました/);
+    [counts, corrections] = show(at("2026-07-15"));
+    assert.match(counts, /残薬からは2026年7月15日/);
+    assert.doesNotMatch(corrections, /元にした残薬/, "a pharmacist's own day names no count");
+    [counts] = show(at(null, {skipped: {no_start: 1}}));
+    assert.match(counts, /薬が切れる見込みは残薬から計算できません。[\s\S]*服用開始日が未入力　1件/);
+  });
+}
+
 async function checkSupplyWaiting() {
   await withPatient(async h => {
     const node = run("supplyObserved")(4, [source(1, {waiting: counted({remaining_days: 0, covers: "all"})})], async () => {});
@@ -351,6 +379,7 @@ module.exports = [
   whenPharmacy(collected("supply correction", checkSupplyCorrection)),
   whenPharmacy(collected("supply correction taken back", checkSupplyCorrectionTakenBack)),
   whenPharmacy(collected("supply observed at a visit", checkSupplyObserved)),
+  whenPharmacy(collected("supply correction after a recount", checkSupplyCorrectionAfterRecount)),
   whenPharmacy(collected("supply count waiting", checkSupplyWaiting)),
   whenPharmacy(collected("supply days at a visit", checkVisitSupplyDays)),
   whenPharmacy(collected("calendar day correction", checkCalendarDayCorrection)),

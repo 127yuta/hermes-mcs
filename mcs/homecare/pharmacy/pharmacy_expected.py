@@ -376,11 +376,21 @@ def _read_many(db, patient_ids, calculate, *more):
             for patient_id, rows in histories.items()}
 
 
+def _correction(row, observed):
+    """A live correction as shown. ``observation_state`` says that the count it was taken from is no longer the one
+    in use: ``recounted`` when another count or version is, ``withdrawn`` when none is. The date itself never moves."""
+    if row is None:
+        return None
+    shown = {field: row[field] for field in ("adjustment_id", "version", "adjusted_on", "reason")}
+    taken = row["observation_id"], row["observation_version"]
+    if taken[0] is not None and (observed is None or taken != (observed["observation_id"], observed["version"])):
+        shown["observation_state"] = "recounted" if observed else "withdrawn"
+    return shown
+
+
 def _correctable(prescriptions, adjustments, observations):
     import pharmacy_supply_observations  # deferred: it counts with this module's rules
-    live = {(row["basis_prescription_id"], row["kind"]):
-            {field: row[field] for field in ("adjustment_id", "version", "adjusted_on", "reason")}
-            for row in _live_adjustments(adjustments, prescriptions)}
+    live = {(row["basis_prescription_id"], row["kind"]): row for row in _live_adjustments(adjustments, prescriptions)}
     out = []
     for key, rows in _source_groups(prescriptions):
         newest = rows[-1]
@@ -390,9 +400,11 @@ def _correctable(prescriptions, adjustments, observations):
         calculated = {"next": reading["expected"], "runout": reading["first_runout"]["date"]} if reading else {}
         source = {field: newest[field] for field in
                   ("prescription_id", "version", "issued_on", "institution", "department")}
-        dates = {kind: {"calculated": calculated.get(kind), "correction": live.get((newest["prescription_id"], kind))}
+        counted = pharmacy_supply_observations.reading(rows, observations)
+        dates = {kind: {"calculated": calculated.get(kind),
+                        "correction": _correction(live.get((newest["prescription_id"], kind)), counted.get("observed"))}
                  for kind in ("next", "runout")}
-        out.append({"key": key, **source, "dates": dates, **pharmacy_supply_observations.reading(rows, observations)})
+        out.append({"key": key, **source, "dates": dates, **counted})
     return out
 
 

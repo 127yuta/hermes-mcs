@@ -11,6 +11,7 @@ const supplyStale = error => ["supply_adjustment_exists", "already_cancelled"].i
 const SUPPLY_COVERS = {previous: "前の薬だけ（今回の処方は未使用）", all: "今回の処方も含む手元の全部"};
 const SUPPLY_SKIPPED = {not_daily: "頓用・外用・注射など", no_start: "服用開始日が未入力", no_days: "日数が未入力",
   spacing: "間隔指定あり", unreadable: "用法を読み取れない", out_of_range: "日付を計算できない"};
+const SUPPLY_COUNT_CHANGED = {recounted: "元にした残薬の記録が変わりました。", withdrawn: "元にした残薬の記録は使えなくなりました。"};
 const supplyCount = row => row.remaining_days == null ? "確かめていない" :
   [row.remaining_days ? `残り${row.remaining_days}日分` : "残薬なし", `訪問日の分を${row.includes_visit_day ? "含む" : "含まない"}`,
     SUPPLY_COVERS[row.covers]].join("・");
@@ -97,9 +98,14 @@ function supplyObserved(patientId, sources, reload) {
       const node = el("div", null, "supply-corrected", el("span", from),
         el("span", `${dayLabel(observed.visit_date)}の訪問で確認　${supplyCount(observed)}`));
       if (observed.over_days) node.append(el("span", "処方の日数より多い残りです。日数を確かめてください。", "hc-caution"));
+      let differs = false;
       for (const [kind, label] of Object.entries(SUPPLY_DATES)) {
         const day = observed.dates?.[kind], {calculated, correction} = source.dates[kind];
         if (observed.dates && !day) node.append(el("span", `${label}は残薬から計算できません。`, "hc-caution"));
+        if (day && correction && day !== correction.adjusted_on) {
+          differs = true;
+          node.append(el("strong", `${label}　残薬からは${longDay(day)}です。補正は${longDay(correction.adjusted_on)}です。`));
+        }
         if (!day || correction) continue;
         const reason = `${dayLabel(observed.visit_date)}の訪問で確認（${supplyCount(observed)}）`;
         node.append(el("strong", `${label}　${longDay(day)}（残薬から・確定待ち）`), el("span", `いまの計算日　${supplyDay(calculated)}`),
@@ -113,6 +119,8 @@ function supplyObserved(patientId, sources, reload) {
               record.basis_prescription_id === source.prescription_id && record.cancelled_at == null,
             saved: "見込み日を確定しました。"}));
       }
+      if (differs) node.append(restrictToActor(el("span",
+        "残薬からの日付に改めるときは、下の「補正を取り消す」を押してから、残薬からの日付を確定してください。", "hc-quiet"), canCorrectSupply));
       const skipped = supplySkipped(observed.skipped);
       if (!observed.dates) node.append(el("span", "残薬からの見込みは計算できません。", "hc-caution"));
       else if (observed.covers === "previous") node.append(el("span", "受け取った量ではなく、処方の日数で数えています。", "hc-quiet"));
@@ -151,8 +159,11 @@ function supplyCorrections(patientId, sources, reload, day = "") {
           [label, longDay(correction.adjusted_on)], ["理由", correction.reason], ["取り消した後", `計算日　${supplyDay(calculated)}`]]},
         verify: ({record}) => record?.adjustment_id === correction.adjustment_id && record.cancelled_at != null,
         saved: "補正を取り消しました。", staleNotice: SUPPLY_STALE, isStale: supplyStale}, {guard: guard()});
+      // A recount that gives the same day changes nothing the pharmacist has to look at again.
+      const changed = source.observed?.dates?.[kind] !== correction.adjusted_on && SUPPLY_COUNT_CHANGED[correction.observation_state];
       undo.controls.append(el("div", null, "supply-corrected", el("strong", `${label}　${longDay(correction.adjusted_on)}（補正）`),
-        el("span", `${supplySource(source)}　計算日 ${supplyDay(calculated)}`), el("span", `理由　${correction.reason}`), clear));
+        el("span", `${supplySource(source)}　計算日 ${supplyDay(calculated)}`), el("span", `理由　${correction.reason}`),
+        changed ? el("span", changed, "hc-caution") : null, clear));
     }
   }
   if (undo.controls.children.length) node.append(undo.box);
