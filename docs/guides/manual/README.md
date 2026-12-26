@@ -2,6 +2,8 @@
 
 初めて使う方は、[体験版での練習](practice.md)から始められます。実際の患者情報や職員の個人情報は入力しないでください。職場のMacに導入するときは、先に[端末と担当者](prepare.md)を決めます。
 
+v1.5.2の公開後は[マニュアルサイト](https://machisoi-manual.phcs.workers.dev/)で説明を検索し、[体験版](https://machisoi-demo.phcs.workers.dev/)で操作を試せます。このページの目次からも各章を読めます。
+
 ## AIエージェントに導入を依頼する
 
 マニュアルサイトの目次から「AIへの導入プロンプトを作る」を開きます。手元のファイルを使う場合は、[サイトの作り方](../../../scripts/development/manual_site/README.md)に沿って用意した `site/index.html` を開いてください。

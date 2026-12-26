@@ -4,15 +4,19 @@
 
 在宅医療や介護に携わる職員が、MedicalCareStation（MCS）の連絡を患者ごとに読み、訪問の準備や申し送りに使うアプリです。投稿・返信・添付は事業所のMacに保存します。
 
-**[体験版を開く](https://careboard-demo.phcs.workers.dev/)**　[導入](#quickstart) · [更新](#upgrade) · [スマホ](#mobile) · [機能](#features)
+**[体験版](#demo)** · [利用者マニュアル](docs/guides/manual/README.md) · [導入](#quickstart) · [更新](#upgrade) · [スマホ](#mobile) · [機能](#features)
 
 <a name="screens"></a>
 
 ![まちそいのチャット。全患者の新着、選んだ患者の投稿、残薬の報告と処方の経過を左から順に表示](docs/screenshots/careboard/chat.png)
 
-体験版はインストールもログインも不要です。 北九州市の全7区に架空の患者100人がいる薬局で、患者登録、処方入力、訪問マップ、メモの保存を試せます。再読み込みすると初期状態に戻ります。実際の個人情報は入力しないでください。
+<a name="demo"></a>
 
-2026年12月26日に確認した体験版は **v1.5.1「ケアボード」** です。このREADMEでは `main` の機能を紹介します。[画面例](docs/screenshots/careboard/README.md)はすべて架空のデータで作成しました。
+**v1.5.2の正式リリース時に公開**　[ブラウザでまちそいを試す](https://machisoi-demo.phcs.workers.dev/) · [マニュアルを検索する](https://machisoi-manual.phcs.workers.dev/)
+
+体験版はインストールもログインも不要です。北九州市の全7区に架空の患者100人がいる薬局で、患者登録、処方入力、訪問マップ、メモの保存を試せます。再読み込みすると初期状態に戻ります。実際の個人情報は入力しないでください。
+
+公開までは[従来の体験版（v1.5.1「ケアボード」）](https://careboard-demo.phcs.workers.dev/)と[画面付きの練習手順](docs/guides/manual/practice.md)をお使いください。このREADMEでは `main` の機能を紹介します。[画面例](docs/screenshots/careboard/README.md)はすべて架空のデータで作成しました。
 
 > AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
 
