@@ -333,6 +333,8 @@ class View:
         return view_qc.qc(self, pid, mid, limit, cursor, needs_confirmation)
 
     def _requests(self, pid, request_id, status, limit, cursor, *, projects=()):
+        from request_loops import loop_links_by_request
+
         if status is not None and status not in requests.STATUSES:
             raise ValueError("bad_status")
         sql = f"""SELECT r.request_id AS _key,r.*,m.content_hash AS current_source_hash,
@@ -351,8 +353,17 @@ class View:
             params.append(status)
         result = self._page(sql, params, ["r.request_id"], ["requests", projects or pid, request_id, status],
                             limit, cursor)
+        rooms = {}
         for row in result["items"]:
-            row["loop_links"] = self._loop_links(row["project_id"], request_id=row["request_id"])
+            rooms.setdefault(row["project_id"], []).append(row)
+        for project, rows in rooms.items():
+            if len(rows) == 1:
+                row = rows[0]
+                row["loop_links"] = self._loop_links(project, request_id=row["request_id"])
+                continue
+            links = loop_links_by_request(self.db, project, (row["request_id"] for row in rows))
+            for row in rows:
+                row["loop_links"] = links.get(row["request_id"], [])
         return result
 
     def _loop_links(self, pid, *, request_id=None, loop_id=None):

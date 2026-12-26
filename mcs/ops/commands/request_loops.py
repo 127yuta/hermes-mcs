@@ -138,11 +138,10 @@ def current_candidate(db, project_id: int, artifact_id: int,
             "candidate": candidate}
 
 
-def _link_items(db, pid, request_id, loop_id, loop_ids=None):
-    """(loop ref as SQLite reads it, link item) pairs, newest link first; ``loop_ids``
-    keeps only links whose ref is one of those loops, before any row is decoded."""
+def _link_items(db, pid, request_id, loop_id, loop_ids=None, *, request_ids=None):
+    """Yield (SQLite loop ref, link item) newest first, filtering both IDs before decoding."""
     # The request row is the authority; link artifacts contain no task state.
-    rows = db.execute("""
+    sql = """
       SELECT a.artifact_id,a.created_at,a.content,r.request_id,r.status,r.revision,r.title,
         CASE WHEN json_valid(a.content) THEN json_extract(a.content,'$.loop_artifact_id') END loop_ref
       FROM artifacts a JOIN requests r ON r.project_id=a.project_id
@@ -154,10 +153,13 @@ def _link_items(db, pid, request_id, loop_id, loop_ids=None):
           THEN json_extract(a.content,'$.loop_artifact_id') END=?)
         AND (? IS NULL OR CASE WHEN json_valid(a.content)
           THEN json_extract(a.content,'$.loop_artifact_id') END IN (SELECT value FROM json_each(?)))
-      ORDER BY +a.artifact_id DESC
-    """, (pid, request_id, request_id, loop_id, loop_id, *(
-        (None, None) if loop_ids is None else (json.dumps(sorted(loop_ids)),) * 2)))
-    for row in rows:
+    """
+    loops = None if loop_ids is None else json.dumps(sorted(loop_ids))
+    params = [pid, request_id, request_id, loop_id, loop_id, loops, loops]
+    if request_ids is not None:
+        sql += " AND r.request_id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(request_ids)))
+    for row in db.execute(sql + " ORDER BY +a.artifact_id DESC", params):
         item = dict(row)
         ref = item.pop("loop_ref")
         link = loads_dict(item.pop("content"))
@@ -170,6 +172,14 @@ def _link_items(db, pid, request_id, loop_id, loop_ids=None):
 def loop_links(db, pid, *, request_id=None, loop_id=None):
     """Read linked requests whose own status is the authority for closure."""
     return [item for _, item in _link_items(db, pid, request_id, loop_id)]
+
+
+def loop_links_by_request(db, pid, request_ids):
+    """Group a room's page by the joined request ID, which can differ from the decoded JSON."""
+    links = {}
+    for _, item in _link_items(db, pid, None, None, request_ids=request_ids):
+        links.setdefault(item["request_id"], []).append(item)
+    return links
 
 
 def _loop_source_state(db, candidate_row, policy, bundles, sources):
