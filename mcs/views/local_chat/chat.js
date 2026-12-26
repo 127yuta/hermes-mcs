@@ -2676,6 +2676,7 @@ const CHAT_COL_MIN = 280, CHAT_COL_MAX = 640;
 function chatApplyWidth(cs, width) {
   cs.width = Math.round(Math.min(CHAT_COL_MAX, Math.max(CHAT_COL_MIN, width)));
   if (cs.el) {
+    cs.el.classList.add("chat-col-sized");
     cs.el.style.flexBasis = `${cs.width}px`;
     cs.el.querySelector(".chat-col-grip")?.setAttribute("aria-valuenow", String(cs.width));
   }
@@ -2685,11 +2686,17 @@ function chatWidthGrip(cs) {
     "aria-orientation": "vertical", "aria-valuemin": String(CHAT_COL_MIN), "aria-valuemax": String(CHAT_COL_MAX)});
   grip.title = "列の幅を変える（ドラッグまたは←→キー）";
   grip.setAttribute("aria-label", `${chatColumnName(cs) || "列"} の幅を変える`);
+  const currentWidth = () => cs.width || cs.el?.getBoundingClientRect?.().width || 360;
+  const resize = (start, delta) => {
+    // A lone auto-sized column may already be wider than the manual limit.
+    if (!cs.width && start > CHAT_COL_MAX && delta >= 0) return;
+    chatApplyWidth(cs, start + delta);
+  };
   grip.addEventListener("pointerdown", event => {
     if (event.button) return;
     event.preventDefault();
-    const startX = event.clientX, startWidth = cs.width || cs.el?.getBoundingClientRect?.().width || 360;
-    const move = moveEvent => chatApplyWidth(cs, startWidth + moveEvent.clientX - startX);
+    const startX = event.clientX, startWidth = currentWidth();
+    const move = moveEvent => resize(startWidth, moveEvent.clientX - startX);
     const up = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
@@ -2702,8 +2709,7 @@ function chatWidthGrip(cs) {
   grip.addEventListener("keydown", event => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const current = cs.width || cs.el?.getBoundingClientRect?.().width || 360;
-    chatApplyWidth(cs, current + (event.key === "ArrowRight" ? 24 : -24));
+    resize(currentWidth(), event.key === "ArrowRight" ? 24 : -24);
   });
   return grip;
 }

@@ -230,6 +230,23 @@ export function board(page, version, release = version.tag) {
       await page.setViewportSize(narrow);
     }
   }
+  async function chatColumns() {
+    // At 1200px the review pane first sits beside both columns.
+    await page.setViewportSize({width: 1200, height: 850});
+    const deck = page.locator("#timeline"), feed = deck.locator(".chat-feed");
+    await feed.locator(".chat-patient").first().click();
+    await deck.locator(".chat-review-open:visible").first().click();
+    const close = page.locator("#close-detail");
+    await close.waitFor();
+    assert(await deck.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "the add action pushes part of the feed out of view");
+    await close.click();
+    await close.waitFor({state: "hidden"});
+    const width = () => feed.evaluate(el => el.getBoundingClientRect().width);
+    const start = await width();
+    await feed.locator(".chat-col-grip").press("ArrowLeft");
+    assert(Math.abs(await width() - start + 24) < 1, "the left arrow must narrow the column by one step");
+    await page.setViewportSize(narrow);
+  }
   async function narrowLayout() {
     await page.setViewportSize(narrow);
     try {
@@ -241,6 +258,8 @@ export function board(page, version, release = version.tag) {
       await nav.getByRole("button", {name: /^チャット/}).click();
       await page.getByRole("heading", {name: "チャット", exact: true}).waitFor();
       await checkFits("chats");
+      await chatColumns();
+      await checkFits("chats after resizing");
 
       await nav.getByRole("button", {name: /^患者/}).click();
       await page.getByRole("heading", {name: "患者一覧", exact: true}).waitFor();
