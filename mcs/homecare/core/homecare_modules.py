@@ -277,6 +277,9 @@ class Module:
     received_kinds: dict[str, ReceivedKind] = field(default_factory=dict)
     # What staff contact someone about, with the text for it if any: "<name>.<purpose>" -> declaration (#655).
     contact_purposes: dict[str, contact_texts.ContactPurpose] = field(default_factory=dict)
+    # What staff tell a facility or an office about, whose version a confirmation is compared with: code -> label.
+    # The versions come from ``api.communication_subjects(db, kind, patient_ids)`` (#1185).
+    communication_subjects: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -286,7 +289,8 @@ class Module:
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
                     self.workflows, self.external_visit_kinds, self.received_kinds, self.contact_purposes,
-                    self.audit_kinds, {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
+                    self.communication_subjects, self.audit_kinds,
+                    {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -354,6 +358,9 @@ class Module:
         if any(not isinstance(purpose, contact_texts.ContactPurpose) or len(code) > 60
                for code, purpose in self.contact_purposes.items()):
             raise ValueError(f"{self.name} declares a malformed contact purpose")
+        if any(not isinstance(label, str) or not label or len(code) > 60
+               for code, label in self.communication_subjects.items()):
+            raise ValueError(f"{self.name} declares a malformed communication subject")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
@@ -471,6 +478,12 @@ class Registry:
                                      for kind, value in module.received_kinds.items()}
         if self.received_kinds:
             self.outlook_kinds.update(RECEIVED_OUTLOOK)
+        # Told only while its module is enabled, named afterwards as well.
+        self.communication_subjects = {k: v for m in self.modules for k, v in m.communication_subjects.items()}
+        self.known_communication_subjects = {k: v for m in self.bundled for k, v in m.communication_subjects.items()}
+        if any(module.communication_subjects and not callable(getattr(module.api, "communication_subjects", None))
+               for module in self.modules):
+            raise ValueError("a module declares communication subjects without api.communication_subjects")
         # The derive stage runs an enabled module's importers through its api (#1019).
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
             raise ValueError("a module declares importers without api.run_importer")

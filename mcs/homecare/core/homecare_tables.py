@@ -76,6 +76,9 @@ TABLES = {
     "received_orders": Table(APPEND_ONLY),
     # 連絡した事実の記録（#655）。誤りは打ち消しの行で直す。
     "contact_logs": Table(APPEND_ONLY),
+    # 施設・関係機関へ伝えた事実と、その人が確かめた事実の記録（#1185）。誤りは打ち消しの行で直す。
+    "communications": Table(APPEND_ONLY),
+    "communication_confirmations": Table(APPEND_ONLY),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -190,6 +193,8 @@ BACKUP_TABLES = {
     "received_documents": 73,
     "received_orders": 74,
     "contact_logs": 75,
+    "communications": 76,
+    "communication_confirmations": 76,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

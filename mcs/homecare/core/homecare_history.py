@@ -39,6 +39,10 @@ FIELD_LABELS = {
     "result": "結果", "decision": "決まったこと", "contacted_at": "連絡した日時", "next_staff_id": "次の担当",
     "due_date": "期限の日", "due_time": "期限の時刻", "notice_key": "元のお知らせ", "thread_id": "用件の番号",
     "reverses_id": "取り消した記録", "settles_id": "お知らせが消えたときの最後の記録",
+    "recipient_type": "相手の区分", "recipient_contact_id": "相手の担当者の番号", "subject_kind": "伝えた内容の種類",
+    "subject_id": "伝えた内容の番号", "subject_version": "伝えた版", "told_on": "伝えた日", "method": "方法",
+    "communication_id": "伝達の記録", "handover_id": "予定表を渡した記録", "provision_id": "文書の提供の記録",
+    "confirmed_on": "確かめた日", "confirmed_version": "確かめた版", "reverses": "打ち消した記録",
     "name": "名前", "confirmed": "確認済み", "deadline": "期限",
 }
 # core の監査の種類の表示名。職種の種類はモジュールが audit_kinds・audit_nouns で宣言する。
@@ -67,6 +71,8 @@ KIND_LABELS = {
     "document_adaptation.rollback": "文書の表し方を前の版へ戻す操作",
     "contact.record": "連絡の記録", "contact.reverse": "連絡の記録の取消し",
     "contact.settle": "お知らせが消えた連絡の終了",
+    "communication.record": "伝達の記録", "communication.reverse": "伝達の記録の打ち消し",
+    "communication.confirm": "相手の確認の記録", "communication.confirm_reverse": "相手の確認の記録の打ち消し",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
     "received_document.record": "受け取った文書の記録", "received_document.reverse": "受け取った文書の記録の打ち消し",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
