@@ -146,7 +146,7 @@ def _replaced(item):
     return {(covered, patient), (covered, f"{patient}/{item['module']}")} if covered in RULES else set()
 
 
-def _appointment(ident):
+def appointment(ident):
     """The id of core.visit_contact by its visit, day and time alone; any other id as it is."""
     return "/".join(ident.split("/")[:3]) if ident.startswith("core:core.visit_contact:") else ident
 
@@ -154,7 +154,7 @@ def _appointment(ident):
 def answered_ids(row):
     """The ids of the notices one of ``compute``'s rows speaks for: its own, the one its visit had before the staff
     changed, and those it replaces."""
-    return {row["notice_id"], _appointment(row["notice_id"])} | {f"core:{rule}:{key}" for rule, key in _replaced(row)}
+    return {row["notice_id"], appointment(row["notice_id"])} | {f"core:{rule}:{key}" for rule, key in _replaced(row)}
 
 
 def standing_ids(db, registry, today, ids, *, unavailable):
@@ -178,7 +178,7 @@ def standing_ids(db, registry, today, ids, *, unavailable):
             f"{CARE_VISITS} v WHERE v.patient_id=p.patient_id AND v.status='planned' AND v.visit_date>=?)",
             (int(patient), today)).fetchone() is not None)
 
-    return {ident for ident in ids if ident in shown or _appointment(ident) in shown or other_form(ident)}
+    return {ident for ident in ids if ident in shown or appointment(ident) in shown or other_form(ident)}
 
 
 def _module_notices(db, registry, today):

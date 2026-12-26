@@ -448,14 +448,35 @@ def test_another_member_of_staff_brings_an_acknowledged_notice_back_and_ends_no_
     assert db.execute("SELECT count(*) FROM notice_acks WHERE unacked_at IS NULL").fetchone()[0] == 2
 
 
+def test_the_notice_after_another_change_of_staff_names_the_matter_that_ended(world, clock):
+    db, actor, patient, _ = world
+    staff = [records.create(db, "staff", {"name": name, "qualifications": ["core.clerk"]}, actor=actor,
+                            registry=REGISTRY)["staff_id"] for name in ("合成 乙", "合成 丙")]
+    visit = _visit(db, actor, patient)
+    clock(1)
+
+    def agree_then_assign(staff_id):
+        _contact(db, actor, visit)
+        now = visits.visit(db, visit["visit_id"])
+        _write(db, actor, "visit.update", id=visit["visit_id"], expected_version=now["version"], values={"staff_id": staff_id})
+        return _noticed(db)
+
+    agree_then_assign(staff[0])
+    _matter(db, actor, patient)
+    rows = agree_then_assign(staff[1])
+    contacts.mark_ended(db, rows)
+    assert _open(db) == [] and rows[0]["ended_contact"]["result_label"] == "返事待ち"
+
+
 def test_a_contact_about_a_visits_date_needs_its_visit(world):
     db, actor, patient, _ = world
-    values = _values(patient, "absent", "", purpose="core.previsit")
-    with pytest.raises(InvalidFields) as refused:
-        _write(db, actor, "contact.record", patient=patient, values=values)
-    assert refused.value.fields == ["purpose"] and not db.execute("SELECT 1 FROM contact_logs").fetchone()
+    values, visit = _values(patient, "absent", "", purpose="core.previsit"), _visit(db, actor, patient)
+    for named in ({}, {"visit_id": visit["visit_id"]}):  # 訪問の番号だけでは、訪問の連絡の記録にならない
+        with pytest.raises(InvalidFields) as refused:
+            _write(db, actor, "contact.record", patient=patient, values={**values, **named})
+        assert refused.value.fields == ["purpose"] and not db.execute("SELECT 1 FROM contact_logs").fetchone()
     assert _read(db, "patient-contacts", patient=str(patient))["choices"]["visit_purpose"] == "core.previsit"
-    _contact(db, actor, _visit(db, actor, patient), "absent", "")
+    _contact(db, actor, visit, "absent", "")
     (thread,) = _read(db, "patient-contacts", patient=str(patient))["items"]
     del values["purpose"]
     _write(db, actor, "contact.record", patient=patient, after=thread["last_id"], values=values)

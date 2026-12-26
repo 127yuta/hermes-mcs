@@ -27,7 +27,7 @@ ORDER_FIELD = "physician_name"
 VERSION_LIMIT, NOTE_LIMIT, PHYSICIAN_LIMIT = 60, 200, 60
 
 # What the audit log, which is read across the office, may hold: ids, codes and dates. Of the free text and the names it
-# has only which were filled in (``items``); the values stay on the patient's record.
+# has only which were filled in (``filled``); the values stay on the patient's record.
 _AUDITED = ("patient_id", "kind", "received_on", "organization_id", "issued_on", "valid_from", "valid_until", "file_id",
             "supersedes", "reverses")
 _AUDITED_AS_FILLED = ("document_version", "note", ORDER_FIELD)
@@ -99,7 +99,7 @@ def _insert(db, row, *, reverses, actor, order=None):
     recorded = {**row, **order}
     audit(db, actor, "received_document.reverse" if reverses else "received_document.record", receipt_id, None,
           {**{key: recorded[key] for key in _AUDITED if recorded.get(key) is not None},
-           "items": [key for key in _AUDITED_AS_FILLED if recorded.get(key)]})
+           "filled": [key for key in _AUDITED_AS_FILLED if recorded.get(key)]})
     # A receipt never changes, so its version is always the first; the browser asks every saved record for one.
     return {"receipt_id": receipt_id, **row, **order, "version": 1}
 

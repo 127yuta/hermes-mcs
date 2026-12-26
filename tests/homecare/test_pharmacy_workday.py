@@ -561,11 +561,10 @@ def test_receipt_comparison_supply_sheet_calls_and_record(desk, mcs, monkeypatch
     assert [item["message_id"] for item in changes["items"]] == [2] and "合成の新しい記録" in changes["items"][0]["text"]
 
     # 電話: 不通 → 折返し待ち → 回答
-    def call(minute, *, after=None, **values):
-        subject = {"purpose": "core.previsit"} if after is None else {}
-        return w.post("contact.record", patient=w.pid, **({} if after is None else {"after": after["contact_id"]}),
-                      values={**subject, "recipient_kind": "patient", "recipient_id": w.pid, "channel": "phone",
-                              "contacted_at": f"{NEXT}T{minute}", "visit_id": planned["visit_id"], **values})
+    def call(minute, **values):
+        return w.post("visit-contact.record", visit=planned["visit_id"], expected_version=visit()["version"],
+                      values={"recipient_kind": "patient", "recipient_id": w.pid, "channel": "phone",
+                              "contacted_at": f"{NEXT}T{minute}", **values})["call_id"]
 
     def waiting():
         return [(row["contact_id"], row["result"], row["next_staff_id"]) for row in w.read("contact-followups")["items"]]
@@ -574,21 +573,21 @@ def test_receipt_comparison_supply_sheet_calls_and_record(desk, mcs, monkeypatch
         return w.read("visits", patient=w.pid, on=NEXT)["items"][0]
 
     absent = call("09:00", direction="out", result="absent", next_staff_id=w.clerk)
-    assert waiting() == [(absent["contact_id"], "absent", w.clerk)]
-    missed = call("09:10", after=absent, direction="missed", result="callback", next_staff_id=w.pharmacist)
-    assert waiting() == [(missed["contact_id"], "callback", w.pharmacist)]
-    answered = call("09:20", after=missed, direction="out", result="replied", decision="confirmed")
+    assert waiting() == [(absent, "absent", w.clerk)]
+    missed = call("09:10", direction="missed", result="callback", next_staff_id=w.pharmacist)
+    assert waiting() == [(missed, "callback", w.pharmacist)]
+    answered = call("09:20", direction="out", result="replied", decision="confirmed")
     assert not waiting()
     thread, = w.read("patient-contacts", patient=w.pid)["items"]
     assert [(row["contact_id"], row["result"]) for row in reversed(thread["rows"])] == [
-        (absent["contact_id"], "absent"), (missed["contact_id"], "callback"), (answered["contact_id"], "replied")]
+        (absent, "absent"), (missed, "callback"), (answered, "replied")]
     # 電話したこと・回答があったことは、訪問と記録を終えたことにしない。
-    assert (visit()["status"], visit()["version"]) == ("planned", planned["version"])
+    assert (visit()["status"], visit()["time_confirmed"]) == ("planned", 1)
     records = w.read("pharmacy/visit-records", patient_id=w.pid)["records"]
     assert [row["visit_id"] for row in records] == [first["visit_id"]]
 
     # 記録
-    done = w.post("visit.update", id=planned["visit_id"], expected_version=planned["version"], actor=w.pharmacist,
+    done = w.post("visit.update", id=planned["visit_id"], expected_version=visit()["version"], actor=w.pharmacist,
                   values={"status": "done", "outcome": "合成の確認"})
     draft = w.post("pharmacy/visit-record.create", choices={}, expected_visit_version=done["version"],
                    values={"patient_id": w.pid, "visit_id": done["visit_id"], "patient_specific": "合成の次回の確認"})

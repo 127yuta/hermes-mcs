@@ -42,6 +42,7 @@ FIELD_LABELS = {
     "recipient_type": "相手の区分", "recipient_contact_id": "相手の担当者の番号", "subject_kind": "伝えた内容の種類",
     "subject_id": "伝えた内容の番号", "subject_version": "伝えた版", "told_on": "伝えた日", "method": "方法",
     "communication_id": "伝達の記録", "handover_id": "予定表を渡した記録", "provision_id": "文書の提供の記録",
+    "document_version": "文書の版", "physician_name": "医師名", "filled": "記入のあった項目",
     "confirmed_on": "確かめた日", "confirmed_version": "確かめた版", "reverses": "打ち消した記録",
     "name": "名前", "confirmed": "確認済み", "deadline": "期限",
     "tag_ids": "タグ番号", "visibility": "表示する場所",

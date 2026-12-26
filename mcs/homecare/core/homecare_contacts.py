@@ -189,8 +189,6 @@ def _clean(db, registry, patient_id, values, last):
                 notice["notice_id"] == row["notice_key"] and notice["patient_id"] == patient_id
                 for notice in homecare_notices.compute(db, registry, visits.site_today())):
             bad.append("notice_key")
-        if row["purpose"] == _VISIT_PURPOSE and row["visit_id"] is None:
-            bad.append("purpose")  # 訪問に結ばない記録では、訪問が「連絡の記録なし」のまま残る
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     return row
@@ -243,6 +241,9 @@ def record_tx(db, registry, patient_id, values, *, actor, after=None, inquiry_id
         if last is None or last["contact_id"] != after:
             raise Conflict("version_conflict")
         inquiry_id = last["inquiry_id"]
+    elif isinstance(values, dict) and values.get("purpose") == _VISIT_PURPOSE:
+        # 訪問の画面から記録しないと、訪問の番号があっても訪問は「連絡の記録なし」のまま残る。
+        raise records.InvalidFields(["purpose"])
     visit = _continued_visit(db, registry, last, values, actor=actor)
     return _add(db, registry, patient_id, values, last, actor=actor, inquiry_id=inquiry_id, visit=visit)
 
@@ -639,8 +640,9 @@ def settle(db, registry, *, actor, patients=None):
 def mark_ended(db, notices):
     """Add ``ended_contact`` to each notice whose latest matter ended without a reply because the notice was gone
     before. That matter does not come back with the notice, so the notice says that it is there."""
-    latest = {row["notice_key"]: row for row in db.execute(
-        f"SELECT * FROM ({_LATEST}) WHERE notice_key<>'' ORDER BY contact_id")}
+    latest = {ident: row for row in db.execute(
+        f"SELECT * FROM ({_LATEST}) WHERE notice_key<>'' ORDER BY contact_id")
+        for ident in (row["notice_key"], homecare_notices.appointment(row["notice_key"]))}
     for notice in notices:
         last = max((latest[ident] for ident in homecare_notices.answered_ids(notice) if ident in latest),
                    key=lambda row: row["contact_id"], default=None)

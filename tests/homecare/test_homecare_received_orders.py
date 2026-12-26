@@ -132,7 +132,7 @@ def test_the_audit_says_that_a_physician_was_named_without_the_name(world):
     _receive(world, physician_name="合成 監査に出さない医師")
     (after,) = [row[0] for row in world.db.execute(
         "SELECT after_json FROM audit_events WHERE kind='received_document.record'")]
-    assert "監査に出さない" not in after and json.loads(after)["items"] == ["physician_name"]
+    assert "監査に出さない" not in after and json.loads(after)["filled"] == ["physician_name"]
 
 
 def test_an_order_keeps_its_physician_and_a_letter_has_none(world):
