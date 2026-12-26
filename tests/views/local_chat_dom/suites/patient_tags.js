@@ -27,6 +27,7 @@ async function withTags(check) {
     };
     sandbox.hcPost = async (op, body, {verify} = {}) => {
       h.posts.push(plain([op, body]));
+      h.saving?.();
       if (h.refusal) throw h.refusal;
       const data = {record: h.stored};
       if (verify) assert.ok(verify(data));
@@ -79,7 +80,11 @@ async function checkSheetCard() {
     assert.match(content(form), /タグは2個までです/);
     boxes[0].checked = false;
     h.stored = answer({tags: ["合成の集金", "合成の連絡"], tag_ids: [2, 3], revision: "9:2,3"});
+    let tone;
+    h.saving = () => {tone = form.querySelector(".state-note").dataset.tone; document.activeElement = document.body;};
     await submit(); await settle();
+    assert.equal(tone, "draft", "the message says that saving is under way");
+    assert.equal(document.activeElement, button(box, "タグを変更"));
     assert.deepEqual(h.posts, [["patient-tags.save", {patient: 7, tag_ids: [2, 3], expected_revision: "9:1"}]]);
     assert.deepEqual(chips(box), ["合成の集金", "合成の連絡"]);
     assert.equal(h.listed, 1, "the list beside the sheet carries tags too");
@@ -103,8 +108,11 @@ async function checkRefusedSave() {
     h.refusal = Object.assign(new Error("合成の競合"), {code: "version_conflict"});
     await submit();
     assert.match(content(form), /合成の競合/);
+    assert.equal(form.querySelector(".state-note").dataset.tone, undefined);
     assert.equal(button(form, "保存").disabled, true, "an old choice is not sent again");
+    document.activeElement = document.body;
     await button(form, "タグを読み直す").onclick(); await settle();
+    assert.equal(document.activeElement, box.querySelector("input"), "the focus continues at the new choices");
     assert.equal(h.asked.length, 3);
     assert.equal(button(box, "保存").disabled, false);
   });
@@ -144,9 +152,12 @@ async function checkOfficeList() {
     assert.equal(field("visibility").value, "visit_sheet_only", "a new tag starts with the narrower choice");
     field("name").value = "合成の犬"; field("category").value = "safety";
     h.stored = choice(4, "合成の犬", {category: "safety", visibility: "visit_sheet_only"});
+    h.saving = () => {document.activeElement = document.body;};
     await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(document.activeElement, button(box, "＋ タグを追加"));
     assert.deepEqual(h.posts.pop(), ["tag.create", {values: {name: "合成の犬", category: "safety", visibility: "visit_sheet_only"}}]);
-    const edit = box.querySelectorAll("button").find(node => node.getAttribute("aria-label") === "変更　合成の鍵");
+    const opener = () => box.querySelectorAll("button").find(node => node.getAttribute("aria-label") === "変更　合成の鍵");
+    const edit = opener();
     edit.onclick();
     const change = box.querySelector("li").querySelector("form");
     assert.equal(change.querySelector('[name="visibility"]'), null, "where a tag is shown cannot be widened later");
@@ -154,6 +165,21 @@ async function checkOfficeList() {
     h.stored = choice(1, "合成の鍵", {version: 2, active: false});
     await change.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(h.posts.pop(), ["tag.update", {id: 1, values: {name: "合成の鍵", active: false}, expected_version: 1}]);
+    assert.notEqual(opener(), edit, "the row was drawn anew");
+    assert.equal(document.activeElement, opener(), "the focus continues at the button of the same row");
+    // The focus counts as held inside the row's own form, not only on the page; the open form to add a tag does not count.
+    const again = async lands => {
+      opener().onclick();
+      const next = box.querySelector("li").querySelector("form");
+      h.saving = () => {document.activeElement = lands(next);};
+      await next.onsubmit({preventDefault() {}}); await settle();
+    };
+    await again(next => next.querySelector('[name="name"]'));
+    assert.equal(document.activeElement, opener());
+    button(box, "＋ タグを追加").onclick();
+    const typing = box.querySelector("form").querySelector('[name="name"]');
+    await again(() => typing);
+    assert.equal(document.activeElement, typing, "a reader who has moved on is left alone");
   });
 }
 

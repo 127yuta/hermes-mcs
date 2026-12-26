@@ -846,13 +846,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sheet-loading .skel-line { max-width: 26rem; }
 .sheet-loading .skel-line-short { max-width: 18rem; }
 /* Fill the last row whether the overview has two, three or four columns. */
-@container sheet-overview (min-width: 866px) {
+@container sheet-overview (width >= 866px) {
   .sheet-overview > .sheet-loading:nth-child(2) { grid-column: span 2; }
 }
-@container sheet-overview (min-width: 866px) and (max-width: 1154px) {
+@container sheet-overview (866px <= width < 1155px) {
   .sheet-overview > .card:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
 }
-@container sheet-overview (min-width: 1155px) {
+@container sheet-overview (width >= 1155px) {
   .sheet-overview > .sheet-loading { grid-column: span 2; }
 }
 .sheet-overview .card-actions { align-items: center; gap: var(--space-2); }
@@ -864,7 +864,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .sheet-overview > .card > .kv { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .sheet-overview > .card > .kv dt { margin-top: var(--space-6); }
 }
-@container sheet-overview (min-width: 577px) and (max-width: 865px) {
+@container sheet-overview (577px <= width < 866px) {
   .sheet-overview > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 .sheet-related, .sheet-tools {

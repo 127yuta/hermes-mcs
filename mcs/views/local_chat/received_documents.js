@@ -121,8 +121,9 @@ function receivedDocumentsSection(patient, current) {
     add.button.hidden = !Object.keys(data.kinds || {}).length;
     // The form goes with the version it followed: the focus continues at the new one.
     const followed = async ({receipt_id: id}) => {
-      const held = document.activeElement === document.body || box.contains(document.activeElement);
       await reload();
+      // Asked after the read: a reader may have moved on while it ran.
+      const held = document.activeElement === document.body || box.contains(document.activeElement);
       const title = held && current() && box.querySelector(`[data-receipt="${id}"]`)?.querySelector("h4");
       if (!title) return;
       title.tabIndex = -1;
