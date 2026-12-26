@@ -123,6 +123,21 @@ def test_the_items_are_saved_and_read_with_the_meeting(world):
     assert world.db.execute("SELECT count(*) FROM audit_events WHERE kind='nursing.meeting_reply.save'").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("kind", sorted(homecare_modules.CONFERENCES))
+def test_the_core_kinds_answer_as_they_do_without_the_module(world, kind):
+    pharmacy_only = homecare_modules.Registry([pharmacy_module.MODULE])
+    columns = {row["name"] for row in world.db.execute("PRAGMA table_info(patient_meetings)")} | {"staff_ids"}
+    row = create(world, kind, conveyed_note="合成の要点", staff_ids=[world.actor])
+    assert set(row) == columns and row["staff_ids"] == [world.actor] and row["conveyed_note"] == "合成の要点"
+    changed = update(world, row, place="別の会場")
+    assert changed == {**row, "place": "別の会場", "version": row["version"] + 1, "updated_at": changed["updated_at"]}
+    for route, params, joined in (("meetings", {}, "organization_name"),
+                                  ("meetings-on", {"day": "2026-01-10"}, "patient_name")):
+        items = listed(world, route, **params)
+        assert items == listed(world, route, registry=pharmacy_only, **params)
+        assert [set(item) for item in items] == [columns | {joined}]
+
+
 def test_an_update_shares_the_version_and_keeps_what_it_leaves_out(world):
     row = create(world, module_values=ENTERED)
     # Only the module's items change: the meeting's version still moves, so an older screen cannot overwrite them.
