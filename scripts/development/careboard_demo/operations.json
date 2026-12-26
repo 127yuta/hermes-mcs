@@ -147,6 +147,7 @@
     "GET api/hc/professional-candidates",
     "GET api/hc/recipient-schedule",
     "GET api/hc/recipient-schedule-stale",
+    "GET api/hc/record-retention",
     "GET api/hc/round-candidates",
     "GET api/hc/rounds",
     "GET api/hc/schedule",

@@ -33,13 +33,19 @@ import pharmacy_episodes as episodes
 import pharmacy_records_reports as records_reports
 from homecare_document_context import ContextRequest, Recipient
 from homecare_document_contract import Field, Schema
-from homecare_modules import Module, Registry
+from homecare_modules import Module, RecordRetention, Registry
 from rx_testkit import historical
 
 # The document reads belong to the core, so the letter they answer with is a synthetic module's.
 LETTER = Schema("nursing.letter", 1, "manual", (Field("memo", "multiline"),), audiences={"physician": ("memo",)})
+# So is a record with a keeping period. Its reader ignores the patient it is asked for: the core must drop the others.
+KEPT = RecordRetention("合成の記録", "nursing.keep_years", lambda db, _patients: [
+    {"record_id": row["patient_id"], "patient_id": row["patient_id"], "completed_on": "2020-01-01"}
+    for row in db.execute("SELECT patient_id FROM patients")])
 REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
-                     Module("nursing", "合成職種", documents=(LETTER,))])
+                     Module("nursing", "合成職種", documents=(LETTER,), record_retention={"nursing.record": KEPT},
+                            settings={"nursing.keep_years": {"label": "合成の保存期間（年）", "type": "int", "default": 2,
+                                                             "nullable": True, "min": 1, "max": 100}})])
 TODAY = time.strftime("%Y-%m-%d", time.localtime())
 MARK, MARK_ID = "範囲外目印", 987654321
 SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "to": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}

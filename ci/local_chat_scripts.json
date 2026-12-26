@@ -3318,6 +3318,7 @@
   {
    "name": "schedule.js",
    "provides": [
+    "OUTPUT_FIELDSETS",
     "ROUND_ISSUES",
     "ROUND_MISMATCH",
     "VISIT_PROGRESS",
@@ -4037,6 +4038,7 @@
     "patientReader",
     "preferredContact",
     "readSheetBrief",
+    "recordRetentionCard",
     "replaceSheet",
     "restoreSheetDetails",
     "roomName",
