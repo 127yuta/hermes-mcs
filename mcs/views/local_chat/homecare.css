@@ -2848,6 +2848,8 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .output-target, .print-selection { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-16); }
 .output-form label { display: grid; gap: 5px; font-size: var(--fs-xs); color: var(--ink-2); }
 .output-form select { width: 100%; font-size: var(--fs-sm); background: var(--bg); }
+/* A report's name takes the whole row, so that printing and CSV stay side by side below it. */
+.output-form .output-report { grid-column: 1 / -1; }
 .output-box .state-note:empty { display: none; }
 .rows.output-table { width: 100%; margin-block: 18px; border-collapse: collapse; font-size: var(--fs-sm); }
 .rows.output-table th, .rows.output-table td { padding: 7px var(--space-10); border: 1px solid var(--line-strong); text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }

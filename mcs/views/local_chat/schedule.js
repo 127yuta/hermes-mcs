@@ -553,7 +553,7 @@ function dayOutputForm(date, selectAll = null) {
   };
   print.type = csv.type = "button";
   print.onclick = () => run("print"); csv.onclick = () => run("csv");
-  if (contributed) form.append(el("label", "帳票", null, report));
+  if (contributed) form.append(el("label", "帳票", "output-report", report));
   form.append(el("label", "出力する項目", null, fieldset), encodingField, print, csv);
   const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
   const notes = el("div", null, "output-notes");
