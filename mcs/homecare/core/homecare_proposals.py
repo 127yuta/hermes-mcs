@@ -72,7 +72,7 @@ def _review_inputs(db, patient_ids, staff_id, day):
         raise ValueError("not_found")
     points, revisions = {}, {}
     for patient_id in patient_ids:
-        for pid, point, revision in locations.patient_points(db, patient_id=patient_id, day=day, parking=day is not None):
+        for pid, point, revision in locations.patient_points(db, patient_id=patient_id, day=day, parking=True):
             points[pid], revisions[str(pid)] = point, revision
     return points, {"staff": staff["version"], "minutes": schedule.VisitRules(db).inputs(), "positions": revisions, "patients": {
         str(patient_id): version for patient_id, version in db.execute(
@@ -80,8 +80,7 @@ def _review_inputs(db, patient_ids, staff_id, day):
             tuple(patient_ids))}}
 
 
-def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=None,
-            legacy_addresses=False):
+def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=None):
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
     if (not records.calendar_date(day) or not records.clock_time(depart_time) or not isinstance(kind, str)
             or kind not in registry.visit_kinds or kind in registry.manual_destinations):
@@ -93,9 +92,7 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
     if (not patient_ids or any(type(pid) is not int or pid < 1 for pid in patient_ids)
             or len(patient_ids) != len(set(patient_ids))):
         raise ValueError("bad_request")
-    # Only the original in-process reader used individual address caches, including for residents.
-    # A proposal sent back for registration must still pass the current visit-day residence check.
-    points, versions = _review_inputs(db, patient_ids, staff_id, None if legacy_addresses else day)
+    points, versions = _review_inputs(db, patient_ids, staff_id, day)
     unplaceable = []
     positions = {}
     for patient_id in patient_ids:

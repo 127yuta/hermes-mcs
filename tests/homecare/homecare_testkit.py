@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import homecare_absences
+import homecare_api
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_links as links
@@ -70,6 +71,22 @@ def staff_and_patient(db, *, name="合成 薬剤師", qualifications=("pharmacy.
     actor = first_staff(db, name=name, qualifications=list(qualifications))["staff_id"]
     pid = records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     return actor, pid
+
+
+def confirm_place(db, actor, target, day, position=(139.79, 35.69)):
+    """Register the entrance of a home (``p-ID``) or a facility (``f-ID``) as the map screen does."""
+    place = {"actor": actor, "date": day, "population": "patients", "target": target}
+    shown = homecare_api.write(db, "route.location", place, registry=REGISTRY, allowed=None)
+    homecare_api.write(db, "route.location.save", {**place, "position": list(position), "purpose": "entrance",
+                                                   "confirmed": True, "expected_version": shown["version"]},
+                       registry=REGISTRY, allowed=None)
+
+
+def day_route(db, actor, day, *, allowed=None, **values):
+    """One staff member's route before any travel time is entered: ``choices`` are the stops of the day."""
+    return homecare_api.write(db, "route.plan", {"actor": actor, "staff": actor, "date": day,
+                                                 "options": {"mode": "manual"}, **values},
+                              registry=REGISTRY, allowed=allowed)
 
 
 def old_row(db, table, **values):

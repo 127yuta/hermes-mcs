@@ -175,7 +175,6 @@
     "GET api/hc/visit-carryovers",
     "GET api/hc/visit-move-preview",
     "GET api/hc/visit-move-slots",
-    "GET api/hc/visit-proposal",
     "GET api/hc/visits",
     "GET api/item",
     "GET api/panel",

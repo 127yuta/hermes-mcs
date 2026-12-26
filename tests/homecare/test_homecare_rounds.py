@@ -1,8 +1,4 @@
 """Facility rounds, their route stop and the facility ledger edits, all with synthetic residents only."""
-import json
-from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
-
 import pytest
 
 import homecare_api
@@ -11,9 +7,9 @@ import homecare_catalog
 import homecare_facilities
 import homecare_records as records
 import homecare_rounds
-import homecare_route as route
 import homecare_store
 import homecare_visits
+from homecare_testkit import confirm_place, day_route
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-11-24"
@@ -525,41 +521,8 @@ def test_the_facility_list_counts_absent_residents_and_carries_birth_dates(db):
     assert {row["absence_kind"] for row in listed["residencies"]} == {"overnight", None}
 
 
-class Services:
-    """Stands in for the address search and the optimiser; every job is visited in the order sent."""
-
-    def __init__(self, places):
-        self.places, self.searched, self.jobs = places, [], None
-
-    def __call__(self, request):
-        if request.full_url.startswith(route.GEOCODE_URL):
-            address = parse_qs(urlsplit(request.full_url).query)["q"][0]
-            self.searched.append(address)
-            return [{"geometry": {"coordinates": point}} for point in self.places.get(address, [])]
-        self.jobs, clock, steps = json.loads(request.data)["jobs"], 9 * 3600, []
-        for job in self.jobs:  # one minute's drive between stops; an early arrival waits for its window
-            arrival = clock + 60
-            waiting = max(0, job.get("time_windows", [[0]])[0][0] - arrival)
-            steps.append({"type": "job", "id": job["id"], "arrival": arrival, "waiting_time": waiting, "duration": 60})
-            clock = arrival + waiting + job["service"]
-        return {"routes": [{"steps": steps}]}
-
-
-def _settings(tmp_path):
-    path = Path(tmp_path) / "route.json"
-    path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1",
-                                "depart_time": "09:00"}))
-    path.chmod(0o600)
-    return route.RouteSettings(path)
-
-
-def _plan(db, tmp_path, actor, places):
-    services = Services({"合成市1-1": [[139.7, 35.6]], **places})
-    return route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=services), services
-
-
 @pytest.mark.parametrize("change", ["moved", "boundary", "departed", "other_unit"])
-def test_round_checks_actual_stay_before_showing_rooms_completing_and_routing(db, tmp_path, change):
+def test_round_checks_actual_stay_before_showing_rooms_completing_and_routing(db, change):
     actor = _staff(db)
     facility, (unit, other_unit) = _facility(db, actor, units=("北棟", "南棟"), address="合成市9-9")
     patient, = _residents(db, actor, facility, unit, 1, address="合成市2-2")
@@ -588,9 +551,8 @@ def test_round_checks_actual_stay_before_showing_rooms_completing_and_routing(db
         with pytest.raises(records.InvalidFields) as error:
             _write(db, "round.complete", target | check, actor)
         assert "residency_mismatch" in error.value.fields and f"patient:{patient}" in error.value.fields
-    plan, services = _plan(db, tmp_path, actor, {})
-    assert plan["invalid_round_visits"] == [member["visit_id"]] and plan["stops"] == []
-    assert services.searched == [] and services.jobs is None
+    plan = day_route(db, actor, DAY)
+    assert plan["invalid_round_visits"] == [member["visit_id"]] and plan["choices"] == [] == plan["stops"]
     assert _read(db, "rounds", {"date": DAY})["items"] == [current]
     _write(db, "round.cancel", {**target, "expected_digest": current["visits_digest"]}, actor)
 
@@ -636,7 +598,7 @@ def test_restored_visit_cannot_rejoin_a_round_with_a_replacement(db, status):
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (old,)).fetchone()[0] == status
 
 
-def test_duplicate_in_legacy_round_prevents_completion_and_only_valid_members_are_routed(db, tmp_path):
+def test_duplicate_in_legacy_round_prevents_completion_and_only_valid_members_are_routed(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor, address="合成市9-9")
     patient, other = _residents(db, actor, facility, unit, 2)
@@ -655,66 +617,75 @@ def test_duplicate_in_legacy_round_prevents_completion_and_only_valid_members_ar
         _write(db, "round.complete", {"id": made["round_id"], "expected_version": card["version"]}, actor)
     assert error.value.fields == ["duplicate_patient", f"patient:{patient}"]
     assert _read(db, "rounds", {"date": DAY})["items"] == [card]
-    plan, _ = _plan(db, tmp_path, actor, {"合成市9-9": [[139.79, 35.69]]})
+    confirm_place(db, actor, f"f-{facility}", DAY)
+    plan = day_route(db, actor, DAY)
     assert set(plan["invalid_round_visits"]) == dup
-    assert plan["stops"][0]["visit_ids"] == [second["visit_id"]] and second["patient_id"] == other
+    stop, = plan["choices"]
+    assert stop["visit_ids"] == [second["visit_id"]] and second["patient_id"] == other
 
 
-def test_a_round_of_41_residents_is_one_stop_under_the_cap(db, tmp_path, monkeypatch):
-    monkeypatch.setattr(route, "SERVICE_SECONDS", 60)  # 41 residents still fit in the synthetic day
+def _homes(db, actor, count):
+    homes = [_patient(db, actor, f"合成 自宅{n}", address=f"合成町{n}") for n in range(count)]
+    for patient in homes:
+        _write(db, "visit.create", {"values": {"patient_id": patient, "kind": KIND, "visit_date": DAY,
+                                               "staff_id": actor}}, actor)
+        confirm_place(db, actor, f"p-{patient}", DAY)
+    return homes
+
+
+def test_a_round_of_41_residents_is_one_stop_under_the_cap(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor, address="合成市9-9")
     _residents(db, actor, facility, unit, 41)
     _round(db, actor, facility, unit, staff_id=actor)
-    result, services = _plan(db, tmp_path, actor, {"合成市9-9": [[139.79, 35.69]]})
-    assert len(result["stops"]) == 1 and result["stops"][0]["visits"] == 41
-    assert result["stops"][0]["patient_id"] is None
-    homes = [_patient(db, actor, f"合成 自宅{n}", address=f"合成町{n}") for n in range(40)]
-    for patient in homes:
-        _write(db, "visit.create", {"values": {"patient_id": patient, "kind": KIND, "visit_date": DAY}}, actor)
+    confirm_place(db, actor, f"f-{facility}", DAY)
+    stop, = day_route(db, actor, DAY)["choices"]
+    assert stop["visits"] == 41 and stop["patient_id"] is None and stop["patient_name"] == "見本ホーム"
+    _homes(db, actor, 39)
+    assert len(day_route(db, actor, DAY)["choices"]) == 40
+    _homes(db, actor, 1)
     with pytest.raises(ValueError, match="too_many_stops"):
-        _plan(db, tmp_path, actor, {})
+        day_route(db, actor, DAY)
 
 
-def test_a_facility_without_address_uses_the_first_resident_that_has_one(db, tmp_path):
+def test_a_facility_without_address_is_never_placed_at_a_residents_home(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor)
-    _residents(db, actor, facility, unit, 1, prefix="合成 住所なし")
-    _residents(db, actor, facility, unit, 1, prefix="合成 住所あり", address="合成市5-5")
-    _residents(db, actor, facility, unit, 1, prefix="合成 追加入居者", address="合成市6-6")
-    _round(db, actor, facility, unit, staff_id=actor)
-    result, services = _plan(db, tmp_path, actor, {"合成市5-5": [[139.75, 35.65]], "合成市6-6": [[139.1, 35.1]]})
-    assert len(result["stops"]) == 1 and result["unlocated"] == [] and services.searched == ["合成市1-1", "合成市5-5"]
+    resident, = _residents(db, actor, facility, unit, 1, address="合成市5-5")
+    confirm_place(db, actor, f"p-{resident}", "2025-12-31")  # confirmed while the resident still lived at home
+    made = _round(db, actor, facility, unit, staff_id=actor)["record"]
+    result = day_route(db, actor, DAY)
+    assert result["choices"] == [] and result["unlocated"] == [row["visit_id"] for row in made["visits"]]
+    assert [row["reason"] for row in result["excluded"]] == ["missing_address"]
 
 
-def test_two_rounds_at_one_facility_are_two_stops_with_one_lookup(db, tmp_path):
+def test_two_rounds_at_one_facility_are_two_stops_at_one_confirmed_place(db):
     actor = _staff(db)
     facility, (north, south) = _facility(db, actor, units=("北棟", "南棟"), address="合成市9-9")
     _residents(db, actor, facility, north, 2, prefix="合成 北")
     _residents(db, actor, facility, south, 2, prefix="合成 南")
     _round(db, actor, facility, north, staff_id=actor, start_time="10:00")
     _round(db, actor, facility, south, staff_id=actor, start_time="14:00")
-    result, services = _plan(db, tmp_path, actor, {"合成市9-9": [[139.79, 35.69]]})
-    assert len(result["stops"]) == 2 and services.searched.count("合成市9-9") == 1
+    confirm_place(db, actor, f"f-{facility}", DAY)
+    stops = day_route(db, actor, DAY)["choices"]
+    assert [(stop["start_time"], stop["visits"], stop["key"]) for stop in stops] == [
+        ("10:00", 2, f"f-{facility}"), ("14:00", 2, f"f-{facility}")]
 
 
-def test_twelve_residents_and_five_homes_are_six_stops_and_a_single_resident_visit_uses_the_facility(db, tmp_path):
+def test_twelve_residents_and_five_homes_are_six_stops_and_a_single_resident_visit_uses_the_facility(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor, address="合成市9-9")
     residents = _residents(db, actor, facility, unit, 12, address="合成市の居室")
     _round(db, actor, facility, unit, staff_id=actor, start_time="13:00")
-    homes = [_patient(db, actor, f"合成 自宅{n}", address=f"合成町{n}") for n in range(5)]
-    for patient in homes:
-        _write(db, "visit.create", {"values": {"patient_id": patient, "kind": KIND, "visit_date": DAY}}, actor)
-    places = {"合成市9-9": [[139.79, 35.69]], **{f"合成町{n}": [[139.7 + n / 100, 35.7]] for n in range(5)}}
-    result, services = _plan(db, tmp_path, actor, places)
-    assert len(result["stops"]) == 6 and len(services.jobs) == 6
-    _write(db, "visit.create", {"values": {"patient_id": residents[0], "kind": KIND, "visit_date": DAY}}, actor)
-    result, services = _plan(db, tmp_path, actor, places)
-    assert len(result["stops"]) == 7 and result["unlocated"] == []
-    assert "合成市の居室" not in services.searched  # the resident's own visit goes to the facility's place
-    assert services.searched.count("合成市9-9") == 0  # the building is already stored from the first plan
-
+    confirm_place(db, actor, f"f-{facility}", DAY)
+    _homes(db, actor, 5)
+    assert len(day_route(db, actor, DAY)["choices"]) == 6
+    alone = _write(db, "visit.create", {"values": {"patient_id": residents[0], "kind": KIND, "visit_date": DAY,
+                                                   "staff_id": actor}}, actor)["record"]
+    result = day_route(db, actor, DAY)
+    assert len(result["choices"]) == 7 and result["unlocated"] == []
+    stop, = (stop for stop in result["choices"] if stop["visit_ids"] == [alone["visit_id"]])
+    assert stop["key"] == f"f-{facility}"  # the resident's own visit goes to the facility's place
 
 
 def test_the_day_list_reads_every_round_at_once(db):

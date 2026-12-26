@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "使われていない訪問提案と外部ルート計算の処理を削除",
+  "summary": "訪問の提案とルートの計算結果は変わりません。画面から使われなくなっていた古い訪問提案の読取りと、住所を外部の地図サービスへ送る以前のルート計算の処理を削除しました。",
+  "upgrade": "追加操作は不要です。以前の外部サービス用のルート設定を指定している場合は、これまでどおり起動でき、ルート計算は止まったままです。",
+  "details": [
+    "更新前から開いたままの画面が古い訪問提案を求めた場合は、これまでどおり画面の再読み込みを求めます。",
+    "以前の外部サービス用の設定ファイルは形式だけを確かめ、鍵と住所を保持しません。外部用と端末内計算の項目が混ざった設定では、これまでどおり起動を止めます。",
+    "算定要件の確認では、薬局からの距離を保存済みの薬局の位置だけで計算します。画面が送っていなかった、位置を一時的に指定する引数を外しました。",
+    "地点の登録・ルート・訪問提案・地図の更新の権限は変えていません。"
+  ],
+  "refs": [
+    "#1152",
+    "#1150",
+    "mcs/homecare/core/homecare_route.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_proposals.py",
+    "mcs/homecare/core/homecare_locations.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_requirements.py"
+  ]
+}

@@ -361,11 +361,16 @@ def test_visit_proposal_refuses_patients_outside_the_launch_scope(world):
     db, actor, inside, outside = world
     for pid in (inside, outside):
         _visit(db, actor, pid)
-    with pytest.raises(ValueError, match="project_not_allowed"):
-        _read(db, "visit-proposal", {"day": TODAY, "patients": f"{inside},{outside}", "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
-    with pytest.raises(ValueError, match="project_not_allowed"):
-        _read(db, "visit-proposal", {"day": TODAY, "patients": str(outside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
-    answer = _read(db, "visit-proposal", {"day": TODAY, "patients": str(inside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
+
+    def preview(*patients):
+        return homecare_api.write(db, "visit-proposal.preview", {
+            "actor": actor, "day": TODAY, "patient_ids": list(patients), "kind": "pharmacy.home_visit",
+            "staff": actor}, registry=REGISTRY, allowed={11})
+
+    for patients in ((inside, outside), (outside,)):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            preview(*patients)
+    answer = preview(inside)
     assert "proposal" in answer
 
 

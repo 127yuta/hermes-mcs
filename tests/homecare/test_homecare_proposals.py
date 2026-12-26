@@ -81,10 +81,10 @@ def test_visit_proposal_honors_scope_on_read_and_confirm(world):
     import homecare_api
     db, actor, pid = world
     other = _patient(db, actor, "合成 候補", 34.0, 135.0)
-    params = {"day": "2026-01-12", "staff": str(actor), "kind": "pharmacy.home_visit", "patients": str(other)}
+    body = {"actor": actor, "day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patient_ids": [other]}
     with pytest.raises(ValueError, match="bad_scope"):
-        homecare_api.read(db, "visit-proposal", {**params, "scope": f"person:{pid}"}, registry=REGISTRY, mcs_patients=list)
-    proposed = homecare_api.read(db, "visit-proposal", params, registry=REGISTRY, mcs_patients=list)["proposal"]
+        homecare_api.write(db, "visit-proposal.preview", {**body, "scope": f"person:{pid}"}, registry=REGISTRY, allowed=None)
+    proposed = homecare_api.write(db, "visit-proposal.preview", body, registry=REGISTRY, allowed=None)["proposal"]
     with pytest.raises(ValueError, match="bad_scope"):
         homecare_api.write(db, "visit-proposal.confirm", {"actor": actor, "proposal": proposed, "scope": f"person:{pid}"},
                            registry=REGISTRY, allowed=None, mcs_patients=list)
@@ -296,10 +296,10 @@ def test_proposal_retry_must_match_the_confirmed_visits_and_actor(world):
 def test_invalid_origin_is_not_used_for_a_proposal(world, lat, lon):
     import homecare_api
     db, actor, pid = world
-    params = {"day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patients": str(pid),
-              "origin_lat": lat, "origin_lon": lon}
+    body = {"actor": actor, "day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patient_ids": [pid],
+            "origin_lat": lat, "origin_lon": lon}
     with pytest.raises(ValueError, match="bad_request"):
-        homecare_api.read(db, "visit-proposal", params, registry=REGISTRY)
+        homecare_api.write(db, "visit-proposal.preview", body, registry=REGISTRY, allowed=None)
 
 
 @pytest.mark.parametrize("held, wanted, blocked", [

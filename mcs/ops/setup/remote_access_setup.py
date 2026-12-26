@@ -83,7 +83,7 @@ def _route_settings(path):
     import homecare_route
     try:
         # The same check the resident server makes at start. It starts without routes when this fails.
-        settings = homecare_route.RouteSettings(path, server=True)
+        settings = homecare_route.RouteSettings(path)
         if not settings.local:
             return None, _LEGACY_ROUTES
         if settings.state == "invalid_region":
