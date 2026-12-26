@@ -233,6 +233,7 @@ function meetingForm(patientId, record, saved) {
       const entered = items.some((item, index) => item.type === "checkbox" ? fieldFor(fields[index][0]).checked : fieldFor(fields[index][0]).value);
       if (kind.value !== code && entered) left.push(hc.meta.meeting_kinds[code]);
     }
+    unsaved.hidden = !left.length;
     unsaved.textContent = left.length ? `${left.join("・")}の項目の入力は保存されません。` : "";
     // Keep every already-entered answer visible, even if the user changes the kind halfway through.
     let hidden = false;

@@ -424,6 +424,8 @@ function recordIssueText(error, key, input, label) {
   }
   if (key === "tailscale_login") return staffLoginIssue(input.value) ||
     "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
+  // A chosen kind is refused only while the meeting has, or may have, the items of the kind it was entered for.
+  if (key === "kind" && input.id?.startsWith("hc-meeting-") && input.value) return "種類別の項目が記録されているか、項目を読み込めないため、会議の種類は変更できません。";
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
