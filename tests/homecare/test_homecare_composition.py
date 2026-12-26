@@ -20,6 +20,7 @@ import homecare_audio_retention
 import homecare_checks
 import homecare_counting
 import homecare_files
+import homecare_history
 import homecare_links as links
 import homecare_modules
 import homecare_output_chain
@@ -1101,5 +1102,79 @@ def test_a_keeping_period_never_deletes_a_record(tmp_path, monkeypatch):
         read = [statement for statement in statements if "homecare_settings" in statement]
         assert any("'core.security.output_retention_days'" in statement for statement in read)
         assert all("WHERE key='" in statement and key not in statement for statement in read)
+    finally:
+        db.close()
+
+
+# --- audit names and dated request keys by declaration alone (#1011) ----------------------------------------------
+
+AUDIT_NAMES = {"audit_kinds": {"nursing.case_note.sign": "合成記録の署名"},
+               "audit_nouns": {"nursing": "合成職種の記録", "nursing.case_note": "合成記録"}}
+
+
+def test_a_modules_audit_kinds_are_named_by_its_declaration_even_while_disabled(tmp_path):
+    module = nursing_with(nursing_migrations(tmp_path), **AUDIT_NAMES)
+    registry = homecare_modules.Registry([module])
+    names = {"nursing.case_note.sign": "合成記録の署名", "nursing.case_note.create": "合成記録の登録",
+             "nursing.shift.update": "合成職種の記録の変更", "nursing.case_note.unheard": "その他の操作",
+             "patient.create": "患者の登録"}
+    disabled = homecare_modules.Registry([], bundled=(module,))
+    for rules in (registry, disabled):
+        assert {kind: homecare_history.kind_label(kind, rules) for kind in names} == names
+    # An installation whose code does not ship the module has no name for its kinds, and shows no code.
+    assert homecare_history.kind_label("nursing.case_note.sign", homecare_modules.Registry([])) == "その他の操作"
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+        with homecare_store.transaction(db):
+            homecare_store.audit(db, actor, "nursing.case_note.sign", 1, None, {"note_id": 1})
+        page = homecare_api.read(db, "audit-log", {"actor": str(actor), "kind_label": "合成記録の署名"}, registry=disabled)
+        assert [(item["kind"], item["kind_label"]) for item in page["items"]] == [
+            ("nursing.case_note.sign", "合成記録の署名")]
+        assert {"label": "合成記録の署名"} in page["kinds"]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("slots", [{"audit_kinds": {"pharmacy.prescription.void": "合成"}},
+                                   {"audit_kinds": {"nursing": "合成"}},
+                                   {"audit_nouns": {"patient": "合成"}}])
+def test_an_audit_name_outside_the_modules_namespace_is_refused(slots):
+    with pytest.raises(ValueError, match="outside its namespace"):
+        homecare_modules.Module("nursing", "合成職種", **slots)
+
+
+def test_a_module_op_takes_a_dated_request_key_by_declaration_alone(tmp_path):
+    runs = []
+
+    def write(db, op, body, *, registry, staff_id, allowed, **_context):
+        return homecare_write_requests.once(db, "nursing/" + op, body, lambda clean: runs.append(clean) or {"run": len(runs)},
+                                            staff_id=staff_id, allowed=allowed, registry=registry)
+
+    def entry(**declared):
+        return homecare_registry.write(write, level="nonclinical_write", **declared)
+
+    api = SimpleNamespace(write=write, WRITES={"note.create": entry(dated_request_key=True), "note.update": entry()})
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, homecare_modules.Module("nursing", "合成職種", api=api)])
+    assert registry.dated_ops == {"pharmacy/prescription.create", "nursing/note.create"}
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        def post(op, age=0):
+            key = f"{int((time.time() - age) * 1000)}-synthetic-request-key"
+            body = {"values": {"note": "合成"}, "request_key": key}
+            return body, homecare_api.write(db, op, body, registry=registry, allowed=None)
+
+        body, answer = post("nursing/note.create")
+        assert answer == {"run": 1}
+        assert homecare_api.write(db, "nursing/note.create", body, registry=registry, allowed=None) == answer
+        assert runs == [{"values": {"note": "合成"}}]
+        # Too old to be new, no date at all, and a route that does not declare it.
+        with pytest.raises(records.InvalidFields):
+            post("nursing/note.create", age=homecare_write_requests.RETENTION_S)
+        with pytest.raises(records.InvalidFields):
+            homecare_api.write(db, "nursing/note.create", {"request_key": "synthetic-request-key"}, registry=registry, allowed=None)
+        with pytest.raises(records.InvalidFields):
+            post("nursing/note.update")
+        assert len(runs) == 1
     finally:
         db.close()

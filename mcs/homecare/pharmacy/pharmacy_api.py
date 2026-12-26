@@ -1246,7 +1246,8 @@ def _write_prescription_create(db, body, op, ctx):
             require_actor(db, actor)
         answer = homecare_write_requests.once(
             db, "pharmacy/" + op, {**body, "actor": actor},
-            lambda clean: _register_prescription(db, clean, ctx, sample), staff_id=staff_id, allowed=ctx.allowed)
+            lambda clean: _register_prescription(db, clean, ctx, sample), staff_id=staff_id, allowed=ctx.allowed,
+            registry=ctx.registry)
         record = answer["record"]
         if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
                           "AND version=? AND voided_at IS NULL",
@@ -1697,7 +1698,8 @@ WRITES = {
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create, level="nonclinical_write"),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update, level="nonclinical_write"),
     "prep-default.save": homecare_registry.write(_write_prep_default, level="nonclinical_write"),
-    "prescription.create": homecare_registry.write(_write_prescription_create, level="nonclinical_write"),
+    "prescription.create": homecare_registry.write(_write_prescription_create, level="nonclinical_write",
+                                                   dated_request_key=True),
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True, level="nonclinical_write"),
     "prescription.update": homecare_registry.write(_write_prescription_update, level="nonclinical_write"),

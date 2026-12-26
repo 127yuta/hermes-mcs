@@ -1,7 +1,6 @@
 "use strict";
 // Office settings editor, audit history and non-secret JSON export.
 // Server checks admin/resident permissions, types, ranges and optimistic versions on every write.
-const SETTING_MODULE_LABELS = {core: "共通設定", pharmacy: "薬局設定"};
 const TASK_DUE_SETTING = "core.tasks.default_due_days";
 const SETTING_ENUM_LABELS = {
   read_only: "閲覧のみ",
@@ -312,7 +311,8 @@ async function showOfficeSettings(savedKey = null) {
       row.append(hint);
       list.append(row);
     }
-    cards.push(card(SETTING_MODULE_LABELS[mod] || mod, [list], {wide: true}));
+    const label = hc.meta.modules?.find(({name}) => name === mod)?.label || "その他の";
+    cards.push(card(label + "設定", [list], {wide: true}));
   }
 
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});

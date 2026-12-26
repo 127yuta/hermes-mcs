@@ -12,6 +12,7 @@ import homecare_api
 import homecare_catalog
 import homecare_links
 import homecare_mcs_import
+import homecare_modules
 import homecare_post_imports
 import homecare_records
 import homecare_store
@@ -120,6 +121,18 @@ class CooperationChannelsTest(unittest.TestCase):
         self.assertEqual(self.events(), [(1, patient, "linked", 71), (2, patient, "linked", 71)])
         case, = cooperation.list_cases(self.hc, patient_id=patient)
         self.assertEqual(case["status"], "accepted")
+
+    def test_only_a_module_that_declares_it_asks_to_confirm_the_rooms(self):
+        patient = self.register()
+
+        def asked(**declared):
+            registry = homecare_modules.Registry([homecare_modules.Module("nursing", "合成職種", **declared)])
+            details = homecare_api.read(self.hc, "patient", {"patient": str(patient)},
+                                        registry=registry, mcs_patients=self.sources)
+            return details["mcs"].get("confirm_revision")
+
+        self.assertIsNone(asked())
+        self.assertEqual(asked(room_confirmation=True), self.review(patient)["expected_room"])
 
     def test_later_medical_room_is_visible_but_only_reviewed_rooms_can_update_cases(self):
         with self.ledger:

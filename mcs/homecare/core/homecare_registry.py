@@ -35,7 +35,7 @@ def read(handler, *, actor="none", subject):
             "subject": subject}
 
 
-def write(handler, *, actor="required", transactional=True, idempotent=False, level):
+def write(handler, *, actor="required", transactional=True, idempotent=False, level, dated_request_key=False):
     """One write op's entry: the handler takes ``(db, body, op, ctx)``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its
@@ -46,11 +46,14 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
     the op (#452); it is required so a new write cannot register without the decision (#457). An op that always
     confirms, or rewrites confirmed clinical content without asking for a qualification, declares
     ``clinical_confirm``; one that confirms only for some input declares its floor and the check sits where it confirms.
+    ``dated_request_key`` marks a module op whose handler stores its answer through ``homecare_write_requests.once``
+    under a key that starts with the time it was issued, so a key older than the stored answers is refused.
     """
     if level not in homecare_auth.LEVELS:
         raise ValueError(f"unknown write level: {level!r}")
     return {"handler": handler, "actor": actor, "transactional": transactional,
-            "idempotent": idempotent, "kind": "write", "level": level}
+            "idempotent": idempotent, "kind": "write", "level": level,
+            "dated_request_key": dated_request_key}
 
 
 def context(**values):

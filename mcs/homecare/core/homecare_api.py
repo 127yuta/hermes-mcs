@@ -1075,7 +1075,7 @@ def _read_patient(db, params, ctx):
     history = links.history(db, patient_id)
     if (link and link["kind"] == "patient_room" and project in scope
             and not channel.get("on_hold") and not channel.get("restricted")
-            and any(module.name == "pharmacy" for module in ctx.registry.modules)):
+            and any(module.room_confirmation for module in ctx.registry.modules)):
         ids = links.channel_projects(db, project)
         confirmed = links.confirmed_sources(db, patient_id=patient_id, rooms=patient_channels.related(scope, ids))
         if all(pid in scope for pid in ids) and any((patient_id, pid) not in confirmed for pid in ids):
@@ -1338,7 +1338,7 @@ def _read_audit_log(db, params, ctx):
     return homecare_history.audit_log(
         db, tab=tab, kind=kind, staff_id=target_staff,
         start_day=start_day, end_day=end_day, limit=limit, offset=offset, through=through,
-        label=params.get("kind_label") or None,
+        label=params.get("kind_label") or None, registry=ctx.registry,
     )
 
 

@@ -2769,7 +2769,6 @@
    "name": "settings.js",
    "provides": [
     "SETTING_ENUM_LABELS",
-    "SETTING_MODULE_LABELS",
     "TASK_DUE_SETTING",
     "exportSettingsJson",
     "formatSettingValue",
