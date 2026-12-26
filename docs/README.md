@@ -11,7 +11,7 @@
 
 | 目的 | 読む文書 |
 |---|---|
-| 初めて使う・日常の操作を知る | [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
+| 初めて使う・日常の操作を知る | [利用者マニュアルとAIへの導入依頼](guides/manual/README.md) · [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
 | 導入や接続を設定する | [詳細な導入手順](guides/INSTALLATION.md) · [MCS単独の導入と運用（推奨の構成）](guides/STANDALONE.md) · [LINE WORKS接続（非推奨・既存の接続向け）](guides/LINEWORKS.md) |
 | AIエージェントに新規導入を依頼する | [エージェントの入口](guides/AGENT_START.md) · [新規導入の手順](guides/SETUP_AGENT.md) · [一時フォルダから導入する場合](guides/LOCAL_AGENT_INSTALL.md) |
 | 薬局のMacで訪問・処方を記録する | [まちそい](guides/LOCAL_CHAT.md) · [訪問時の録音と要約（準備中）](guides/HOMECARE_VISIT_AUDIO.md) · [まちそいの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
