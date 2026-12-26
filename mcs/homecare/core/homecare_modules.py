@@ -82,6 +82,7 @@ class Module:
     meeting_kinds: dict[str, str] = field(default_factory=dict)
     # Words in room posts that count as this occupation's own visit reports (#706);
     # posts without them never become suggestions — wrong guesses are worse than none.
+    # They speak only for this module's own visit_kinds (Registry.report_words_for).
     report_words: tuple[str, ...] = ()
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
@@ -232,6 +233,7 @@ class Registry:
         if len(self.importers) > 1:
             raise ValueError("only one importer may be enabled")
         self.report_words = tuple(word for module in self.modules for word in module.report_words)
+        self._report_words = {kind: module.report_words for module in modules for kind in module.visit_kinds}
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):
@@ -307,6 +309,15 @@ class Registry:
             for name in (name for declared in schema.fields for name in declared.checks):
                 if name not in document_checks.CORE_CHECKS and name not in own:
                     raise ValueError(f"{schema.kind} names an unregistered check: {name}")
+
+    def report_words_for(self, kind):
+        """The words that make a room post a report of a visit of ``kind``: its own module's, never another's.
+
+        An empty tuple means no post can be read as one: the module declares no words, or is not enabled. A core
+        kind belongs to no occupation, so every module's words count; ``None`` means there are none to ask for."""
+        if kind in CORE.visit_kinds:
+            return self.report_words or None
+        return self._report_words.get(kind, ())
 
     def document_schema(self, kind, version):
         """The schema for writing a document: known to the contract and declared by an enabled module."""

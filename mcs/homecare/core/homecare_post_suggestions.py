@@ -29,7 +29,6 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
     room_posts(patient_id, since, until) returns a coverage state and posts with their source project_id.
     Returns counts and the suggestions created. Never writes visits itself.
     """
-    words = tuple(registry.report_words)
     made, examined, missing = 0, 0, 0
     with transaction(db):
         # Words in a shared facility room cannot identify the resident who received a visit.
@@ -47,6 +46,7 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
             if pid not in links:
                 continue
             examined += 1
+            words = registry.report_words_for(visit["kind"])
             day = date.fromisoformat(visit["visit_date"])
             until = (day + timedelta(days=1)).isoformat()
             result = room_posts(pid, visit["visit_date"], until)
@@ -60,7 +60,7 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
                 if type(project) is not int or project not in links[pid]:
                     continue
                 text = post.get("text") or ""
-                if words and not any(word in text for word in words):
+                if words is not None and not any(word in text for word in words):
                     continue  # 自分の職種の記載と読めないものは候補にしない
                 dates = _dates_in(text)
                 matches_date = (visit["visit_date"] in dates) or (not dates and post.get("date") == visit["visit_date"])
