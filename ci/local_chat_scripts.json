@@ -480,6 +480,7 @@
     "clearPostSearch",
     "disconnectRegisteredObservers",
     "isOcrHit",
+    "itemStateTones",
     "loadMain",
     "loadPanel",
     "loadSearch",
@@ -945,6 +946,11 @@
     "record_forms.js": [
      "canWriteNonclinical",
      "restrictToActor"
+    ],
+    "contacts.js": [
+     "contactFollowups",
+     "contactsEnabled",
+     "noticeContact"
     ],
     "office_status.js": [
      "closingEntry",
@@ -1747,6 +1753,68 @@
      "patientScopeDenied",
      "patientWriteGuard",
      "recordActions"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "contacts.js",
+   "provides": [
+    "CONTACT_KINDS",
+    "contactAdder",
+    "contactChoices",
+    "contactDue",
+    "contactFollowups",
+    "contactForm",
+    "contactGuard",
+    "contactKey",
+    "contactText",
+    "contactTextPanel",
+    "contactWhen",
+    "contactsEnabled",
+    "noticeContact",
+    "patientContactsCard",
+    "readContacts"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "chip",
+     "el",
+     "kv",
+     "panelReads",
+     "readProblem",
+     "reviewField"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "field",
+     "formValues",
+     "guardForm",
+     "staffLabel"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "adder",
+     "careScopeGuard",
+     "copyOrSelect",
+     "dayLabel",
+     "focusOperator",
+     "hc",
+     "hcPost",
+     "invalidatePatient",
+     "ledgerIdentity",
+     "openPatient",
+     "patientRef",
+     "patientScopeDenied",
+     "recordActions",
+     "scopeAllowsPatient",
+     "scopedRows",
+     "siteDateTime",
+     "withPhone"
     ]
    },
    "needs_at_load": {}
@@ -4244,6 +4312,10 @@
     "patient_workflows.js": [
      "patientWorkflowsCard"
     ],
+    "contacts.js": [
+     "contactsEnabled",
+     "patientContactsCard"
+    ],
     "patient_visits.js": [
      "visitPurposeText"
     ],
@@ -5406,6 +5478,7 @@
     "INQUIRY_STATE",
     "inquiryDraft",
     "inquiryEntry",
+    "inquirySend",
     "paperDrugSearch",
     "pharmacyInquiries",
     "rxInquiryLinks",
@@ -5419,7 +5492,15 @@
      "api"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "restrictToActor"
+    ],
+    "contacts.js": [
+     "contactChoices",
+     "contactKey",
+     "contactTextPanel",
+     "contactsEnabled",
+     "readContacts"
     ],
     "homecare.js": [
      "hc",

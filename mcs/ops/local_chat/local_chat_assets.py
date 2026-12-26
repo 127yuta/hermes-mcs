@@ -13,7 +13,7 @@ _CSS = "text/css; charset=utf-8"
 _SCRIPTS = (
     "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js", "patient_profile.js",
     "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js",
-    "relationships.js", "patient_files.js", "patient_workflows.js", "state_actions.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
+    "relationships.js", "patient_files.js", "patient_workflows.js", "contacts.js", "state_actions.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
     "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "office_calendar.js", "document_adaptations.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
     "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "patient_sheet.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "pharmacy_parts.js", "pharmacy_lines.js",

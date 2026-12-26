@@ -469,7 +469,8 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .hc-today { display: grid; gap: var(--space-12) var(--space-16); grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
 .today-queue, .hc-notices { min-width: 0; }
 .today-queue { container: followups / inline-size; }
-.hc-notices { container: ledger-notices / inline-size; }
+.hc-notices, .contact-followups { container: ledger-notices / inline-size; }
+.contact-followups { grid-column: 1 / -1; min-width: 0; }
 /* When reading notices, a late batch above them must not become the scroll anchor. */
 .hc-today:has(.hc-notices:focus-within) > :not(.hc-notices) { overflow-anchor: none; }
 .today-toolbar, .notice-toolbar, .notice-title, .today-filter {
@@ -562,6 +563,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .notice-title { gap: var(--space-2) var(--space-8); }
 .notice-actions { display: flex; flex-direction: column; align-items: end; gap: var(--space-4) var(--space-8); }
 .notice-action { max-width: 9em; font-size: var(--fs-sm); white-space: normal; }
+.notice-row > .hc-adder { grid-column: 1 / -1; min-width: 0; margin-block: var(--space-6) 0; }
 .notice-outcome { grid-column: 1 / -1; color: var(--warn-ink); font-size: var(--fs-sm); margin-top: var(--space-4); }
 .notice-result { margin: 0 0 var(--space-8); font-size: var(--fs-sm); color: var(--done-ink); }
 .hc-notice-list .notice-result {
@@ -1051,7 +1053,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-copy-lines { display: grid; gap: var(--space-2); }
 .rx-copy-lines button { width: 100%; min-width: 0; border-top: 1px solid var(--line); justify-content: start; text-align: start; overflow-wrap: anywhere; padding: var(--space-8); }
 .rx-copy .hc-caution { padding: var(--space-8) var(--space-10); background: var(--warn-bg); border-inline-start: 4px solid var(--warn-ink); margin-bottom: var(--space-10); }
-:is(.rx-output,.chart-copy-output) .copy-selectable { min-height: 8em; font-size: var(--type-input-px); }
+:is(.rx-output,.chart-copy-output,.contact-output) .copy-selectable { min-height: 8em; font-size: var(--type-input-px); }
 .chart-copy { display: grid; min-width: 0; gap: var(--space-10); margin-top: var(--space-16); padding-top: var(--space-12); border-top: 1px solid var(--line); }
 .chart-copy h4, .chart-copy-state p { margin: 0; }
 .rx-source-tasks > summary { grid-template-columns: minmax(0, 1fr) 16px; font-weight: 600; color: var(--accent-ink); }
@@ -1328,6 +1330,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .ledger-entry .record-operations { margin-top: var(--space-12); }
 .ledger-entry .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-12); align-items: center; }
+.contact-form .record-operations { margin-top: 0; }
+.contact-form .record-actions, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
+.contact-form .record-actions > .button, .contact-output > .button { justify-self: start; }
 .absence-entry h5 { margin: var(--space-16) 0 var(--space-4); font-size: var(--fs-sm); }
 .absence-entry .record-result { white-space: pre-line; }
 .absence-history { list-style: none; margin: 0; padding: 0; }
