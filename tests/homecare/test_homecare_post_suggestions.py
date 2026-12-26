@@ -259,18 +259,27 @@ def _nursing(words=("看護",)):
                                    report_words=words)
 
 
-def _generate_for(world, registry, kind, text):
-    """Suggestions made for one overdue visit of ``kind`` from one post, read under ``registry``."""
+def _generate_for(world, registry, kind, room_posts):
+    """The counts for one overdue visit of ``kind`` in a linked room, generated under ``registry``."""
     db, actor, pid = world
     every = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], _nursing()])
     with homecare_store.transaction(db):
         visits.create_tx(db, every, {"patient_id": pid, "visit_date": "2026-01-08", "kind": kind, "staff_id": actor},
                          actor=actor)
     _link(db, pid, actor)
+    return post_suggestions.generate(db, registry, upto_day="2026-01-10", room_posts=room_posts, actor=actor)
+
+
+def _made_from(world, registry, kind, text):
     posts = {"state": "ok", "posts": [{"id": 1, "date": "2026-01-08", "text": text}]}
-    result = post_suggestions.generate(db, registry, upto_day="2026-01-10", room_posts=lambda *a: posts, actor=actor)
-    assert result["examined"] == 1
+    result = _generate_for(world, registry, kind, lambda *a: posts)
+    assert result["overdue"] == result["examined"] == 1
     return result["made"]
+
+
+def _assert_not_a_target(world, registry, kind):
+    result = _generate_for(world, registry, kind, lambda *a: pytest.fail("the room was read"))
+    assert set(result.values()) == {0}, result
 
 
 @pytest.mark.parametrize("kind, text, made", [
@@ -283,20 +292,19 @@ def _generate_for(world, registry, kind, text):
 ])
 def test_a_post_reports_only_the_visits_of_the_occupation_it_names(world, kind, text, made):
     registry = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], _nursing()])
-    assert _generate_for(world, registry, kind, text) == made
+    assert _made_from(world, registry, kind, text) == made
 
 
 def test_an_occupation_without_words_gets_no_suggestion(world):
-    assert _generate_for(world, homecare_modules.Registry([_nursing(words=())]), "nursing.home_visit",
-                         "訪問看護を実施しました") == 0
+    _assert_not_a_target(world, homecare_modules.Registry([_nursing(words=())]), "nursing.home_visit")
 
 
 def test_a_core_visit_still_takes_any_post_when_no_module_declares_words(world):
-    assert _generate_for(world, homecare_modules.Registry([_nursing(words=())]), "core.other",
-                         "合成の訪問を実施しました") == 1
+    assert _made_from(world, homecare_modules.Registry([_nursing(words=())]), "core.other",
+                      "合成の訪問を実施しました") == 1
 
 
 def test_a_disabled_modules_visit_gets_no_suggestion(world):
     pharmacy = homecare_catalog.AVAILABLE["pharmacy"]
     registry = homecare_modules.Registry([_nursing()], bundled=[pharmacy, _nursing()])
-    assert _generate_for(world, registry, "pharmacy.home_visit", "薬剤師と訪問看護で実施しました") == 0
+    _assert_not_a_target(world, registry, "pharmacy.home_visit")

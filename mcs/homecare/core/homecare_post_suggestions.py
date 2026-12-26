@@ -35,10 +35,12 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
         active = homecare_links.current_rows(db)
         links = homecare_links.personal_channels(active, allowed=allowed)
         shared = {row["patient_id"] for row in active if row["kind"] == "facility_group"}
-        # A post reports a care visit; it says nothing about an errand booked for the same day.
+        # A post reports a care visit; it says nothing about an errand booked for the same day. A kind no post can
+        # report (empty words) is not a target either, so its room is never read or counted.
         overdue = [row for row in db.execute(
             f"SELECT * FROM {CARE_VISITS} WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,))
-            if patient_ids is None or row["patient_id"] in patient_ids]
+            if (patient_ids is None or row["patient_id"] in patient_ids)
+            and registry.report_words_for(row["kind"]) != ()]
         groups = sum(1 for visit in overdue if visit["patient_id"] in shared)
         no_room = sum(1 for visit in overdue if visit["patient_id"] not in links) - groups
         for visit in overdue:
