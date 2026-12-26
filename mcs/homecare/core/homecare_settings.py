@@ -94,6 +94,24 @@ CORE_SCHEMA = {
                        "訪問時刻や帰着期限を守って戻れない場合の対応を選んでください。手入力した休憩があれば優先します。",
         "admin_only": True, "implemented": True,
     },
+    "core.schedule.default_visit_minutes": {
+        "label": "訪問の所要時間の既定（分）", "type": "int", "default": None, "nullable": True,
+        "min": 1, "max": 600,
+        "description": "所要時間が未入力の訪問に使います。空き時間・予定の重なり・ルートに反映します。未設定なら60分が目安です。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.schedule.facility_fixed_minutes": {
+        "label": "施設の訪問の固定時間（分）", "type": "int", "default": None, "nullable": True,
+        "min": 1, "max": 600,
+        "description": "施設の訪問1回につき一度だけ足す時間です。「施設の1人あたりの時間」と両方を設定すると、所要時間が未入力の訪問に使います。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.schedule.facility_person_minutes": {
+        "label": "施設の1人あたりの時間（分）", "type": "int", "default": None, "nullable": True,
+        "min": 1, "max": 600,
+        "description": "施設の訪問で、所要時間が未入力の患者1人ごとに足す時間です。「施設の訪問の固定時間」と両方を設定すると使います。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.generation_horizon_days": {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,

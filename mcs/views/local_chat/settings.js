@@ -230,6 +230,7 @@ async function showOfficeSettings(savedKey = null) {
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
   const history = isAdmin ? null : {admin_required: true};
   const settings = data.settings;
+  hc.meta.visit_default = data.visit_default;
   let written = null;
   const reload = () => leaveEditors(form, () => showOfficeSettings(written));
   const actions = recordActions("事業所の設定", reload);

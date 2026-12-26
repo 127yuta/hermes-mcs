@@ -17,7 +17,6 @@ import homecare_visit_batches as batches
 import homecare_visits as visits
 from homecare_store import transaction
 
-VISIT_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 SPEED_KMH = 30.0            # 直線の距離からの移動の目安。道の時間ではない
 MIN_TRAVEL_MINUTES = 5
 
@@ -75,19 +74,19 @@ def _review_inputs(db, patient_ids, staff_id, day):
     for patient_id in patient_ids:
         for pid, point, revision in locations.patient_points(db, patient_id=patient_id, day=day, parking=day is not None):
             points[pid], revisions[str(pid)] = point, revision
-    return points, {"staff": staff["version"], "positions": revisions, "patients": {
+    return points, {"staff": staff["version"], "minutes": schedule.VisitRules(db).inputs(), "positions": revisions, "patients": {
         str(patient_id): version for patient_id, version in db.execute(
             f"SELECT patient_id,version FROM patients WHERE patient_id IN ({','.join('?' for _ in patient_ids)})",
             tuple(patient_ids))}}
 
 
-def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=VISIT_MINUTES,
+def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=None,
             legacy_addresses=False):
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
     if (not records.calendar_date(day) or not records.clock_time(depart_time) or not isinstance(kind, str)
-            or kind not in registry.visit_kinds or kind in registry.manual_destinations
-            or type(minutes) is not int or not 15 <= minutes <= 240):
+            or kind not in registry.visit_kinds or kind in registry.manual_destinations):
         raise ValueError("bad_request")
+    minutes, source = schedule.requested_minutes(db, minutes)
     if origin is not None and not locations.valid_coordinates(*origin):
         raise ValueError("bad_request")
     patient_ids = list(patient_ids)
@@ -137,7 +136,17 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
             "items": items, "unplaceable": unplaceable,
             "ordering_note": ("直線距離が近い順です。移動時間は道路状況を含まない目安です。" if origin is not None else
                               "患者を追加した順です。訪問間の移動時間は直線距離から見積もり、道路状況は含みません。"),
-            "visit_minutes": minutes, "versions": versions}
+            "visit_minutes": minutes, "minutes_source": source, "versions": versions}
+
+
+def _proposal_minutes(db, proposal):
+    """Earlier clients may send no minutes at all."""
+    if "visit_minutes" not in proposal:
+        return schedule.requested_minutes(db).value
+    try:
+        return schedule.check_minutes(proposal["visit_minutes"])
+    except ValueError:
+        raise records.InvalidFields(["visit_minutes"]) from None
 
 
 def _still_available(db, registry, proposal):
@@ -150,12 +159,14 @@ def _still_available(db, registry, proposal):
     patient_ids = [item["patient_id"] for item in proposal["items"]]
     if len(patient_ids) != len(set(patient_ids)):
         return False
-    minutes = proposal.get("visit_minutes", VISIT_MINUTES)
+    minutes = _proposal_minutes(db, proposal)
     if versions is not None:
         current_points, current = _review_inputs(db, patient_ids, staff_id, day)
         if (not isinstance(versions, dict) or versions.get("staff") != current["staff"]
                 or not isinstance(versions.get("patients"), dict)
                 or any(versions["patients"].get(str(pid)) != current["patients"].get(str(pid)) for pid in patient_ids)):
+            return False
+        if "minutes" in versions and versions["minutes"] != current["minutes"]:
             return False
         if "positions" in versions and (not isinstance(versions["positions"], dict) or any(
                 versions["positions"].get(str(pid)) != current["positions"].get(str(pid)) for pid in patient_ids)):
@@ -185,9 +196,7 @@ def confirm_tx(db, registry, proposal, *, actor, request_key=None):
             or any(not isinstance(row, dict) or type(row.get("patient_id")) is not int
                    or not records.clock_time(row.get("start_time")) for row in proposal["items"])):
         raise records.InvalidFields(["items"])
-    minutes = proposal.get("visit_minutes", VISIT_MINUTES)
-    if type(minutes) is not int or not 15 <= minutes <= 240:
-        raise records.InvalidFields(["visit_minutes"])
+    minutes = _proposal_minutes(db, proposal)
     operations = [{"op": "create", "values": {"patient_id": item["patient_id"], "staff_id": proposal["staff_id"],
                                               "kind": proposal["kind"], "visit_date": proposal["day"],
                                               "planned_minutes": minutes if "visit_minutes" in proposal else None,

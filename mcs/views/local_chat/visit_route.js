@@ -135,6 +135,7 @@ function routeStop(stop, choose, number) {
     const parts = [`訪問 ${travelLabel(stop.service_seconds)}${stop.estimated ? "（目安を含む）" : ""}`, "終了 " + stop.finish];
     if (stop.walk_seconds) parts.unshift("片道徒歩 " + travelLabel(stop.walk_seconds));
     if (stop.wait_seconds) parts.unshift("待機 " + travelLabel(stop.wait_seconds));
+    if (stop.minutes_review) parts.push("同じ患者の用件が複数（訪問時間を確認）");
     if (stop.buffer_seconds) parts.push("予備 " + travelLabel(stop.buffer_seconds));
     const travel = "移動 " + travelLabel(stop.travel_seconds);
     row.append(el("details", null, "route-journey",

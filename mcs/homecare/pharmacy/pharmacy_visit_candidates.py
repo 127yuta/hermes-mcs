@@ -41,7 +41,7 @@ def route_needs(db, patients):
     return needs
 
 
-def candidates(db, registry, prescription_id, *, days=7, minutes=60, expected_version=_UNREVIEWED):
+def candidates(db, registry, prescription_id, *, days=7, minutes=None, expected_version=_UNREVIEWED):
     """Date candidates for the next visit or delivery after a prescription arrived.
 
     Look from the day after issue through the first start, never in the past. Without a
@@ -84,6 +84,8 @@ def candidates(db, registry, prescription_id, *, days=7, minutes=60, expected_ve
     # Windows use whole minutes. The last minute cannot fit a visit before the latest closing time.
     if (now.second or now.microsecond) and now.time() < datetime.time(23, 59):
         now += datetime.timedelta(minutes=1)
+    if minutes is None:
+        minutes = schedule.separate_minutes(db, {"patient_id": patient_id}, first.isoformat()).value
     slots = schedule.free_slots(db, registry, first.isoformat(), minutes, kind="pharmacy.home_visit",
                                 staff_ids=team or None, horizon_days=horizon,
                                 not_before=now.strftime("%H:%M") if first == now.date() else None)

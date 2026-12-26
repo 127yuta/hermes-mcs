@@ -1782,6 +1782,7 @@
      "scopeAllowsPatient",
      "siteToday",
      "visitChip",
+     "visitDefault",
      "visitWhen"
     ],
     "patient_sheet.js": [
@@ -2270,7 +2271,8 @@
      "setScreen",
      "shiftDay",
      "siteDateTime",
-     "siteToday"
+     "siteToday",
+     "visitDefault"
     ]
    },
    "needs_at_load": {
@@ -2403,7 +2405,8 @@
      "pickList",
      "recordActions",
      "setScreen",
-     "siteToday"
+     "siteToday",
+     "visitDefault"
     ]
    },
    "needs_at_load": {
@@ -3238,7 +3241,8 @@
      "longDay",
      "pickList",
      "shiftDay",
-     "siteDateTime"
+     "siteDateTime",
+     "visitDefault"
     ]
    },
    "needs_at_load": {}
@@ -3735,6 +3739,7 @@
     "updateAccountMenu",
     "validBoardRow",
     "visitChip",
+    "visitDefault",
     "visitWarning",
     "visitWhen",
     "warningText",
@@ -6001,6 +6006,7 @@
      "scopeLabel",
      "setScreen",
      "siteToday",
+     "visitDefault",
      "visitWhen"
     ]
    },
