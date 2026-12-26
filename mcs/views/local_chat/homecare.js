@@ -171,8 +171,10 @@ function showNotice(text, tone = "warn", action = null) {
 const qualificationLabel = code => hc.meta.qualifications[code] || hc.meta.qualification_labels?.[code] || code;
 // Without the office's own minutes, 60 is only a guide. The server applies the same order.
 const visitDefault = () => hc.meta?.visit_default || {minutes: 60, source: "provisional"};
-// A kind of a module that is off now has no name here; its code is never shown.
-const kindLabel = kind => hc.meta.visit_kinds[kind] || (kind && "訪問");
+// The kinds of a module that is off now keep their names apart from those that can be chosen.
+const visitKindName = kind => hc.meta?.visit_kinds?.[kind] || hc.meta?.visit_kind_labels?.[kind];
+// A kind this version does not declare has no name; its code is never shown.
+const kindLabel = kind => visitKindName(kind) || (kind && "訪問");
 // These appointments share a destination or start from a previously agreed care plan.
 function plannedVisitKinds() {
   const manual = new Set(hc.meta.manual_destinations || []);
