@@ -748,8 +748,9 @@ function focusNoticeTitle(card, reveal) {
 // The target may have moved between lists, become a single notice, or left this scope altogether.
 function focusReturnedNotice(card, target) {
   card.querySelector(".hc-acked-notices")?.revealNotice(target);
-  const matches = [...card.querySelectorAll(".notice-row")].filter(line =>
-    line.noticeId === target.noticeId && line.patientId === target.patientId);
+  // A line under a count has no notice of its own: the count's label tells it apart.
+  const matches = [...card.querySelectorAll(".notice-row, .notice-tally")].filter(line =>
+    line.noticeId === target.noticeId && line.tally === target.tally && line.patientId === target.patientId);
   if (matches.length !== 1) {
     const note = el("p", "元のお知らせを今回の一覧で確認できませんでした。", "state-note", {role: "status", tabIndex: -1});
     card.querySelector(".notice-toolbar").after(note);
@@ -827,9 +828,15 @@ function noticeTallies(card, tallies) {
     const text = "recorded" in rows[0] ? `${label} ${rows.length}件中${rows.length - left.length}件` : `${label} ${people.length}人`;
     if (!people.length) return [el("p", text, "hc-quiet")];
     const list = el("ul", null, "hc-notice-list");
-    for (const row of people) list.append(el("li", null, "", el("button", ledgerIdentity(row.patient, row.patient_id), "text-button notice-patient", {
-      type: "button", onclick: () => list.isConnected && scopeAllowsPatient(row.patient_id) && openPatient(row.patient_id, {back: {screen: "today"}}),
-    })));
+    for (const row of people) {
+      const line = el("li", null, "notice-tally", el("button", ledgerIdentity(row.patient, row.patient_id), "text-button notice-patient", {
+        type: "button", onclick: () => list.isConnected && scopeAllowsPatient(row.patient_id) &&
+          openPatient(row.patient_id, {back: {screen: "today", tally: label}}),
+      }));
+      line.tally = label;
+      line.patientId = row.patient_id;
+      list.append(line);
+    }
     const group = el("details", null, "hc-details notice-group", {open: opened.has(label)}, el("summary", null, "", el("span", text)), list);
     group.ontoggle = () => {if (group.open) opened.add(label); else opened.delete(label);};
     return [group];
