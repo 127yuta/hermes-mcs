@@ -9,7 +9,7 @@ const DAY = "2026-06-16", KIND = "pharmacy.home_visit";
 const visit = (id, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id, staff_id: 1, staff_name: "合成 一",
   start_time: "1" + id + ":00", status: "planned", kind: KIND, visit_date: DAY, version: 3, created_at: 10, ...attrs});
 const progress = (phase, version = 2) => ({phase, version, departed_at: null, onsite_at: null});
-const work = (id, attrs = {}) => ({work_item_id: id, title: "合成の作業" + id, visit_id: 40 + id, patient_id: id, patient_name: "合成 患者" + id,
+const work = (id, attrs = {}) => ({work_item_id: id, kind: "audit", title: "合成の作業" + id, visit_id: 40 + id, patient_id: id, patient_name: "合成 患者" + id,
   visit_date: DAY, due_date: "2026-06-20", status: "open", priority: "normal", assignee_staff_id: 1, assignee_name: "合成 一",
   blocked_reason: null, ...attrs});
 const labels = row => row.querySelector(".today-board-name").querySelectorAll("button").map(node => node.textContent)[0];
@@ -85,14 +85,14 @@ async function checkBoardParts() {
     const tasks = part(page, "やること");
     assert.deepEqual({...h.reads("hc/pharmacy/work-items").find(params => params.through)}, {through: DAY, order: "due", offset: 0});
     const [late, open, stopped] = tasks.querySelectorAll(".today-board-row");
-    assert.match(content(late), /優先度 緊急[\s\S]*期限超過/);
+    assert.match(content(late), /優先度 緊急[\s\S]*期限超過[\s\S]*監査　期限/, "the kind is said whatever the title is");
     assert.match(content(open), /期限 なし　担当 未定/);
     assert.match(content(stopped), /中断[\s\S]*中断の理由　合成の中断/);
     assert.equal(tasks.querySelectorAll(".card-actions").length, 0, "a line of work only opens its record");
     const finished = page.querySelector(".today-board-finished");
     assert.equal(finished.querySelector("summary").textContent, "完了 2件");
     assert.ok(!finished.open, "what is finished starts folded");
-    assert.match(content(finished), /合成 患者4[\s\S]*合成の作業9/);
+    assert.match(content(finished), /合成 患者4[\s\S]*合成の作業9[\s\S]*監査　完了/);
   });
 }
 
@@ -126,18 +126,32 @@ async function checkBoardFilterAndReturn() {
     assert.deepEqual(shown().map(labels), order, "the same order comes back");
     assert.equal(document.activeElement, shown()[7].querySelector("button"), "and the line that was opened takes the focus");
     assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
-    // The return is used once.
+    assert.equal(document.activeElement.scrollOptions?.block, "center");
+    // A line was opened, but the reader comes to this screen another way: nothing takes the focus or scrolls.
+    shown()[7].querySelector("button").onclick();
     await h.open();
     assert.equal(document.activeElement, document.getElementById("patient-name"));
+    assert.ok(shown().every(row => !row.querySelector("button").scrollOptions));
+    const origin = () => h.moves.at(-1)[1].chartOrigin;
+    // The reader has scrolled while the lists were read: the page stays where it is.
+    shown()[7].querySelector("button").onclick();
+    const scrolling = h.run("showToday")({focusHeading: true, noticeTarget: origin()}), scroller = h.run("scroller")();
+    document.activeElement = document.getElementById("patient-name");
+    scroller.scrollTop = 240;
+    try {
+      await scrolling; await settle();
+      assert.equal(document.activeElement, document.getElementById("patient-name"));
+      assert.ok(shown().every(row => !row.querySelector("button").scrollOptions));
+    } finally {scroller.scrollTop = 0;}
     // The line has left the list: the heading is the nearest place that still exists.
     shown()[0].querySelector("button").onclick();
     h.answers["hc/pharmacy/work-items"] = workAnswer(rows.slice(1), {size: 6});
-    await h.open();
+    await h.open({noticeTarget: origin()});
     assert.equal(document.activeElement.textContent, "やること");
     // Focus the reader has already moved is left alone.
     shown()[0].querySelector("button").onclick();
     const field = document.createElement("input");
-    const reading = h.run("showToday")({focusHeading: true});
+    const reading = h.run("showToday")({focusHeading: true, noticeTarget: origin()});
     document.activeElement = field;
     await reading; await settle();
     assert.equal(document.activeElement, field);
@@ -287,11 +301,16 @@ async function checkTodayWalkthrough() {
       heads()[0].onclick(); await settle();
       assert.equal(run("state.project"), 1);
       assert.match(content(detail), /合成の本文1/);
+      run("scroller")().scrollTop = 320;
       await today();
+      assert.equal(run("scroller")().scrollTop, 0, "the patient's place is not carried to the list");
       assert.deepEqual([home.mode, home.scope, home.todayKind], ["today", "mine", "task"], "the range and the kind survive the trip");
       const params = h.reads("followups").at(-1);
       assert.deepEqual([params.kinds, params.scope], ["task", "mine"]);
+      assert.equal(home.page.querySelectorAll("select").find(node => node.id === "followup-filter").value, "task");
       assert.equal(document.activeElement, heads()[0], "the opened line takes the focus again");
+      assert.equal(heads()[0].scrollOptions?.block, "center", "and is scrolled back into view");
+      assert.equal(heads()[1].scrollOptions, undefined);
       heads()[1].onclick(); await settle();
       assert.equal(run("state.project"), 2);
       assert.match(content(detail), /合成の本文2/);

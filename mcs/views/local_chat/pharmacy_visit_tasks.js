@@ -589,8 +589,8 @@ function todayVisitWork(board) {
     if (row.due_date && row.due_date < through) chips.push(chip("期限超過", "warn"));
     if (row.status !== "open") chips.push(chip(VISIT_WORK_STATUSES[row.status], row.status === "blocked" ? "warn" : ""));
     return board.row({key: "work:" + row.work_item_id, label: row.title + "　" + visitIdentity(row), chips,
-      facts: "期限 " + (row.due_date ? longDay(row.due_date) : "なし") + "　担当 " + owner(row) + "　訪問 " + longDay(row.visit_date),
-      note: row.status === "blocked" ? "中断の理由　" + row.blocked_reason : "", open: () => openVisitTasks(row, null, board.back)});
+      facts: visitWorkKind(row.kind) + "　期限 " + (row.due_date ? longDay(row.due_date) : "なし") + "　担当 " + owner(row) + "　訪問 " + longDay(row.visit_date),
+      note: row.status === "blocked" ? "中断の理由　" + row.blocked_reason : "", open: back => openVisitTasks(row, null, back)});
   };
 
   async function readItems(through, focusFilter = false) {
@@ -647,7 +647,7 @@ function todayVisitWork(board) {
         const own = rows.filter(row => row.missing_start === (key === "starts"));
         const list = el("ol", null, "care-records", own.map(row => board.row({key: "rx:" + row.prescription_id,
           label: visitIdentity({patient_name: row.name, patient_id: row.patient_id}), facts: pharmacyRxLabel(row),
-          open: () => openPatient(row.patient_id, {back: board.back, tab: "edit", section: "prescriptions"})})));
+          open: back => openPatient(row.patient_id, {back, tab: "edit", section: "prescriptions"})})));
         parts[key].replaceChildren(...(own.length || data.truncated ? [el("h4", title + " " + own.length + "件"),
           ...(data.truncated ? [el("p", "処方の新しい順に" + data.items.length + "件だけを調べています。ほかにもあります。", "visit-caution")] : []),
           ...board.fold(list, key, own.length).filter(Boolean)] : []));
@@ -672,8 +672,8 @@ function todayVisitWork(board) {
       if (!Array.isArray(data?.items) || data.items.some(row => row.status !== "done" || !scopeAllowsPatient(row.patient_id)))
         throw new Error();
       return {more: data.more, rows: data.items.map(row => ({key: "work:" + row.work_item_id,
-        label: row.title + "　" + visitIdentity(row), facts: "完了 " + postTime(row.completed_at) + "　担当 " + owner(row),
-        open: () => openVisitTasks(row, null, board.back)}))};
+        label: row.title + "　" + visitIdentity(row), facts: visitWorkKind(row.kind) + "　完了 " + postTime(row.completed_at) + "　担当 " + owner(row),
+        open: back => openVisitTasks(row, null, back)}))};
     }};
 }
 // The board's two taps are the visit run's own records, sent with the versions the list showed.
