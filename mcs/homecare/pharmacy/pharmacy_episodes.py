@@ -17,7 +17,7 @@ import homecare_visits
 from homecare_records import (
     InvalidFields, calendar_date, get, optional_positive_id, require_actor, require_write_target, text_field, unknown_fields,
 )
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
@@ -93,6 +93,20 @@ def episode_of_visit(db, visit_id, *, patient_id=None):
     if row is not None and patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
     return None if row is None else dict(row)
+
+
+def visit_progress(db, visit_ids):
+    """Where each visit stands: None when a visit that can have an episode has none, no key when it cannot have one."""
+    if not visit_ids:
+        return {}
+    marks, params = in_values(visit_ids)
+    kinds = ",".join("?" * len(EPISODE_KINDS))
+    return {row["visit_id"]: {key: row[key] for key in ("phase", "departed_at", "onsite_at", "version")}
+            if row["phase"] is not None else None for row in db.execute(
+        "SELECT v.visit_id,e.phase,e.departed_at,e.onsite_at,e.version FROM visits v "
+        "LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
+        f"WHERE v.visit_id IN ({marks}) AND (e.episode_id IS NOT NULL OR v.kind IN ({kinds}))",
+        (*params, *EPISODE_KINDS))}
 
 
 def work_item(db, work_item_id):
@@ -233,6 +247,33 @@ def open_phase_work(db, episode_id, phase, *, actor):
         if db.execute("SELECT 1 FROM pharmacy_work_items WHERE episode_id=? AND kind=? AND status IN (?,?,?)",
                       (episode_id, kind, *UNFINISHED)).fetchone() is None:
             create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
+
+
+def settle_entry_work(db, visit_id, *, waiting, actor):
+    """Keep the visit's prescription entry in step with its receipts, inside the receipt's own transaction.
+
+    Nothing waiting completes the unfinished entry; a receipt that waits again after that opens a new one, because
+    done is final. Without an episode, or for a visit that no longer takes this work, there is nothing to keep.
+    """
+    if not db.in_transaction:
+        raise RuntimeError("work item write outside transaction")
+    kinds = ",".join("?" * len(EPISODE_KINDS))
+    row = db.execute("SELECT e.episode_id FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
+                     f"WHERE e.visit_id=? AND e.phase!='cancelled' AND v.status!='cancelled' AND v.kind IN ({kinds})",
+                     (visit_id, *EPISODE_KINDS)).fetchone()
+    if row is None:
+        return
+    entries = db.execute("SELECT work_item_id,status FROM pharmacy_work_items WHERE episode_id=? AND kind='entry' "
+                         "ORDER BY work_item_id", (row["episode_id"],)).fetchall()
+    if waiting:
+        if any(entry["status"] == "done" for entry in entries):
+            open_phase_work(db, row["episode_id"], "departed", actor=actor)
+        return
+    for entry in entries:
+        # A blocked entry keeps the reason someone wrote; it is resumed by hand first.
+        if homecare_states.allows(WORK_ITEM_TRANSITIONS, entry["status"], "done"):
+            _set_work_item_status(db, work_item(db, entry["work_item_id"]), "done", "受け取った処方箋を処方に結んだため",
+                                  actor=actor)
 
 
 def _finish_visit(db, registry, visit_id, *, actor, values=None):

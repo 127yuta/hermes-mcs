@@ -5,9 +5,11 @@ function visitRunButton(visit, reload, patient = null) {
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
   start.onclick = async () => {
     const previous = document.body.querySelector(".visit-run");
+    let outdated = false;
     if (previous) {
       await previous.closeRun();
       if (previous.isConnected || !start.isConnected) return;
+      outdated = previous.outdated;
     }
     const host = start.closest(".visit-wrap") || start.parentElement;
     const person = patient || ledgerPatient(visit.patient_id) || {};
@@ -32,7 +34,7 @@ function visitRunButton(visit, reload, patient = null) {
       // A confirmed early close detached the normal receipt. Read only after the write has settled.
       if (!pending && root.hidden) return readBack();
     };
-    const close = () => leaveEditors(root, () => {
+    const close = switching => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
       if (typeof audioRecheck === "function") audioRecheck();
@@ -45,8 +47,12 @@ function visitRunButton(visit, reload, patient = null) {
       }
       start.focus();
       if (row.version !== visit.version) return reload();
+      // Setting out or arriving changes the row's progress without a new version of the visit itself.
+      root.outdated = outdated || Boolean(flow?.progressed());
+      // Reading again now would remove the visit that is being opened. It reads the rows when it closes.
+      if (root.outdated && !switching) return reload(true);
     }, {current: () => root.isConnected}).catch(fail);
-    root.closeRun = close;
+    root.closeRun = () => close(true);
     const place = row.manual_destination ? "訪問先は個別に確認" :
       row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
     const details = el("details", null, "hc-details", el("summary", "訪問先・連絡先・注意事項"));
@@ -57,7 +63,7 @@ function visitRunButton(visit, reload, patient = null) {
     const head = el("header", null, "visit-run-head",
       el("strong", [row.patient_name, person.birth_date || row.birth_date, `患者ID ${row.patient_id}`].filter(Boolean).join(" ・ ")),
       state,
-      el("button", "閉じる", "text-button", {type: "button", onclick: close}));
+      el("button", "閉じる", "text-button", {type: "button", onclick: () => close(false)}));
     if (details.children.length > 1) head.append(details);
     const body = el("div", null, "visit-run-body");
     const foot = el("div", null, "visit-run-foot");
@@ -162,7 +168,7 @@ function visitRunButton(visit, reload, patient = null) {
             for (const other of stages) if (other.section !== section) other.section.remove();
             section.hidden = false;
             state.textContent = headingText + "実施済み";
-            section.replaceChildren(heading, flow.completed(run));
+            section.replaceChildren(heading, flow.completed(run), ...[visitRunNext(record, active)].filter(Boolean));
             status.textContent = "訪問を実施として記録しました。";
             foot.replaceChildren(status);
             heading.focus();
@@ -197,6 +203,40 @@ function visitRunButton(visit, reload, patient = null) {
     root.scrollIntoView({block: "nearest"});
   };
   return start;
+}
+
+// The same staff member's next visit of today, read again after the save. It leads to the row, never into that visit.
+function visitRunNext(done, current) {
+  const date = siteToday();
+  if (done.visit_date !== date || !done.staff_id) return null;
+  const box = el("div", null, "visit-run-options");
+  const load = async () => {
+    const inScope = careScopeGuard();
+    box.replaceChildren(el("p", "次の訪問を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await api("hc/schedule", scopeParams({date, view: "overview"}));
+      if (!current() || !box.isConnected) return;
+      const rows = scheduleDayRows(data?.visits, "visit", date);
+      if (!rows) throw new Error();
+      // The server lists the day by start time, with the untimed visits last.
+      const left = scopedRows(rows, "patient").filter(visit => visit.status === "planned" &&
+        visit.staff_id === done.staff_id && visit.visit_id !== done.visit_id);
+      const next = left.find(visit => visit.start_time && visit.start_time >= (done.start_time || "")) ||
+        left.find(visit => !visit.start_time) || left[0];
+      if (!next) {
+        box.replaceChildren(el("p", "表示中の範囲に、同じ担当の今日の訪問は残っていません。", "hc-quiet"));
+        return;
+      }
+      const label = [next.start_time || "時刻未定", visitIdentity(next)].join("　");
+      box.replaceChildren(el("h4", "次の訪問"), el("button", label, "button", {type: "button",
+        "aria-label": "次の訪問　" + label + "　訪問予定で開く",
+        onclick: () => setScreen("visits", {date, todayTarget: {source: "next", date, next: dayVisitRef(next), current: inScope}})}));
+    } catch (error) {
+      if (current() && box.isConnected) box.replaceChildren(readProblem("次の訪問を読み込めませんでした。", error, load));
+    }
+  };
+  load();
+  return box;
 }
 
 function visitRunCompletion(row, root, reload, flow, active, finished, setCompleting) {

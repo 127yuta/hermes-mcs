@@ -247,7 +247,7 @@ function routeFixes(plan, request) {
   if (!plan.blocked) return {urgent: null, rows: []};
   const urgent = plan.excluded.find(row => row.visit_id === plan.urgent_visit_id) || null;
   const rows = plan.excluded.filter(row => row !== urgent && (request.unassigned_ids.includes(row.visit_id) ||
-    (row.visit_id > 0 ? !["started", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
+    (row.visit_id > 0 ? !["started", "in_progress", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
   return {urgent, rows: urgent ? [urgent, ...rows] : rows};
 }
 
@@ -563,7 +563,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
     const departure = el("div", null, "map-tools", mapField("出発地", from), mapField("移動時間", mode));
     const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, departure,
       travel, timing.timing, el("label", null, "hc-field hc-check", flexible, el("span", "未連絡の予定は時刻を組み直す")),
-      el("p", "連絡済み・実施済み・開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
+      el("p", "連絡済み・実施済み・進行の記録がある予定、開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
       picker?.reminder, el("div", null, "map-buttons", make));
     const guard = guardForm(controls, "訪問ルートの案", dirty => {
       // Added activities are displayed as rows, not form fields.
