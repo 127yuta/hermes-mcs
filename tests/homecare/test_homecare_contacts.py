@@ -23,6 +23,7 @@ from homecare_contact_texts import ContactPurpose
 from homecare_modules import Module, Registry
 from homecare_records import InvalidFields
 from homecare_store import transaction
+from rx_testkit import historical
 
 REGISTRY = kit.REGISTRY
 NOW = datetime(2026, 12, 21, 10, 0, tzinfo=visits.SITE_TIME)
@@ -342,6 +343,30 @@ def test_a_notice_that_only_ran_out_of_days_or_was_switched_off_settles_nothing(
     assert _open(db) == [row["contact_id"]]
 
 
+def test_a_longer_grace_ends_no_matter_and_the_next_prescription_does(world):
+    db, actor, patient, _outside, family = world
+
+    def setting(key, value, version):
+        _write(db, actor, "settings.update", reason="合成の理由",
+               changes=[{"key": key, "value": value, "expected_version": version}])
+
+    def issue(day):
+        historical(db, {"patient_id": patient, "institution": "合成医院", "issued_on": day, "prescription_kind": "regular",
+                        "lines": [{"drug_name": "合成薬", "days": 14, "started_on": None}]}, actor=actor)
+
+    issue("2026-12-05")  # 見込み日は 2026-12-19
+    setting(pharmacy_notices.SWITCHES[pharmacy_notices.OVERDUE], True, 0)
+    row = _record(db, actor, patient, family, notice_key=OVERDUE)
+    setting(pharmacy_notices.GRACE, 5, 0)
+    assert OVERDUE not in {item["notice_id"] for item in notices.compute(db, REGISTRY, visits.site_today())}
+    assert _open(db) == [row["contact_id"]]
+    setting(pharmacy_notices.GRACE, 1, 1)
+    assert _open(db) == [row["contact_id"]]
+    setting(pharmacy_notices.GRACE, 5, 2)
+    issue("2026-12-20")
+    assert _open(db) == []
+
+
 # ---- 文面 ----
 
 def _text(db, actor, patient, kind, ident, purpose, **fields):
@@ -469,6 +494,26 @@ def test_sending_an_inquiry_records_the_contact_once_and_its_answer_closes_it(wo
     _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
            answer="合成の回答の訂正", answer_source="合成医", reason="誤記")
     assert db.execute("SELECT count(*) FROM contact_logs").fetchone()[0] == 3
+
+
+def test_withdrawing_an_inquiry_ends_its_matter_without_a_reply(world):
+    db, actor, patient, _outside, family = world
+    doctor = _office(db, actor, patient)
+    other = _record(db, actor, patient, family)
+    draft = _draft(db, actor, patient)
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+           contact={"recipient_kind": "organization", "recipient_id": doctor})
+    assert len(_open(db)) == 2
+    with pytest.raises(InvalidFields):
+        _write(db, actor, "pharmacy/inquiry.withdraw", id=draft["inquiry_id"], expected_version=2, reason="")
+    assert len(_open(db)) == 2
+    record = _write(db, actor, "pharmacy/inquiry.withdraw", id=draft["inquiry_id"], expected_version=2, reason="合成の理由")["record"]
+    assert record["status"] == "withdrawn" and _open(db) == [other["contact_id"]]
+    thread = next(item for item in _threads(db, patient) if item["rows"][0]["inquiry_id"])
+    assert (thread["open"], thread["settled"], [row["result"] for row in thread["rows"]]) == (False, True, ["waiting"])
+    kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind GLOB 'contact.*' ORDER BY event_id")]
+    assert kinds == ["contact.record", "contact.record", "contact.withdraw"]
+    assert homecare_history.kind_label("contact.withdraw") == "照会の取下げによる連絡の終了"
 
 
 def test_an_inquiry_without_a_recipient_is_sent_as_before_and_a_wrong_one_saves_neither(world):

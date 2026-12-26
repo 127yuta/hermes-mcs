@@ -1,4 +1,6 @@
 """システム設定の保存・検証・監査: スキーマはコード側の宣言、書込みは複数キーを1つの取引で版つきに。"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import math
 import time
@@ -9,6 +11,8 @@ from homecare_store import audit
 from mcs_util import strict_json
 
 DEFAULT_MAX_LENGTH = 500
+# ``earlier_values`` の間だけ、保存値の代わりに読む値（key -> value_json）。
+_EARLIER = ContextVar("homecare_settings_earlier", default=None)
 
 # 設定は各モジュールの宣言（``Module.settings``。core は下の CORE_SCHEMA）で、registry から引く。
 # 各 key の宣言: label(日本語名), description, type(bool/int/number/str/enum), default,
@@ -356,9 +360,40 @@ def stored_value(db, settings, key):
     declaration = settings.get(key)
     if declaration is None:
         return None
-    row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
+    earlier = _EARLIER.get() or {}
+    row = ({"value_json": earlier[key]} if key in earlier else
+           db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone())
     saved, invalid = _stored_state(row, declaration)
     return None if invalid else saved
+
+
+def changed_since(db, events):
+    """What the settings were right after each audit event of ``events``: ``{event_id: {key: value_json}}``, holding
+    only the keys whose value is another one now. The audit rows are never changed or deleted."""
+    if not events:
+        return {}
+    rows = [(row["event_id"], json.loads(row["before_json"]), json.loads(row["after_json"])) for row in db.execute(
+        "SELECT event_id,before_json,after_json FROM audit_events WHERE kind='settings.update' AND event_id>? "
+        "ORDER BY event_id DESC", (min(events),))]
+    out = {}
+    for event in events:
+        now, then = {}, {}
+        for event_id, before, after in rows:
+            if event_id > event:
+                now.setdefault(after["key"], json.dumps(after["value"]))
+                then[before["key"]] = json.dumps(before["value"])
+        out[event] = {key: value for key, value in then.items() if value != now[key]}
+    return out
+
+
+@contextmanager
+def earlier_values(values):
+    """Let ``value`` and ``stored_value`` answer with ``values`` (from ``changed_since``) instead of what is stored."""
+    token = _EARLIER.set(values)
+    try:
+        yield
+    finally:
+        _EARLIER.reset(token)
 
 
 def office_coordinates(db, registry):
