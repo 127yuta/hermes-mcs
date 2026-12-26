@@ -694,10 +694,15 @@ def test_a_weekly_limit_in_days_is_checked_by_declaration_alone(tmp_path):
             report = homecare_checks.run(db, rules, "2026-11-01", "2026-11-30", patient_ids=allowed)
             return [item for item in report["findings"] if item["rule"] == "nursing_weekly_days"]
 
-        for day, time_ in (("2026-11-23", "09:00"), ("2026-11-23", "15:00"), ("2026-11-24", "09:00"), ("2026-11-25", "23:30")):
+        for day, time_ in (("2026-11-23", "09:00"), ("2026-11-23", "15:00")):
             book(day, time_)
+        # Two visits end after midnight, the second in the next week: each counts only on the day it starts.
+        for day in ("2026-11-24", "2026-11-29"):
+            overnight = book(day, "23:30", status="done", actual_start_time="23:30", actual_end_time="00:30",
+                             actual_end_next_day=True)
+            assert overnight["actual_end_next_day"] == 1
         book("2026-11-26", "09:00", status="cancelled")
-        assert found() == []  # four visits on three days; one of them ends after midnight
+        assert found() == []  # four visits on three days
         book("2026-11-27", "09:00")
         finding, = found()
         assert finding["target_key"] == f"week:{pid}:2026-11-23" and len(finding["visits"]) == 5
