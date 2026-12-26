@@ -1,4 +1,6 @@
 """Prescription sources: folded spellings share one record, merges count as one, backfill changes nothing."""
+from unittest.mock import patch
+
 import pytest
 
 import homecare_catalog
@@ -83,6 +85,31 @@ def test_candidates_keep_an_existing_merge_target_at_the_end(db):
     assert [(pair["from"]["source_id"], pair["into"]["source_id"]) for pair in pairs] == [(third, target)]
     sources.merge(db, third, target, "表記を確認", expected_version=1, actor=actor)
     assert sources.candidates(db) == []
+
+    other = _rx(db, patient, actor, "合成病院分院別館")["source_id"]
+    alias = _rx(db, patient, actor, "法人合成病院分院別館")["source_id"]
+    sources.merge(db, alias, other, "表記を確認", expected_version=1, actor=actor)
+    assert sources.candidates(db) == []  # neither existing target can be merged into the other
+    restored = sources.unmerge(db, third, "別の病院と確認", expected_version=2, actor=actor)
+    assert sources.candidates(db) == [
+        {"from": restored, "into": sources.get(db, other)},
+        {"from": restored, "into": sources.get(db, target)},
+    ]
+
+
+def test_candidates_fold_each_name_once_and_keep_department_and_corporate_word_rules(db):
+    names = [("合成Ａ", "内科"), ("合成a", "外科"), ("一般社団法人合成Ａ", "内科"),
+             ("医療法人合成A", "外科"), ("法人", ""), ("株式会社", ""), ("有限会社", ""), ("　", "")]
+    db.executemany(
+        "INSERT INTO pharmacy_rx_sources(source_id,name,department,fold_key,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+        [(i, name, dept, sources.fold_of(name, dept)) for i, (name, dept) in enumerate(names, 1)])
+    with patch.object(sources, "search_fold", wraps=sources.search_fold) as fold:
+        pairs = sources.candidates(db)
+    # Different departments exclude 2/1, but not 4/3, which match only after stripping.
+    # 5 is still a substring of 4 and 3. Empty stripped names alone never match.
+    assert [(pair["from"]["source_id"], pair["into"]["source_id"]) for pair in pairs] == [
+        (5, 4), (5, 3), (4, 3), (4, 2), (4, 1), (3, 2), (3, 1)]
+    assert fold.call_count <= len(names) + len(sources.STRIP_WORDS)
 
 
 def test_merges_count_as_one_and_unmerge_restores(db):
