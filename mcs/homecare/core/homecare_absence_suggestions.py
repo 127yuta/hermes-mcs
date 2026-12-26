@@ -129,39 +129,48 @@ def _places(sentence):
     return left, reached
 
 
-def _leaves_a_facility(reports):
-    """Whether the sentences together say that a stay in a facility ended.
+def _left_a_facility(reports):
+    """``(ended, names)``: whether the sentences together say that a stay in a facility ended, and of which one.
+
+    ``names`` is None when the report names no facility the patient moved to. Otherwise only a stay under one of
+    ``names`` ended: the register may already hold the stay at the new facility and nothing else.
 
     An arrival, a change of rooms and a hospital or a home that was left are not the end of one. A move into a facility
     is one only when what was left can be nothing but a facility."""
     places = [_places(sentence) for sentence in reports]
     if None in places:
-        return False
+        return False, None
     left, reached = (sum(names, []) for names in zip(*places, strict=True))
     arrived = any(_FACILITY.search(name) or _EITHER.search(name) for name in reached)
     if (not all(_FACILITY.search(name) or not arrived and _EITHER.search(name) for name in left)
             or any(name.endswith(("居室", "部屋")) for name in reached)):
-        return False
+        return False, None
     if left or arrived:
-        return bool(left)
+        return bool(left), set(left) - set(reached) if arrived else None
     return any("退去" in sentence for sentence in reports) or bool(reached) and all(
-        name.endswith("自宅") for name in reached)
+        name.endswith("自宅") for name in reached), None
+
+
+def _plain(text):
+    """The text without its spaces and width differences, as the reports are compared."""
+    return re.sub(r"\s", "", unicodedata.normalize("NFKC", text))
 
 
 def _moved_out(post):
-    """``(reported, day)``: whether the post plainly reports the patient's move, and the full date written for it."""
+    """``(reported, day, names)``: whether the post plainly reports the patient's move, the full date written for it,
+    and the names ``_left_a_facility`` found."""
     text = unicodedata.normalize("NFKC", post.get("text") or "")
     reports = [re.sub(r"\s", "", sentence) for sentence in re.split(r"[。!\n]", text) if _MOVED.search(sentence)]
-    if (not reports or not _leaves_a_facility(reports) or _NOT_A_MOVE.search(text)
-            or not _written_near(text, post["date"])):
-        return False, None
+    ended, names = _left_a_facility(reports) if reports else (False, None)
+    if not ended or _NOT_A_MOVE.search(text) or not _written_near(text, post["date"]):
+        return False, None, None
     try:
         days = {date(*map(int, parts)).isoformat() for parts in _MOVED_ON.findall(text)}
     except ValueError:
-        return False, None
+        return False, None, None
     if not all(_is_near(day, post["date"]) for day in days):
-        return False, None
-    return True, days.pop() if len(days) == 1 else None
+        return False, None, None
+    return True, days.pop() if len(days) == 1 else None, names
 
 
 def _candidates(db, pid, post, upto_day):
@@ -188,11 +197,12 @@ def _candidates(db, pid, post, upto_day):
             if (event, True) in mentions and wanted:
                 yield suggestions.ABSENCE_PLANNED, {}, {"event": event, "event_day": mentions[event, True]}
                 break
-    moved, day = _moved_out(post)
+    moved, day, names = _moved_out(post)
     if moved:
-        stay = db.execute("SELECT residency_id,version FROM patient_residencies WHERE patient_id=? AND ended_on IS NULL "
-                          "AND started_on<?", (pid, day or posted)).fetchone()
-        if stay:
+        stay = db.execute("SELECT r.residency_id,r.version,f.name AS facility_name FROM patient_residencies r "
+                          "JOIN facilities f USING(facility_id) WHERE r.patient_id=? AND r.ended_on IS NULL "
+                          "AND r.started_on<?", (pid, day or posted)).fetchone()
+        if stay and (names is None or _plain(stay["facility_name"]) in names):
             yield suggestions.RESIDENCY_END, {"op": "residency.end", "body": {
                 "id": stay["residency_id"], "expected_version": stay["version"], **({"ended_on": day} if day else {})}}, {
                     "event": "residency_end", "event_day": day, "residency_id": stay["residency_id"]}

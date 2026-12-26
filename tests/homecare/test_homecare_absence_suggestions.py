@@ -34,6 +34,9 @@ class Room:
     def content_hash(self, project, message):
         return self.hashes.get(message) if project == ROOM else None
 
+    def content_hashes(self, posts):
+        return {post: self.hashes[post[1]] for post in posts if post[0] == ROOM and post[1] in self.hashes}
+
 
 def _event(quote, kind="admission", **axes):
     return {"kind": kind, "subject": "patient", "status": "current", "negated": False, "unverified": False,
@@ -63,8 +66,8 @@ def _generate(world, *posts, **room):
     return _write(world, "visit-suggestions.generate", source, upto_day=UPTO)["absences"], source
 
 
-def _items(db):
-    return homecare_api.read(db, "suggestions", {}, registry=REGISTRY, mcs_patients=list)["items"]
+def _items(db, room=None):
+    return homecare_api.read(db, "suggestions", {}, registry=REGISTRY, mcs_patients=list, care_events=room)["items"]
 
 
 def _accept(world, item, room, **body):
@@ -180,6 +183,17 @@ def test_an_adoption_stops_when_the_post_is_no_longer_the_one_read(world, change
     assert not _absences(db) and _items(db)[0]["status"] == "pending"
 
 
+def test_the_list_names_a_candidate_whose_post_was_edited(world):
+    db, _, _ = world
+    _, room = _generate(world, _post(7, _event("本人は2026年12月9日に入院しました。", event_day="2026-12-09")))
+    assert "post_changed" not in _items(db, room)[0]
+    room.hashes[7] = "f" * 64
+    assert _items(db, room)[0]["post_changed"] is True
+    room.hashes.clear()
+    assert "post_changed" not in _items(db, room)[0], "a post that cannot be read is not called edited"
+    assert "post_changed" not in _items(db)[0]
+
+
 def test_an_adoption_stops_when_the_room_came_to_be_shared_by_two_patients(world):
     db, actor, _ = world
     _, room = _generate(world, _post(7, _event("本人は2026年12月9日に入院しました。", event_day="2026-12-09")))
@@ -252,9 +266,9 @@ def test_a_rejected_candidate_is_not_offered_again(world):
     assert _generate(world, post)[0]["made"] == 0 and not _items(db)
 
 
-def _resident(world, started_on="2026-11-01"):
+def _resident(world, started_on="2026-11-01", name="合成ホーム"):
     db, actor, pid = world
-    home = homecare_facilities.create_facility(db, {"name": "合成ホーム", "kind_code": "group_home"}, actor=actor)
+    home = homecare_facilities.create_facility(db, {"name": name, "kind_code": "group_home"}, actor=actor)
     return _write(world, "residency.start", values={"patient_id": pid, "facility_id": home["facility_id"],
                                                      "started_on": started_on})["record"]
 
@@ -264,7 +278,7 @@ def _resident(world, started_on="2026-11-01"):
     ("お世話になっております。\nご本人様は12月9日に合成ホームを退去され、ご自宅へ転居されました。よろしくお願いします。", None),
     ("本人が退去しましたので、ご報告いたします。", None), ("合成ホームから合成苑へ転居されました。", None),
     ("ひより苑を退去しました。", None), ("サービス付き高齢者向け住宅を退去しました。", None), ("合成荘を退去しました。", None),
-    ("サービス付き高齢者向け住宅から施設へ転居されました。", None), ("合成荘を退去し、市営住宅へ転居されました。", None),
+    ("合成荘を退去し、市営住宅へ転居されました。", None),
     ("合成ホームを退去されました。合成苑へ転居されました。", None), ("合成苑へ転居されました。合成ホームを退去されました。", None)])
 def test_a_plain_report_of_a_move_offers_the_end_of_the_stay(world, text, day):
     db, _, _ = world
@@ -276,6 +290,18 @@ def test_a_plain_report_of_a_move_offers_the_end_of_the_stay(world, text, day):
     assert item["evidence"]["event_day"] == day
     _accept(world, item, room, overrides={"ended_on": "2026-12-09"})
     assert db.execute("SELECT ended_on FROM patient_residencies").fetchone()[0] == "2026-12-09"
+
+
+@pytest.mark.parametrize("name,text,made", [
+    ("合成ホーム", "合成ホームから合成苑へ転居されました。", 1), ("合成 ホーム", "合成ホームから施設へ転居されました。", 1),
+    ("合成苑", "合成ホームから合成苑へ転居されました。", 0), ("合成苑", "合成ホームを退去されました。合成苑へ転居されました。", 0),
+    ("合成苑", "合成ホームから施設へ転居されました。", 0), ("合成苑", "合成ホームから合成園へ転居し、合成苑へ転居されました。", 0),
+    # The report leaves open which of the two homes the recorded stay is in.
+    ("合成ホーム", "サービス付き高齢者向け住宅から施設へ転居されました。", 0), ("合成ホーム", "施設から合成苑へ転居されました。", 0)])
+def test_a_move_between_facilities_ends_only_the_stay_that_was_left(world, name, text, made):
+    db, _, _ = world
+    _resident(world, started_on="2026-12-09", name=name)
+    assert _generate(world, _post(5, text=text))[0]["made"] == made == len(_items(db))
 
 
 @pytest.mark.parametrize("text", [
@@ -418,6 +444,7 @@ def test_the_reader_keeps_to_the_scope_and_refuses_an_unrecorded_read(db, source
     snapshot = source.publish()
     reader, room = _read(db, snapshot, allowed={999})
     assert room == {"state": "missing", "posts": []} and reader.content_hash(ROOM, 2) is None
+    assert set(_read(db, snapshot)[0].content_hashes([(ROOM, 2), (ROOM, 3), (999, 2)])) == {(ROOM, 2)}
     assert _read(db, tmp_path / "no-snapshot.db")[1] == {"state": "missing", "posts": []}
     with pytest.raises(AccessLogError):
         _read(db, snapshot, record_access=lambda project: False)
