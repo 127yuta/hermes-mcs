@@ -2,7 +2,9 @@
 
 体験版は Cloudflare Workers Static Assets で公開します。配るのは静的ファイルだけです。動的なWorker、データベース、追加のログや分析は使いません。
 
-公開先のWorker名とURLは [site.json](site.json)、配信の設定は [wrangler.jsonc](wrangler.jsonc) にあります。[deploy.py](deploy.py) は、決めた設定以外が1つでもあれば公開を止めます。
+公開先のWorker名とURLは [site.json](site.json)、配信の設定は [cloudflare.config.ts](cloudflare.config.ts) にあります。[deploy.py](deploy.py) は、決めた設定以外が1つでもあれば公開を止めます。
+
+配備には [Cloudflare CLI（cf）](https://developers.cloudflare.com/cf/) を使います。[package-lock.json](package-lock.json) で版を固定しています。初回は配布用のディレクトリを `cf deploy` に渡します。更新では `cf workers versions create` で版を追加し、公開中の版に変更がないことを確かめてから `cf workers deployments create` で配信を切り替えます。
 
 ## v1.5.2の初回
 
@@ -59,13 +61,13 @@ gh variable set CAREBOARD_PUBLIC --body on --repo $R
 
 戻しても、利用者の端末に残った合成データと地図は消しません。内容が同じファイルは、そのまま再利用されます。
 
-GitHubが使えないときは、手元の `wrangler` のログインを使って戻せます。GitHub API を参照しないよう、Cloudflare の配備履歴から戻す版の ID を確認して `--version` で明示します。このときは保留が記録されないので、復旧後に `frozen` にしてください。
+GitHubが使えないときは、対象のアカウントにログイン済みの `cf` で戻せます。GitHub API を参照しないよう、Cloudflare の配備履歴から戻す版の ID を確認して `--version` で明示します。このときは保留が記録されないので、復旧後に `frozen` にしてください。
 
 ```bash
 demo=scripts/development/careboard_demo
 (cd "$demo" && npm ci --ignore-scripts --no-audit --no-fund)
 (cd "$demo/cloudflare" && npm ci --ignore-scripts --no-audit --no-fund)
-(cd "$demo/cloudflare" && npx --no-install wrangler deployments list)
+(cd "$demo/cloudflare" && node node_modules/cf/bin/cf workers deployments list --worker machisoi-demo --per-page 100)
 GH_REPO=127yuta/hermes-mcs python3 -IB "$demo/cloudflare/deploy.py" rollback \
   --version "<戻す版のUUID>" --evidence "$(mktemp -d)/rollback.json"
 ```

@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +18,7 @@ sys.path.insert(0, str(ROOT / "mcs"))
 import _mcs_path  # noqa: E402,F401 — shared flat import roots in the trusted checkout
 from adapters.sdc.release_auto_contract import parse_document  # noqa: E402
 from mcs_util import strict_json as load  # noqa: E402
-import owned_process  # noqa: E402
+from scripts.development.careboard_demo.cloudflare import cf_cli  # noqa: E402
 sys.path.insert(0, str(ROOT / "ci"))
 try:
     from published_release import Unverified, site_release, site_version
@@ -292,13 +291,8 @@ def prepare(work, publisher, generator):
 
 
 def config():
-    expected = {
-        "name": WORKER, "compatibility_date": "2026-12-07", "workers_dev": True, "preview_urls": False,
-        "observability": {"enabled": False}, "send_metrics": False,
-        "assets": {"directory": "./site", "html_handling": "auto-trailing-slash", "not_found_handling": "404-page"},
-    }
-    raw = (HERE / "wrangler.jsonc").read_bytes()
-    require(encode(load(raw)) == encode(expected), "unexpected manual Worker configuration")
+    raw = (HERE / cf_cli.CONFIG).read_bytes()
+    require(raw == cf_cli.config(WORKER, "404-page"), "unexpected manual Worker configuration")
     return raw
 
 
@@ -330,7 +324,7 @@ def subdomain(path):
 
 
 def only_version_missing(reply):
-    """Wrangler records only the first error code. Require the single error in the original response."""
+    """Require the single error and Retry-After semantics of the original HTTP response."""
     if not (isinstance(reply, dict) and reply.keys() <= {"success", "errors", "result", "messages"}
             and reply.get("success") is False and reply.get("result") is None and reply.get("messages", []) == []):
         return False
@@ -360,44 +354,12 @@ def uploaded_version(script, version_id):
     raise Refused("new Worker version unavailable")
 
 
-def wrangler_record(log, kind):
-    entries = [load(line) for line in log.read_bytes().splitlines() if line.strip()]
-    require(all(isinstance(entry, dict) for entry in entries), "invalid Wrangler output")
-    if entries and entries[0].get("type") == "wrangler-session":
-        entries = entries[1:]
-    require(len(entries) == 1, "missing or ambiguous Wrangler result")
-    entry = entries[0]
-    require(entry.get("type") == kind and type(entry.get("version")) is int and entry["version"] == 1
-            and entry.get("worker_name") == WORKER and "preview_url" not in entry and "preview_alias_url" not in entry,
-            "unconfirmed manual Worker target")
-    return entry
-
-
-def wrangler(stage, *args):
-    """Reuse the locked CLI only. Never use the demo's config, source tree, log directory or environment."""
-    cli = (ROOT / DEMO).parent
-    package = cli / "node_modules/wrangler"
-    pinned = load((cli / "package-lock.json").read_bytes())["packages"]["node_modules/wrangler"]["version"]
-    require(load((package / "package.json").read_bytes())["version"] == pinned, "wrong Wrangler version")
-    with tempfile.TemporaryDirectory(dir=stage.parent) as private:
-        log = Path(private, "wrangler.ndjson")
-        env = {key: os.environ[key] for key in ("PATH", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")}
-        env.update(HOME=private, WRANGLER_OUTPUT_FILE_PATH=str(log), WRANGLER_SEND_METRICS="false",
-                   WRANGLER_LOG_PATH=str(Path(private, "logs")), WRANGLER_HIDE_BANNER="true")
-        command = ["node", str(package / "bin/wrangler.js"), *args, "--config", str(stage / "wrangler.jsonc")]
-        result = owned_process.run_owned(command, 300, env, stdin=subprocess.DEVNULL, cwd=stage)
-        result.check_returncode()
-        if "--json" in args:
-            return load(result.stdout)
-        if args[:2] == ("versions", "upload"):
-            entry = wrangler_record(log, "version-upload")
-            version_id = entry.get("version_id")
-            require(entry.get("worker_name_overridden") is False and isinstance(version_id, str)
-                    and UUID.fullmatch(version_id), "unconfirmed version upload")
-            return version_id
-        if args[:2] == ("versions", "deploy"):
-            # The CLI serializes its traffic Map as {}. Confirm 100% through live() after the switch.
-            wrangler_record(log, "version-deploy")
+def cf(stage, action, *args):
+    """Pin this job to the manual. Cloudflare writes use only the shared CLI."""
+    require((stage / cf_cli.CONFIG).read_bytes() == config(), "different manual configuration")
+    reply = cf_cli.run(stage, action, *args)
+    require(reply.code == 0, "unconfirmed Cloudflare CLI result")
+    return reply.data
 
 
 def check_worker_version(details, version_id, expected):
@@ -406,11 +368,11 @@ def check_worker_version(details, version_id, expected):
 
 
 def live(stage, expected):
-    versions = wrangler(stage, "deployments", "status", "--json")["versions"]
+    versions = cf(stage, "status")["versions"]
     require(len(versions) == 1 and versions[0]["percentage"] == 100, "missing or split deployment")
     active = versions[0]["version_id"]
     require(UUID.fullmatch(active), "invalid Worker version")
-    check_worker_version(wrangler(stage, "versions", "view", active, "--json"), active, expected)
+    check_worker_version(cf(stage, "version", active), active, expected)
     return active
 
 
@@ -424,7 +386,7 @@ def deploy(stage, plan, digest):
     require(re.fullmatch("[0-9a-f]{32}", account), "missing manual account")
     workers = f"/client/v4/accounts/{account}/workers"
     script = f"{workers}/scripts/{WORKER}"
-    settings = stage / "wrangler.jsonc"
+    settings = stage / cf_cli.CONFIG
     with settings.open("xb") as output:
         output.write(config())
 
@@ -443,12 +405,12 @@ def deploy(stage, plan, digest):
 
     before = recheck()
     print(f"Previous manual version {before}", flush=True)
-    uploaded = wrangler(stage, "versions", "upload", "--tag", marker(candidate), "--message", release["tag"])
+    uploaded = cf(stage, "upload", marker(candidate), release["tag"])
     require(uploaded != before, "upload did not produce a new version")
     check_worker_version(uploaded_version(script, uploaded), uploaded, candidate)
     require(recheck() == before, "deployment changed during upload")
     print(f"Switching to manual version {uploaded}", flush=True)
-    wrangler(stage, "versions", "deploy", f"{uploaded}@100", "-y", "--message", release["tag"])
+    cf(stage, "switch", uploaded)
     require(live(stage, candidate) == uploaded, "switch not confirmed")
     # Propagation can take time. Repeat only the public read, never the write.
     for delay in (0, 5, 15, 30, 60):

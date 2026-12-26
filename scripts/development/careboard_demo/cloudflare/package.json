@@ -1,7 +1,9 @@
 {
   "name": "careboard-cloudflare",
   "private": true,
+  "engines": {"node": ">=22.19.0"},
   "devDependencies": {
-    "wrangler": "4.172.1"
+    "cf": "1.4.0",
+    "miniflare": "5.20261217.1"
   }
 }

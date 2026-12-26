@@ -136,16 +136,16 @@ def sites(tools, archive: Path, receipt, root: Path):
     require(run["schema"] == 1 and run["level"] == "pages" and run["variant"] == "stable"
             and run["failure"] is None and run["tag"] == release["tag"] == TAG
             and run["commit"] == run["generator_commit"] == release["commit"]
-            and all(checks[key]["exit"] == 0 for key in ("acceptance", "smoke", "http_wrangler")),
+            and all(checks[key]["exit"] == 0 for key in ("acceptance", "smoke", "http_cf")),
             "incomplete demo checks")
     for worker, directory, config in (
-        (demo.LAUNCH_WORKER, "site-stable", (demo.HERE / "wrangler.jsonc").read_bytes()),
+        (demo.LAUNCH_WORKER, "site-stable", (demo.HERE / demo.cf_cli.CONFIG).read_bytes()),
         (manual.WORKER, "manual-site", manual.config()),
     ):
         folder = root / worker
         folder.mkdir()
         (root / directory).rename(folder / "site")
-        (folder / "wrangler.jsonc").write_bytes(config)
+        (folder / demo.cf_cli.CONFIG).write_bytes(config)
     return inspect_sites(tools, root, receipt, run["digest"])
 
 
@@ -157,9 +157,9 @@ def inspect_sites(tools, root, receipt, digest):
     target = demo.settings()
     require(target == {"worker": demo.LAUNCH_WORKER, "url": f"https://{demo.LAUNCH_WORKER}.{manual.SUBDOMAIN}.workers.dev/"},
             "wrong demo destination")
-    for worker, config in ((demo.LAUNCH_WORKER, (demo.HERE / "wrangler.jsonc").read_bytes()),
+    for worker, config in ((demo.LAUNCH_WORKER, (demo.HERE / demo.cf_cli.CONFIG).read_bytes()),
                            (manual.WORKER, manual.config())):
-        path = root / worker / "wrangler.jsonc"
+        path = root / worker / demo.cf_cli.CONFIG
         require(not path.is_symlink() and path.read_bytes() == config, "Worker settings changed")
     site = root / demo.LAUNCH_WORKER / "site"
     candidate = demo._verified(site, digest, tools)

@@ -127,12 +127,12 @@ node "$demo/smoke.mjs" "$temporary/site"
 | `smoke.mjs --base-path /hermes-mcs/` | サイトの途中の階層に置いたときの動作を確かめる |
 | `smoke.mjs --url URL` | 公開中のページを操作する |
 
-`wrangler dev` での確認には、版を固定したツールを入れます。Cloudflareへのログインは不要です。
+Cloudflare での配信を手元で確かめるには、Node.js 22.19.0 以降を使い、次の手順で版を固定したツールを入れます。`--server cf` は [Cloudflare CLI](https://developers.cloudflare.com/cf/) の `cf deploy --dry-run` で作ったファイルを、ローカルの Miniflare で配信します。ログインは不要で、公開先も変わりません。
 
 ```bash
 (cd "$demo/cloudflare" && npm ci --ignore-scripts --no-audit --no-fund)
-node "$demo/http_check.mjs" --server wrangler --site "$temporary/site"
-node "$demo/smoke.mjs" "$temporary/site" --server wrangler
+node "$demo/http_check.mjs" --server cf --site "$temporary/site"
+node "$demo/smoke.mjs" "$temporary/site" --server cf
 ```
 
 配布用の圧縮処理はCIでPython 3.14.11とzlib 1.3.1に固定しています。手元で再現性を比較するときは、`--timings` の `compression` に記録された版をそろえてください。

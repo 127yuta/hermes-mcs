@@ -249,6 +249,6 @@ def generator_inputs(repo: Path, commit: str) -> str:
         attributes, path = entry.split("\t", 1)
         mode, _, blob = attributes.split()
         name = path.removeprefix(demo)
-        if name == "cloudflare/wrangler.jsonc" or not any(fnmatchcase(name, skip) for skip in _NOT_INPUTS):
+        if name == "cloudflare/cloudflare.config.ts" or not any(fnmatchcase(name, skip) for skip in _NOT_INPUTS):
             rows.append((mode, blob, path))
     return digest(canonical(rows))

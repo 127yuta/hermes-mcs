@@ -79,7 +79,7 @@ python3 -IB scripts/development/manual_site/freeze.py \
 
 v1.5.2の初回は正式なGitHub Releaseを公開してから[体験版とマニュアルの初回公開](../../../docs/development/RELEASE_SITES.md)に進みます。公開に使うのは、2サイトのファイルを一緒に検査してまとめた配布物です。以下の自動更新とは起動条件が異なります。
 
-[マニュアルのワークフロー](../../../.github/workflows/machisoi-manual.yml)は既存のサイトを更新します。自動更新は承認後に有効にします。`MACHISOI_MANUAL_PUBLIC` が `on` でなければ、ビルドと配備のどちらも始まりません。
+[マニュアルのワークフロー](../../../.github/workflows/machisoi-manual.yml)は既存のサイトを更新します。配備には体験版と同じ [Cloudflare CLI（cf）](../careboard_demo/cloudflare/package.json) を使います。配信の設定は [cloudflare.config.ts](cloudflare.config.ts) にあります。自動更新は承認後に有効にします。`MACHISOI_MANUAL_PUBLIC` が `on` でなければ、ビルドと配備のどちらも始まりません。
 
 - 同じリポジトリの `main` で [release-publish](../../../.github/workflows/release-publish.yml) が成功すると、今回の試行で `verify-register` が成功したことと、期限内の `publication-record` を確かめます。タグの作成や下書きだけでは動きません。
 - アプリと同じ版の順で安定版タグの上位10件を調べます。公開中の最新の正式版と、登録記録、変更できないリリース、タグ、コミットの対応を照合します。より新しい版の根拠がそろわないときは、古い版へ戻しません。

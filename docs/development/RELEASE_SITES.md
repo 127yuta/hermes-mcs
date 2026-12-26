@@ -40,7 +40,7 @@ done
 
 ## 2. 配布物を照合し、手元で配備を予行する
 
-Python 3.14、Node.js 22、npm、Chromeを使います。以下の `CI_RUN_ID`、`INSTALL_RUN_ID`、`BUILD_RUN_ID` には、手順1で確認した実行番号を設定してください。`private` は作業ツリーの外に作り、作業が終わるまで保存します。
+Python 3.14、Node.js 22.19.0 以降、npm、Chromeを使います。下の `npm ci` で、版を固定した [Cloudflare CLI（cf）](https://developers.cloudflare.com/cf/) も入ります。以下の `CI_RUN_ID`、`INSTALL_RUN_ID`、`BUILD_RUN_ID` には、手順1で確認した実行番号を設定してください。`private` は作業ツリーの外に作り、作業が終わるまで保存します。
 
 ```sh
 demo=scripts/development/careboard_demo
@@ -52,11 +52,11 @@ python3 -IB "$tool" prepare --work "$private/sites" --commit "$commit" \
   --ci "${CI_RUN_ID:?}" --install "${INSTALL_RUN_ID:?}" --build "${BUILD_RUN_ID:?}"
 ```
 
-[照合処理](../../scripts/development/release_site_bundle.py)が公開済みの版、タグ、コミット、3つの実行、ZIPのサイズとSHA-256、配布するファイルを確認します。`prepare` は両サイトをWranglerで予行するだけです。`prepared` が出たら `plan.json` の対象版とコミットを確認します。手元で生成したサイトを公開用のZIPと入れ替えないでください。
+[照合処理](../../scripts/development/release_site_bundle.py)が公開済みの版、タグ、コミット、3つの実行、ZIPのサイズとSHA-256、配布するファイルを確認します。`prepare` は `cf deploy ./site --no-provision --dry-run` で両サイトの配備を予行します。公開先は変わりません。`prepared` が出たら `plan.json` の対象版とコミットを確認します。手元で生成したサイトを公開用のZIPと入れ替えないでください。
 
 ## 3. 両サイトを配備して確かめる
 
-配備の承認があること、`CAREBOARD_PUBLIC=on` で公開が保留されていないこと、Wranglerが対象のアカウントで認証済みであることを確認します。認証情報はコマンドや記録に書きません。ここからは公開先が変わります。
+配備の承認があること、`CAREBOARD_PUBLIC=on` で公開が保留されていないこと、`cf` で対象のアカウントにログイン済みであることを確認します。認証情報はコマンドや記録に書きません。ここからは公開先が変わります。
 
 ```sh
 python3 -IB "$tool" publish --work "$private/sites"

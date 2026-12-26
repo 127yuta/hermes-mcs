@@ -203,7 +203,7 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install the pinned wrangler
+      - name: Install the pinned Cloudflare CLI
         working-directory: scripts/development/careboard_demo/cloudflare
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install the browser driver

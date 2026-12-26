@@ -36,16 +36,17 @@ def _record(work, event, worker=None, version=None):
 def _label(worker, release, candidate):
     tag = ("cb-" + candidate["digest"][:16] if worker == demo.LAUNCH_WORKER
            else manual.marker(manual.identity(release)))
-    return ("--tag", tag, "--message", f"{release['tag']} {release['commit'][:12]}")
+    return (tag, f"{release['tag']} {release['commit'][:12]}")
 
 
 def _check_account(tools, root):
-    """Bind the selected Wrangler account to the known live site. Only ever read that Worker."""
+    """Bind the selected Cloudflare CLI account to the known live site. Only ever read that Worker."""
     old = root / LEGACY
     old.mkdir(exist_ok=True)
-    config = load((demo.HERE / "wrangler.jsonc").read_bytes())
-    config["name"] = LEGACY
-    (old / "wrangler.jsonc").write_text(manual.encode(config), encoding="utf-8")
+    (old / demo.cf_cli.CONFIG).write_bytes(demo.cf_cli.config(LEGACY))
+    domain = (demo._query(tools, old, "worker").data or {}).get("subdomain") or {}
+    require(domain.get("enabled") is True and domain.get("url") == _url(LEGACY).rstrip("/"),
+            "unconfirmed workers.dev subdomain")
     live = demo.live_version(tools, old)
     public = demo.read_public(_url(LEGACY), tools)
     require(live and public and public["tag"] == "v1.5.1"
@@ -72,10 +73,9 @@ def _active(tools, root, worker, plan):
     active = demo.live_version(tools, folder, initial=True)
     if active is None:
         return None
-    details = demo._query(tools, folder, "versions", "view", active)
     label = _label(worker, plan["verified"]["release"], plan["sites"]["candidate"])
-    require(details.code == 0 and details.data["id"] == active
-            and details.data["annotations"]["workers/tag"] == label[1], "existing Worker is a different version")
+    require(demo.confirms_worker(tools, folder, _url(worker), active, label),
+            "existing Worker is a different version or destination")
     return active
 
 
@@ -144,8 +144,8 @@ def deliver(tools, root, work, plan, *, publish):
 def _rehearse(tools, root, plan):
     for worker in WORKERS:
         label = _label(worker, plan["verified"]["release"], plan["sites"]["candidate"])
-        reply = tools.wrangler(root / worker, "deploy", "--dry-run", *label, dry_run=True)
-        require(reply.code == 0, "Wrangler could not stage the site")
+        reply = tools.cf(root / worker, "deploy", *label, dry_run=True)
+        require(reply.code == 0, "Cloudflare CLI could not stage the site")
 
 
 def run(args, tools):

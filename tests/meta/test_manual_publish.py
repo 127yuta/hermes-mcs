@@ -36,12 +36,6 @@ SCRIPT = WORKERS + "/scripts/machisoi-manual"
 DOMAIN = {"enabled": True, "previews_enabled": False}
 WORKER = {"success": True, "errors": [], "result": DOMAIN}
 MISSING = {"success": False, "result": None, "messages": [], "errors": [{"code": 100146, "message": "synthetic"}]}
-# The pinned CLI omits both preview keys when no URL was issued. Its traffic Map becomes an empty JSON object.
-SESSION = {"type": "wrangler-session", "version": 1, "wrangler_version": "4.172.1"}
-UPLOAD = {"type": "version-upload", "version": 1, "worker_name": "machisoi-manual",
-          "worker_name_overridden": False, "version_id": AFTER, "worker_tag": None}
-DEPLOY = {"type": "version-deploy", "version": 1, "worker_name": "machisoi-manual", "worker_tag": None,
-          "deployment_id": "40000000-0000-4000-8000-000000000004", "version_traffic": {}}
 ENV = {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_run",
        "GITHUB_WORKFLOW_REF": "example/manual/.github/workflows/machisoi-manual.yml@refs/heads/main",
        "GITHUB_REPOSITORY": "example/manual", "GITHUB_REPOSITORY_OWNER_ID": "15", "GITHUB_REPOSITORY_ID": "23",
@@ -123,7 +117,7 @@ class ManualTest(unittest.TestCase):
         self.enterContext(patch.object(subprocess, "Popen", side_effect=AssertionError("real process")))
         self.enterContext(patch.object(manual.time, "sleep", side_effect=AssertionError("real wait")))
         self.get = self.enterContext(patch.object(manual, "get", side_effect=self.fetch))
-        self.cli = self.enterContext(patch.object(manual, "wrangler", side_effect=self.wrangler))
+        self.cli = self.enterContext(patch.object(manual, "cf", side_effect=self.cf))
         policy = self.work / "deployment/release-publisher/policy.json"
         policy.parent.mkdir(parents=True)
         policy.write_text('{"repository_id":23,"repository_owner_id":15}')
@@ -224,21 +218,21 @@ class ManualTest(unittest.TestCase):
         return response(200, {"success": True, "errors": [],
                               "result": {"id": AFTER, "annotations": {"workers/tag": self.upload_label}}})
 
-    def wrangler(self, stage, *args):
+    def cf(self, stage, *args):
         self.assertEqual(stage, self.stage)
-        self.assertEqual((stage / "wrangler.jsonc").read_bytes(), manual.config())
-        if args == ("deployments", "status", "--json"):
+        self.assertEqual((stage / manual.cf_cli.CONFIG).read_bytes(), manual.config())
+        if args == ("status",):
             return {"versions": [{"percentage": self.share, "version_id": self.active}]}
-        if args == ("versions", "view", self.active, "--json"):
+        if args == ("version", self.active):
             self.events.append("live")
             return {"id": self.active, "annotations": {"workers/tag": self.label}}
-        self.events.append(args[1])
+        self.events.append(args[0])
         self.writes.append(args)
-        if args[:2] == ("versions", "upload"):
-            self.assertEqual(args[2:], ("--tag", AFTER_TAG, "--message", TAG))
+        if args[0] == "upload":
+            self.assertEqual(args[1:], (AFTER_TAG, TAG))
             self.after_upload()
             return self.uploaded
-        self.assertEqual(args, ("versions", "deploy", f"{AFTER}@100", "-y", "--message", TAG))
+        self.assertEqual(args, ("switch", AFTER))
         self.current, self.active, self.label = CANDIDATE, AFTER, AFTER_TAG
 
     def step(self, name):
@@ -281,9 +275,9 @@ class ManualTest(unittest.TestCase):
         self.step("deploy")
         self.assertEqual(self.active, AFTER)
         self.assertEqual(self.step("prepare"), {})
-        self.assertEqual([args[:2] for args in self.writes], [("versions", "upload"), ("versions", "deploy")])
+        self.assertEqual([args[0] for args in self.writes], ["upload", "switch"])
         self.assertEqual(self.events, ["account", "live", "worker", "upload", "new",
-                                       "account", "live", "worker", "deploy", "live"])
+                                       "account", "live", "worker", "switch", "live"])
         self.assertNotIn("releases/latest", self.requests)
 
     def test_manual_retry_uses_the_same_run_and_its_latest_successful_attempt(self):
@@ -447,10 +441,10 @@ class ManualTest(unittest.TestCase):
                              ("current", CANDIDATE), ("current", manual.Refused("missing"))):
             with self.subTest(field=field), patch.object(self, field, value), self.assertRaises(manual.Refused):
                 self.step("deploy")
-            (self.stage / "wrangler.jsonc").unlink()
+            (self.stage / manual.cf_cli.CONFIG).unlink()
         with patch.dict(self.upstream, run_attempt=3), self.assertRaises(manual.Refused):
             self.step("deploy")
-        (self.stage / "wrangler.jsonc").unlink()
+        (self.stage / manual.cf_cli.CONFIG).unlink()
         (self.site / "index.html").write_text("changed")
         with self.assertRaisesRegex(manual.Refused, "changed candidate"):
             self.step("deploy")
@@ -475,9 +469,9 @@ class ManualTest(unittest.TestCase):
                     self.after_upload = lambda: setattr(self, "worker", reply)
                     with self.assertRaises((manual.Refused, OSError)):
                         self.step("deploy")
-                    self.assertEqual([args[1] for args in self.writes], ["upload"] if after else [])
+                    self.assertEqual([args[0] for args in self.writes], ["upload"] if after else [])
                     self.writes.clear()
-                    (self.stage / "wrangler.jsonc").unlink()
+                    (self.stage / manual.cf_cli.CONFIG).unlink()
 
     def test_the_candidate_must_be_static_and_belong_to_the_release(self):
         self.build()
@@ -519,9 +513,9 @@ class ManualTest(unittest.TestCase):
                     with self.assertRaises(manual.Refused):
                         self.step("deploy")
                     self.assertEqual(sleep.call_args_list, [call(0.5)] * pending)
-                    self.assertEqual([args[:2] for args in self.writes], [("versions", "upload")])
+                    self.assertEqual([args[0] for args in self.writes], ["upload"])
                 self.writes.clear()
-                (self.stage / "wrangler.jsonc").unlink()
+                (self.stage / manual.cf_cli.CONFIG).unlink()
                 (self.site / "index.html").write_text("synthetic")
                 self.active, self.current = BEFORE, OLDER
                 self.upload_label = AFTER_TAG
@@ -534,7 +528,7 @@ class ManualTest(unittest.TestCase):
         with self.assertRaises(manual.Refused):
             self.step("deploy")
         self.https.assert_not_called()
-        self.assertEqual([args[1] for args in self.writes], ["upload"])
+        self.assertEqual([args[0] for args in self.writes], ["upload"])
 
     def test_only_the_new_version_is_reread_before_a_full_recheck(self):
         self.build()
@@ -543,7 +537,7 @@ class ManualTest(unittest.TestCase):
             self.step("deploy")
         self.assertEqual(sleep.call_args_list, [call(0.5), call(1.5), call(2.5)])
         self.assertEqual(self.events, ["account", "live", "worker", "upload", "new", "new", "new", "new",
-                                       "account", "live", "worker", "deploy", "live"])
+                                       "account", "live", "worker", "switch", "live"])
         self.assertEqual(self.active, AFTER)
 
     def test_a_persistent_missing_version_cannot_trigger_another_upload_or_switch(self):
@@ -553,7 +547,7 @@ class ManualTest(unittest.TestCase):
             self.step("deploy")
         self.assertEqual(sleep.call_count, 3)
         self.assertEqual(self.https.call_count, 4)
-        self.assertEqual([args[1] for args in self.writes], ["upload"])
+        self.assertEqual([args[0] for args in self.writes], ["upload"])
 
     def test_a_different_version_or_an_ambiguous_read_stops_before_switching(self):
         self.build()
@@ -564,9 +558,9 @@ class ManualTest(unittest.TestCase):
                 self.https.return_value.getresponse.side_effect = [answer]
                 with self.assertRaises((manual.Refused, TimeoutError)):
                     self.step("deploy")
-                self.assertEqual([args[1] for args in self.writes], ["upload"])
+                self.assertEqual([args[0] for args in self.writes], ["upload"])
                 self.writes.clear()
-                (self.stage / "wrangler.jsonc").unlink()
+                (self.stage / manual.cf_cli.CONFIG).unlink()
 
     def test_unknown_upload_outcome_is_not_retried(self):
         self.build()
@@ -574,38 +568,39 @@ class ManualTest(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             self.step("deploy")
         self.https.assert_not_called()
-        self.assertEqual([args[1] for args in self.writes], ["upload"])
+        self.assertEqual([args[0] for args in self.writes], ["upload"])
 
     def test_uncertain_switch_is_never_repeated_or_rolled_back(self):
         self.build()
 
         def lost_answer(stage, *args):
-            answer = self.wrangler(stage, *args)
-            if args[:2] == ("versions", "deploy"):
+            answer = self.cf(stage, *args)
+            if args[0] == "switch":
                 raise subprocess.TimeoutExpired("synthetic", 1)
             return answer
 
         self.cli.side_effect = lost_answer
         with self.assertRaises(subprocess.TimeoutExpired):
             self.step("deploy")
-        self.assertEqual([args[:2] for args in self.writes], [("versions", "upload"), ("versions", "deploy")])
+        self.assertEqual([args[0] for args in self.writes], ["upload", "switch"])
 
     def test_public_verification_failure_repeats_only_reads(self):
         self.build()
         with patch.object(manual, "public_version", return_value=OLDER), patch.object(manual.time, "sleep"):
             with self.assertRaisesRegex(manual.Refused, "not confirmed after switching"):
                 self.step("deploy")
-        self.assertEqual([args[:2] for args in self.writes], [("versions", "upload"), ("versions", "deploy")])
+        self.assertEqual([args[0] for args in self.writes], ["upload", "switch"])
 
     def test_target_is_assets_only_and_never_the_demo(self):
-        config = json.loads(manual.config())
+        raw = manual.config()
+        config = json.loads(raw.removeprefix(b"export default ").removesuffix(b";\n"))["worker"]
         self.assertEqual(config["name"], "machisoi-manual")
-        self.assertEqual(config["assets"], {"directory": "./site", "html_handling": "auto-trailing-slash",
-                                           "not_found_handling": "404-page"})
-        for change in ({"name": "machisoi-demo"}, {"main": "worker.js"}, {"workers_dev": 1}, {"preview_urls": True},
-                       {"observability": {"enabled": True}}, {"send_metrics": True}, {"assets": {"directory": "../"}}):
+        self.assertEqual(config["assets"], {"htmlHandling": "auto-trailing-slash", "notFoundHandling": "404-page"})
+        for change in ({"name": "machisoi-demo"}, {"entrypoint": "worker.js"}, {"workersDev": 1}, {"previewUrls": True},
+                       {"observability": {"enabled": True}}, {"sendMetrics": True}, {"assets": {"directory": "../"}}):
             with self.subTest(change=change), patch.object(manual, "HERE", self.work), self.assertRaises(manual.Refused):
-                (self.work / "wrangler.jsonc").write_text(json.dumps({**config, **change}))
+                settings = json.dumps({"worker": {**config, **change}}, indent=2)
+                (self.work / manual.cf_cli.CONFIG).write_text("export default " + settings + ";\n")
                 manual.config()
 
 
@@ -676,81 +671,88 @@ class TransportTest(unittest.TestCase):
 
     def fake_cli(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(manual, "ROOT", work))
         self.enterContext(patch.object(subprocess, "Popen", side_effect=AssertionError("real process")))
         self.enterContext(patch.dict(os.environ, GH_TOKEN="other", HTTPS_PROXY="unused",
                                      CLOUDFLARE_API_TOKEN="synthetic", CLOUDFLARE_ACCOUNT_ID="3" * 32))
         stage = work / "manual-stage"
         stage.mkdir()
         cli = work / "scripts/development/careboard_demo/cloudflare"
-        self.package = cli / "node_modules/wrangler"
+        self.enterContext(patch.object(manual.cf_cli, "HERE", cli))
+        (stage / manual.cf_cli.CONFIG).write_bytes(manual.config())
+        self.package = cli / "node_modules/cf"
         self.package.mkdir(parents=True)
-        (cli / "package-lock.json").write_text('{"packages":{"node_modules/wrangler":{"version":"4.172.1"}}}')
-        (self.package / "package.json").write_text('{"version":"4.172.1"}')
-        self.records: list[Any] = [SESSION, UPLOAD]
+        (cli / "package-lock.json").write_text('{"packages":{"node_modules/cf":{"version":"1.4.0"}}}')
+        (self.package / "package.json").write_text('{"version":"1.4.0"}')
+        self.output = f"│  Uploaded machisoi-manual (2 sec)\n│  Worker Version ID: {AFTER}\n"
         self.returncode = 0
 
         def run(command, timeout, env, *, cwd, stdin):
             self.assertEqual((timeout, cwd, stdin), (300, stage, subprocess.DEVNULL))
             self.assertEqual(set(env), {"PATH", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "HOME",
-                                        "WRANGLER_SEND_METRICS", "WRANGLER_LOG_PATH", "WRANGLER_HIDE_BANNER",
-                                        "WRANGLER_OUTPUT_FILE_PATH"})
-            self.assertEqual(env["WRANGLER_SEND_METRICS"], "false")
+                                        "CF_SEND_TELEMETRY", "CI", "NO_COLOR"})
+            self.assertEqual(env["CF_SEND_TELEMETRY"], "false")
             self.assertEqual(env["CLOUDFLARE_API_TOKEN"], "synthetic")
-            output = Path(env["WRANGLER_OUTPUT_FILE_PATH"])
-            self.assertEqual(output.parent, Path(env["HOME"]))
-            self.assertEqual(output.parent.parent, work)
-            self.assertFalse(output.exists())
-            output.write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in self.records))
-            return subprocess.CompletedProcess(command, self.returncode, "{}", "synthetic")
+            self.assertNotEqual(env["HOME"], os.environ.get("HOME"))
+            self.assertEqual(list(Path(env["HOME"]).iterdir()), [])
+            if "./site" in command:
+                return subprocess.CompletedProcess(command, self.returncode, "", self.output)
+            return subprocess.CompletedProcess(command, self.returncode, self.output, "synthetic")
 
-        self.process = self.enterContext(patch.object(manual.owned_process, "run_owned", side_effect=run))
+        self.process = self.enterContext(patch.object(manual.cf_cli.owned_process, "run_owned", side_effect=run))
         return stage
 
     def test_cli_is_pinned_and_runs_only_with_the_manual_config_and_its_own_environment(self):
         stage = self.fake_cli()
-        self.assertEqual(manual.wrangler(stage, "versions", "upload"), AFTER)
-        self.assertEqual(self.process.call_args.args[0], ["node", str(self.package / "bin/wrangler.js"), "versions",
-                                                         "upload", "--config", str(stage / "wrangler.jsonc")])
+        self.assertEqual(manual.cf(stage, "upload", AFTER_TAG, TAG), AFTER)
+        self.assertEqual(self.process.call_args.args[0], ["node", str(self.package / "bin/cf"), "workers", "versions",
+                                                         "create", "./site", "--tag", AFTER_TAG, "--message", TAG])
         self.assertFalse(Path(self.process.call_args.args[2]["HOME"]).exists())
-        (self.package / "package.json").write_text('{"version":"4.173.0"}')
-        with self.assertRaises(manual.Refused):
-            manual.wrangler(stage, "versions", "upload")
+        (self.package / "package.json").write_text('{"version":"1.4.1"}')
+        with self.assertRaises(ValueError):
+            manual.cf(stage, "upload", AFTER_TAG, TAG)
         self.process.assert_called_once()
 
     def test_only_one_write_record_for_this_worker_without_previews_is_accepted(self):
         stage = self.fake_cli()
-        for action, record in (("upload", UPLOAD), ("deploy", DEPLOY)):
-            for prefix in ([], [SESSION]):
-                self.records = [*prefix, record]
-                self.assertEqual(manual.wrangler(stage, "versions", action), AFTER if action == "upload" else None)
-            bad = [
-                [], [SESSION], [record, record], [record, SESSION], [SESSION, SESSION, record], ["[]"], [SESSION, "null"],
-                [record, {"type": "command-failed", "code": 100146}], ["not-json"],
-                [json.dumps(record)[:-1] + ',"worker_name":"machisoi-manual"}'],
-                [dict(record, worker_name="machisoi-demo")], [dict(record, type="other")],
-                [dict(record, version=True)], [dict(record, version=2)],
-                [{k: v for k, v in record.items() if k != "worker_name"}],
-            ]
-            for key in ("preview_url", "preview_alias_url"):
-                bad.extend([{**record, key: value}] for value in ("https://synthetic.invalid/", None, False, ""))
-            if action == "upload":
-                bad.extend([[dict(record, worker_name_overridden=True)], [dict(record, worker_name_overridden=0)],
-                            [{k: v for k, v in record.items() if k != "worker_name_overridden"}],
-                            [dict(record, version_id="invalid")], [dict(record, version_id=None)]])
-            for records in bad:
-                with self.subTest(action=action, records=records), self.assertRaises(ValueError):
-                    self.records = records
-                    manual.wrangler(stage, "versions", action)
+        record = self.output
+        for invalid in ("", "[]", "{}", record + record, record + "https://preview.example.workers.dev/",
+                        record.replace("Worker Version", "Current Version"), record.replace(AFTER, "invalid"),
+                        record.replace(AFTER, ""), record.replace(AFTER, AFTER + "x"),
+                        record.replace("machisoi-manual", "another"), record + "Worker Version ID: invalid"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.output = invalid
+                manual.cf(stage, "upload", AFTER_TAG, TAG)
+        (stage / manual.cf_cli.CONFIG).write_bytes(manual.cf_cli.config("machisoi-demo"))
+        self.output = record
+        with self.assertRaises(ValueError):
+            manual.cf(stage, "upload", AFTER_TAG, TAG)
+
+    def test_traffic_switch_is_limited_to_one_exact_version(self):
+        stage = self.fake_cli()
+        expected = {"version_id": AFTER, "percentage": 100}
+        receipt = {"id": "40000000-0000-4000-8000-000000000004", "versions": [expected]}
+        self.output = json.dumps(receipt)
+        self.assertEqual(manual.cf(stage, "switch", AFTER), receipt)
+        command = self.process.call_args.args[0]
+        self.assertEqual(command[2:-1], ["workers", "deployments", "create", "--worker", "machisoi-manual",
+                                        "--strategy", "percentage", "--versions"])
+        self.assertEqual(json.loads(command[-1]), [expected])
+        for changed in ({"id": None}, {"id": "other"}, {"versions": []}, {"versions": [expected] * 2},
+                        {"versions": [{**expected, "percentage": 50}]}, {"versions": [{**expected, "version_id": BEFORE}]}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.output = json.dumps({**receipt, **changed})
+                manual.cf(stage, "switch", AFTER)
+        for other in ("", "{", '{"id":"other","id":"' + receipt["id"] + '","versions":' + json.dumps([expected]) + '}'):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                self.output = other
+                manual.cf(stage, "switch", AFTER)
 
     def test_a_nonzero_exit_stops_even_with_a_success_record_or_json(self):
         stage = self.fake_cli()
         self.returncode = 7
-        for args, record in ((("versions", "upload"), UPLOAD), (("versions", "deploy"), DEPLOY),
-                             (("versions", "view", AFTER, "--json"), SESSION)):
-            self.records = [record]
-            with self.subTest(args=args), self.assertRaises(subprocess.CalledProcessError):
-                manual.wrangler(stage, *args)
+        for args in (("upload", AFTER_TAG, TAG), ("switch", AFTER), ("version", AFTER)):
+            with self.subTest(args=args), self.assertRaises(manual.Refused):
+                manual.cf(stage, *args)
         self.assertEqual(self.process.call_count, 3)
 
 

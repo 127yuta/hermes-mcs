@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -72,8 +73,7 @@ class World:
     @property
     def changes(self):
         """Commands that change what is stored or shown."""
-        return [command[:2] for command in self.commands
-                if command[0] == "deploy" and "--dry-run" not in command or command[:2] in (("versions", "upload"), ("versions", "deploy"))]
+        return [cmd[0] for cmd in self.commands if cmd[0] in ("deploy", "upload", "switch")]
 
     def api(self, *arguments, allow_missing=False):
         path = arguments[-1]
@@ -102,38 +102,38 @@ class World:
             return 200, {}, self.live
         return 404, {}, b""
 
-    def wrangler(self, folder, *arguments, dry_run=False):
-        self.commands.append(arguments)
-        self.before(arguments)
-        private = {"type": "wrangler-session", "log_file_path": " ".join(PRIVATE)}
-        name = arguments[:2]
-        if name in self.refused:
-            return delivery.Reply(1, [private, {"type": "command-failed", "code": 9106, "message": " ".join(PRIVATE)}])
-        if name in self.ignored:
-            return delivery.Reply(None, [private])
-        records, data = [private], None
-        if name == ("deployments", "status"):
-            if not self.history:
-                return delivery.Reply(1, [private, {"type": "command-failed", "code": 10007, "message": " ".join(PRIVATE)}])
-            data = self.deployment(self.history[-1])
-        elif name == ("deployments", "list"):
-            data = [self.deployment(version) for version in self.history]
-        elif name == ("versions", "view"):
-            data = {"id": arguments[2], "metadata": {"author_email": PRIVATE[2]},
-                    "annotations": {"workers/tag": self.versions[arguments[2]][1]}}
-        elif name == ("versions", "upload"):
+    def cf(self, folder, action, *args, dry_run=False):
+        reply = delivery.cf_cli.Reply
+        request = ("rehearse" if dry_run else action, *args)
+        self.commands.append(request)
+        self.before(request)
+        if action in self.refused:
+            return reply(1, error=9106)
+        if action in self.ignored:
+            return reply(None)
+        if dry_run:
+            if action != "deploy":
+                raise AssertionError(request)
+            return reply(0)
+        if action == "status":
+            return reply(0, self.deployment(self.history[-1])) if self.history else reply(1, error=10007)
+        if action == "history":
+            return reply(0, [self.deployment(version) for version in reversed(self.history)])
+        if action == "worker":
+            return reply(0, {"name": WORKER, "subdomain": {"url": URL.rstrip("/"), "enabled": True, "previews_enabled": False}})
+        if action == "version":
+            return reply(0, {"id": args[0], "metadata": {"author_email": PRIVATE[2]},
+                             "annotations": {"workers/tag": self.versions[args[0]][1]}})
+        if action in ("upload", "deploy"):
             version = self.upload((folder / "site/version.json").read_bytes())
-            records.append({"type": "version-upload", "version_id": version})
-        elif name == ("versions", "deploy"):
-            self.history.append(arguments[2].removesuffix("@100"))
-            records.append({"type": "version-deploy", "version_traffic": {}})
-        elif arguments[0] == "deploy" and not dry_run:
-            self.history.append(self.upload((folder / "site/version.json").read_bytes()))
-            records.append({"type": "deploy", "version_id": self.history[-1], "targets": [URL.rstrip("/")],
-                            "worker_name": WORKER, "worker_name_overridden": False})
-        elif arguments[0] != "deploy":
-            raise AssertionError(arguments)
-        return delivery.Reply(0, records, data)
+            if action == "upload":
+                return reply(0, version)
+            self.history.append(version)
+            return reply(0, {"id": version, "url": URL})
+        if action == "switch":
+            self.history.append(args[0])
+            return reply(0, self.deployment(args[0]))
+        raise AssertionError(request)
 
     @staticmethod
     def deployment(version):
@@ -148,7 +148,7 @@ class World:
         self.now += seconds
 
     def tools(self, **changes):
-        tools = delivery.Tools(self.api, self.fetch, self.wrangler, self.node, lambda site: True, lambda: self.checkout,
+        tools = delivery.Tools(self.api, self.fetch, self.cf, self.node, lambda site: True, lambda: self.checkout,
                                clock=lambda: self.now, sleep=self.sleep)
         return dataclasses.replace(tools, **changes)
 
@@ -165,8 +165,12 @@ class DeliveryTest(unittest.TestCase):
 
     def settings(self, url, **changes):
         folder = self.new_folder()
-        config = {**json.loads((SCRIPT.parent / "wrangler.jsonc").read_bytes()), **changes}
-        (folder / "wrangler.jsonc").write_text(json.dumps(config))
+        cli = delivery.cf_cli
+        raw = cli.config(WORKER)
+        self.assertEqual((SCRIPT.parent / cli.CONFIG).read_bytes(), raw)
+        config = json.loads(raw.removeprefix(b"export default ").removesuffix(b";\n"))
+        config["worker"].update(changes)
+        (folder / cli.CONFIG).write_text("export default " + json.dumps(config, indent=2) + ";\n")
         (folder / "site.json").write_text(json.dumps({"worker": WORKER, "url": url}))
         return folder
 
@@ -246,7 +250,7 @@ class ConvergenceTest(DeliveryTest):
         result = self.deliver(world, plan)
         self.assertEnd(result, "deployed", "verified")
         self.assertEqual(world.live, NEW)
-        self.assertEqual(world.changes, [("versions", "upload"), ("versions", "deploy")])
+        self.assertEqual(world.changes, ["upload", "switch"])
         self.assertEqual((result["version"], result["previous_version"]), (world.history[1], world.history[0]))
         self.assertEqual(result["candidate"]["map_edition"], "2026-12-23")
         again = self.plan(world)
@@ -258,7 +262,7 @@ class ConvergenceTest(DeliveryTest):
         first, second = self.plan(world), self.plan(world)
         self.assertEnd(self.deliver(world, first), "deployed", "verified")
         self.assertEnd(self.deliver(world, second), "noop", "current")
-        self.assertEqual(world.changes.count(("versions", "deploy")), 1)
+        self.assertEqual(world.changes.count("switch"), 1)
 
     def test_a_changed_generator_that_makes_the_same_site_is_recorded_once(self):
         world = World(NEW)
@@ -298,7 +302,7 @@ class ConvergenceTest(DeliveryTest):
         plan = self.plan(world)
 
         def publish(arguments):
-            if arguments[:2] == ("versions", "upload"):
+            if arguments[0] == "upload":
                 world.release, world.commit = "v1.5.3", "e" * 40
         world.before = publish
         self.assertEnd(self.deliver(world, plan), "superseded", "newer_release")
@@ -318,7 +322,7 @@ class RefusalTest(DeliveryTest):
                 self.assertEnd(self.run_command(world, "rollback", env={**CI, "CAREBOARD_PUBLIC": value}), "refused", "not_enabled")
             self.assertEqual(world.commands, [])
 
-    def test_playwright_must_be_installed_before_wrangler_runs(self):
+    def test_playwright_must_be_installed_before_cf_runs(self):
         world = World(OLD)
         plan = self.plan(world)
         empty_demo = self.new_folder()
@@ -352,7 +356,7 @@ class RefusalTest(DeliveryTest):
         world.github, world.network = True, False
         self.assertEnd(self.plan(world), "unknown", "public_unreachable")
         self.assertEnd(self.deliver(world, plan), "unknown", "public_unreachable")
-        world.network, world.refused = True, {("deployments", "status")}
+        world.network, world.refused = True, {"status"}
         result = self.deliver(world, plan)
         self.assertEnd(result, "refused", "cloudflare_unavailable")
         self.assertEqual(result["cloudflare_codes"], [9106])
@@ -372,7 +376,7 @@ class RefusalTest(DeliveryTest):
             self.assertEnd(self.deliver(world, plan, env=env), "refused", "wrong_route")
         self.assertEqual(world.commands, [])
 
-    def test_a_changed_missing_or_extra_file_is_found_before_wrangler_starts(self):
+    def test_a_changed_missing_or_extra_file_is_found_before_cf_starts(self):
         parts = dataclasses.replace(fixture.site_parts(), release={
             "tag": "v1.5.2", "commit": COMMIT, "generator": {"commit": GENERATOR, "inputs": INPUTS}})
         world = World(OLD)
@@ -400,10 +404,10 @@ class RefusalTest(DeliveryTest):
                     self.assertEqual(world.commands, [])
 
     def test_settings_that_could_cost_money_or_run_code_are_refused(self):
-        for change in ({"main": "worker.js"}, {"cache": {"enabled": True}}, {"preview_urls": True}, {"routes": ["example.invalid/*"]},
+        for change in ({"entrypoint": "worker.js"}, {"cache": {"enabled": True}}, {"previewUrls": True}, {"routes": ["example.invalid/*"]},
                        {"observability": {"enabled": True}}, {"assets": {"directory": "."}}, {"name": "another"}):
             with self.subTest(change):
-                self.assertEnd(self.plan(World(OLD), folder=self.settings(URL, **change)), "refused", "wrangler_settings")
+                self.assertEnd(self.plan(World(OLD), folder=self.settings(URL, **change)), "refused", "cf_settings")
         for url in ("http://example.invalid/", "https://example.invalid", "https://example.invalid/demo/", ""):
             with self.subTest(url):
                 self.assertEnd(self.plan(World(OLD), folder=self.settings(url)), "refused", "site_settings")
@@ -433,13 +437,13 @@ class FirstDeliveryTest(DeliveryTest):
         result = self.deliver(world, plan, route="local", env=LOCAL)
         self.assertEnd(result, "deployed", "verified")
         self.assertEqual((result["url"], result["route"], result["previous_version"]), (URL, "local", None))
-        self.assertEqual([command[0] for command in world.changes], ["deploy"])
+        self.assertEqual(world.changes, ["deploy"])
 
     def test_a_rehearsal_stops_before_the_account_is_asked(self):
         world = World()
         result = self.deliver(world, self.plan(world, env=LOCAL), route="local", env=LOCAL, extra=("--dry-run",))
         self.assertEnd(result, "checked", "dry_run")
-        self.assertEqual([command[:2] for command in world.commands], [("deploy", "--dry-run")])
+        self.assertEqual([command[0] for command in world.commands], ["rehearse"])
 
     def test_a_broken_first_delivery_has_nothing_to_return_to(self):
         world = World()
@@ -454,7 +458,7 @@ class RecoveryTest(DeliveryTest):
         return self.deliver(world, self.plan(world), **options)
 
     def test_a_failure_before_the_switch_leaves_the_live_version(self):
-        for refused, reason in ((("versions", "upload"), "upload"), (("versions", "deploy"), "switch")):
+        for refused, reason in (("upload", "upload"), ("switch", "switch")):
             world = World(OLD)
             world.refused = {refused}
             result = self.attempt(world)
@@ -464,12 +468,12 @@ class RecoveryTest(DeliveryTest):
 
     def test_a_command_that_timed_out_is_judged_by_what_is_live(self):
         world = World(OLD)
-        world.ignored = {("versions", "deploy")}
+        world.ignored = {"switch"}
         self.assertEnd(self.attempt(world), "failed", "switch")
 
         def finish(arguments):
-            if arguments[:2] == ("versions", "deploy"):
-                world.history.append(arguments[2].removesuffix("@100"))
+            if arguments[0] == "switch":
+                world.history.append(arguments[1])
         world.before = finish
         self.assertEnd(self.attempt(world), "deployed", "verified")
 
@@ -486,7 +490,7 @@ class RecoveryTest(DeliveryTest):
             self.assertEnd(result, "restored", reason)
             self.assertEqual(world.live, OLD)
             self.assertEqual(result["restored_version"], world.history[0])
-            self.assertEqual(world.changes.count(("versions", "deploy")), 2)
+            self.assertEqual(world.changes.count("switch"), 2)
 
             notice = result["notice"]
             self.assertEqual(notice["action"], "create")
@@ -581,7 +585,7 @@ class RollbackTest(DeliveryTest):
 
     def test_a_return_that_does_not_happen_or_help_is_not_a_success(self):
         world = World(OLD, NEW)
-        world.refused = {("versions", "deploy")}
+        world.refused = {"switch"}
         result = self.run_command(world, "rollback")
         self.assertEnd(result, "failed", "switch")
         self.assertIsNone(result["hold"])
@@ -712,18 +716,25 @@ class CredentialTest(unittest.TestCase):
     def test_watchdog_timeout_in_public_check_is_undecided(self):
         with patch.object(delivery, "_run", lambda *args, **kwargs: (None, b"")):
             self.assertEqual(delivery._node("smoke.mjs", "--url", URL), delivery.UNDECIDED)
-    def test_only_a_real_wrangler_command_receives_the_credentials(self):
+
+    def test_only_a_real_cf_command_receives_the_credentials(self):
         secret = {"CLOUDFLARE_API_TOKEN": PRIVATE[0], "CLOUDFLARE_ACCOUNT_ID": PRIVATE[1], "GH_TOKEN": PRIVATE[0],
-                  "WRANGLER_API_ENVIRONMENT": "staging"}
+                  "CLOUDFLARE_API_BASE_URL": "https://unused.invalid"}
         seen = []
 
         def run(command, *, env, **options):
             seen.append(env)
             return 0, b"{}"
+
+        def cli_run(command, timeout, env, **options):
+            seen.append(env)
+            return subprocess.CompletedProcess(command, 0, '{"deployments":[{}]}', "")
+
+        cf = delivery.cf_cli
         with patch.dict(delivery.os.environ, secret), patch.object(delivery, "_run", run), \
-                patch.object(delivery, "_wrangler_script", lambda: Path("wrangler.js")):
-            delivery._wrangler(Path("."), "deployments", "status", "--json")
-            delivery._wrangler(Path("."), "deploy", "--dry-run", dry_run=True)
+                patch.object(cf, "_script", return_value="test-cf"), patch.object(cf.owned_process, "run_owned", cli_run):
+            cf.run(delivery.HERE, "status")
+            cf.run(delivery.HERE, "deploy", "example", "synthetic", dry_run=True)
             delivery._node("smoke.mjs")
             delivery._inspect(Path("site"))
         self.assertEqual(seen[0].keys() & secret.keys(), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"})
@@ -739,15 +750,58 @@ class CredentialTest(unittest.TestCase):
             code, output = delivery._run((sys.executable, "-c", parent), cwd=folder, env=delivery._environment(), timeout=1)
         self.assertEqual((code, output), (None, b""))
 
-    def test_truncated_wrangler_ndjson_line_does_not_crash(self):
-        def run(command, *, env, **options):
-            Path(env["WRANGLER_OUTPUT_FILE_PATH"]).write_text(
-                '{"type": "wrangler-session"}\n{"type": "version-deploy", "trunc\n', encoding="utf-8",
-            )
-            return None, b""
-        with patch.object(delivery, "_run", run), patch.object(delivery, "_wrangler_script", lambda: Path("wrangler.js")):
-            reply = delivery._wrangler(Path("."), "versions", "deploy", "1@100")
-        self.assertEqual(reply, delivery.Reply(None, [{"type": "wrangler-session"}], None))
+    def test_cf_rehearsal_checks_the_emitted_config_and_exact_asset_bytes(self):
+        cf = delivery.cf_cli
+        stage = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        built = stage / ".cloudflare/output/v1/workers/default"
+        (stage / cf.CONFIG).write_bytes(cf.config(WORKER))
+        settings = built / "worker.config.json"
+        for tree in (stage / "site", built / "assets"):
+            (tree / "guide").mkdir(parents=True)
+            (tree / "guide/index.html").write_bytes(b"read")
+            (tree / "_headers").write_bytes(b"policy")
+        settings.write_text(json.dumps(cf._worker(stage)))
+        with patch.object(cf, "_script", return_value="test-cf"), patch.object(
+                cf.owned_process, "run_owned", return_value=subprocess.CompletedProcess([], 0)):
+            def rehearse():
+                return cf.run(stage, "deploy", "example", "synthetic", dry_run=True).code
+
+            self.assertEqual(rehearse(), 0)
+            for path, value in ((settings, b"{}"), (built / "assets/guide/index.html", b"edit"),
+                                (built / "assets/_headers", None), (built / "assets/extra", b"unreviewed"),
+                                (built / "worker.mjs", b"export default {}")):
+                with self.subTest(path=path):
+                    original = path.read_bytes() if path.is_file() else None
+                    path.unlink() if value is None else path.write_bytes(value)
+                    self.assertIsNone(rehearse())
+                    path.unlink() if original is None else path.write_bytes(original)
+
+    def test_truncated_cf_result_is_unknown(self):
+        cf = delivery.cf_cli
+        result = subprocess.CompletedProcess([], 0, '{"deployments": [', "")
+        with patch.dict(delivery.os.environ, GITHUB_ACTIONS="false"), patch.object(cf, "_script", return_value="test-cf"), \
+                patch.object(cf.owned_process, "run_owned", return_value=result):
+            self.assertEqual(cf.run(delivery.HERE, "status"), cf.Reply(None))
+
+    def test_only_one_unambiguous_cloudflare_404_allows_initial_delivery(self):
+        cf = delivery.cf_cli
+        missing = {"code": 10007, "message": "synthetic"}
+        error = {"kind": "api", "status": 404, "errors": [missing], "messages": []}
+        self.assertEqual(cf._failure(json.dumps({"error": error})), 10007)
+        for changed in ({"kind": "network"}, {"status": 403}, {"status": 429}, {"errors": [missing, missing]},
+                        {"errors": [{**missing, "error_chain": [{}]}]}, {"messages": ["unknown"]}, {"errors": []}):
+            self.assertIsNone(cf._failure(json.dumps({"error": {**error, **changed}})))
+        self.assertIsNone(cf._failure('{"error": {}, "error":' + json.dumps(error) + '}'))
+
+    def test_cf_worker_receipt_rejects_ambiguous_versions_and_other_targets(self):
+        version = "91000000-0000-4000-8000-000000000001"
+        receipt = f"│  Uploaded {WORKER} (3.2 sec)\n│  {URL.rstrip('/')}\n│  Current Version ID: {version}\n"
+        result = delivery.cf_cli._receipt
+        self.assertEqual(result(receipt, WORKER, "deploy"), {"id": version, "url": URL})
+        for changed in (receipt + receipt, receipt.replace(WORKER, "foreign", 1), receipt.replace("Current", "Worker"),
+                        receipt + "https://another.example.workers.dev", receipt.replace(version, "none")):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                result(changed, WORKER, "deploy")
 
 
 if __name__ == "__main__":

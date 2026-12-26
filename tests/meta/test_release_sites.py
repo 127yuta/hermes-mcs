@@ -1,10 +1,9 @@
-"""Exercise the two-site launch against synthetic GitHub, Wrangler and public responses only."""
+"""Exercise the two-site launch against synthetic GitHub, Cloudflare CLI and public responses only."""
 import argparse
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO, StringIO
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -84,7 +83,7 @@ class LaunchTest(unittest.TestCase):
                          "schema": 1, "variant": "stable", "level": "pages", "tag": TAG, "commit": COMMIT,
                          "generator_commit": COMMIT, "failure": None, "digest": demo.site_layout.site_digest(version(TAG))}),
                      "careboard-reports/stable-checks.json": data({
-                         "checks": {key: {"exit": 0} for key in ("acceptance", "smoke", "http_wrangler")}})}
+                         "checks": {key: {"exit": 0} for key in ("acceptance", "smoke", "http_cf")}})}
         self.body.update({f"manual-site/{name}": b"sample" for name in manual.SITE_FILES})
         self.body["manual-site/_headers"] = (manual.HERE / "_headers").read_bytes()
         self.body["manual-site/version.json"] = data({"tag": TAG, "commit": COMMIT})
@@ -94,7 +93,7 @@ class LaunchTest(unittest.TestCase):
         self.files = {OLD: {"version.json": data(self.legacy)}}
         self.clock, self.writes, self.checks, self.rehearsals = 0, [], [], []
         self.failure_target = self.after = self.unavailable = None
-        self.tools = demo.Tools(self.api, self.fetch, self.wrangler, self.node,
+        self.tools = demo.Tools(self.api, self.fetch, self.cf, self.node,
                                 lambda site: (site / "index.html").read_bytes() == TAG.encode() and not (site / "worker.js").exists(),
                                 lambda: (COMMIT, INPUTS), lambda: self.clock, self.sleep)
         self.enterContext(patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}))
@@ -130,33 +129,34 @@ class LaunchTest(unittest.TestCase):
         self.checks.append(script)
         return int(self.failure_target == "browser" and script == "smoke.mjs")
 
-    def wrangler(self, folder, *args, dry_run=False):
-        worker = json.loads((folder / "wrangler.jsonc").read_bytes())["name"]
+    def cf(self, folder, action, *args, dry_run=False):
+        worker = demo.cf_cli.worker_name(folder)
         self.assertEqual(folder.name, worker)
-        if args[:2] == ("deployments", "status"):
+        reply = demo.cf_cli.Reply
+        if action == "worker":
+            return reply(0, {"name": worker, "subdomain": {"enabled": True, "previews_enabled": self.failure_target == "preview" and worker == NEW,
+                                                            "url": launch._url(worker).rstrip("/")}})
+        if action == "status":
             if worker not in self.markers:
-                return demo.Reply(1, [{"type": "command-failed", "code": self.unavailable or 10007}])
-            return demo.Reply(0, [], {"versions": [{"version_id": IDS[worker], "percentage": 100}]})
-        if args[:2] == ("versions", "view"):
-            self.assertEqual(args[2], IDS[worker])
-            return demo.Reply(0, [], {"id": IDS[worker], "annotations": {"workers/tag": self.markers[worker]}})
-        self.assertEqual(args[0], "deploy")
+                return reply(1, error=self.unavailable or 10007)
+            return reply(0, {"versions": [{"version_id": IDS[worker], "percentage": 100}]})
+        if action == "version":
+            self.assertEqual(args[0], IDS[worker])
+            return reply(0, {"id": IDS[worker], "annotations": {"workers/tag": self.markers[worker]}})
+        self.assertEqual(action, "deploy")
         self.assertNotEqual(worker, OLD)
         if dry_run:
-            self.assertIn("--dry-run", args)
             self.rehearsals.append(worker)
-            return demo.Reply(0, [])
+            return reply(0)
         self.writes.append(worker)
         if self.failure_target == worker:
-            return demo.Reply(None, [])
-        self.markers[worker] = args[args.index("--tag") + 1]
+            return reply(None)
+        self.markers[worker] = args[0]
         site = folder / "site"
         self.files[worker] = {p.relative_to(site).as_posix(): p.read_bytes() for p in site.rglob("*") if p.is_file()}
         if self.after:
             self.after(worker)
-        return demo.Reply(0, [{"type": "deploy", "version_id": IDS[worker], "worker_name": worker,
-                                "worker_name_overridden": False,
-                                "targets": [launch._url(worker).rstrip("/")]}])
+        return reply(0, {"id": IDS[worker], "url": launch._url(worker)})
 
     def fetch(self, url):
         for worker, docs in self.files.items():
@@ -288,6 +288,16 @@ class LaunchTest(unittest.TestCase):
         self.step("publish")
         self.assertEqual(self.writes, [NEW, BOOK])
 
+    def test_reopening_an_existing_delivery_requires_the_reviewed_subdomain_without_previews(self):
+        self.step("prepare")
+        self.failure_target = "browser"
+        with self.assertRaises(demo.Stop):
+            self.step("publish")
+        self.failure_target = "preview"
+        with self.assertRaisesRegex(manual.Refused, "destination"):
+            self.step("publish")
+        self.assertEqual(self.writes, [NEW])
+
     def test_a_release_change_between_creations_holds_back_the_second_site(self):
         self.step("prepare")
         self.after = lambda _: self.catalog["releases/tags/" + TAG].update({"draft": True})
@@ -323,12 +333,12 @@ class LaunchTest(unittest.TestCase):
         self.step("prepare")
 
         def wrong_url(*args, **kwargs):
-            result = self.wrangler(*args, **kwargs)
+            result = self.cf(*args, **kwargs)
             if args[1] == "deploy":
-                result.records[0]["targets"] = ["https://machisoi-demo.other.workers.dev"]
+                result.data["url"] = "https://machisoi-demo.other.workers.dev/"
             return result
 
-        self.tools = launch.replace(self.tools, wrangler=wrong_url)
+        self.tools = launch.replace(self.tools, cf=wrong_url)
         with self.assertRaisesRegex(demo.Stop, "first_delivery"):
             self.step("publish")
         self.assertEqual(self.writes, [NEW])
