@@ -518,10 +518,11 @@ function checkResidencyDisplay() {
 }
 
 // ---------- Answers out of order: only the newest read of a section is drawn ----------
-// Reads the check answers by hand, in any order. An answer may still arrive after its read was given up.
+// Reads the check answers by hand, in any order. An aborted read still answers here: the answer can win that race.
 function heldReads() {
   const reads = [];
-  return {reads, read: (kind, params) => new Promise((resolve, reject) => reads.push({kind, params, resolve, reject}))};
+  return {reads, read: (kind, params, options) => new Promise((resolve, reject) =>
+    reads.push({kind, params, signal: options?.signal, resolve, reject}))};
 }
 const OFFICE_KEYS = ["enabled", "resident", "readOnly", "user", "actor", "scope", "staff", "meta", "page"];
 function officeState(home) {
@@ -533,16 +534,18 @@ function officeState(home) {
 }
 
 async function checkClosingHistoryOrder() {
-  const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home), api = sandbox.api;
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home);
+  const {api, AbortController: controller} = sandbox;
   const {reads, read} = heldReads();
   const answer = end => ({items: [], start: run("shiftDay")(end, -13), end});
   try {
-    sandbox.api = read;
+    Object.assign(sandbox, {api: read, AbortController});
     const today = run("siteToday()"), earlier = run("shiftDay")(today, -14);
     const opening = run("showClosingHistory()"), page = home.page, area = page.querySelector(".closing-calendar");
     const older = button(page, "前の14日").onclick();
     assert.deepEqual(reads.map(({kind, params}) => [kind, params.through]),
       [["ops/closing.history", today], ["ops/closing.history", earlier]]);
+    assert.deepEqual(reads.map(({signal}) => signal.aborted), [true, false], "the server is not left on the replaced read");
     reads[1].resolve(answer(earlier)); await older;
     const drawn = content(area);
     assert.match(drawn, /この期間の記録なし/);
@@ -557,13 +560,15 @@ async function checkClosingHistoryOrder() {
     // Nothing is drawn once another screen has taken over.
     const left = button(page, "今日まで").onclick();
     run("hcScreen()");
+    assert.equal(reads[4].signal.aborted, true, "leaving the screen ends its read");
     reads[4].resolve(answer(today)); await left;
     assert.match(content(area), /読み込んでいます/);
-  } finally {sandbox.api = api; restore();}
+  } finally {Object.assign(sandbox, {api, AbortController: controller}); restore();}
 }
 
 async function checkUrgentStaffingOrder() {
-  const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home), api = sandbox.api;
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), restore = officeState(home);
+  const {api, AbortController: controller} = sandbox;
   const checks = {reportValidity: {value: () => true}, validity: {get: () => ({valid: true}), set() {}},
     valueAsNumber: {get() {return Number(this.value);}, set() {}}};
   const own = Object.fromEntries(Object.keys(checks).map(key => [key, Object.getOwnPropertyDescriptor(Element.prototype, key)]));
@@ -572,12 +577,13 @@ async function checkUrgentStaffingOrder() {
     proposals: [{staff_id: 1, name: "合成 一", free_from: from, free_until: "18:00", visits_that_day: 0}]});
   try {
     for (const [key, value] of Object.entries(checks)) Object.defineProperty(Element.prototype, key, {configurable: true, ...value});
-    sandbox.api = read;
+    Object.assign(sandbox, {api: read, AbortController});
     const opening = run("showUrgentStaffing()"), page = home.page, find = button(page, "空きを検索");
     const shown = () => content(page.querySelector(".urgent-summary")) + content(page.querySelector(".urgent-slots"));
     button(page, "翌日").onclick();
     assert.deepEqual(reads.map(({kind}) => kind), ["hc/urgent-staffing", "hc/urgent-staffing"]);
     assert.notEqual(reads[0].params.day, reads[1].params.day);
+    assert.deepEqual(reads.map(({signal}) => signal.aborted), [true, false]);
     reads[0].reject(new Error("合成の読取り失敗")); await opening;
     assert.match(shown(), /職員の予定を確認しています/);
     assert.equal(find.disabled, true, "the replaced read does not end the wait of the newer one");
@@ -604,7 +610,7 @@ async function checkUrgentStaffingOrder() {
     for (const [key, value] of Object.entries(own)) {
       if (value) Object.defineProperty(Element.prototype, key, value); else delete Element.prototype[key];
     }
-    sandbox.api = api; restore();
+    Object.assign(sandbox, {api, AbortController: controller}); restore();
   }
 }
 
@@ -702,12 +708,14 @@ async function checkCoordinationReadOrder() {
 }
 
 async function checkAllergyNoticeOrder() {
-  const run = code => vm.runInContext(code, sandbox), api = sandbox.api, {reads, read} = heldReads();
+  const run = code => vm.runInContext(code, sandbox), {reads, read} = heldReads();
+  const {api, AbortController: controller} = sandbox;
   const answer = causes => ({patient: {patient_id: 12, allergies: {none: {},
     items: causes.map(cause => ({kind: "allergy", cause, symptom: ""}))}}});
   try {
-    sandbox.api = read;
+    Object.assign(sandbox, {api: read, AbortController});
     const notice = run("prescriptionAllergies")(12), newer = notice.reload();
+    assert.deepEqual(reads.map(({signal}) => signal.aborted), [true, false]);
     reads[1].resolve(answer(["合成ペニシリン"])); await newer;
     const drawn = content(notice);
     assert.match(drawn, /合成ペニシリン/);
@@ -720,7 +728,7 @@ async function checkAllergyNoticeOrder() {
     assert.equal(notice.ready, false);
     reads[3].resolve(answer(["合成ペニシリン"])); await fast;
     assert.equal(content(notice), drawn);
-  } finally {sandbox.api = api;}
+  } finally {Object.assign(sandbox, {api, AbortController: controller});}
 }
 
 module.exports = [

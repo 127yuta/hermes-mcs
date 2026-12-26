@@ -1105,7 +1105,8 @@
      "kv",
      "reviewAction",
      "reviewDate",
-     "reviewField"
+     "reviewField",
+     "sectionRuntime"
     ],
     "app.js": [
      "api"
@@ -1489,7 +1490,8 @@
      "kv",
      "readProblem",
      "reviewAction",
-     "reviewDate"
+     "reviewDate",
+     "sectionRuntime"
     ],
     "app.js": [
      "api"
@@ -2223,7 +2225,9 @@
     "ui_kit.js": [
      "card",
      "el",
-     "readProblem"
+     "panelReads",
+     "readProblem",
+     "sectionRuntime"
     ],
     "app.js": [
      "api",
@@ -2443,6 +2447,7 @@
      "csrfPost",
      "el",
      "kv",
+     "panelReads",
      "postTime",
      "readProblem"
     ],
