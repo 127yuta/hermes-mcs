@@ -21,13 +21,15 @@ function visitRunButton(visit, reload, patient = null) {
     const current = () => root.isConnected && sameVisit();
     let completing = false, needsReadBack = false, unchanged = false;
     root.outdated = outdated;
-    const readBack = async () => {
+    const readBack = async (asked = false) => {
       if (!start.isConnected) return;
       start.disabled = true;
       // Reading now would remove a visit opened in the meantime. It reads the rows when it closes.
       const opened = document.body.querySelector(".visit-run");
+      // A late reply is no reason to ask about discarding what is being typed elsewhere. The row's button reads then.
+      const occupied = !asked && (hasEditors(document.body) || document.querySelector('dialog[open], [aria-modal="true"]'));
       if (opened) opened.outdated = true;
-      else if (sameVisit()) await refreshAfterWrite(() => reload(unchanged), false);
+      else if (!occupied && sameVisit()) await refreshAfterWrite(() => reload(unchanged), false);
       if (!start.isConnected) return;
       start.disabled = !sameVisit();
       start.textContent = start.disabled ? "訪問予定を更新してください" :
@@ -55,7 +57,7 @@ function visitRunButton(visit, reload, patient = null) {
       if (completing || needsReadBack) {
         start.disabled = true;
         start.textContent = "保存結果を確認中…";
-        start.onclick = () => !start.disabled && readBack();
+        start.onclick = () => !start.disabled && readBack(true);
         return completing ? undefined : readBack();
       }
       start.focus();

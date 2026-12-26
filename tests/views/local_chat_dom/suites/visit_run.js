@@ -701,6 +701,19 @@ async function checkRunRowsReadBack() {
     release(); await pending; await settle();
     assert.deepEqual(reads, [[41, true]]);
 
+    [first] = rows(); failure = "hold";
+    const typing = document.createElement("input");
+    host.append(typing);
+    await first.onclick(); pending = depart(); await close();
+    sandbox.trackEditor(typing, true, "合成の入力");
+    release(); await pending; await settle();
+    assert.deepEqual(reads, [], "a late reply does not interrupt what is being typed elsewhere");
+    assert.equal(first.disabled, false);
+    assert.match(content(first), /訪問予定を読み直す/);
+    await first.onclick();
+    assert.deepEqual(reads, [[41, true]], "the row's button reads when asked");
+    sandbox.trackEditor(typing, false);
+
     [first, second] = rows(); failure = "hold";
     await first.onclick(); pending = depart(); await second.onclick();
     release(); await pending; await settle();
