@@ -343,11 +343,16 @@ def _notify_changes(view, projects):
 def quiet_rooms(db, view, allowed, *, days, today=None):
     """Personal rooms whose last post is more than ``days`` old, with no planned visit and not yet digest-only.
 
-    Both rooms of one patient's channel must be quiet. A room that is not fully fetched, or that has a post
-    without a date, proves nothing: it is counted apart and never listed. The age is measured from this snapshot."""
+    Both rooms of one patient's channel must be quiet. A room that is not fully fetched, that has a post without a
+    date, or whose sibling is outside the launch scope proves nothing: it is counted apart and never listed. The age
+    is measured from this snapshot."""
     rooms = {row["project_id"]: row for row in patient_channels.rooms(view.db, allowed)
              if patient_channels.eligible(row)}
     pairs = homecare_links.snapshot_pairs(db, list(rooms.values()), allowed=allowed)[2]
+    # Only that a chart has a room out of sight is used here. Its number and name are never answered.
+    hidden = set() if allowed is None else set(patient_channels.chart_index(
+        row for row in patient_channels.rooms(view.db, None)
+        if row["project_id"] not in allowed and patient_channels.eligible(row)))
     source = ("SELECT project_id,latest_at FROM patient_message_stats" if table_exists(view.db, "patient_message_stats")
               else "SELECT project_id,max(posted_at_ts) FROM messages GROUP BY project_id")
     latest = dict(view.db.execute(source).fetchall())
@@ -357,7 +362,7 @@ def quiet_rooms(db, view, allowed, *, days, today=None):
     for row in homecare_links.reserved_rows(db):
         people.setdefault(row["project_id"], set()).add(row["patient_id"])
     cutoff = view.meta["generated_at"] - days * 86400
-    result = {"days": days, "rooms": [], "unfetched": 0, "undated": 0}
+    result = {"days": days, "rooms": [], "unfetched": 0, "undated": 0, "unpaired": 0}
     found = []
     for project in rooms:
         ids = list(pairs.get(project, (project,)))
@@ -374,7 +379,11 @@ def quiet_rooms(db, view, allowed, *, days, today=None):
     planned = homecare_visits.next_planned_dates(db, today or homecare_visits.site_today(),
                                                 sorted({patient for _, _, patients in found for patient in patients}))
     for ids, change, patients in found:
-        if planned.keys().isdisjoint(patients):
+        if not planned.keys().isdisjoint(patients):
+            continue
+        if any(rooms[pid].get("karte_id") in hidden for pid in ids):
+            result["unpaired"] += 1
+        else:
             result["rooms"].append({
                 "project_id": ids[0], **({"project_ids": ids} if len(ids) > 1 else {}), "change_ids": change,
                 "patient_name": homecare_links.channel_name(rooms, ids), "patient_ids": patients,

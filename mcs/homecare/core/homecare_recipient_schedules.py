@@ -184,7 +184,10 @@ def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=
     if partial:
         # A partially visible schedule is read-only: issuing and handovers confirm every row, and the
         # printed document itself carries them all. Office-wide answers stay byte-identical (#1206).
+        # Of a handover only the day and its state are answered, as for its confirmations (#1185).
         answer["partial"] = True
+        answer["handovers"] = [{name: value for name, value in entry.items() if name not in ("method", "at")}
+                               for entry in history]
     return answer
 
 

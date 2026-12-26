@@ -136,7 +136,7 @@ async function checkQuietRooms() {
   const {api, opsPost, reviewAction} = sandbox, calls = [], receipt = {command_id: "synthetic-batch", payload_hash: "synthetic-hash"};
   sandbox.__quietUser = run("hc.user"); sandbox.__quietResident = run("hc.resident"); sandbox.__quietReadOnly = run("hc.readOnly");
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.user = {staff_id: 1}; hc.resident = true; hc.readOnly = false');
-  const quiet = {days: 60, unfetched: 3, undated: 1, rooms: [
+  const quiet = {days: 60, unfetched: 3, undated: 1, unpaired: 2, rooms: [
     {project_id: 11, project_ids: [11, 12], change_ids: [11, 12], patient_name: "合成 花子", patient_ids: [7], latest_at: 1000, notify_levels: {}},
     {project_id: 13, change_ids: [13], patient_name: "合成 太郎", patient_ids: [], latest_at: 1000, notify_levels: {13: "reduced"}}]};
   sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: [], rooms: [], waiting: [], quiet}
@@ -155,7 +155,7 @@ async function checkQuietRooms() {
     await run("showLinkReview()");
     assert.match(content(view), /60日以上、投稿の記録がありません　2室/);
     assert.match(content(view), /対応が終わったとは限りません/);
-    assert.match(content(view), /未取得 3室・投稿日時を確認できない部屋 1室/);
+    assert.match(content(view), /未取得 3室・投稿日時を確認できない部屋 1室・組の部屋を確認できない部屋 2室は、この一覧に含みません/);
     assert.match(content(view), /合成 太郎[\s\S]*訪問予定は未確認/);
     assert.match(content(view), /緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知/);
     const form = view.querySelector("form"), submit = button(form, "変更する部屋を確認");
@@ -731,6 +731,26 @@ async function checkVisitSlots() {
     assert.equal(choices.children.length, 0);
     assert.equal(search.getAttribute("aria-disabled"), null);
     assert.equal(collect().staff_id, 2);
+    // A time that takes someone who goes along stays on offer and says so.
+    const joint = sandbox.moveEditor({...visit, start_time: null, companions: [{staff_id: 2, name: "合成 二", role: ""}]}).box;
+    joint.querySelector('[name="visit_date"]').reportValidity = () => true;
+    let companion_busy = [[visit.visit_date, 480, 482]];
+    sandbox.api = async () => ({...reply, companion_busy});
+    clock.now = () => Date.parse("2026-12-04T07:50:00+09:00");
+    const offered = async () => {
+      await button(joint, "空き時間を探す").onclick();
+      return joint.querySelector(".visit-move-slots").children;
+    };
+    const [clash, ...others] = await offered();
+    assert.equal(others.length, 0, "the companion is not offered as the one who makes the visit");
+    assert.match(content(clash), /08:00〜08:03[^]*同行の職員と重なります/);
+    assert.match(clash.getAttribute("aria-label"), /同行の職員と重なります/);
+    companion_busy = [[visit.visit_date, 483, 540], ["2026-12-05", 480, 540]];
+    assert.doesNotMatch(content((await offered())[0]), /重なります/, "the next work and another day do not overlap");
+    companion_busy = undefined;
+    assert.equal((await offered()).length, 0, "an answer without the companions' work offers nothing");
+    assert.match(content(joint), /空き時間を取得できませんでした/);
+    clock.now = () => Date.parse("2026-12-04T08:17:00+09:00");
     const week = sandbox.moveEditor({...visit, planned_minutes: 60}).box;
     const days = week.querySelector(".day-slot-week"), results = week.querySelector(".visit-move-slots");
     const day = week.querySelector('[name="visit_date"]'), start = week.querySelector('[name="start_time"]');

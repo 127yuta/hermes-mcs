@@ -495,8 +495,11 @@ def _read_visit_move_slots(db, params, ctx):
     slots = homecare_schedule.free_slots(db, ctx.registry, day, max(5, minutes.value),
                                          kind=row["kind"], horizon_days=horizon, include_done=True,
                                          moving_visit=row["visit_id"])
+    going = [entry["staff_id"] for entry in row.get("companions", ())]
     return {"visit_id": row["visit_id"], "version": row["version"], "days": horizon, "slots": slots,
-            "visit_minutes": minutes.public()}
+            "visit_minutes": minutes.public(),
+            **({"companion_busy": homecare_schedule.busy_spans(db, ctx.registry, going, day, horizon_days=horizon,
+                                                               moving_visit=row["visit_id"])} if going else {})}
 
 
 def _read_visit_move_preview(db, params, ctx):

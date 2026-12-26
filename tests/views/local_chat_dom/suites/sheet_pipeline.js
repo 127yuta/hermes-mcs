@@ -516,6 +516,19 @@ async function checkCommunications() {
     assert.match(content(inside), /メモがあるかどうかは、事業所全体の起動で確かめられます/);
     assert.doesNotMatch(content(box), /メモがあるかどうか/);
     assert.equal(button(month, "伝達を記録"), null);
+
+    // A schedule that covers a patient outside the launch scope comes without the method and the time of its handover.
+    const handed = {id: 8, date: "2026-06-01", reversed: false, same_schedule: true};
+    const schedule = async more => {
+      sandbox.buildRecipientOutput(view, {recipient_type: "facility", recipient_id: 5, month: "2026-06", name: "合成ホーム"},
+        {schedule: [], fields: [], recipient: {name: "合成ホーム", active: 1}, revision: "r", issued_at: null, ...more}, () => {});
+      await settle();
+      return content(view);
+    };
+    const limited = await schedule({partial: true, handovers: [handed]});
+    assert.match(limited, /前回の記録[^]*渡した履歴（1件）/);
+    assert.doesNotMatch(limited, /undefined|FAX|記録日時|時刻未取得/);
+    assert.match(await schedule({handovers: [{...handed, method: "fax", at: 1797000000}]}), /前回の記録[^]* ・ FAX[^]*記録日時/);
   } finally {
     document.activeElement = focused;
     view.replaceChildren();

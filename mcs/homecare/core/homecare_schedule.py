@@ -643,5 +643,14 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は、事業所の設定か60分の目安で計算します。"}
 
 
+def busy_spans(db, registry, staff_ids, day, *, horizon_days, moving_visit):
+    """When any of these people is taken, as ``[date, start, end]`` in minutes. Says neither who nor by what."""
+    first = datetime.date.fromisoformat(day)
+    dates = [(first + datetime.timedelta(days=offset)).isoformat() for offset in range(horizon_days)]
+    calendar = _busy_calendar(db, registry, dict.fromkeys(staff_ids, dates), include_done=True, moving_visit=moving_visit)
+    return [list(span) for span in sorted({(date, max(start, 0), min(end, 1440))
+                                           for (_, date), spans in calendar.items() for start, end in spans})]
+
+
 def clock_text(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"

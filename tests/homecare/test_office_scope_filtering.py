@@ -556,6 +556,10 @@ def test_partial_schedule_change_flags_compare_like_for_like(world):
     assert restricted["partial"] is True
     assert restricted["issue_changed"] is False
     assert restricted["handovers"][0]["same_schedule"] is True
+    # 範囲外の患者を含む予定表では、渡した方法と記録日時を応答に入れない。全体の起動は従来どおり返す
+    (entry,), (full,) = restricted["handovers"], preview(None)["handovers"]
+    assert set(full) - set(entry) == {"method", "at"} and full["method"] == "hand" and full["at"]
+    assert (entry["date"], entry["reversed"]) == (TODAY, False)
 
     # 範囲内の訪問が増えれば全行ベースの比較で確かに「変わった」と出る
     _visit(db, actor, inside)

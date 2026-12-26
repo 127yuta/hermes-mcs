@@ -283,7 +283,8 @@ function quietCard(quiet, current) {
   const title = `${quiet.days}日以上、投稿の記録がありません　${quiet.rooms.length}室`;
   const nodes = [quiet.rooms.length ? el("p", "対応が終わったとは限りません。訪問予定と患者の状況を確かめてください。", "hc-quiet")
     : el("p", "該当する部屋はありません。")];
-  const apart = [quiet.unfetched && `未取得 ${quiet.unfetched}室`, quiet.undated && `投稿日時を確認できない部屋 ${quiet.undated}室`].filter(Boolean);
+  const apart = [quiet.unfetched && `未取得 ${quiet.unfetched}室`, quiet.undated && `投稿日時を確認できない部屋 ${quiet.undated}室`,
+    quiet.unpaired && `組の部屋を確認できない部屋 ${quiet.unpaired}室`].filter(Boolean);
   if (apart.length) nodes.push(el("p", `${apart.join("・")}は、この一覧に含みません。`, "hc-quiet"));
   if (!quiet.rooms.length) return card(title, nodes, {wide: true});
   const writable = Boolean(opsAvailable()), list = el("ul");
