@@ -1484,7 +1484,8 @@ def urgent_repeat_state(db, *, now):
         if not key.startswith("mcs_urgent_repeat:"):
             entry["title"], entry["summary"] = row["title"], row["summary"]
     for post, entry in list(posts.items()):
-        entry["recipients"] -= {sid for p, sid in confirmed if p == post}
+        if confirmed:
+            entry["recipients"] -= {sid for sid in entry["recipients"] if (post, sid) in confirmed}
         if not entry["recipients"]:
             del posts[post]
             continue
@@ -1528,7 +1529,8 @@ def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
         if not key.startswith("mcs_request_repeat:"):
             entry["title"], entry["summary"] = row["title"], row["summary"]
     for post, entry in list(posts.items()):
-        entry["recipients"] -= {sid for p, sid in confirmed if p == post}
+        if confirmed:
+            entry["recipients"] -= {sid for sid in entry["recipients"] if (post, sid) in confirmed}
         if not entry["recipients"]:
             del posts[post]
     history = [{"post": post, "round": round_no, "at": at} for (post, round_no), at in rounds.items()]

@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "MCSの再通知で既読を確認する処理を軽くする",
+  "summary": "まちそいで緊急のMCS投稿や自事業所宛ての依頼が多く、既読の記録も多いときに、再通知の宛先を絞り込む処理を速くしました。再通知の宛先、順序、間隔、回数の上限、既読の扱いは変わりません。",
+  "upgrade": "追加の操作は不要です。再通知は引き続き urgency_escalation.mode が on のときだけ行います。既定値は off です。",
+  "details": [
+    "投稿ごとにすべての既読記録を調べていました。今後はその投稿の宛先候補に絞り、部屋・投稿・職員が一致する既読の記録を探します。既読の記録がなければ照合を省きます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_notifications.py",
+    "tests/homecare/test_homecare_notification_sync.py"
+  ]
+}

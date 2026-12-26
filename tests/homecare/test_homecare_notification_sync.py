@@ -662,6 +662,73 @@ def test_request_repeat_emit_rechecks_recipients(db):
     assert reached["recipient_staff_id"] == s3
 
 
+@pytest.mark.parametrize("category,repeat_prefix,scan", [
+    ("mcs_urgent", "mcs_urgent_repeat", homecare_notifications.urgent_repeat_state),
+    ("mcs_post", "mcs_request_repeat", homecare_notifications.request_repeat_state),
+])
+def test_repeat_scan_matches_reads_by_room_message_and_recipient(db, category, repeat_prefix, scan):
+    s1, s2, s3, patient = _setup_tenant(db)
+    now = 1_800_000_000.0
+    since = now - 48 * 3600
+
+    def add(room, mid, sid, *, at=now - 60, repeat=None, read=None, hidden=None, snoozed=None):
+        key = f"mcs:{room}:{mid}" if repeat is None else f"{repeat_prefix}:{room}:{mid}:{repeat}"
+        title = "合成の原題" if repeat is None else "合成の再通知"
+        db.execute(
+            "INSERT INTO staff_notifications(recipient_staff_id,category,title,summary,os_title,entity_type,"
+            "entity_id,patient_id,project_id,mcs_message_id,dedupe_key,created_at,read_at,dismissed_at,snoozed_until) "
+            "VALUES(?,?,?,?,'合成','mcs_message',?,?,?,?,?,?,?,?,?)",
+            (sid, category, title, title + "の要約", mid, patient, room, mid, key, at, read, hidden, snoozed))
+
+    with homecare_store.transaction(db):
+        add(102, 55, s1, at=since)
+        add(102, 55, s2, at=since - 1)
+        # s1 reads after the original, s2 before the listed repeat. Neither should be re-alerted.
+        add(101, 55, s1, at=now - 120)
+        add(101, 55, s2, read=0, hidden=now, snoozed=now + 1)
+        add(101, 55, s3, repeat="invalid", read=now)
+        add(101, 55, s3, snoozed=now)
+        add(101, 55, s2, repeat=2, at=now - 20)
+        add(101, 55, s1, repeat=2, at=now - 35, read=now)
+        add(101, 56, s1)
+        add(101, 56, s2, hidden=now)
+        add(101, 56, s3, snoozed=now + 1)
+        add(101, 57, s1)
+        add(101, 57, s1, repeat=1, read=now)
+        # Only an urgent alert delivered recently in this room can recover an older post.
+        add(101, 58, s1, at=since - 1)
+        add(102, 58, s1, at=since - 1)
+        db.execute("INSERT INTO notification_sync_state(key,value,updated_at) VALUES(?,'1',?)",
+                   (f"mcs_urgent_sent:101:58:{s1}", now - 90))
+
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        state = scan(db, now=now)
+    finally:
+        db.set_trace_callback(None)
+    urgent = category == "mcs_urgent"
+    assert len(queries) == (2 if urgent else 1)
+    assert all(query.startswith("SELECT") for query in queries)
+    posts = state["posts"]
+    expected = [(102, 55), (101, 55), (101, 56)]
+    if urgent:
+        expected.append((101, 58))
+        assert posts[101, 58]["first_at"] == now - 90
+    assert list(posts) == expected
+    assert posts[102, 55]["recipients"] == {s1}
+    assert posts[101, 56]["recipients"] == {s1}
+    assert posts[101, 55] == {
+        "project_id": 101, "message_id": 55, "patient_id": patient, "recipients": {s3},
+        "title": "合成の原題", "summary": "合成の原題の要約", "first_at": now - 120,
+    }
+    assert state["rounds"] == [
+        {"post": (101, 55), "round": 2, "at": now - 35},
+        {"post": (101, 57), "round": 1, "at": now - 60},
+    ]
+    assert scan(db, now=now + 48 * 3600) == {"posts": {}, "rounds": []}
+
+
 def _archive_event_ledger(tmp_path, events):
     """A live ledger holding synthetic auto-archive event rows."""
     import ledger
