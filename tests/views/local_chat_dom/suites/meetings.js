@@ -1,7 +1,7 @@
 "use strict";
 // The items a module declares for its own kinds of meetings (meta.meeting_forms), in the form and in the list.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, settle} = require("../runtime");
+const {sandbox, content, find, button, settle} = require("../runtime");
 const {collected} = require("../registry");
 
 const KIND = "nursing.service_meeting";
@@ -120,6 +120,55 @@ async function listsStoredItems() {
   });
 }
 
+async function namesWhyAKindIsRefused() {
+  await withMeetings(ITEMS, async open => {
+    sandbox.hcPost = async () => {throw Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: ["kind"]});};
+    const fixed = /会議の種類は変更できません/, gone = /この種類は現在選べません。画面を読み直してください。/;
+    const changed = await open(meeting({kind: "core.care_team_meeting"}));
+    changed.pick(KIND);
+    await changed.send();
+    assert.match(content(changed.form), fixed);
+    assert.doesNotMatch(content(changed.form), gone);
+    for (const record of [null, meeting()]) {
+      const same = await open(record);
+      same.pick(KIND);
+      await same.send();
+      assert.match(content(same.form), gone);
+      assert.doesNotMatch(content(same.form), fixed, "nobody tried to change the kind");
+    }
+  });
+}
+
+async function hidesTheEmptyNotice() {
+  await withMeetings(ITEMS, async open => {
+    const {field, item, pick} = await open(null);
+    const notice = find(field("kind").closest(".hc-field"), node => node.getAttribute?.("role") === "status");
+    assert.equal(notice.hidden, true, "an empty notice takes no space");
+    pick(KIND);
+    item("invitee").value = "合成の事業所";
+    pick("core.care_team_meeting");
+    assert.equal(notice.hidden, false);
+    pick(KIND);
+    assert.equal(notice.hidden, true);
+  });
+}
+
+async function explainsADisabledKind() {
+  await withMeetings(null, async () => {
+    const reason = /職種の機能はいま使われていないため、編集できません/;
+    const draw = record => sandbox.meetingEntry({patient_id: 1, name: "合成 花子"}, record, () => {});
+    const usual = draw(meeting());
+    assert.ok(button(usual, "会議を編集"));
+    assert.doesNotMatch(content(usual), reason);
+    delete vm.runInContext("hc", sandbox).meta.meeting_kinds[KIND];
+    const off = draw(meeting({place: "合成の会場", conveyed_note: "合成の要点"}));
+    assert.equal(button(off, "会議を編集"), null, "every save would be refused");
+    assert.match(content(off), reason);
+    assert.match(content(off), /合成の会場/, "what is stored stays readable");
+    assert.ok(button(off, "照会回答書を作成"), "the other operations do not check the kind");
+  });
+}
+
 async function unchangedWithoutDeclaration() {
   await withMeetings(null, async open => {
     const {form, send} = await open(meeting({kind: "core.care_team_meeting"}));
@@ -133,5 +182,8 @@ module.exports = [
   collected("meeting items nobody entered are left out", leavesUntouchedItemsOut),
   collected("stored meeting items are kept, cleared only by hand and never blanked when unread", keepsStoredItems),
   collected("stored meeting items are listed", listsStoredItems),
+  collected("a refused meeting kind says whether it was changed", namesWhyAKindIsRefused),
+  collected("the notice of unsaved meeting items is hidden while empty", hidesTheEmptyNotice),
+  collected("a meeting of a disabled module says why it cannot be edited", explainsADisabledKind),
   collected("the meeting form without a declaration is unchanged", unchangedWithoutDeclaration),
 ];

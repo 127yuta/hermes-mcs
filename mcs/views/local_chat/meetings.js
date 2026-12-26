@@ -214,6 +214,7 @@ function meetingForm(patientId, record, saved) {
     else status.textContent = "選べる事業所はありません。";
   }).catch(() => {status.textContent = "事業所を読み込めませんでした。この欄は変更されません。";});
   const kind = fieldFor("kind");
+  if (record?.kind) kind.dataset.held = record.kind;  // read by recordIssueText
   const more = el("button", "ほかの会議の項目も入力", "text-button", {type: "button"});
   let expanded = false;
   const kindBox = kind.closest(".hc-field"), unsaved = el("span", null, "hc-quiet", {role: "status"});
@@ -295,9 +296,12 @@ function meetingEntry(patient, meeting, refresh) {
   const facts = kv(meetingFacts(meeting));
   if (facts.firstChild) entry.append(facts);
   if (meeting.module_part_unavailable) entry.append(el("p", "種類別の項目を読み込めませんでした。", "state-note"));
-  const edit = adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting")));
+  // The server refuses any update of a kind whose module is off, so the form is not offered for one.
+  const edit = Object.hasOwn(hc.meta.meeting_kinds || {}, meeting.kind) ?
+    adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting"))) : null;
   const actions = recordActions("会議の記録の操作", () => refresh("all"));
-  actions.controls.append(edit.button);
+  if (edit) actions.controls.append(edit.button);
+  else entry.append(el("p", "この会議の種類の職種の機能はいま使われていないため、編集できません。", "hc-quiet"));
   const key = {id: meeting.meeting_id, expected_version: meeting.version};
   const fields = () => [
     patientRef(patient),
@@ -352,7 +356,8 @@ function meetingEntry(patient, meeting, refresh) {
         el("div", null, "meeting-answer", kv(document.fields.map(([label, value]) => [label, value || "未記入"])))),
     }));
   }
-  entry.append(actions.box, edit.area);
+  if (actions.controls.childElementCount) entry.append(actions.box);
+  if (edit) entry.append(edit.area);
   return registerRecord(entry, meeting, "meeting_id");
 }
 
