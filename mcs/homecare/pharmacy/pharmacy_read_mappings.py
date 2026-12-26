@@ -55,16 +55,30 @@ def _rows(db, texts):
         f"SELECT * FROM pharmacy_read_usage_mappings WHERE source_text IN ({marks})", wanted)]
 
 
-def applicable(db, texts) -> dict:
-    """読んだ用法の文字ごとに、当ててよい対応（外していない・今の版）。無ければ含めない。"""
+def _applicable(rows):
     return {row["source_text"]: {"mapping_id": row["mapping_id"], "code": row["usage_code"], "name": row["usage_name"],
                                  "version": row["version"]}
-            for row in _rows(db, texts) if row["removed_at"] is None and _current(row)}
+            for row in rows if row["removed_at"] is None and _current(row)}
+
+
+def _versions(rows):
+    return {row["source_text"]: row["version"] for row in rows}
+
+
+def for_scan(db, texts) -> tuple[dict, dict]:
+    """撮影後の同じ行から、初期値に使える対応と、登録時に照合する全行の版を取り出す。"""
+    rows = _rows(db, texts)
+    return _applicable(rows), _versions(rows)
+
+
+def applicable(db, texts) -> dict:
+    """読んだ用法の文字ごとに、当ててよい対応（外していない・今の版）。無ければ含めない。"""
+    return _applicable(_rows(db, texts))
 
 
 def versions(db, texts) -> dict:
     """文字ごとの行の版。外した行・古い版の行も含める（覚える時に、撮った後の変更を見つけるため）。"""
-    return {row["source_text"]: row["version"] for row in _rows(db, texts)}
+    return _versions(_rows(db, texts))
 
 
 def listing(db) -> dict:

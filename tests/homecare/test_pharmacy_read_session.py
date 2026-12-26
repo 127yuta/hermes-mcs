@@ -1,6 +1,7 @@
 """撮ったお薬手帳のコードをプロセスの中だけに持つ読み取り（#1429 の G5）。データ・薬・人はすべて合成。"""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from functools import reduce
 import json
 from operator import xor
@@ -15,6 +16,7 @@ import homecare_records as records
 import homecare_settings
 import homecare_store
 import pharmacy_read_draft as read_draft
+import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
 import pharmacy_usage_master as master
@@ -128,6 +130,52 @@ def code_of(call):
         call()
     exc = caught.value
     return exc.code if isinstance(exc, ContractError) else str(exc)
+
+
+@contextmanager
+def _mapping_reads(db):
+    in_transactions = []
+
+    def trace(sql):
+        if sql.lstrip().upper().startswith("SELECT") and "pharmacy_read_usage_mappings" in sql:
+            in_transactions.append(db.in_transaction)
+
+    db.set_trace_callback(trace)
+    try:
+        yield in_transactions
+    finally:
+        db.set_trace_callback(None)
+
+
+def test_scan_reads_mappings_once_and_keeps_versions_even_when_not_applied(world, monkeypatch):
+    db = world["db"]
+    active, removed = "【分２ 朝夕食後服用】", "【分３ 毎食後服用】"
+    code = "1012040400000000"
+    entry = master.get(code)
+    assert entry is not None
+    rows = [(active, code, entry["name"], master.EDITION, None, 1),
+            (removed, code, entry["name"], master.EDITION, 2, 2),
+            ("合成旧版", code, entry["name"], "19000101", None, 3),
+            ("合成改名", code, "合成の旧名称", master.EDITION, None, 4),
+            ("合成廃止", "0000000000000000", entry["name"], master.EDITION, None, 5)]
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO pharmacy_read_usage_mappings(source_text,usage_code,usage_name,edition,"
+                       "removed_at,version,chosen_by,chosen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,1,1)",
+                       [(*row, world["clerk"]) for row in rows])
+    lines = example()
+    for rp, text in enumerate(("合成旧版", "合成改名", "合成廃止", "合成未登録", active), 3):
+        lines.extend(oral_rp(rp, usage=text))
+    with _mapping_reads(db) as reads:
+        [draft] = scan(world, [encode(lines)])["drafts"]
+    assert reads == [True]
+    assert [item["source"] for item in draft["checks"] if item["kind"] == "usage"] == [
+        "mapping", None, None, None, None, None, "mapping"]
+    held = world["store"].read(draft["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
+    assert list(held.mapping_versions.items()) == [
+        (active, 1), (removed, 2), ("合成旧版", 3), ("合成改名", 4), ("合成廃止", 5), ("合成未登録", None)]
+    # 版だけの照会は用法マスタを必要としない。
+    monkeypatch.setattr(master, "get", lambda code: pytest.fail("unexpected master lookup"))
+    assert read_mappings.versions(db, [active, removed]) == {active: 1, removed: 2}
 
 
 def test_parts_are_held_until_complete_and_then_dropped(world):
@@ -327,7 +375,7 @@ def test_a_patient_mismatch_blocks_every_draft_and_keeps_nothing(world):
     assert world["store"]._reads == {} and world["store"]._scans[answer["scan_id"]].parts == []
 
 
-def test_disabled_setting_and_inactive_staff_are_refused_before_anything_is_held(world):
+def test_disabled_setting_is_refused_before_anything_is_held(world):
     setting(world["db"], world["admin"], read_session.SETTING_ENABLED, False)
     assert code_of(lambda: scan(world, [encode(example())])) == "scan_unavailable"
     assert world["store"]._scans == {}
@@ -338,6 +386,21 @@ def test_disabled_setting_and_inactive_staff_are_refused_before_anything_is_held
                            registry=REGISTRY, allowed=None,
                            actor_context={"staff_id": world["clerk"], "resident": True, "auth_method": "session"})
     assert homecare_api.error_body(caught.value) == {"error": "scan_unavailable"}
+
+
+def test_staff_deactivated_during_processing_is_refused_before_reading_mappings(world, monkeypatch):
+    db = world["db"]
+
+    def deactivate(codes, names):
+        assert not db.in_transaction
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (world["clerk"],))
+        return {}
+
+    monkeypatch.setattr(read_session, "_candidate_lookup", deactivate)
+    with _mapping_reads(db) as reads:
+        assert code_of(lambda: scan(world, [encode(example())])) == "actor_required"
+    assert reads == []
+    assert world["store"]._scans == {} and world["store"]._reads == {}
 
 
 def test_only_the_photo_reader_can_supply_codes(world):
