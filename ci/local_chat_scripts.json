@@ -3569,6 +3569,7 @@
      "dayLabel",
      "dayOf",
      "downloadBlob",
+     "explainPatientScope",
      "focusOperator",
      "hc",
      "hcMain",
@@ -3715,6 +3716,7 @@
     "PARTICIPATION_PAGE_SIZE",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
+    "PATIENT_OUT_OF_SCOPE",
     "PATIENT_SEX",
     "PATIENT_STATUS",
     "ROUTE_LOOKUPS",
@@ -3769,6 +3771,7 @@
     "emptyRow",
     "endedPatientVisits",
     "expandRow",
+    "explainPatientScope",
     "extraScreenMenu",
     "facilityOptionsRevision",
     "facilityScopeChoices",
@@ -4722,6 +4725,7 @@
     "homecare.js": [
      "careRangeGuard",
      "dayLabel",
+     "explainPatientScope",
      "patientChartOrigin",
      "refreshAfterWrite",
      "scopeAllowsPatient",
@@ -5914,6 +5918,7 @@
      "TASK_PRIORITIES",
      "TASK_STATUSES",
      "careScopeGuard",
+     "explainPatientScope",
      "hc",
      "hcPost",
      "historyPages",
@@ -6090,6 +6095,7 @@
     ],
     "homecare.js": [
      "careRangeGuard",
+     "explainPatientScope",
      "hc",
      "hcPost",
      "setScreen"
@@ -8266,6 +8272,7 @@
      "closingSession"
     ],
     "homecare.js": [
+     "PATIENT_OUT_OF_SCOPE",
      "hc",
      "hcScreens",
      "kindLabel",

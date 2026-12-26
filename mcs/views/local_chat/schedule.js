@@ -382,6 +382,8 @@ function dayChartLink(button, row) {
   button.onclick = () => {
     const day = button.closest(".day-visits");
     if (!day?.isConnected || hc.mode !== "visits") return;
+    // A time-grid cell can hold several visits, so the reason follows the pressed one.
+    if (explainPatientScope(button.parentElement, patient_id, button.gridKey ? button : null)) return;
     return openPatient(patient_id, {back: dayChartTarget(button, day)});
   };
   return button;

@@ -64,7 +64,8 @@ async function pharmacyVisitRun(row, current, stop) {
     for (const item of run.followup) {
       const parts = [el("span", names[item.kind]), chip(...states[item.state])];
       follow.append(item.state === "none" ? el("div", null, "visit-run-work", ...parts) :
-        el("button", null, "button visit-run-work", {type: "button", onclick: open[item.kind]}, ...parts));
+        el("button", null, "button visit-run-work", {type: "button",
+          onclick: () => explainPatientScope(follow, row.patient_id) || open[item.kind]()}, ...parts));
     }
     gaps.replaceChildren();
     if (!missing(run.missing) && finishButton) finishButton.disabled = false;

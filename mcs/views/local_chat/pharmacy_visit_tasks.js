@@ -238,7 +238,7 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
             form.remove();
             message = next.querySelector(".record-result");
           } else actions.controls.disabled = true;
-          message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
+          message.replaceChildren(...[el("p", saved), remaining(row => explainPatientScope(message, row.patient_id) || openVisitTasks(row, origin)), outstandingReturn(visit),
             !afterSave && el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
           message.focus();
         } : null};

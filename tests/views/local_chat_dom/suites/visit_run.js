@@ -799,6 +799,13 @@ async function checkPharmacyRun() {
     const step = name => [...host.querySelectorAll(".visit-run-work")].find(node => content(node).trimStart().startsWith(name));
     const actions = [];
     sandbox.setScreen = (screen, options) => actions.push([screen, {...options}]);
+    // A visit listed for its own day can belong to someone today's scope cannot open.
+    const {enabled, scope, scopeResolved} = hc;
+    Object.assign(hc, {enabled: true, scope: "facility:5", scopeResolved: {patients: [], projects: []}});
+    await step("薬歴").onclick();
+    assert.deepEqual(actions, []);
+    assert.match(content(host), /いまの範囲に入らない患者です。「患者の範囲」を「全体」にすると開けます。/);
+    Object.assign(hc, {enabled, scope, scopeResolved});
     await step("調剤・監査").onclick();
     const [screen, {workTarget, ...selection}] = actions.pop();
     assert.deepEqual([screen, selection], ["pharmacy.dispensing", {patient: 7, visit: 41, order: 12}]);

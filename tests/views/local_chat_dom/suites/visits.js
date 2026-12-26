@@ -2335,10 +2335,10 @@ async function checkIncompleteDay(visit, staffEvent, scheduleApi) {
 // The server decides who is in the scope on the visit day. Today's residents, which the shell holds, must not filter it again.
 async function checkDayFollowsServerScope(visit, scheduleApi) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), page = () => hc.page, date = visit.visit_date;
-  const before = {scope: hc.scope, scopeResolved: hc.scopeResolved, dayStaff: hc.dayStaff};
-  const asked = {}, member = {...visit, round_id: 5};
+  const before = {mode: hc.mode, scope: hc.scope, scopeResolved: hc.scopeResolved, dayStaff: hc.dayStaff};
+  const asked = {}, member = {...visit, round_id: 5}, {setScreen} = sandbox, moves = [];
   try {
-    Object.assign(hc, {scope: "facility:5", scopeResolved: {patients: [99], projects: []}, dayStaff: {actor: hc.actor, key: "all"}});
+    Object.assign(hc, {mode: "visits", scope: "facility:5", scopeResolved: {patients: [99], projects: []}, dayStaff: {actor: hc.actor, key: "all"}});
     sandbox.api = async (kind, params) => {
       asked[kind] = {...params};
       if (kind === "hc/schedule") return {visits: [member], events: []};
@@ -2356,7 +2356,31 @@ async function checkDayFollowsServerScope(visit, scheduleApi) {
     assert.equal(page().querySelectorAll(".meeting-card").length, 1);
     assert.equal(page().querySelector(".round-card"), null);
     assert.match(content(page()), /一部の患者だけが該当する巡回は、訪問ごとに表示します/);
-  } finally {sandbox.api = scheduleApi; Object.assign(hc, before);}
+    // Whether the patient opens is still today's scope. The day stays on screen and the pressed row says why.
+    sandbox.setScreen = (key, options) => moves.push([key, options.patient]);
+    const card = () => page().querySelector(".day-planned-target"), meeting = () => page().querySelector(".meeting-card").querySelector("button");
+    const cell = () => page().querySelector(".time-grid-visit");
+    const reason = /いまの範囲に入らない患者です。「患者の範囲」を「全体」にすると開けます。/;
+    for (const link of [card(), meeting(), cell()]) {
+      link.onclick();
+      link.onclick();
+      const notes = link.parentElement.querySelectorAll(".chat-open-note").filter(node => reason.test(node.textContent));
+      assert.equal(notes.length, 1);
+    }
+    assert.equal(cell().nextElementSibling.className, "chat-open-note", "the reason follows the pressed visit in its cell");
+    // A round listed whole can hold the same patient.
+    const round = run("roundCard")({round_id: 6, round_date: date, facility_id: 5, status: "done", visits: [{...member, round_id: 6}]});
+    page().querySelector(".day-entries").append(round);
+    round.querySelector(".round-patient").onclick();
+    assert.match(content(round.querySelector(".round-visits")), reason);
+    assert.deepEqual(moves, []);
+    hc.scopeResolved = {patients: [visit.patient_id, 1], projects: []};
+    await run("showDay")(date);
+    card().onclick();
+    meeting().onclick();
+    assert.deepEqual(moves, [["patients", visit.patient_id], ["patients", 1]], "a patient inside today's scope opens as before");
+    assert.doesNotMatch(content(page()), reason);
+  } finally {sandbox.api = scheduleApi; sandbox.setScreen = setScreen; Object.assign(hc, before);}
 }
 
 // A staff tab repaints the visit cards, but a save that has already been submitted still belongs to this day.

@@ -4065,7 +4065,7 @@ async function chatPeopleMap({refresh = false} = {}) {
 function chatFlowProblem(step) {
   if (step.status === "cancelled") return "中止の訪問です。";
   if (step.roundProblem) return step.roundProblem;
-  if (!scopeAllowsPatient(step.patientId)) return "いまの範囲に入らない患者です。";
+  if (!scopeAllowsPatient(step.patientId)) return PATIENT_OUT_OF_SCOPE;
   if (step.project == null) {
     return {on_hold: "MCSとの連携を保留しています。患者の画面で連携を確かめてください。",
       out_of_scope: "MCSの部屋がこの端末の閲覧範囲外です。"}[step.state] ||

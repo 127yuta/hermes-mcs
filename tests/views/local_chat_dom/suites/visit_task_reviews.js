@@ -209,6 +209,12 @@ async function checkCollectionReceiptNextSteps() {
     assert.match(content(message), /更新しました.*2件残っています/s);
     const open = message.querySelector("ul").querySelectorAll("button");
     assert.equal(open.length, 2);
+    const {enabled, scopeResolved} = home;
+    Object.assign(home, {enabled: true, scope: "facility:5", scopeResolved: {patients: [], projects: []}});
+    open[0].onclick();
+    assert.equal(moves.length, 0, "someone outside today's scope is explained here, not on another screen");
+    assert.match(content(message), /いまの範囲に入らない患者です。「患者の範囲」を「全体」にすると開けます。/);
+    Object.assign(home, {enabled, scope: "all", scopeResolved});
     open[0].onclick();
     assert.equal(moves.at(-1)[1].section.visit, 40, "the visit of the paid service day comes first");
     assert.equal(reloads, 0);
