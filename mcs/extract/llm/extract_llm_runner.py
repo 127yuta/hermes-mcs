@@ -1545,12 +1545,16 @@ class _ExtractPass:
                         break
                 elif self.cloud_only and self.prioritize_patients and time.monotonic() < self.deadline:
                     _cloud_priority_discard(self.ledger, r['message_id'])
-        except BaseException:
-            # Preparation precedes inference's finally; release its committed
-            # claims too when a rule write fails or the worker is interrupted.
-            if release_on_error and (not self.cloud_only or _writer_current(full=True)):
-                for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
-                    _release(self.ledger, r, lease)
+        except BaseException as preparation_error:
+            # Refills already have an execution finally. Only the first wave
+            # needs to release its committed claims here.
+            if release_on_error:
+                try:
+                    self._release_remaining_claims()
+                except sqlite3.Error as cleanup_error:
+                    if not self.cloud_only:
+                        raise
+                    raise preparation_error from cleanup_error
             raise
         return self.claimed[first:]
 
@@ -1667,28 +1671,40 @@ class _ExtractPass:
                 self._run_serial(units)
             if self.pending_writes:
                 self._write_pending()
-            if self.cloud_only and not _writer_current(full=True):
-                self.writer_stopped = True
+            self._check_cleanup_writer()
         except writer_lock.RunLockLost:
             # A lost writer fence also forbids checkpoint and claim cleanup writes.
             self.writer_stopped = True
             raise
         finally:
             _CALL_NOTES.transport_context = previous_transport
-            if self.cloud_only and not _writer_current(full=True):
-                self.writer_stopped = True
-            if not self.writer_stopped:
+            if self._check_cleanup_writer():
                 try:
                     self._flush_checkpoints()
                 finally:
-                    if self.cloud_only and not _writer_current(full=True):
-                        self.writer_stopped = True
-                    if not self.writer_stopped:
-                        # Skip carried, held and successfully released rows. A skipped or
-                        # interrupted release still gets its cleanup attempt after the flush.
-                        for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
-                            if id(r) not in self.keep_claims:
-                                _release(self.ledger, r, lease)
+                    self._release_remaining_claims()
+
+    def _check_cleanup_writer(self) -> bool:
+        """A stopped writer stays stopped even if a later check succeeds."""
+        if self.cloud_only and not _writer_current(full=True):
+            self.writer_stopped = True
+        return not self.writer_stopped
+
+    def _release_remaining_claims(self):
+        """Recheck the cloud writer before each release, including interrupted ones."""
+        released = False
+        for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
+            if id(r) in self.keep_claims or lease is None:
+                continue
+            if not self._check_cleanup_writer():
+                return
+            if self.cloud_only and self.ledger.db.in_transaction:
+                return
+            _release(self.ledger, r, lease)
+            released = True
+        # Even an empty or fully retained pass must notice an update during the flush.
+        if not released:
+            self._check_cleanup_writer()
 
     def _probe_before_fanout(self):
         """Settle the output format once on this thread and feed its endpoint observation."""

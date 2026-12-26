@@ -651,3 +651,111 @@ def test_cloud_release_keeps_a_hold_ending_at_the_original_expiry(cloud_candidat
     assert held is not None and expiry == [held['next_try']]
     assert held['next_try'] - held['updated_at'] == extract_llm_errors._PREPARE_HOLD_S
     assert not _current_artifacts(led) and calls == reservations == results == []
+
+
+@pytest.mark.parametrize('phase', ['preparation', 'retry'])
+def test_cloud_cleanup_stops_between_claims_and_preserves_the_original_error(cloud_candidates, monkeypatch, phase):
+    led, cfg, calls, reservations, results = cloud_candidates
+    cfg['cloud_llm']['max_concurrency'] = 1
+    failure = sqlite3.OperationalError('synthetic interruption')
+    original_release = extract_llm_runner._release
+    claimed, releases = [], []
+
+    def prepare(ledger, row, hints):
+        claimed.append((row['message_id'], row['_current_lease']))
+        if phase == 'preparation' and len(claimed) == 2:
+            raise failure
+
+    def defer(self, item):
+        assert phase == 'retry'
+        return extract_llm_runner._DEFERRED, {}
+
+    def release(ledger, row, lease):
+        releases.append(row['message_id'])
+        if phase == 'retry' and len(releases) == 1:
+            raise failure
+        original_release(ledger, row, lease)
+        monkeypatch.setattr(extract_llm.writer_lock, 'updater_state', lambda: (False, 2))
+
+    monkeypatch.setattr(extract_llm_runner, '_ensure_v1', prepare)
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_extract', defer)
+    monkeypatch.setattr(extract_llm_runner, '_release', release)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        _cloud_pass(led, limit=2)
+    assert caught.value is failure and len(claimed) == 2
+    assert releases == [claimed[0][0]] * (2 if phase == 'retry' else 1)
+    assert [tuple(r) for r in led.db.execute(
+        "SELECT message_id, next_try FROM fetch_jobs WHERE kind='extract_claim'")] == claimed[1:]
+    assert not led.db.in_transaction and not _current_artifacts(led)
+    assert calls == reservations == results == []
+
+
+def test_cloud_cleanup_contention_does_not_mask_preparation_error(cloud_candidates, monkeypatch):
+    led, _, calls, reservations, results = cloud_candidates
+    failure = RuntimeError('synthetic preparation failure')
+    path = led.db.execute('PRAGMA database_list').fetchone()[2]
+    led.db.execute('PRAGMA busy_timeout=0')
+    with closing(sqlite3.connect(path, timeout=0)) as other:
+        def fail(ledger, row, hints):
+            other.execute('BEGIN IMMEDIATE')
+            raise failure
+
+        monkeypatch.setattr(extract_llm_runner, '_ensure_v1', fail)
+        with pytest.raises(RuntimeError) as caught:
+            _cloud_pass(led)
+        assert caught.value is failure
+        assert isinstance(failure.__cause__, sqlite3.OperationalError)
+        assert failure.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    assert not led.db.in_transaction and _claim_count(led) == 1
+    assert not _current_artifacts(led) and calls == reservations == results == []
+
+
+@pytest.mark.parametrize('count, keep, update, open_transaction', [
+    (0, 0, True, False),
+    (2, 2, True, False),
+    (3, 1, True, False),
+    (3, 1, False, True),
+    (3, 1, True, True),
+])
+def test_cloud_cleanup_checks_for_updates_after_flush_even_with_an_open_transaction(
+        cloud_candidates, monkeypatch, count, keep, update, open_transaction):
+    led, cfg, calls, reservations, results = cloud_candidates
+    cfg['cloud_llm']['max_concurrency'] = 1
+    original_release = extract_llm_runner._release
+    events, claimed = [], []
+
+    def leave_unfinished(self, units):
+        claimed.extend(r['message_id'] for _, r, *_ in self.claimed)
+        self.keep_claims.update(id(r) for _, r, *_ in self.claimed[:keep])
+
+    def flush(self):
+        # Observe only checks after the flush. Switch during the flush if there
+        # is nothing to release, otherwise immediately after the first release.
+        def current(*, full=False):
+            assert full
+            events.append('check')
+            return not update or (keep < count and 'release' not in events)
+        monkeypatch.setattr(extract_llm_runner, '_writer_current', current)
+
+    def release(ledger, row, lease):
+        assert row['message_id'] == claimed[keep]
+        original_release(ledger, row, lease)
+        events.append('release')
+        if open_transaction:
+            ledger.db.execute('BEGIN IMMEDIATE')
+
+    if not count:
+        monkeypatch.setattr(extract_llm_runner, '_select_pending', lambda *a, **kw: ([], 0))
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_run_serial', leave_unfinished)
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, '_flush_checkpoints', flush)
+    monkeypatch.setattr(extract_llm_runner, '_release', release)
+    try:
+        report = _cloud_pass(led, limit=count or 1)
+        assert len(claimed) == count and report.get('updated', False) is update
+        assert events == (['check'] if count == keep else ['check', 'release', 'check'])
+        assert led.db.in_transaction is open_transaction
+        remaining = led.db.execute("SELECT message_id FROM fetch_jobs WHERE kind='extract_claim'")
+        assert {r[0] for r in remaining} == set(claimed[:keep] + claimed[keep + 1:])
+        assert not _current_artifacts(led) and calls == reservations == results == []
+    finally:
+        led.db.rollback()
