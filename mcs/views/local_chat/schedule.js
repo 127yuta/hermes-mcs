@@ -433,7 +433,7 @@ function focusScheduleEntry(list, row, label) {
 }
 // Only what was recorded: a visit without a record is never called "not started". A later day has nothing to record yet.
 const VISIT_PROGRESS = {departed: ["移動中", "info"], onsite: ["訪問中", "info"], blocked: ["中断", "warn"]};
-// Only the visit's own card asks for the missing record too; a round's row and the time grid show what was recorded.
+// Only the visit's own card and its line on the today board ask for the missing record too; a round's row and the time grid show what was recorded.
 function visitProgress(visit, missing = false) {
   if (visit.status !== "planned" || visit.progress === undefined) return null;
   const phase = visit.progress ? visit.progress.phase : "planned";
