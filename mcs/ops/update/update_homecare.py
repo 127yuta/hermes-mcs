@@ -257,9 +257,15 @@ def _is_ledger(path) -> bool:
         return os.path.realpath(path) == os.path.realpath(_ledger())
 
 
+def _return_journal() -> tuple[bool, dict]:
+    """Read the error flag and the operation in progress from the same journal snapshot."""
+    state = journal_store.load_state(STATE_PATH)
+    return bool(state.get("_corrupt")), state.get("applying") or {}
+
+
 def journal_unreadable() -> bool:
     """Whether nothing can be read from the update journal, so no recovery runs by itself."""
-    return bool(journal_store.load_state(STATE_PATH).get("_corrupt"))
+    return _return_journal()[0]
 
 
 def return_unfinished(ledger=None) -> bool:
@@ -271,11 +277,19 @@ def return_unfinished(ledger=None) -> bool:
     ``ledger`` is the file about to be opened: one kept elsewhere, such as a restored copy, is never held."""
     if ledger is not None and not _is_ledger(ledger):
         return False
-    if journal_unreadable():
+    unreadable, applying = _return_journal()
+    if unreadable:
         return local_backup.homecare_set_aside_kept()
-    applying = journal_store.load_state(STATE_PATH).get("applying") or {}
+    saw_aside = bool(applying.get("homecare_set_aside"))
+    del applying
+
+    # A second rollback may have started. Use its version, but if the marker vanished, wait for a stable start.
+    unreadable, applying = _return_journal()
+    if unreadable and (saw_aside or local_backup.homecare_set_aside_kept()):
+        return True
+    # Even a journal marked corrupt can still identify a ledger that needs the version check below.
     if not applying.get("homecare_set_aside"):
-        return False
+        return saw_aside
     try:
         return _head_sha() != _older_program(applying)
     except UpdateError:
