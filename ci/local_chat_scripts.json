@@ -4356,6 +4356,9 @@
      "preserveEditors",
      "recordControlId"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "homecare.js": [
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
@@ -4485,6 +4488,7 @@
   {
    "name": "patient_documents.js",
    "provides": [
+    "documentFits",
     "documentMakers",
     "documentOpener",
     "documentRowRecipient",
