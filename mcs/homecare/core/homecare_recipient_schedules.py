@@ -48,7 +48,7 @@ def _rows_for_patient(db, registry, patient_id, year_month):
             "ORDER BY v.visit_date,v.start_time IS NULL,v.start_time", (patient_id, start, end)):
         rows.append({"visit_id": row["visit_id"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
-                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "kind": registry.visit_kind_label(row["kind"]),
                      "staff": row["staff_name"] or "未定" if show_staff else "",
                      "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
     return rows
@@ -70,7 +70,7 @@ def _rows_for_facility(db, registry, facility_id, year_month, *, patients=None):
             (facility_id, start, end) + scope_values):
         rows.append({"visit_id": row["visit_id"], "resident": row["resident_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
-                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "kind": registry.visit_kind_label(row["kind"]),
                      "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
     return rows
 
@@ -97,7 +97,7 @@ def _rows_for_organization(db, registry, organization_id, year_month, *, patient
             (start, end, organization_id, visits.site_today()) + scope_values):
         rows.append({"visit_id": row["visit_id"], "resident": row["patient_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
-                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "kind": registry.visit_kind_label(row["kind"]),
                      "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
     return rows
 

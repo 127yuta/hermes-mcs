@@ -155,7 +155,7 @@ class LedgerSearch:
                                  "LEFT JOIN visit_memos m ON m.memo_id=(SELECT MAX(v.memo_id) FROM visit_memos v "
                                  "WHERE v.visit_id=x.visit_id AND v.patient_id=x.patient_id)")
         for row in rows:
-            label = self.registry.visit_kinds.get(row["kind"], "訪問")
+            label = self.registry.visit_kind_label(row["kind"])
             self.patient_item("visits", row, _text(row["visit_date"], row["start_time"], label),
                               row["staff_name"], row["note"], row["body"], at=row["visit_date"],
                               visit_id=row["visit_id"], date=row["visit_date"], status=row["status"])

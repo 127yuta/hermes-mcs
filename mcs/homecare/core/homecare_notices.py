@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from homecare_modules import read_hook
+from homecare_modules import UNNAMED_VISIT, read_hook
 import homecare_received_documents as received
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
@@ -31,13 +31,13 @@ def _core_rules(registry):
 
 def _overdue(db, registry, today):
     """Planned visits whose day has passed, one notice per visit."""
-    visit_kinds = getattr(registry, "visit_kinds", {}) if registry is not None else {}
+    named = registry.visit_kind_label if registry is not None else lambda kind: UNNAMED_VISIT
     rows = db.execute(
         "SELECT visit_id, patient_id, kind, visit_date FROM visits WHERE status='planned' AND visit_date<?",
         (today,)).fetchall()
     return [{"rule": "core.overdue_visit", "module": "core", "patient_id": row["patient_id"],
              "key": f"visit:{row['visit_id']}", "visit_id": row["visit_id"],
-             "due": row["visit_date"], "detail": f"{visit_kinds.get(row['kind'], '訪問')}の予定が残っています"}
+             "due": row["visit_date"], "detail": f"{named(row['kind'])}の予定が残っています"}
             for row in rows]
 
 

@@ -9,6 +9,7 @@ from datetime import date, datetime
 import sqlite3
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,12 +20,14 @@ import homecare_catalog
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_links
+import homecare_notices
 import homecare_outlook
 import homecare_outputs
 import homecare_post_imports
 import homecare_received_documents as received
 import homecare_registry
 import homecare_schema_contract as contract
+import homecare_search
 import homecare_statistics
 import homecare_store
 import homecare_visits
@@ -418,13 +421,23 @@ def walk_statistics(office):
     assert homecare_statistics.office_counts(office.db, office.registry)["nursing_notes_total"] == 1
     assert homecare_statistics.office_labels(office.registry)["nursing_notes"] == "合成の訪問記録"
     report = office_report.Report((date(2026, 6, 1), date(2026, 6, 30)), "", None)
-    done = office_report_homecare.visits(report, office.db, today=NOW.date())
+    today = NOW.date()
+    done = office_report_homecare.visits(report, office.db, today=today)
     counted = {row[0]: row[1] for row in report.sections["訪問日別の実績"]}
     assert (counted["実施"], counted["定期訪問"], counted["緊急訪問・緊急共同指導"]) == (3, 2, 1)
-    if "pharmacy" not in office.names:
-        return  # 薬局の表がない台帳では薬局の寄与が例外を出し、この節を読めない（occupation-module-designs.md の16）
-    office_report_homecare.documents(report, office.db, done)
+    for name, section, args in (
+            ("処方箋", office_report_homecare.prescriptions, ()), ("記録・報告書", office_report_homecare.documents, (done,)),
+            ("職員別負荷", office_report_homecare.staff_period_load, ()),
+            ("患者", office_report_homecare.patients, (today, set())), ("協力薬局", office_report_homecare.cooperation, ()),
+            ("記録・報告書の残り", office_report_homecare.current_documents, ()),
+            ("予定・処方", office_report_homecare.forecast, (today,))):
+        report.collect(name, section, office.db, *args)
+    assert report.missing == []
     assert report.sections["合成の訪問記録"] == (("記録が必要な訪問", 2), ("記録", 1))
+    assert ("医療保険", 1, "人") in report.sections["利用中の患者・現在"]  # core の表なので、薬局の表がなくても数える
+    # 薬局の表がない台帳では、薬局の節を0件として出さない
+    pharmacy = {"処方箋・発行日基準", "薬局の訪問記録・配薬のみを除く", "報告書・訪問日基準", "協力薬局・現在", "記録・報告書の残り・現在"}
+    assert pharmacy & set(report.sections) == (pharmacy if "pharmacy" in office.names else set())
 
 
 def audit_labels(office):
@@ -472,6 +485,32 @@ def walk(root, names, folder, source):
     return office, ids, plan, final
 
 
+def assert_visits_keep_their_names(office, ids):
+    """無効にしたモジュールの訪問も、印刷・月の確認・カレンダー・予定表・検索で宣言の表示名になる。新しくは選べない。"""
+    regular, emergency, month = "合成の定期訪問", "合成の緊急訪問", JUNE[0][:7]
+    printed = office.post("output", report="daily-visits", format="print", scope={"date": "2026-06-08"})["rows"]
+    assert [row[2] for row in printed] == [regular, emergency]
+    review = office.read("monthly-review", month=month)["review"]
+    assert review["tallies"]["by_kind"] == {regular: 2, emergency: 1}
+    assert {regular, emergency} <= {visit["kind"] for row in review["patients"] for visit in row["visits"]}
+    marks = office.read("marks", patient=ids.patient, **{"from": JUNE[0], "to": JUNE[1]})["marks"]
+    assert {f"10:00 {regular}", f"15:00 {emergency}"} <= {row["detail"] for row in marks}
+    for kind, recipient in (("patient", ids.patient), ("facility", ids.facility), ("organization", ids.office)):
+        rows = office.read("recipient-schedule", recipient_type=kind, recipient_id=recipient, month=month)["schedule"]
+        assert {regular, emergency} <= {row["kind"] for row in rows}, kind
+    results = Mock()
+    homecare_search.LedgerSearch(office.db, results, registry=office.registry, allowed=None, patients=None, projects=None,
+                                 actor=office.actor).visits()
+    titles = " ".join(call.kwargs["title"] for call in results.add.call_args_list)
+    assert regular in titles and emergency in titles
+    overdue = homecare_notices.compute(office.db, office.registry, "2026-06-20")
+    assert f"{regular}の予定が残っています" in {row.get("detail") for row in overdue}
+    meta = office.read("meta")
+    assert "nursing.regular" not in meta["visit_kinds"] and meta["visit_kind_labels"]["nursing.regular"] == regular
+    office.refused("invalid_fields", "visit.create", values={
+        "patient_id": ids.patient, "staff_id": ids.nurse, "kind": "nursing.regular", "visit_date": "2026-06-25"})
+
+
 def walk_disabled(root, ids, plan, final):
     """合成のモジュールを外しても記録は残り、表示名つきで読める。書込みは断り、戻すと続きから使える。"""
     office = Office(root, ("pharmacy",))
@@ -479,6 +518,7 @@ def walk_disabled(root, ids, plan, final):
     with closing(office.db):
         assert "nursing" not in {module["name"] for module in office.read("meta")["modules"]}
         assert audit_labels(office) == AUDITED
+        assert_visits_keep_their_names(office, ids)
         assert office.read("external-visits", patient=ids.patient)["labels"]["nursing.bathing"] == "合成の訪問入浴"
         assert [row["label"] for row in office.read("record-retention", patient=ids.patient)["items"]] == ["合成の訪問記録"]
         assert len(office.read("received-documents", patient=ids.patient)["items"]) == 1
