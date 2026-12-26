@@ -737,8 +737,11 @@ function holdReadPlace(notice) {
       target = near && (near.querySelector("h2, h3, h4") || near);
     }
     if (!target) return;
-    // Failed again: the new button is where the reader was.
-    const again = target === parent && target.querySelector(".read-problem")?.querySelector("button");
+    // Failed again: the new button is where the reader was. A list drawn anew holds it in a new part, known by the same words.
+    const problems = [...target.querySelectorAll(".read-problem")].filter(node => node !== notice);
+    const problem = problems.find(node => node.problemLabel?.textContent === notice.problemLabel.textContent) ||
+      (target === parent ? problems[0] : null);
+    const again = problem?.querySelector("button");
     if (!again && target.getAttribute("tabindex") == null) target.tabIndex = -1;
     (again || target).focus({preventScroll: true});
   };
