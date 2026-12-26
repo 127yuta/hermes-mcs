@@ -711,10 +711,11 @@ def for_patient(db, registry, patient_id, *, today=None):
             "choices": {**CHOICES, "visit_purpose": _VISIT_PURPOSE}}
 
 
-def open_followups(db, registry, *, today=None, patients=None):
+def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
     """The matters without a recorded reply, the earliest deadline first and those without one last.
 
-    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
+    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206). ``by_staff`` adds how many
+    each next staff member (None without one) has, counting the matters beyond the shown ones too."""
     today = today or visits.site_today()
     rows = _waiting(db, patients)
     settled = _settled_by_ledger(db, registry, rows, today)
@@ -737,22 +738,8 @@ def open_followups(db, registry, *, today=None, patients=None):
                        **({"visit_date": linked["visit_date"], "others": sizes[linked["call_id"]] - 1}
                           if (linked := about.get(row["contact_id"])) else {}),
                        "overdue": bool(row["due_date"]) and row["due_date"] < today} for row in rows[:FOLLOWUPS_SHOWN]],
-            "omitted": max(0, len(rows) - FOLLOWUPS_SHOWN)}
-
-
-def open_followup_staff(db, registry, *, today=None, patients=None):
-    """``{next staff id, or None: matters}`` over every matter ``open_followups`` counts, those beyond its limit too."""
-    rows = _waiting(db, patients)
-    settled = _settled_by_ledger(db, registry, rows, today or visits.site_today())
-    calls = {row["contact_id"]: row["call_id"] for row in db.execute(
-        "SELECT contact_id,call_id FROM contact_log_visits WHERE contact_id IN (SELECT value FROM json_each(?))",
-        (json.dumps([row["contact_id"] for row in rows]),))}
-    # 1回の連絡は open_followups と同じく、先頭の行の1件として数える。
-    grouped = {}
-    for row in rows:
-        if row["thread_id"] not in settled:
-            grouped.setdefault(calls.get(row["contact_id"], row["contact_id"]), row["next_staff_id"])
-    return Counter(grouped.values())
+            "omitted": max(0, len(rows) - FOLLOWUPS_SHOWN),
+            **({"by_staff": Counter(row["next_staff_id"] for row in rows)} if by_staff else {})}
 
 
 # ---- 文面 ----

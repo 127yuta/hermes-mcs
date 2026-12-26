@@ -564,9 +564,7 @@ def contact_reader(server):
             with directory_snapshot(server.homecare) as db:
                 patients = homecare_links.in_scope_patient_ids(db, server.allowed)
                 return {"state": "ok", **homecare_contacts.open_followups(
-                    db, server.homecare_registry, patients=patients),
-                        "by_staff": homecare_contacts.open_followup_staff(
-                            db, server.homecare_registry, patients=patients)}
+                    db, server.homecare_registry, patients=patients, by_staff=True)}
         except (OSError, sqlite3.Error, LookupError, ValueError):
             return {"state": "missing", "items": [], "omitted": 0, "by_staff": {}}
 
