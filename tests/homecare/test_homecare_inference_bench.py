@@ -129,13 +129,13 @@ def test_unregistered_or_unevaluated_purposes_never_become_ready(tmp_path, monke
         assert state(code) == "no_report"
         install(code, purpose)
         assert state(code) == "below_level"
-    for code in ("core.suggestion_extract", "pharmacy.document_reading"):
-        assert code not in registry.inferences
-        db.execute("INSERT INTO homecare_settings VALUES (?, 'true')", (code + ".enabled",))
-        install(code, purpose)
-        assert state(code) == "off"
-        with pytest.raises(ValueError):
-            bench.load(code)
+    # An undeclared code stays off even with its setting on and a perfect report borrowed from a declared purpose.
+    code, declared = "sample.undeclared", next(iter(registry.inferences.values()))
+    db.execute("INSERT INTO homecare_settings VALUES (?, 'true')", (code + ".enabled",))
+    install(code, declared)
+    assert state(code) == "off"
+    with pytest.raises(ValueError):
+        bench.load(code)
     db.close()
 
 
