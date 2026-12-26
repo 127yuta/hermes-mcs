@@ -637,7 +637,8 @@ async function checkVisitMove() {
   run('hc.actor = 1; hc.staff = [{staff_id: 1, name: "合成 一", active: true}]');
   const visit = {visit_id: 11, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
     staff_id: 9, staff_name: "合成 旧担当", start_time: "13:00", version: 2, status: "planned", kind: "visit"};
-  const wrap = () => run("visitMoveWrap")(visit, () => {});
+  let reloads = 0;
+  const wrap = () => run("visitMoveWrap")(visit, () => {reloads++;});
   assert.match(wrap().querySelector(".visit-move-toggle").getAttribute("aria-label"), /合成 三.*患者ID 3.*13:00/);
   const checks = [], writes = [];
   let stale = false, back = true, unknown = false;
@@ -669,18 +670,13 @@ async function checkVisitMove() {
     }
     return collect();
   };
-  sandbox.hcPost = async (op, body, {verify}) => {
+  let verify, response;
+  sandbox.hcPost = async (op, body, options) => {
     writes.push({op, body});
     if (unknown) throw Object.assign(new Error("結果不明"), {code: "outcome_unknown"});
-    const record = {...visit, ...body.values, time_confirmed: 0, version: 3};
-    assert.equal(verify({record, warnings: []}), true);
-    assert.equal(verify({ok: true}), false, "a generic acknowledgment cannot confirm a move");
-    assert.equal(verify({record, warnings: "?"}), false);
-    for (const change of [{version: 2}, {version: 4}, {patient_id: 1}, {visit_id: 4}, {staff_id: 9},
-      {status: "done"}, {visit_date: "2026-12-05"}, {start_time: "09:30"}, {time_confirmed: 1}]) {
-      assert.equal(verify({record: {...record, ...change}}), false, "only the approved visit and time count");
-    }
-    return {record, warnings: []};
+    verify = options.verify;
+    response = {record: {...visit, ...body.values, time_confirmed: 0, version: 3}, warnings: []};
+    return response;
   };
   try {
     await button(wrap(), "変更").onclick();
@@ -690,6 +686,22 @@ async function checkVisitMove() {
     assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), {op: "visit.update", body: {id: 11, expected_version: 2,
       expected_day_token: "day", expected_warning_token: "warning-2",
       values: {visit_date: "2026-12-04", staff_id: 1, start_time: "08:00"}}});
+    // changeVisit catches errors from hcPost, so check the response after the click.
+    assert.equal(typeof verify, "function");
+    assert.equal(verify(response), true);
+    assert.equal(verify({ok: true}), false, "a generic acknowledgment cannot confirm a move");
+    assert.equal(verify({...response, warnings: "?"}), false);
+    // Check the verifier independently of the preview and save stubs.
+    const warned = {...response, warnings: [{code: "outside_working_hours", label: "稼働の時間帯の外です"}]};
+    assert.equal(verify(warned), true, "a matching move may include a warning");
+    for (const change of [{version: 2}, {version: 4}, {patient_id: 1}, {visit_id: 4}, {staff_id: 9},
+      {status: "done"}, {visit_date: "2026-12-05"}, {start_time: "09:30"}, {time_confirmed: 1}]) {
+      const record = {...response.record, ...change};
+      assert.equal(verify({record}), false, "only the approved visit and time count");
+      assert.equal(verify({...response, record}), false, "a valid warnings array must not hide a mismatch");
+      assert.equal(verify({...warned, record}), false, "a nonempty warnings array must not hide a mismatch");
+    }
+    assert.equal(reloads, 1, "a saved move reloads the schedule once");
     stale = true;
     const conflict = wrap();
     await button(conflict, "変更").onclick();
