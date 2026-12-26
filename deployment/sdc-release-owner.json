@@ -1276,7 +1276,7 @@
 {"mode":"100644","path":"scripts/development/publication_request.py","sha256":"f39f71ec1f7a91132ebb0890617f4a47e516ab189ce909830ce7d52700f470c7"},
 {"mode":"100644","path":"scripts/development/publisher_toolchain.py","sha256":"d26a051396c20a6584da8fdf4799f4dccd4c392ee7efa01a1c14728da0fc211f"},
 {"mode":"100644","path":"scripts/development/readme_release.py","sha256":"b164c80f9ccb3b90513eed589ff414bc25150479185ec4b88257987679a8341b"},
-{"mode":"100644","path":"scripts/development/release_notes.py","sha256":"ed0685f3bb30caed3690ec33c126e4ee9cf8edc559731811b6ba46d792acbaad"},
+{"mode":"100644","path":"scripts/development/release_notes.py","sha256":"b4cac0cece10a6c0482a037caca2940e381659b33d027287a7c84d5ca319d57b"},
 {"mode":"100644","path":"scripts/development/release_publish.py","sha256":"a719973356c1ad4546db06b2e6dd31c2298738e96c19c773e63f63bf8a6c40e0"},
 {"mode":"100644","path":"scripts/development/release_publish_api.py","sha256":"15d9d2a7a249af465b555be3c34a457f781606e761aec7ae0420857c775904cf"},
 {"mode":"100644","path":"scripts/development/release_site_bundle.py","sha256":"206baa2f0f6224b3a9a7be22fc364a626a818e0f036a7c73b871dcb8a9f473ea"},
