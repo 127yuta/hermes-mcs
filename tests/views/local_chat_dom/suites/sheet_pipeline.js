@@ -151,13 +151,14 @@ async function checkReceivedDocuments() {
   const first = {...base, receipt_id: 1, organization_name: "旧名の合成事業所", document_version: "第1版", state: "superseded"};
   const second = {...base, receipt_id: 2, organization_name: "合成事業所", document_version: "第2版", state: "current", supersedes: 1,
     valid_until: "2026-06-24", standing: "soon"};
-  const page = {items: [second, first], kinds: {"care.plan_copy": "合成の計画の写し"}, files: [],
+  const page = {items: [second, first], kinds: {"care.plan_copy": "合成の計画の写し"}, orders: {}, files: [],
     organizations: [{organization_id: 5, name: "合成事業所"}]};
   const show = async answer => {
     sandbox.api = async (kind, params) => {
       assert.equal(kind, "hc/received-documents"); assert.equal(params.patient, 3); return answer();
     };
     const box = sandbox.receivedDocumentsSection({patient_id: 3, name: "合成 花子"}, () => true);
+    assert.equal(button(box, "＋ 受け取りを記録").hidden, true, "nothing is offered before the kinds are read");
     view.replaceChildren(box);
     await settle();
     return box;
@@ -165,6 +166,7 @@ async function checkReceivedDocuments() {
   try {
     Object.assign(hc, {patient: 3, actor: 1});
     const box = await show(() => page);
+    assert.equal(button(box, "＋ 受け取りを記録").hidden, false);
     const past = find(box, node => node.className === "clinical-history");
     assert.match(content(past), /前の版・打ち消した記録（1件）[^]*第1版[^]*前の版[^]*旧名の合成事業所/);
     assert.doesNotMatch(content(past), /第2版/);
@@ -197,7 +199,8 @@ async function checkReceivedDocuments() {
     assert.equal(button(off, "新しい版を受け取った"), null);
     assert.equal(button(off, "＋ 受け取りを記録").hidden, true, "a disabled module offers no new record");
     assert.match(content(await show(() => ({...page, items: []}))), /記録はありません。/);
-    const failed = content(await show(() => {throw Error("合成の失敗");}));
+    const failure = await show(() => {throw Error("合成の失敗");}), failed = content(failure);
+    assert.equal(button(failure, "＋ 受け取りを記録").hidden, true, "a failed first read cannot tell what may be recorded");
     assert.match(failed, /受け取った文書を読み込めませんでした。/);
     assert.doesNotMatch(failed, /記録はありません/, "a failed read is not shown as no record");
   } finally {
@@ -205,6 +208,73 @@ async function checkReceivedDocuments() {
     Object.assign(hc, before);
     Object.assign(sandbox, saved);
     Object.assign(Element.prototype, {showModal: oldShow, close: oldClose});
+  }
+}
+
+// An order names its physician and its period; what the form asks for follows the chosen kind.
+async function checkReceivedOrders() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), view = document.getElementById("panel-view");
+  const before = {patient: hc.patient, actor: hc.actor}, saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const order = {receipt_id: 1, patient_id: 3, kind: "care.order", label: "合成の指示書", state: "current", received_on: "2026-06-01",
+    organization_id: 5, organization_name: "合成事業所", document_version: "第1版", physician_name: "合成 医師", issued_on: "2026-06-01",
+    valid_from: "2026-06-01", valid_until: "2026-06-14", supersedes: null, note: "", staff_name: "合成 甲", created_at: 1797000000,
+    reversed_at: null, reversed_by: null, enabled: true, standing: "", file: null};
+  const page = {items: [order], kinds: {"care.order": "合成の指示書", "care.letter": "合成の情報提供書"}, files: [],
+    orders: {"care.order": {max_days: 14, max_months: null}}, organizations: [{organization_id: 5, name: "合成事業所"}]};
+  try {
+    Object.assign(hc, {patient: 3, actor: 1});
+    sandbox.api = async () => page;
+    const box = sandbox.receivedDocumentsSection({patient_id: 3, name: "合成 花子"}, () => true);
+    view.replaceChildren(box);
+    await settle();
+    assert.match(content(box), /指示した医師[^]*合成 医師/);
+
+    button(box, "＋ 受け取りを記録").onclick();
+    await settle();
+    const form = find(box, node => node.tagName === "form"), input = name => form.querySelector(`[name="${name}"]`);
+    const asks = () => ["physician_name", "issued_on", "valid_from", "valid_until"].map(name => input(name).getAttribute("aria-required"));
+    const pick = kind => {input("kind").value = kind; input("kind").dispatchEvent({type: "change", target: input("kind")});};
+    const doctor = input("physician_name").closest(".hc-field"), period = input("valid_until").closest(".hc-field");
+    assert.equal(doctor.hidden, true, "no physician is asked for before a kind is chosen");
+    pick("care.order");
+    assert.equal(doctor.hidden, false);
+    assert.deepEqual(asks(), ["true", "true", "true", "true"]);
+    assert.match(content(period), /開始の日を含めて14日まで/);
+
+    const posts = [];
+    sandbox.hcPost = async (op, data) => {
+      posts.push([op, data.values]);
+      throw Object.assign(Error("入力を確認してください。"), {code: "invalid_fields", fields: ["valid_until"]});
+    };
+    const refused = async (start, end) => {
+      Object.assign(input("valid_from"), {value: start}); Object.assign(input("valid_until"), {value: end});
+      await form.onsubmit({preventDefault() {}});
+      return content(period);
+    };
+    input("physician_name").value = "合成 医師";
+    assert.match(await refused("2026-06-10", "2026-06-09"), /開始と同じ日か、それより後の日付/);
+    assert.match(await refused("2026-06-10", "2026-06-24"), /開始の日を含めて14日までの日付/);
+    assert.match(await refused("2026-06-10", ""), /有効期間の終わりを入力してください/);
+    assert.equal(posts[0][0], "received-document.record");
+    assert.equal(posts[0][1].physician_name, "合成 医師");
+
+    pick("care.letter");
+    assert.equal(doctor.hidden, true);
+    assert.deepEqual(asks(), ["false", "false", "false", "false"]);
+    assert.doesNotMatch(content(period), /14日/);
+    await refused("2026-06-10", "2026-06-09");
+    assert.equal(posts.at(-1)[1].physician_name, "", "a name typed for an order is not sent with another kind");
+
+    button(box, "新しい版を受け取った").onclick();
+    await settle();
+    const next = find(box, node => node.tagName === "form" && !node.querySelector('[name="kind"]'));
+    assert.equal(next.querySelector('[name="physician_name"]').value, "合成 医師");
+    assert.equal(next.querySelector('[name="valid_until"]').getAttribute("aria-required"), "true");
+    assert.equal(next.querySelector('[name="valid_until"]').value, "", "the period of the new version is entered anew");
+  } finally {
+    view.replaceChildren();
+    Object.assign(hc, before);
+    Object.assign(sandbox, saved);
   }
 }
 
@@ -532,6 +602,7 @@ module.exports = [
   collected("records past their keeping period", checkRecordRetention),
   collected("workflows of one patient", checkPatientWorkflows),
   collected("documents received for one patient", checkReceivedDocuments),
+  collected("orders received for one patient", checkReceivedOrders),
   collected("pipeline carried on adoption", checkPipelineCarried),
   collected("pipeline band actions", checkPipelineBandActions),
   collected("sheet re-read keeps content", checkSheetRereadKeepsContent),

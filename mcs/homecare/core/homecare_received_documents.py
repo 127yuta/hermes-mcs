@@ -3,13 +3,18 @@
 The kinds are a module's declaration (``Module.received_kinds``). A receipt is never changed: a newer version is a row
 that names the one it follows (``supersedes``), a mistake is undone by a row that names it (``reverses``). Only the copy
 is recorded here; the original is neither written nor sent.
+
+A kind declared as an order (#1182) also names its physician, in ``received_orders``, and has to have its dates. A module
+keeps its own items of an order in its own table that references ``receipt_id``, written in the caller's transaction
+of ``record_tx``.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 import json
 import time
 
+import homecare_orders as orders
 import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit
@@ -17,7 +22,9 @@ from homecare_visits import site_today
 
 FIELDS = ("patient_id", "kind", "received_on", "organization_id", "document_version", "issued_on", "valid_from",
           "valid_until", "file_id", "supersedes", "note")
-VERSION_LIMIT, NOTE_LIMIT = 60, 200
+# What only an order has. It is kept beside the receipt, never in it.
+ORDER_FIELD = "physician_name"
+VERSION_LIMIT, NOTE_LIMIT, PHYSICIAN_LIMIT = 60, 200, 60
 
 _REVERSED = "EXISTS(SELECT 1 FROM received_documents u WHERE u.reverses=d.receipt_id)"
 _FOLLOWED = ("EXISTS(SELECT 1 FROM received_documents n WHERE n.supersedes=d.receipt_id AND NOT EXISTS("
@@ -36,11 +43,11 @@ def _require_enabled(registry, kind):
         raise ValueError("module_disabled" if kind in registry.known_received_kinds else "bad_request")
 
 
-def _clean(values, today):
+def _clean(registry, values, today):
     """The checked fields of one receipt; the rows it names are checked by ``record_tx``."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
-    bad = records.unknown_fields(values, FIELDS)
+    bad = records.unknown_fields(values, (*FIELDS, ORDER_FIELD))
     row = {}
     for field in ("patient_id", "organization_id", "file_id", "supersedes"):
         row[field] = records.optional_positive_id(values, bad, field)
@@ -48,36 +55,47 @@ def _clean(values, today):
     row["kind"] = values.get("kind")
     if not isinstance(row["kind"], str) or not row["kind"]:
         bad.append("kind")
+    declared = registry.known_received_kinds.get(row["kind"]) if "kind" not in bad else None
+    order = declared is not None and declared.order
     for field in ("received_on", "issued_on", "valid_from", "valid_until"):
         row[field] = values.get(field) or None
         if row[field] is not None and not records.calendar_date(row[field]):
             bad.append(field)
     row["document_version"] = records.text_field(values, bad, "document_version", VERSION_LIMIT)
     row["note"] = records.text_field(values, bad, "note", NOTE_LIMIT)
+    row[ORDER_FIELD] = records.text_field(values, bad, ORDER_FIELD, PHYSICIAN_LIMIT, required=order)
+    if order:
+        bad += [field for field in orders.REQUIRED if row[field] is None]
+    elif declared is not None and row[ORDER_FIELD]:
+        bad.append(ORDER_FIELD)
     if not bad:
         # The record says what has arrived, so neither the day nor the document's own date lies ahead of it.
         if row["received_on"] is None or row["received_on"] > today:
             bad.append("received_on")
         elif row["issued_on"] and row["issued_on"] > row["received_on"]:
             bad.append("issued_on")
-        if row["valid_from"] and row["valid_until"] and row["valid_until"] < row["valid_from"]:
-            bad.append("valid_until")
+        bad += orders.period_problems(row["valid_from"], row["valid_until"], max_days=declared and declared.max_days,
+                                      max_months=declared and declared.max_months)
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     return row
 
 
-def _insert(db, row, *, reverses, actor):
+def _insert(db, row, *, reverses, actor, order=None):
+    """One receipt and, for an order, what only an order has. Both are in the caller's transaction."""
+    order = order or {}
     row = {**row, "reverses": reverses, "actor": actor, "created_at": time.time()}
     names = tuple(row)
     receipt_id = db.execute(f"INSERT INTO received_documents({','.join(names)}) VALUES({','.join('?' * len(names))})",
                             tuple(row.values())).lastrowid
+    if order:
+        db.execute(f"INSERT INTO received_orders(receipt_id,{ORDER_FIELD}) VALUES(?,?)", (receipt_id, order[ORDER_FIELD]))
     # The note stays on the patient's record: the audit log is read across the office.
     audit(db, actor, "received_document.reverse" if reverses else "received_document.record", receipt_id, None,
-          {key: value for key, value in row.items() if value not in (None, "")
+          {key: value for key, value in {**row, **order}.items() if value not in (None, "")
            and key not in ("note", "organization_name", "actor", "created_at")})
     # A receipt never changes, so its version is always the first; the browser asks every saved record for one.
-    return {"receipt_id": receipt_id, **row, "version": 1}
+    return {"receipt_id": receipt_id, **row, **order, "version": 1}
 
 
 def record_tx(db, registry, values, *, actor, today=None):
@@ -85,7 +103,8 @@ def record_tx(db, registry, values, *, actor, today=None):
     if not db.in_transaction:
         raise RuntimeError("received document write outside transaction")
     records.require_actor(db, actor)
-    row = _clean(values, today or site_today())
+    row = _clean(registry, values, today or site_today())
+    physician = row.pop(ORDER_FIELD)
     _require_enabled(registry, row["kind"])
     patient_id = row["patient_id"]
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
@@ -106,7 +125,8 @@ def record_tx(db, registry, values, *, actor, today=None):
         if db.execute(f"SELECT 1 FROM received_documents d WHERE d.receipt_id=? AND {_CURRENT}",
                       (row["supersedes"],)).fetchone() is None:
             raise Conflict("version_conflict")
-    return _insert(db, {**row, "organization_name": office["name"]}, reverses=None, actor=actor)
+    return _insert(db, {**row, "organization_name": office["name"]}, reverses=None, actor=actor,
+                   order={ORDER_FIELD: physician} if physician else None)
 
 
 def reverse_tx(db, registry, receipt_id, *, actor):
@@ -137,16 +157,6 @@ def _warnings(db, registry):
     return {kind: days.get(declared.warn_days) for kind, declared in registry.received_kinds.items()}
 
 
-def _standing(valid_until, warn_days, today):
-    """``expired`` from the day after the last valid day, ``soon`` within the warning, otherwise empty."""
-    if not valid_until:
-        return ""
-    if today > valid_until:
-        return "expired"
-    near = warn_days is not None and date.fromisoformat(valid_until) - date.fromisoformat(today) <= timedelta(days=warn_days)
-    return "soon" if near else ""
-
-
 def _ending(db, registry, patient_ids=None):
     """Receipts in force of active patients that have an end, of the enabled modules' kinds, earliest end first."""
     clause, params = ("", ()) if patient_ids is None else (
@@ -167,7 +177,7 @@ def alerts(db, registry, today):
         return []
     warnings, out = _warnings(db, registry), []
     for row in _ending(db, registry):
-        standing = _standing(row["valid_until"], warnings[row["kind"]], today)
+        standing = orders.standing(row["valid_until"], warnings[row["kind"]], today)
         if standing:
             end = date.fromisoformat(row["valid_until"])
             said = (f"{registry.received_kinds[row['kind']].label}（{row['organization_name']}）の有効期間は"
@@ -197,9 +207,9 @@ def for_patient(db, registry, patient_id, *, today=None):
     today, warnings = today or site_today(), _warnings(db, registry)
     items = []
     for row in db.execute(
-            f"SELECT d.*,s.name AS staff_name,f.title,f.format,f.orientation,f.withdrawn_at,{_FOLLOWED} AS followed,"
+            f"SELECT d.*,o.physician_name,s.name AS staff_name,f.title,f.format,f.orientation,f.withdrawn_at,{_FOLLOWED} AS followed,"
             "u.created_at AS reversed_at,r.name AS reversed_by FROM received_documents d "
-            "JOIN staff s ON s.staff_id=d.actor LEFT JOIN patient_files f ON f.file_id=d.file_id "
+            "JOIN staff s ON s.staff_id=d.actor LEFT JOIN received_orders o ON o.receipt_id=d.receipt_id LEFT JOIN patient_files f ON f.file_id=d.file_id "
             "LEFT JOIN received_documents u ON u.reverses=d.receipt_id LEFT JOIN staff r ON r.staff_id=u.actor "
             "WHERE d.patient_id=? AND d.reverses IS NULL ORDER BY d.received_on DESC,d.receipt_id DESC", (patient_id,)):
         declared = registry.known_received_kinds.get(row["kind"])
@@ -208,16 +218,18 @@ def for_patient(db, registry, patient_id, *, today=None):
         items.append({
             **{key: row[key] for key in ("receipt_id", "patient_id", "kind", "received_on", "organization_id",
                                          "organization_name", "document_version", "issued_on", "valid_from",
-                                         "valid_until", "supersedes", "note", "staff_name", "created_at",
+                                         "valid_until", "physician_name", "supersedes", "note", "staff_name", "created_at",
                                          "reversed_at", "reversed_by")},
             "label": declared.label if declared else "今は使っていない種類", "state": state,
             "enabled": enabled,
-            "standing": _standing(row["valid_until"], warnings[row["kind"]], today)
+            "standing": orders.standing(row["valid_until"], warnings[row["kind"]], today)
             if enabled and state == "current" else "",
             "file": {"file_id": row["file_id"], "title": row["title"], "format": row["format"],
                      "orientation": row["orientation"], "withdrawn": row["withdrawn_at"] is not None}
             if row["file_id"] else None})
     return {"items": items, "kinds": {kind: declared.label for kind, declared in registry.received_kinds.items()},
+            "orders": {kind: {"max_days": declared.max_days, "max_months": declared.max_months}
+                       for kind, declared in registry.received_kinds.items() if declared.order},
             "organizations": [dict(row) for row in db.execute(
                 "SELECT organization_id,name FROM organizations WHERE organization_id IN (SELECT organization_id FROM "
                 "patient_organizations WHERE patient_id=?) ORDER BY kana,name,organization_id", (patient_id,))],

@@ -1033,6 +1033,7 @@
     "newRequestKey",
     "pageDrafts",
     "patientRecordSection",
+    "periodEndIssue",
     "preserveEditors",
     "recordCheckOptions",
     "recordControlId",
@@ -1760,6 +1761,7 @@
     "receivedDocumentEditor",
     "receivedDocumentEntry",
     "receivedDocumentsSection",
+    "receivedLimit",
     "receivedPeriod",
     "receivedTitle"
    ],
@@ -1777,7 +1779,8 @@
     ],
     "record_forms.js": [
      "preserveEditors",
-     "recordForm"
+     "recordForm",
+     "requiredField"
     ],
     "coordination.js": [
      "organizationLabel"

@@ -139,8 +139,8 @@ class Workflow:
 class ReceivedKind:
     """A kind of document other offices send, whose received copies the core keeps (#1181).
 
-    ``order`` marks one that instructs the staff's own work, and ``max_days`` or ``max_months`` how long its period may
-    be; both are declared for the type of such orders (#1182), and a receipt is not checked against them yet.
+    ``order`` marks a physician's order (#1182): its receipt names the physician and has its date and its period, no
+    longer than ``max_days`` or ``max_months`` (homecare_orders.last_day). Only an order may have such a limit.
     ``warn_days`` names the module's own setting that holds how many calendar days before the end of its period a
     document is called near its end; without it only a period that has ended is told."""
     label: str
@@ -151,7 +151,8 @@ class ReceivedKind:
 
     def __post_init__(self):
         limits = [limit for limit in (self.max_days, self.max_months) if limit is not None]
-        if (not isinstance(self.label, str) or not self.label or type(self.order) is not bool or len(limits) > 1
+        if (not isinstance(self.label, str) or not self.label or type(self.order) is not bool
+                or len(limits) > (1 if self.order else 0)
                 or any(type(limit) is not int or limit < 1 for limit in limits)
                 or self.warn_days is not None and not isinstance(self.warn_days, str)):
             raise ValueError("malformed received kind")

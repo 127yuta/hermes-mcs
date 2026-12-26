@@ -405,6 +405,15 @@ function staffLoginIssue(value) {
   return value && (length < 3 || length > 254 || login.includes(" ")) ?
     "Tailscale のログイン名は空白を入れずに3〜254文字で入力してください。" : "";
 }
+// The server names only the field. The end of a period is refused for one of three reasons; ``data-limit`` is the
+// longest period in words, where there is one.
+function periodEndIssue(input, label) {
+  const start = input.closest("form").querySelector('[name="valid_from"]')?.value;
+  if (!input.value && !input.validity?.badInput) return `${label}を入力してください。`;
+  if (input.value && start && input.value < start) return `${label}は、開始と同じ日か、それより後の日付を選んでください。`;
+  return input.value && input.dataset.limit ? `${label}は、開始の日を含めて${input.dataset.limit}までの日付を選んでください。` :
+    `${label}の年・月・日を確かめてください。`;
+}
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
@@ -428,6 +437,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
   if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  if (key === "valid_until") return periodEndIssue(input, label);
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
   if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
   if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;

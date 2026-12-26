@@ -72,6 +72,8 @@ TABLES = {
     "patient_workflow_events": Table(APPEND_ONLY),
     # 他の事業所から受け取った文書の写しの受領（#1181）。
     "received_documents": Table(APPEND_ONLY),
+    # そのうち指示書だけが持つ項目（#1182）。
+    "received_orders": Table(APPEND_ONLY),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
@@ -184,6 +186,7 @@ BACKUP_TABLES = {
     "patient_workflows": 70,
     "patient_workflow_events": 70,
     "received_documents": 73,
+    "received_orders": 74,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
