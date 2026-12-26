@@ -29,7 +29,15 @@ HOST = f"{WORKER}.{SUBDOMAIN}.workers.dev"
 DEMO = "scripts/development/careboard_demo/cloudflare/site.json"
 GUIDES = "EASY_SETUP LOCAL_CHAT SETTINGS COLLECTION_DIAGNOSTICS BACKUP"
 CHAPTERS = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help"
-SCREENS = "chat checks drug-search facilities history message mobile-create mobile-help patient patients prescription search source timeline today-phone today visit-record visits"
+SCREENS = """
+    backup-status chat checks demo-memo demo-patient demo-reset demo-result demo-start
+    device-help drug-search facilities handoff-target history login-code login-passkey
+    login-personal login-shared map-directory map-setup map-visits message mobile-create
+    mobile-help notification-settings operator-menu patient patients prescription report-delivery
+    report-missing report-review report-selected report-status route-day route-proposal
+    route-stops search setup-request source staff-check staff-list system-overview task-progress
+    timeline today today-phone update-time visit-confirmed visit-record visits
+"""
 SOURCES = {
     "CHANGELOG.md", DEMO,
     *(f"docs/guides/{name}.md" for name in GUIDES.split()),

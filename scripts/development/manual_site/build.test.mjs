@@ -49,7 +49,7 @@ function search(bundle) {
 test("the local handbook has no release identity and exposes only the selected public assets", () => {
   assert.deepEqual(JSON.parse(files.get("version.json")), {tag: null, commit: null});
   assert.match(files.get(index), /開発版/);
-  assert.equal([...files.keys()].filter(key => key.endsWith(".png")).length, 18);
+  assert.equal([...files.keys()].filter(key => key.endsWith(".png")).length, 50);
   assert.ok(![...files.keys()].some(key => /\.(md|py|jsonc|mjs|map)$|node_modules/.test(key)));
   assert.ok(files.get("practice/index.html").includes(`href="${demoUrl}"`));
   assert.match(files.get("_headers"), /default-src 'none'/);
@@ -96,6 +96,101 @@ test("every chapter, section and screenshot is reachable offline", () => {
       assert.ok(s.text && s.title && pages.get(file).has(s.id), `${file}#${s.id}`);
     }
   }
+});
+
+test("every example and diagram links back to the section that explains it", () => {
+  const gallery = files.get("screens/index.html");
+  const seen = new Set();
+  let diagrams = 0;
+  for (const id of chapters) {
+    const html = files.get(id + "/index.html");
+    const group = gallery.split('<section aria-labelledby="' + id + '">')[1]?.split("</section>")[0];
+    assert.ok(group, id);
+    const examples = [...group.matchAll(/<figure class="example[^"]*">([\s\S]*?)<\/figure>/g)];
+    const links = [...group.matchAll(/<a href="([^"]+)"><span>図解<\/span>([^<]+)<svg/g)];
+    assert.ok(examples.length && links.length, id);
+    function section(href) {
+      const [path, anchor] = href.split("#");
+      assert.equal(path, "../" + id + "/index.html");
+      assert.match(anchor, /^s-[a-f0-9]{16}$/);
+      return html.split('<section aria-labelledby="' + anchor + '">')[1].split("</section>")[0];
+    }
+    for (const [, figure] of examples) {
+      const [, src, alt] = /<img src="([^"]+)" alt="([^"]+)"/.exec(figure);
+      const [, href] = /class="read-step" href="([^"]+)"/.exec(figure);
+      assert.ok(section(href).includes('src="' + src + '" alt="' + alt + '"'), src);
+      assert.ok(!seen.has(src), src);
+      seen.add(src);
+    }
+    assert.equal(links.length, html.match(/<figure class="diagram /g).length, id);
+    for (const [, href, title] of links) {
+      assert.ok(section(href).includes("<figcaption><span>図解</span>" + title + "</figcaption>"), title);
+      diagrams++;
+    }
+  }
+  assert.equal(seen.size, 50);
+  assert.equal(diagrams, 19);
+  assert.match(gallery, /画面例50枚と図解19点/);
+  assert.match(files.get("map/index.html"), /class="diagram timeline"/);
+  assert.match(files.get("map/index.html"), /class="diagram flow"/);
+  assert.match(files.get("reports/index.html"), /class="diagram choices"/);
+  const map = search(files).find(entry => entry.id === "map");
+  assert.ok(map.sections.some(s => s.text.includes("10:45") && s.text.includes("11時のまま")));
+});
+
+test("a diagram keeps every plain label and description and rejects unsupported content", () => {
+  const parse = text => readChapter("# 見出し\n\n導入\n\n## 一\n\n" + text + "\n\n## 二\n\n次\n\n## 三\n\n最後", {});
+  const quote = "> **図解　A & B**\n>\n> 1. **始める** 用意する。\n> 2. **読む** 確認する。";
+  const section = parse(quote).sections[0];
+  assert.match(section.html, /<span>図解<\/span>A &amp; B<\/figcaption>/);
+  assert.match(section.text, /始める 用意する。.*読む 確認する。/);
+  assert.match(parse("> 引用").sections[0].html, /<blockquote>/);
+  for (const bad of [
+    quote.split("\n> 2.")[0], quote + "\n>\n> 補足", quote.replace("A & B", " "),
+    quote.replace("A & B", "<i>図</i>"), quote.replace("1. ", "3. "),
+    quote.replace("**始める**", "始める"), quote.replace("読む", "[読む](map.md)"),
+    quote.replace("用意する。", "<i>準備</i>"), quote.replace("用意する。", "[外部](https://example.invalid/)"),
+    quote.replace("確認する。", "![](非掲載.png)"), quote.replace("確認する。", "確認\n>    補足"),
+    quote.replace("確認する。", ""), quote.replace("1. ", "1. [ ] "),
+    quote + "\n> 3. **三** 三\n> 4. **四** 四\n> 5. **五** 五",
+  ]) assert.throws(() => parse(bad), Error, bad);
+});
+
+test("a reviewed screenshot must occur in its designated chapter", t => {
+  const source = edition(t);
+  const path = join(source, "docs/guides/manual/maintenance.md");
+  const text = readFileSync(path, "utf8");
+  writeFileSync(path, text.replace(/^!\[.*\/update-time\.png\)$/m, ""));
+  assert.throws(() => render({source}), /Missing screenshot in its chapter/);
+});
+
+test("closing a zoomed screenshot returns focus to its own link without scrolling", () => {
+  const viewer = Object.assign(new EventTarget(), {showModal() { this.open = true; }});
+  const photo = {replaceChildren(image) { this.image = image; }, scrollTo() {}};
+  const nodes = {"#finder": new EventTarget(), "#viewer": viewer, ".photo": photo, "#caption": {}};
+  const focused = [];
+  const links = ["一覧", "比較"].map(caption => Object.assign(new EventTarget(), {
+    dataset: {caption},
+    querySelector() { return {cloneNode: () => ({alt: caption + "の例"})}; },
+    focus(options) { focused.push([caption, options.preventScroll]); },
+  }));
+  const document = {
+    body: {dataset: {root: "../"}},
+    querySelector: key => nodes[key],
+    querySelectorAll: key => key === ".enlarge" ? links : [],
+  };
+  runInNewContext(files.get("main.js"), {document, window: {}});
+  for (const link of links) {
+    const click = new Event("click", {cancelable: true});
+    link.dispatchEvent(click);
+    assert.ok(click.defaultPrevented && viewer.open);
+    assert.equal(nodes["#caption"].textContent, link.dataset.caption);
+    assert.equal(photo.image.alt, link.dataset.caption + "の例");
+    assert.equal(photo.image.loading, "eager");
+    viewer.open = false;
+    viewer.dispatchEvent(new Event("close"));
+  }
+  assert.deepEqual(focused, [["一覧", true], ["比較", true]]);
 });
 
 test("manual search leaves IME keys alone and resets interrupted composition on reopen", () => {

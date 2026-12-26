@@ -87,7 +87,7 @@ export function render({source = project, tag = null, commit = null} = {}) {
   const sizes = screenshots(source, files);
   const articles = chapters.map(page => ({...page, ...loadChapter(source, page.id, sizes)}));
   const supplement = {
-    screens: gallery(sizes),
+    screens: gallery(sizes, articles),
     updates: updates(input(source, "CHANGELOG.md", 50 * MiB).toString("utf8"), tag),
     references: references(articles),
   };

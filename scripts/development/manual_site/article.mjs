@@ -11,17 +11,26 @@ export function pageLink(id, prefix = "../") {
   return id ? `${prefix}${id}/index.html` : `${prefix}index.html`;
 }
 
-export function figure(name, alt, dimensions, prefix = "../") {
+export function picture(name, alt, dimensions, cover = false) {
   const [caption, , version] = screens[name];
   const [width, height] = dimensions[name];
-  const file = `${prefix}images/${name}.png`;
+  const file = `${cover ? "." : ".."}/images/${name}.png`;
+  const loading = cover ? 'fetchpriority="high"' : 'decoding="async" loading="lazy"';
+  return `<a class="enlarge" href="${file}" data-caption="${escape(caption)}"
+      aria-label="${escape(alt)}を拡大（画面例 · v${version}）">
+    <img src="${file}" alt="${escape(alt)}" width="${width}" height="${height}" ${loading}>
+    <span aria-hidden="true"><small>画面例 · v${version}</small><b>＋ 拡大</b></span>
+  </a>`;
+}
+
+export function figure(name, alt, dimensions, step = "") {
+  const [width, height] = dimensions[name];
+  const caption = escape(screens[name][0]);
+  const label = step ? `<a class="read-step" href="${escape(step)}">${caption}<span>手順へ →</span></a>` : caption;
   return `<figure class="example${height > width ? " phone" : ""}">
-  <a class="enlarge" href="${file}" aria-label="${escape(alt)}を拡大">
-    <img src="${file}" alt="${escape(alt)}" width="${width}" height="${height}" decoding="async" loading="lazy">
-    <span aria-hidden="true">＋ 拡大</span>
-  </a>
-  <figcaption>${escape(caption)} <small>画面例 · v${version}</small></figcaption>
-</figure>`;
+    ${picture(name, alt, dimensions)}
+    <figcaption>${label}</figcaption>
+  </figure>`;
 }
 
 // Titles, introductions and alt text are displayed outside the Markdown renderer.
@@ -33,14 +42,58 @@ function plain(token) {
   return text;
 }
 
+// The Markdown stays readable in the repository. A numbered list describes
+// a sequence or timeline. An unordered list shows independent alternatives.
+function diagram(quote) {
+  const blocks = quote.tokens.filter(t => t.type !== "space");
+  const [heading, list] = blocks;
+  const title = heading?.tokens?.[0];
+  if (blocks.length !== 2 || heading?.type !== "paragraph" || heading.tokens.length !== 1
+      || title?.type !== "strong" || !title.text.startsWith("図解　")
+      || list?.type !== "list" || list.loose || (list.ordered && list.start !== 1)
+      || list.items.length < 2 || list.items.length > 4) {
+    throw new Error("Expected a diagram title and two to four items");
+  }
+  const name = plain(title).slice(3).trim();
+  if (!name) throw new Error("Missing diagram title");
+  const entries = list.items.map(item => {
+    const [line] = item.tokens;
+    const [label, body] = line.tokens ?? [];
+    if (item.task || item.tokens.length !== 1 || line.type !== "text" || line.tokens?.length !== 2
+        || label?.type !== "strong" || body?.type !== "text" || !body.text.trim() || body.text.includes("\n")) {
+      throw new Error("Expected a bold diagram label and a plain description");
+    }
+    return [plain(label), body.text.trim()];
+  });
+  const timed = entries.every(([label]) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(label));
+  const kind = !list.ordered ? "choices" : timed ? "timeline" : "flow";
+  const tag = list.ordered ? "ol" : "ul";
+  const rows = entries.map(([label, body], i) => {
+    const number = kind === "flow" ? `<span class="step" aria-hidden="true">${i + 1}</span>` : "";
+    return `<li>${number}<strong>${escape(label)}</strong><span>${escape(body)}</span></li>`;
+  });
+  return {name, html: `<figure class="diagram ${kind}">
+    <figcaption><span>図解</span>${escape(name)}</figcaption>
+    <${tag} role="list">${rows.join("")}</${tag}>
+  </figure>\n`};
+}
+
 class ManualRenderer extends Renderer {
   constructor(dimensions) {
     super();
     this.dimensions = dimensions;
     this.guides = new Set();
+    this.examples = [];
+    this.diagrams = [];
   }
   /** @returns {string} */
   html() { throw new Error("Raw HTML is not supported in the manual"); }
+  blockquote(token) {
+    if (!this.dimensions || !token.text.startsWith("**図解")) return super.blockquote(token);
+    const {name, html} = diagram(token);
+    this.diagrams.push(name);
+    return html;
+  }
   heading({depth, tokens}) {
     if (depth !== 3) throw new Error("Unexpected nested heading");
     return `<h3>${this.parser.parseInline(tokens)}</h3>\n`;
@@ -57,7 +110,9 @@ class ManualRenderer extends Renderer {
     if (!match || !Object.hasOwn(screens, match[1]) || !first.text.trim()) {
       throw new Error("Use a listed screen example and provide alternative text");
     }
-    return figure(match[1], plain(first), this.dimensions);
+    const name = match[1], alt = plain(first);
+    this.examples.push({name, alt});
+    return figure(name, alt, this.dimensions);
   }
   link({href, tokens}) {
     const text = this.parser.parseInline(tokens);
@@ -107,7 +162,8 @@ export function readChapter(markdown, dimensions) {
     const name = plain(heading);
     const id = "s-" + createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 16);
     if (sections.some(other => other.id === id)) throw new Error("Duplicate section title");
-    sections.push({...section(name, html, id), guides: renderer.guides});
+    const {guides, examples, diagrams} = renderer;
+    sections.push({...section(name, html, id), guides, examples, diagrams});
     start = end;
   }
   if (sections.length < 3 || sections.length > 7) throw new Error("Expected three to seven sections");

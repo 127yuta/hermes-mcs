@@ -141,10 +141,14 @@
         event.preventDefault();
         const image = link.querySelector("img").cloneNode();
         image.loading = "eager";
-        one("#caption").textContent = image.alt;
+        one("#caption").textContent = link.dataset.caption || image.alt;
         const photo = one(".photo");
         photo.replaceChildren(image);
         viewer.showModal();
+        // Pointer activation in WebKit can leave the focus on the article instead.
+        viewer.addEventListener("close", () => {
+          if (!viewer.open && !finder.open) link.focus({preventScroll: true});
+        }, {once: true});
         photo.scrollTo(0, 0);
       });
     }
@@ -153,7 +157,20 @@
   const print = one("[data-print]");
   if (print) {
     print.hidden = false;
-    print.addEventListener("click", () => window.print());
+    const loadImages = () => Array.from(all(".example img"), image => {
+      image.loading = "eager";
+      return image;
+    });
+    window.addEventListener("beforeprint", loadImages);
+    print.addEventListener("click", async () => {
+      print.disabled = true;
+      try {
+        await Promise.allSettled(loadImages().map(image => image.decode()));
+        window.print();
+      } finally {
+        print.disabled = false;
+      }
+    });
   }
 
   const outline = [...all(".outline a")];

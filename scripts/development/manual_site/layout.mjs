@@ -1,4 +1,4 @@
-import {escape as e, figure, pageLink} from "./article.mjs";
+import {escape as e, figure, pageLink, picture} from "./article.mjs";
 import {chapters, extras, guides, pages, parts, screens, shortcuts} from "./book.mjs";
 
 const number = n => String(n).padStart(2, "0");
@@ -100,7 +100,6 @@ export function home(edition, dimensions) {
   const title = "まちそいの使い方";
   const lead = "最初の設定から、日々の連絡、訪問後の記録まで。画面を見ながら、順に試せます。";
   const link = id => pageLink(id, "./");
-  const [width, height] = dimensions.today;
   return frame({id: "", title, lead, ...edition}, `<main id="content" tabindex="-1">
   <div class="cover"><div class="wrap cover-inner">
     <div class="intro">
@@ -113,11 +112,8 @@ export function home(edition, dimensions) {
       <a class="generate" href="${link("setup")}">${icon("list")} AIへの導入プロンプトを作る ${icon("arrow")}</a>
     </div>
     <figure class="showcase">
-      <a class="enlarge" href="./images/today.png" aria-label="「今日」の画面例を拡大">
-        <img src="./images/today.png" alt="まちそいの「今日」に訪問予定、依頼と担当が並ぶ"
-          fetchpriority="high" width="${width}" height="${height}"><span aria-hidden="true">＋ 拡大</span>
-      </a>
-      <figcaption>「今日」の画面例 · v${screens.today[2]} <a href="${link("screens")}">すべての画面例 ${icon("arrow")}</a></figcaption>
+      ${picture("today", "まちそいの「今日」に訪問予定、依頼と担当が並ぶ", dimensions, true)}
+      <figcaption>今日の予定と依頼 <a href="${link("screens")}">画面例と図解 ${icon("arrow")}</a></figcaption>
     </figure>
   </div></div>
   <div class="wrap directory">
@@ -142,17 +138,31 @@ export function home(edition, dimensions) {
 </main>`);
 }
 
-export function gallery(dimensions) {
-  const sections = chapters.filter(({id}) => Object.values(screens).some(item => item[1] === id))
-    .map(({id, label}) => {
-      const group = Object.entries(screens).filter(([, item]) => item[1] === id);
-      const figures = group.map(([name, [caption]]) => figure(name, caption, dimensions)).join("");
-      const text = group.map(([, [caption]]) => caption).join(" ");
-      return {id, title: label, text, html: `<p><a href="${pageLink(id)}">操作手順を読む ${icon("arrow")}</a></p>
-        <div class="gallery">${figures}</div>`};
-    });
+export function gallery(dimensions, articles) {
+  const listed = new Set();
+  let count = 0;
+  const sections = articles.map(({id, label, sections}) => {
+    const figures = [], diagrams = [], text = [];
+    for (const part of sections) {
+      const step = `${pageLink(id)}#${part.id}`;
+      for (const title of part.diagrams) {
+        count++;
+        text.push(title);
+        diagrams.push(`<a href="${step}"><span>図解</span>${e(title)}${icon("arrow")}</a>`);
+      }
+      for (const {name, alt} of part.examples) {
+        if (screens[name][1] !== id || listed.has(name)) continue;
+        listed.add(name);
+        text.push(screens[name][0], alt);
+        figures.push(figure(name, alt, dimensions, step));
+      }
+    }
+    return {id, title: label, text: text.join(" "), html: `<div class="diagram-links">${diagrams.join("")}</div>
+      <div class="gallery">${figures.join("")}</div>`};
+  });
+  if (listed.size !== Object.keys(screens).length) throw new Error("Missing screenshot in its chapter");
   return {title: "画面から探す", sections,
-    lead: "画像を選ぶと細部を拡大できます。撮影した版によって、画面名やボタンの位置が変わることがあります。"};
+    lead: `画面例${listed.size}枚と図解${count}点を章ごとにまとめました。画像を選ぶと拡大し、画像の下の「手順へ」や図解の見出しを選ぶと、その操作の説明に移ります。`};
 }
 
 export function references(articles) {

@@ -163,19 +163,182 @@ th, td { padding: .75em 1em; text-align: start; border: 1px solid var(--line); v
 th { background: var(--paper); white-space: nowrap; }
 td:first-child { min-width: 6em; font-weight: 600; }
 
+/* Show the same readable lists as a path, a timeline or a set of choices. */
+.prose { container: instructions / inline-size; }
+.diagram {
+  margin-block: 28px;
+  padding: 18px clamp(14px, 3cqi, 24px) 22px;
+  border: 1px solid #c5dcd9;
+  background: #f6fbf9;
+  border-radius: 10px;
+  font-size: .945rem;
+  line-height: 1.65;
+}
+.diagram figcaption, .diagram-links a {
+  display: flex;
+  align-items: baseline;
+  gap: 11px;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 1.03rem;
+}
+.diagram figcaption span, .diagram-links span {
+  color: var(--teal);
+  font-size: .8rem;
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.prose .diagram :is(ol, ul) { margin: 18px 0 0; padding: 0; list-style: none; }
+.diagram li::before, .diagram li::after { box-sizing: border-box; }
+.diagram li { margin: 0; padding: 0; position: relative; }
+.diagram strong { font-size: 1rem; }
+.diagram strong + span { display: block; margin-top: 4px; }
+.diagram ol { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; }
+.diagram ol li:not(:last-child) { padding-right: 20px; }
+.diagram ol li { padding-top: 42px; }
+.flow .step, .timeline li::after {
+  display: grid;
+  place-content: center;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--teal);
+  color: var(--deep);
+  background: white;
+  font: 700 1rem/1 system-ui, sans-serif;
+}
+.diagram ol li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: 36px;
+  right: 9px;
+  border-top: 2px solid var(--teal);
+}
+.flow li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  right: 9px;
+  top: 11px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--teal);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+.timeline li::after { content: ""; width: 14px; height: 14px; top: 8px; background: var(--tint); }
+.prose .timeline li { padding-top: 30px; }
+.prose .timeline li:not(:last-child)::before { left: 14px; right: 0; }
+.timeline strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; color: var(--deep); }
+.choices li {
+  display: grid;
+  grid-template-columns: minmax(7rem, 29%) 1fr;
+  gap: 2px 20px;
+  align-items: baseline;
+  padding: 10px 0 10px 31px;
+}
+.choices li::before, .choices li::after { content: ""; position: absolute; }
+.choices li::before {
+  top: 0;
+  left: 8px;
+  bottom: 0;
+  border-left: 2px solid #578f89;
+}
+.choices li:last-child::before { bottom: auto; height: 1.55rem; }
+.choices li::after {
+  top: calc(1.55rem - 5px);
+  left: 4px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--teal);
+  background: white;
+  transform: rotate(45deg);
+}
+.choices strong + span { margin-top: 0; }
+.diagram-links { display: grid; margin: 10px 0 22px; }
+.diagram-links a {
+  min-height: 44px;
+  align-items: center;
+  padding-block: 6px;
+  color: var(--deep);
+  font-size: .97rem;
+}
+.diagram-links svg { flex: none; }
+.read-step {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  font-size: .95rem;
+}
+.read-step span { flex: none; font-size: .84rem; }
+@container instructions (width < 38rem) {
+  .diagram ol { grid-auto-flow: row; gap: 20px; }
+  .diagram ol li, .diagram ol li:not(:last-child) { padding: 0 0 0 44px; }
+  .diagram ol li:not(:last-child)::before {
+    top: 36px;
+    left: 14px;
+    bottom: -13px;
+    border-top: 0;
+    border-left: 2px solid var(--teal);
+  }
+  .flow li:not(:last-child)::after {
+    top: auto;
+    left: 11px;
+    bottom: -13px;
+    transform: rotate(135deg);
+  }
+  .prose .timeline li:not(:last-child)::before { top: 22px; left: 6px; bottom: -28px; }
+  .prose .timeline ol li { padding-left: 29px; }
+  .choices li { grid-template-columns: 1fr; }
+}
+@container instructions (width >= 38rem) {
+  section > :is(.phone:has(+ .phone), .phone + .phone) {
+    display: inline-block;
+    vertical-align: top;
+    width: 47%;
+    margin-inline: 1.4%;
+  }
+}
+
 .example { margin: 28px auto; }
-.enlarge { position: relative; display: block; background: white; border: 1px solid #becfce; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
+.enlarge {
+  display: block;
+  background: white;
+  border: 1px solid #becfce;
+  border-radius: 10px;
+  overflow: hidden;
+  text-decoration: none;
+  cursor: zoom-in;
+}
 .enlarge img { width: 100%; }
 .enlarge span {
-  position: absolute; bottom: 9px; right: 9px; padding: 4px 9px; font-size: .79rem;
-  font-weight: 600; line-height: 1.5; background: #102f3cef; color: white; border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  border-top: 1px solid var(--line);
+  padding: 5px 11px;
+  font-size: .82rem;
+  line-height: 1.6;
+  background: var(--paper);
 }
-.enlarge:hover span, .enlarge:focus-visible span { background: var(--teal); }
+.enlarge small { font-size: inherit; color: var(--muted); }
+.enlarge:hover span, .enlarge:focus-visible span { background: var(--tint); }
+.enlarge:hover b, .enlarge:focus-visible b { text-decoration: underline; }
 .phone { max-width: 330px; }
-.example small { font-size: .8rem; }
 .gallery { display: grid; gap: 22px; align-items: start; grid-template-columns: repeat(2, minmax(0,1fr)); }
-.gallery .example { margin: 0; }
-.gallery .phone { max-width: 60%; justify-self: center; }
+.gallery .example { margin: 0; max-width: none; }
+.gallery figcaption { margin-top: 4px; }
+.gallery .enlarge img { aspect-ratio: 5 / 4; object-fit: contain; background: #f2f6f7; }
 
 .pager { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border-top: 1px solid var(--line); padding-top: 20px; margin-top: 52px; gap: 20px; }
 .pager a { text-decoration: none; }
@@ -213,6 +376,8 @@ dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 }
 #viewer { max-width: 96vw; max-height: 93dvh; }
 #viewer .panel-head { padding: 7px 16px; font-size: .92rem; }
+#viewer #caption { max-height: 28dvh; overflow: auto; overflow-wrap: anywhere; }
+#viewer [data-close] { flex: none; }
 .photo { overflow: auto; overscroll-behavior: contain; }
 .photo:focus-visible { outline-offset: -4px; }
 .photo img { max-width: none; }
@@ -331,8 +496,12 @@ dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   @page { margin: 18mm; }
   .mast { position: static; }
   .shelf, .outline, .mast nav, .search-trigger, .breadcrumb, .local-menu, .skip, .pager,
-  .enlarge span, .begin, .trial, footer a, dialog { display: none !important; }
+  .enlarge b, .begin, .trial, footer a, dialog { display: none !important; }
+  .enlarge span { font-size: 8pt; padding: 2px 5px; }
   .wrap, .reading .wrap { width: 100%; }
+  .diagram { padding: 10pt; font-size: 9.5pt; }
+  .diagram-links a, .read-step { min-height: 0; }
+  .diagram strong, .diagram figcaption { font-size: 11pt; }
   .grid, .cover-inner { display: block; }
   .parts { grid-template-columns: 1fr 1fr; }
   .prose, .lead { font-size: 10.5pt; }

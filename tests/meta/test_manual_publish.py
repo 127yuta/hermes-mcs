@@ -54,11 +54,20 @@ SITE = frozenset("""
     visits/index.html map/index.html prescriptions/index.html reports/index.html
     settings/index.html maintenance/index.html help/index.html
     screens/index.html updates/index.html references/index.html setup/index.html prompt.js
-    images/today.png images/today-phone.png images/chat.png images/search.png
-    images/mobile-create.png images/mobile-help.png
-    images/timeline.png images/checks.png images/source.png images/patients.png
-    images/facilities.png images/patient.png images/message.png images/visits.png
-    images/visit-record.png images/prescription.png images/drug-search.png images/history.png
+    images/backup-status.png images/chat.png images/checks.png images/demo-memo.png
+    images/demo-patient.png images/demo-reset.png images/demo-result.png images/demo-start.png
+    images/device-help.png images/drug-search.png images/facilities.png images/handoff-target.png
+    images/history.png images/login-code.png images/login-passkey.png images/login-personal.png
+    images/login-shared.png images/map-directory.png images/map-setup.png images/map-visits.png
+    images/message.png images/mobile-create.png images/mobile-help.png
+    images/notification-settings.png images/operator-menu.png images/patient.png
+    images/patients.png images/prescription.png images/report-delivery.png
+    images/report-missing.png images/report-review.png images/report-selected.png
+    images/report-status.png images/route-day.png images/route-proposal.png
+    images/route-stops.png images/search.png images/setup-request.png images/source.png
+    images/staff-check.png images/staff-list.png images/system-overview.png
+    images/task-progress.png images/timeline.png images/today.png images/today-phone.png
+    images/update-time.png images/visit-confirmed.png images/visit-record.png images/visits.png
 """.split())
 
 
@@ -259,8 +268,8 @@ class ManualTest(unittest.TestCase):
         self.build()
         source = self.work / "manual-source"
         self.assertEqual({p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}, manual.SOURCES)
-        self.assertEqual(len(manual.SOURCES), 40)
-        self.assertEqual(len(SITE), 46)
+        self.assertEqual(len(manual.SOURCES), 72)
+        self.assertEqual(len(SITE), 78)
         self.assertEqual(manual.SITE_FILES, SITE)
         self.step("deploy")
         self.assertEqual(self.active, AFTER)
