@@ -72,6 +72,16 @@ async function checkVisitRun() {
     await button(box, "閉じる").onclick();
     assert.equal(document.activeElement, start);
     assert.equal(run("visitRunButton")({...visit, status: "done"}), null);
+    // Without a table (an older server) the completion stays; a table without the change leaves only its reason.
+    const completion = transitions => {
+      hc.meta.transitions = transitions;
+      return run("visitRunCompletion")(visit, box, () => {}, null, () => true, () => {}, () => {});
+    };
+    for (const table of [undefined, {"core.visit": {planned: ["done", "cancelled"]}}])
+      assert.ok(button(completion(table), "実施として記録"));
+    const refused = completion({"core.visit": {planned: ["cancelled"]}});
+    assert.equal(button(refused, "実施として記録"), null);
+    assert.match(content(refused), /実施として記録できません/);
   } finally {discardRunEditors(box); box.remove(); Object.assign(hc, saved); Object.assign(sandbox, savedActions);}
 }
 

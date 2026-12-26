@@ -970,6 +970,45 @@ async function checkVisitActualTimesForm() {
     restore(); Object.assign(sandbox, previous);
   }
 }
+// A control appears only for a change the server's table lists; without tables (an older server) all of them stay.
+async function checkVisitStateControls() {
+  const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run), home = run("hc"), scope = home.scope;
+  const labels = node => node.querySelectorAll("button").map(item => item.textContent);
+  const visit = {visit_id: 17, patient_id: 4, patient_name: "合成 太郎", visit_date: "2026-12-17", start_time: "10:00", staff_id: 2,
+    status: "planned", kind: "core.other", note: "", version: 3, round_id: null, series_id: null};
+  const round = {round_id: 7, version: 3, visits_digest: "a".repeat(64), status: "planned", facility_id: 2, unit_id: 5,
+    round_date: "2026-12-17", staff_id: 2, start_time: "10:00", facility_name: "見本ホーム", unit_name: "北棟", note: "", visits: [visit]};
+  const item = {suggestion_id: 5, kind: "core.visit_done_from_post", status: "pending", version: 1, patient_version: 1, patient_id: 4,
+    patient_name: "合成 太郎", source_current: true, evidence: {post_id: 9, project_id: 3, visit_id: 17, post_date: "2026-12-17"}, visit,
+    payload: {op: "visit.update", body: {id: 17, expected_version: 3, values: {status: "done"}}}};
+  const draw = (visits, suggestions) => {
+    if (visits) home.meta.transitions = {"core.visit": visits, "core.suggestion": suggestions};
+    else delete home.meta.transitions;
+    const form = run("patientVisitForm")({patient_id: 4, name: "合成 太郎"}, visit, async () => {});
+    return {round: labels(run("roundCard")(round)).filter(label => /^巡回を(実施済み|取り消)/.test(label)),
+      suggestion: run("suggestionRow")(item, {}, () => true, () => {}, () => {}),
+      states: actualField(form, "status").querySelectorAll("option").map(option => option.value)};
+  };
+  const accept = "変更内容を確認", reject = "不採用の理由を選ぶ", open = {pending: ["adopted", "rejected"], adopted: [], rejected: []};
+  try {
+    home.scope = "all";
+    for (const all of [draw(null), draw({planned: ["done", "cancelled"], done: [], cancelled: []}, open)]) {
+      assert.deepEqual([...all.round], ["巡回を実施済みにする", "巡回を取り消す"]);
+      assert.ok(button(all.suggestion, accept) && button(all.suggestion, reject));
+      assert.deepEqual([...all.states], ["planned", "done", "cancelled"]);
+    }
+    const stop = draw({planned: ["cancelled"], done: [], cancelled: []}, open);
+    assert.deepEqual([...stop.round], ["巡回を取り消す"]);
+    assert.deepEqual([...stop.states], ["planned", "cancelled"], "the visit's own state stays selectable");
+    assert.equal(button(stop.suggestion, accept), null, "adopting would make a change the visit's table refuses");
+    assert.ok(button(stop.suggestion, reject));
+    assert.match(content(stop.suggestion), /候補の状態へ変更できません/);
+    const closed = draw({planned: ["done"], done: [], cancelled: []}, {pending: [], adopted: [], rejected: []});
+    assert.deepEqual([...closed.round], ["巡回を実施済みにする"]);
+    assert.equal(button(closed.suggestion, accept), null);
+    assert.equal(button(closed.suggestion, reject), null);
+  } finally {home.scope = scope; restore();}
+}
 async function checkVisitPurposeHistory() {
   const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
   const previous = sandbox.api, home = run("hc");
@@ -3582,6 +3621,7 @@ module.exports = [
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("選択した訪問から記録を開始する", checkRecordFromSchedule)),
   whenPharmacy(collected("調剤から新しい訪問を予定して同じ指図へ戻る", checkScheduleFromOrder)),
+  collected("状態の表にない訪問の操作を出さない", checkVisitStateControls),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   direct(checkVisitTargetReads),

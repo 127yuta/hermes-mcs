@@ -14,6 +14,7 @@ import homecare_links
 import homecare_output_chain
 import homecare_records as records
 import homecare_scope
+import homecare_states
 import homecare_store
 import homecare_visits
 from mcs_util import positive
@@ -27,7 +28,7 @@ CONTACTS = {"patient": "本人", "keyperson": "キーパーソン", "facility": 
 # A phone number may start with + (+81-3-…); only this exact shape skips the spreadsheet-formula guard.
 _PHONE = re.compile(r"\+[0-9][0-9 ()\-]*")
 REPORTS = {"daily-visits": {"label": "その日の訪問の一覧", "formats": ("print", "csv"), "fieldsets": tuple(FIELDSETS)}}
-STATUSES = {"planned": "予定", "done": "実施", "cancelled": "中止"}
+STATUSES = homecare_states.VISIT_LABELS
 
 
 @dataclass(frozen=True)
