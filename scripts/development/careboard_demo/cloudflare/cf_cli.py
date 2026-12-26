@@ -111,7 +111,9 @@ def _command(worker, action, args, dry_run):
 def _failure(stderr):
     """An API 404 with exactly one explicit code is different from a missing or garbled reply."""
     try:
-        error = json.loads(stderr, object_pairs_hook=_unique)["error"]
+        # In non-interactive mode cf may log warnings before the final JSON line.
+        line = stderr.rstrip(" \t\r\n").rpartition("\n")[2]
+        error = json.loads(line, object_pairs_hook=_unique)["error"]
         detail, = error["errors"]
         if (error["kind"] == "api" and error["status"] == 404 and not error.get("messages")
                 and not detail.get("error_chain") and type(detail["code"]) is int):

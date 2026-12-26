@@ -787,11 +787,19 @@ class CredentialTest(unittest.TestCase):
         cf = delivery.cf_cli
         missing = {"code": 10007, "message": "synthetic"}
         error = {"kind": "api", "status": 404, "errors": [missing], "messages": []}
-        self.assertEqual(cf._failure(json.dumps({"error": error})), 10007)
+        record = json.dumps({"error": error})
+        self.assertEqual(cf._failure(record), 10007)
+        self.assertEqual(cf._failure("warning\nprogress\n" + record + "\r\n \t\n"), 10007)
+        for invalid in ("", " \n", "partial", '{"error": {}, "error":' + json.dumps(error) + '}'):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(cf._failure(invalid))
+                self.assertIsNone(cf._failure("warning\n" + invalid))
+        self.assertIsNone(cf._failure(record + "\npartial"))
         for changed in ({"kind": "network"}, {"status": 403}, {"status": 429}, {"errors": [missing, missing]},
                         {"errors": [{**missing, "error_chain": [{}]}]}, {"messages": ["unknown"]}, {"errors": []}):
-            self.assertIsNone(cf._failure(json.dumps({"error": {**error, **changed}})))
-        self.assertIsNone(cf._failure('{"error": {}, "error":' + json.dumps(error) + '}'))
+            final = json.dumps({"error": {**error, **changed}})
+            self.assertIsNone(cf._failure(final))
+            self.assertIsNone(cf._failure(record + "\n" + final))
 
     def test_cf_worker_receipt_rejects_ambiguous_versions_and_other_targets(self):
         version = "91000000-0000-4000-8000-000000000001"
