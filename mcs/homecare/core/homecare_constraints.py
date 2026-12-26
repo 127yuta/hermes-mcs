@@ -85,7 +85,7 @@ def evaluate(placement):
         "started": p.started,
         "round_time": p.round_undecided,
         "invalid_round": p.round_mismatch,
-        "patient_inactive": p.patient_status != "active" and p.patient_status,
+        "patient_inactive": p.patient_status != "active" and (p.patient_status or True),
         "place_inactive": not p.place_active,
         "patient_absent": p.absent,
         "already_planned": p.already_planned,

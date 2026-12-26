@@ -324,6 +324,7 @@ def placement(**facts):
     ({"qualified": ()}, "staff_unqualified", "required", "unqualified"),
     ({"known_kind": False}, "unknown_kind", "unknown", "unqualified"),
     ({"patient_status": "suspended"}, "patient_inactive", "required", "inactive"),
+    ({"patient_status": ""}, "patient_inactive", "required", "inactive"),
     ({"place_active": False}, "place_inactive", "required", "inactive"),
     ({"absent": True}, "patient_absent", "required", "absent"),
     ({"workdays": (1, 2)}, "staff_unavailable", "required", "outside_work"),
