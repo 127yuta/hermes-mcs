@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -220,6 +221,53 @@ def test_long_pause_between_observations_keeps_missing_streak(missing_walk, gap)
         assert missing_walk()[0] == ["probe", "backfill"]
     assert missing_walk(advance=gap)[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
+
+
+def _finish_and_count_room_reads(db, retry):
+    result = {"incomplete": []}
+    with patch.object(db, "frontier_patients", wraps=db.frontier_patients) as read:
+        retry.finish(result)
+    return result, read.call_count
+
+
+@pytest.mark.parametrize("content", [None, "{}", " { } ", '{"1":[0,1]}', '{"2":[3,1]}'])
+def test_finish_skips_room_read_and_normalizes_empty_or_returned_records(db, content):
+    if content is not None:
+        db.artifact_add(frontier_retry.KIND, content)
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [_unread_patient(2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    result, reads = _finish_and_count_room_reads(db, retry)
+    assert reads == 0 and result == {"incomplete": []}
+    saved = [row["content"] for row in db.artifacts(frontier_retry.KIND)]
+    assert saved == ([] if content is None else ["{}"])
+
+
+@pytest.mark.parametrize("failure,kind", [(404, "http_error"), ("forbidden", "forbidden")])
+def test_finish_records_first_paired_failure_without_rereading_rooms(db, failure, kind):
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [_unread_patient(2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    retry.window([{"project_id": 1}])
+    retry.probe_failed(1, _failure(failure))
+    retry.begin_history()
+    retry.history_failed(1, _failure(failure))
+    result, reads = _finish_and_count_room_reads(db, retry)
+    assert reads == 0 and result == {"incomplete": []}
+    row, = db.artifacts(frontier_retry.KIND)
+    assert json.loads(row["content"]) == {"1": [1, snapshot.timestamp, kind]}
+
+
+def test_finish_rechecks_archives_for_waiting_rooms_outside_the_window(db):
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [_unread_patient(2)])
+    entry = [frontier_retry.STRIKES, snapshot.timestamp - 1, "http_error"]
+    db.artifact_add(frontier_retry.KIND, json.dumps({"1": entry, "3": entry}))
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    retry.window([{"project_id": 2}])
+    assert db.archive_project(1)
+    result, reads = _finish_and_count_room_reads(db, retry)
+    assert reads == 1
+    assert result == {"incomplete": [3], "frontier_waiting": 1, "frontier_rechecking": [3]}
+    row, = db.artifacts(frontier_retry.KIND)
+    assert json.loads(row["content"]) == {"3": entry}
 
 
 def test_due_room_the_walk_did_not_reach_keeps_its_streak(db, missing_walk):

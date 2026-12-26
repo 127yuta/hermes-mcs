@@ -306,7 +306,7 @@ class FrontierRetry:
         # A paired GONE answer in a due window advances; a successful read clears. A room the
         # tick did not reach, or answered differently, keeps its count and its date.
         # A patient the walk no longer visits (archived) needs no record.
-        active = {row["project_id"] for row in self.ledger.frontier_patients()}
+        active = {row["project_id"] for row in self.ledger.frontier_patients()} if self.previous else set()
         # A strike needs a later snapshot than the last one; review holds survive clock changes.
         struck = {pid for pid in self.history & self.due if self.previous.get(pid, (0, 0, None))[1] < self.at}
         cleared = ((self.read | self.walked) & self.due) - self.history
