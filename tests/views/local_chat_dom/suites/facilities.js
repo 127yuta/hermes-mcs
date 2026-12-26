@@ -1181,6 +1181,63 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  // Back to 申し送り項目: its day, unit, scroll and focus return with the first read, and with that read only.
+  {
+    const before = sandbox.api, asked = [], left = {day: "2026-11-19", unit: "5"};
+    const sheetPage = {day: left.day, facility: {facility_id: 2, name: "見本ホーム"}, unit_id: 5, outside: 0,
+      modules: [{module: "first", label: "合成職種A"}], unavailable: [], items: [11, 12].map(patient_id => (
+        {patient_id, display_name: `合成 ${patient_id}`, unit_id: 5, room_label: "201", round_order: 1, modules: {}}))};
+    let answers;
+    sandbox.api = async (kind, values) => {
+      if (kind !== "hc/facility-sheet") return before(kind, values);
+      asked.push({...values});
+      return answers.shift()();
+    };
+    const comeBack = async (...reads) => {
+      answers = reads; asked.length = 0; document.activeElement = null;
+      sandbox.sheetLeft = left;
+      run('hc.facilityView = {id: 2, panel: "sheet", board: null, returning: false, back: {facility_id: 2, patient_id: 12, scroll: 360, sheet: sheetLeft}}');
+      run('hc.facilityReturn = {facility_id: 2, name: "見本ホームの申し送り項目", patient_id: 12, request: state.patientRequest}');
+      sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
+      await run("facilityReturnAction(12)")[0].onclick();
+      sandbox.setScreen = realSetScreen;
+      await tick();
+      return page.querySelector(".facility-sheet");
+    };
+    const ready = () => sheetPage;
+    let sheet = await comeBack(ready);
+    assert.deepEqual(asked, [{facility: 2, ...left}]);
+    assert.equal(sheet.querySelector('[name="day"]').value, left.day);
+    assert.equal(sheet.querySelector('[name="unit"]').value, left.unit);
+    assert.equal(run("scroller().scrollTop"), 360);
+    const resident = sheet.querySelectorAll(".resident-name")[1];
+    assert.equal(resident.dataset.patientId, "12");
+    assert.equal(document.activeElement, resident);
+    // The first read fails: the retry lists the same day and unit, without jumping to the old place.
+    sheet = await comeBack(() => {throw new Error("合成の失敗");}, ready);
+    assert.match(content(sheet), /申し送り項目を読み込めませんでした/);
+    sheet.querySelectorAll("button").at(-1).onclick();
+    await tick();
+    assert.deepEqual(asked, [{facility: 2, ...left}, {facility: 2, ...left}]);
+    assert.match(content(sheet), /入居者 2人/);
+    assert.equal(run("scroller().scrollTop"), 0);
+    assert.ok(!sheet.querySelectorAll(".resident-name").includes(document.activeElement));
+    // Another day is chosen before the first read answers: neither answer moves the reader.
+    let finish;
+    sheet = await comeBack(() => new Promise(resolve => {finish = resolve;}), ready);
+    const day = sheet.querySelector('[name="day"]');
+    day.value = "2026-11-20"; day.onchange();
+    await tick();
+    finish(sheetPage);
+    await tick();
+    assert.equal(asked.at(-1).day, "2026-11-20");
+    assert.match(content(sheet), /入居者 2人/);
+    assert.equal(run("scroller().scrollTop"), 0);
+    assert.equal(document.activeElement, null);
+    sandbox.api = before;
+    delete sandbox.sheetLeft;
+    run('hc.facilityView = null; hc.facilityReturn = null');
+  }
   // A scope-bound read may still be pending when the actor changes, including A -> B -> A.
   {
     const before = sandbox.api, reads = [], late = [];

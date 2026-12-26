@@ -34,7 +34,8 @@ function facilitySheetView(data, place, retry) {
   return box;
 }
 // ``openResident`` opens a resident's chart with the way back to this facility (facilities.js).
-// ``left``: the day and unit shown before that trip; ``drawn`` puts the reader back once the residents are listed.
+// ``left``: the day and unit shown before that trip; ``drawn`` puts the reader back when the first read lists
+// the residents. That read alone may do so: after a failure or a change of day, the old place no longer applies.
 function facilitySheet(facility, openResident, left = null, drawn = null) {
   const host = el("div", null, "facility-sheet"), body = el("div");
   const dayField = field(["day", "日付", "date"], left?.day || siteToday(), "facility-sheet"), day = dayField.querySelector("input");
@@ -46,6 +47,8 @@ function facilitySheet(facility, openResident, left = null, drawn = null) {
   let turn = 0;
   const read = async () => {
     const request = ++turn, current = () => request === turn && host.isConnected;
+    const restore = drawn;
+    drawn = null;
     if (!day.value) {body.replaceChildren(el("p", "日付を入れてください。", "hc-quiet", {role: "status"})); return;}
     body.replaceChildren(el("p", "申し送り項目を読み込んでいます…", "hc-quiet", {role: "status"}));
     const query = {facility: facility.facility_id, day: day.value};
@@ -54,7 +57,7 @@ function facilitySheet(facility, openResident, left = null, drawn = null) {
       const data = await api("hc/facility-sheet", query);
       if (!current()) return;
       body.replaceChildren(facilitySheetView(data, {units: facility.units, openResident: open}, read));
-      drawn?.(host);
+      restore?.(host);
     } catch (error) {
       if (current()) body.replaceChildren(readProblem("申し送り項目を読み込めませんでした。", error, read));
     }

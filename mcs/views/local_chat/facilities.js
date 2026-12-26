@@ -253,9 +253,9 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
         return people;
       }]);
       panels.set("sheet", ["申し送り項目", () => {
-        let returning = back; back = null;
+        const returning = back; back = null;
         return facilitySheet(facility, (id, sheet) => openFacilityResident(facility, id, "", sheet), returning?.sheet,
-          host => {restoreFacilityPlace(host, returning); returning = null;});
+          host => restoreFacilityPlace(host, returning));
       }]);
       if (facilitiesOnly || hc.scope.startsWith("unit:")) panels.set("plan", ["巡回を登録", reload => roundForm(facility, reload)]);
       panels.set("contacts", ["連絡先", reload => contactList(facility, reload)]);
@@ -342,7 +342,8 @@ function facilityReturnAction(patientId) {
 function restoreFacilityPlace(host, back) {
   if (!back || !host.isConnected) return;
   if (back.scroll != null) scroller().scrollTop = back.scroll;
-  host.querySelector(`:is(.board-person, .resident-name)[data-patient-id="${back.patient_id}"]`)?.focus({preventScroll: true});
+  const person = `[data-patient-id="${back.patient_id}"]`;
+  host.querySelector(`.board-person${person}, .resident-name${person}`)?.focus({preventScroll: true});
 }
 
 // Mirrors facility_board._known: a zero from an incomplete fetch is not a known count.
