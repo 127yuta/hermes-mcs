@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import datetime
 from functools import cached_property
+import hashlib
 import itertools
+import json
 import time
 from typing import NamedTuple
 
@@ -629,3 +631,28 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
 
 def clock_text(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def visit_day(db, row):
+    """The patient's other visits and absence on the visit's day, with a token of what the screen showed."""
+    patient, day = row["patient_id"], row["visit_date"]
+    others = [v for v in homecare_visits.for_dates(db, patient, [day])[day] if v["visit_id"] != row["visit_id"]]
+    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
+    kind = absence["kind"] if absence else None
+    snapshot = json.dumps([patient, day, others, kind], sort_keys=True).encode()
+    return {"same_day": others, "absence_kind": kind, "day_token": hashlib.sha256(snapshot).hexdigest()}
+
+
+def warning_token(warnings):
+    """Bind the preview to just the warnings shown, never to another patient's booking details."""
+    return hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
+
+
+def checked_visit_warnings(db, registry, body, record):
+    """Check the saved state in the write transaction. Older clients may omit either token."""
+    if "expected_day_token" in body and body["expected_day_token"] != visit_day(db, record)["day_token"]:
+        raise homecare_store.Conflict("version_conflict")
+    warnings = planned_visit_warnings(db, registry, record)
+    if "expected_warning_token" in body and body["expected_warning_token"] != warning_token(warnings):
+        raise homecare_store.Conflict("visit_warnings_changed")
+    return warnings

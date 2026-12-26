@@ -101,6 +101,17 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
         write(w, saved, "finish", values={})
 
 
+def test_finish_keeps_the_reason_for_an_unconfirmed_contact(desk):
+    w = desk
+    run = write(w, start(w), "save", receipt="no", accompany={"state": "yes", "doctor": "合成 医師"})["run"]
+    with pytest.raises(records.InvalidFields):
+        write(w, run, "finish", values={}, contact_skip="合成")
+    assert read(w, run["visit"]["visit_id"])["visit"]["status"] == "planned"
+    assert write(w, run, "finish", values={}, contact_skip="urgent")["record"]["status"] == "done"
+    (kept,) = w.db.execute("SELECT entity_id FROM audit_events WHERE kind='visit_contact.skip'").fetchall()
+    assert kept["entity_id"] == run["visit"]["visit_id"]
+
+
 def test_block_resume_and_cancel_untouched_entry(desk):
     w = desk
     run = write(w, start(w), "progress", to="onsite")["run"]

@@ -7,6 +7,7 @@ import hashlib
 import re
 import time
 
+import homecare_contacts as contacts
 import homecare_records as records
 import homecare_store as store
 import homecare_visits as visits
@@ -68,6 +69,7 @@ def review(db, registry, year_month):
         else:
             seen[key] = row
 
+    recorded = contacts.recorded_visits(db, [row["visit_id"] for row in rows])
     patients = {}
     tasks = dict.fromkeys(visits.STATUSES, 0)
     for row in rows:
@@ -79,6 +81,7 @@ def review(db, registry, year_month):
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
                                 "start_time": row["start_time"], "purposes": row["purposes"],
+                                "contact_recorded": row["visit_id"] in recorded,
                                 **{field: row[field] for field in visits.ACTUAL_FIELDS}})
     for row in care:
         patients[row["patient_id"]][row["status"]] += 1

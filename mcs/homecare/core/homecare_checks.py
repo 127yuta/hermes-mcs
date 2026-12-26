@@ -11,6 +11,7 @@ import time
 
 import homecare_availability as availability
 import homecare_check_results
+import homecare_contacts
 import homecare_counting
 import homecare_facilities as facilities
 import homecare_preferences as preferences
@@ -311,6 +312,16 @@ def _workflow_findings(db, registry, start, end, findings):
                      dependencies=[row["version"], due])
 
 
+def _contact_findings(db, start, end, findings):
+    """The same visits the notice names: those whose contact deadline has passed without a confirmation."""
+    for row in homecare_contacts.overdue_visits(db, homecare_visits.site_today()):
+        if start <= row["visit_date"] <= end:
+            _finding(findings, "visit_contact", f"contact:{row['visit_id']}", [row],
+                     {"patient_id": row["patient_id"], "patient_name": row["patient_name"],
+                      "text": homecare_contacts.PENDING_TEXTS[row["contact"]["state"]]},
+                     dependencies=[row["contact"]["state"]])
+
+
 def run(db, registry, start, end, *, patient_ids=None):
     """選択期間の予定と職種別の判定を、同じ表示範囲・確認記録で照合する。"""
     rows = _load(db, start, end)
@@ -349,6 +360,7 @@ def run(db, registry, start, end, *, patient_ids=None):
             findings.extend(module_checks(db, registry, start, end))
     _limit_findings(registry, rows, findings)
     _workflow_findings(db, registry, start, end, findings)
+    _contact_findings(db, start, end, findings)
     return homecare_check_results.report(db, start, end, rows, findings, patient_ids)
 
 

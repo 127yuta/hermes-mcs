@@ -67,6 +67,7 @@ KIND_LABELS = {
     "document_adaptation.rollback": "文書の表し方を前の版へ戻す操作",
     "contact.record": "連絡の記録", "contact.reverse": "連絡の記録の取消し",
     "contact.settle": "お知らせが消えた連絡の終了",
+    "visit_contact.skip": "訪問前の連絡の確定なしで実施した理由",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
     "received_document.record": "受け取った文書の記録", "received_document.reverse": "受け取った文書の記録の打ち消し",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",

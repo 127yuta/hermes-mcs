@@ -1,6 +1,7 @@
 """患者の訪問歴。通常の一覧とモジュールが絞り込む一覧に同じ付随情報を載せる。"""
 import homecare_carryovers as carryovers
 import homecare_conditions
+import homecare_contacts
 import homecare_facilities
 import homecare_memos
 import homecare_records as records
@@ -35,6 +36,7 @@ def page(db, registry, patient_id, params, fetch, *, visit_id=None):
                  "memo": memos.get(row["visit_id"])} for row in rows]
     result = records.page(_visit_page, params, size=50)
     carryovers.attach(db, patient_id, result["items"])
+    homecare_contacts.attach_visit_contacts(db, result["items"])
     attach_tasks(db, result["items"], registry)
     if visit_id is None:
         result["history_revision"] = visits.history_revision(db, patient_id)
