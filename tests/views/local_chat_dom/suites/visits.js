@@ -1495,6 +1495,7 @@ async function checkPharmacyVisitActualTimes() {
   const visit = {visit_id: 41, patient_id: 4, kind: "pharmacy.home_visit", status: "done", staff_id: 2, staff_name: "合成 二",
     visit_date: "2026-12-17", start_time: "23:30", created_at: 123, version: 5, actual_start_time: null, actual_end_time: null, actual_end_next_day: null};
   const writes = [], reads = [];
+  let expectedVisitVersion = visit.version + 1;
   let recordError = null, question = null;
   sandbox.reviewAction = async options => {question = options; return true;};
   sandbox.hcPost = async (op, body, options = {}) => {
@@ -1512,8 +1513,8 @@ async function checkPharmacyVisitActualTimes() {
       assert.equal(options.verify({record: {...answer.record, version: visit.version}}), false, "an answer without a newer version is refused");
       return answer;
     }
-    // The record is checked against the visit as it stands after the times were saved.
-    if (body.expected_visit_version !== visit.version + 1) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
+    // A record-only retry still uses the version saved by the earlier time update.
+    if (body.expected_visit_version !== expectedVisitVersion) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
     if (recordError) throw recordError;
     return {record: {record_id: 8, version: 1}, warnings: []};
   };
@@ -1586,6 +1587,8 @@ async function checkPharmacyVisitActualTimes() {
     assert.equal(writes[1].body.expected_visit_version, 6, "the record carries the visit's new version");
     assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:25"));
     assert.doesNotMatch(content(form), /版違い|更新されています/);
+    const draftSaved = "訪問記録の下書きを保存しました。";
+    assert.equal(form.querySelector(".record-result").textContent, "実際の時刻を保存しました。" + draftSaved);
     // The visit saved, the record did not: the screen says the times are kept.
     writes.length = 0; recordError = Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
     const second = recordForm(4, {...visit}, null, limits, async () => {});
@@ -1598,6 +1601,7 @@ async function checkPharmacyVisitActualTimes() {
     await second.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "a second save sends the record alone");
     assert.equal(writes[0].body.expected_visit_version, 6);
+    assert.equal(second.querySelector(".record-result").textContent, draftSaved);
     assert.match(second.querySelector(".visit-context").textContent, /実際 23:40〜翌 00:25/);
     assert.match(question.fields.find(([name]) => name === "訪問")[1], /実際 23:40〜翌 00:25/);
     // A lost answer or a changed record may mean the record is stored or stale: no resend, only a re-read.
@@ -1758,21 +1762,45 @@ async function checkPharmacyVisitActualTimes() {
     await run("reviewPatientVisit")({patient_id: 4, name: "合成 太郎"}, {...doneVisit, status: "cancelled"}, doneVisit, run('el("form")'));
     assert.ok(question?.controls.some(node => /実際の時刻.*も消えます/.test(content(node))), "leaving 実施 says the actual times are cleared");
     // Staff without the kind's qualification cannot change a done visit: the times are not offered and not sent.
-    run("hc").meta.done_requires = {"pharmacy.home_visit": ["pharmacy.pharmacist"]};
-    run("hc").staff = [{staff_id: 2, name: "合成 二", active: true, qualifications: []}];
-    writes.length = 0;
-    const clerk = recordForm(4, {...visit}, null, limits, async () => {});
-    const clerkTimes = actualField(clerk, "actual_start_time").closest(".visit-actual");
-    assert.equal(clerkTimes.hidden, true, "the times are hidden from staff who cannot record the visit");
-    assert.match(content(clerk), /資格/);
-    fill(clerk);
-    await clerk.onsubmit({preventDefault() {}}); await settle();
-    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "the draft still saves, without the times");
-    assert.equal(writes[0].body.expected_visit_version, 5, "with the visit's version unchanged");
-    // A visit that is not done offers no times.
-    const plannedForm = recordForm(4, {...visit, status: "planned"}, null, limits, async () => {});
-    assert.equal(actualField(plannedForm, "actual_start_time"), null);
-    assert.match(content(plannedForm), /実施済みにすると/);
+    const hc = run("hc");
+    hc.meta.write_level = "clinical_confirm";
+    hc.meta.done_requires = {"pharmacy.home_visit": ["pharmacy.pharmacist"]};
+    hc.staff = [
+      {staff_id: 2, name: "合成 二", active: true, qualifications: ["pharmacy.pharmacist"]},
+      {staff_id: 3, name: "合成 三", active: true, qualifications: []},
+    ];
+    hc.actor = 3;
+    assert.ok(run("canConfirmClinical() && canDraftClinical()"), "the clerk is signed in and can draft");
+    expectedVisitVersion = visit.version;
+    // Assignment alone does not confer the qualification, even on a past visit.
+    for (const staff of hc.staff) {
+      writes.length = 0;
+      const clerkReloads = [];
+      const assigned = {...visit, staff_id: staff.staff_id, staff_name: staff.name};
+      const clerk = recordForm(4, assigned, null, limits, async (source, saved) => {
+        clerkReloads.push([source?.visit_id, saved?.record_id]);
+      });
+      const clerkTimes = actualField(clerk, "actual_start_time").closest(".visit-actual");
+      assert.equal(clerkTimes.hidden, true, "the times are hidden from staff who cannot record the visit");
+      assert.match(content(clerk), /資格/);
+      type(clerk, "patient_specific", "合成の確認結果");
+      assert.ok(sandbox.hasEditors(clerk));
+      // Add hidden times only after checking that the note alone is an unsaved edit.
+      fill(clerk);
+      await clerk.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "the draft still saves, without the times");
+      assert.equal(writes[0].body.expected_visit_version, 5, "with the visit's version unchanged");
+      assert.deepEqual(Object.keys(writes[0].body.values).filter(key => key.startsWith("actual_")), []);
+      assert.equal(clerk.querySelector(".record-result").textContent, draftSaved);
+      assert.deepEqual(clerkReloads, [[41, 8]], "the saved draft is read back once for this visit");
+      const {patient_id, visit_id, patient_specific} = writes[0].body.values;
+      assert.deepEqual([patient_id, visit_id, patient_specific], [4, 41, "合成の確認結果"]);
+      assert.equal(sandbox.hasEditors(clerk), false);
+      // A planned visit offers no times, even when the person entering the note is assigned.
+      const plannedForm = recordForm(4, {...assigned, status: "planned"}, null, limits, async () => {});
+      assert.equal(actualField(plannedForm, "actual_start_time"), null);
+      assert.match(content(plannedForm), /実施済みにすると/);
+    }
   } finally {
     restore(); Object.assign(sandbox, previous);
     parts.close();
