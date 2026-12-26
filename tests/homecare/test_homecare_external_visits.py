@@ -182,7 +182,15 @@ def test_a_module_adds_a_kind_that_stays_readable_after_it_is_disabled(world, ca
     with pytest.raises(homecare_records.InvalidFields) as refused:
         _update(db, disabled, actor, row, kind="care.survey")
     assert refused.value.fields == ["kind"]
-    assert _update(db, disabled, actor, row, active=0)["active"] == 0
+    row = _update(db, disabled, actor, row, active=0)
+    assert row["active"] == 0
+
+    # Reopening the ended row would be a new plan of the disabled kind.
+    with pytest.raises(homecare_records.InvalidFields) as refused:
+        _update(db, disabled, actor, row, active=1, start_date="2026-02-10")
+    assert refused.value.fields == ["active"]
+    assert external.get(db, row["external_id"]) == row
+    assert _update(db, enabled, actor, row, active=1)["active"] == 1
 
 
 @pytest.mark.parametrize("kind", ["care.unknown", "unknown", "", None, ["house_call"], {}])

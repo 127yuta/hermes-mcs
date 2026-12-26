@@ -107,12 +107,16 @@ def update_tx(db, registry, external_id, values, *, expected_version, actor, con
         if any(key in values and values[key] != before[key] for key in ("patient_id", "facility_id")):
             raise records.InvalidFields(["values"])
     row = _clean(registry, {**before, **values}, held=before["kind"])
+    active = int(values.get("active", before["active"]))
+    # Reopening an ended row is a new plan, so its kind must be one a new row may have.
+    if active and not before["active"] and row["kind"] not in kinds(registry):
+        raise records.InvalidFields(["active"])
     db.execute(
         "UPDATE external_visits SET patient_id=?,facility_id=?,organization_id=?,kind=?,rule=?,weekday=?,start_date=?,"
         "end_date=?,start_time=?,end_time=?,note=?,source=?,active=?,version=version+1 WHERE external_id=?",
         (row["patient_id"], row["facility_id"], row["organization_id"], row["kind"], row["rule"], row["weekday"],
          row["start_date"], row["end_date"], row["start_time"], row["end_time"], row["note"], row["source"],
-         int(values.get("active", before["active"])), external_id))
+         active, external_id))
     # 実施済みの訪問はこの行を変えても書き換わらない。変わるのは先の予定の展開だけ。
     audit(db, actor, "external_visit.update", external_id, None,
           {"kind": row["kind"], "start_date": row["start_date"], "rule": row["rule"]})
