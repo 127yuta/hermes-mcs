@@ -20,6 +20,7 @@ import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
 import homecare_organizations as organizations
+import homecare_received_documents as received
 import homecare_records as records
 import homecare_series as series
 import homecare_store
@@ -34,7 +35,7 @@ import pharmacy_episodes as episodes
 import pharmacy_records_reports as records_reports
 from homecare_document_context import ContextRequest, Recipient
 from homecare_document_contract import Field, Schema
-from homecare_modules import Module, RecordRetention, Registry, Workflow
+from homecare_modules import Module, ReceivedKind, RecordRetention, Registry, Workflow
 from rx_testkit import historical
 
 # The document reads belong to the core, so the letter they answer with is a synthetic module's.
@@ -48,6 +49,7 @@ STEPS = Workflow("合成の工程", {"open": "予定", "closed": "終わり"}, {
 REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
                      Module("nursing", "合成職種", documents=(LETTER,), record_retention={"nursing.record": KEPT},
                             workflows={"nursing.steps": STEPS},
+                            received_kinds={"nursing.copy": ReceivedKind("合成の写し")},
                             settings={"nursing.keep_years": {"label": "合成の保存期間（年）", "type": "int", "default": 2,
                                                              "nullable": True, "min": 1, "max": 100}})])
 TODAY = time.strftime("%Y-%m-%d", time.localtime())
@@ -170,6 +172,9 @@ def _seed(db, actor, patient_id, facility_id, text):
                            actor=actor)
         organizations.link_tx(db, {"patient_id": patient_id, "organization_id": organization,
                                    "relation": "physician", "started_on": TODAY, "note": text}, actor=actor)
+        received.record_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "nursing.copy", "received_on": TODAY,
+                                          "organization_id": organization, "document_version": text, "note": text},
+                           actor=actor)
         meetings.create_tx(db, REGISTRY, patient_id, {"meeting_date": TODAY, "kind": "core.discharge_conference",
                                                       "staff_ids": [actor], "note": text}, actor=actor)
         outside_visit = external.create_tx(db, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,

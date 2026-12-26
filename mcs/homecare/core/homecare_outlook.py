@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import homecare_received_documents as received
 from homecare_records import calendar_date
 import homecare_visits as visits
 
@@ -35,11 +36,16 @@ def for_patients(db, registry, patient_ids, today):
            for patient, day in visits.next_planned_dates(db, today, ids).items()}
     hooks = [(module, module.api.outlook) for module in getattr(registry, "modules", ())
              if module.outlook_kinds and hasattr(module.api, "outlook")]
-    if not ids or not hooks:
+    dated = getattr(registry, "received_kinds", None)
+    if not ids or not (hooks or dated):
         return out, []
     active = {row[0] for row in db.execute(
         "SELECT p.patient_id FROM patients p JOIN json_each(?) ids ON ids.value=p.patient_id WHERE p.status='active'",
         (json.dumps(ids),))}
+    if dated:  # the core's own date: the end of a received document's period (#1181)
+        for item in received.outlook(db, registry, sorted(active), today):
+            out.setdefault(item.pop("patient_id"), {}).setdefault("outlook", []).append(
+                {key: value for key, value in item.items() if value})
     unavailable = []
     for module, hook in hooks:
         try:

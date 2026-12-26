@@ -136,6 +136,32 @@ class Workflow:
 
 
 @dataclass(frozen=True)
+class ReceivedKind:
+    """A kind of document other offices send, whose received copies the core keeps (#1181).
+
+    ``order`` marks one that instructs the staff's own work, and ``max_days`` or ``max_months`` how long its period may
+    be; both are declared for the type of such orders (#1182), and a receipt is not checked against them yet.
+    ``warn_days`` names the module's own setting that holds how many calendar days before the end of its period a
+    document is called near its end; without it only a period that has ended is told."""
+    label: str
+    order: bool = False
+    max_days: int | None = None
+    max_months: int | None = None
+    warn_days: str | None = None
+
+    def __post_init__(self):
+        limits = [limit for limit in (self.max_days, self.max_months) if limit is not None]
+        if (not isinstance(self.label, str) or not self.label or type(self.order) is not bool or len(limits) > 1
+                or any(type(limit) is not int or limit < 1 for limit in limits)
+                or self.warn_days is not None and not isinstance(self.warn_days, str)):
+            raise ValueError("malformed received kind")
+
+
+# The core's own outlook date: it exists, on the screen too, only while an enabled module declares a received kind.
+RECEIVED_OUTLOOK = {"core.received_until": "受け取った文書の期限"}
+
+
+@dataclass(frozen=True)
 class RecordRetention:
     """How long one kind of record is to be kept after it is completed (#1191). It is shown, never acted on.
 
@@ -243,6 +269,8 @@ class Module:
     room_confirmation: bool = False
     # Courses of steps the core keeps per patient: "<name>.<workflow>" -> declaration (#1190).
     workflows: dict[str, Workflow] = field(default_factory=dict)
+    # Documents of other offices whose received copies the core keeps: "<name>.<kind>" -> declaration (#1181).
+    received_kinds: dict[str, ReceivedKind] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -251,7 +279,7 @@ class Module:
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
-                    self.workflows,
+                    self.workflows, self.received_kinds,
                     self.audit_kinds, {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
@@ -307,6 +335,16 @@ class Module:
                 raise ValueError(f"{self.name} declares a malformed workflow: {kind}")
             if kind in self.transitions:
                 raise ValueError(f"{self.name} declares the states of a workflow twice: {kind}")
+        for kind, received in self.received_kinds.items():
+            if not isinstance(received, ReceivedKind) or not _LIMIT.fullmatch(kind.removeprefix(self.name + ".")):
+                raise ValueError(f"{self.name} declares a malformed received kind: {kind}")
+            if received.warn_days is None:
+                continue
+            warning = self.settings.get(received.warn_days, {})
+            low, high = warning.get("min"), warning.get("max")
+            if (warning.get("type") != "int" or type(low) is not int or type(high) is not int
+                    or not 0 <= low <= high <= 366):
+                raise ValueError(f"{self.name} requires its own setting of 0 to 366 days for the warning: {kind}")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
@@ -411,6 +449,12 @@ class Registry:
         self.workflows = {kind: flow for module in self.modules for kind, flow in module.workflows.items()}
         self.known_workflows = {kind: flow for module in self.bundled for kind, flow in module.workflows.items()}
         self.transitions.update((kind, flow.transitions) for kind, flow in self.workflows.items())
+        # The same for a received document: recorded only while its module is enabled, readable afterwards.
+        self.received_kinds = {kind: value for module in self.modules for kind, value in module.received_kinds.items()}
+        self.known_received_kinds = {kind: value for module in self.bundled
+                                     for kind, value in module.received_kinds.items()}
+        if self.received_kinds:
+            self.outlook_kinds.update(RECEIVED_OUTLOOK)
         # The derive stage runs an enabled module's importers through its api (#1019).
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
             raise ValueError("a module declares importers without api.run_importer")
@@ -559,6 +603,8 @@ class Registry:
                 **({"record_retention": retention} if retention else {}),
                 **({"workflows": {kind: flow.label for kind, flow in self.known_workflows.items()}}
                    if self.known_workflows else {}),
+                **({"received_kinds": {kind: value.label for kind, value in self.known_received_kinds.items()}}
+                   if self.known_received_kinds else {}),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,
