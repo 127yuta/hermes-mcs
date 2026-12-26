@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "スマートフォンで処方履歴から体験版の案内に戻りやすく",
+  "summary": "体験版で処方履歴を開いても、画面の上部から「試し方」と「初期化」を選べます。実際の氏名や連絡先を入力しないよう、開始画面でも操作を選ぶ前にお知らせします。",
+  "upgrade": "体験版の更新後に反映されます。Macでの操作は不要です。体験版で入力した内容は、ページを読み込み直すと消えます。",
+  "details": [
+    "小さい画面では、患者名や選択中の項目に重ならないよう、画面の見出しに体験版の操作をまとめました。導入済みのまちそいの画面や権限には影響しません。"
+  ],
+  "refs": ["scripts/development/careboard_demo/demo.html", "scripts/development/careboard_demo/demo.css", "scripts/development/careboard_demo/demo.js", "scripts/development/careboard_demo/exercise.mjs"]
+}

@@ -220,6 +220,20 @@ export function board(page, version, release = version.tag) {
       await help();
       await openPrescriptions(3);
       await checkFits("prescriptions");
+      // A click would first scroll the control into view and hide this regression.
+      await page.waitForFunction(() => {
+        const label = document.querySelector(".demo-privacy");
+        const controls = [label, document.getElementById("demo-help"), document.getElementById("demo-reset")];
+        return controls.every(control => {
+          const box = control.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return box.top >= 0 && box.bottom <= innerHeight && control.contains(hit);
+        });
+      });
+      await help();
+      await page.keyboard.press("Escape");
+      await page.locator("#demo-welcome").waitFor({state: "hidden"});
+      await prescriptions(3);
 
       await nav.getByRole("button", {name: /^訪問/}).click();
       await page.getByRole("button", {name: /09:30/}).first().waitFor();
