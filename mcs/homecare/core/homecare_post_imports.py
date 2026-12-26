@@ -18,6 +18,7 @@ import homecare_links
 from homecare_store import system_audit, transaction
 from mcs_contract import valid_id
 import patient_channels
+import sql_deadline
 from site_time import JST
 from snapshot_access import table_exists
 
@@ -297,6 +298,8 @@ def scan_messages(spec, ledger_db, homecare_db, registry, *, limit, now=None):
     as id-only pending rows and retried when acquisition or a later scan supplies the missing predecessor:
     a partial or causally early template is never imported as if complete, and the checkpoint cannot skip it.
     Each post is isolated, so one that cannot be stored or applied never holds the checkpoint back.
+    A ledger read the run deadline interrupts is not such a failure: the whole scan is rolled back and raised, so
+    the next run reads the same posts again.
     """
     now = time.time() if now is None else now
     state = homecare_db.execute(
@@ -401,6 +404,8 @@ def scan_messages(spec, ledger_db, homecare_db, registry, *, limit, now=None):
                     match_state = _import_post(spec, homecare_db, registry, patient, row, parsed, now, source_karte_id=chart,
                                                source_shared=shared, blocked_thread_request=thread_state == "stale")
             except Exception as error:  # e.g. a post without a room id cannot even be recorded as an event
+                if sql_deadline.interrupted(error):
+                    raise
                 system_audit(homecare_db, registry, spec.system_actor, f"{spec.audit_prefix}.import_failed",
                              row["message_id"], None, {"error": type(error).__name__},
                              source={"project_id": row["project_id"], "message_id": row["message_id"]})

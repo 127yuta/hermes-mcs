@@ -65,23 +65,25 @@ def _stage_timer(result, name, deadline, started=None):
         }
 
 
-def _run_stage(result, name, deadline, function, *args, required=False, stop_sql=None, **kwargs):
+def _run_stage(result, name, deadline, function, *args, required=False, stop_sql=None, timer_deadline=None,
+               **kwargs):
     """Measure a stage and defer optional work once the run budget is spent.
 
     With ``stop_sql`` (a SQLite connection) the stage's statements on it stop
-    at the deadline too, and that interrupt defers the stage like a late start."""
+    at the deadline too, and that interrupt defers the stage like a late start.
+    ``timer_deadline`` is the deadline the run summary is measured against when the stage
+    itself must stop earlier, at its share of that time."""
     started = time.monotonic()
     if started >= deadline and not required:
         _defer_stage(result, name)
         return None
     if stop_sql is not None:
         sql_deadline.stop_at(stop_sql, deadline, clock=time.monotonic)
-    with _stage_timer(result, name, deadline, started):
+    with _stage_timer(result, name, deadline if timer_deadline is None else timer_deadline, started):
         try:
             return function(*args, **kwargs)
         except sqlite3.OperationalError as e:
-            if (stop_sql is not None and time.monotonic() >= deadline
-                    and getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT):
+            if stop_sql is not None and time.monotonic() >= deadline and sql_deadline.interrupted(e):
                 _defer_stage(result, name)
                 return None
             collection_diagnostics.mark_stage(e, name)

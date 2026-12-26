@@ -206,7 +206,8 @@ def _derive_homecare_cooperation(ledger, result, work_deadline, path, names):
         try:
             outcome = _run_stage(
                 result, "derive_homecare_cooperation" + (f".{code}" if several else ""), share_deadline,
-                _run_homecare_importer, ledger, work_deadline, path, registry, code, stop_sql=ledger.db)
+                _run_homecare_importer, ledger, work_deadline, path, registry, code, stop_sql=ledger.db,
+                timer_deadline=work_deadline)
         except Exception as e:
             result["errors"].append(f"homecare_cooperation: {f'{code}: ' if several else ''}{type(e).__name__}")
             continue
