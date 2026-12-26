@@ -335,6 +335,16 @@ def test_a_shared_qualification_is_offered_once_and_only_while_a_module_uses_it(
     assert disabled.describe()["qualification_labels"]["core.nurse"] == "看護師"
 
 
+def test_a_stored_visit_kind_is_named_even_when_it_cannot_be_chosen():
+    nursing = homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"})
+    disabled = homecare_modules.Registry([], bundled=[nursing])
+    assert [disabled.visit_kind_label(kind) for kind in ("nursing.visit", "core.other", "gone.visit")] == [
+        "合成の訪問", "その他の訪問", "訪問"]  # 同梱にも宣言のない種類は、内部の符号を出さない
+    assert list(disabled.describe()["visit_kinds"]) == ["core.other"]
+    assert disabled.describe()["visit_kind_labels"]["nursing.visit"] == "合成の訪問"
+    assert "visit_kind_labels" not in homecare_modules.Registry([nursing], bundled=[nursing]).describe()
+
+
 @pytest.mark.parametrize("codes", [("core.unknown",), ("core.clerk",), ("nursing.nurse",), "core.nurse"])
 def test_only_a_listed_shared_qualification_can_be_declared(codes):
     with pytest.raises(ValueError, match="unknown shared qualification"):

@@ -3,7 +3,8 @@
 The occupation modules' parts come from their ``statistics.office_report`` hooks (#1025): whole sections
 (``prescriptions``, ``documents``, ``current_documents``, ``cooperation``) and the parts of the shared sections
 (``coverage_rows``, ``expected_next``, ``confirmed_records_by_staff``). Every shipped module is asked, enabled or
-not, because each reads its own tables and the report has always followed which tables the ledger holds.
+not, because each reads its own tables and the report has always followed which tables the ledger holds. The one
+exception is the pharmacy's ``coverage_rows``: it reads the core's ``patient_coverages``, so it answers without them.
 """
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -216,12 +217,10 @@ def forecast(r, db, today):
         active = (assigned | set(upcoming)) & all_active
     else:
         active = all_active
-    ends = {}
-    expected_next = _hooks("expected_next")
-    for patient in active:
-        expected = next((found for hook in expected_next if (found := hook(db, patient))), None)
-        if expected:
-            ends[patient] = date.fromisoformat(expected) - timedelta(days=1)
+    expected = {}
+    for hook in _hooks("expected_next"):  # the first module to name a day for a patient decides it
+        expected.update(hook(db, active - expected.keys()) or {})
+    ends = {patient: date.fromisoformat(day) - timedelta(days=1) for patient, day in expected.items()}
     r.add("最新処方の服用終了見込み", *((f"今日から{n}日間", sum(today <= day < today + timedelta(days=n)
           for day in ends.values()), "人") for n in (7, 14, 30)),
           ("30日以内に終了・次回訪問が終了後または未定", sum(today <= day < today + timedelta(days=30)

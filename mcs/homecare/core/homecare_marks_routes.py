@@ -20,7 +20,7 @@ def _visit_marks(db, registry, patient_id, start, end):
     for row in visits.between(db, patient_id, start, end):
         sign, label = VISIT_MARKS[row["status"]]
         yield {"date": row["visit_date"], "kind": f"core.visit.{row['status']}", "sign": sign, "label": label,
-               "detail": " ".join(filter(None, (row["start_time"], registry.visit_kinds.get(row["kind"], row["kind"])))),
+               "detail": " ".join(filter(None, (row["start_time"], registry.visit_kind_label(row["kind"])))),
                "forecast": False}
 
 

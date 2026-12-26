@@ -21,7 +21,7 @@
 | `qualifications` | 職員の資格。同じ表示名の資格が2つになる宣言は、登録時に拒む |
 | `shared_qualifications` | 複数の職種で使う共通の資格のうち、このモジュールが使うもの。符号と表示名は core の `SHARED_QUALIFICATIONS`（`core.nurse` 看護師・`core.assistant_nurse` 准看護師・`core.physician` 医師）だけが持ち、ほかの符号は拒む。選べる資格（`meta.qualifications`）には、有効なモジュールが宣言したものだけが1回ずつ入る。`roles` と `done_requires` で指定できるのは、自分の資格・宣言した共通資格・`core.clerk`・`core.other` である。無効にしたモジュールの資格も職員に残り、表示名は同梱の全モジュールの `meta.qualification_labels` から引く |
 | `roles` | 患者ごとの担当の役割 |
-| `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
+| `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格。登録で選べる種類は、core と有効なモジュールの宣言だけ。記録済みの訪問の表示名は `Registry.visit_kind_label(種類)` が同梱の全モジュールの宣言から引き、どこにも宣言がない種類は「訪問」と出す。`meta.visit_kind_labels` は、無効にしたモジュールに訪問の種類があるときだけ付く |
 | `companion_requires` | 実施済みの訪問で、同行の職員にも求める資格（訪問の種類ごと）。既定は空で、宣言のない種類では求めない |
 | `urgent_kinds` / `regular_kinds` / `record_kinds` | `visit_kinds` のうち、緊急の訪問、定期の訪問、訪問記録を伴う訪問。事業所レポートと台帳の統計はこの宣言で数え、種類の名前では判定しない。宣言していない種類や、定期と緊急の両方に入る種類は登録時に拒む。どちらにもない種類は、どちらの件数にも入らない。`record_kinds` は資格の条件（`done_requires`）とは別の宣言で、事業所レポートの `documents` のフックには自分のモジュールの `record_kinds` に当たる実施済みの訪問だけを渡す |
 | `report_words` | 部屋の投稿を自分の訪問の報告と読む語。`Registry.report_words_for(種類)` が、訪問の種類を宣言したモジュールの語だけを返す。語のないモジュールや無効なモジュールの訪問には候補を作らない。core の種類（`core.other`）には有効な全モジュールの語を使い、どのモジュールにも語がなければ語では絞らない |
@@ -55,7 +55,7 @@
 | `contact_purposes` | 連絡の記録の用件（`homecare_contact_texts.ContactPurpose`）。符号は `<module>.<purpose>`（全体で60文字まで）で、表示名と、相手に伝える文面の書式を持つ。書式に使える項目と、項目ごとに渡してよい相手の区分は core の `homecare_contact_texts.FIELDS` が決め、モジュールは項目を足せない。知らない項目を使う書式は宣言の時点で拒む。無効にしたモジュールの用件は選べないが、記録済みの用件の表示名は同梱の全モジュールの宣言から引く |
 | `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
 | `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
-| `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読み、表が無いときも従来と同じ答えを返す。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
+| `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読む（薬局の `coverage_rows` は core の保険の表を読む）。自分の表が1つも無い台帳では、例外を出さずに「該当なし」を返す（`office_report` の節は足さない）。表の一部だけが無いときは「該当なし」にせず、読取りの失敗として扱う。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
 
 新しい監査の種類を足すときは、core の種類なら `homecare_history.py` の `KIND_LABELS` か `_KIND_NOUNS` に、職種の種類ならそのモジュールの `audit_kinds` か `audit_nouns` に表示名を1行足す。
 

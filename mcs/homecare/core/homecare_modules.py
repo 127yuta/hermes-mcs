@@ -477,6 +477,10 @@ def _is_drafter(drafter):
                     for step in ("candidates", "header")))
 
 
+# What a visit is called when no shipped module names its kind: the internal code never reaches a screen or a print.
+UNNAMED_VISIT = "訪問"
+
+
 class Registry:
     """The core plus the modules enabled on this installation, core first.
 
@@ -505,6 +509,8 @@ class Registry:
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
+        # Only ``visit_kinds`` may be chosen, checked and counted; a past visit keeps the name of a disabled module's kind.
+        self.visit_kind_labels = {k: v for m in self.bundled for k, v in m.visit_kinds.items()}
         self.visit_purposes = {k: v for m in (*modules, CORE) for k, v in m.visit_purposes.items()}
         # The audit log outlives a module's being enabled, so its names come from every shipped module.
         self.audit_kinds = {kind: label for module in self.bundled for kind, label in module.audit_kinds.items()}
@@ -658,6 +664,10 @@ class Registry:
                 if name not in document_checks.CORE_CHECKS and name not in own:
                     raise ValueError(f"{schema.kind} names an unregistered check: {name}")
 
+    def visit_kind_label(self, kind):
+        """The name to show for a stored visit's kind, enabled or not."""
+        return self.visit_kind_labels.get(kind, UNNAMED_VISIT)
+
     def report_words_for(self, kind):
         """The words that make a room post a report of a visit of ``kind``: its own module's, never another's.
 
@@ -689,6 +699,9 @@ class Registry:
                 "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,
                 "urgent_kinds": sorted(self.urgent_kinds), "visit_causes": VISIT_CAUSES,
                 "visit_kinds": self.visit_kinds,
+                # Present only when a disabled module's visits may still need a name; they cannot be chosen.
+                **({"visit_kind_labels": self.visit_kind_labels} if self.visit_kind_labels.keys() - self.visit_kinds.keys()
+                   else {}),
                 "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
                 "outlook_kinds": self.outlook_kinds,

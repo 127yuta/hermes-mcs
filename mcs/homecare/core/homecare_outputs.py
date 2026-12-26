@@ -156,7 +156,7 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
         going = "・".join(entry["name"] for entry in companions.get(row["visit_id"], ()))
         manual = row["kind"] in registry.manual_destinations
         place = "訪問先を個別確認" if manual else (residencies.get(row["patient_id"]) or {}).get("label") or row["residence"]
-        base = [row["start_time"] or "時刻未定", row["patient_name"], registry.visit_kinds.get(row["kind"], row["kind"]),
+        base = [row["start_time"] or "時刻未定", row["patient_name"], registry.visit_kind_label(row["kind"]),
                 STATUSES[row["status"]], f"{row['staff_name'] or '未定'}{f'（同行 {going}）' if going else ''}", place]
         if manual:
             rows.append({"standard": base, "address": [*base, ""], "contact": [*base, "", "", "", ""]})
