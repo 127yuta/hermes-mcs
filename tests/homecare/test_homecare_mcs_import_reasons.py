@@ -117,7 +117,7 @@ def test_link_candidates_show_the_reason_beside_the_room_it_concerns(office):
     rows = [*PAIR, room(5, chart=93, name="合成 甲"), room(6, chart=93, name="合成 甲")]
     office.sync(*rows)
     result = homecare_api.read(office.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
-    reasons = {row["project_id"]: row.get("reason") for row in [*result["rooms"], *result["waiting"]]}
+    reasons = {row["project_id"]: row.get("reason") for row in result["rooms"]}
     reasons.update({pid: row["reason"] for row in result["waiting"] for pid in row["project_ids"]})
     assert reasons[1] == "same_name" and reasons[5] == reasons[6] == "duplicate_rooms"
     assert "karte_id" not in str(result)
