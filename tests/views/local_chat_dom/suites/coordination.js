@@ -311,7 +311,7 @@ async function checkAbsenceCancelAndUndo() {
   preview = {...preview, under_way: [{visit_id: 5, visit_date: "2026-12-12", start_time: "09:00"}]};
   await cancel();
   assert.match(content(question.controls[1]), /進行の記録があるため残す予定　1件/);
-  assert.match(content(question.controls[2]), /12\/12.*09:00.*訪問番号 5/);
+  assert.match(content(question.controls[2]), /12\/12[\s\S]*09:00.*訪問番号 5/);
   accept = true;
   await cancel();
   assert.match(run("hc.notice.text"), /2件取り消しました。進行の記録がある1件は残しています。/);
