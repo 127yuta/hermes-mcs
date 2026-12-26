@@ -130,7 +130,8 @@ function communicationFill(context) {
     if (held) {
       const entry = box.querySelector(`[data-handed="${acted}"]`), title = entry?.querySelector("h4");
       if (title) title.tabIndex = -1;
-      (entry?.closest("details")?.querySelector("summary") || title || box.querySelector("button"))?.focus({preventScroll: true});
+      const target = entry?.closest(".clinical-history")?.querySelector("summary") || title || box.querySelector("button");
+      target?.focus({preventScroll: true}); (target?.closest(".read-problem") || target)?.scrollIntoView({block: "nearest"});
     }
     acted = null;
   };
