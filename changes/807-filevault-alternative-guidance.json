@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "FileVaultをオンにしない場合の代わりの対策を、診断から案内する",
+  "summary": "FileVault（ディスクの暗号化）がオフのMacで mcs setup check が出す注意に、オンにしない場合は docs/guides/BCP.md の代わりの対策を確認するよう案内を足しました。FileVaultをオンにする案内と要確認の警告はそのまま残り、判定も変わりません。",
+  "upgrade": "追加操作は不要です。診断はこれまでどおり設定を変更せず、この警告で更新や収集は止まりません。",
+  "details": [
+    "案内を足すのは、FileVaultがオフと確認できたときだけです。状態が不明・確認できないときの文は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/diagnostics/environment_diagnostics.py"
+  ]
+}
