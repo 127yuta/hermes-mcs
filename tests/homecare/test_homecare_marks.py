@@ -95,6 +95,19 @@ def test_a_correction_shows_beside_the_calculated_day_and_agrees_with_the_patien
         ("2028-02-16", "見"), ("2028-02-29", "計"), ("2028-03-04", "補")]
 
 
+def test_the_runout_of_another_source_stays_beside_a_corrected_one(world):
+    db, actor, pid = world
+    _issue(db, actor, pid, "2028-02-01", 14, hospital="別の合成医院")
+    corrected = _issue(db, actor, pid, "2028-02-02", 28)
+    _issue(db, actor, pid, "2028-02-03", None, hospital="日数なしの合成医院")
+    _adjust(db, actor, pid, corrected, "2028-03-10", "runout")
+    assert [(mark["date"], mark["sign"], mark["detail"]) for mark in _read(db, pid)["marks"]
+            if mark["kind"] == "pharmacy.runout"] == [
+        ("2028-02-15", "切", "別の合成医院"), ("2028-03-01", "計", "合成医院"), ("2028-03-10", "補", "合成医院")]
+    assert {(mark["date"], mark["detail"]) for mark in _read(db, pid)["marks"] if mark["sign"] == "見"} == {
+        ("2028-02-15", "別の合成医院"), ("2028-03-01", "合成医院")}
+
+
 def test_a_day_moved_by_the_trend_stands_beside_the_calculated_day(world):
     db, actor, pid = world
     for issued_on in ("2027-11-01", "2027-12-02", "2028-01-02", "2028-02-02"):  # 28日分を、計算日の3日後ごとに受け取る

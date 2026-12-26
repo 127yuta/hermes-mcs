@@ -202,7 +202,7 @@ def test_route_need_uses_the_earliest_supply_of_every_current_source(world):
     assert latest != follow
 
 
-def test_route_need_keeps_a_live_correction_and_discloses_uncounted_lines_of_another_source(world):
+def test_route_need_corrects_one_source_alone_and_discloses_uncounted_lines_of_another_source(world):
     db, actor, pid = world
     earlier = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成A院", "lines": [
         {"drug_name": "合成薬日数なし", "started_on": "2026-12-01"},
@@ -210,7 +210,15 @@ def test_route_need_keeps_a_live_correction_and_discloses_uncounted_lines_of_ano
     latest = _supply(db, actor, pid, "合成B院", "2026-12-10", 28)
     assert candidates.route_needs(db, [pid])[pid] == {
         "runout": "2026-12-21", "source": "started_days", "partial": True, "basis": earlier}
-    corrected = supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-12-28", "reason": "合成",
-                                   "basis_prescription_id": latest}, actor=actor, registry=REGISTRY)
+
+    def corrected(day, basis):
+        return supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": day, "reason": "合成",
+                                  "basis_prescription_id": basis}, actor=actor, registry=REGISTRY)["adjustment_id"]
+
+    later = corrected("2026-12-28", latest)
+    # B院's correction says nothing about A院, whose supply still runs out first.
     assert candidates.route_needs(db, [pid])[pid] == {
-        "runout": "2026-12-28", "source": "adjusted", "partial": False, "basis": corrected["adjustment_id"]}
+        "runout": "2026-12-21", "source": "started_days", "partial": True, "basis": earlier}
+    corrected("2026-12-30", earlier)
+    assert candidates.route_needs(db, [pid])[pid] == {
+        "runout": "2026-12-28", "source": "adjusted", "partial": False, "basis": later}

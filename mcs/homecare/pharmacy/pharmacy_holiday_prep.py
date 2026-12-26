@@ -24,8 +24,8 @@ def _row(patient_id, name, expectation):
     return row
 
 
-def _expectations(db, *, reception=False):
-    """Active patients with an effective prescription, split into (computed rows, uncomputable patients).
+def _expectations(db):
+    """Active patients with an effective prescription: computed rows, uncomputable patients, and the source readings.
 
     The expectations are read for every patient in a constant number of queries: asking over 300 patients
     costs no more queries than asking over 50 (#624). A patient without any effective prescription has
@@ -34,15 +34,11 @@ def _expectations(db, *, reception=False):
     active = [(row["patient_id"], row["name"]) for row in db.execute(
         "SELECT patient_id,name FROM patients WHERE status='active' ORDER BY patient_id")
         if row["patient_id"] in with_rx]
-    read = expected.reception_many if reception else expected.expected_with_width_many
-    expectations = read(db, [patient_id for patient_id, _name in active])
-    sources = []
+    expectations = expected.reception_many(db, [patient_id for patient_id, _name in active])
+    sources = {}
     computed, uncomputable = [], []
     for patient_id, name in active:
-        expectation = expectations.get(patient_id)
-        if reception:
-            expectation, readings = expectation
-            sources.extend({**_row(patient_id, name, item), "source": item["source"]} for item in readings)
+        expectation, sources[patient_id, name] = expectations[patient_id]
         if expectation is None or expected.leading_date(expectation) is None:
             uncomputable.append({"patient_id": patient_id, "name": name})
         else:
@@ -50,14 +46,22 @@ def _expectations(db, *, reception=False):
     return computed, uncomputable, sources
 
 
+def _due(row, readings, start, end):
+    """The earliest next date inside the period, the patient's own or that of another source still counted, or None."""
+    dated = [row, *(_row(row["patient_id"], row["name"], item["reading"])
+                    for item in expected.standing_dates(readings, "next"))]
+    return min((item for item in dated if start <= expected.leading_date(item) <= end),
+               key=expected.leading_date, default=None)
+
+
 def due_during(db, start, end):
-    """Patients whose expected next prescription date falls inside the holiday period start〜end.
+    """Patients with an expected next prescription date, of any source, inside the holiday period start〜end.
 
     Each row carries the expectation (with the width when known) and the patient's planned visits in the period
     so the office can ask for the prescription early and finish the delivery before the holiday. Patients whose
     prescriptions give no computable date are returned apart as `uncomputable`, never dropped silently."""
-    computed, uncomputable, _ = _expectations(db)
-    inside = [row for row in computed if start <= expected.leading_date(row) <= end]
+    computed, uncomputable, sources = _expectations(db)
+    inside = [due for row in computed if (due := _due(row, sources[row["patient_id"], row["name"]], start, end))]
     # The planned visits of every listed patient in one read, however many patients are listed (#624):
     # grouping in Python keeps the query count independent of the patient count.
     visits_by_patient = {row["patient_id"]: [] for row in inside}
@@ -80,7 +84,9 @@ def overdue(db, today):
 
     The same expectation as due_during; a newer prescription would have moved it, so these have none registered.
     Patients whose prescriptions give no computable date are returned apart as `uncomputable`, as in due_during."""
-    computed, uncomputable, sources = _expectations(db, reception=True)
+    computed, uncomputable, by_patient = _expectations(db)
+    sources = [{**_row(*patient, reading), "source": reading["source"]}
+               for patient, readings in by_patient.items() for reading in readings if reading["expected"]]
     start = datetime.date.fromisoformat(today)
 
     def past(items):

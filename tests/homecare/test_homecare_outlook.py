@@ -110,6 +110,56 @@ def test_a_corrected_source_is_not_counted_again_as_another_one(world):
     assert _dates(db, pid)[EXPECTED] == {"date": "2026-12-28", "more": 1, "adjusted": "薬剤師が補正"}
 
 
+def _adjust(db, actor, pid, rx, kind, day):
+    pharmacy_supply.adjust(db, {"patient_id": pid, "basis_prescription_id": rx["prescription_id"], "kind": kind,
+                                "adjusted_on": day, "reason": "残薬があった"}, actor=actor, registry=REGISTRY)
+
+
+def test_a_corrected_runout_never_hides_the_earlier_one_of_another_source(world):
+    db, actor, pid = world
+    _issue(db, actor, pid, "2026-12-09", 14, hospital="別の合成医院")  # 12/23
+    corrected = _issue(db, actor, pid, "2026-12-10", 28)               # 1/7
+    _adjust(db, actor, pid, corrected, "runout", "2027-01-20")
+    _visit(db, actor, pid, "2027-01-25")
+    assert _dates(db, pid)[RUNOUT] == {"date": "2026-12-23", "more": 1}
+    _enable_runout(db)
+    assert _dates(db, pid)[RUNOUT] == {"date": "2026-12-23", "more": 1, "mark": "次の訪問より前"}
+
+
+def test_a_corrected_date_stays_after_another_source_followed_it(world):
+    db, actor, pid = world
+    followed = _issue(db, actor, pid, "2026-12-01", 7, hospital="別の合成医院")  # 12/8
+    _adjust(db, actor, pid, followed, "runout", "2026-12-09")
+    _issue(db, actor, pid, "2026-12-10", 28)
+    assert _dates(db, pid)[RUNOUT] == {"date": "2026-12-09", "more": 1, "adjusted": "薬剤師が補正"}
+
+
+@pytest.mark.parametrize("line", [{"line_kind": "topical", "days": 7}, {"line_kind": "prn"}, {"days": None}])
+def test_a_newer_prescription_without_a_date_does_not_hide_the_supply_of_another_source(world, line):
+    db, actor, pid = world
+    first = _issue(db, actor, pid, "2026-12-09", 28)  # 1/6
+    historical(db, {"patient_id": pid, "institution": "別の合成医院", "issued_on": "2026-12-14",
+                    "prescription_kind": "regular", "lines": [{"drug_name": "合成薬", **line}]}, actor=actor)
+    assert _dates(db, pid) == {EXPECTED: {"date": "2027-01-06"}, RUNOUT: {"date": "2027-01-06"},
+                               LAST: {"date": "2026-12-14", "recorded": True}}
+    _adjust(db, actor, pid, first, "next", "2027-01-10")
+    found = _dates(db, pid)
+    assert found[EXPECTED] == {"date": "2027-01-10", "adjusted": "薬剤師が補正"}
+    assert found[RUNOUT] == {"date": "2027-01-06"}
+
+
+def test_a_corrected_runout_shows_even_where_nothing_else_of_the_source_can_be_counted(world):
+    db, actor, pid = world
+    historical(db, {"patient_id": pid, "institution": "合成医院", "issued_on": "2026-12-10", "prescription_kind": "regular",
+                    "lines": [{"drug_name": "合成薬", "days": 14, "started_on": "9999-12-30"}]}, actor=actor)
+    newest = _issue(db, actor, pid, "2026-12-10", 14)
+    assert _dates(db, pid) == {LAST: {"date": "2026-12-10", "recorded": True}}
+    _adjust(db, actor, pid, newest, "runout", "2026-12-26")
+    _enable_runout(db)  # 次回処方の見込み日がない処方元があっても、お知らせの計算は続く
+    assert _dates(db, pid) == {RUNOUT: {"date": "2026-12-26", "adjusted": "薬剤師が補正"},
+                               LAST: {"date": "2026-12-10", "recorded": True}}
+
+
 def test_the_mark_comes_from_the_notice_rule_and_only_while_it_is_enabled(world):
     db, actor, pid = world
     _issue(db, actor, pid, "2026-12-08", 14)  # 薬切れの見込み 12/22
