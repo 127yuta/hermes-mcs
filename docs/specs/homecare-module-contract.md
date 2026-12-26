@@ -21,9 +21,11 @@
 | `qualifications` | 職員の資格 |
 | `roles` | 患者ごとの担当の役割 |
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
+| `urgent_kinds` / `regular_kinds` / `record_kinds` | `visit_kinds` のうち、緊急の訪問、定期の訪問、訪問記録を伴う訪問。事業所レポートと台帳の統計はこの宣言で数え、種類の名前では判定しない。宣言していない種類や、定期と緊急の両方に入る種類は登録時に拒む。どちらにもない種類は、どちらの件数にも入らない。`record_kinds` は資格の条件（`done_requires`）とは別の宣言で、事業所レポートの `documents` のフックには自分のモジュールの `record_kinds` に当たる実施済みの訪問だけを渡す |
+| `report_words` | 部屋の投稿を自分の訪問の報告と読む語。`Registry.report_words_for(種類)` が、訪問の種類を宣言したモジュールの語だけを返す。語のないモジュールや無効なモジュールの訪問には候補を作らない。core の種類（`core.other`）には有効な全モジュールの語を使い、どのモジュールにも語がなければ語では絞らない |
 | `visit_counting` / `week_first_day` | 月・週の回数に数える訪問の種類と、週の回数を数える週の始まりの曜日（`date.weekday()` の番号。既定は月曜の0、薬局は日曜の6）。週の始まりは `homecare_records.week_start` で求める |
-| `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す |
-| `notices` | お知らせの規則の符号 |
+| `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す。薬局の3符号は宣言だけで、`api.outlook` はまだない（#625） |
+| `notices` | お知らせの規則の符号と表示名。重さも決めるときは `{"label": 表示名, "priority": "high"}` の形で書く。表示名だけなら `normal` になる。薬局の3符号は宣言だけで、行を作る `api.notices` はまだない（#627） |
 | `schedule_checks` | 予定チェックの規則の符号 |
 | `importers` | 外のシステムのファイルを読む取込の符号。宣言したモジュールは `api.run_importer(code, ledger_db, homecare_db, registry, *, limit)` を持つ（無いと `Registry` が拒む）。段階1（#1019）では、有効なモジュール全体で取込みは1つまで |
 | `suggesters` / `drafters` | 候補を作る読取りの符号と、下書きを作れる文書種別の符号。`drafters` の作り手は `api.DRAFTERS`（種別 → `homecare_document_pipeline.Drafter`）に置く |
@@ -41,7 +43,7 @@
 
 `Registry` は、有効なモジュールとは別に、この版に同梱する全モジュール（`homecare_catalog.AVAILABLE`）を `bundled` として受け取る。無効にしたモジュールの設定キーは `module_disabled` で拒み、その過去の変更の履歴には宣言の表示名を出す。`bundled` を渡さずに作った `Registry` は、渡されたモジュールの宣言だけを知る。core は `homecare_catalog` を import しない。エラーコードは、core の `ERRORS` に加えて、有効なモジュールが宣言したものを `homecare_api.read`・`write` がブラウザへ返し、それ以外は従来どおり `bad_request` に伏せる。
 
-`documents` の解決は1つの契約に集約する（#1101）。`Registry` は同梱の全モジュール（`bundled`）の文書スキーマを `homecare_document_contract.Contract` へ載せ、`document_contract` として持つ。これは `bundled` を渡した構築に限る — `bundled` を省略した Registry は与えられたモジュールの宣言だけを知り、無効なモジュールの確定済み文書は解決できないので、本番の構築は常に同梱モジュールを `bundled` に渡す。無効にしたモジュールの確定済み文書は種別と版の読み方を失わない（データは消えない）一方、新しく書ける種別の一覧である `describe` の `documents` には有効なモジュールの種別と版だけが出る。確定の条件（`confirmation`）と項目の資格（`Field.qualification`）は、同梱のいずれかのモジュールが宣言する資格・役割だけを名指せ、未知のものを名指す宣言は登録時に拒む。名前空間の検査で別モジュールは同じ種別を宣言できないので、種別+版の重複は1つのモジュールの内側でだけ起こりうる。登録と解決はこの経路だけを通し、core が職種固有の文書を import して直接知ることはない。文書の生成・確定・訂正・出力の経路自体は、後続の文書 issue（B系列以降）がこの契約の上に実装する。
+`documents` の解決は1つの契約に集約する（#1101）。`Registry` は同梱の全モジュール（`bundled`）の文書スキーマを `homecare_document_contract.Contract` へ載せ、`document_contract` として持つ。これは `bundled` を渡した構築に限る — `bundled` を省略した Registry は与えられたモジュールの宣言だけを知り、無効なモジュールの確定済み文書は解決できないので、本番の構築は常に同梱モジュールを `bundled` に渡す。無効にしたモジュールの確定済み文書は種別と版の読み方を失わない（データは消えない）一方、新しく書ける種別の一覧である `describe` の `documents` には有効なモジュールの種別と版だけが出る。同じ種別の対象（`subjects`）は、最も新しい版の宣言を `document_subjects` に出す。確定の条件（`confirmation`）と項目の資格（`Field.qualification`）は、同梱のいずれかのモジュールが宣言する資格・役割だけを名指せ、未知のものを名指す宣言は登録時に拒む。名前空間の検査で別モジュールは同じ種別を宣言できないので、種別+版の重複は1つのモジュールの内側でだけ起こりうる。登録と解決はこの経路だけを通し、core が職種固有の文書を import して直接知ることはない。文書の生成・確定・訂正・出力の経路自体は、後続の文書 issue（B系列以降）がこの契約の上に実装する。
 
 `api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 
