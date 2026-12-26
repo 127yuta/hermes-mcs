@@ -1152,8 +1152,12 @@ def _read_link_candidates(db, params, ctx):
         rooms.append({**public, "revision": preview["revision"]})
     index = links.candidate_index(rooms, taken)
     history = links.history_heads(db)
+    # Finish decoding every row before matching, so a later read error still takes precedence.
+    # Keep only the fields we use, without filling in missing keys.
+    fields = ("patient_id", "name", "kana", "version", "birth_date")
+    rows = [{key: row[key] for key in fields if key in row} for row in records.patient_rows(db)]
     patients = []
-    for row in records.patient_list(db):
+    for row in rows:
         if row["patient_id"] in linked:
             continue
         patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"),

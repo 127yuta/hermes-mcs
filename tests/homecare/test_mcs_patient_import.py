@@ -768,6 +768,60 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(links.residents_of(self.db, 51), two[1:])
         compare()
 
+    def test_link_candidates_keep_review_order_visible_fields_and_audit_rooms(self):
+        staff = self.staff()
+        other = self.manual(staff, "合成 別人")
+        values = {"name": "合成 青", "kana": "ゴウセイ アオ", "birth_date": "2001-02-03", "phone": "000"}
+        same = [records.create(self.db, "patient", {**values, "status": status}, actor=staff,
+                               registry=REGISTRY)["patient_id"] for status in ("ended", "active")]
+        links.link(self.db, same[1], 12, actor=staff)
+        links.unlink(self.db, same[1], 12, actor=staff)
+        history = links.history(self.db, same[1])[0]["link_id"]
+        rows = [room(31, name="ごうせい あお"), room(12, chart=91, name="合成 青"),
+                room(50, chart=92, name="合成 候補なし"), room(88, "group", chart=None, name="合成 青")]
+
+        for allowed, shown, matched in ((None, [31, 12, 50], [31, 12]), ({31, 50}, [31, 50], [31]), (set(), [], [])):
+            with self.subTest(allowed=allowed):
+                result = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY,
+                                           allowed=allowed, mcs_patients=lambda: rows)
+                self.assertEqual([r["project_id"] for r in result["rooms"]], shown)
+                subject = local_chat_homecare.mcs_subject("GET", "link-candidates", "", None, result)
+                self.assertEqual(subject, (None, shown) if shown else None)
+                patients = result["patients"]
+                self.assertEqual([p["patient_id"] for p in patients], [*same, other] if matched else [other, *same])
+                for patient in patients:
+                    pid = patient["patient_id"]
+                    self.assertEqual(set(patient), {"patient_id", "name", "kana", "birth_date",
+                                                    "expected_patient_version", "expected_history", "candidates"})
+                    self.assertEqual(patient["birth_date"], values["birth_date"] if allowed is None and pid in same else None)
+                    self.assertEqual(patient["expected_patient_version"], 1)
+                    self.assertEqual(patient["expected_history"], history if pid == same[1] else 0)
+                    self.assertEqual([r["project_id"] for r in patient["candidates"]], matched if pid in same else [])
+
+    def test_link_candidates_read_even_a_later_linked_note_before_matching(self):
+        staff = self.staff()
+        first = self.manual(staff, "合成 01")
+        linked = self.manual(staff, "合成 02")
+        links.link(self.db, linked, 22, actor=staff)
+        rows = [room(11, name="合成 01"), room(22, chart=91, name="合成 02")]
+
+        def read(allowed=None):
+            return homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY,
+                                     allowed=allowed, mcs_patients=lambda: rows)
+
+        self.db.execute("UPDATE patients SET caution_note=CAST(x'80' AS TEXT) WHERE patient_id=?", (linked,))
+        with patch.object(links, "matching_rooms", wraps=links.matching_rooms) as match:
+            for allowed in (None, {11}, set()):
+                with self.subTest(allowed=allowed), self.assertRaises(sqlite3.OperationalError):
+                    read(allowed)
+                self.assertFalse(self.db.in_transaction)
+            match.assert_not_called()
+            self.db.execute("UPDATE patients SET caution_note='' WHERE patient_id=?", (linked,))
+            patient, = read()["patients"]
+            self.assertEqual((patient["patient_id"], [r["project_id"] for r in patient["candidates"]]), (first, [11]))
+            match.assert_called_once()
+            self.assertEqual(set(match.call_args.args[0]), {"patient_id", "name", "kana", "version", "birth_date"})
+
     def test_bulk_name_index_preserves_collisions_kana_and_order_without_repeating_same_room(self):
         staff = self.staff()
         manual = records.create(self.db, "patient", {"name": "合成 青", "kana": "ゴウセイ アオ", "phone": "000"},
