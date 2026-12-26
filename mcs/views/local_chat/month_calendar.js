@@ -127,7 +127,7 @@ function patientCalendar(patientId, current, {open = false, aim = "", dayActions
     if (!selected) return day.replaceChildren();
     const date = selected, own = marks.filter(mark => mark.date === date);
     const chosen = () => current() && selected === date;
-    const modules = (hc.meta.modules || []).map(({name}) => hc.modules[name]?.dayActions?.({patient: patientId, day: date, current: chosen, changed: refresh}));
+    const modules = (hc.meta.modules || []).map(({name}) => hc.modules[name]?.dayActions?.({patient: patientId, day: date, current: chosen, changed}));
     day.replaceChildren(el("h4", longDay(date)),
       own.length ? el("ul", null, "calendar-list", own.map(mark => calendarMark(mark))) : el("p", missing.length ? "読み込めた印はありません。" : "印はありません。", "hc-quiet"),
       ...[...dayActions(date, own), ...modules].filter(Boolean));
@@ -197,6 +197,11 @@ function patientCalendar(patientId, current, {open = false, aim = "", dayActions
     // A folded calendar is read again when it is opened.
     if (!details.open) {started = false; return;}
     return load();
+  }
+  // Saving disables the pressed control, so the browser drops its focus: the chosen day takes it back.
+  async function changed() {
+    await refresh();
+    if (current() && !day.hidden && document.activeElement === document.body) day.focus({preventScroll: true});
   }
   const step = (label, target) => {
     const button = el("button", label, "button", {type: "button", onclick: () => move(target())});

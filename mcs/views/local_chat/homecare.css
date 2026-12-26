@@ -4632,7 +4632,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 }
 
 /* The month calendar: a letter names each mark, its outline tells a visit, a recorded day and a forecast apart. */
-.patient-calendar > summary { min-height: var(--size-44); align-items: center; }
+.patient-calendar summary { min-height: var(--size-44); align-items: center; }
 .calendar-moves { display: flex; flex-wrap: wrap; gap: var(--space-8); }
 .calendar-moves .button, .calendar-chosen :is(.button, .text-button) { min-height: var(--size-44); }
 .calendar-months { display: grid; gap: var(--space-16); grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); align-items: start; }
@@ -4642,7 +4642,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .month-grid td { height: var(--size-48); padding: 0; border: 1px solid var(--line); vertical-align: top; }
 .month-grid td.is-blank { background: var(--bg-soft); }
 .month-grid td[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
-.calendar-day { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; height: 100%; min-height: calc(var(--size-32) * 2); padding: var(--space-2); border: 0; border-radius: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.calendar-day { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; height: 100%; min-height: calc(var(--size-32) * 2); padding: var(--space-4) var(--space-2) var(--space-4) var(--space-4); border: 0; border-radius: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
 .calendar-day:hover { background: var(--accent-soft); }
 .calendar-day:focus-visible { outline-offset: -3px; }
 .calendar-number { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; line-height: 1.3; }
@@ -4662,6 +4662,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .calendar-legend:empty { display: none; }
 .calendar-chosen { padding: var(--space-12); border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .calendar-chosen h4 { margin: 0 0 var(--space-6); }
+.calendar-chosen .pharmacy-part { margin-top: var(--space-8); }
 .supply-corrections, .supply-corrected { display: grid; gap: var(--space-6); justify-items: start; min-width: 0; }
 .supply-corrections[hidden] { display: none; }
 .supply-corrected + .supply-corrected { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--line); }
