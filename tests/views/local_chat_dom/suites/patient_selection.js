@@ -1594,7 +1594,7 @@ async function checkScreenRegistryAndHash() {
   sandbox.api = async kind => {
     startupReads.push(kind);
     if (kind === "session") return {homecare: true, resident: false, user: null};
-    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}, code_labels: {"core.visit.status": {done: "合成の語"}}};
     if (kind === "hc/facilities") return new Promise(resolve => {finishPlaces = resolve;});
     return {items: [], next_cursor: null, replies: []};
   };
@@ -1605,6 +1605,8 @@ async function checkScreenRegistryAndHash() {
   assert.ok(startupReads.includes("chats") && startupReads.indexOf("chats") < startupReads.indexOf("hc/facilities"));
   finishPlaces({items: [{name: "合成施設", facility_id: 401}]});
   await openingDeck;
+  assert.equal(run("Object.values(VISIT_STATUS).join()"), "予定,合成の語,中止", "the server's visit words replace the page's");
+  run('VISIT_STATUS.done = "実施"');
   assert.ok([...byId("hc-scope").options].some(option => option.value === "facility:401"));
   assert.equal(run("hc.scope"), "all");
 

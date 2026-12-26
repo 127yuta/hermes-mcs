@@ -1417,6 +1417,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["organizations.js"][0] == "organizations.js"
     assert chat.FILES["relationships.js"][0] == "relationships.js"
     assert chat.FILES["patient_files.js"][0] == "patient_files.js"
+    assert chat.FILES["state_actions.js"][0] == "state_actions.js"
     assert chat.FILES["patient_visits.js"][0] == "patient_visits.js"
     assert chat.FILES["facility_residents.js"][0] == "facility_residents.js"
     assert chat.FILES["facilities.js"][0] == "facilities.js"
@@ -1440,7 +1441,7 @@ def test_register_script_is_served_and_never_builds_html():
                                                         "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
     map_script = (chat.ASSETS / "visit_map.js").read_text()
     assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "patient_sheet.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "patient_sheet.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "state_actions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()

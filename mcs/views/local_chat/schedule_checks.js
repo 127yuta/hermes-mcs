@@ -27,6 +27,13 @@ function moduleCheckExplanation(item, data) {
   }
   return "";
 }
+// A limit a module only declares (visit_limits) is explained from its own unit and label.
+function countExplanation(d) {
+  const unit = {days: "日", visits: "回"}[d.unit];
+  if (!unit) return "";
+  const span = d.period === "month" ? monthLabel(d.from.slice(0, 7)) : `${dayLabel(d.from)}からの週`;
+  return `${span}に期間内で${d.label} ${d.count}${unit} ・ 目安 ${d.limit}${unit}`;
+}
 function commitmentTimes(item) {
   const d = item.detail, meeting = item.rule === "staff_meeting_overlap";
   if (!d.times) return `職員の不在・業務予定が${d.events.length}件あります。`;
@@ -48,7 +55,7 @@ function checkExplanation(item, data) {
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
     case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
     case "no_start_time": return "訪問時間の重なりを判定できません。";
-    default: return moduleCheckExplanation(item, data);
+    default: return moduleCheckExplanation(item, data) || countExplanation(item.detail);
   }
 }
 

@@ -1686,6 +1686,19 @@
    "needs_at_load": {}
   },
   {
+   "name": "state_actions.js",
+   "provides": [
+    "canChange",
+    "codeLabels"
+   ],
+   "needs": {
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_visits.js",
    "provides": [
     "carryoverActions",
@@ -1745,6 +1758,9 @@
     ],
     "visit_transcript.js": [
      "visitVoice"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -1841,6 +1857,9 @@
     "visit_transcript.js": [
      "visitVoiceBorrow"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "patient_visits.js": [
      "visitPurposeText"
     ],
@@ -1848,6 +1867,7 @@
      "visitWork"
     ],
     "homecare.js": [
+     "VISIT_STATUS",
      "careScopeGuard",
      "hc",
      "hcPost",
@@ -2316,6 +2336,9 @@
      "directoryKey",
      "staffLabel"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "office_screens.js": [
      "officePage",
      "officeScreens"
@@ -2356,6 +2379,7 @@
     "checkRuleLabel",
     "checkVisits",
     "commitmentTimes",
+    "countExplanation",
     "moduleCheckExplanation",
     "showScheduleChecks"
    ],
@@ -2384,6 +2408,9 @@
     ],
     "staff.js": [
      "dutyTime"
+    ],
+    "monthly_outputs.js": [
+     "monthLabel"
     ],
     "schedule.js": [
      "absentLabel",
@@ -2790,7 +2817,6 @@
    "provides": [
     "HAND_METHODS",
     "MONTH_FLAGS",
-    "MONTH_VISIT_STATUS",
     "OUTPUT_RECIPIENTS",
     "buildCsv",
     "csvCell",
@@ -2835,6 +2861,7 @@
      "recipientPicker"
     ],
     "homecare.js": [
+     "VISIT_STATUS",
      "applyScope",
      "dayLabel",
      "downloadBlob",
@@ -2966,6 +2993,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "VISIT_STATUS",
      "dayLabel",
      "dayOf",
      "downloadBlob",
@@ -3374,6 +3402,9 @@
     ],
     "absences.js": [
      "ABSENCE_KINDS"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -4275,9 +4306,12 @@
   {
    "name": "document_editor.js",
    "provides": [
+    "DOCUMENT_HELD_REASONS",
     "DOCUMENT_PROBLEMS",
+    "DOCUMENT_SUGGESTION",
     "EDITABLE_DOCUMENT",
     "confirmingDocuments",
+    "documentCandidates",
     "documentChoiceText",
     "documentCompare",
     "documentConfirmationBlock",
@@ -5313,7 +5347,6 @@
     "RX_DIFF_EXCLUDED",
     "RX_DIFF_FIELDS",
     "RX_MOBILE_NOTE",
-    "RX_VOID_KINDS",
     "rxAdministration",
     "rxAsNeeded",
     "rxComparisonLabel",
@@ -5345,6 +5378,7 @@
     "rxUsageDetails",
     "rxVisitCandidates",
     "rxVoidForm",
+    "rxVoidKinds",
     "scheduleDayButton"
    ],
    "needs": {
@@ -5364,6 +5398,10 @@
      "preserveEditors",
      "recordTasks",
      "staffLabel"
+    ],
+    "state_actions.js": [
+     "canChange",
+     "codeLabels"
     ],
     "staff.js": [
      "staffRef"
@@ -5565,6 +5603,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "VISIT_STATUS",
      "dayLabel",
      "dayOf",
      "hc",
@@ -6201,6 +6240,9 @@
      "visitActualText",
      "visitActualValues"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -6437,6 +6479,9 @@
      "recordTasks",
      "restrictToActor"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -6514,6 +6559,9 @@
      "recordTasks",
      "restrictToActor",
      "visitActualText"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "staff.js": [
      "staffRef"

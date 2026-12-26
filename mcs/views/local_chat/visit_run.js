@@ -53,7 +53,7 @@ function visitRunButton(visit, reload, patient = null) {
     const contacts = [["訪問先", place], ["電話", person.phone || row.phone], ["注意事項", row.caution_note || person.caution_note]];
     if (contacts.some(([, value]) => value)) details.append(kv(contacts));
     const headingText = `${visitWhen(row)} ・ ${kindLabel(row.kind)} ・ `;
-    const state = el("div", headingText + "予定");
+    const state = el("div", headingText + VISIT_STATUS[row.status]);
     const head = el("header", null, "visit-run-head",
       el("strong", [row.patient_name, person.birth_date || row.birth_date, `患者ID ${row.patient_id}`].filter(Boolean).join(" ・ ")),
       state,
@@ -200,6 +200,7 @@ function visitRunButton(visit, reload, patient = null) {
 }
 
 function visitRunCompletion(row, root, reload, flow, active, finished, setCompleting) {
+  if (!canChange("core.visit", row.status, "done")) return el("p", "現在の訪問の状態からは、実施として記録できません。", "state-note");
   const title = "実施として記録";
   const form = el("form", null, "hc-form", {noValidate: true});
   const actions = recordActions(title, () => leaveEditors(root, reload));
