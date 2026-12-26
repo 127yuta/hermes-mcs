@@ -23,7 +23,7 @@ const withStaff = check => async () => {
     Object.assign(hc, {actor: 1, scope: "all", readOnly: false, dayStaff: null, notice: null, routes: false,
       staff: ["甲", "乙", "丙"].map((name, i) => ({staff_id: i + 1, active: true, name: `合成 ${name}`, qualifications: []}))});
     sandbox.api = async (path, params) => {
-      assert.equal(path, "hc/visit-move-preview");
+      if (path !== "hc/visit-move-preview") return saved.api(path, params);
       previews.push(params);
       return {preview: {patient_id: 4, visit_id: params.id ?? null, version: params.id ? version : null, visit_date: params.visit_date,
         staff_id: Number(params.staff_id), start_time: params.start_time}, warnings: [], same_day: [], day_token: "day", warning_token: "with"};

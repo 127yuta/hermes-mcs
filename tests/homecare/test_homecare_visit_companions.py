@@ -8,6 +8,7 @@ import homecare_api
 import homecare_availability
 import homecare_catalog
 import homecare_checks
+import homecare_facilities as facilities
 import homecare_history
 import homecare_local_route
 import homecare_modules
@@ -227,6 +228,11 @@ def test_the_map_shows_a_companions_visits_and_still_matches_their_route(world):
     _visit(db, lead, two, "13:00", staff=mate)
     places, version = shown(mate)
     assert sorted(places, key=str) == [(1, 1), (1, None)] and version == routed(mate)
+    # In one building the places are one: the resident only gone along to must not change what the route compares.
+    home = facilities.create_facility(db, {"name": "合成施設", "address": "合成市1"}, actor=lead)["facility_id"]
+    for resident in (one, two):
+        facilities.start_residency(db, {"patient_id": resident, "facility_id": home, "started_on": "2026-01-01"}, actor=lead)
+    assert shown(mate) == ([(2, 1)], routed(mate)) and shown(lead) == ([(1, None)], routed(lead))
 
 
 def test_one_persons_printed_day_holds_the_visits_they_go_along_on(world):

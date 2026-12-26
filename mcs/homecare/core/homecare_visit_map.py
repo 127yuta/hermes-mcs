@@ -158,22 +158,20 @@ def _summary(item):
 
 
 def map_version(items, base, region):
-    """Bind the drawing to the exact locations and visits, without sending the private address digest.
-
-    A route reads the same places without the visits one only goes along on, so those are no part of the version."""
+    """Bind the drawing to the exact locations and visits, without sending the private address digest."""
     visible = [(item["key"], item["version"], item["position"], item["walk_minutes"],
-                [(r["visit_id"], r["version"]) for r in item["visits"] if not r.get("joined")]) for item in items.values()
-               if not item["visits"] or not all(r.get("joined") for r in item["visits"])]
+                [(r["visit_id"], r["version"]) for r in item["visits"]]) for item in items.values()]
     return version((visible, base, region.digest if region else None))
 
 
-def overview(db, registry, settings, items):
-    """Everything the map shows except its road lines, which ``draw`` adds once the ledger is released."""
+def overview(db, registry, settings, items, routed=None):
+    """Everything the map shows except its road lines, which ``draw`` adds once the ledger is released.
+    ``routed`` are the places a route reads, when the map shows more: the version is checked against the route."""
     base = origin(db, registry, settings)
     region = getattr(settings, "region", None)
     return {"items": [_summary(item) for item in items.values()], "origin": base,
             "lunch_fallback": homecare_settings.lunch_fallback(db, registry),
-            "map_version": map_version(items, base, region), "state": getattr(settings, "state", "unconfigured"),
+            "map_version": map_version(items if routed is None else routed, base, region), "state": getattr(settings, "state", "unconfigured"),
             "departure": getattr(settings, "depart", 32400),
             "attribution": region.attribution if region else None, "edition": region.edition if region else None}
 
@@ -280,10 +278,10 @@ def background(db, body, op, ctx):
         return result
 
 
-def _requested(db, body, ctx):
+def _requested(db, body, ctx, joined=True):
     return targets(db, ctx.registry, body.get("actor"), body.get("date"), allowed=ctx.allowed,
                    patient_scope=body.get("patient_scope", "all"), staff_id=body.get("staff"),
-                   population=body.get("population", "visits"), joined=True)
+                   population=body.get("population", "visits"), joined=joined)
 
 
 def _map(db, body, op, ctx):
@@ -294,7 +292,8 @@ def _map(db, body, op, ctx):
             if getattr(settings, "recheck", None):
                 settings.recheck()
             items = _requested(db, body, ctx)
-            result = overview(db, ctx.registry, settings, items)
+            along = any(row.get("joined") for item in items.values() for row in item["visits"])
+            result = overview(db, ctx.registry, settings, items, _requested(db, body, ctx, joined=False) if along else None)
             store.audit(db, actor, op, actor, None, {"places": len(items)})
         if display:
             result["background"] = display

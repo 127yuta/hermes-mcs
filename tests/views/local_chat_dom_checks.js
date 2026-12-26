@@ -23,7 +23,7 @@ const SUITES = [
 // Without it their cleanup waits for the low-level fetch stub indefinitely.
 const chatPrerequisites = ["patient_selection", "chat_screen"];
 const NEEDS = {
-  visits: ["patient_selection"],
+  visits: ["patient_selection"], visit_companions: ["patient_selection"],
   chat_workflow: chatPrerequisites, chat_channels: chatPrerequisites, chat_defects: chatPrerequisites,
   chat_units: chatPrerequisites, chat_periods: chatPrerequisites, chat_focus: chatPrerequisites,
   stamps_requests: ["patient_selection", "facilities"], patient_board: ["patient_selection"],
