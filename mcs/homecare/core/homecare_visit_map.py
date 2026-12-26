@@ -82,15 +82,23 @@ def patient_ids(db, actor, day, patient_scope, allowed):
     return links.compose_scope(links.in_scope_patient_ids(db, allowed), selected)
 
 
-def planned(db, registry, day, staff_id, patients, *, manual=False):
-    """The day's planned appointments in scope. ``manual`` selects those whose place is agreed each time instead."""
-    return [row for row in visits.for_day(db, day)
-            if row["status"] == "planned" and (row["kind"] in registry.manual_destinations) == manual
-            and (patients is None or row["patient_id"] in patients)
-            and (staff_id is None or row["staff_id"] == (None if staff_id == "none" else staff_id))]
+def planned(db, registry, day, staff_id, patients, *, manual=False, joined=False):
+    """The day's planned appointments in scope. ``manual`` selects those whose place is agreed each time instead.
+    ``joined`` adds, with that mark, the visits ``staff_id`` only goes along on: a route keeps their time but not their place."""
+    found = []
+    for row in visits.for_day(db, day):
+        if (row["status"] != "planned" or (row["kind"] in registry.manual_destinations) != manual
+                or patients is not None and row["patient_id"] not in patients):
+            continue
+        if staff_id is None or row["staff_id"] == (None if staff_id == "none" else staff_id):
+            found.append(row)
+        elif joined and any(entry["staff_id"] == staff_id for entry in row.get("companions", ())):
+            found.append({**row, "joined": True})
+    return found
 
 
-def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits", additions=()):
+def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits", additions=(),
+            joined=False):
     """Read within the caller's snapshot. Only a visible resident can introduce a facility."""
     require_access(db, registry, actor)
     if (not records.calendar_date(day) or population not in ("visits", "patients")
@@ -98,7 +106,7 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
         raise ValueError("bad_request")
     patients = patient_ids(db, actor, day, patient_scope, allowed)
     by_patient = defaultdict(list)
-    for row in planned(db, registry, day, staff_id, patients):
+    for row in planned(db, registry, day, staff_id, patients, joined=joined):
         by_patient[row["patient_id"]].append(row)
     for row in additions:
         if row["kind"] in registry.manual_destinations:
@@ -141,16 +149,21 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
 
 
 def _summary(item):
-    return {"key": item["key"], "facility": item["facility_id"] is not None, "position": item["position"],
+    joined = sum(row.get("joined", False) for row in item["visits"])
+    return {**({"joined": joined} if joined else {}),
+            "key": item["key"], "facility": item["facility_id"] is not None, "position": item["position"],
             "purpose": item["purpose"], "status": item["status"], "people": len(item["members"]),
             "absent": sum(p["absent"] for p in item["members"]), "visits": len(item["visits"]),
             "next_time": min((r["start_time"] for r in item["visits"] if r["start_time"]), default=None)}
 
 
 def map_version(items, base, region):
-    """Bind the drawing to the exact locations and visits, without sending the private address digest."""
+    """Bind the drawing to the exact locations and visits, without sending the private address digest.
+
+    A route reads the same places without the visits one only goes along on, so those are no part of the version."""
     visible = [(item["key"], item["version"], item["position"], item["walk_minutes"],
-                [(r["visit_id"], r["version"]) for r in item["visits"]]) for item in items.values()]
+                [(r["visit_id"], r["version"]) for r in item["visits"] if not r.get("joined")]) for item in items.values()
+               if not item["visits"] or not all(r.get("joined") for r in item["visits"])]
     return version((visible, base, region.digest if region else None))
 
 
@@ -270,7 +283,7 @@ def background(db, body, op, ctx):
 def _requested(db, body, ctx):
     return targets(db, ctx.registry, body.get("actor"), body.get("date"), allowed=ctx.allowed,
                    patient_scope=body.get("patient_scope", "all"), staff_id=body.get("staff"),
-                   population=body.get("population", "visits"))
+                   population=body.get("population", "visits"), joined=True)
 
 
 def _map(db, body, op, ctx):

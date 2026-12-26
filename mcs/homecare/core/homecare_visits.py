@@ -155,6 +155,20 @@ def _companions(db, given, main, held, bad):
     return chosen
 
 
+def going_along(db, visit, main, members=None):
+    """Who would go along if ``main`` made this visit: those already on it, or ``members`` in their place.
+    Refused like the write it previews, and in the order the write would keep."""
+    held = companion_values(visit)
+    bad = []
+    chosen = _companions(db, held if members is None else [{"staff_id": member} for member in members], main,
+                         {entry["staff_id"] for entry in held}, bad)
+    if bad:
+        raise InvalidFields(bad)
+    marks, args = in_values([entry["staff_id"] for entry in chosen])
+    names = dict(db.execute(f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", args).fetchall())
+    return [{**entry, "name": names[entry["staff_id"]]} for entry in chosen]
+
+
 def _save_companions(db, visit_id, chosen):
     db.execute("DELETE FROM visit_staff WHERE visit_id=?", (visit_id,))
     db.executemany("INSERT INTO visit_staff(visit_id,staff_id,role) VALUES(?,?,?)",

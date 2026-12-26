@@ -178,6 +178,72 @@ def test_a_route_keeps_the_time_of_a_visit_gone_along_on(world):
     assert before["version"] != after["version"]
 
 
+def _preview(db, **params):
+    return homecare_api.read(db, "visit-move-preview", {name: str(value) for name, value in params.items()},
+                             registry=REGISTRY, mcs_patients=[])
+
+
+def _tokens(shown):
+    return {"expected_day_token": shown["day_token"], "expected_warning_token": shown["warning_token"]}
+
+
+def test_the_check_before_saving_knows_who_would_go_along(world):
+    db, lead, mate, (one, two, _three) = world
+    _visit(db, lead, two, "10:10", staff=mate)
+    slot = {"patient": one, "visit_date": DAY, "staff_id": lead, "start_time": "10:00"}
+    alone, joint = _preview(db, **slot), _preview(db, **slot, companions=mate)
+    assert "companion_visit_overlap" not in [row["code"] for row in alone["warnings"]]
+    assert "companion_visit_overlap" in [row["code"] for row in joint["warnings"]]
+    body = {"actor": lead, "values": {"patient_id": one, "staff_id": lead, "kind": KIND, "visit_date": DAY,
+                                      "start_time": "10:00", "companions": [{"staff_id": mate}]}}
+    with pytest.raises(records.Conflict):
+        homecare_api.write(db, "visit.create", {**body, **_tokens(alone)}, registry=REGISTRY, allowed=None)
+    made = homecare_api.write(db, "visit.create", {**body, **_tokens(joint)}, registry=REGISTRY, allowed=None)["record"]
+    # Left out, those already on the visit stay; "none" is the visit without them.
+    assert "companion_visit_overlap" in [row["code"] for row in _preview(db, id=made["visit_id"])["warnings"]]
+    cleared = _preview(db, id=made["visit_id"], companions="none")
+    assert "companion_visit_overlap" not in [row["code"] for row in cleared["warnings"]]
+    with pytest.raises(records.InvalidFields) as refused:
+        _preview(db, id=made["visit_id"], staff_id=mate)
+    assert refused.value.fields == ["companions"]
+    for unusable in (f"{mate},{mate}", lead, 999, "", "x", f"{mate},"):
+        with pytest.raises(ValueError):
+            _preview(db, id=made["visit_id"], companions=unusable)
+    assert visits.visit(db, made["visit_id"])["version"] == made["version"]
+
+
+def test_the_map_shows_a_companions_visits_and_still_matches_their_route(world):
+    db, lead, mate, (one, two, _three) = world
+    _visit(db, lead, one, going=[mate])
+
+    def shown(member):
+        answer = homecare_api.write(db, "route.map", {"actor": lead, "date": DAY, "staff": member}, registry=REGISTRY,
+                                    allowed=None, route_settings=SimpleNamespace())
+        return [(item["visits"], item.get("joined")) for item in answer["items"]], answer["map_version"]
+
+    def routed(member):
+        return homecare_local_route.snapshot(db, REGISTRY, SimpleNamespace(), DAY, lead, member, "all", None)["map_version"]
+    assert shown(mate) == ([(1, 1)], routed(mate)) and shown(lead) == ([(1, None)], routed(lead))
+    _visit(db, lead, two, "13:00", staff=mate)
+    places, version = shown(mate)
+    assert sorted(places, key=str) == [(1, 1), (1, None)] and version == routed(mate)
+
+
+def test_one_persons_printed_day_holds_the_visits_they_go_along_on(world):
+    db, lead, mate, (one, two, _three) = world
+    joint, own = _visit(db, lead, one, going=[mate]), _visit(db, lead, two, "13:00", staff=mate)
+
+    def printed(expected, **scope):
+        body = {"actor": lead, "report": "daily-visits", "format": "print", "scope": {"date": DAY, **scope},
+                "expected_visits": [{"visit_id": row["visit_id"], "version": row["version"]} for row in expected]}
+        return [row[4] for row in homecare_api.write(db, "output", body, registry=REGISTRY, allowed=None)["rows"]]
+    assert printed([joint, own], staff_id=mate) == ["合成 主担当（同行 合成 同行）", "合成 同行"]
+    assert printed([joint], staff_id=lead) == ["合成 主担当（同行 合成 同行）"]
+    assert printed([joint, own]) == ["合成 主担当（同行 合成 同行）", "合成 同行"], "one row for a joint visit"
+    with pytest.raises(records.Conflict):
+        printed([own], staff_id=mate)
+
+
 def test_a_proposal_neither_assigns_nor_moves_a_visit_others_go_along_on(world):
     db, lead, mate, (one, two, _three) = world
     for patient, going in ((one, [mate]), (two, [])):

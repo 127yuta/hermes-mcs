@@ -20,7 +20,8 @@ class Report:
     ``rows(db, registry, scope, *, actor, allowed)`` returns one dict per row, fieldset name -> cells. ``allowed`` is
     the launch scope: rows of a patient outside it are never returned (homecare_outputs.scoped_patients).
     With ``expects_visits`` a request may name the visits its screen showed and ``rows`` also takes
-    ``expected_visits``; without it such a request is refused, never silently unchecked."""
+    ``expected_visits``; without it such a request is refused, never silently unchecked. One person's screen shows the
+    visits they make and those they go along on."""
     label: str
     formats: tuple[str, ...]
     fieldsets: dict[str, tuple[str, ...]]
