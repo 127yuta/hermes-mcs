@@ -1210,6 +1210,14 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
 function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const link = visitCard(visit);
   const wrap = el("div", null, "visit-wrap", link);
+  // The visit was recorded as done while its editor stays open. The card and its links stay mounted, and so do drafts nearby.
+  const recorded = record => {
+    const card = visitCard(Object.assign(visit, record));
+    link.className = card.className;
+    delete link.dataset.visitId;
+    link.replaceChildren(...card.children);
+    wrap.querySelector(".visit-move-toggle")?.remove();
+  };
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
   const movable = allowMove && visit.status === "planned" && !hc.readOnly;
@@ -1224,7 +1232,7 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   // The same row stays in place when only its recorded progress changed.
   const date = visit.visit_date;
   appendVisitShortcuts(wrap, visit, link, visitRunButton(visit, unchanged => !unchanged ? reload() :
-    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, source: "progress", visit: dayVisitRef(visit)}})));
+    changeScheduleDay(date, {savedTarget: {current: careScopeGuard(), date, source: "progress", visit: dayVisitRef(visit)}}), null, recorded));
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.

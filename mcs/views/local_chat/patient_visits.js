@@ -557,20 +557,26 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const carryoverChanged = item => summaries.get(item.from_visit_id)?.(item);
   const visitRow = visit => {
     const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
-    const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
-    const actual = visitActualText(visit);
-    if (actual) key.append(el("small", actual, "visit-actual-time"));
-    appendConfirmedTime(key, visit);
-    if (visit.round_id) key.append(chip("施設巡回"));
-    if (visit.series_id) key.append(chip("繰り返し"));
-    const marks = visitWork()?.marks(visit);
-    if (marks) key.append(marks);
+    const key = el("span", null, "memo-key"), details = el("div");
+    // What the row shows. A visit recorded as done from its editor changes only this: the edit form keeps the version it was read with.
+    let shown = visit;
+    const outcome = () => shown.status === "done" ? shown.outcome || "結果は未記入" : "";
+    const fill = () => {
+      const actual = visitActualText(shown), companions = companionText(shown), marks = visitWork()?.marks(shown);
+      key.replaceChildren(el("span", visitWhen(shown)), memo);
+      if (actual) key.append(el("small", actual, "visit-actual-time"));
+      appendConfirmedTime(key, shown);
+      if (shown.round_id) key.append(chip("施設巡回"));
+      if (shown.series_id) key.append(chip("繰り返し"));
+      if (marks) key.append(marks);
+      details.replaceChildren(el("div", kindLabel(shown.kind)), visitChip(shown), el("div", staffLabel(shown.staff_id)));
+      if (companions) details.append(el("div", companions));
+    };
+    fill();
     const changed = dirty => {
       memo.textContent = dirty ? "メモ未保存" : visit.memo?.latest ? "メモあり" : "";
       memo.classList.toggle("memo-dirty", dirty);
     };
-    const details = el("div", null, "", el("div", kindLabel(visit.kind)), visitChip(visit), el("div", staffLabel(visit.staff_id)));
-    if (companionText(visit)) details.append(el("div", companionText(visit)));
     const purpose = el("div", visitPurposeText(visit));
     if (hc.meta.urgent_kinds?.includes(visit.kind)) {
       purpose.append(el("small", visitRequestText(visit), "hc-quiet"));
@@ -585,8 +591,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       if (item.state !== "open") actions.get(item.carryover_id)?.remove();
       next.textContent = carryoverSummary(visit);
     });
-    const done = visit.status === "done";
-    const cells = [key, details, purpose, done ? visit.outcome || "結果は未記入" : "", next];
+    const cells = [key, details, purpose, outcome(), next];
     if (showMarks) cells.push(needsMarks(visit) ? visitHistoryMarks(visit.marks) : "");
     const pair = expandRow(cells,
       () => {
@@ -624,7 +629,12 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         }
         const contact = visitContactAdder({visit: {...visit, patient_name: patient.name}}, {current, saved: () => reload()});
         if (contact) editor.prepend(contact.button, contact.area);
-        const run = visitRunButton(visit, () => reload(), patient);
+        const run = visitRunButton(visit, () => reload(), patient, record => {
+          shown = {...visit, ...record};
+          fill();
+          row.children[3].textContent = outcome();
+          row.children[3].classList.remove("hc-none");
+        });
         if (run) editor.prepend(run);
         const visitFlow = visitWork()?.visitFlow;
         if (visitFlow) {
@@ -638,9 +648,10 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         }
         return editor;
       }, columns.length);
+    const row = pair.firstChild;
     if (target && !landing && visit.visit_id === target.visit && visit.patient_id === patientId && visit.visit_date === date &&
         (target.created == null || target.created === visit.created_at)) {
-      landing = {visit, open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
+      landing = {visit, open: pair.open, toggle: row?.querySelector(".hc-toggle")};
     }
     return pair;
   };

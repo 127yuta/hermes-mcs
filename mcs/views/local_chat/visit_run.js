@@ -1,6 +1,7 @@
 "use strict";
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
-function visitRunButton(visit, reload, patient = null) {
+// ``recorded(record)`` redraws the row behind the editor once the visit is saved as done; the rows are read when it closes.
+function visitRunButton(visit, reload, patient = null, recorded = null) {
   if (!canWriteNonclinical() || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
   start.onclick = async () => {
@@ -14,7 +15,7 @@ function visitRunButton(visit, reload, patient = null) {
     const host = start.closest(".visit-wrap") || start.parentElement;
     const person = patient || ledgerPatient(visit.patient_id) || {};
     const valid = careScopeGuard(), view = hc.view, patientId = hc.patient;
-    const row = {...visit, patient_name: visit.patient_name || person.name};
+    const row = {...visit, patient_name: visit.patient_name || person.name}, startVersion = row.version;
     const root = el("section", null, "visit-run", {"aria-label": "訪問の実施"});
     const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
@@ -52,7 +53,7 @@ function visitRunButton(visit, reload, patient = null) {
       const sending = flow?.sending();
       if (sending) {
         completing = true;
-        unchanged = row.version === visit.version;
+        unchanged = row.version === startVersion;
         void sending.then(() => setCompleting(false));
       }
       if (completing || needsReadBack) {
@@ -62,7 +63,7 @@ function visitRunButton(visit, reload, patient = null) {
         return completing ? undefined : readBack();
       }
       start.focus();
-      if (row.version !== visit.version) return reload();
+      if (row.version !== startVersion) return reload();
       // Reading again now would remove the visit that is being opened. It reads the rows when it closes.
       if (root.outdated && !switching) return reload(true);
     }, {current: () => root.isConnected}).catch(fail);
@@ -205,6 +206,7 @@ function visitRunButton(visit, reload, patient = null) {
             section.replaceChildren(heading, flow.completed(run), ...[visitRunNext(record, active)].filter(Boolean));
             status.textContent = "訪問を実施として記録しました。";
             foot.replaceChildren(status);
+            recorded?.(record);
             heading.focus();
           };
           section.append(visitRunCompletion(row, root, reload, flow, active, finished, setCompleting));

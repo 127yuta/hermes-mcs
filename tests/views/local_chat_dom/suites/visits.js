@@ -1177,6 +1177,73 @@ async function checkVisitCompletionPending() {
   }
 }
 
+// The editor stays open after the save: the row behind it already says 実施, and nothing typed beside it is lost.
+async function checkRowAfterVisitDone() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const original = Object.fromEntries(["api", "visitVoiceBorrow", "visitWork", "reviewAction", "hcPost", "visitRunButton"]
+    .map(key => [key, sandbox[key]]));
+  const host = document.createElement("div"), typing = document.createElement("input");
+  document.body.append(host);
+  const visit = {visit_id: 71, patient_id: 7, patient_name: "合成 太郎", visit_date: "2099-04-02", start_time: "10:00", staff_id: 2,
+    staff_name: "合成 二", version: 3, status: "planned", kind: "core.other", created_at: 123, round_id: null, time_confirmed: 1,
+    contact: {state: "confirmed", recorded: true}};
+  const flow = {steps: [["followup", "後工程"]], initial: "followup", stage: () => null, after: () => null, next: () => null,
+    shown() {}, depart: () => false, saving: () => false, sending: () => null, progressed: () => true, incomplete: () => false,
+    bindFinish() {}, completed: () => document.createElement("div"),
+    finish: values => ({op: "visit.update", body: {id: 71, expected_version: 3, values}, verify: () => true})};
+  try {
+    visitTimesSetup(run);
+    Object.assign(home, {readOnly: false, scope: "all", modules: {sample: {visitRun: {open: async () => flow}}}});
+    home.meta.modules = [{name: "sample"}];
+    sandbox.visitWork = () => null;
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.api = withoutTags(async () => ({items: []}));
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body) => ({record: {...visit, ...body.values, contact: undefined, version: 4}});
+    let reads = 0;
+    const wrap = run("visitMoveWrap")(visit, () => {reads++;}), card = wrap.querySelector(".visit-card");
+    host.append(wrap, typing);
+    sandbox.trackEditor(typing, true, "合成の入力");
+    assert.match(content(card), /予定[\s\S]*連絡済み/);
+    await wrap.querySelector(".visit-run-start").onclick();
+    const form = button(wrap, "実施として記録").closest("form");
+    actualField(form, "actual_start_time").value = "10:05";
+    actualField(form, "actual_end_time").value = "10:40";
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.ok(wrap.querySelector(".visit-run"), "what follows the visit stays open");
+    assert.equal(wrap.querySelector(".visit-card"), card, "the card itself stays, with the links to it");
+    assert.match(content(card), /実施[\s\S]*実際 10:05〜10:40/);
+    assert.doesNotMatch(content(card), /予定|連絡済み/);
+    assert.match(card.className, /visit-done/);
+    assert.equal(wrap.querySelector(".visit-move-toggle"), null, "a visit that is done is not moved from here");
+    assert.ok(sandbox.hasEditors(host) && typing.isConnected);
+    assert.equal(reads, 0, "the day is not read under an open editor");
+    // Choosing another member of staff draws the rows again from the same visit.
+    assert.equal(run("visitMoveWrap")(visit, () => {}).querySelector(".visit-run-start"), null);
+    await button(wrap.querySelector(".visit-run"), "閉じる").onclick();
+    assert.equal(reads, 1, "closing still reads the day");
+    // The same in the patient's own list of visits.
+    let recorded;
+    sandbox.visitRunButton = (row, reload, patient, done) => {recorded = done; return null;};
+    const planned = {...visit, status: "planned", version: 3, actual_start_time: null, actual_end_time: null,
+      contact: {state: "confirmed", recorded: true}}, box = document.createElement("div");
+    await run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => true, true, planned.visit_date,
+      async () => {}, async () => ({items: [planned], more: false, next_visit: null}), {visit: 71, date: planned.visit_date});
+    const row = box.querySelector(".hc-open"), edit = box.querySelector(".visit-edit");
+    assert.match(content(row), /連絡済み[\s\S]*予定/);
+    recorded({...planned, status: "done", version: 4, actual_start_time: "10:05", actual_end_time: "10:40"});
+    assert.match(content(row), /実際 10:05〜10:40[\s\S]*実施[\s\S]*結果は未記入/);
+    assert.doesNotMatch(content(row), /予定|連絡済み/);
+    assert.equal(box.querySelector(".visit-edit"), edit, "the open editor stays");
+    assert.deepEqual([planned.status, planned.version], ["planned", 3], "the edit form still refuses to overwrite the later version");
+  } finally {
+    sandbox.trackEditor(typing, false);
+    for (const control of sandbox.editingControls(host)) sandbox.trackEditor(control, false);
+    host.remove(); Object.assign(home, before); Object.assign(sandbox, original);
+  }
+}
+
 async function checkVisitActualTimesForm() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -4004,6 +4071,7 @@ module.exports = [
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("visit completion pending with unchanged defaults", checkVisitCompletionPending),
+  collected("the row of a visit recorded as done while its editor is open", checkRowAfterVisitDone),
   collected("the day after a visit whose progress changed is closed", checkDayAfterVisitRun),
   collected("the day after a contact is recorded from a visit", checkDayAfterVisitContact),
   collected("recorded visit progress labels", checkVisitProgressLabels),
