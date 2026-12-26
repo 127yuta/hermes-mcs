@@ -88,8 +88,8 @@ def read_segments(db, params, ctx):
     visit_id, _patient = _visit(db, params, ctx)
     _signed_in(db, ctx)
     after = _count(params.get("after"), "after", default=-1)
-    items = transcription.segments(db, visit_id, _id(params.get("audio")), _id(params.get("version")))
-    later = [item for item in items if item["n"] > after]
+    later = transcription.segments(db, visit_id, _id(params.get("audio")), _id(params.get("version")),
+                                   after=after, limit=PAGE + 1)
     page = later[:PAGE]
     return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None}
 
