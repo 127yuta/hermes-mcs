@@ -319,7 +319,7 @@ def _read_external_visits(db, params, ctx):
         if shared and not _facility_in_scope(db, shared[0]["facility_id"], ctx.allowed):
             for row in shared:
                 row["facility_read_only"] = True
-    return {"items": rows, "kinds": external.KINDS, "rules": external.RULES, "sources": external.SOURCES}
+    return {"items": rows, "kinds": external.kinds(ctx.registry), "labels": external.labels(ctx.registry), "rules": external.RULES, "sources": external.SOURCES}
 
 
 def _facility_in_scope(db, facility_id, allowed):
@@ -1913,7 +1913,7 @@ def _write_external_visit_create(db, body, op, ctx):
     with transaction(db):
         if ctx.allowed is not None and isinstance(values, dict) and values.get("patient_id") is None:
             _require_facility_scope(db, values.get("facility_id"), ctx.allowed)
-        created = external.create_tx(db, values, actor=actor)
+        created = external.create_tx(db, ctx.registry, values, actor=actor)
     return {"record": created}
 
 
@@ -1929,7 +1929,7 @@ def _write_external_visit_update(db, body, op, ctx):
                 target = values.get("facility_id", before["facility_id"])
                 if before["patient_id"] is not None or target != before["facility_id"]:
                     _require_facility_scope(db, target, ctx.allowed)
-        updated = external.update_tx(db, _id(body.get("id")), values,
+        updated = external.update_tx(db, ctx.registry, _id(body.get("id")), values,
                                      expected_version=body.get("expected_version"), actor=actor,
                                      context_patient=_id(body["patient"]) if "patient" in body else None)
     return {"record": updated}

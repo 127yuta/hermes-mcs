@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "他の事業所の訪問の種類を職種モジュールが宣言できる仕組みを追加",
+  "summary": "他の事業所の訪問の予定に、往診・訪問看護・デイサービス/ショートステイ・ヘルパー以外の種類を、職種モジュールの宣言で足せます。モジュールを無効にすると、その種類の予定は新しく登録できませんが、登録済みの予定は名前つきで残り、変更と取り下げもできます。いまの薬局モジュールは種類を足していないため、選べる種類と画面は変わりません。",
+  "upgrade": "追加操作は不要です。更新後の最初の起動で、在宅の台帳にある他の事業所の訪問の表を作り直します。登録済みの予定と、訪問の記録からの参照はそのまま残ります。途中で失敗したときは更新前の台帳のままです。更新後の台帳は、以前の版では開けません。",
+  "details": [
+    "宣言にない種類の登録と、無効なモジュールの別の種類への変更は拒みます。",
+    "患者の画面と検索は、無効にしたモジュールの種類にも表示名を出します。",
+    "往診への同行を予定できるのは、これまでどおり種類が往診の予定だけです。"
+  ],
+  "refs": [
+    "#1179",
+    "mcs/homecare/core/homecare_external_visits.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_search.py",
+    "mcs/homecare/core/migrations/0071_external_visit_kinds.sql",
+    "mcs/views/local_chat/coordination.js"
+  ]
+}
