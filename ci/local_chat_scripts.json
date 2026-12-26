@@ -1976,6 +1976,7 @@
     "CONTACT_FORM",
     "FACILITY_ROW_REASONS",
     "FACILITY_SORTS",
+    "FACILITY_WINDOWS_SHOWN",
     "availableFacility",
     "changeFacilityStatus",
     "contactList",
@@ -2003,6 +2004,7 @@
     "facilityUrgent",
     "facilityUrgentKnown",
     "facilityWaitingChip",
+    "facilityWindows",
     "limitFacilityFields",
     "nextRoundLabel",
     "openFacilityResident",
@@ -2086,7 +2088,8 @@
      "setScreen",
      "showNotice",
      "siteToday",
-     "syncScopeName"
+     "syncScopeName",
+     "withPhone"
     ]
    },
    "needs_at_load": {}

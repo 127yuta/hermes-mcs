@@ -264,7 +264,12 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
       Object.assign(facilityPlace(), {id: facility.facility_id, panel: key});
       return make(reload);
     }]);
-    recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
+    const tabs = recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
+    if (tabs.has("contacts")) content.prepend(facilityWindows(facility.contacts || [], () => {
+      const tab = tabs.get("contacts");
+      tab.focus();
+      return tab.onclick();
+    }));
   }
   box.ontoggle = () => {
     const place = facilityPlace();
@@ -272,6 +277,19 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
     else if (place.id === facility.facility_id) place.id = null;
   };
   if (initial) {box.open = true; mount();}
+  return box;
+}
+
+// Whom to call, above the tabs: the windows in use with their hours and number. The rest is on the 連絡先 tab.
+const FACILITY_WINDOWS_SHOWN = 3;
+function facilityWindows(contacts, openContacts) {
+  const box = el("div", null, "facility-windows", {role: "group", "aria-label": "施設の窓口"});
+  if (!contacts.length) box.append(el("span", "窓口の登録がありません", "hc-quiet"));
+  for (const contact of contacts.slice(0, FACILITY_WINDOWS_SHOWN)) {
+    box.append(withPhone([contact.role, contact.time_band].filter(Boolean).join("　"), contact.phone));
+  }
+  const rest = contacts.length - FACILITY_WINDOWS_SHOWN;
+  box.append(el("button", rest > 0 ? `連絡先を開く（ほか${rest}件）` : "連絡先を開く", "text-button", {type: "button", onclick: openContacts}));
   return box;
 }
 

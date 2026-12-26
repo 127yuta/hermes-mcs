@@ -470,6 +470,40 @@ async function checkFacilitySheet() {
   }
 }
 
+// ---------- The facility's windows above the tabs (facilities.js facilityWindows, #593) ----------
+async function checkFacilityWindows() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const contact = (contact_id, role, time_band, phone) => ({contact_id, role, time_band, phone, name: "", note: ""});
+  const place = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 0, absent: 0, units: [], residencies: []};
+  const strip = contacts => {
+    sandbox.windowFacility = {...place, contacts};
+    return run('facilityCard(windowFacility, [], "info")');
+  };
+  try {
+    home.scope = "all";
+    sandbox.api = async () => ({items: []});
+    const empty = strip([]);
+    assert.match(content(empty.querySelector(".facility-windows")), /窓口の登録がありません/);
+    const card = strip([contact(1, "看護の窓口", "日中", "03-0000-0001"), contact(2, "夜間の窓口", "", "内線 2"),
+      contact(3, "事務", "平日", "03-0000-0003"), contact(4, "相談員", "", "03-0000-0004")]);
+    const box = card.querySelector(".facility-windows"), text = content(box);
+    assert.match(text, /看護の窓口　日中[\s\S]*03-0000-0001[\s\S]*夜間の窓口[\s\S]*内線 2[\s\S]*事務　平日/);
+    assert.doesNotMatch(text, /相談員|窓口の登録がありません/);
+    assert.deepEqual(box.querySelectorAll(".tel").map(node => node.href), ["tel:0300000001", "tel:0300000003"]);
+    await button(box, "連絡先を開く（ほか1件）").onclick();
+    assert.match(content(card.querySelector(".facility-contacts")), /相談員/);
+    assert.equal(button(card, "連絡先").getAttribute("aria-pressed"), "true");
+    // A facility no longer used has no 連絡先 tab to lead to.
+    sandbox.windowFacility = {...place, active: 0, contacts: []};
+    assert.equal(run('facilityCard(windowFacility, [], "info")').querySelector(".facility-windows"), null);
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(home, savedHome);
+    delete sandbox.windowFacility;
+    run("hc.facilityView = null");
+  }
+}
+
 async function checkMapViewport() {
   const home = vm.runInContext("hc", sandbox), savedHome = {...home}, badgeReads = [];
   const saved = {csrfPost: sandbox.csrfPost, api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
@@ -1422,4 +1456,5 @@ module.exports = [
   direct(checkSettingsHistory),
   direct(checkOfficeCalendar),
   direct(checkFacilitySheet),
+  direct(checkFacilityWindows),
 ];
