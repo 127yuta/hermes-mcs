@@ -128,6 +128,17 @@ def test_a_broken_binding_never_blocks_the_confirmation(world, candidates):
     assert rows(db) == []
 
 
+@pytest.mark.parametrize("binding", ["[]", '["candidates"]', '"x"', "null", "1"])
+def test_a_binding_that_is_not_an_object_is_not_skipped_for_an_older_suggestion(world, binding):
+    db, actor, _visit, document_id = world
+    suggest(db, actor, document_id)
+    suggest(db, actor, document_id, value="合成の新しい候補")
+    db.execute("UPDATE document_sessions SET binding_json=? WHERE session_id=?", (binding, last_session(db)["session_id"]))
+    save(db, actor, document_id, {"memo": "合成の所見", "assessment": CANDIDATE})
+    assert confirm(db, actor, document_id)["status"] == "confirmed"
+    assert rows(db) == []
+
+
 def test_a_later_suggestion_of_another_staff_member_is_not_attributed_to_the_confirmer(world):
     db, actor, _visit, document_id = world
     suggest(db, actor, document_id)
