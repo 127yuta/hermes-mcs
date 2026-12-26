@@ -52,6 +52,9 @@ _NOT_A_TIME = re.compile(
     r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
 # 「昨日から続いている」 is no earlier time either, but it does say since when; the shared reading takes that day.
 _SINCE = re.compile(rf"(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))")
+# The shared reading finds 「昨日」 inside 「一昨日から」 and would start it a day late. Read like 「先週から」,
+# which is as long with its filler, it goes on from a day that is not shown.
+_TWO_DAYS_SINCE = re.compile(r"一昨日(?=から|より)")
 # A written day without its year. A bare 「5日」 is one only where it cannot be an amount (「3日ない」「5日分」「2日に1回」).
 _RECORD = r"(?:記録|記載|報告書?|申し送り|日誌|ノート)"
 _MONTH_DAY = rf"(?:[0０]?[1-9１-９]|[1１][0-2０-２])[/／月](?:[12１２]{_NUM}|[3３][01０１]|[0０]?[1-9１-９])日?"
@@ -92,12 +95,12 @@ def _masked(text, *patterns):
 
 
 def _timed(fact):
-    """The fact with the time axes read without the words that name no time.
+    """The fact with the time axes read without the words that name no time or that it misreads.
 
     Only the axes that differ are replaced, so what the shared reading took from the rest
     of the source (person, polarity) stays."""
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
-    masked = _masked(quote, _NOT_A_TIME)
+    masked = _TWO_DAYS_SINCE.sub("＊先週", _masked(quote, _NOT_A_TIME))
     if not temporal or temporal.get("corrections") or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}

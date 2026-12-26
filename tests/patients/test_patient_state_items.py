@@ -391,6 +391,9 @@ def test_s03_a_plan_or_a_denial_never_becomes_an_actual_dose():
     ("昨日から腰痛が続いている。", "ongoing", "2026-10-14"),
     ("昨日より腰痛が続いている。", "ongoing", "2026-10-14"),
     ("先週から腰痛が続いている。", "ongoing", None),   # no day is written
+    ("一昨日から腰痛が続いている。", "ongoing", None),   # never read as 「昨日」
+    ("一昨日より腰痛が持続中。", "ongoing", None),
+    ("一昨日から続く腰痛。", "ongoing", None),
     ("腰痛は続いていません。", "latest", None),
     ("本日、腰痛は消失しました。", "ended", None),
 ])
