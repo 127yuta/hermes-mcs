@@ -1848,7 +1848,7 @@ def _write_suggestion_propose(db, body, op, ctx):
     with transaction(db):
         made = suggestions.propose_tx(db, body.get("kind") or "", body.get("patient_id"),
                                       body.get("payload"), body.get("evidence"),
-                                      body.get("dedupe_key") or "", mechanism="manual", actor=actor)
+                                      body.get("dedupe_key") or "", mechanism=suggestions.MANUAL, actor=actor)
     return {"record": made["record"], "reused": made["reused"]}
 
 

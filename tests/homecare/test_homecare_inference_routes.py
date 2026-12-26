@@ -176,6 +176,10 @@ def test_suggestion_counts_have_no_staff_or_patient_and_need_an_unrestricted_adm
                 suggestions.decide_tx(w.db, row["suggestion_id"], status, expected_version=1, actor=who,
                                       reason=reason, note="合成メモ")
 
+        for number, name in enumerate(("合成患者名", "別の合成患者名")):
+            suggestions.propose_tx(w.db, name, w.pid, {"op": "合成本文"}, {}, f"synthetic-manual-{number}",
+                                   mechanism=suggestions.MANUAL, actor=w.actor)
+
     def read(actor, allowed=None, details="1", signed_in=None):
         return api.read(w.db, "inference-purposes", dict(details=details, actor=str(actor)), registry=w.registry,
                         inference_runs=w.manager, allowed=allowed,
@@ -183,7 +187,8 @@ def test_suggestion_counts_have_no_staff_or_patient_and_need_an_unrestricted_adm
 
     # Exact equality: a breakdown by staff or patient, or any text of a candidate, would be an extra key.
     assert read(w.actor)["suggestions"] == {"sample.visit": {
-        "pending": 1, "adopted": 2, "rejected": 3, "reasons": {"incorrect": 2, "duplicate": 1}}}
+        "pending": 1, "adopted": 2, "rejected": 3, "reasons": {"incorrect": 2, "duplicate": 1}},
+        "manual": {"pending": 2}}
     for refused in (read(w.other), read(w.actor, allowed={11}), read(w.actor, details="0"),
                     read(w.actor, signed_in=w.other)):
         assert "suggestions" not in refused

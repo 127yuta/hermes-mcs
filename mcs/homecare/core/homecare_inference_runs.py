@@ -17,6 +17,7 @@ import homecare_inference_contract as contract
 import homecare_links as links
 import homecare_records as records
 import homecare_store as store
+import homecare_suggestions as suggestions
 import local_llm
 from mcs_util import HOME, load_config_checked, payload_hash, positive
 
@@ -403,11 +404,14 @@ def _decision_counts(db):
 
 
 def _suggestion_counts(db):
-    """Count candidates by kind, state and rejection reason. Never select who decided or which patient."""
+    """Count every candidate by kind, state and rejection reason. Never select who decided or which patient.
+
+    A staff proposal carries free text as its kind, so all of them share one fixed heading."""
     counts = {}
     for kind, status, reason, count in db.execute(
-            "SELECT kind,status,decision_reason,count(*) FROM suggestions "
-            "GROUP BY kind,status,decision_reason ORDER BY kind,status,decision_reason"):
+            "SELECT CASE mechanism WHEN ? THEN ? ELSE kind END AS heading,status,decision_reason,count(*) "
+            "FROM suggestions GROUP BY heading,status,decision_reason ORDER BY heading,status,decision_reason",
+            (suggestions.MANUAL, suggestions.MANUAL)):
         row = counts.setdefault(kind, {})
         row[status] = row.get(status, 0) + count
         if status == "rejected":
