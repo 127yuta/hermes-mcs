@@ -705,9 +705,15 @@ async function checkRunRowsReadBack() {
     await first.onclick(); pending = depart(); await second.onclick();
     release(); await pending; await settle();
     assert.deepEqual(reads, [], "a late reply does not remove the visit opened in the meantime");
+    assert.match(content(first), /開いている訪問を閉じてから読み直す/);
+    await first.onclick();
+    assert.deepEqual(reads, [], "pressing the row left behind does not remove the open visit either");
     assert.equal(host.querySelector(".visit-run").parentNode, second.parentNode);
     await close();
     assert.deepEqual(reads, [[42, true]]);
+    await first.onclick();
+    assert.deepEqual(reads, [[42, true], [41, true]], "the row can still be read by hand if that read failed");
+    assert.match(content(first), /訪問予定を読み直す/);
 
     [first] = rows(); failure = "version_conflict";
     await first.onclick(); await depart();
