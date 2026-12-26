@@ -3,6 +3,7 @@ import argparse
 from dataclasses import replace
 from datetime import UTC, datetime
 import fcntl
+from functools import partial
 import os
 from pathlib import Path
 import subprocess
@@ -113,6 +114,14 @@ def _confirm(tools, folder, worker, plan):
     raise manual.Refused("manual content not confirmed")
 
 
+def _mark_started(work, worker):
+    """Record one attempt only after the last read and before calling cf deploy."""
+    marker = work / (worker + ".started")
+    require(not marker.exists(), "unresolved earlier delivery attempt")
+    marker.touch(mode=0o600, exist_ok=False)
+    _record(work, "starting", worker)
+
+
 def deliver(tools, root, work, plan, *, publish):
     """Validate both targets before changing either. A matching Worker is only ever read."""
     _check_account(tools, root)
@@ -127,13 +136,9 @@ def deliver(tools, root, work, plan, *, publish):
             for other, current in versions.items():
                 if current:
                     require(_active(tools, root, other, plan) == current, "other Worker changed")
-            # One delivery attempt per Worker and plan. If the result is unknown, use check.
-            marker = work / (worker + ".started")
-            require(not marker.exists(), "unresolved earlier delivery attempt")
-            marker.touch(mode=0o600, exist_ok=False)
-            _record(work, "starting", worker)
             label = _label(worker, release, plan["sites"]["candidate"])
-            version = demo.create_worker(tools, folder, worker, label, {}, expected_url=_url(worker))
+            version = demo.create_worker(tools, folder, worker, label, {}, expected_url=_url(worker),
+                                         before_deploy=partial(_mark_started, work))
             versions[worker] = version
             _record(work, "created", worker, version)
         _confirm(tools, folder, worker, plan)

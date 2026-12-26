@@ -26,9 +26,9 @@
 
 公開は次の順で段階的に進めます。どの段階でも異常を見つけたら `CAREBOARD_PUBLIC` を `frozen` にして止め、必要なら `rollback` で直前の正常な版へ戻します。
 
-1. **配備無効**: `CAREBOARD_PUBLIC` 未設定のまま `careboard-check` と `careboard-demo`（`action=build`）で検査済み成果物を作る。
-2. **初回公開と受入確認**: [site.json](site.json) の公開先と、初回公開の手順を照合する。実機（iPhone Safari・Chrome）で動作確認と復旧訓練（下記）を行う。
-3. **自動運用**: `careboard-public` environment と秘密を登録し、`CAREBOARD_PUBLIC=on` に切り替える。
+1. **公開前の検査**　`careboard-check` で統合候補を検査します。配備が無効な間も、`careboard-demo` の `action=build` で配布物を作れます。
+2. **配備の準備**　所有者が `careboard-public` の設定と認証情報を確認し、`CAREBOARD_PUBLIC=on` にします。設定済みなら作り直しません。初回も `on` が必要です。
+3. **初回公開と受入確認**　[site.json](site.json) の公開先を確かめます。v1.5.2の正式公開後に、リリース担当者が[2サイトを配備](../../../../docs/development/RELEASE_SITES.md)します。実機（iPhone Safari・Chrome）での確認と復旧訓練（下記）も行います。
 4. **旧URLからの導線切替**: 所有者の承認後に README と旧 `127yuta.github.io/hermes-mcs/` の導線を切り替える。旧URLはクエリ・fragment・入力を転送しない移行案内と固定リンクを残し、旧 `kitakyushu.sqlite.gz`・加工DB・NOTICE の参照を維持する。
 
 ## 所有者が行う設定

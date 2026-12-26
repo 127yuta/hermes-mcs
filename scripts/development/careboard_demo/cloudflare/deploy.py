@@ -393,10 +393,12 @@ def confirms_worker(tools, stage, url, version, label):
             and (details.get("annotations") or {}).get("workers/tag") == label[0])
 
 
-def create_worker(tools, stage, worker, label, evidence, *, expected_url=None):
+def create_worker(tools, stage, worker, label, evidence, *, expected_url=None, before_deploy=None):
     """First delivery is a single write. Recheck absence, then corroborate its reply with live traffic."""
     if live_version(tools, stage, initial=True) is not None:
         raise Stop("refused", "worker_not_absent")
+    if before_deploy is not None:
+        before_deploy(worker)
     evidence["changed"] = True
     reply = tools.cf(stage, "deploy", *label)
     now = live_version(tools, stage)

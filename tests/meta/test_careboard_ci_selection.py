@@ -29,6 +29,9 @@ class CareBoardSelectionTest(unittest.TestCase):
                          "changes/example.json", ".github/ISSUE_TEMPLATE/bug_report.yml",
                          "scripts/development/careboard_demo/README.md")
 
+    def test_manual_chapters_and_change_pages_need_the_head_build(self):
+        self.check_paths("smoke", "docs/guides/manual/install.md", "docs/guides/manual/today.md", "CHANGELOG.md")
+
     def test_normal_ui_and_production_inputs_need_only_the_small_map(self):
         self.check_paths("smoke", "mcs/views/local_chat/index.html", "mcs/views/local_chat/enroll.html",
                          "mcs/views/local_chat/patient_documents.js", "mcs/views/local_chat/homecare.css",

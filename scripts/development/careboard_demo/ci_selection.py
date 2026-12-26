@@ -48,6 +48,8 @@ def _change(path):
     if (path.startswith(_DEPENDENCIES) or filename.endswith(".lock")
             or filename in ("package.json", "package-lock.json", "pyproject.toml", "requirements.txt")):
         return "generator", "runtime dependency or lock changed"
+    if path == "CHANGELOG.md" or path.startswith("docs/guides/manual/"):
+        return "smoke", "manual source changed"
     if _document(path):
         return "skip", "documentation only"
     if path.startswith(("tests/views/", "tests/homecare/", "tests/core/", "tests/adapters/")) and path.endswith(

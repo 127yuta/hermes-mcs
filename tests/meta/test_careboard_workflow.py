@@ -30,6 +30,16 @@ class CheckBoundaryTest(unittest.TestCase):
                 self.assertNotIn(token, source)
         self.assertNotIn("pull_request", DEMO)
 
+    def test_head_builds_the_manual_before_release_without_publishing_it(self):
+        job = jobs(CHECK)["check"]
+        manual, = (step for step in steps(job) if "working-directory: scripts/development/manual_site" in step)
+        self.assertIn("if: matrix.check == 'head'", manual)
+        self.assertIn("npm ci --ignore-scripts --no-audit --no-fund", manual)
+        self.assertIn("npm test", manual)
+        self.assertIn('node build.mjs --source "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/manual-site"', manual)
+        self.assertNotIn("publish", manual)
+        self.assertNotIn("manual-site", job.split("uses: actions/upload-artifact@")[-1])
+
     def test_no_event_input_or_answer_selects_the_code_to_run(self):
         # The checks also run for main, whose cache every branch can read, and delivery holds credentials.
         for source in (CHECK, DEMO):

@@ -148,6 +148,7 @@ class LaunchTest(unittest.TestCase):
         if dry_run:
             self.rehearsals.append(worker)
             return reply(0)
+        self.assertTrue((self.work / (worker + ".started")).is_file())
         self.writes.append(worker)
         if self.failure_target == worker:
             return reply(None)
@@ -318,6 +319,28 @@ class LaunchTest(unittest.TestCase):
             with self.assertRaises(demo.Stop):
                 self.step("publish")
         self.assertEqual(self.writes, [])
+
+    def test_a_failed_final_read_before_sending_leaves_the_same_plan_usable(self):
+        self.step("prepare")
+        reads = 0
+
+        def fail_recheck(folder, action, *args, **kwargs):
+            nonlocal reads
+            if folder.name == NEW and action == "status":
+                reads += 1
+                if reads > 1:  # Initial inventory succeeded. The last absence check cannot be completed.
+                    return demo.cf_cli.Reply(None)
+            return self.cf(folder, action, *args, **kwargs)
+
+        with patch.object(self, "tools", launch.replace(self.tools, cf=fail_recheck)):
+            with self.assertRaisesRegex(demo.Stop, "cloudflare_unavailable"):
+                self.step("publish")
+        self.assertGreater(reads, 1)
+        self.assertEqual(self.writes, [])
+        self.assertFalse(list(self.work.glob("*.started")))
+        self.assertNotIn("starting", (self.work / "events.jsonl").read_text())
+        self.step("publish")
+        self.assertEqual(self.writes, [NEW, BOOK])
 
     def test_a_timeout_cannot_be_replayed_just_because_a_check_found_no_version(self):
         self.step("prepare")
