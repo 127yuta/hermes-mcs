@@ -3,7 +3,6 @@
 const OUTPUT_RECIPIENTS = {patient: "患者・家族", facility: "施設", organization: "関係する事業所"};
 const HAND_METHODS = {hand: "手渡し", mail: "郵送", fax: "FAX", phone: "電話", board: "掲示"};
 const MONTH_FLAGS = {still_planned: "日付を過ぎても予定のまま", unassigned: "担当なし", same_day_overlap: "同じ日に同じ種類の訪問が複数"};
-const MONTH_VISIT_STATUS = {done: "実施", planned: "予定", cancelled: "中止"};
 const monthLabel = month => `${Number(month.slice(0, 4))}年${Number(month.slice(5))}月`;
 
 function csvCell(value) {
@@ -32,7 +31,7 @@ function monthlyReviewCsvRows(review) {
         patient.name,
         visit.date,
         visit.actual_start_time || visit.start_time || "時刻未定",
-        MONTH_VISIT_STATUS[visit.status] || visit.status,
+        VISIT_STATUS[visit.status] || visit.status,
         visit.kind,
         who,
         (flags.get(visit.visit_id) || []).join("／"),
@@ -122,13 +121,13 @@ function monthlyPatient(row, flags) {
   const tagged = row.visits.filter(visit => flags.has(visit.visit_id));
   const summary = el("summary", null, "month-person-head",
     el("span", null, "", el("b", row.name), el("small", `患者ID ${row.patient_id}`)),
-    el("span", `実施 ${row.done}　予定 ${row.planned}　中止 ${row.cancelled}`, "hc-quiet"));
+    el("span", `${VISIT_STATUS.done} ${row.done}　${VISIT_STATUS.planned} ${row.planned}　${VISIT_STATUS.cancelled} ${row.cancelled}`, "hc-quiet"));
   if (tagged.length) summary.append(chip(`要確認 ${tagged.length}件`, "warn"));
   const details = el("details", null, "month-person", summary);
   details.ontoggle = () => {
     if (!details.open || details.querySelector(".month-visit")) return;
     for (const visit of row.visits) {
-      const badge = {done: ["実施", "done"], planned: ["予定", "planned"], cancelled: ["中止", "muted"]}[visit.status];
+      const badge = [VISIT_STATUS[visit.status] || visit.status, visit.status === "cancelled" ? "muted" : visit.status];
       const who = visit.staff_id ? `${visit.staff}（職員ID ${visit.staff_id}）` : "担当未定";
       const link = el("button", "この日の訪問", "text-button", {type: "button"});
       link.onclick = () => setScreen("visits", {date: visit.date});

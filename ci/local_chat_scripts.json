@@ -1686,6 +1686,19 @@
    "needs_at_load": {}
   },
   {
+   "name": "state_actions.js",
+   "provides": [
+    "canChange",
+    "codeLabels"
+   ],
+   "needs": {
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "patient_visits.js",
    "provides": [
     "carryoverActions",
@@ -1745,6 +1758,9 @@
     ],
     "visit_transcript.js": [
      "visitVoice"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -2314,6 +2330,9 @@
      "directoryKey",
      "staffLabel"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "office_screens.js": [
      "officePage",
      "officeScreens"
@@ -2787,7 +2806,6 @@
    "provides": [
     "HAND_METHODS",
     "MONTH_FLAGS",
-    "MONTH_VISIT_STATUS",
     "OUTPUT_RECIPIENTS",
     "buildCsv",
     "csvCell",
@@ -2832,6 +2850,7 @@
      "recipientPicker"
     ],
     "homecare.js": [
+     "VISIT_STATUS",
      "applyScope",
      "dayLabel",
      "downloadBlob",
@@ -3370,6 +3389,9 @@
     ],
     "absences.js": [
      "ABSENCE_KINDS"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "visit_run.js": [
      "visitRunButton"
@@ -5308,7 +5330,6 @@
     "RX_DIFF_EXCLUDED",
     "RX_DIFF_FIELDS",
     "RX_MOBILE_NOTE",
-    "RX_VOID_KINDS",
     "rxAdministration",
     "rxAsNeeded",
     "rxComparisonLabel",
@@ -5340,6 +5361,7 @@
     "rxUsageDetails",
     "rxVisitCandidates",
     "rxVoidForm",
+    "rxVoidKinds",
     "scheduleDayButton"
    ],
    "needs": {
@@ -5359,6 +5381,10 @@
      "preserveEditors",
      "recordTasks",
      "staffLabel"
+    ],
+    "state_actions.js": [
+     "canChange",
+     "codeLabels"
     ],
     "staff.js": [
      "staffRef"
@@ -6195,6 +6221,9 @@
      "visitActualText",
      "visitActualValues"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -6431,6 +6460,9 @@
      "recordTasks",
      "restrictToActor"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "staff.js": [
      "staffRef"
     ],
@@ -6508,6 +6540,9 @@
      "recordTasks",
      "restrictToActor",
      "visitActualText"
+    ],
+    "state_actions.js": [
+     "canChange"
     ],
     "staff.js": [
      "staffRef"

@@ -192,6 +192,7 @@ function reportDetails(report, data, doc, reload, reread) {
   if (doc.source_changed) box.append(el("p", warning + " 訂正後の内容を使う場合は、新しく報告を作ってください。", "hc-caution"));
   box.append(el("p", currentInfo, "hc-quiet"), text());
   if (report.status === "draft") {
+    if (!canChange("pharmacy.report", report.status, "confirmed")) return box;
     if (!canConfirmClinical()) {
       box.append(el("p", "報告の確定は、薬剤師が常駐モードでログインして行います。", "hc-quiet"));
       return box;

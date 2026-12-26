@@ -4,7 +4,7 @@ const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:a
 const {document, sandbox, content, find, findAll, button, settle, reply, lostAnswers} = require("../runtime");
 const {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, rxOfficial, rxElectronicLine, rxChecked, rxWorkspaceHarness,
   rxRps, rxPreviousRecord} = require("../rx_support");
-const {direct} = require("../registry");
+const {direct, collected, whenPharmacy} = require("../registry");
 
 async function checkRegisterReads() {
   const read = vm.runInContext("registerReader", sandbox);
@@ -930,6 +930,51 @@ async function checkHomecareCreateOutcomeUnknown() {
   }
 }
 
+// The pharmacy's controls follow the server's state tables; without tables (an older server) they stay as they were.
+async function checkPharmacyStateControls() {
+  const h = rxWorkspaceHarness({pharmacist: true}), meta = h.model.meta;
+  const rx = rxPreviousRecord(), voided = {...rx, voided_at: 123, void_kind: "entry_error", voided_by: 1, void_note: ""};
+  const plan = {plan_id: 3, version: 2, patient_id: 1, status: "draft", management: "合成の管理方法", updated_at: 1796000000,
+    confirmed_by: null, confirmed_at: null};
+  const record = {record_id: 2, patient_id: 1, visit_id: 7, visit_version: 4, version: 1, status: "draft", patient_specific: "合成の記録"};
+  const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "draft", provided_on: "", recipient_kind: "physician",
+    recipient: "合成宛先", created_at: 1793664600};
+  const doc = {...report, fields: [["患者", "合成 花子"]], watermark: "下書き", source_version: 3, digest: "a"};
+  h.answers["hc/pharmacy/care-plan-materials"] = {materials: {conditions: [], prescriptions: [], pharmacists: []}};
+  const opened = entry => {document.body.append(entry); entry.open = true; entry.ontoggle(); return entry;};
+  const offered = async () => {
+    const plans = Object.fromEntries(["draft", "confirmed", "ended"].map(status =>
+      [status, opened(h.run("planEntry")({...plan, status}, false, {}, () => {}))]));
+    const entries = [opened(h.run("rxEntry")(rx, () => {})), opened(h.run("rxEntry")(voided, () => {})), ...Object.values(plans)];
+    await settle();
+    const found = {
+      void: button(entries[0], "取り消す"), voidAgain: button(entries[1], "取り消す"), restore: button(entries[1], "取消しを戻す"),
+      planConfirm: button(plans.draft, "計画を確定する"), revise: button(plans.confirmed, "見直す"), reviseEnded: button(plans.ended, "見直す"),
+      recordConfirm: button(h.run("pharmacyConfirmation")(record, () => {}), "記録を確定する"),
+      reportConfirm: button(h.run("reportDetails")(report, {kinds: {physician: "医師"}, methods: {}}, doc, () => {}), "報告を確定する"),
+    };
+    for (const entry of entries) entry.remove();
+    return Object.keys(found).filter(name => found[name]);
+  };
+  const usual = ["void", "restore", "planConfirm", "revise", "recordConfirm", "reportConfirm"];
+  try {
+    assert.deepEqual((await offered()).filter(name => name !== "reviseEnded"), usual);
+    const once = {draft: ["confirmed"], confirmed: []};
+    meta.transitions = {"pharmacy.prescription": {effective: ["voided"], voided: ["effective"]}, "pharmacy.visit_record": once,
+      "pharmacy.report": once, "pharmacy.care_plan": {draft: ["confirmed"], confirmed: ["draft"], ended: []}};
+    assert.deepEqual(await offered(), usual, "an ended plan is not offered for revision");
+    const none = {draft: [], confirmed: [], ended: []};
+    meta.transitions = {"pharmacy.prescription": {effective: [], voided: ["effective"]}, "pharmacy.visit_record": none,
+      "pharmacy.report": none, "pharmacy.care_plan": none};
+    assert.deepEqual(await offered(), ["restore"]);
+    meta.transitions["pharmacy.prescription"] = {effective: ["voided"], voided: []};
+    assert.deepEqual(await offered(), ["void"]);
+    meta.code_labels = {"pharmacy.prescription.void_kind": {entry_error: "合成の理由"}};
+    assert.match(content(h.run("rxVoidForm")(rx, () => {})), /合成の理由/);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
   direct(checkRegisterReads),
   direct(checkBulkLinkConfirmOnce),
@@ -940,6 +985,7 @@ module.exports = [
   direct(checkPrescriptionCopyShortcut),
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
+  whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),
 ];
