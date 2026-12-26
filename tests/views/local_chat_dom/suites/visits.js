@@ -117,6 +117,12 @@ async function checkRoomIntake() {
     const form = view.querySelector(".notify-level-form"), input = name => form.querySelector(`[name="${name}"]`);
     await form.onsubmit({preventDefault() {}});
     assert.equal(reviews.length, 0, "the phone number is required before the review");
+    // A name from MCS may be longer than what the register takes; the form says so before the review.
+    input("name").value = "合".repeat(61); input("phone").value = "000";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(reviews.length, 0);
+    assert.match(content(form), /氏名は60文字以内で入力してください/);
+    input("name").value = "合成 花子"; input("phone").value = "";
     input("phone").value = "000";
     input("role").value = "synthetic.lead"; input("role").dispatchEvent(new StubEvent("change"));
     input("staff").value = "1";
@@ -126,6 +132,35 @@ async function checkRoomIntake() {
     assert.equal(posted[1][1].rows[0].expected_room, "seen");
     assert.match(content(form), /患者の登録：[\s\S]*対応付け：対応付けました[\s\S]*担当：できませんでした/);
     assert.match(content(form), /登録した内容は残っています/);
+    // Reading again draws the page anew: the focus continues at its first heading, or at the retry.
+    const answered = sandbox.api;
+    sandbox.api = async (...args) => {document.activeElement = document.body; return answered(...args);};
+    await button(form, "候補を読み直す").onclick(); await settle();
+    assert.equal(document.activeElement.tagName, "h3");
+    assert.match(content(document.activeElement), /対応付けの候補/);
+    sandbox.api = async () => {document.activeElement = document.body; throw new Error("合成の失敗");};
+    await run("reloadLinkReview()");
+    assert.equal(document.activeElement, button(view, "もう一度読み込む"));
+    sandbox.api = async (...args) => {document.activeElement = document.body; return answered(...args);};
+    await button(view, "もう一度読み込む").onclick(); await settle();
+    assert.equal(document.activeElement.tagName, "h3");
+    // Unlocking gives the focus back only to a person who is still in the form.
+    const lock = run("lockIntake"), held = view.querySelector("form") || document.createElement("form"), submit = document.createElement("button");
+    const elsewhere = document.createElement("input");
+    held.append(submit);
+    document.activeElement = elsewhere;
+    lock(held, submit, true); lock(held, submit, false);
+    assert.equal(document.activeElement, elsewhere);
+    document.activeElement = document.body;
+    lock(held, submit, true); lock(held, submit, false);
+    assert.equal(document.activeElement, submit);
+    // More rooms than one page: the focus goes to the first room that was added.
+    const rooms = Array.from({length: 21}, (_, i) => ({project_id: 100 + i, patient_name: `合成 ${i}`, reason: "no_chart", first_seen_at: 1000 - i, notify_levels: {}}));
+    const card = run("intakeCard")({patients: [], rooms, waiting: []}, () => true), rows = card.querySelector("ul");
+    assert.equal(rows.children.length, 20);
+    const more = button(card, "さらに表示（残り 1室）");
+    more.onclick();
+    assert.deepEqual([rows.children.length, more.hidden, document.activeElement], [21, true, rows.children[20]]);
   } finally {
     run("hc.meta = __intakeMeta; hc.staff = __intakeStaff; delete globalThis.__intakeMeta; delete globalThis.__intakeStaff");
     Object.assign(sandbox, {api, fetch, reviewAction, opsPost});
@@ -170,6 +205,16 @@ async function checkQuietRooms() {
     const shown = JSON.stringify(review.fields);
     for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
     assert.match(content(form), /3室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります/);
+    // Each half of a pair counts. The rooms of one change are taken from the top, and the count says so.
+    const many = Array.from({length: 101}, (_, i) => ({project_id: 200 + i, change_ids: i ? [200 + i] : [200, 999], patient_name: `合成 ${i}`,
+      patient_ids: [7], latest_at: 1000, notify_levels: {}}));
+    const large = run("quietCard")({...quiet, rooms: many}, () => true), boxes = large.querySelectorAll("input").filter(box => box.type === "checkbox").slice(0, 101);
+    button(large, "すべて選ぶ").onclick();
+    assert.match(content(large), /先頭の100室を選びました（全102室）/);
+    assert.deepEqual([boxes[98].checked, boxes[99].checked, button(large, "変更する部屋を確認").disabled], [true, false, false]);
+    button(large, "選択をすべて外す").onclick();
+    assert.ok(boxes.every(box => !box.checked));
+    assert.match(content(run("quietCard")({...quiet, rooms: []}, () => true)), /該当する部屋はありません/);
   } finally {
     run("hc.user = __quietUser; hc.resident = __quietResident; hc.readOnly = __quietReadOnly; delete globalThis.__quietUser; delete globalThis.__quietResident; delete globalThis.__quietReadOnly");
     Object.assign(sandbox, {api, opsPost, reviewAction});

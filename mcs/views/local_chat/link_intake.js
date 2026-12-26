@@ -84,15 +84,24 @@ function intakeActor(message) {
   return null;
 }
 // What was sent is settled: the only way on is a fresh read.
+const focusHeld = form => document.activeElement === document.body || form.contains(document.activeElement);
 function offerReload(submit, label) {
-  const reload = el("button", label, "button", {type: "button", onclick: showLinkReview});
+  const held = focusHeld(submit.closest("form")), reload = el("button", label, "button", {type: "button", onclick: reloadLinkReview});
   submit.after(reload); submit.remove();
-  reload.focus({preventScroll: true});
+  if (held) reload.focus({preventScroll: true});
 }
-// A disabled button loses focus. Give it back with the form, so the keyboard stays where the person was.
+// Reading again draws the page anew, without the button that was pressed. The focus continues at its first heading, or
+// at the retry of a failed read.
+async function reloadLinkReview() {
+  if (!await showLinkReview() || document.activeElement !== document.body) return;
+  const target = hc.page.querySelector(".read-problem")?.querySelector("button") || hc.page.querySelector("h3");
+  if (target.tagName.toLowerCase() === "h3") target.tabIndex = -1;
+  target.focus({preventScroll: true});
+}
+// A disabled button loses focus. Give it back with the form, unless the person has moved on meanwhile.
 function lockIntake(form, submit, locked) {
   for (const input of form.querySelectorAll("input, select, textarea, button")) input.disabled = locked;
-  if (!locked) submit.focus({preventScroll: true});
+  if (!locked && focusHeld(form)) submit.focus({preventScroll: true});
 }
 function acceptRoomForm(room, patients, current) {
   const form = el("form", null, "notify-level-form", {noValidate: true, autocomplete: "off"});
@@ -180,7 +189,7 @@ function acceptRoomForm(room, patients, current) {
       say(label, unknown ? "保存結果を確認できませんでした。" : `できませんでした。${error.message}`);
       if (pending) {
         submit.disabled = false; submit.textContent = "同じ内容をもう一度送信";
-        submit.focus({preventScroll: true});
+        if (focusHeld(form)) submit.focus({preventScroll: true});
         outcome.textContent = "同じ内容の再送では、患者は二重に登録されません。";
         return;
       }
@@ -313,9 +322,16 @@ function quietCard(quiet, current) {
     all.textContent = checks.some(({box}) => box.checked) ? "選択をすべて外す" : "すべて選ぶ";
   };
   all.onclick = () => {
-    const on = !checks.some(({box}) => box.checked);
-    for (const {box} of checks) box.checked = on;
+    const on = !checks.some(({box}) => box.checked), total = checks.flatMap(({room}) => room.change_ids).length;
+    // Rows are taken from the top as long as the rooms of the next one still fit in one change.
+    let taken = 0, open = on;
+    for (const {room, box} of checks) {
+      open &&= taken + room.change_ids.length <= LEVEL_BATCH_MAX;
+      box.checked = open;
+      if (open) taken += room.change_ids.length;
+    }
     sync();
+    if (on && taken < total) count.textContent = `先頭の${taken}室を選びました（全${total}室）。`;
   };
   for (const {box} of checks) box.addEventListener("change", sync);
   sync();
@@ -347,6 +363,7 @@ function quietCard(quiet, current) {
   return card(title, [...nodes, form], {wide: true});
 }
 
+// Answers whether this page was drawn; a reader who left it meanwhile gets nothing here.
 async function showLinkReview() {
   const current = hcScreen(); markPatient(null);
   shell.heading("MCSとの対応付け", "患者情報");
@@ -356,16 +373,17 @@ async function showLinkReview() {
       if (await applyScope("all") && current()) return setScreen("patients", {section: "links"});
     };
     hcMain(card("患者の範囲を確認", [el("p", "対応付け前のMCSの部屋は施設や担当が分からないため、候補は「全体」で確認できます。"), all]));
-    return;
+    return true;
   }
   hcMain(el("p", "対応付けの候補を読み込んでいます。", "empty is-loading", {role: "status"}));
   const started = batchNow();
   let data;
   try {data = await api("hc/link-candidates");} catch (error) {
-    if (current()) hcMain(readProblem("対応付けの候補を読み込めませんでした。", error, showLinkReview));
-    return;
+    if (!current()) return false;
+    hcMain(readProblem("対応付けの候補を読み込めませんでした。", error, reloadLinkReview));
+    return true;
   }
-  if (!current()) return;
+  if (!current()) return false;
   const candidates = data.patients.filter(row => row.candidates.length);
   const pieces = [];
   if (candidates.length) {
@@ -376,5 +394,6 @@ async function showLinkReview() {
   pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
   hcMain(el("div", null, "cards", ...[card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}), intakeCard(data, current),
     data.quiet && quietCard(data.quiet, current)].filter(Boolean)));
+  return true;
 }
 patientSections.links = showLinkReview;
