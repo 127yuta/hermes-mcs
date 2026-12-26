@@ -21,7 +21,8 @@ sys.modules[spec.name] = delivery  # dataclasses look their module up while it l
 spec.loader.exec_module(delivery)
 layout = delivery.site_layout
 
-REPO, URL = "example/board", "https://careboard-demo.example.workers.dev/"
+REPO, WORKER = "example/board", "machisoi-demo"
+URL = f"https://{WORKER}.example.workers.dev/"
 OLD_COMMIT, COMMIT, OLD_GENERATOR, GENERATOR = (letter * 40 for letter in "abcd")
 OLD_INPUTS, INPUTS = "1" * 64, "2" * 64
 PRIVATE = ("synthetic-token", "0123456789abcdef0123456789abcdef", "owner@example.invalid")
@@ -163,7 +164,7 @@ class DeliveryTest(unittest.TestCase):
         folder = self.new_folder()
         config = {**json.loads((SCRIPT.parent / "wrangler.jsonc").read_bytes()), **changes}
         (folder / "wrangler.jsonc").write_text(json.dumps(config))
-        (folder / "site.json").write_text(json.dumps({"worker": "careboard-demo", "url": url}))
+        (folder / "site.json").write_text(json.dumps({"worker": WORKER, "url": url}))
         return folder
 
     def run_command(self, world, name, *arguments, env=CI, folder=None, **tools):
@@ -675,6 +676,14 @@ class WatchTest(DeliveryTest):
         self.assertEqual(result["notice"]["action"], "create")
         world.issues = [{"number": 5, "body": result["notice"]["body"], "user": {"login": "github-actions[bot]"}}]
         self.assertEnd(self.plan(world), "held", "hold")
+
+
+class SettingsTest(unittest.TestCase):
+    def test_repository_settings_match_the_demo_link(self):
+        site = delivery.settings()
+        self.assertEqual(site, {"worker": WORKER, "url": "https://machisoi-demo.phcs.workers.dev/"})
+        readme = (delivery.REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"[ブラウザでまちそいを試す]({site['url']})", readme)
 
 
 class CredentialTest(unittest.TestCase):
