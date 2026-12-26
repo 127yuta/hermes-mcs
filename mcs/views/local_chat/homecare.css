@@ -607,7 +607,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .hc-side-chips { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: 3px; }
 .hc-side-chips .chip { line-height: 1.55; }
 .patient-go { display: none; }
-/* Beside an open record and on narrow screens one date is enough; the row opens the rest. */
+/* Beside an open record and on narrow screens only the leading dates show (patientOutlook picks them); the row opens the rest. */
 .patient-outlook { grid-column: 1 / -1; display: grid; gap: var(--space-2) var(--space-14); font-size: var(--fs-xs); font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .patient-outlook > .outlook-date:not(.outlook-lead), .patient-outlook:not(:has(> .outlook-lead)) { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: none; }

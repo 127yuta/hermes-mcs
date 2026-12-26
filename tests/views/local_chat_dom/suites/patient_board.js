@@ -152,7 +152,7 @@ async function checkOfficeSystem() {
   assert.match(text, /運用記録: 正常/);
   assert.doesNotMatch(text, /合成 花子/);
 }
-// The dates beside a patient (#625): every kind in the directory, one leading date for the narrow lists.
+// The dates beside a patient (#625): every kind in the directory, the leading dates for the narrow lists.
 async function checkPatientOutlook(rows) {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const list = byId("patients"), sort = byId("patient-sort"), kind = document.body.dataset.listKind;
@@ -164,6 +164,7 @@ async function checkPatientOutlook(rows) {
       {kind: "pharmacy.rx_expected", date: "2026-12-18", more: 1, adjusted: "薬剤師が補正"}]};
     const marked = {...rows[1], outlook: [{kind: "pharmacy.rx_expected", date: "2026-12-18"},
       {kind: "pharmacy.runout", date: "2026-12-20", mark: "次の訪問より前"}]};
+    sort.value = "name";
     const leads = person => sandbox.patientChoice(person, true).querySelectorAll(".outlook-lead");
     const all = sandbox.patientChoice(dated, true).querySelector(".patient-outlook");
     assert.equal(all.children.length, 3);
@@ -172,12 +173,38 @@ async function checkPatientOutlook(rows) {
     assert.equal(leads(dated).length, 1);
     assert.match(content(leads(dated)[0]), /次回処方の見込み/, "a recorded date never leads");
     assert.match(content(leads(marked)[0]), /薬が切れる見込み[\s\S]*次の訪問より前/, "the marked date leads");
+    assert.equal(leads(marked).length, 1, "other orders keep one date");
     assert.equal(sandbox.patientChoice(rows[1], true).querySelector(".patient-outlook"), null);
-    sandbox.api = async () => ({items: [dated, rows[1], rows[3]], outlook_unavailable: ["薬局"]});
+    // In the order of these dates the one that placed the row is always there, beside a later marked one.
     sort.value = "outlook";
+    assert.equal(leads(dated).length, 1);
+    assert.equal(leads(marked).length, 2);
+    assert.match(content(leads(marked)[0]), /次回処方の見込み[\s\S]*12\/18/);
+    assert.match(content(leads(marked)[1]), /薬が切れる見込み[\s\S]*12\/20[\s\S]*次の訪問より前/);
+    const nearestMarked = {...marked, outlook: marked.outlook.map(row => ({...row, date: "2026-12-18"}))};
+    assert.equal(leads(nearestMarked).length, 1, "one cell is enough when the marked date is the nearest");
+    assert.match(content(leads(nearestMarked)[0]), /次の訪問より前/);
+    sandbox.api = async () => ({items: [dated, rows[1], rows[3]], outlook_unavailable: ["薬局"]});
+    await run("loadHcPatients()");
+    // A failed read is not a missing date, neither in the number nor in a row the module partly answered.
+    assert.equal(byId("directory-count").textContent, "3人");
+    assert.match(content(list), /薬局の見込み日を確認できない/);
+    assert.match(content(list), /薬が切れる見込み[\s\S]*確認できません/);
+    assert.doesNotMatch(content(list), /日付なし/);
+    sandbox.api = async () => ({items: [dated, rows[1], rows[3]]});
     await run("loadHcPatients()");
     assert.equal(byId("directory-count").textContent, "3人（日付なし 2人）");
-    assert.match(content(list), /薬局の見込み日を確認できない/);
+    assert.doesNotMatch(content(list), /確認できな/);
+    assert.match(content(list), /薬が切れる見込み[\s\S]*日付なし/);
+    // The same rows with a read that failed since: a submitted search must not keep the old number.
+    const search = byId("patient-search"), typed = search.value;
+    sandbox.api = async () => ({items: [dated, rows[1]], outlook_unavailable: ["薬局"]});
+    search.value = "同名";
+    search.oninput({isComposing: false});
+    assert.match(byId("directory-count").textContent, /日付なし 1人/);
+    await run('loadHcPatients({searchMode: "submit"})');
+    assert.doesNotMatch(byId("directory-count").textContent, /日付なし/);
+    search.value = typed;
     const options = ["name", "outlook", "next_visit", "no_visit"].map(value => {
       const option = document.createElement("option"); option.value = value; return option;
     });
