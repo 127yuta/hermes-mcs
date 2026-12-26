@@ -157,6 +157,62 @@ class ReceivedKind:
             raise ValueError("malformed received kind")
 
 
+MEETING_FIELD_TYPES = ("text", "textarea", "date", "time", "select", "checkbox")
+
+
+@dataclass(frozen=True)
+class MeetingField:
+    """One item a kind of meeting adds to the meeting form; the screen draws it from this declaration alone (#1183).
+
+    A value is text, empty while it is not entered; a ``checkbox`` holds a bool instead. ``options`` are the choices
+    of a ``select`` (code -> label), and ``limit`` is the most characters a ``text`` or ``textarea`` takes."""
+    key: str
+    label: str
+    type: str = "text"
+    options: dict[str, str] = field(default_factory=dict)
+    limit: int | None = None
+    required: bool = False
+
+    def __post_init__(self):
+        written = self.type in ("text", "textarea")
+        if (not isinstance(self.key, str) or not _LIMIT.fullmatch(self.key)
+                or not isinstance(self.label, str) or not self.label or self.type not in MEETING_FIELD_TYPES
+                or not isinstance(self.options, dict) or bool(self.options) != (self.type == "select")
+                or not all(isinstance(part, str) and part for pair in self.options.items() for part in pair)
+                or written and (type(self.limit) is not int or not 1 <= self.limit <= 2000)
+                or not written and self.limit is not None
+                # An unchecked box is an answer, so it cannot be demanded.
+                or type(self.required) is not bool or self.required and self.type == "checkbox"):
+            raise ValueError("malformed meeting field")
+
+
+@dataclass(frozen=True)
+class MeetingForm:
+    """The items one kind of meeting keeps in its module's own table, as ``api.MEETING_FORMS`` (kind -> form).
+
+    ``clean(db, values)`` gets every declared key, already checked against ``fields``, and returns the row to store or
+    raises ``InvalidFields`` with keys of ``fields``. ``save_tx(db, meeting_id, row, *, actor)`` stores and audits it
+    inside the meeting's own transaction. ``load(db, meeting_ids)`` returns ``{meeting_id: {key: value}}`` with every
+    declared key, for the meetings that have a record only. It is also asked while the module is disabled, so it
+    answers nothing when the module's table is absent."""
+    fields: tuple[MeetingField, ...]
+    clean: Callable
+    save_tx: Callable
+    load: Callable
+
+    def __post_init__(self):
+        if (not isinstance(self.fields, tuple) or not self.fields
+                or not all(isinstance(item, MeetingField) for item in self.fields)
+                or len({item.key for item in self.fields}) != len(self.fields)
+                or not all(callable(step) for step in (self.clean, self.save_tx, self.load))):
+            raise ValueError("malformed meeting form")
+
+    def described(self):
+        """The browser's view of the items."""
+        return [{"key": item.key, "label": item.label, "type": item.type, "options": item.options,
+                 "limit": item.limit, "required": item.required} for item in self.fields]
+
+
 # The core's own outlook date: it exists, on the screen too, only while an enabled module declares a received kind.
 RECEIVED_OUTLOOK = {"core.received_until": "受け取った文書の期限"}
 
@@ -184,7 +240,8 @@ class Module:
     ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
     ``REPORTS`` on it (a code of ``outputs`` -> homecare_report_contract.Report) are the lists the module adds to the
-    core's output (#1177).
+    core's output (#1177). ``MEETING_FORMS`` (a code of ``meeting_kinds`` -> MeetingForm) are the items its kinds of
+    meetings add to the core's (#1183).
 
     ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
     (section labels for the office counts), ``office_counts(db)``, ``overview(db, day, month_start, month_end)``
@@ -528,6 +585,19 @@ class Registry:
                 self.known_reports[code] = report
                 if module in self.modules:
                     self.reports[code] = report
+        # The items a module's kinds of meetings add (#1183). They are shown and written only while the module is
+        # enabled; the forms stay known, because a meeting that has such a record must keep its kind.
+        self.meeting_forms, self.known_meeting_forms = {}, {}
+        for module in self.bundled:
+            forms = getattr(module.api, "MEETING_FORMS", {})
+            if not isinstance(forms, dict):
+                raise ValueError(f"{module.name} requires a dict of meeting forms")
+            for kind, form in forms.items():
+                if not isinstance(form, MeetingForm) or kind not in module.meeting_kinds:
+                    raise ValueError(f"{module.name} contributes a form its meeting_kinds do not declare: {kind}")
+                self.known_meeting_forms[kind] = form
+                if module in self.modules:
+                    self.meeting_forms[kind] = form
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
         for module in self.bundled:
             self._refuse_bad_checks(module)
@@ -612,6 +682,8 @@ class Registry:
                    if self.known_received_kinds else {}),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
+                **({"meeting_forms": {kind: form.described() for kind, form in self.meeting_forms.items()}}
+                   if self.meeting_forms else {}),
                 "check_rules": self.check_rules,
                 "transitions": {record: homecare_states.described(table) for record, table in self.transitions.items()},
                 "code_labels": self.code_labels,

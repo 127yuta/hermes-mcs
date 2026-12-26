@@ -256,12 +256,12 @@ def _read_recipient_schedule(db, params, ctx):
 
 
 def _read_meetings(db, params, ctx):
-    return meetings.meeting_list(db, _id(params.get("patient")))
+    return meetings.meeting_list(db, ctx.registry, _id(params.get("patient")))
 
 
 def _read_meetings_on(db, params, ctx):
-    return {"items": meetings.on_day(db, params.get("day") or "",
-                                     patients=links.in_scope_patient_ids(db, ctx.allowed))}
+    rows = meetings.on_day(db, params.get("day") or "", patients=links.in_scope_patient_ids(db, ctx.allowed))
+    return {"items": meetings.with_module_parts(db, ctx.registry, rows)}
 
 
 def _read_suggestions(db, params, ctx):
@@ -1757,7 +1757,7 @@ def _write_meeting_transfer_first_visit(db, body, op, ctx):
 
 def _write_meeting_answer_document(db, body, op, ctx):
     actor = body.get("actor")
-    return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor,
+    return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
                                                          expected_version=body.get("expected_version"))}
 
 

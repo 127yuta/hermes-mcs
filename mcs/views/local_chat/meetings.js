@@ -133,6 +133,36 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   return box;
 }
 
+// The items a module declares for its own kinds of meetings (meta.meeting_forms). An input is named <kind>.<key>,
+// as the server names a refused item, so two kinds never share a name.
+function meetingModuleForms(record) {
+  // An item that could not be read must not be offered as empty: saving would erase what is stored.
+  const kinds = Object.entries(hc.meta.meeting_forms || {}).filter(([kind]) => !record?.module_part_unavailable || kind !== record.kind);
+  const forms = kinds.map(([kind, items]) => ({kind, items, fields: items.map(item => [`${kind}.${item.key}`,
+    item.label + (item.required ? "（必須）" : ""), item.type,
+    item.type === "select" ? {"": "未選択", ...item.options} : item.type === "checkbox" ? false : undefined])}));
+  const stored = {};
+  for (const [key, value] of Object.entries(record?.module_part || {})) stored[`${record.kind}.${key}`] = value;
+  return {forms, stored,
+    // Leave the items out when nothing is stored or entered. An empty record would only fix the kind of the meeting.
+    collect(current, values) {
+      for (const {kind, items} of forms) {
+        const part = {};
+        for (const item of items) {
+          part[item.key] = values[`${kind}.${item.key}`];
+          delete values[`${kind}.${item.key}`];
+        }
+        if (kind === values.kind && (current?.module_part || items.some(item => item.required || part[item.key]))) values.module_values = part;
+      }
+      return values;
+    }};
+}
+function meetingModuleFacts(meeting) {
+  const text = (item, value) => item.type === "checkbox" ? (value ? "はい" : "") : item.type === "select" ? item.options[value] || value :
+    item.type === "date" ? value && dayLabel(value) : value;
+  return meeting.module_part ? (hc.meta.meeting_forms?.[meeting.kind] || []).map(item => [item.label, text(item, meeting.module_part[item.key])]) : [];
+}
+
 // Meetings belong to a single patient. Adding a meeting never ends a hospital stay or schedules a visit.
 function meetingForm(patientId, record, saved) {
   const groups = [
@@ -156,8 +186,11 @@ function meetingForm(patientId, record, saved) {
     ]],
     ["申し送り", [["next_steps", "次にすること", "textarea"], ["note", "メモ", "textarea"]]],
   ];
-  const form = recordForm("meeting", groups.flatMap(([, fields]) => fields), record, saved,
-    {groups, fixed: {patient: patientId}, request: (current, values) => recordWrite("meeting", current, meetingTravelValues(values))});
+  const added = meetingModuleForms(record);
+  groups.splice(3, 0, ...added.forms.map(({kind, fields}) => [hc.meta.meeting_kinds[kind], fields]));
+  const form = recordForm("meeting", groups.flatMap(([, fields]) => fields), record && {...record, ...added.stored}, saved,
+    {groups, fixed: {patient: patientId},
+      request: (current, values) => recordWrite("meeting", current, added.collect(current, meetingTravelValues(values)))});
   initMeetingTravel(form);
   form.classList.add("meeting-form");
   const fieldFor = name => form.querySelector(`[name="${name}"]`);
@@ -181,7 +214,24 @@ function meetingForm(patientId, record, saved) {
   const kind = fieldFor("kind");
   const more = el("button", "ほかの会議の項目も入力", "text-button", {type: "button"});
   let expanded = false;
+  const kindBox = kind.closest(".hc-field"), unsaved = el("span", null, "hc-quiet", {role: "status"});
+  if (added.forms.length) kindBox.append(unsaved);
+  for (const {items, fields} of added.forms) {
+    items.forEach((item, index) => {if (item.limit) fieldFor(fields[index][0]).maxLength = item.limit;});
+  }
+  if (record?.module_part) {
+    kind.disabled = true;
+    kindBox.append(el("span", "種類別の項目があるため、変更できません。", "hc-quiet"));
+  } else if (record?.module_part_unavailable) kindBox.append(el("span", "種類別の項目を読み込めませんでした。この項目は変更されません。", "hc-quiet"));
   const sync = () => {
+    // Another kind's items are not saved with this meeting, so say so instead of dropping them unnoticed.
+    const left = [];
+    for (const {kind: code, items, fields} of added.forms) {
+      fieldFor(fields[0][0]).closest(".hc-group").hidden = kind.value !== code;
+      const entered = items.some((item, index) => item.type === "checkbox" ? fieldFor(fields[index][0]).checked : fieldFor(fields[index][0]).value);
+      if (kind.value !== code && entered) left.push(hc.meta.meeting_kinds[code]);
+    }
+    unsaved.textContent = left.length ? `${left.join("・")}の項目の入力は保存されません。` : "";
     // Keep every already-entered answer visible, even if the user changes the kind halfway through.
     let hidden = false;
     for (const [index, code] of [[1, "core.care_team_meeting"], [2, "core.discharge_conference"]]) {
@@ -210,7 +260,7 @@ function meetingFacts(meeting) {
     ["場所", meeting.place], ["移動時間", meetingTravelText(meeting)], ["出席する職員", meeting.staff_ids.map(staffLabel).join("、")],
     ["開催の理由", hc.meta.meeting_reasons?.[meeting.meeting_reason]],
     ["主催", meeting.organization_name || (meeting.caremanager_organization_id ? `事業所ID ${meeting.caremanager_organization_id}` : "")],
-    ["伝えたこと", meeting.conveyed_note], ["決まったこと", meeting.decided_note],
+    ["伝えたこと", meeting.conveyed_note], ["決まったこと", meeting.decided_note], ...meetingModuleFacts(meeting),
     ["ケアプラン受取日", date(meeting.careplan_received_on)],
     ["退院予定日", date(meeting.discharge_planned_on)], ["初回訪問の希望日", date(meeting.first_visit_pref_date)],
     ["退院時の処方", meeting.discharge_rx_note], ["薬の管理の申し送り", meeting.medication_handover],
@@ -241,6 +291,7 @@ function meetingEntry(patient, meeting, refresh) {
   if (meeting.attendance) title.append(chip(hc.meta.meeting_attendance?.[meeting.attendance] || "出欠を確認"));
   const facts = kv(meetingFacts(meeting));
   if (facts.firstChild) entry.append(facts);
+  if (meeting.module_part_unavailable) entry.append(el("p", "種類別の項目を読み込めませんでした。", "state-note"));
   const edit = adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting")));
   const actions = recordActions("会議の記録の操作", () => refresh("all"));
   actions.controls.append(edit.button);

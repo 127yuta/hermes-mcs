@@ -5,7 +5,7 @@
 """
 import time
 
-from homecare_modules import CORE
+from homecare_modules import CORE, read_hook
 import homecare_records as records
 import homecare_visits as visits
 from homecare_store import Conflict, audit, in_values
@@ -107,6 +107,70 @@ def _with_staff(db, row):
     return {**dict(row), "staff_ids": _staff_ids(db, row["meeting_id"])}
 
 
+def _load_parts(db, form, meeting_ids):
+    """A module's records of these meetings, refused when they do not have the declared items."""
+    parts = form.load(db, meeting_ids)
+    types = {field.key: bool if field.type == "checkbox" else str for field in form.fields}
+    if (not isinstance(parts, dict) or not set(parts) <= set(meeting_ids)
+            or any(not isinstance(part, dict) or {key: type(value) for key, value in part.items()} != types
+                   for part in parts.values())):
+        raise ValueError("malformed meeting form record")
+    return parts
+
+
+def with_module_parts(db, registry, rows):
+    """Add ``module_part`` to the meetings that have a record of their module, one read per kind however many rows.
+
+    A meeting without one gets no key. ``module_part_unavailable`` says the read failed, never that nothing is stored."""
+    by_kind = {}
+    for row in rows:
+        if row["kind"] in registry.meeting_forms:
+            by_kind.setdefault(row["kind"], {})[row["meeting_id"]] = row
+    for kind, held in by_kind.items():
+        parts = read_hook(_load_parts, db, registry.meeting_forms[kind], list(held))
+        for meeting_id, row in held.items():
+            if parts is None:
+                row["module_part_unavailable"] = True
+            elif meeting_id in parts:
+                row["module_part"] = parts[meeting_id]
+    return rows
+
+
+def _module_row(db, registry, kind, values, meeting_id=None):
+    """The checked items for the kind's module, or None when the request does not touch them.
+
+    ``meeting_id`` names the meeting whose stored items keep the values the request leaves out. A refused item is
+    named ``<kind>.<key>``, as the form names its input."""
+    if "module_values" not in values:
+        return None
+    given, form = values["module_values"], registry.meeting_forms.get(kind)
+    if form is None or not isinstance(given, dict) or not set(given) <= {field.key for field in form.fields}:
+        raise records.InvalidFields(["module_values"])
+    held = _load_parts(db, form, [meeting_id]).get(meeting_id, {}) if meeting_id else {}
+    row, bad = {}, []
+    checks = {"date": records.calendar_date, "time": records.clock_time}
+    for field in form.fields:
+        empty = False if field.type == "checkbox" else ""
+        value = row[field.key] = given.get(field.key, held.get(field.key, empty))
+        if type(value) is not type(empty):
+            bad.append(field.key)
+        elif field.type == "checkbox":
+            continue
+        elif not value.strip():
+            if field.required or value and field.type not in ("text", "textarea"):
+                bad.append(field.key)
+        elif (field.type == "select" and value not in field.options
+              or field.limit is not None and len(value) > field.limit
+              or field.type in checks and not checks[field.type](value)):
+            bad.append(field.key)
+    if not bad:
+        try:
+            return form.clean(db, row)
+        except records.InvalidFields as refused:
+            bad = refused.fields
+    raise records.InvalidFields([f"{kind}.{key}" for key in bad])
+
+
 def create_tx(db, registry, patient_id, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("meeting write outside transaction")
@@ -114,6 +178,7 @@ def create_tx(db, registry, patient_id, values, *, actor):
     if not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone():
         raise ValueError("not_found")
     row = _clean(db, registry, values)
+    module_row = _module_row(db, registry, row["kind"], values)
     staff_ids = _attendees(db, values.get("staff_ids", []))
     now = time.time()
     db.execute(f"INSERT INTO patient_meetings(patient_id,{','.join(FIELDS)},created_at,updated_at) "
@@ -124,7 +189,15 @@ def create_tx(db, registry, patient_id, values, *, actor):
         db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (meeting_id, staff_id))
     audit(db, actor, "meeting.create", meeting_id, None,
           {"kind": row["kind"], "meeting_date": row["meeting_date"]})
-    return _with_staff(db, db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone())
+    return _saved(db, registry, meeting_id, row["kind"], module_row, actor)
+
+
+def _saved(db, registry, meeting_id, kind, module_row, actor):
+    """Store the module's items in the same transaction as the meeting, then read both back."""
+    if module_row is not None:
+        registry.meeting_forms[kind].save_tx(db, meeting_id, module_row, actor=actor)
+    row = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
+    return with_module_parts(db, registry, [_with_staff(db, row)])[0]
 
 
 def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
@@ -137,6 +210,11 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
         staff_ids = _attendees(db, values["staff_ids"], _staff_ids(db, meeting_id))
     merged = {field: values.get(field, before[field]) for field in FIELDS}
     row = _clean(db, registry, merged)
+    form = registry.known_meeting_forms.get(before["kind"])
+    # The record belongs to the kind it was entered for: neither drop it nor leave it where no screen shows it.
+    if form and row["kind"] != before["kind"] and _load_parts(db, form, [meeting_id]):
+        raise records.InvalidFields(["kind"])
+    module_row = _module_row(db, registry, row["kind"], values, meeting_id)
     db.execute(f"UPDATE patient_meetings SET {','.join(key + '=?' for key in FIELDS)},"
                "version=version+1,updated_at=? WHERE meeting_id=?",
                (*(row[key] for key in FIELDS), time.time(), meeting_id))
@@ -145,7 +223,7 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
         for staff_id in staff_ids:
             db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (meeting_id, staff_id))
     audit(db, actor, "meeting.update", meeting_id, dict(before), None)
-    return _with_staff(db, db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone())
+    return _saved(db, registry, meeting_id, row["kind"], module_row, actor)
 
 
 def of_patient(db, patient_id):
@@ -188,9 +266,9 @@ def _open_hospital(db, patient_id):
     return dict(row) if row else None
 
 
-def meeting_list(db, patient_id):
+def meeting_list(db, registry, patient_id):
     """Bind the actions offered on the meeting list to the records the operator actually saw."""
-    items = of_patient(db, patient_id)
+    items = with_module_parts(db, registry, of_patient(db, patient_id))
     dates = {row["first_visit_pref_date"] for row in items if row["first_visit_pref_date"]}
     return {"items": items, "hospital": _open_hospital(db, patient_id) if items else None,
             "day_visits": visits.for_dates(db, patient_id, sorted(dates))}
@@ -240,7 +318,7 @@ def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_versio
     return {"visit": created}
 
 
-def render_answer_html(db, meeting_id):
+def render_answer_html(db, meeting_id, *, registry=CORE):
     """照会への回答の書類（#797）: 会議の記録だけから作る。推論は使わない。読取りだけで何も書かない。"""
     import html
     meeting = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
@@ -267,17 +345,18 @@ def render_answer_html(db, meeting_id):
 
     body = "".join(f'<tr><th scope="row">{html.escape(label)}</th><td>{cell(value)}</td></tr>'
                    for label, value in fields)
-    title = CORE.meeting_kinds.get(meeting["kind"], "会議") + " 照会回答書"
-    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+    title = registry.meeting_kinds.get(meeting["kind"], "会議") + " 照会回答書"
+    heading = html.escape(title)
+    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{heading}</title>
 <style>body{{font-family:sans-serif;margin:1em auto;max-width:54em;padding:0 1em;line-height:1.6}}h1{{font-size:1.35em}}
 table{{border-collapse:collapse;width:100%;table-layout:fixed}}th{{width:30%;background:#f3f7f8}}
 td,th{{border:1px solid #789;padding:.6em;text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}}
 .missing{{color:#654400}}tr{{break-inside:avoid}}@media print{{body{{padding:0;margin:0}}}}</style>
-</head><body><h1>{title}</h1><table>{body}</table></body></html>"""
+</head><body><h1>{heading}</h1><table>{body}</table></body></html>"""
     return {"html": doc, "confirmed": True, "watermark": "", "title": title, "fields": fields}
 
 
-def issue_answer_document(db, meeting_id, *, actor, expected_version=None):
+def issue_answer_document(db, meeting_id, *, actor, expected_version=None, registry=CORE):
     """回答の書類を出し、その出力を記録する。記録が書けないときは書類を返さない。"""
     import homecare_outputs as outputs
     from homecare_store import transaction
@@ -288,7 +367,7 @@ def issue_answer_document(db, meeting_id, *, actor, expected_version=None):
         if meeting is None:
             raise ValueError("not_found")
         records.require_same_version(meeting, expected_version, optional=True)
-        rendered = render_answer_html(db, meeting_id)
+        rendered = render_answer_html(db, meeting_id, registry=registry)
         outputs.record_output(db, actor, "meeting-answer-document",
                               {"meeting_id": meeting_id, "patient_id": meeting["patient_id"]}, "print", "document", 1)
         audit(db, actor, "meeting.answer_document", meeting_id, None, {"patient_id": meeting["patient_id"]})
