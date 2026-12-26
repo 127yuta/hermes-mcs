@@ -169,6 +169,8 @@ function suggestionRow(item, reasons, current, reload, decided) {
       review: {title: "候補を採用して記録に反映しますか", fields: stay ? fields.slice(0, -1) : fields, controls,
         description: source ? compare : "採用すると台帳に反映されます。",
         ...(decision && {collect: decision.collect}), accept: "採用して記録に反映"},
+      // An edited post stays edited: reading the screen again does not make this candidate adoptable.
+      staleNotice: stay && "候補を作った後に投稿か記録が変わったため、保存していません。画面を読み直しても採用できないときは、患者や施設の画面から記録してください。",
       onResult: data => decided(row, item, data, `採用して記録に反映しました。${stay?.op === "absence.end" ? AFTER_RETURN : ""}`)};
   });
   reject.onclick = () => {
@@ -213,7 +215,7 @@ async function showSuggestions(report = null) {
     period.value = "14";
     make.submit({op: "visit-suggestions.generate", body: days => scopeParams({upto_day: siteToday(), post_days: days}),
       review: {title: "投稿から候補を作りますか", fields: [["患者の範囲", $("hc-scope").selectedOptions[0]?.textContent || "全体"],
-        ["訪問の実施・中止", `${longDay(shiftDay(siteToday(), -1))}までの予定と、当日・翌日の親投稿`]],
+        ["訪問", `${longDay(shiftDay(siteToday(), -1))}までの予定と、当日・翌日の親投稿`]],
         controls: [reviewField("入院・退院・退去を探す投稿の期間", period)], collect: () => Number(period.value),
         description: "施設の共有部屋は対象外です。入院・退院・退去は返信も確認し、自事業所の投稿を除きます。台帳やMCSの既読状態は変わりません。",
         accept: "確認待ちの候補を作る"},
