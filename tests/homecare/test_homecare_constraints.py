@@ -1,15 +1,22 @@
 """予定の制約: 空き・会議・担当変更・単日提案・緊急候補・候補日・経路の理由と時刻を、完全合成の一時台帳で固定する。"""
 from datetime import datetime
+from pathlib import Path
+import re
 from unittest.mock import patch
 
+import pytest
+
 import homecare_absences as absences
+import homecare_constraints as constraints
 import homecare_meetings
+import homecare_modules
 import homecare_proposals as proposals
 import homecare_records as records
 import homecare_schedule as schedule
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
+import pharmacy_module
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
 from test_homecare_visit_map import DAY, EAST, VisitMapCase
@@ -295,3 +302,135 @@ class PlacementRecordTest(VisitMapCase):
              "urgent_absent": {"stops": [],
                                "left": [["合成 absent", "absent"], ["合成 wish_day", "window"]],
                                "can_apply": False}})
+
+
+# --- the evaluator itself: no ledger, map or module ---------------------------------------------------------------
+
+MONDAY = 0
+VIEW = Path(__file__).resolve().parents[2] / "mcs" / "views" / "local_chat" / "visit_route.js"
+
+
+def placement(**facts):
+    return constraints.Placement(**{"weekday": MONDAY, "patient_status": "active", "absent": False,
+                                    "needed": ("a.nurse", "a.assistant"), "qualified": ("a.nurse",),
+                                    "workdays": (0, 1), **facts})
+
+
+@pytest.mark.parametrize("facts,code,severity,route", [
+    ({}, None, None, None),
+    ({"qualified": ("a.assistant", "b.other")}, None, None, None),
+    ({"needed": (), "qualified": ()}, None, None, None),
+    ({"qualified": ("b.other",)}, "staff_unqualified", "required", "unqualified"),
+    ({"qualified": ()}, "staff_unqualified", "required", "unqualified"),
+    ({"known_kind": False}, "unknown_kind", "unknown", "unqualified"),
+    ({"patient_status": "suspended"}, "patient_inactive", "required", "inactive"),
+    ({"place_active": False}, "place_inactive", "required", "inactive"),
+    ({"absent": True}, "patient_absent", "required", "absent"),
+    ({"workdays": (1, 2)}, "staff_unavailable", "required", "outside_work"),
+    ({"workdays": ()}, "staff_unavailable", "required", "outside_work"),
+    ({"workdays": None}, None, None, None),
+    ({"no_place": "stale"}, "no_location", "unknown", "stale"),
+    ({"already_planned": True}, "already_planned", "required", None),
+    # A wish is reported as a wish and is never a reason to leave a visit out of a route.
+    ({"wish": constraints.Wish((1, 3))}, "preference_day", "wish", None),
+    ({"wish": constraints.Wish((0,))}, None, None, None),
+    ({"started": True}, "started", "required", "started"),
+    ({"round_undecided": True}, "round_time", "unknown", "round_time"),
+    ({"round_mismatch": True}, "invalid_round", "required", "invalid_round"),
+])
+def test_one_fact_gives_one_code(facts, code, severity, route):
+    findings = constraints.evaluate(placement(**facts))
+    assert [(row.code, row.severity) for row in findings] == ([(code, severity)] if code else [])
+    assert constraints.route_reason(findings) == route
+
+
+def test_every_finding_is_listed_in_one_order_with_its_evidence():
+    findings = constraints.evaluate(placement(
+        patient_status="ended", absent=True, already_planned=True, no_place="missing", workdays=(4, 2), qualified=(),
+        wish=constraints.Wish({3, 1})))
+    assert [(row.code, row.evidence) for row in findings] == [
+        ("patient_inactive", "ended"), ("patient_absent", None), ("already_planned", None), ("no_location", "missing"),
+        ("preference_day", (1, 3)), ("staff_unavailable", (2, 4)), ("staff_unqualified", ("a.assistant", "a.nurse"))]
+    assert constraints.route_reason(findings) == "absent"
+
+
+@pytest.mark.parametrize("members,weekday,expected", [
+    ([(constraints.Wish(), 1800)], MONDAY, (0, 86400)),
+    ([(constraints.Wish((), 36000, 39600), 1800)], MONDAY, (36000, 37800)),
+    ([(constraints.Wish((1,)), 1800)], MONDAY, (0, -1)),
+    ([(constraints.Wish((1,)), 1800)], None, (0, 86400)),
+    # The second person is seen 20 minutes after the first.
+    ([(constraints.Wish((), None, 54000), 1200), (constraints.Wish((), 50400), 1200)], MONDAY, (49200, 52800)),
+])
+def test_wishes_narrow_the_start_of_a_shared_stop(members, weekday, expected):
+    assert constraints.start_range(members, weekday) == expected
+
+
+@pytest.mark.parametrize("lower,upper,seconds,expected", [
+    (0, 86400, 3600, (0, 32400)), (32401, 86400, 3600, (1, 46800)), (0, 86400, 3601, (1, 46800)),
+    (46801, 86400, 39599, (1, 46801)), (46801, 86400, 39600, None), (0, 32399, 60, None), (0, -1, 60, None)])
+def test_a_start_fits_a_half_open_window_up_to_midnight(lower, upper, seconds, expected):
+    assert constraints.first_start([(32400, 36000), (46800, 86400)], lower, upper, seconds) == expected
+
+
+def test_the_route_screen_explains_every_code_the_evaluator_publishes():
+    table = VIEW.read_text(encoding="utf-8").split("const ROUTE_REASON = {", 1)[1].split("\n};", 1)[0]
+    shown = set(re.findall(r"^  (\w+): \[", table, re.MULTILINE))
+    assert {reason.route for reason in constraints.REASONS.values() if reason.route} <= shown
+
+
+# --- synthetic occupation modules beside pharmacy, alone, together and disabled -------------------------------------
+
+NURSING = homecare_modules.Module(
+    "nursing", "合成看護", qualifications={"nursing.nurse": "合成看護職", "nursing.assistant": "合成准看護職"},
+    visit_kinds={"nursing.treatment": "合成の処置枠"},
+    done_requires={"nursing.treatment": ("nursing.nurse", "nursing.assistant")})
+REHAB = homecare_modules.Module(
+    "rehab", "合成リハビリ", qualifications={"rehab.therapist": "合成療法士"},
+    visit_kinds={"rehab.session": "合成のリハビリ"}, done_requires={"rehab.session": ("rehab.therapist",)})
+
+
+class ModuleReasonTest(VisitMapCase):
+    """The same facts give the same codes whichever occupation modules are enabled beside the visit's own."""
+
+    def setUp(self):
+        super().setUp()
+        self.registry = homecare_modules.Registry([pharmacy_module.MODULE, NURSING, REHAB])
+        self.worker = {}
+        for code in ("nursing.assistant", "rehab.therapist"):
+            self.worker[code] = records.create(self.db, "staff", {"name": "合成 " + code, "qualifications": [code]},
+                                               actor=self.actor, registry=self.registry)["staff_id"]
+        self.placed, self.gone = self.person("合成 訪問先", EAST), self.person("合成 不在", EAST)
+        away(self, self.gone)
+
+    def proposed(self, modules, kind, code, minutes):
+        plan = proposals.propose(self.db, homecare_modules.Registry(modules), DAY, [self.placed, self.gone],
+                                 self.worker[code], kind, minutes=minutes)
+        return ([[row["start_time"], row["end_time"]] for row in plan["items"]],
+                [[reason["code"] for reason in row["reasons"]] for row in plan["unplaceable"]])
+
+    def test_a_proposal_does_not_depend_on_the_other_modules(self):
+        for modules in ([NURSING], [NURSING, REHAB], [pharmacy_module.MODULE, NURSING, REHAB]):
+            self.assertEqual(self.proposed(modules, "nursing.treatment", "nursing.assistant", 30),
+                             ([["09:00", "09:30"]], [["patient_absent"]]))
+            self.assertEqual(self.proposed(modules, "nursing.treatment", "rehab.therapist", 30),
+                             ([], [["staff_unqualified"], ["patient_absent", "staff_unqualified"]]))
+        for modules in ([REHAB], [REHAB, NURSING]):
+            self.assertEqual(self.proposed(modules, "rehab.session", "rehab.therapist", 40),
+                             ([["09:00", "09:40"]], [["patient_absent"]]))
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.proposed([REHAB], "nursing.treatment", "nursing.assistant", 30)
+
+    def test_a_route_gives_the_same_reasons_and_names_a_disabled_kind(self):
+        staff = self.worker["nursing.assistant"]
+        for pid in (self.placed, self.gone):
+            visits.create(self.db, self.registry, {"visit_date": DAY, "kind": "nursing.treatment", "patient_id": pid,
+                                                   "staff_id": staff, "planned_minutes": 30}, actor=self.actor)
+
+        def planned(*modules):
+            self.registry = homecare_modules.Registry(modules)
+            return _route(self, self.call("route.plan", staff=staff, options={}))
+        enabled = {"stops": [["合成 訪問先", "09:05", "09:35", False]], "left": [["合成 不在", "absent"]]}
+        for modules in ([NURSING], [NURSING, REHAB], [pharmacy_module.MODULE, NURSING, REHAB]):
+            self.assertEqual(planned(*modules), enabled)
+        self.assertEqual(planned(REHAB), {"stops": [], "left": [["合成 不在", "absent"], ["合成 訪問先", "unqualified"]]})

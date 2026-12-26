@@ -8,6 +8,7 @@ import hashlib
 import json
 
 import homecare_availability as availability
+import homecare_constraints as constraints
 import homecare_locations as locations
 import homecare_preferences as preferences
 import homecare_records as records
@@ -25,70 +26,45 @@ def estimated_minutes(distance_km):
     """The straight-line fallback always stays visibly distinct from road travel."""
     return max(MIN_TRAVEL_MINUTES, round(distance_km / SPEED_KMH * 60))
 
-REASONS = {
-    "patient_absent": "入院などで不在です",
-    "patient_inactive": "患者が利用中ではありません",
-    "preference_day": "患者の希望の曜日ではありません",
-    "no_location": "位置がまだありません",
-    "time_insufficient": "時間が足りません",
-    "already_planned": "その日に予定がもうあります",
-    "staff_unavailable": "職員の稼働の日ではありません",
-    "staff_unqualified": "職員に必要な資格がありません",
-}
+REASONS = constraints.LABELS
 
 
 def _assess(db, registry, patient_id, day, staff_id, kind, point):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
     Keep the point checked for eligibility so the proposal never re-reads unchecked coordinates."""
-    out = []
     patient = db.execute("SELECT status FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
         return ["patient_inactive"]
-    if patient["status"] != "active":
-        out.append("patient_inactive")
-    if db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
-                  "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, day, day)).fetchone():
-        out.append("patient_absent")
+    absent = db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
+                        "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, day, day)).fetchone() is not None
     # A care visit takes the day from any other care visit; an errand only from the same errand.
     held = db.execute("SELECT kind FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done')",
                       (patient_id, day))
-    if any(row["kind"] == kind or not (visits.is_errand(row["kind"]) or visits.is_errand(kind)) for row in held):
-        out.append("already_planned")
-    if point is None:
-        out.append("no_location")
-    pref = preferences.of_patient(db, patient_id)
-    weekday = datetime.date.fromisoformat(day).weekday()
-    if pref["preferred_weekdays"]:
-        days = {int(d) for d in pref["preferred_weekdays"].split(",") if d != ""}
-        if days and weekday not in days:
-            out.append("preference_day")
-    availability_row = availability.of_staff(db, staff_id)
-    workdays = {int(d) for d in availability_row["weekdays"].split(",") if d != ""}
-    if workdays and weekday not in workdays:
-        out.append("staff_unavailable")
-    needed = registry.done_requires.get(kind)
-    if needed and not set(needed) & set(records.qualifications(db, staff_id)):
-        out.append("staff_unqualified")
-    return out
+    planned = any(row["kind"] == kind or not (visits.is_errand(row["kind"]) or visits.is_errand(kind)) for row in held)
+    findings = constraints.evaluate(constraints.Placement(
+        weekday=datetime.date.fromisoformat(day).weekday(), patient_status=patient["status"], absent=absent,
+        already_planned=planned, no_place="missing" if point is None else None,
+        wish=schedule.wish(preferences.of_patient(db, patient_id)),
+        # Unlike the day route, a staff member without any registered weekday is not refused here.
+        workdays=schedule.weekday_set(availability.of_staff(db, staff_id)["weekdays"]) or None,
+        needed=registry.done_requires.get(kind, ()), qualified=records.qualifications(db, staff_id)))
+    # One proposal is for one day, so a wish for other weekdays leaves the patient out as well.
+    return [finding.code for finding in findings]
 
 
 def _windows(db, registry, day, staff_id, kind, minutes):
-    """Use the same work hours, visits, meetings and staff events as the open-slot search."""
+    """Use the same work hours, visits, meetings and staff events as the open-slot search. In seconds."""
     slots = schedule.free_slots(db, registry, day, minutes, kind=kind, staff_ids=[staff_id])
-    return [(records.clock_minutes(window["start"]), records.clock_minutes(window["end"]))
+    return [(records.clock_minutes(window["start"]) * 60, records.clock_minutes(window["end"]) * 60)
             for window in slots["staff"].get(staff_id, ())]
 
 
 def _start_in_windows(windows, earliest, pref, minutes):
-    if pref["preferred_start"]:
-        earliest = max(earliest, records.clock_minutes(pref["preferred_start"]))
-    latest = records.clock_minutes(pref["preferred_end"]) if pref["preferred_end"] else 24 * 60
-    for start, end in windows:
-        candidate = max(earliest, start)
-        if candidate + minutes <= min(end, latest):
-            return candidate
-    return None
+    """The first start in minutes, on a day that _assess has already settled."""
+    lower, upper = constraints.start_range([(schedule.wish(pref), minutes * 60)])
+    fit = constraints.first_start(windows, max(earliest * 60, lower), upper, minutes * 60)
+    return None if fit is None else fit[1] // 60
 
 
 def _review_inputs(db, patient_ids, staff_id, day):
