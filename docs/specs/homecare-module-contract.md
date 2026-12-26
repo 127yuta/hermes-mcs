@@ -79,7 +79,7 @@
 | `fieldsets` | 項目の組の名前（40字まで）と列名の並び。先頭の組が既定になる |
 | `clean_scope(scope)` | 範囲を検査して返す。必ず `date` を含め、誤りは `InvalidFields` で拒む。返した値は出力の記録に残るので、氏名を入れず id と日付だけにする |
 | `rows(db, registry, scope, *, actor, allowed)` | 1行ごとに「項目の組の名前 → 値の並び」を返す。`allowed` は起動の範囲で、範囲外の患者の行を返さない |
-| `expects_visits` | 真なら、画面に出ていた訪問の版（`expected_visits`）を `rows` で照合する。訪問予定の画面は、真の帳票にだけこの版を送る。偽の帳票に送ると拒む |
+| `expects_visits` | 真なら、画面に出ていた訪問の版（`expected_visits`）を `rows` で照合する。訪問予定の画面は真の帳票にだけこの版を送る。偽の帳票に送ると拒む |
 
 - 訪問予定の画面は、選んだ日・担当・患者の範囲を `date`・`staff_id`・`patient_scope` で送る。この範囲を使う帳票は `clean_scope` に `homecare_outputs.day_scope`、患者の絞り込みに `homecare_outputs.scoped_patients` を使う。
 - 操作者の検査、CSV の数式対策と文字コード、出力の記録と連鎖は `homecare_outputs.output` の共通の処理が行う。モジュールは行だけを作る。
