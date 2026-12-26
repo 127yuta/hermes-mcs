@@ -215,6 +215,29 @@ test("the four revised operations have links in both directions, including the o
   assert.ok([...files.values()].some(text => typeof text === "string" && text.includes("前の版から利用者向けの手順に変更はありません")));
 });
 
+test("archive volumes switch at a validated tag and retain the Git checks in the following editions", () => {
+  const source = text => {
+    const oid = createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest("hex");
+    return {oid, lines: [text], documents: {[oid]: [0]}};
+  };
+  const early = source("# Initial\n\n## 初期版\n\n旧手順");
+  const later = source("# Revised\n\n## 次の版\n\n新手順");
+  const catalog = [early, later, later].map(({oid}, index) => ({
+    id: index + 1, tag: "v2.0." + index, published: "2026-12-25T12:00:00Z", commit: "f".repeat(40),
+    documents: {"docs/guides/USER_GUIDE.md": oid},
+  }));
+  catalog[1].startsVolume = true;
+  const names = [];
+  const books = readEditions(catalog, early, file => { names.push(file); return later; });
+  assert.deepEqual(names, ["passages-v2.0.1.json"]);
+  assert.deepEqual(books.map(book => book.sections.at(-1).title), ["初期版", "次の版", "次の版"]);
+  assert.throws(() => readEditions(catalog, early, () => ({...later, lines: ["changed"]})), /Git blob/);
+  for (const invalid of [{startsVolume: "yes"}, {tag: "../untrusted"}]) {
+    assert.throws(() => readEditions([catalog[0], {...catalog[1], ...invalid}], early,
+      () => assert.fail("invalid file name was read")), /Invalid archived/);
+  }
+});
+
 test("archive sources are immutable data and an edition cannot run markup or use another edition's links", () => {
   const words = "# 昔の操作\n\n## 確認\n\n[同じ章](#確認) と [資料](https://example.invalid/only-there) ![例](https://example.invalid/art.png)";
   const id = createHash("sha1").update(`blob ${Buffer.byteLength(words)}\0`).update(words).digest("hex");

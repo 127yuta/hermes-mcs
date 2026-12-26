@@ -5,12 +5,15 @@
   "upgrade": "導入済みのMacでは、これまでどおり更新手順を使ってください。",
   "details": [
     "点検だけを頼む場合や、導入を再開する場合は、新規取得の案内を出しません。依頼文をコピーしても、ソフトの取得や導入は始まりません。",
-    "リリース前にマニュアルの生成を検査します。初回配備で送信直前の状態確認に失敗したときは、未送信を確認して同じ計画を再開できます。送信結果が不明な場合は再送しません。"
+    "リリース前にマニュアルの生成を検査します。初回配備で送信直前の状態確認に失敗したときは、未送信を確認して同じ計画を再開できます。送信結果が不明な場合は再送しません。",
+    "狭い画面でも導入コマンドの末尾まで読めるように、表示を折り返します。コピーしたコマンドに改行は入りません。過去のマニュアルは、本文がファイルの上限を超えると版の区切りで分けて保存します。"
   ],
   "refs": [
     "README.md",
     "docs/guides/manual/install.md",
     "scripts/development/manual_site/intake.cjs",
-    "docs/development/RELEASE_SITES.md"
+    "docs/development/RELEASE_SITES.md",
+    "scripts/development/manual_site/freeze.py",
+    "scripts/development/manual_site/styles.css"
   ]
 }

@@ -15,6 +15,7 @@ ART = HERE / "artwork"
 PLATES = HERE / "artwork.json"
 OID = re.compile(r"[0-9a-f]{40}")
 BOOK = "docs/guides/manual/"
+MAX_VOLUME = 1 << 20  # Per-file budget in mcs/ops/release_owner_source.py.
 
 
 def git(*args):
@@ -180,20 +181,42 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def passages(editions):
-    """Keep shared lines once. A document must reconstruct the exact original UTF-8 Git blob."""
-    lines, documents = {}, {}
-    for item in editions:
-        for oid in item["documents"].values():
-            if oid in documents:
-                continue
-            blob = git("cat-file", "blob", oid)
-            if (not 0 < len(blob) <= 1024 * 1024
-                    or sha1(f"blob {len(blob)}\0".encode() + blob, usedforsecurity=False).hexdigest() != oid):
-                raise ValueError("Unexpected document")
-            documents[oid] = [lines.setdefault(line, len(lines)) for line in blob.decode().split("\n")]
+def _document(oid):
+    blob = git("cat-file", "blob", oid)
+    if (not 0 < len(blob) <= MAX_VOLUME
+            or sha1(f"blob {len(blob)}\0".encode() + blob, usedforsecurity=False).hexdigest() != oid):
+        raise ValueError("Unexpected document")
+    return blob.decode().split("\n")
+
+
+def _volume(contents):
+    """Deduplicate lines within one self-contained volume, preserving exact UTF-8 Git blobs."""
+    lines = {}
+    documents = {oid: [lines.setdefault(line, len(lines)) for line in rows] for oid, rows in contents.items()}
     return ('{"documents":{\n' + ",\n".join(encode(k) + ":" + encode(v) for k, v in documents.items())
             + '\n},"lines":[\n' + ",\n".join(map(encode, lines)) + "\n]}\n").encode()
+
+
+def passage_files(editions):
+    """Start a new file at an edition boundary. Appending a release never moves an older one."""
+    files, current = {}, {}
+    path = TEXT
+    for edition in editions:
+        chapters = {}
+        for oid in edition["documents"].values():
+            chapters[oid] = current.get(oid) or _document(oid)
+        contents = current | chapters
+        encoded = _volume(contents)
+        if len(encoded) > MAX_VOLUME:
+            encoded = _volume(chapters)
+            if len(encoded) > MAX_VOLUME:
+                raise ValueError(f"Archived edition exceeds the volume limit: {edition['tag']}")
+            edition["startsVolume"] = True
+            path = TEXT.with_name(f"passages-{edition['tag']}.json")
+            contents = chapters
+        files[path] = encoded
+        current = contents
+    return files
 
 
 def records(values):
@@ -214,19 +237,21 @@ def main():
         refs[name] = oid
     artwork = json.loads(PLATES.read_bytes())
     entries = catalog(json.loads(args.releases.read_bytes()), refs, image_sources(artwork))
+    texts = passage_files(entries)
     if INDEX.exists():
         old = json.loads(INDEX.read_bytes())
         if entries[:len(old)] != old:
             raise ValueError("An archived edition changed")
     include_screens(entries, artwork)
-    outputs = {INDEX: records(entries), TEXT: passages(entries), PLATES: records(artwork)}
+    outputs = {INDEX: records(entries), **texts, PLATES: records(artwork)}
     check_images(artwork, args.write)
     for path, data in outputs.items():
         if args.write and (not path.exists() or path.read_bytes() != data):
             path.write_bytes(data)
         if path.read_bytes() != data:
             raise ValueError("Archived guides are out of date")
-    print(f"{len(entries)} editions, {len(json.loads(outputs[TEXT])['documents'])} distinct documents")
+    documents = {oid for item in entries for oid in item["documents"].values()}
+    print(f"{len(entries)} editions, {len(documents)} distinct documents, {len(texts)} volumes")
 
 
 if __name__ == "__main__":

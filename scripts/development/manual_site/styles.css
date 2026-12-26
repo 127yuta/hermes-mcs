@@ -156,7 +156,7 @@ article h1 { font-size: clamp(1.75rem, 2.5vw, 2.23rem); letter-spacing: .01em; l
 .prose strong { color: var(--ink); }
 code { font: .91em/1.6 ui-monospace, Menlo, Consolas, monospace; }
 :not(pre) > code { background: var(--paper); padding: 2px 5px; border-radius: 3px; }
-pre { overflow: auto; background: #102f3c; color: #f5fafa; padding: 14px 18px; border-radius: 7px; line-height: 1.55; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; background: #102f3c; color: #f5fafa; padding: 14px 18px; border-radius: 7px; line-height: 1.55; }
 .table-scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; min-width: 26em; font-size: .92em; }
 th, td { padding: .75em 1em; text-align: start; border: 1px solid var(--line); vertical-align: top; }
@@ -596,7 +596,7 @@ dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   .grid, .cover-inner { display: block; }
   .parts { grid-template-columns: 1fr 1fr; }
   .prose, .lead { font-size: 10.5pt; }
-  pre { white-space: pre-wrap; color: black; background: white; }
+  pre { color: black; background: white; }
   .prose h2, .prose h3 { break-after: avoid; margin: 1em 0 .3em; padding-top: .65em; }
   figure, tr, .parts section { break-inside: avoid; }
   img { max-height: 65vh; object-fit: contain; }

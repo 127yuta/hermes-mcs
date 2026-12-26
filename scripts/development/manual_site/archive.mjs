@@ -148,12 +148,16 @@ export function readGuide(paths, images) {
   });
 }
 
-export function readEditions(catalog, texts) {
+export function readEditions(catalog, texts, readVolume = load) {
   const ids = new Set(), tags = new Set();
-  return catalog.map(({tag, commit, published, id, documents}) => {
+  return catalog.map(({tag, commit, published, id, documents, startsVolume}) => {
     if (!publication.test(tag) || !/^[a-f0-9]{40}$/.test(commit) || !Number.isSafeInteger(id) || id < 1
         || tags.has(tag) || ids.has(id) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(published)) {
       throw new Error("Invalid archived release");
+    }
+    if (startsVolume !== undefined) {
+      if (startsVolume !== true || !tags.size) throw new Error("Invalid archived volume");
+      texts = readVolume(`passages-${tag}.json`);
     }
     tags.add(tag);
     ids.add(id);

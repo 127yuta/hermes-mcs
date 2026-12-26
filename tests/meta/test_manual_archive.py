@@ -81,6 +81,40 @@ class ManualArchiveTest(unittest.TestCase):
             self.generate(write=False)
         self.assertEqual(self.text.read_text(), "changed")
 
+    def test_full_volume_closes_at_a_version_boundary_and_stays_byte_identical(self):
+        # Each of our two different documents fits separately, but they cannot share a volume.
+        original = self.log.read_bytes()
+        self.log.write_text("## [1.0.1] — fixture\n## [1.0.0] — fixture\n")
+        with patch.object(self, "records", self.records[:1]):
+            self.generate()
+        first = self.text.read_bytes()
+        self.log.write_bytes(original)
+        with patch.object(freeze, "MAX_VOLUME", len(first)):
+            self.generate()
+            self.generate(write=False)
+            self.assertEqual(self.text.read_bytes(), first)
+            old, one, two = json.loads(self.index.read_bytes())
+            self.assertNotIn("startsVolume", old)
+            self.assertIs(one["startsVolume"], True)
+            self.assertNotIn("startsVolume", two)
+            second = self.root / "passages-v1.0.1.json"
+            self.assertEqual(list(self.root.glob("passages-*.json")), [second])
+            for file, book in ((self.text, old), (second, one)):
+                self.assertLessEqual(file.stat().st_size, len(first))
+                self.assertEqual(list(json.loads(file.read_bytes())["documents"]), list(book["documents"].values()))
+            second.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "out of date"):
+                self.generate(write=False)
+            self.generate()
+            self.assertEqual(self.text.read_bytes(), first)
+            self.generate(write=False)
+
+    def test_one_oversized_edition_stops_before_writing(self):
+        with patch.object(freeze, "MAX_VOLUME", 30), self.assertRaisesRegex(ValueError, "volume limit"):
+            self.generate()
+        self.assertFalse(self.index.exists())
+        self.assertFalse(self.text.exists())
+
     def test_unpublished_ambiguous_and_moved_editions_stop_before_writing(self):
         for releases in (self.records[:-1], self.records + [self.records[0]],
                          [dict(self.records[0], draft=True), *self.records[1:]]):
