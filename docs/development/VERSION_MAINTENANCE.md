@@ -53,7 +53,7 @@ python3 scripts/development/ci_usage.py --load <保存先.json> --json          
 ### 0. 始める前
 
 - 整備は**機能を足さない**。利用者に見える挙動を変えない。挙動が変わる直しが見つかったら、整備から外して別の issue にする。
-- 整備は `group/prep-<版>` の1グループにし、1週間以内に main へ入れる。領域ごとに PR を分け、同じファイルを並行で触らない。
+- 整備は `group/prep-<版>` の1グループにし、機能の実装より先に `release/<版>` へ合流させる（手順は [GITHUB_WORKFLOW.md](GITHUB_WORKFLOW.md)「実装グループ」）。領域ごとに commit を分け、同じファイルを並行で触らない。
 - 基準の数字を取り、issue に貼る。
 
 ### 1. 挙動を固定する
@@ -64,7 +64,7 @@ python3 scripts/development/ci_usage.py --load <保存先.json> --json          
 ### 2. 準備のリファクタリング
 
 - 対象は、その版の実行計画（#926 の表）にある「基盤」の issue と、同じファイルを多くの issue が触る場所。
-- 挙動を変えない PR と、機能を足す PR を分ける。
+- 挙動を変えない commit と、機能を足す commit を分ける。
 - 重複した分岐と経路は、既存の共通経路へ寄せる（`AGENTS.md`「処理経路の整理」）。
 - `ledger.py`・`mcs_adapter.py`・`semantic_drain.py` を行数だけで分割しない（`AGENTS.md`）。
 - flat import と `ci/gates.py` の repo_layout・docstring_summary を守る。
@@ -80,7 +80,7 @@ python3 scripts/development/ci_usage.py --load <保存先.json> --json          
 
 ### 4. 不要なテストの削除
 
-消してよいのは次だけ。消す PR に、テストごとに理由を1行書く。
+消してよいのは次だけ。消す commit に、テストごとに理由を1行書く。
 
 - 消したコードだけを試していたテスト。
 - 同じ入力・同じ確認の完全な重複（片方を残す）。
@@ -111,10 +111,10 @@ python3 scripts/development/ci_usage.py --load <保存先.json> --json          
 
 ### 6. 終わりの確認
 
-- `ci.yml` の6つの必須 lane が通る。`python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、`make lint` が通る。
-- 利用者に見える挙動の差が無い（整備の PR の変更記録がすべて「動作は変わらない」）。
+- `python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、`make lint` が通る。`ci.yml` の6つの必須 lane は、版の実装が揃った後の一括CIで確かめる。
+- 利用者に見える挙動の差が無い（整備の変更記録がすべて「動作は変わらない」）。
 - 基準の数字を取り直し、前後を issue に書く。残した候補には理由を書く。所要時間の合計と上位20本（ファイル単位）は必ず前後で記録する（所有者の決定 2026-12-20）。所要時間は記録値なので、手順5で `ci/pytest_durations.linux.json` を取り直した後の数字で比べる。
-- この確認が済むまで、その版の機能の PR を main に入れない。
+- この確認が済むまで、その版の機能を `release/<版>` に合流させない。
 
 ## 版の実行計画への組み込み
 
