@@ -240,8 +240,15 @@ def test_scope_script_fails_closed_on_unreadable_event_data(env):
     assert result.returncode != 0
 
 
+def _write_doc_tree(root, files):
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
 def test_document_tests_come_from_text_conftests_and_imported_helpers(tmp_path):
-    files = {
+    _write_doc_tree(tmp_path, {
         "tests/meta/test_anything.py": "x = 1\n",
         "tests/meta/test_install_plain.py": "x = 1\n",
         "tests/meta/test_install_guide.py": "import chain_testkit\n",
@@ -261,16 +268,91 @@ def test_document_tests_come_from_text_conftests_and_imported_helpers(tmp_path):
         "tests/release/sub/test_deeper.py": "x = 1\n",
         "integration/test_suffix_md.py": "name = 'notes.md'\n",
         "integration/test_markdownish.py": "name = 'x.mdx'\n",
-    }
-    for name, text in files.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
+    })
     assert scope.doc_test_files(tmp_path, ("tests", "integration")) == [
         "integration/test_suffix_md.py",
         "tests/core/test_changes.py", "tests/core/test_reads_readme.py",
         "tests/core/test_via_chain.py", "tests/core/test_via_helper.py",
         "tests/meta/test_anything.py", "tests/meta/test_install_guide.py", "tests/meta/test_install_readme.py",
         "tests/release/sub/test_deeper.py", "tests/release/test_under_conftest.py"]
+
+
+@pytest.mark.parametrize("guide,loop", [("left", "right"), ("right", "left")])
+def test_document_references_reach_the_entire_import_cycle(tmp_path, guide, loop):
+    # Whichever dependency is visited first, the back edge must not cache a false verdict.
+    _write_doc_tree(tmp_path, {
+        "tests/entry.py": "import left, right\n",
+        f"tests/{guide}.py": "path = 'README.md'\n",
+        f"tests/{loop}.py": "import entry\n",
+        "tests/test_entry.py": "import entry\n",
+        "tests/test_loop.py": f"import {loop}\n",
+        "tests/test_unrelated.py": "import other\n",
+    })
+    assert scope.doc_test_files(tmp_path, ("tests",)) == ["tests/test_entry.py", "tests/test_loop.py"]
+
+
+def test_document_imports_combine_shared_stems_and_parse_original_source(tmp_path):
+    _write_doc_tree(tmp_path, {
+        "tests/手引き.py": "path = 'docs/guide'\n",
+        "tests/chain.py": "from . import 手引き as manual\n",
+        "integration/chain.py": "x = 1\n",
+        "integration/test_alias.py": "import integration.chain as book\n",
+        "tests/test_relative.py": "from . import (other, ｃｈａｉｎ as book)\n",
+        "tests/test_alias_only.py": "import other as chain\n",
+        # Normalizing this string before parsing would make it invalid Python.
+        "tests/test_literal.py": "name = '＇chain＇'  # import 手引き\n",
+    })
+    for targets in (("tests", "integration"), ("integration", "tests")):
+        assert scope.doc_test_files(tmp_path, targets) == ["integration/test_alias.py", "tests/test_relative.py"]
+
+
+def test_document_conftests_are_shared_only_within_one_call(tmp_path, monkeypatch):
+    _write_doc_tree(tmp_path, {
+        "tests/guide.py": "path = 'README.md'\n",
+        "tests/bridge.py": "import guide\n",
+        "tests/sub/conftest.py": "from .. import ｂｒｉｄｇｅ\n",
+        "tests/sub/deep/conftest.py": "x = 1\n",
+        "tests/sub/deep/test_a.py": "pass\n",
+        "tests/sub/deep/test_b.py": "pass\n",
+        "integration/test_other.py": "pass\n",
+    })
+    reads = 0
+    read_text = Path.read_text
+
+    def count_reads(path, *args, **kwargs):
+        nonlocal reads
+        if path == tmp_path / "tests/sub/conftest.py":
+            reads += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    targets = ("tests", "integration")
+    nested = ["tests/sub/deep/test_a.py", "tests/sub/deep/test_b.py"]
+    assert scope.doc_test_files(tmp_path, targets) == nested
+    assert reads == 1
+    (tmp_path / "tests/guide.py").write_text("x = 1\n")
+    assert scope.doc_test_files(tmp_path, targets) == []
+    assert reads == 2
+    (tmp_path / "conftest.py").write_text("path = 'CHANGELOG.md'\n")
+    assert scope.doc_test_files(tmp_path, targets) == ["integration/test_other.py", *nested]
+
+
+@pytest.mark.parametrize("source", [b"\xff", b"from guide import (\n", None])
+def test_document_selection_keeps_unreadable_or_unparseable_candidates(tmp_path, source):
+    _write_doc_tree(tmp_path, {
+        "tests/guide.py": "path = 'README.md'\n",
+        "tests/test_via_helper.py": "import broken\n",
+        "tests/sub/test_plain.py": "pass\n",
+        "tests/test_unrelated.py": "pass\n",
+    })
+    for name in ("broken.py", "test_broken.py", "sub/conftest.py"):
+        path = tmp_path / "tests" / name
+        if source is None:
+            path.symlink_to("missing.py")
+        else:
+            path.write_bytes(source)
+    assert scope.doc_test_files(tmp_path, ("tests",)) == [
+        "tests/sub/test_plain.py", "tests/test_broken.py", "tests/test_via_helper.py"]
 
 
 def test_docs_keep_meta_and_installation_guides_without_running_the_installer_matrix():
