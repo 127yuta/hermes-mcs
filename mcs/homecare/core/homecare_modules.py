@@ -26,6 +26,17 @@ _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _LIMIT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
+def read_hook(hook, *args):
+    """What a module's optional read hook answers, or None when it raises anything.
+
+    One occupation's failure must not take down the read the others share; the caller names the module as
+    unreadable, so None is never a hook's way to say it has nothing."""
+    try:
+        return hook(*args)
+    except Exception:  # the hook is the module's code, so no list of exception types covers it
+        return None
+
+
 @dataclass(frozen=True)
 class Role:
     """A care-team role; ``requires`` lists the qualifications that may hold it."""

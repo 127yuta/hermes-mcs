@@ -1,4 +1,5 @@
 """Ledger notices: computed on read, acknowledgement suppresses the exact key until its date or a state change."""
+import sqlite3
 import time
 
 import pytest
@@ -137,13 +138,13 @@ def test_counts_are_rule_aggregates_without_patients_and_follow_the_staff_scope(
     assert notices.counts(db, REGISTRY, TODAY, staff_id=actor) == []
 
 
-def test_a_failing_module_hook_is_named_instead_of_vanishing(db):
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, AttributeError, IndexError, OSError])
+def test_a_failing_module_hook_is_named_instead_of_vanishing(db, error):
     """#1208: a module hook that raises must surface as unavailable — never fold into zero notices."""
-    import sqlite3 as sqlite
     from types import SimpleNamespace
 
     def broken(conn, today):
-        raise sqlite.OperationalError("synthetic corruption")
+        raise error("synthetic corruption")
 
     module = SimpleNamespace(name="nursing", label="訪問看護", visit_kinds={}, notices={},
                              api=SimpleNamespace(notices=broken), importers={})

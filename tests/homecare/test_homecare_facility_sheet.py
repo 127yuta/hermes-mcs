@@ -97,12 +97,17 @@ def test_residents_outside_the_launch_are_only_counted_and_never_reach_a_module(
     assert [row["display_name"] for row in found["items"]] == ["合成 範囲内"]
 
 
-def _failing(db, patient_ids, day):
-    raise RuntimeError("synthetic")
+def _failing(error):
+    def hook(db, patient_ids, day):
+        raise error
+    return hook
 
 
 @pytest.mark.parametrize("hook", [
-    _failing,
+    _failing(RuntimeError("synthetic")),
+    _failing(AttributeError("synthetic")),
+    _failing(IndexError("synthetic")),
+    _failing(OSError("synthetic")),
     lambda db, ids, day: None,
     lambda db, ids, day: {ids[0]: _item("並びではない")},
     lambda db, ids, day: {ids[0] + 1000: []},

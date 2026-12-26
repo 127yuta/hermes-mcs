@@ -6,9 +6,8 @@
 """
 from __future__ import annotations
 
-import sqlite3
-
 import homecare_facilities as facilities
+from homecare_modules import read_hook
 from homecare_records import calendar_date
 from mcs_util import positive
 
@@ -30,10 +29,7 @@ def _contribution(hook, db, module, patient_ids, day):
     """One module's items by patient, or None when it could not be read or broke the contract.
 
     A partly malformed answer is dropped whole: showing the rest would hide that an item is missing."""
-    try:
-        found = hook(db, patient_ids, day)
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
-        return None
+    found = read_hook(hook, db, patient_ids, day)
     if not isinstance(found, dict) or not set(found) <= set(patient_ids):
         return None
     if not all(isinstance(items, list) and all(_valid_item(item, f"{module.name}.") for item in items)
