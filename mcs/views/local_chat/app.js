@@ -139,9 +139,10 @@ function revealSidebarPatient() {
   }
   return row;
 }
-function restoreFocus(opener, fallback) {
-  const visible = opener?.isConnected && !opener.hidden && (!opener.getClientRects || opener.getClientRects().length);
-  (visible ? opener : fallback)?.focus({preventScroll: true});
+function restoreFocus(...targets) {
+  const target = targets.find(node => node?.isConnected && !node.disabled && !node.hidden &&
+    (!node.getClientRects || node.getClientRects().length));
+  target?.focus({preventScroll: true});
 }
 let listViewport;
 function fitPatientViewport(active) {
@@ -1028,6 +1029,7 @@ function resetDetail() {
   $("detail-replies").onclick = null;
 }
 function closeDetail() {
+  const columnTitle = state.detailPatient?.cs?.headEls?.title;
   resetDetail();
   const hadFocus = $("detail").contains(document.activeElement);
   $("detail").classList.remove("open");
@@ -1036,7 +1038,7 @@ function closeDetail() {
   $("detail-title").textContent = "投稿の詳細";
   $("detail-position").textContent = "";
   $("detail-content").replaceChildren();
-  if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
+  if (hadFocus) restoreFocus(state.detailOpener, columnTitle, $("timeline-panel"));
   state.detailOpener = null;
   syncSearchSteps();
 }

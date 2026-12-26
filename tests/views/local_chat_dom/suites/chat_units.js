@@ -784,10 +784,27 @@ async function checkChatPatientReview() {
       assert.doesNotMatch(content(detail), /合成の注意|合成の記載/);
       a1Run("closeDetail()");
     }
-    let finish;
-    answer = new Promise(done => {finish = done;});
     const close = byId("close-detail");
     if (!byId("detail").contains(close)) byId("detail").append(close);
+    answer = data;
+    await button.onclick();
+    // Restarting the limited post window disables the opener before a new page arrives.
+    a1Run('chatResetWindow(chatColumn("p101")); renderChatPosts(chatColumn("p101"))');
+    assert.equal(button.disabled, true);
+    close.focus();
+    a1Run("closeDetailByReader()");
+    assert.ok(document.activeElement === column.querySelector(".chat-col-title-button"),
+      "closing during a reload skips the disabled opener and returns to this column");
+    await a1Run('chatReadColumn(chatColumn("p101"), {restart: true})');
+    await a1Flush();
+    assert.equal(button.disabled, false);
+    await button.onclick();
+    close.focus();
+    a1Run("closeDetailByReader()");
+    assert.ok(document.activeElement === button, "the loaded column restores focus to the opener");
+
+    let finish;
+    answer = new Promise(done => {finish = done;});
     const reading = button.onclick();
     await a1Flush();
     assert.ok(document.activeElement === close);
