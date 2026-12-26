@@ -271,6 +271,8 @@ async function checkReceivedOrders() {
     assert.equal(posts[0][1].physician_name, "合成 医師");
 
     pick("care.letter");
+    form.dispatchEvent({type: "input", target: input("kind")});
+    assert.doesNotMatch(said("issued_on"), /確かめてください/, "what was refused for an order is not asked of another kind");
     assert.equal(doctor.hidden, true);
     assert.deepEqual(asks(), ["false", "false", "false", "false"]);
     assert.doesNotMatch(content(period), /14日/);

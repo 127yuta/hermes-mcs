@@ -494,6 +494,12 @@ function formProblems(form, jump = null) {
         if (["phone", "contact_phone", "kp-phone", "start_time", "end_time"].includes(input.name) && !input.value) unmark(input);
       }
     }
+    // Which of these an order needs, and how long its period may be, follow the kind (received_documents.js).
+    if (event.target.name === "kind") {
+      for (const input of marked.keys()) {
+        if (["physician_name", "issued_on", "valid_from", "valid_until"].includes(input.name)) unmark(input);
+      }
+    }
   });
   function show(problems) {
     clear();
