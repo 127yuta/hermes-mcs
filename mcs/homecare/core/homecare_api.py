@@ -249,11 +249,14 @@ def _read_suggestions(db, params, ctx):
                                 allowed_projects=ctx.allowed, scope_patients=links.in_scope_patient_ids(db, ctx.allowed),
                                 before=_id(params["before"]) if params.get("before") else None,
                                 kind=params.get("kind") or None, limit=101)
-    current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
-    for item in items:
+    page = items[:100]
+    current = None
+    for item in page:
         if item["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
+            if current is None:
+                current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
             item["source_current"] = _current_visit_source(item["patient_id"], item["evidence"], current)
-    return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
+    return {"items": page, "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
             "retention_days": suggestions.RETENTION_DAYS,
             "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
 
