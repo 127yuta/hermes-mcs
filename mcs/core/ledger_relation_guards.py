@@ -79,7 +79,8 @@ def _relation_marker(db) -> str:
     # MCS ids are not insertion-ordered: a backfilled parent can land
     # below MAX(message_id), so the row count moves the marker too
     newest, total = db.execute(
-        "SELECT MAX(message_id), COUNT(*) FROM messages").fetchone()
+        "SELECT (SELECT MAX(message_id) FROM messages), "
+        "(SELECT COUNT(*) FROM messages)").fetchone()
     return f"{shadow}:{newest}:{total}"
 
 
