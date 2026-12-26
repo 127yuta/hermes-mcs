@@ -1,8 +1,8 @@
 "use strict";
 // The chat screen in use: change kinds, brief, filters, arrangement, visit flow, reviewed marks and reconnects.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, listeners, document, sandbox, content, tick} = require("../runtime");
-const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2bPanel, a2bVisitApi} = require("../chat_support");
+const {Element, listeners, document, sandbox, content, tick, chatBreakpoint, originalMobileColumns} = require("../runtime");
+const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2Columns, a2Hash, a2bPanel, a2bVisitApi} = require("../chat_support");
 const {direct} = require("../registry");
 
 async function checkChatPreviousWindow() {
@@ -830,6 +830,86 @@ async function checkChatArrangement() {
   }
 }
 
+// F3 (#1072): one pass over ten open columns — pin, move, maximize, read a detail, restore, cross to the
+// phone width and back. The order, the selection, each reading place and the reads already made all hold.
+async function checkChatTenColumnFlow() {
+  const saved = a1Saved(), mobileColumns = sandbox.mobileColumns;
+  const projects = Array.from({length: 10}, (_, at) => 101 + at), keys = ["feed", ...projects.map(project => `p${project}`)];
+  const asked = [];
+  const tool = (key, cls) => a1Col(key).querySelector(`.${cls}`);
+  const posts = key => a1Col(key).querySelector(".chat-col-posts");
+  const scroll = (key, top) => {posts(key).scrollTop = top; posts(key).listeners.scroll({});};
+  const shown = () => keys.filter(key => !a1Col(key).classList.contains("chat-col-hidden"));
+  const domOrder = () => document.getElementById("timeline").querySelectorAll(".chat-col").map(node => node.dataset.chatKey).join(",");
+  const detailOpen = () => document.getElementById("detail").classList.contains("open");
+  const escape = () => listeners.keydown.forEach(handler => handler({key: "Escape", target: document.body}));
+  const settled = () => a1Run('chatWorkspace.columns.every(key => {const cs = chatColumnState.get(key); return cs.loaded && !cs.loading && !cs.queued;})');
+  const arranged = "feed,p107,p103,p101,p102,p104,p105,p106,p108,p110,p109";
+  const holds = when => {
+    assert.equal(a2Columns(), arranged, `${when}: the order holds`);
+    assert.equal(domOrder(), arranged, `${when}: the columns stand in that order`);
+    assert.equal(a2Hash(), arranged.replace("feed,", "").replaceAll("p", ""), `${when}: the link keeps the order`);
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p110", `${when}: the selected patient stays selected`);
+    assert.equal(posts("p110").scrollTop, 20, `${when}: the selected column keeps its reading place`);
+  };
+  sandbox.mobileColumns = originalMobileColumns;
+  chatBreakpoint.matches = false;
+  try {
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      asked.push(values?.project ?? "feed");
+      const project = values?.project ?? 101;
+      return {items: [3, 2, 1].map(id => a1Post(id, {project_id: project, patient_name: `合成 ${project}`})), replies: [], next_cursor: null};
+    }, {cols: projects});
+    for (let round = 0; round < 10 && !settled(); round++) await a1Flush();
+    assert.equal(settled(), true, "the feed and the ten columns finished reading");
+    const reads = asked.length;
+
+    tool("p107", "chat-col-pin").onclick();
+    tool("p103", "chat-col-pin").onclick();
+    a1Col("p110").querySelectorAll(".chat-col-move")[0].onclick();
+    assert.equal(a2Columns(), arranged, "pinned columns lead in the order they were pinned, and the last column moved left");
+    scroll("p105", 45);
+    scroll("p110", 20);
+
+    tool("p110", "chat-col-maximize").onclick();
+    assert.deepEqual(shown(), ["p110"], "only the maximized column shows");
+    scroll("p105", 0);  // a hidden scroll box drops to 0, as a browser reports it
+    sandbox.tenColumnOpener = tool("p110", "chat-col-title-button");
+    await a1Run('openDetail(chatColumnState.get("p110").items[0], {opener: tenColumnOpener})');
+    await a1Flush();
+    assert.equal(detailOpen(), true, "a post of the maximized column opens in the detail");
+    escape();
+    assert.equal(detailOpen(), false, "Esc closes the detail first");
+    assert.deepEqual(shown(), ["p110"], "and the column stays maximized");
+    escape();
+    await a1Flush();
+    assert.deepEqual(shown(), keys, "the next Esc shows every column again");
+    holds("restored");
+    assert.equal(posts("p105").scrollTop, 45, "a column hidden by the maximized one returns to its reading place");
+
+    chatBreakpoint.change(true);
+    await a1Flush();
+    assert.deepEqual(shown(), ["p110"], "the phone shows the selected column alone");
+    scroll("p105", 0);
+    holds("on the phone");
+    chatBreakpoint.change(false);
+    await a1Flush();
+    assert.deepEqual(shown(), keys, "the PC width shows every column again");
+    holds("back on the PC");
+    assert.equal(posts("p105").scrollTop, 45, "a column the phone hid returns to its reading place");
+    assert.deepEqual(["p107", "p103", "p110"].map(key => tool(key, "chat-col-pin").getAttribute("aria-pressed")),
+      ["true", "true", "false"], "the pins hold");
+    assert.equal(asked.length, reads, "the whole pass reads no column again");
+  } finally {
+    chatBreakpoint.matches = false;
+    sandbox.mobileColumns = mobileColumns;
+    delete sandbox.tenColumnOpener;
+    document.body.classList.remove("chat-mobile");
+    await a1Close(saved);
+  }
+}
+
 async function checkChatVisitFlow() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
@@ -1418,6 +1498,7 @@ module.exports = [
   direct(checkChatPatientBrief),
   direct(checkChatFilters),
   direct(checkChatArrangement),
+  direct(checkChatTenColumnFlow),
   direct(checkChatVisitFlow),
   direct(checkChatReviewFixes),
   direct(checkChatReviewedMarker),

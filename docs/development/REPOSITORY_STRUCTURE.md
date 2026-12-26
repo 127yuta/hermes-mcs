@@ -122,6 +122,10 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 
 `--check-cycles`を付けると、`top_level`の循環が1つでも見つかったときに終了コード1を返します。CIの`incident-gates`と`make gates`で実行します。
 
+### coreから上位の領域へのimport
+
+`core`から他領域へのimportは、`tests/meta/test_module_layout.py`の`CORE_UPWARD_IMPORTS`に取込先ごとの区分と理由を記録します。`intended`は、設定の検証・台帳の取引・保守・更新と復旧のように、`core`が複数の領域にまたがる処理をまとめ、判断を担当領域に問い合わせるimportを指します。`compat`は既存の入口を保つために残します。`violation`は、`core`の共通の読取りが上位の領域の解釈に依存しているimportで、減らす対象です。2026-12-26時点では60件で、`intended`が29件、`compat`が2件、`violation`が29件です。一覧にない取込先、区分のない取込先、3つ以外の区分があると検査が失敗します。`violation`には候補指紋に含まれるmoduleがあるため、移動は設定や解析の契約を変える版で行います。
+
 ## 統括に残す状態と互換入口
 
 `Ledger`はwriter接続とtransaction、`run_check`はrun lock・stage順序・締切・終了記録を所有します。`extract_llm`はclaim/carry/checkpointと検証後の保存を一つの流れで扱い、`semantic_drain`はjobのclaim/予算/再開を扱います。これらの状態を複数のmoduleが同時に管理する分割は行いません。用途別のSQL・純粋な計画・検証・公開処理は各正本へ分離します。
