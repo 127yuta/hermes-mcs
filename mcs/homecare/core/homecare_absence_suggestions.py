@@ -26,15 +26,17 @@ _PAST = re.compile("以前|過去|昔|当時|昨年|去年|一昨年|先々月|(
 _WRITTEN = re.compile(r"(?<!\d)(?:(\d{4})[年/.-])?(\d{1,2})(?:月(?:(\d{1,2})日)?|/(\d{1,2}))(?!\d)")
 
 # Moving out is not an extracted event. Every sentence reporting one has to be a plain report from end to end, naming
-# no one or the patient ("本人"), and no word of the post may make it a plan, a denial, a question or another's move.
+# no one or the patient ("本人"), together they have to say that a facility was left, and no word of the post may
+# make it a plan, a denial, a question or another's move.
 _MOVED = re.compile(r"(?:退去|転居)(?:を)?(?:され|し|致し|いたし|と(?:なり|成り)|に(?:なり|成り))(?:まし)?た")
 _WHEN = (r"(?:\d{4}[年/.-])?\d{1,2}(?:月\d{1,2}日|[/.-]\d{1,2}|月|日)(?:\([月火水木金土日]\))?|"
          r"本日|今日|昨日|一昨日|先日|先週|今朝|昨夜|先ほど|このたび|この度|午前中?|午後")
-_FACILITY = "施設|ホーム|ハウス|住宅|苑|荘|園"
-_PLACES = f"{_FACILITY}|自宅|居室|部屋|病院"
+_PLACES = "施設|ホーム|ハウス|住宅|苑|荘|園|自宅|居室|部屋|病院"
+_FACILITY = re.compile("(?:施設|(?<!マイ)ホーム|ケアハウス|高齢者向け住宅|苑|園)$")
+_EITHER = re.compile("(?:ハウス|荘)$")     # an apartment house can have such a name too; any other 住宅 is a home
 # A name never runs past "<place>から", so that a move between two places keeps the one it started from.
-_PLACE = (rf"(?:(?!さん|くん|ちゃん|先生|(?:{_PLACES})(?:から|より))[^、,がはもとのをへに様氏君「」()]){{0,20}}"
-          rf"(?P<place>{_PLACES})")
+_PLACE = (rf"(?P<place>(?:(?!さん|くん|ちゃん|先生|(?:{_PLACES})(?:から|より))[^、,がはもとのをへに様氏君「」()]){{0,20}}"
+          rf"(?:{_PLACES}))")
 _PATIENT = re.compile(r"[・\-*■●]?(?:ご?本人(?:様|さん)?[はが]?、?)?")
 _PART = re.compile(rf"(?:{_WHEN})(?:に|は|付けで|付で|をもって)?、?|{_PLACE}(?P<side>を|から|より|へ|に)、?|"
                    r"(?:入院|転院|退院|退去|転居)(?:し|され|のため|に伴い|により)、?")
@@ -112,34 +114,45 @@ def _mentions(post):
     return found
 
 
-def _plain_report(sentence):
-    """Whether only the patient, days and places come before the move, and those places say that a facility was left.
+def _places(sentence):
+    """``(left, reached)`` when only the patient, days and places come before the move; None for any other sentence.
 
     Each part is taken once, without backtracking."""
-    at, left, reached = _PATIENT.match(sentence).end(), set(), set()
+    at, left, reached = _PATIENT.match(sentence).end(), [], []
     while not _REPORT.fullmatch(sentence, at):
         part = _PART.match(sentence, at)
         if part is None:
-            return False
+            return None
         if part["place"]:
-            (reached if part["side"] in ("へ", "に") else left).add(part["place"])
+            (reached if part["side"] in ("へ", "に") else left).append(part["place"])
         at = part.end()
-    return _leaves_a_facility(sentence, left, reached)
+    return left, reached
 
 
-def _leaves_a_facility(sentence, left, reached):
-    """An arrival, a change of rooms and a hospital or a home that was left are not the end of a stay in a facility."""
-    facilities = set(_FACILITY.split("|"))
-    if not left <= facilities or reached & {"居室", "部屋"}:
+def _leaves_a_facility(reports):
+    """Whether the sentences together say that a stay in a facility ended.
+
+    An arrival, a change of rooms and a hospital or a home that was left are not the end of one. A move into a facility
+    is one only when what was left can be nothing but a facility."""
+    places = [_places(sentence) for sentence in reports]
+    if None in places:
         return False
-    return bool(left) or "退去" in sentence or reached == {"自宅"}
+    left, reached = (sum(names, []) for names in zip(*places, strict=True))
+    arrived = any(_FACILITY.search(name) or _EITHER.search(name) for name in reached)
+    if (not all(_FACILITY.search(name) or not arrived and _EITHER.search(name) for name in left)
+            or any(name.endswith(("居室", "部屋")) for name in reached)):
+        return False
+    if left or arrived:
+        return bool(left)
+    return any("退去" in sentence for sentence in reports) or bool(reached) and all(
+        name.endswith("自宅") for name in reached)
 
 
 def _moved_out(post):
     """``(reported, day)``: whether the post plainly reports the patient's move, and the full date written for it."""
     text = unicodedata.normalize("NFKC", post.get("text") or "")
     reports = [re.sub(r"\s", "", sentence) for sentence in re.split(r"[。!\n]", text) if _MOVED.search(sentence)]
-    if (not reports or not all(map(_plain_report, reports)) or _NOT_A_MOVE.search(text)
+    if (not reports or not _leaves_a_facility(reports) or _NOT_A_MOVE.search(text)
             or not _written_near(text, post["date"])):
         return False, None
     try:
