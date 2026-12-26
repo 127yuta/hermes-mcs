@@ -616,6 +616,22 @@ function directoryState(person) {
   if (person.mcs_state === "on_hold") return "held";
   return person.project_id == null ? "ledger" : "both";
 }
+// The dates the modules gave a patient. Narrow lists keep one of them: the marked forecast, or else the nearest.
+function patientOutlook(rows) {
+  const forecasts = rows.filter(row => !row.recorded).sort((a, b) => !a.mark - !b.mark || a.date.localeCompare(b.date));
+  return el("span", null, "patient-outlook", ...Object.entries(hc.meta?.outlook_kinds || {}).map(([kind, label]) => {
+    const row = rows.find(item => item.kind === kind);
+    const cell = el("span", null, "outlook-date" + (row && row === forecasts[0] ? " outlook-lead" : ""), el("span", label), " ");
+    if (!row) cell.append(el("span", "日付なし"));
+    else {
+      cell.append(el("strong", dayLabel(row.date)));
+      if (row.more) cell.append(" ", el("span", `ほか${row.more}件`));
+      if (row.adjusted) cell.append(" ", el("span", row.adjusted));
+      if (row.mark) cell.append(" ", chip(row.mark, "warn"));
+    }
+    return cell;
+  }));
+}
 function patientChoice(person, unified, onChoose) {
   const id = person.patient_id, picked = id != null ? id === hc.patient : person.project_id === hc.infoProject;
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
@@ -650,6 +666,7 @@ function patientChoice(person, unified, onChoose) {
   const destination = hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報";
   const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
+  if (person.outlook?.length) button.append(patientOutlook(person.outlook));
   button.onclick = () => {
     onChoose?.();
     const opening = id == null ? openRoomInfo(person)
@@ -778,8 +795,11 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   function updateCount(which) {
     const prefix = which === "all" ? "" : DIRECTORY_STATES[which] + "　";
     const label = confirmed ? "検索結果　" : text ? "一覧内　" : "";
-    const visible = groups.get(which)?.length || 0;
-    count.textContent = `${label}${prefix}${visible}人`;
+    const people = groups.get(which) || [], visible = people.length, sort = $("patient-sort").value;
+    // Those without the date of this order stand at the end. Say how many, so a date is not taken for everyone's.
+    const undated = !unified ? 0 : sort === "outlook" ? people.filter(person => !person.outlook?.some(row => !row.recorded)).length
+      : sort === "next_visit" ? people.filter(person => !person.next_visit).length : 0;
+    count.textContent = `${label}${prefix}${visible}人${undated ? `（日付なし ${undated}人）` : ""}`;
     $("patient-count").textContent = String(visible);
   }
   // A submit still checks the live directory. Keep the current index and focus only
@@ -897,7 +917,8 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
 }
 // Each caller chooses its own search terms. A form on an open patient
 // must never inherit a filter entered in the sidebar.
-async function readPatientRows({unified = false, q = "", partialId = false, onImport = null, onMcsUnavailable = null, filters = null} = {}) {
+async function readPatientRows({unified = false, q = "", partialId = false, onImport = null, onMcsUnavailable = null,
+  onOutlookUnavailable = null, filters = null} = {}) {
   const params = unified ? {q} : {q, directory: "1"};
   if (unified && filters) {
     if (filters.sort !== "name") params.sort = filters.sort;
@@ -912,6 +933,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
     return scopedRows(data.items, "patient");
   }
   onImport?.(data.patient_import);
+  onOutlookUnavailable?.(data.outlook_unavailable || []);
   // A shared MCS room may include patients outside the selected unit.
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
@@ -953,9 +975,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
       return false;
     }
-    let imported, mcsUnavailable = false;
+    let imported, mcsUnavailable = false, undated = [];
     const reading = readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
-      onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;}});
+      onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;},
+      onOutlookUnavailable: labels => {undated = labels;}});
     if (unified) hc.peopleRead = reading;
     const rows = await reading;
     if (request !== hc.request) return;
@@ -971,6 +994,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     }
     $("patients").querySelector(".directory-import")?.remove();
     $("patients").querySelector(".directory-mcs-state")?.remove();
+    $("patients").querySelector(".directory-outlook-state")?.remove();
+    if (undated.length) {
+      $("patients").prepend(el("p", `${undated.join("・")}の見込み日を確認できないため、一部を表示していません。`, "state-note directory-outlook-state", {role: "status"}));
+    }
     if (mcsUnavailable) {
       $("patients").prepend(el("p", "MCSの部屋を確認できないため、連携の状態は台帳の記録だけをもとに表示しています。", "state-note directory-mcs-state", {role: "status"}));
     }
@@ -2600,6 +2627,18 @@ function preparePatientScreen(options) {
     if (option.value === "unlinked") option.hidden = !hc.enabled;
   }
 }
+// The MCS list has no dates of the ledger to order by, and only a module gives forecasts.
+function syncPatientSort(kind) {
+  const pick = $("patient-sort"), dates = ["outlook", "next_visit", "no_visit"];
+  for (const option of pick.options || []) {
+    if (dates.includes(option.value)) {
+      option.hidden = kind !== "unified" || option.value === "outlook" && !Object.keys(hc.meta?.outlook_kinds || {}).length;
+    }
+  }
+  if (document.body.dataset.listKind !== kind && ["activity", "name", ...(kind === "mcs" ? dates : [])].includes(pick.value)) {
+    pick.value = kind === "unified" ? "name" : "activity";
+  }
+}
 function setScreen(key, options = {}) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => setScreen(key, options));
   const resolved = screenRequest(key, options);
@@ -2649,10 +2688,7 @@ function setScreen(key, options = {}) {
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
     $("patients").removeAttribute("aria-busy");
   } else markPatient(hc.patient);
-  const sortPick = $("patient-sort");
-  if (document.body.dataset.listKind !== kind && ["activity", "name"].includes(sortPick.value)) {
-    sortPick.value = kind === "unified" ? "name" : "activity";
-  }
+  syncPatientSort(kind);
   document.body.dataset.listKind = kind;
   const search = $("patient-search");
   clearSearchError(search);
