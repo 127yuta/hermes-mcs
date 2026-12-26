@@ -1165,7 +1165,7 @@ function patientHeading(patient, tab, projectId = null) {
   if (origin) {
     const current = () => patientChartOrigin(patient_id) === origin;
     const visit = origin.screen === "visits";
-    chips.push(restrictToActor(el("button", visit ? "訪問予定に戻る" : "お知らせに戻る",
+    chips.push(restrictToActor(el("button", visit ? "訪問予定に戻る" : origin.noticeId ? "お知らせに戻る" : "今日に戻る",
       visit ? "button schedule-return" : "button notice-return", {
       type: "button", onclick: () => current() && setScreen(origin.screen),
     }), current));

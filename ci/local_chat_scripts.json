@@ -821,6 +821,9 @@
   {
    "name": "today.js",
    "provides": [
+    "BOARD_ROWS",
+    "BOARD_STALE",
+    "BOARD_STEPS",
     "ITEM_KIND_LABELS",
     "NO_NEXT_VISIT",
     "adoptLoopCandidate",
@@ -864,6 +867,10 @@
     "submitExternalDoneAction",
     "submitRoundAction",
     "submitRoundBatch",
+    "todayBoard",
+    "todayBoardFold",
+    "todayBoardPlace",
+    "todayBoardRow",
     "todayHeaderReads",
     "todayItemKey",
     "todayLabels",
@@ -933,13 +940,22 @@
      "requestOutcomes",
      "runOpsCommand"
     ],
+    "record_forms.js": [
+     "canWriteNonclinical",
+     "restrictToActor"
+    ],
     "office_status.js": [
      "closingEntry",
      "observedCount"
     ],
     "schedule.js": [
+     "appendVisitProgress",
      "dayVisitRef",
-     "scheduleDayRows"
+     "scheduleDayRows",
+     "scheduledStaffName",
+     "visitActionLabel",
+     "visitIdentity",
+     "visitWork"
     ],
     "resident_session.js": [
      "closingSession"
@@ -947,6 +963,7 @@
     "homecare.js": [
      "awaitingChartReturn",
      "boardReadScope",
+     "canFocusCareReturn",
      "careScopeGuard",
      "continuePatientRows",
      "dayLabel",
@@ -955,6 +972,7 @@
      "hcMain",
      "hcPost",
      "hcTurn",
+     "kindLabel",
      "ledgerIdentity",
      "navBadgesStale",
      "openLinkedMessage",
@@ -967,8 +985,10 @@
      "setScreen",
      "sharedBoardRead",
      "showFollowupCount",
+     "showNotice",
      "siteDateTime",
-     "siteToday"
+     "siteToday",
+     "visitChip"
     ],
     "collab.js": [
      "attachTodayCollabStrip"
@@ -5714,7 +5734,9 @@
     "OUTSTANDING_TITLE",
     "PICKUPS",
     "PICKUP_STATUS",
+    "TODAY_WORK_FILTERS",
     "VISIT_WORK_STATUSES",
+    "advanceVisit",
     "billingHeld",
     "cancelledWorkNote",
     "collectionFields",
@@ -5738,9 +5760,12 @@
     "taskHistory",
     "taskLabels",
     "taskText",
+    "todayVisitWork",
+    "todayWorkOrder",
     "visitTaskControl",
     "visitTaskEditor",
     "visitTaskMarks",
+    "visitWorkPage",
     "visitWorkRow",
     "yenText"
    ],
@@ -5749,6 +5774,7 @@
      "chip",
      "el",
      "fail",
+     "panelReads",
      "postTime",
      "readProblem"
     ],
@@ -5780,15 +5806,19 @@
     "homecare.js": [
      "TASK_PRIORITIES",
      "TASK_STATUSES",
+     "careScopeGuard",
      "hc",
+     "hcPost",
      "historyPages",
      "kindLabel",
      "longDay",
+     "openPatient",
      "recordActions",
      "refreshAfterWrite",
      "sameReader",
      "scopeAllowsPatient",
      "scopeLabel",
+     "scopedRows",
      "setScreen",
      "siteToday",
      "visitWhen"
@@ -5796,6 +5826,7 @@
     "pharmacy_parts.js": [
      "pharmacyDayFlow",
      "pharmacyPatientFlow",
+     "pharmacyRxLabel",
      "pharmacyVisitFlow",
      "pharmacyVisitUpdated",
      "pharmacyWorkVisit"

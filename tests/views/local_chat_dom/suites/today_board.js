@@ -1,0 +1,328 @@
+"use strict";
+// The today board: today's visits, the work left and what is finished, and the way back to an opened line.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, realApi, content, button, settle} = require("../runtime");
+const {residentSession} = require("../resident_support");
+const {collected, whenPharmacy} = require("../registry");
+
+const DAY = "2026-06-16", KIND = "pharmacy.home_visit";
+const visit = (id, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id, staff_id: 1, staff_name: "合成 一",
+  start_time: "1" + id + ":00", status: "planned", kind: KIND, visit_date: DAY, version: 3, created_at: 10, ...attrs});
+const progress = (phase, version = 2) => ({phase, version, departed_at: null, onsite_at: null});
+const work = (id, attrs = {}) => ({work_item_id: id, title: "合成の作業" + id, visit_id: 40 + id, patient_id: id, patient_name: "合成 患者" + id,
+  visit_date: DAY, due_date: "2026-06-20", status: "open", priority: "normal", assignee_staff_id: 1, assignee_name: "合成 一",
+  blocked_reason: null, ...attrs});
+const labels = row => row.querySelector(".today-board-name").querySelectorAll("button").map(node => node.textContent)[0];
+const part = (page, name) => page.querySelectorAll("section").find(node => node.getAttribute("aria-label") === name);
+
+// One operator in front of the today screen. Every read is answered here; an unknown read is an empty list.
+async function withBoard(check, attrs = {}) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen, hcPost: sandbox.hcPost, fetch: sandbox.fetch,
+    location: sandbox.location, window: sandbox.window, AbortController: sandbox.AbortController};
+  const focused = document.activeElement, realNow = run("Date.now"), {title, documentElement} = document;
+  const h = {run, home, asked: [], moves: [], posts: [], answers: {},
+    reads: route => h.asked.filter(([kind]) => kind === route).map(([, params]) => params),
+    async open(options = {}) {
+      document.activeElement = document.getElementById("patient-name");
+      await run("showToday")({focusHeading: true, ...options});
+      await settle();
+      return home.page;
+    }};
+  try {
+    sandbox.AbortController = AbortController;
+    Object.assign(home, {enabled: true, mode: "today", actor: 1, scope: "all", scopeResolved: null, todayKind: "", user: null,
+      resident: false, readOnly: false, notice: null, todayPlaces: new Map(),
+      staff: [{staff_id: 1, name: "合成 一", active: true, qualifications: []}],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {[KIND]: "訪問"}, modules: [{name: "pharmacy"}], write_level: "nonclinical_write"},
+      ...attrs});
+    run("Date.now = () => Date.UTC(2026, 5, 16, 0)");
+    sandbox.api = async (route, params) => {
+      h.asked.push([route, {...params}]);
+      return h.answers[route]?.(params) ?? {items: [], acked_items: [], visits: [], counts: {}, next_cursor: null, not_counted: [],
+        truncated: false, more: false};
+    };
+    sandbox.setScreen = async (key, options) => {h.moves.push([key, options]);};
+    await check(h);
+  } finally {
+    run("Date").now = realNow;
+    run("closingSession = false");
+    if (!("chartOrigin" in before)) delete home.chartOrigin;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    Object.assign(document, {title, documentElement});
+    document.activeElement = focused;
+  }
+}
+// The ordered board as the server answers it: filters narrow the rows, the totals stay those of the whole board.
+function workAnswer(rows, {size = 50, done = []} = {}) {
+  return params => {
+    if (params.completed_on) return {items: done, more: false};
+    const kept = rows.filter(row => (!params.overdue || row.due_date && row.due_date < params.through) &&
+      (params.assignee !== "none" || !row.assignee_staff_id) && (!params.status || row.status === params.status));
+    return {items: kept.slice(params.offset, params.offset + size), more: kept.length > params.offset + size, history_revision: "1",
+      totals: {count: rows.length, overdue: rows.filter(row => row.due_date && row.due_date < params.through).length,
+        unassigned: rows.filter(row => !row.assignee_staff_id).length, blocked: rows.filter(row => row.status === "blocked").length}};
+  };
+}
+
+async function checkBoardParts() {
+  await withBoard(async h => {
+    h.answers["hc/schedule"] = () => ({visits: [visit(1, {progress: null}), visit(2, {progress: progress("departed")}),
+      visit(3, {progress: progress("onsite")}), visit(4, {status: "done", progress: progress("visit_finished")}),
+      visit(5, {kind: "pharmacy.task.collection"})]});
+    h.answers["hc/pharmacy/work-items"] = workAnswer([work(1, {due_date: "2026-06-10", priority: "urgent"}),
+      work(2, {assignee_staff_id: null, assignee_name: null, due_date: null}), work(3, {status: "blocked", blocked_reason: "合成の中断"})],
+    {done: [work(9, {status: "done", completed_at: 1781568000})]});
+    const page = await h.open();
+    const visits = part(page, "今日の訪問の一覧"), rows = visits.querySelectorAll(".today-board-row");
+    assert.deepEqual(rows.map(row => row.dataset.boardRow), ["visit:1", "visit:2", "visit:3"], "errands and finished visits are not left to visit");
+    assert.match(content(rows[0]), /11:00[\s\S]*合成 患者1（患者ID 1）[\s\S]*進行の記録なし[\s\S]*訪問　担当 合成 一/);
+    assert.deepEqual(rows.map(row => row.querySelectorAll("button").slice(1).map(node => node.textContent)),
+      [["訪問を始める"], ["到着を記録"], []], "one next record at a time, and none for a visit on site");
+    button(rows[0], "訪問を始める").onclick();
+    assert.deepEqual([h.moves[0][0], h.moves[0][1].date, h.moves[0][1].todayTarget.next.visit_id], ["visits", DAY, 1]);
+    const tasks = part(page, "やること");
+    assert.deepEqual({...h.reads("hc/pharmacy/work-items").find(params => params.through)}, {through: DAY, order: "due", offset: 0});
+    const [late, open, stopped] = tasks.querySelectorAll(".today-board-row");
+    assert.match(content(late), /優先度 緊急[\s\S]*期限超過/);
+    assert.match(content(open), /期限 なし　担当 未定/);
+    assert.match(content(stopped), /中断[\s\S]*中断の理由　合成の中断/);
+    assert.equal(tasks.querySelectorAll(".card-actions").length, 0, "a line of work only opens its record");
+    const finished = page.querySelector(".today-board-finished");
+    assert.equal(finished.querySelector("summary").textContent, "完了 2件");
+    assert.ok(!finished.open, "what is finished starts folded");
+    assert.match(content(finished), /合成 患者4[\s\S]*合成の作業9/);
+  });
+}
+
+async function checkBoardFilterAndReturn() {
+  await withBoard(async h => {
+    const rows = Array.from({length: 8}, (_, index) => work(index + 1, {due_date: "2026-06-10", assignee_staff_id: null, assignee_name: null}));
+    rows.push(work(9), work(10, {status: "blocked", blocked_reason: "合成の中断"}));
+    h.answers["hc/pharmacy/work-items"] = workAnswer(rows, {size: 6});
+    const list = () => part(h.home.page, "やること").querySelector(".today-work-list");
+    const shown = () => list().querySelectorAll(".today-board-row").filter(row => !row.hidden);
+    await h.open();
+    assert.equal(shown().length, 5, "a long list starts folded");
+    assert.ok(button(list(), "すべて 10件") && button(list(), "担当なし 8件") && button(list(), "中断 1件"));
+    await button(list(), "期限超過 8件").onclick(); await settle();
+    assert.equal(h.reads("hc/pharmacy/work-items").at(-1).overdue, 1);
+    assert.equal(document.activeElement, button(list(), "期限超過 8件"), "the filter keeps the focus it had");
+    button(list(), "ほか 3件を表示").onclick();
+    assert.equal(document.activeElement.textContent, labels(shown()[5]));
+    await button(list(), "さらに表示").onclick(); await settle();
+    const order = shown().map(labels);
+    assert.equal(order.length, 8);
+    shown()[7].querySelector("button").onclick();
+    const [screen, target] = h.moves.at(-1);
+    assert.deepEqual([screen, target.patient, target.tab, {...target.section}],
+      ["patients", 8, "visits", {visit: 48, date: DAY, work: true}]);
+    assert.equal(target.chartOrigin.screen, "today");
+    const before = h.reads("hc/pharmacy/work-items").length;
+    await h.open({noticeTarget: target.chartOrigin});
+    assert.deepEqual(h.reads("hc/pharmacy/work-items").slice(before).filter(params => params.through)
+      .map(params => [params.overdue, params.offset]), [[1, 0], [1, 6]], "the same filter and the same pages are read again");
+    assert.deepEqual(shown().map(labels), order, "the same order comes back");
+    assert.equal(document.activeElement, shown()[7].querySelector("button"), "and the line that was opened takes the focus");
+    assert.doesNotMatch(content(h.home.page), /元のお知らせを今回の一覧で確認できませんでした/);
+    // The return is used once.
+    await h.open();
+    assert.equal(document.activeElement, document.getElementById("patient-name"));
+    // The line has left the list: the heading is the nearest place that still exists.
+    shown()[0].querySelector("button").onclick();
+    h.answers["hc/pharmacy/work-items"] = workAnswer(rows.slice(1), {size: 6});
+    await h.open();
+    assert.equal(document.activeElement.textContent, "やること");
+    // Focus the reader has already moved is left alone.
+    shown()[0].querySelector("button").onclick();
+    const field = document.createElement("input");
+    const reading = h.run("showToday")({focusHeading: true});
+    document.activeElement = field;
+    await reading; await settle();
+    assert.equal(document.activeElement, field);
+  });
+}
+
+async function checkBoardFailuresStayApart() {
+  await withBoard(async h => {
+    h.home.scope = "mine";
+    h.home.scopeResolved = {patients: [1, 2], projects: []};
+    const schedule = () => ({visits: [visit(1, {progress: progress("planned")})]});
+    const items = workAnswer([work(2)]);
+    const periods = () => ({items: [{patient_id: 2, name: "合成 患者2", prescription_id: 7, issued_on: DAY, institution: "合成医院",
+      missing_start: false}, {patient_id: 8, name: "合成 範囲外", prescription_id: 8, issued_on: DAY, institution: "", missing_start: false}],
+    truncated: false, limit: 200});
+    const fail = () => {throw new Error("合成の失敗");};
+    const all = {"hc/schedule": schedule, "hc/pharmacy/work-items": items, "hc/pharmacy/pending-periods": periods};
+    const texts = {"hc/schedule": /合成 患者1/, "hc/pharmacy/work-items": /合成の作業2/, "hc/pharmacy/pending-periods": /合成医院/};
+    for (const broken of Object.keys(all)) {
+      Object.assign(h.answers, all, {[broken]: fail});
+      const page = await h.open();
+      for (const [route, text] of Object.entries(texts)) {
+        if (route === broken) assert.doesNotMatch(content(page), text);
+        else assert.match(content(page), text, `${broken} の失敗で ${route} の行が消えない`);
+      }
+      assert.match(content(page), /読み込めませんでした|取得できませんでした/, "a failed read is not an empty list");
+      assert.doesNotMatch(content(page), /合成 範囲外/, "a patient outside the range is never named");
+    }
+    h.answers["hc/pharmacy/work-items"] = params => params.completed_on ? fail() : items(params);
+    Object.assign(h.answers, {"hc/schedule": schedule, "hc/pharmacy/pending-periods": periods});
+    const page = await h.open();
+    assert.match(content(page.querySelector(".today-board-finished")), /完了 0件（訪問業務は未確認）[\s\S]*完了した訪問業務を取得できませんでした/);
+    // The range changes under the screen: the visits go, the other parts are left to their own reads.
+    h.home.scopeResolved = {patients: [], projects: []};
+    page.querySelector(".today-visit-line").querySelector("button").onclick();
+    assert.equal(part(page, "今日の訪問の一覧").hidden, true);
+    assert.doesNotMatch(content(part(page, "今日の訪問の一覧")), /合成 患者1/);
+    assert.match(content(part(page, "やること")), /合成の作業2/);
+  });
+}
+
+async function checkBoardWithoutModule() {
+  await withBoard(async h => {
+    h.home.meta.modules = [];
+    h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2, {status: "done"})]});
+    const page = await h.open();
+    assert.equal(part(page, "やること"), undefined);
+    assert.ok(!h.asked.some(([route]) => route.startsWith("hc/pharmacy/")));
+    const visits = part(page, "今日の訪問の一覧");
+    assert.deepEqual(visits.querySelectorAll("button").map(node => node.textContent), ["合成 患者1（患者ID 1）"]);
+    assert.doesNotMatch(content(visits), /進行の記録/);
+    assert.equal(page.querySelector(".today-board-finished").querySelector("summary").textContent, "完了 1件");
+  });
+}
+
+async function checkBoardRecords() {
+  await withBoard(async h => {
+    let phase = progress("planned"), refuse = null;
+    h.answers["hc/schedule"] = () => ({visits: [visit(1, {progress: phase})]});
+    sandbox.hcPost = async (op, body, {verify}) => {
+      h.posts.push([op, {...body}]);
+      if (refuse) throw Object.assign(new Error("合成の拒否"), {code: refuse});
+      phase = progress(body.to, phase.version + 1);
+      const saved = {run: {visit: {visit_id: 1}, episode: {phase: body.to, version: phase.version}}};
+      assert.ok(verify(saved));
+      assert.ok(!verify({run: {...saved.run, visit: {visit_id: 2}}}) && !verify({}), "another visit's receipt is not this record");
+      return saved;
+    };
+    await h.open();
+    const visits = () => part(h.home.page, "今日の訪問の一覧");
+    const depart = button(visits(), "出発を記録");
+    depart.focus();
+    await depart.onclick(); await settle();
+    assert.deepEqual(h.posts, [["pharmacy/visit-run.progress",
+      {visit: 1, expected_visit_version: 3, expected_episode_version: 2, to: "departed"}]]);
+    assert.match(visits().querySelector(".record-result").textContent, /出発を記録しました/);
+    assert.ok(button(visits(), "到着を記録"), "the row now offers the next record");
+    assert.equal(document.activeElement, visits().querySelector(".today-board-row").querySelector("button"));
+    for (const [code, text] of [["version_conflict", /記録していません/], ["outcome_unknown", /記録できたか確認できません/]]) {
+      refuse = code;
+      const before = [h.posts.length, h.reads("hc/schedule").length];
+      await button(visits(), "到着を記録").onclick(); await settle();
+      assert.deepEqual([h.posts.length, h.reads("hc/schedule").length], [before[0] + 1, before[1] + 1], "read again, never sent again");
+      assert.match(visits().querySelector(".record-result").textContent, text);
+    }
+    h.home.actor = null;
+    const sent = h.posts.length;
+    await button(visits(), "到着を記録").onclick();
+    assert.equal(h.posts.length, sent, "an operator has to be chosen first");
+    h.home.actor = 1;
+    h.home.readOnly = true;
+    await h.open();
+    assert.equal(button(visits(), "到着を記録").hidden, true);
+  });
+}
+
+async function checkBoardOrderByOccupation() {
+  await withBoard(async h => {
+    h.answers["hc/pharmacy/work-items"] = workAnswer([work(1)]);
+    h.answers["hc/pharmacy/pending-periods"] = () => ({truncated: false, limit: 200, items: [true, false, false].map((missing, index) =>
+      ({patient_id: index + 1, name: "合成 患者" + (index + 1), prescription_id: index + 1, issued_on: DAY, institution: "合成医院",
+        missing_start: missing}))});
+    const orders = {};
+    let rows;
+    for (const code of ["pharmacy.pharmacist", "core.clerk", "合成の職種"]) {
+      h.home.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications: [code]}];
+      const tasks = part(await h.open(), "やること");
+      orders[code] = tasks.querySelectorAll("h4").map(node => node.textContent);
+      const own = tasks.querySelectorAll(".today-board-row").map(row => row.dataset.boardRow).sort();
+      assert.deepEqual(own, rows ||= own, "the same lines for everyone");
+    }
+    const [periods, starts, items] = ["服用期間の確定待ち 2件", "服用開始日の未入力 1件", "訪問業務"];
+    assert.deepEqual([...orders["pharmacy.pharmacist"]], [periods, items, starts]);
+    assert.deepEqual([...orders["core.clerk"]], [starts, items, periods]);
+    assert.deepEqual([...orders["合成の職種"]], [items, periods, starts]);
+  });
+}
+
+// From the today list to a patient's original post, back to the list and on to the next item, through the real screens.
+async function checkTodayWalkthrough() {
+  const navigate = sandbox.setScreen;
+  await withBoard(async h => {
+    sandbox.setScreen = navigate;
+    residentSession();
+    const {run, home} = h, item = id => ({item_id: String(id).repeat(32), kind: "task", project_id: id, message_id: id * 100,
+      patient_name: "合成 患者" + id, reason: "合成の理由", first_seen_at: 1781568000, last_seen_at: 1781568000, opened_at: 1781568000});
+    Object.assign(home, {scope: "mine", scopeResolved: {patients: [1, 2], projects: [1, 2]}, todayKind: "task"});
+    let hold = null;
+    Object.assign(h.answers, {
+      followups: () => ({items: [item(1), item(2)], next_cursor: null, not_counted: [], counts: {task: 2}, snapshot: {generated_at: 0}}),
+      patients: () => ({items: [1, 2].map(id => ({project_id: id, heading: "合成 患者" + id, message_count: 1})), next_cursor: null}),
+      evidence: async params => {
+        if (hold) await hold;
+        return {message: {project_id: params.project, message_id: params.message, sender_name: "合成 看護師", posted_at_ts: 1781568000,
+          body_text: "合成の本文" + params.project, body_state: "full", body_complete: true}};
+      },
+    });
+    const savedState = {...run("state")}, detail = document.getElementById("detail-content");
+    const heads = () => home.page.querySelectorAll(".work-item-head");
+    const today = async () => {
+      document.activeElement = document.getElementById("patient-name");
+      await run('setScreen("today")'); await settle();
+    };
+    try {
+      await today();
+      assert.equal(heads().length, 2);
+      heads()[0].onclick(); await settle();
+      assert.equal(run("state.project"), 1);
+      assert.match(content(detail), /合成の本文1/);
+      await today();
+      assert.deepEqual([home.mode, home.scope, home.todayKind], ["today", "mine", "task"], "the range and the kind survive the trip");
+      const params = h.reads("followups").at(-1);
+      assert.deepEqual([params.kinds, params.scope], ["task", "mine"]);
+      assert.equal(document.activeElement, heads()[0], "the opened line takes the focus again");
+      heads()[1].onclick(); await settle();
+      assert.equal(run("state.project"), 2);
+      assert.match(content(detail), /合成の本文2/);
+      // The login ends while the board is being read: the page is hidden at once and the late answer draws no name.
+      let release;
+      const visits = [visit(1, {progress: null, patient_name: "合成 遅着"})];
+      h.answers["hc/schedule"] = () => new Promise(resolve => {release = () => resolve({visits});});
+      await today();
+      document.documentElement = {hidden: false};
+      const left = [];
+      sandbox.window = {removeEventListener() {}};
+      sandbox.location = {hash: "", replace: path => left.push(path)};
+      sandbox.api = realApi;
+      sandbox.fetch = async () => ({status: 403, ok: false, headers: {get: key => key === "X-MCS-Session" ? "required" : null},
+        json: async () => {throw new SyntaxError("not JSON");}});
+      run('state.generation = "g"');
+      await run("checkSnapshotGeneration()");
+      assert.equal(document.documentElement.hidden, true, "the patient's name and post leave the screen with the login");
+      assert.equal(left.length, 1);
+      release(); await settle();
+      assert.doesNotMatch(content(home.page), /合成 遅着/);
+    } finally {Object.assign(run("state"), savedState);}
+  });
+}
+
+module.exports = [
+  whenPharmacy(collected("today board parts", checkBoardParts)),
+  whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
+  whenPharmacy(collected("today board failures stay apart", checkBoardFailuresStayApart)),
+  collected("today board without a module", checkBoardWithoutModule),
+  whenPharmacy(collected("today board records", checkBoardRecords)),
+  whenPharmacy(collected("today board order by occupation", checkBoardOrderByOccupation)),
+  collected("today walkthrough and session end", checkTodayWalkthrough),
+];
