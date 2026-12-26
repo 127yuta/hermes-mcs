@@ -1774,10 +1774,12 @@
     "contactsEnabled",
     "noticeContact",
     "patientContactsCard",
-    "readContacts"
+    "readContacts",
+    "redrawContacts"
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "card",
      "chip",
      "el",

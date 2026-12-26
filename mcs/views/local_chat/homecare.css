@@ -1331,7 +1331,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .ledger-entry .record-operations { margin-top: var(--space-12); }
 .ledger-entry .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-12); align-items: center; }
 .contact-form .record-operations { margin-top: 0; }
-.contact-form .record-actions, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
+.contact-form .record-actions, .contact-text-panel, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
 .contact-form .record-actions > .button, .contact-output > .button { justify-self: start; }
 .absence-entry h5 { margin: var(--space-16) 0 var(--space-4); font-size: var(--fs-sm); }
 .absence-entry .record-result { white-space: pre-line; }

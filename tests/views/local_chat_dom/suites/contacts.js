@@ -76,6 +76,7 @@ async function checkFollowups({host, posts}) {
   assert.equal(op, "contact.record");
   assert.deepEqual([body.patient, body.after, body.values.result, body.values.next_staff_id, body.values.due_date], [3, 21, "replied", null, ""]);
   assert.equal("purpose" in body.values, false);
+  assert.equal(document.activeElement, button(box, "続きを記録"), "focus stays on the matter drawn again");
   sandbox.api = async () => ({items: [], omitted: 0});
   await box.reread();
   assert.equal(box.hidden, true, "no card while nothing waits");

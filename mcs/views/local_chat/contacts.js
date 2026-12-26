@@ -77,7 +77,7 @@ async function contactTextPanel(patientId, code, defaults) {
   };
   select.onchange = draw;
   draw();
-  return el("div", null, "", choice, host);
+  return el("div", null, "contact-text-panel", choice, host);
 }
 
 // One contact. ``thread`` continues a matter: its purpose stays, and the last recipient, assignee and deadline are kept.
@@ -168,7 +168,8 @@ function contactAdder(label, patient, {threadId = null, notice = null, current, 
         const form = contactForm(patient, data, {thread, notice, current,
           reload: async () => {add.close(); add.button.focus({preventScroll: true}); await saved();}});
         area.replaceChildren(form);
-        if (document.activeElement === add.button) form.querySelector("select").focus();
+        // Reading again takes the pressed button away, and focus falls back to the page.
+        if ([add.button, document.body].includes(document.activeElement)) form.querySelector("select").focus();
       } catch (error) {
         if (area.isConnected) area.replaceChildren(readProblem("連絡先を読み込めませんでした。", error, load));
       }
@@ -192,6 +193,14 @@ function noticeContact(line, info, actions, row, patient) {
   line.append(add.area);
 }
 
+// Drawing the matters again takes the pressed button away: focus goes to the same matter, or to ``fallback`` without it.
+function redrawContacts(box, lines, nodes, fallback) {
+  const active = document.activeElement, held = box.contains(active);
+  const place = [...box.querySelectorAll(lines)].find(line => line.contains(active))?.threadId;
+  box.replaceChildren(...nodes);
+  if (held) ([...box.querySelectorAll(lines)].find(line => line.threadId === place)?.resume || fallback())?.focus();
+}
+
 // 「今日」: the matters without a recorded reply. The card is hidden while there is none.
 function contactFollowups(screenSignal, read = api) {
   const box = el("section", null, "card contact-followups", {hidden: true}), reads = panelReads(screenSignal);
@@ -208,6 +217,7 @@ function contactFollowups(screenSignal, read = api) {
       const add = contactAdder("続きを記録", patient, {threadId: row.thread_id, current: () => line.isConnected, saved: load});
       add.button.setAttribute("aria-label", `続きを記録　${name}`);
       line.append(el("div", null, "notice-actions", add.button), add.area);
+      Object.assign(line, {threadId: row.thread_id, resume: add.button});
     }
     return line;
   };
@@ -218,13 +228,15 @@ function contactFollowups(screenSignal, read = api) {
       if (!current()) return;
       if (!Array.isArray(data?.items)) throw new Error("連絡の記録を確認できませんでした。");
       const rows = scopedRows(data.items, "patient");
-      box.replaceChildren(el("div", null, "card-head", el("h3", `連絡の返事待ち ${rows.length}件`)),
-        el("ul", null, "hc-notice-list", rows.map(entry)));
-      if (data.omitted) box.append(el("p", `ほかに${data.omitted}件あります。患者の「連絡の記録」で確かめてください。`, "hc-quiet"));
-      box.hidden = !rows.length && !data.omitted;
+      const heading = el("h3", `連絡の返事待ち ${rows.length}件`, "", {tabIndex: -1});
+      const nodes = [el("div", null, "card-head", heading), el("ul", null, "hc-notice-list", rows.map(entry))];
+      if (data.omitted) nodes.push(el("p", `ほかに${data.omitted}件あります。患者の「連絡の記録」で確かめてください。`, "hc-quiet"));
+      const empty = !rows.length && !data.omitted;
+      redrawContacts(box, ".notice-row", nodes, () => empty ? $("patient-name") : heading);
+      box.hidden = empty;
     } catch (error) {
       if (!current()) return;
-      box.replaceChildren(readProblem("連絡の返事待ちを読み込めませんでした。", error, load));
+      redrawContacts(box, ".notice-row", [readProblem("連絡の返事待ちを読み込めませんでした。", error, load)], () => box.querySelector("button"));
       box.hidden = false;
     }
   }
@@ -244,7 +256,10 @@ function patientContactsCard(patient, sheetCurrent) {
     try {data = await readContacts(id);} catch (error) {problem = error;}
     if (seq !== turn || !current()) return;
     if (patientScopeDenied(problem)) return invalidatePatient();
-    if (problem) {body.replaceChildren(readProblem("連絡の記録を読み込めませんでした。", problem, load)); return;}
+    if (problem) {
+      redrawContacts(body, ".ledger-entry", [readProblem("連絡の記録を読み込めませんでした。", problem, load)], () => body.querySelector("button"));
+      return;
+    }
     const nodes = data.items.map(entry);
     if (canWriteNonclinical()) {
       const add = contactAdder("連絡を記録", patient, {current, saved: load});
@@ -252,7 +267,7 @@ function patientContactsCard(patient, sheetCurrent) {
     }
     if (!data.items.length) nodes.push(el("p", "連絡の記録はありません。", "hc-quiet"));
     if (data.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
-    body.replaceChildren(...nodes);
+    redrawContacts(body, ".ledger-entry", nodes, () => body.querySelector("button"));
   }
   function history(rows) {
     const list = el("ul", null, "staff-assignments-list");
@@ -272,7 +287,8 @@ function patientContactsCard(patient, sheetCurrent) {
       if (item.settled) node.append(el("p", "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
       if (canWriteNonclinical()) {
         const add = contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
-        const actions = recordActions(`${shown.purpose_label}の操作`, load);
+        // The pressed button is off while it saves, so focus waits on the result until the matter is drawn again.
+        const actions = recordActions(`${shown.purpose_label}の操作`, () => {actions.message.focus({preventScroll: true}); return load();});
         actions.controls.append(add.button, el("button", "最後の記録を取り消す", "text-button", {type: "button", onclick: () => actions.submit({
           op: "contact.reverse", body: reason => ({id: last.contact_id, reason}),
           review: {title: "最後の記録を取り消しますか", accept: "取り消す", reason: {label: "理由（必須・200文字まで）", limit: 200},
@@ -280,6 +296,7 @@ function patientContactsCard(patient, sheetCurrent) {
           verify: ({record}) => record?.reverses_id === last.contact_id && record.patient_id === id,
           saved: "記録を取り消しました。"}, {guard: contactGuard(id, current)})}));
         node.append(actions.box, add.area);
+        Object.assign(node, {threadId: item.thread_id, resume: add.button});
       }
     }
     node.append(history(item.rows));
