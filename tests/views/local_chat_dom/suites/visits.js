@@ -455,6 +455,32 @@ function checkPatientLabels() {
   assert.equal(sandbox.patientIdentity(101, {project_id: 101}), "MCS ID 101");
 }
 
+// A visit without its own minutes shows where the assumed time comes from, and follows the server's answer for the day.
+async function checkVisitSlotMinutes() {
+  const home = vm.runInContext("hc", sandbox), previous = {staff: home.staff, meta: home.meta, api: sandbox.api};
+  const clock = vm.runInContext("Date", sandbox), realNow = clock.now;
+  const visit = {visit_id: 8, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
+    staff_id: 1, staff_name: "合成 一", start_time: "13:00", planned_minutes: null, status: "planned", kind: "visit", version: 3};
+  const window = {date: visit.visit_date, start: "09:00", end: "10:00", minutes: 60};
+  try {
+    clock.now = () => Date.parse("2026-12-04T07:50:00+09:00");
+    home.staff = [{staff_id: 1, name: visit.staff_name, active: true}];
+    home.meta = {...previous.meta, visit_default: undefined};
+    assert.match(content(sandbox.moveEditor(visit).box), /1件60分（目安）で探します/);
+    home.meta = {...previous.meta, visit_default: {minutes: 35, source: "office", facility: true}};
+    const {box} = sandbox.moveEditor(visit);
+    assert.match(content(box), /1件35分（事業所の既定）で探します/);
+    box.querySelector('[name="visit_date"]').reportValidity = () => true;
+    sandbox.api = async () => ({visit_id: 8, version: 3, days: 1, visit_minutes: {minutes: 15, source: "facility"},
+      slots: {day: visit.visit_date, minutes: 15, staff: {1: [window]}}});
+    await button(box, "空き時間を探す").onclick();
+    assert.match(content(box), /1件15分（施設の設定）で探します/);
+    assert.match(content(box.querySelector(".visit-move-slots").firstChild), /09:00〜09:15/);
+  } finally {
+    clock.now = realNow; Object.assign(home, {staff: previous.staff, meta: previous.meta}); sandbox.api = previous.api;
+  }
+}
+
 async function checkVisitSlots() {
   const home = vm.runInContext("hc", sandbox), previous = {staff: home.staff, api: sandbox.api};
   const clock = vm.runInContext("Date", sandbox), realNow = clock.now;
@@ -3546,6 +3572,7 @@ module.exports = [
   direct(checkPatientVisitReview),
   direct(checkPatientLabels),
   direct(checkVisitSlots),
+  collected("checkVisitSlotMinutes", checkVisitSlotMinutes),
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("visit completion pending with unchanged defaults", checkVisitCompletionPending),

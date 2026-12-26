@@ -15,7 +15,7 @@ function showUrgentStaffing() {
   const form = el("form", null, "urgent-form actor-restricted", save.box);
   const day = el("input", null, "", {type: "date", required: true, value: siteToday()});
   const time = el("input", null, "", {type: "time", required: true, value: urgentStart(day.value)});
-  const minutes = el("input", null, "", {type: "number", min: 15, max: 240, step: 1, inputMode: "numeric", value: 60, required: true});
+  const minutes = el("input", null, "", {type: "number", min: 1, max: 600, step: 1, inputMode: "numeric", value: visitDefault().minutes, required: true});
   const kind = pickList([["", "指定しない"], ...Object.entries(plannedVisitKinds())]);
   const fields = el("div", null, "urgent-fields",
     el("label", "訪問日", "hc-field", day), el("label", "この時刻から", "hc-field", time),
@@ -35,7 +35,7 @@ function showUrgentStaffing() {
   async function load() {
     const read = reads.begin(current);
     results.replaceChildren();
-    if (!current() || !valid()) {summary.textContent = "日付・時刻と15〜240分の所要時間を入力してください。"; return;}
+    if (!current() || !valid()) {summary.textContent = "日付・時刻と1〜600分の所要時間を入力してください。"; return;}
     const params = {day: day.value, not_before: time.value, minutes: String(minutes.valueAsNumber), kind: kind.value};
     find.disabled = true;
     summary.textContent = "職員の予定を確認しています…";

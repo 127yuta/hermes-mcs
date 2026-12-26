@@ -21,12 +21,6 @@ HORIZON = 7
 FIELDS = {"actor", "staff", "date", "module", "patient_scope", "minutes", "lead_days", "buffer"}
 
 
-def check_minutes(minutes):
-    if type(minutes) is not int or not 1 <= minutes <= 600:
-        raise ValueError("bad_request")
-    return minutes
-
-
 def margin(body):
     gap, buffer = body.get("lead_days", 2), body.get("buffer", 5)
     if type(gap) is not int or not 1 <= gap <= 7 or type(buffer) is not int or not 0 <= buffer <= 60:
@@ -53,7 +47,7 @@ def context(db, body, ctx, now):
         raise ValueError("not_qualified")
     scope = body.get("patient_scope", "all")
     visible = visit_map.patient_ids(db, actor, day, scope, ctx.allowed)
-    return rules, visible, check_minutes(body.get("minutes", schedule.DEFAULT_VISIT_MINUTES))
+    return rules, visible, schedule.requested_minutes(db, body.get("minutes"))
 
 
 def team(db, role, staff, visible):
@@ -194,7 +188,7 @@ def _alternatives(db, ctx, rules, wishes, requests, allowed, staff, now, days, m
 
 
 def find(db, body, ctx, now):
-    rules, visible, minutes = context(db, body, ctx, now)
+    rules, visible, (minutes, source) = context(db, body, ctx, now)
     staff, first = body["staff"], body["date"]
     gap, buffer = margin(body)
     days = week(first)
@@ -253,7 +247,7 @@ def find(db, body, ctx, now):
                        if r["staff_id"] == staff and r["kind"] in ctx.registry.unavailable_events)
     commitments.sort(key=lambda r: r["start"] or "")
     missing = [{"patient_id": pid, "name": person["name"]} for pid, person in roster.items() if pid not in needs]
-    return {"date": first, "staff_id": staff, "days": days, "items": rows, "unassigned": pending,
+    return {"date": first, "staff_id": staff, "minutes": minutes, "minutes_source": source, "days": days, "items": rows, "unassigned": pending,
             "lunch_fallback": homecare_settings.lunch_fallback(db, ctx.registry),
             "activities": list(rules["activities"]), "commitments": commitments,
             "previous": {k: previous[k] for k in ("visit_id", "patient_id", "name")} if previous else None,

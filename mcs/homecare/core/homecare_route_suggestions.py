@@ -5,6 +5,7 @@ import time
 import homecare_local_route as planner
 import homecare_records as records
 import homecare_route_candidates as candidates
+import homecare_schedule as schedule
 import homecare_store as store
 import homecare_visit_batches as batches
 import homecare_visit_map as visit_map
@@ -41,7 +42,7 @@ def _urgent(db, body, rules, visible, additions):
         raise ValueError("bad_request")
     if visible is not None and pid not in visible:
         raise ValueError("project_not_allowed")
-    minutes = candidates.check_minutes(body.get("urgent_minutes", 60))
+    minutes = schedule.requested_minutes(db, body.get("urgent_minutes")).value
     scheduled = db.execute(
         "SELECT visit_id,staff_id,round_id FROM visits WHERE patient_id=? AND visit_date=? AND status='planned' "
         "AND kind IN (?,?)", (pid, body["date"], rules["regular"], rules["urgent"])).fetchall()
@@ -73,7 +74,7 @@ def _activities(db, body, rules, visible, additions):
             raise ValueError("bad_request")
         if visible is not None and pid not in visible:
             raise ValueError("project_not_allowed")
-        minutes = candidates.check_minutes(row.get("minutes"))
+        minutes = schedule.check_minutes(row.get("minutes"))
         if (pid, kind) in booked or db.execute(
                 "SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND kind=? AND status!='cancelled'",
                 (pid, day, kind)).fetchone():
@@ -151,7 +152,7 @@ def _prepare(db, body, ctx, now):
                 (date.fromisoformat(need["runout"]) - date.fromisoformat(day)).days > candidates.HORIZON - 1 + gap
                 or (pid, day) in done or pid in existing and existing[pid] <= need["runout"]):
             raise store.Conflict("version_conflict")
-        additions.append(_provisional(db, pid, rules["regular"], minutes, day))
+        additions.append(_provisional(db, pid, rules["regular"], minutes.value, day))
     urgent = _urgent(db, body, rules, visible, additions)
     _activities(db, body, rules, visible, additions)
     flexible = body.get("flexible", urgent is not None)
@@ -165,7 +166,7 @@ def _prepare(db, body, ctx, now):
         if not previous or body["from_visit"] != previous["visit_id"]:
             raise store.Conflict("version_conflict")
     return {"additions": additions, "cutoff": _as_of(body, now), "previous": previous, "urgent": urgent, "buffer": buffer,
-            "flexible": flexible, "needs": needs, "joint": rules["joint"],
+            "flexible": flexible, "minutes": minutes, "needs": needs, "joint": rules["joint"],
             "team": [p["assignment_id"] for p in selected.values()] +
             [roster[entry["patient_id"]]["assignment_id"] for entry in additions if entry["visit_id"] > 0]}
 
@@ -277,5 +278,5 @@ def _run(db, body, op, ctx, settings, background, saving):
                                      source={"date": body["date"], "staff": body["staff"], "review": result["review"]})
             return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations)}
     cutoff = data["draft"]["cutoff"]
-    return {**result, "map": visit_map.draw(overview, settings), "from_previous": bool(data.get("start_point")),
+    return {**result, "visit_default": data["draft"]["minutes"].public(), "map": visit_map.draw(overview, settings), "from_previous": bool(data.get("start_point")),
             "as_of": planner._clock(cutoff) if cutoff else None}

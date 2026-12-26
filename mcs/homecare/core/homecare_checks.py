@@ -22,7 +22,6 @@ import homecare_visits
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _TARGET = re.compile(r"[a-z][a-z_-]{0,31}(:[A-Za-z0-9_.-]{1,32}){1,3}")
 _PRINT = re.compile(r"([0-9a-f]{16})?")
-OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 
 
 def _load(db, start, end):
@@ -40,7 +39,7 @@ def _finding(out, rule, target_key, rows, detail, *, dependencies=None, legacy_k
                 "detail": detail, "dependencies": dependencies, "legacy_key": legacy_key})
 
 
-def _staff_overlaps(findings, timed):
+def _staff_overlaps(findings, timed, rules):
     """Find overlaps and return the same grouped stops for event and conference checks."""
     by_staff = {}
     for row in timed:
@@ -54,7 +53,7 @@ def _staff_overlaps(findings, timed):
         end = 0
         for day, daily in itertools.groupby(rows, key=lambda row: row["visit_date"]):
             offset = datetime.date.fromisoformat(day).toordinal() * 1440
-            for minute, finish, stop in schedule.timed_stops(daily):
+            for minute, finish, stop in schedule.timed_stops(daily, rules):
                 stops.append((minute, finish, stop))
                 if offset + minute >= end:
                     groups.append([])
@@ -286,7 +285,7 @@ def run(db, registry, start, end, *, patient_ids=None):
     rows = _load(db, start, end)
     visits = [row for row in rows if row["status"] == "planned"]
     findings = []
-    timed = _staff_overlaps(findings, [row for row in visits if row["start_time"]])
+    timed = _staff_overlaps(findings, [row for row in visits if row["start_time"]], schedule.VisitRules(db))
     untimed = list(_untimed_stops(visits))
     stop_staff = {v["staff_id"] for _, _, stop in timed for v in stop
                   if patient_ids is None or v["patient_id"] in patient_ids}
