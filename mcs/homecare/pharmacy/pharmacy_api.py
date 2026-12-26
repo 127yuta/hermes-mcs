@@ -1,6 +1,7 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+import homecare_contacts
 import homecare_scope
 import homecare_registry
 import homecare_write_requests
@@ -139,6 +140,11 @@ def outlook(db, patient_ids, today):
 def calendar_marks(db, patient_id, start, end):
     """The prescription days and the forecasts of one patient's month calendar (#628)."""
     return pharmacy_outlook.calendar(db, patient_id, start, end, visits.site_today())
+
+
+def notice_rules_off(db):
+    """The rules the settings switch off: a notice of theirs that is missing says nothing about the ledger."""
+    return pharmacy_notices.switched_off(db)
 
 
 def route_rules():
@@ -1509,8 +1515,24 @@ def _write_residual(db, body, op, ctx):
 
 
 def _write_inquiry(db, body, op, ctx):
+    # 伝えた相手を選んだときは、連絡の記録も同じ transaction で1件残す（#655）。照会の状態には影響しない。
+    contact = body.get("contact") if op == "inquiry.send" else None
+    fields = {key: value for key, value in body.items() if key != "contact" or op != "inquiry.send"}
     with transaction(db):
-        return {"record": inquiries.write_tx(db, op, body, actor=ctx.actor, registry=ctx.registry)}
+        record = inquiries.write_tx(db, op, fields, actor=ctx.actor, registry=ctx.registry)
+        if contact is not None:
+            if not isinstance(contact, dict) or contact.keys() != {"recipient_kind", "recipient_id"}:
+                raise InvalidFields(["contact"])
+            try:
+                homecare_contacts.record_tx(db, ctx.registry, record["patient_id"], {
+                    **contact, "purpose": "pharmacy.proposal", "channel": record["channel"], "direction": "out",
+                    "result": "waiting", "contacted_at": record["sent_at"], "visit_id": record["visit_id"]},
+                    inquiry_id=record["inquiry_id"], actor=ctx.actor)
+            except InvalidFields as exc:  # 連絡した日時は、照会の入力欄では実施日時
+                raise InvalidFields(["sent_at" if name == "contacted_at" else name for name in exc.fields]) from exc
+        elif op == "inquiry.answer":
+            homecare_contacts.record_reply_tx(db, record["inquiry_id"], record["answered_at"], actor=ctx.actor)
+        return {"record": record}
 
 
 def _write_receipt(db, body, op, ctx):

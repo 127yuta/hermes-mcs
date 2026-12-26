@@ -41,11 +41,16 @@ def _overdue(db, registry, today):
             for row in rows]
 
 
-def _no_next(db, registry, today, actives):
-    """Active patients without a next planned visit, counted per module's visit-kind prefix."""
+def _visit_modules(registry):
+    """The occupation modules with visit kinds. With two or more, core.no_next_visit is one notice per module."""
     # core.other is the overflow kind, not a care relationship: it suppresses the notice but never creates affinity.
     reg_modules = getattr(registry, "modules", ()) if registry is not None else ()
-    modules = [module for module in reg_modules if module.visit_kinds and module.name != "core"]
+    return [module for module in reg_modules if module.visit_kinds and module.name != "core"]
+
+
+def _no_next(db, registry, today, actives):
+    """Active patients without a next planned visit, counted per module's visit-kind prefix."""
+    modules = _visit_modules(registry)
     single = len(modules) <= 1
     # Only the kinds each patient has and has planned from today on are read, never every visit row.
     planned = db.execute(f"SELECT DISTINCT patient_id, kind FROM {CARE_VISITS} WHERE status='planned' AND visit_date>=?",
@@ -117,6 +122,40 @@ def _module_reads(db, registry, today, name):
         yield module, items if isinstance(items, (list, tuple)) else None
 
 
+def _replaced(item):
+    """The (rule, key) of each core notice this module row stands in for; empty for a row that replaces none."""
+    covered, patient = item.get("supersedes"), f"patient:{item['patient_id']}"
+    return {(covered, patient), (covered, f"{patient}/{item['module']}")} if covered in RULES else set()
+
+
+def answered_ids(row):
+    """The ids of the notices one of ``compute``'s rows speaks for: its own, and those it replaces."""
+    return {row["notice_id"]} | {f"core:{rule}:{key}" for rule, key in _replaced(row)}
+
+
+def standing_ids(db, registry, today, ids, *, unavailable):
+    """The ids among ``ids`` whose condition holds on ``today``: those shown and those a shown row replaces.
+
+    The key of core.no_next_visit names a module only while several have visit kinds. An id kept from before that
+    number changed is judged by what it said, so the change of modules alone never makes its notice look gone."""
+    shown = {ident for row in compute(db, registry, today, unavailable=unavailable) for ident in answered_ids(row)}
+    prefix, modules = "core:core.no_next_visit:patient:", {module.name for module in _visit_modules(registry)}
+
+    def other_form(ident):
+        if not ident.startswith(prefix):
+            return False
+        patient, _, module = ident.removeprefix(prefix).partition("/")
+        if module:  # 無効になった職種の分は読めないので、消えたとみなさない
+            return module not in modules or len(modules) == 1 and prefix + patient in shown
+        # 訪問の履歴がない患者には職種ごとのお知らせが出ないので、予定がないことを台帳で確かめる。
+        return len(modules) > 1 and (any(row.startswith(f"{prefix}{patient}/") for row in shown) or db.execute(
+            "SELECT 1 FROM patients p WHERE patient_id=? AND status='active' AND NOT EXISTS (SELECT 1 FROM "
+            f"{CARE_VISITS} v WHERE v.patient_id=p.patient_id AND v.status='planned' AND v.visit_date>=?)",
+            (int(patient), today)).fetchone() is not None)
+
+    return {ident for ident in ids if ident in shown or other_form(ident)}
+
+
 def _module_notices(db, registry, today):
     """Collect notices from occupation modules' hooks; a failed hook is named in the returned
     ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike.
@@ -165,7 +204,7 @@ def _module_notices(db, registry, today):
             })
             if (covered := item.get("supersedes")) in RULES:
                 out[-1]["supersedes"] = covered  # the screen offers what it offers on the replaced notice
-                answered |= {(covered, f"patient:{patient_id}"), (covered, f"patient:{patient_id}/{module.name}")}
+                answered |= _replaced(out[-1])
         if len(out) - previous != len(items):
             # Keep usable entries, but never claim a complete count after discarding malformed rows.
             unavailable.append(problem)

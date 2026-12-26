@@ -38,6 +38,11 @@ def _enabled(db):
     return {rule for rule, key in SWITCHES.items() if _setting(db, key)}
 
 
+def switched_off(db):
+    """The rules that are off now. Unlike a condition that ended, their notices disappear without any change."""
+    return SWITCHES.keys() - _enabled(db)
+
+
 def _day(value):
     day = datetime.date.fromisoformat(value)
     return f"{day.month}月{day.day}日"

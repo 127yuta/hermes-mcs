@@ -12,6 +12,7 @@ import homecare_absences as absences
 import homecare_api
 import homecare_catalog
 import homecare_carryovers
+import homecare_contacts as contacts
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_documents as documents
@@ -170,6 +171,9 @@ def _seed(db, actor, patient_id, facility_id, text):
     with homecare_store.transaction(db):
         workflows.start_tx(db, REGISTRY, patient_id, {"kind": "nursing.steps", "reason": text}, expected_round=0,
                            actor=actor)
+        contacts.record_tx(db, REGISTRY, patient_id, {
+            "purpose": "core.other", "recipient_kind": "patient", "recipient_id": patient_id, "channel": "phone",
+            "direction": "out", "result": "absent", "contacted_at": "2026-01-05T09:00", "memo": text}, actor=actor)
         organizations.link_tx(db, {"patient_id": patient_id, "organization_id": organization,
                                    "relation": "physician", "started_on": TODAY, "note": text}, actor=actor)
         received.record_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "nursing.copy", "received_on": TODAY,

@@ -362,6 +362,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
     related.append(section);
   }
   if (hc.meta?.workflows) related.append(patientWorkflowsCard(patient, current));
+  if (contactsEnabled()) related.append(patientContactsCard(patient, current));
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
   if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));

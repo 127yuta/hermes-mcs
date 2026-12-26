@@ -683,6 +683,7 @@ function noticeRow(card, row, undo) {
   const outcome = el("div", null, "notice-outcome", {role: "status"});
   actions.append(act);
   line.append(info, actions, outcome);
+  if (!undo) noticeContact(line, info, actions, row, patient);
   act.onclick = async () => {
     if (act.disabled || card.saving) return;
     const actor = hc.actor, scope = hc.scope;
@@ -1297,6 +1298,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const controls = el("div", null, "today-controls");
   host.append(queue);
   queue.append(toolbar, controls);
+  if (contactsEnabled()) queue.before(contactFollowups(signal, header.read));
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
   let board = null;
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;

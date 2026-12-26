@@ -1,6 +1,14 @@
 {
   "schema": 1,
-  "limits": {"target": 8000, "query_fields": 16, "body": 65536, "large_body": 262144, "header": 256, "search_header": 6000, "pending": 64},
+  "limits": {
+    "target": 8000,
+    "query_fields": 16,
+    "body": 65536,
+    "large_body": 262144,
+    "header": 256,
+    "search_header": 6000,
+    "pending": 64
+  },
   "read": [
     "GET api/attachments",
     "GET api/board",
@@ -20,6 +28,7 @@
     "GET api/hc/audio-status",
     "GET api/hc/audit-log",
     "GET api/hc/availability",
+    "GET api/hc/contact-followups",
     "GET api/hc/days",
     "GET api/hc/document",
     "GET api/hc/document-adaptations",
@@ -65,6 +74,7 @@
     "GET api/hc/participation",
     "GET api/hc/patient",
     "GET api/hc/patient-collab",
+    "GET api/hc/patient-contacts",
     "GET api/hc/patient-organizations",
     "GET api/hc/patient-preferences",
     "GET api/hc/patient-profile-fields",
@@ -216,6 +226,9 @@
     "POST api/hc/condition.end",
     "POST api/hc/condition.set-primary",
     "POST api/hc/condition.update",
+    "POST api/hc/contact.record",
+    "POST api/hc/contact.reverse",
+    "POST api/hc/contact.text",
     "POST api/hc/document-adaptation.apply",
     "POST api/hc/document-adaptation.approve",
     "POST api/hc/document-adaptation.collect",
