@@ -1630,11 +1630,11 @@ macOS の OCR テストのように個別に指定したファイルは全 shard
 pytest が実際に見つけたファイルが計画と違うときは、その shard を失敗にします。各プロセス内では収集時の順序を保ちます。
 テストはほかのテストファイルが先に読み込まれていることを前提にできません。必要な補助モジュールは自分で import します。
 失敗を切り分けるときは、稼働環境から隔離した環境で、同じ SHA、OS、`MCS_CI_TEST_SCOPE`、`MCS_CI_SKIP_PERF` を使います。
-通常の PR で macOS の2番目の slice を再現するには、次のコマンドを使います。
+通常の PR と同じ範囲で macOS のテストを再現するには、次のコマンドを使います。
 
 ```bash
 MCS_CI_TEST_SCOPE=macos-pr MCS_CI_SKIP_PERF=1 \
-  python3 ci/run_pytest_groups.py macos --slice 2/3 --per-slice 3
+  python3 ci/run_pytest_groups.py macos --slice 1/1 --per-slice 3
 ```
 
 1つの shard だけを再現するには、同じ指定のまま `--slice I/N --per-slice 1` で元の shard 番号 I と総数 N を指定します。
