@@ -82,6 +82,7 @@ MODULE = Module(
                  "pharmacy.care_plan": pharmacy_care_plans.TRANSITIONS,
                  "pharmacy.episode": pharmacy_episodes.EPISODE_TRANSITIONS,
                  "pharmacy.work_item": pharmacy_episodes.WORK_ITEM_TRANSITIONS},
+    code_labels={"pharmacy.prescription.void_kind": pharmacy_prescriptions.VOID_KINDS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",

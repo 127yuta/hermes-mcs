@@ -117,6 +117,8 @@ class Module:
     # record is expected for. Naming a kind here says nothing about who may record it (done_requires).
     regular_kinds: tuple[str, ...] = ()
     record_kinds: tuple[str, ...] = ()
+    # Display names of codes the module's records store: "<name>.<record>.<column>" -> code -> label (#934).
+    code_labels: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -124,7 +126,7 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions)
+                    self.settings, self.transitions, self.code_labels)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -189,7 +191,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                              "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
                              "core.audio_retention": SystemActor("録音の保存期限",
                                                                  ("audio.delete", "audio.purged", "settings.update"))},
-              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
+              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
+              code_labels={"core.visit.status": homecare_states.VISIT_LABELS})
 
 
 def _is_drafter(drafter):
@@ -234,7 +237,7 @@ class Registry:
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
-                     "transitions"):
+                     "transitions", "code_labels"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
         # Stage 1 of #1019: an enabled module's importers run through its api, and only one may be enabled.
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
@@ -356,6 +359,8 @@ class Registry:
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,
+                "transitions": {record: homecare_states.described(table) for record, table in self.transitions.items()},
+                "code_labels": self.code_labels,
                 "documents": self._document_kinds(),
                 "document_subjects": self._document_subjects(),
                 "unavailable_events": sorted(self.unavailable_events)}
