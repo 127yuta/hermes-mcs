@@ -1649,6 +1649,189 @@ async function checkCollabTabReads(run) {
   }
 }
 
+// A handler can turn an exception into feedback. Keep assertions outside it and sample
+// verify while the request and its closed-over task still describe this operation.
+async function checkCollabAction(action, {
+  op, body, receipt, invalid = [], outcome = "saved", after = [], poll = false, checkView,
+} = {}) {
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, csrfPost: sandbox.csrfPost,
+    showNotice: sandbox.showNotice, navBadgesStale: sandbox.navBadgesStale};
+  const writes = [], sent = [], effects = [], polls = [], notices = [];
+  let committed = false;
+  try {
+    sandbox.api = (kind, params, options) => {
+      // A poll may finish on either side of a single-card read.
+      if (kind === "hc/notifications.poll") polls.push([params?.actor, committed]);
+      else effects.push([kind, params?.actor, params?.id]);
+      return saved.api(kind, params, options);
+    };
+    // Keep the navigation counters outside these card and notification reads.
+    sandbox.navBadgesStale = () => {};
+    sandbox.showNotice = (text, tone = "warn") => {effects.push(["notice", tone]); notices.push(text);};
+    sandbox.csrfPost = async (path, payload) => {
+      const request = {path};
+      sent.push(request);
+      request.body = structuredClone(payload);
+      if (outcome === "timeout") return {ok: false, unknown: true, status: 0, data: {}};
+      return {ok: true, unknown: false, status: 200, data: structuredClone(receipt)};
+    };
+    sandbox.hcPost = async (name, payload, options) => {
+      const call = {op: name, results: []};
+      writes.push(call);
+      call.body = structuredClone(payload);
+      const verify = data => {
+        call.receipt = structuredClone(data);
+        try {
+          const valid = options.verify(data);
+          call.results.push(valid);
+          for (const wrong of invalid) call.results.push(options.verify(structuredClone(wrong)));
+          return valid;
+        } catch (error) {
+          call.results.push(error.name);
+          throw error;
+        }
+      };
+      try {
+        const hasVerify = typeof options?.verify === "function";
+        if (!hasVerify) call.results.push("missing verify");
+        // A timeout has no reply. Also test which receipts that request would accept.
+        else if (outcome === "timeout") verify(structuredClone(receipt));
+        const result = await saved.hcPost(name, payload, hasVerify ? {...options, verify} : options);
+        committed = true;
+        effects.push("saved");
+        return result;
+      } catch (error) {
+        effects.push(error.code || error.name);
+        throw error;
+      }
+    };
+    const results = [outcome !== "rejected", ...invalid.map(() => false)];
+    function checkCompletion() {
+      assert.deepEqual(writes, op ? [{op, body, receipt, results}] : []);
+      assert.deepEqual(sent, op ? [{path: "api/hc/" + op, body: {...body, actor: 1}}] : []);
+      assert.deepEqual(effects, op ? [outcome === "saved" ? "saved" : "outcome_unknown", ...after] : []);
+      for (const notice of notices) assert.match(notice, /保存結果を確認できません/);
+      checkView?.();
+    }
+    await action();
+    checkCompletion(); // The handler must finish its own work before returning control.
+    await tick(); // Also catch delayed duplicates and count polls without fixing their completion order.
+    checkCompletion();
+    assert.deepEqual(polls, poll ? [[1, true]] : []);
+  } finally {
+    Object.assign(sandbox, saved);
+  }
+}
+
+async function checkTaskComment(run, panelView, priorComments) {
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, navBadgesStale: sandbox.navBadgesStale};
+  try {
+    const taskComments = [];
+    const taskReads = [], taskWrites = [], taskPolls = [];
+    const activeTask = () => ({
+      task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+      assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+      checklist: [], checklist_done: 0, checklist_total: 0, comments: structuredClone([...priorComments, ...taskComments]), version: 1,
+    });
+    let showActive = false, finishComment;
+    const commentSaved = new Promise(resolve => {finishComment = resolve;});
+    sandbox.navBadgesStale = () => {};
+    sandbox.csrfPost = (path, body) => {
+      const write = {path};
+      taskWrites.push(write);
+      write.body = structuredClone(body);
+      return commentSaved;
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/notifications.poll") {
+        taskPolls.push([params?.actor, taskComments.length]);
+        return {latest_id: 0, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      taskReads.push([kind, params?.actor, params?.id, taskComments.length]);
+      if (kind === "hc/tasks") return {items: showActive ? [activeTask()] : [],
+        counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0}};
+      if (kind === "hc/task" && params.id === 888) return {record: activeTask()};
+      if (kind === "hc/task" && params.id === 999) return {record: {
+        task_id: 999, title: "他職員が完了した合成タスク", status: "done", priority: "normal",
+        assignee_staff_id: 2, assignee_name: "合成花子", created_by: 1, creator_name: "合成太郎",
+        checklist: [], checklist_done: 0, checklist_total: 0, comments: [], version: 2,
+      }};
+      throw Error("Unexpected task read: " + kind);
+    };
+    // Visit the excluded task just once, before the first-comment case.
+    if (!priorComments.length) {
+      await run('setScreen("collab", {section: "tasks", id: 999})');
+      await tick();
+      assert.deepEqual(taskReads.splice(0), [["hc/tasks", 1, undefined, 0], ["hc/task", 1, 999, 0]]);
+      assert.deepEqual(taskWrites, []);
+      assert.deepEqual(taskPolls, []);
+      assert.match(content(panelView), /他職員が完了した合成タスク/);
+    }
+
+    // Commenting on an active mine task keeps the card mounted and renders the newly added comment.
+    showActive = true;
+    await run('setScreen("collab", {section: "tasks"})');
+    await tick();
+    assert.deepEqual(taskReads.splice(0), [["hc/tasks", 1, undefined, 0]]);
+    assert.deepEqual(taskWrites, []);
+    assert.deepEqual(taskPolls, []);
+    const activeTaskCard = panelView.querySelector(".collab-task-card");
+    assert.ok(activeTaskCard, "active task card is rendered");
+    assert.equal(activeTaskCard.dataset.taskId, "888");
+    const thread = activeTaskCard.querySelector(".collab-thread");
+    const initialIds = [...thread.querySelectorAll(".collab-reply-item")].map(item => item.dataset.replyId);
+    assert.deepEqual(initialIds, priorComments.map(item => String(item.comment_id)));
+    thread.open = true;
+    const commentForm = activeTaskCard.querySelector(".collab-reply-form");
+    const commentTextarea = commentForm.querySelector("textarea");
+    commentTextarea.value = "合成の経過メモ追記";
+    const savingComment = commentForm.onsubmit({preventDefault() {}});
+    thread.open = false; // Saving must reopen the comments even if collapsed during the write.
+    let settled = false;
+    const markSettled = () => {settled = true;};
+    Promise.resolve(savingComment).then(markSettled, markSettled);
+    await tick(); // The write is still pending. No card or list can be read yet.
+    assert.equal(settled, false, "submitting a comment must wait for its receipt");
+    const added = [{path: "api/hc/task.comment", body: {task_id: 888, actor: 1, body: "合成の経過メモ追記"}}];
+    assert.deepEqual(taskWrites, added);
+    assert.deepEqual(taskReads, []);
+    assert.deepEqual(taskPolls, []);
+    const comment = {comment_id: 77, task_id: 888, author_staff_id: 1, author_name: "合成太郎",
+      body: "合成の経過メモ追記", created_at: 1800000500};
+    taskComments.push(comment);
+    function checkSavedComment() {
+      assert.deepEqual(taskWrites, added);
+      assert.deepEqual(taskReads, [["hc/task", 1, 888, 1]], "only the saved task is re-read after a comment");
+      const card = panelView.querySelector(".collab-task-card");
+      assert.ok(card, "task card remains mounted after adding a comment");
+      assert.equal(card.dataset.taskId, "888");
+      assert.match(content(card), /担当: 合成太郎/);
+      const comments = card.querySelector(".collab-thread");
+      assert.equal(comments.open, true);
+      const memos = comments.querySelectorAll(".collab-reply-item");
+      const expected = [...priorComments, comment];
+      assert.equal(memos.length, expected.length);
+      const counter = panelView.querySelector(".feed-row").querySelector(".feed-replies");
+      assert.equal(counter?.textContent, "メモ " + expected.length);
+      for (const {comment_id, author_name, body} of expected) {
+        const memo = memos.find(item => item.dataset.replyId === String(comment_id));
+        assert.ok(memo, "expected comment " + comment_id);
+        assert.equal(memo.querySelector(".collab-reply-author").querySelector("strong").textContent, author_name);
+        assert.equal(content(memo.querySelector(".collab-rich-text")).trim(), body);
+      }
+    }
+    finishComment({ok: true, unknown: false, status: 200, data: {record: {...comment}}});
+    await savingComment;
+    checkSavedComment(); // The submit promise includes the card refresh, independently of the poll.
+    await tick();
+    checkSavedComment();
+    assert.deepEqual(taskPolls, [[1, 1]], "poll separately after saving, in either order with the task read");
+    return activeTask().comments;
+  } finally {
+    Object.assign(sandbox, saved);
+  }
+}
+
 async function checkTenantCollabAndNotifications() {
   const run = code => vm.runInContext(code, sandbox);
   const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
@@ -1870,7 +2053,6 @@ async function checkTenantCollabAndNotifications() {
       }
       if (kind === "hc/message") {
         singleCalls += 1;
-        assert.equal(params.id, 501);
         return {record: {...baseMsg, acked_by_me: true, ack_count: 1, acks: [{staff_id: 1, name: "合成太郎"}]}};
       }
       if (kind === "hc/notifications.poll") {
@@ -1878,35 +2060,15 @@ async function checkTenantCollabAndNotifications() {
       }
       return {items: []};
     };
-    let stampCalls = 0;
-    sandbox.hcPost = async (op, body, options) => {
-      if (op === "message.react") {
-        stampCalls++;
-        assert.equal(body.message_id, 501);
-        assert.equal(body.version, 1);
-        assert.equal(body.reaction, "understood");
-        assert.equal(body.active, stampCalls === 1);
-        const receipt = {
-          message_id: 501, staff_id: 1, version: 1, reaction: "understood", added: body.active,
-          reactions: body.active ? [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}] : [],
-        };
-        assert.equal(options.verify(receipt), true);
-        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {version: 2}, {added: !body.active},
-          {reaction: "checked"}, {reactions: [null]}, {reactions: [{kind: "understood", count: 1, actors: []}]}]) {
-          assert.equal(options.verify({...receipt, ...mismatch}), false);
-        }
-        if (!body.active) throw Object.assign(new Error("timeout"), {code: "outcome_unknown"});
-        return receipt;
-      }
-      if (op === "message.ack") {
-        const record = {message_id: 501, staff_id: 1, acked_at: 1793491200};
-        assert.equal(options.verify({record}), true);
-        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {acked_at: 0}, {acked_at: null}]) {
-          assert.equal(options.verify({record: {...record, ...mismatch}}), false);
-        }
-        return {record};
-      }
-      return {ok: true};
+    const stamp = active => {
+      const receipt = {message_id: 501, staff_id: 1, version: 1, reaction: "understood", added: active,
+        reactions: active ? [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}] : []};
+      return {
+        op: "message.react", body: {message_id: 501, version: 1, reaction: "understood", active}, receipt,
+        invalid: [{message_id: 502}, {staff_id: 2}, {version: 2}, {added: !active}, {reaction: "checked"},
+          {reactions: [null]}, {reactions: [{kind: "understood", count: 1, actors: []}]}]
+          .map(wrong => ({...receipt, ...wrong})),
+      };
     };
 
     await run('setScreen("collab", {section: "messages"})');
@@ -1963,22 +2125,35 @@ async function checkTenantCollabAndNotifications() {
     assert.match(content(incomplete.querySelector(".collab-reaction-people")), /未取得/);
     assert.equal(incomplete.querySelector(".stamp-people-preview"), null);
     assert.doesNotMatch(content(incomplete), /合成花子/);
-    await Promise.all([stampBtn.onclick(), stampBtn.onclick()]);
-    assert.equal(stampCalls, 1, "a busy reaction bar must ignore repeated clicks");
-    assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
-    assert.equal(singleCalls, 0, "reaction stamp updates directly from POST receipt");
+    await checkCollabAction(() => {
+      const first = stampBtn.onclick();
+      assert.equal(stampBtn.parentNode.getAttribute("aria-busy"), "true");
+      return Promise.all([first, stampBtn.onclick()]);
+    }, {
+      ...stamp(true),
+      checkView() {
+        assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
+        assert.equal(singleCalls, 0, "reaction stamp updates directly from POST receipt");
+        const button = findBtn(panelView, "承知 1");
+        assert.equal(button?.getAttribute("aria-pressed"), "true");
+        assert.match(content(button.parentNode.querySelector(".help-bubble")), /承知.*合成太郎/);
+        const people = button.parentNode.querySelector(".collab-reaction-people");
+        assert.match(content(people.querySelector("summary")), /押した人.*合成太郎/s);
+      },
+    });
     const stamped = findBtn(panelView, "承知 1");
-    assert.equal(stamped.getAttribute("aria-pressed"), "true");
-    assert.match(content(stamped.parentNode.querySelector(".help-bubble")), /承知.*合成太郎/);
     const stampPeople = stamped.parentNode.querySelector(".collab-reaction-people");
-    assert.match(content(stampPeople.querySelector("summary")), /押した人.*合成太郎/s);
-    await stamped.onclick();
-    assert.equal(stamped.disabled, true);
-    assert.match(content(stampPeople.querySelector("summary")), /押した人（更新前）/);
-    assert.equal(stamped.parentNode.querySelector(".stamp-people-preview"), null);
-    assert.ok(findBtn(stamped.parentNode, "再読み込み"));
-    await stamped.onclick();
-    assert.equal(stampCalls, 2, "never toggle an uncertain result again");
+    await checkCollabAction(() => stamped.onclick(), {
+      ...stamp(false), outcome: "timeout",
+      checkView() {
+        assert.equal(stamped.disabled, true);
+        assert.match(content(stampPeople.querySelector("summary")), /押した人（更新前）/);
+        assert.equal(stamped.parentNode.querySelector(".stamp-people-preview"), null);
+        assert.ok(findBtn(stamped.parentNode, "再読み込み"));
+        assert.match(content(stamped.parentNode.querySelector(".reaction-feedback")), /保存結果を確認できません/);
+      },
+    });
+    await checkCollabAction(() => stamped.onclick()); // Never toggle an uncertain result again.
 
     // Quote reply populates thread reply box
     const quoteReplyBtn = findBtn(panelView, "引用返信");
@@ -1986,18 +2161,27 @@ async function checkTenantCollabAndNotifications() {
     const cardNode = panelView.querySelector(".collab-msg-card");
     const replyBox = cardNode.querySelector(".collab-reply-textarea");
     assert.equal(cardNode.querySelector(".collab-thread").open, true);
-    assert.match(replyBox.value, /^> 合成花子:/);
+    const quotedDraft = replyBox.value;
+    assert.match(quotedDraft, /^> 合成花子:/);
 
     // Single-card in-place ack preserves open thread, reply draft, and composer draft without full list reload
     const ackBtn = findBtn(cardNode, "確認しました");
-    await ackBtn.onclick();
-    assert.equal(listCalls, 1, "acknowledging a card must patch in place without reloading all cards");
-    assert.equal(singleCalls, 1);
-    const patchedCard = panelView.querySelector(".collab-msg-card");
-    assert.match(content(patchedCard), /確認済み 1名（合成太郎）/);
-    assert.equal(patchedCard.querySelector(".collab-thread").open, true);
-    assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
-    assert.equal(collabState_draftBody(run), "書きかけの下書き");
+    const ack = {message_id: 501, staff_id: 1, acked_at: 1793491200};
+    await checkCollabAction(() => ackBtn.onclick(), {
+      op: "message.ack", body: {message_id: 501, note: "", notification_id: undefined}, receipt: {record: ack},
+      invalid: [{message_id: 502}, {staff_id: 2}, {acked_at: 0}, {acked_at: null}].map(wrong => ({record: {...ack, ...wrong}})),
+      after: [["hc/message", 1, 501]], poll: true,
+      checkView() {
+        assert.equal(listCalls, 1, "acknowledging a card must patch in place without reloading all cards");
+        assert.equal(singleCalls, 1);
+        const card = panelView.querySelector(".collab-msg-card");
+        assert.equal(card.dataset.messageId, "501");
+        assert.match(content(card), /確認済み 1名（合成太郎）/);
+        assert.equal(card.querySelector(".collab-thread").open, true);
+        assert.equal(card.querySelector(".collab-reply-textarea").value, quotedDraft);
+        assert.equal(collabState_draftBody(run), "書きかけの下書き");
+      },
+    });
 
     // The index and detail operate on the same record even with matching patient names.
     // A stale notification must never select another patient's first visible record.
@@ -2073,25 +2257,35 @@ async function checkTenantCollabAndNotifications() {
         complete({items: previews});
         await new Promise(r => setImmediate(r));
 
-        let reactions = previews[0].reactions;
-        sandbox.hcPost = async (op, request, {verify}) => {
-          assert.equal(op, "message.react");
-          assert.equal(request.active, false);
-          reactions = reactions.filter(entry => entry.kind !== request.reaction);
-          const receipt = {...request, staff_id: 1, added: false, reactions};
-          assert.equal(verify(receipt), true);
-          return receipt;
-        };
+        const removeReaction = (label, reaction, reactions, expected) => checkCollabAction(
+          () => findBtn(panelView, label).onclick(), {
+            op: "message.react", body: {message_id: 510, version: 1, reaction, active: false},
+            receipt: {message_id: 510, version: 1, reaction, staff_id: 1, added: false, reactions},
+            ...expected,
+          });
         toggle(details(), true);
         run("refreshVisibleNotifViews(); refreshVisibleNotifViews()");
-        await findBtn(panelView, "感謝 1").onclick();
-        assert.equal(details()?.open, true, "removing one reaction keeps the remaining names open");
-        assert.equal(loads, 3, "the refresh stays deferred while reaction names remain open");
-        await findBtn(panelView, "対応中 1").onclick();
-        assert.equal(details(), null, "removing the last reaction removes the details");
-        assert.equal(loads, 4, "removing the last open reaction replays the deferred refresh once");
-        complete({items: [{...previews[0], reactions, title: "更新された合成の連絡1"}, previews[1]]});
-        await new Promise(r => setImmediate(r));
+        await removeReaction("感謝 1", "thanks", [{kind: "working", count: 1, mine: true, actors: ["合成太郎"]}], {
+          checkView() {
+            assert.equal(details()?.open, true, "removing one reaction keeps the remaining names open");
+            const remaining = details().querySelector("dl");
+            assert.deepEqual([...remaining.querySelectorAll("dt")].map(node => node.textContent), ["対応中 1"]);
+            assert.equal(remaining.querySelector("dd").textContent, "合成太郎");
+            assert.equal(findBtn(panelView, "感謝").getAttribute("aria-pressed"), "false");
+            assert.equal(findBtn(panelView, "対応中 1").getAttribute("aria-pressed"), "true");
+            assert.equal(loads, 3, "the refresh stays deferred while reaction names remain open");
+          },
+        });
+        await removeReaction("対応中 1", "working", [], {
+          after: [["hc/messages", 1, undefined]],
+          checkView() {
+            assert.equal(details(), null, "removing the last reaction removes the details");
+            assert.equal(loads, 4, "removing the last open reaction replays the deferred refresh once");
+          },
+        });
+        complete({items: [{...previews[0], reactions: [], title: "更新された合成の連絡1"}, previews[1]]});
+        await tick();
+        assert.equal(loads, 4);
         assert.match(content(panelView.querySelector(".collab-msg-card")), /更新された合成の連絡1/);
         // A refresh released from page two must keep the surrounding rows, while using only fresh
         // results and the new continuation cursor. A failed second read must not replace half the list.
@@ -2242,90 +2436,11 @@ async function checkTenantCollabAndNotifications() {
 
     // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task,
     //    and adding a comment (which returns a comment record, not a task) re-fetches hc/task instead of dropping the card.
-    let targetedTaskFetched = false;
-    let taskComments = [];
-    sandbox.hcPost = async (op, body) => {
-      if (op === "task.comment") {
-        const rec = {comment_id: 77, task_id: body.task_id, author_staff_id: 1, author_name: "合成太郎", body: body.body, created_at: 1800000500};
-        taskComments = [rec];
-        return {record: rec};
-      }
-      if (op === "message.create") {
-        return {record: {message_id: 601, channel: "general", title: body.values.title, body: body.values.body}};
-      }
-      return {ok: true};
-    };
-    sandbox.api = async (kind, params) => {
-      if (kind === "hc/tasks") return {items: [], counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0}};
-      if (kind === "hc/task") {
-        targetedTaskFetched = true;
-        if (Number(params.id) === 888) {
-          return {
-            record: {
-              task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
-              assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
-              checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
-            },
-          };
-        }
-        assert.equal(params.id, 999);
-        return {
-          record: {
-            task_id: 999, title: "他職員が完了した合成タスク", status: "done", priority: "normal",
-            assignee_staff_id: 2, assignee_name: "合成花子", created_by: 1, creator_name: "合成太郎",
-            checklist: [], checklist_done: 0, checklist_total: 0, comments: [], version: 2,
-          },
-        };
-      }
-      if (kind === "hc/notifications.poll") {
-        return {latest_id: 1, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
-      }
-      if (kind === "hc/messages") {
-        return {items: [], active_staff_count: 2};
-      }
-      return {items: []};
-    };
-    await run('setScreen("collab", {section: "tasks", id: 999})');
-    await new Promise(r => setImmediate(r));
-    await new Promise(r => setImmediate(r));
-    assert.equal(targetedTaskFetched, true);
-    assert.match(content(panelView), /他職員が完了した合成タスク/);
-
-    // Commenting on an active mine task keeps the card mounted and renders the newly added comment
-    sandbox.api = async (kind, params) => {
-      if (kind === "hc/tasks") {
-        return {
-          items: [{
-            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
-            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
-            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
-          }],
-          counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0},
-        };
-      }
-      if (kind === "hc/task") {
-        return {
-          record: {
-            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
-            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
-            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
-          },
-        };
-      }
-      return {items: []};
-    };
-    await run('setScreen("collab", {section: "tasks"})');
-    await new Promise(r => setImmediate(r));
-    await new Promise(r => setImmediate(r));
-    const activeTaskCard = panelView.querySelector(".collab-task-card");
-    assert.ok(activeTaskCard, "active task card is rendered");
-    const commentForm = activeTaskCard.querySelector(".collab-reply-form");
-    const commentTextarea = commentForm.querySelector("textarea");
-    commentTextarea.value = "合成の経過メモ追記";
-    await commentForm.onsubmit({preventDefault() {}});
-    const updatedTaskCard = panelView.querySelector(".collab-task-card");
-    assert.ok(updatedTaskCard, "task card remains mounted after adding a comment");
-    assert.match(content(updatedTaskCard), /合成の経過メモ追記/);
+    await checkTaskComment(run, panelView, []);
+    const taskComments = await checkTaskComment(run, panelView, [
+      {comment_id: 76, task_id: 888, author_staff_id: 2, author_name: "合成花子",
+        body: "合成の先行メモ", created_at: 1800000400},
+    ]);
 
     // Task list pagination appends page 2 via next_before cursor, and cross-tab BroadcastChannel poll-sync refreshes open collab feed
     let taskListCursorSeen = null;
@@ -2473,7 +2588,6 @@ async function checkTenantCollabAndNotifications() {
     // and starting an unclaimed task from a notification card claims `assignee_staff_id = hc.actor`.
     const osAlertsSeen = [];
     let collabTaskRefreshes = 0;
-    let taskQuickPatch = null;
     const prevHidden2 = document.hidden;
     const prevNotif2 = sandbox.Notification;
     try {
@@ -2510,18 +2624,6 @@ async function checkTenantCollabAndNotifications() {
         }
         return {items: []};
       };
-      sandbox.hcPost = async (op, body, options) => {
-        if (op === "task.update") {
-          taskQuickPatch = body;
-          const record = {task_id: body.task_id, ...body.values, version: body.values.version + 1};
-          assert.ok(options.verify({record}));
-          for (const wrong of [{task_id: 999}, {status: "open"}, {version: 1}, {assignee_staff_id: 3}]) {
-            assert.equal(options.verify({record: {...record, ...wrong}}), false);
-          }
-          return {record};
-        }
-        return {ok: true};
-      };
       await run('setScreen("collab", {section: "tasks"})');
       await new Promise(r => setImmediate(r));
       await new Promise(r => setImmediate(r));
@@ -2541,21 +2643,43 @@ async function checkTenantCollabAndNotifications() {
       await new Promise(r => setImmediate(r));
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
 
-      const quickCard = run(`buildNotificationCard({notification_id: 70, recipient_staff_id: 1,
-        category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task",
-        entity_id: 321, quick_task: {task_id: 321, version: 1, status: "open", assignee_staff_id: null,
-        checklist_total: 0}, read: false})`);
-      panelView.append(quickCard);
-      const quickStartBtn = findBtn(quickCard, "着手");
-      run("hc.actor = 2");
-      await quickStartBtn.onclick();
-      assert.equal(taskQuickPatch, null, "an earlier operator's visible button is inert");
-      run("hc.actor = 1");
-      await quickStartBtn.onclick();
-      assert.equal(taskQuickPatch.values.status, "in_progress");
-      assert.equal(taskQuickPatch.notification_id, 70);
-      assert.equal(taskQuickPatch.values.version, 1);
-      assert.equal(taskQuickPatch.values.assignee_staff_id, 1, "starting an unclaimed task from notification assigns it to actor");
+      const claimed = {task_id: 321, status: "in_progress", version: 2, assignee_staff_id: 1};
+      for (const wrong of [null, {task_id: 999}, {status: "open"}, {version: 1}, {assignee_staff_id: 3}]) {
+        let updates = 0;
+        const quickCard = run("buildNotificationCard")({notification_id: 70, recipient_staff_id: 1,
+          category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task",
+          entity_id: 321, quick_task: {task_id: 321, version: 1, status: "open", assignee_staff_id: null,
+          checklist_total: 0}, read: false}, {onChanged: () => {updates++;}});
+        panelView.append(quickCard);
+        const quickStartBtn = findBtn(quickCard, "着手");
+        try {
+          run("hc.actor = 2");
+          await checkCollabAction(() => quickStartBtn.onclick());
+          assert.equal(updates, 0, "an earlier operator's visible button is inert");
+          run("hc.actor = 1");
+          await checkCollabAction(() => quickStartBtn.onclick(), {
+            op: "task.update", body: {task_id: 321, notification_id: 70,
+              values: {status: "in_progress", version: 1, assignee_staff_id: 1}},
+            receipt: {record: {...claimed, ...wrong}}, outcome: wrong ? "rejected" : "saved", poll: !wrong,
+            checkView() {
+              assert.equal(updates, wrong ? 0 : 1);
+              const status = quickCard.querySelector(".notif-item-status");
+              if (wrong) {
+                assert.match(content(status), /保存結果を確認できません/);
+                assert.ok(findBtn(status, "再読み込み"));
+                assert.equal(quickStartBtn.disabled, true);
+              } else assert.equal(content(status).trim(), "");
+            },
+          });
+          if (wrong) {
+            await checkCollabAction(() => quickStartBtn.onclick());
+            assert.equal(updates, 0);
+          }
+        } finally {
+          run("hc.actor = 1");
+          quickCard.remove();
+        }
+      }
 
       const checklistCard = run(`buildNotificationCard({notification_id: 71, recipient_staff_id: 1,
         category: "task_assigned", title: "手順あり", entity_type: "tenant_task", entity_id: 322,
@@ -2570,30 +2694,42 @@ async function checkTenantCollabAndNotifications() {
       assert.match(alertLabel("task_assigned", "important"), /重要・タスク割当/);
       assert.equal((alertLabel("mcs_urgent", "urgent").match(/緊急/g) || []).length, 1);
       assert.equal(run('emptyNotificationMessage("unread", true)'), "条件に合う通知はありません。");
-      let narrowed = false;
-      const bulk = run("notificationReadAllButton")(() => {}, () => narrowed);
-      panelView.append(bulk);
-      const ids = [];
-      sandbox.hcPost = async (op, body, options) => {
-        assert.equal(op, "notification.read-all");
-        ids.push(body.up_to_id);
-        assert.equal(body.category, "mention");
-        assert.ok(options.verify({updated: 0, read_at: 1800000000}));
-        assert.equal(options.verify({updated: 1}), false);
-        return {updated: 1, read_at: 1800000000};
-      };
-      bulk.bindPage("all", "mention", {latest_id: 90, unread_by_category: {mention: 1},
-        items: [{recipient_staff_id: 1, category: "mention", notification_id: 72}]});
-      run("notifState.latestId=95; notifState.listLatestId=99;");
-      narrowed = true;
-      await bulk.onclick();
-      assert.deepEqual(ids, [], "narrowing after binding disables read-all immediately");
-      narrowed = false;
-      await bulk.onclick();
-      assert.deepEqual(ids, [72], "a poll and a different inbox cannot advance this page's boundary");
-      bulk.bindPage("all", "mention", {unread_by_category: {mention: 3}, items: []});
-      await bulk.onclick();
-      assert.deepEqual(ids, [72], "an empty page cannot mark unshown notices read");
+      for (const [receipt, accepted] of [
+        [{updated: 1, read_at: 1800000000}, true], [{updated: 0, read_at: 1800000000}, true],
+        [{updated: 1}, false], [{updated: 1, read_at: 0}, false], [{updated: -1, read_at: 1800000000}, false],
+      ]) {
+        let narrowed = false, refreshed = 0;
+        const bulk = run("notificationReadAllButton")(() => {refreshed++;}, () => narrowed);
+        panelView.append(bulk);
+        try {
+          await checkCollabAction(() => {
+            bulk.bindPage("all", "mention", {latest_id: 90, unread_by_category: {mention: 1},
+              items: [{recipient_staff_id: 1, category: "mention", notification_id: 72}]});
+            run("notifState.latestId=95; notifState.listLatestId=99;");
+            narrowed = true;
+            return bulk.onclick();
+          });
+          assert.equal(refreshed, 0, "narrowing after binding disables read-all immediately");
+          narrowed = false;
+          await checkCollabAction(() => bulk.onclick(), {
+            op: "notification.read-all", body: {up_to_id: 72, category: "mention"}, receipt,
+            outcome: accepted ? "saved" : "rejected", poll: accepted, after: accepted ? [] : [["notice", "warn"]],
+            checkView() {
+              assert.equal(refreshed, 1, "the page is refreshed even when the receipt is rejected");
+              assert.equal(bulk.disabled, true);
+            },
+          });
+          await checkCollabAction(() => bulk.onclick());
+          assert.equal(refreshed, 1, "never resend a completed or uncertain write");
+          await checkCollabAction(() => {
+            bulk.bindPage("all", "mention", {unread_by_category: {mention: 3}, items: []});
+            return bulk.onclick();
+          });
+          assert.equal(refreshed, 1, "an empty page cannot mark unshown notices read");
+        } finally {
+          bulk.remove();
+        }
+      }
       {
         const summary = {latest_id: 60, unread_total: 2}, apply = run("applyPollSummary"), saved = {...run("notifState")};
         apply(1, summary);
