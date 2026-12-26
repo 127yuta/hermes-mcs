@@ -253,6 +253,73 @@ async function checkCalendarDayCorrection() {
   }, {meta: {qualifications: {}, roles: {}, visit_kinds: {}, visit_causes: {}, modules: [{name: "pharmacy"}], write_level: "clinical_confirm"}});
 }
 
+const counted = (attrs = {}) => ({observation_id: 7, version: 2, visit_id: 30, visit_date: "2026-06-16", remaining_days: 7,
+  includes_visit_day: true, covers: "previous", dates: {next: "2026-07-21", runout: "2026-07-21"}, skipped: {}, over_days: false, ...attrs});
+
+async function checkSupplyObserved() {
+  await withPatient(async h => {
+    const observed = run("supplyObserved");
+    assert.equal(observed(4, [source(1)], () => {}), null, "without a count nothing is added");
+    const node = observed(4, [source(1, {observed: counted({skipped: {not_daily: 2}})})], async () => {});
+    h.host.replaceChildren(node);
+    assert.match(content(node), /残り7日分・訪問日の分を含む・前の薬だけ[\s\S]*2026年7月21日\(火\)（残薬から・確定待ち）[\s\S]*いまの計算日　2026年7月14日/);
+    assert.match(content(node), /頓用・外用・注射など　2件/);
+    h.refusal = refused("version_conflict");
+    await node.querySelectorAll("button").find(entry => entry.textContent === "この日に確定する").onclick(); await settle();
+    const [op, body] = JSON.parse(JSON.stringify(h.posts[0]));
+    assert.equal(op, "pharmacy/supply.adjust");
+    assert.deepEqual([body.kind, body.date, body.basis_prescription, body.expected_basis_version, body.observation,
+      body.expected_observation_version], ["next", "2026-07-21", 1, 3, 7, 2]);
+    assert.match(content(node), /保存していません[\s\S]*画面を読み直す/);
+    const correction = {adjustment_id: 9, version: 1, adjusted_on: "2026-07-21", reason: "合成"};
+    const done = observed(4, [source(1, {observed: counted(), dates: {next: dated("2026-07-14", correction),
+      runout: dated("2026-07-14", correction)}})], () => {});
+    assert.doesNotMatch(content(done), /確定待ち/, "a corrected day no longer waits");
+  });
+}
+
+async function checkSupplyWaiting() {
+  await withPatient(async h => {
+    const node = run("supplyObserved")(4, [source(1, {waiting: counted({remaining_days: 0, covers: "all"})})], async () => {});
+    h.host.replaceChildren(node);
+    assert.match(content(node), /残薬なし・訪問日の分を含む・今回の処方も含む手元の全部　薬剤師の確認待ち/);
+    const confirm = button(node, "残りの日数を確認済みにする");
+    h.refusal = refused("version_conflict");
+    await confirm.onclick(); await settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.posts)), [["pharmacy/supply-observation.save", {expected_version: 2,
+      expected_basis_version: 3, confirm: true, values: {patient_id: 4, visit_id: 30, basis_prescription_id: 1, remaining_days: 0,
+        includes_visit_day: true, covers: "all"}}]]);
+    h.home.staff[0].qualifications = [];
+    confirm.refreshActor();
+    assert.ok(confirm.hidden, "only a pharmacist confirms");
+  });
+}
+
+async function checkVisitSupplyDays() {
+  await withPatient(async h => {
+    const visit = {patient_id: 4, visit_id: 30, visit_date: "2026-06-16"};
+    h.answers["hc/pharmacy/residuals"] = () => ({items: [], check: {patient_id: 4, visit_id: 30},
+      supply: [{...source(1), countable: true, skipped: {}, longest_days: 5, observation: null}]});
+    const box = run("visitSupplyDays")(visit, () => true);
+    h.host.replaceChildren(box);
+    assert.deepEqual(h.asked, [], "a folded entry reads nothing");
+    box.open = true; box.ontoggle(); await settle();
+    const form = box.querySelector("form"), submit = () => form.onsubmit({preventDefault() {}});
+    assert.equal(form.querySelector('[name="state"]').value, "unknown", "nothing is taken as checked");
+    await submit();
+    enter(form, {state: "days", days: "7"});
+    await submit();
+    assert.deepEqual(h.posts, [], "the visit day's share is never assumed");
+    enter(form, {includes: "yes", covers: "previous"});
+    h.refusal = refused("version_conflict");
+    await submit(); await settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.posts)), [["pharmacy/supply-observation.save", {expected_version: 0,
+      expected_basis_version: 3, confirm: true, values: {patient_id: 4, visit_id: 30, basis_prescription_id: 1, remaining_days: 7,
+        includes_visit_day: true, covers: "previous"}}]]);
+    assert.match(JSON.stringify(h.reviews[0].fields), /処方の5日分より多い残り/);
+  });
+}
+
 module.exports = [
   collected("month grid days and keys", checkMonthGridDaysAndKeys),
   collected("patient calendar reads", checkPatientCalendarReads),
@@ -260,5 +327,8 @@ module.exports = [
   collected("patient calendar address", checkCalendarAddress),
   whenPharmacy(collected("supply correction", checkSupplyCorrection)),
   whenPharmacy(collected("supply correction taken back", checkSupplyCorrectionTakenBack)),
+  whenPharmacy(collected("supply observed at a visit", checkSupplyObserved)),
+  whenPharmacy(collected("supply count waiting", checkSupplyWaiting)),
+  whenPharmacy(collected("supply days at a visit", checkVisitSupplyDays)),
   whenPharmacy(collected("calendar day correction", checkCalendarDayCorrection)),
 ];

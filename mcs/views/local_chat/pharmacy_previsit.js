@@ -7,7 +7,131 @@ const supplySource = source => [`${longDay(source.issued_on)}の処方`, source.
   .filter(Boolean).join("　");
 const supplyDay = day => day ? longDay(day) : "計算できません";
 const supplyStale = error => ["supply_adjustment_exists", "already_cancelled"].includes(error.code) ||
-  error.code === "invalid_fields" && error.fields.includes("basis_prescription_id");
+  error.code === "invalid_fields" && ["basis_prescription_id", "observation_id"].some(key => error.fields.includes(key));
+const SUPPLY_COVERS = {previous: "前の薬だけ（今回の処方は未使用）", all: "今回の処方も含む手元の全部"};
+const SUPPLY_SKIPPED = {not_daily: "頓用・外用・注射など", no_start: "服用開始日が未入力", no_days: "日数が未入力",
+  spacing: "間隔指定あり", unreadable: "用法を読み取れない", out_of_range: "日付を計算できない"};
+const supplyCount = row => row.remaining_days == null ? "確かめていない" :
+  [row.remaining_days ? `残り${row.remaining_days}日分` : "残薬なし", `訪問日の分を${row.includes_visit_day ? "含む" : "含まない"}`,
+    SUPPLY_COVERS[row.covers]].join("・");
+const supplySkipped = skipped => Object.entries(skipped).map(([key, count]) => `${SUPPLY_SKIPPED[key]}　${count}件`).join("、");
+// The days left at one visit, per prescription source. Anyone may record; only a pharmacist's own save counts as confirmed.
+function visitSupplyDays(visit, current) {
+  const patient = visit.patient_id;
+  const box = el("details", null, "hc-details", el("summary", "残りの日数を記録する"));
+  box.ontoggle = () => {
+    if (!box.open || box.children.length > 1) return;
+    box.append(pharmacyPart("残りの日数", current, async () => {
+      const {check, supply} = await api("hc/pharmacy/residuals", {patient, visit: visit.visit_id, supply: 1});
+      if (check?.patient_id !== patient || check.visit_id !== visit.visit_id || !Array.isArray(supply)) throw new Error();
+      return supply;
+    }, (sources, reload) => el("div", null, "", ...(sources.length ? sources.map(source => supplyDaysEntry(visit, source, reload)) :
+      [el("p", "訪問日までに交付された処方がありません。", "hc-quiet")]))).box);
+  };
+  return box;
+}
+function supplyDaysEntry(visit, source, reload) {
+  const saved = source.observation, patient = visit.patient_id;
+  // A count entered for an older prescription of the source is replaced, never carried over to the new one.
+  const held = saved?.basis_prescription_id === source.prescription_id && saved.remaining_days != null ? saved : null;
+  const spec = [["state", "残り", "select", {unknown: "確かめていない", none: "残薬なし", days: "残りあり"}],
+    ["days", "残りの日数", "number"],
+    ["includes", "訪問日の分", "select", {"": "選択してください", yes: "含む", no: "含まない"}],
+    ["covers", "数えた薬", "select", {"": "選択してください", ...SUPPLY_COVERS}]];
+  const initial = held ? {state: held.remaining_days ? "days" : "none", days: held.remaining_days || "",
+    includes: held.includes_visit_day ? "yes" : "no", covers: held.covers} : {state: "unknown", days: "", includes: "", covers: ""};
+  const form = rxPaperForm("残りの日数を保存", "supply-observation.save", spec, initial, reload, values => {
+    const known = values.state !== "unknown", days = values.state === "none" ? 0 : Number(values.days);
+    const confirm = known && canCorrectSupply();
+    if (!known && saved?.remaining_days == null) return "残りの状態を選んでください。";
+    if (known && (!Number.isInteger(days) || days > 365 || values.state === "days" && days < 1))
+      return "残りの日数を1〜365の整数で入力してください。";
+    if (known && !values.includes) return "訪問日の分を含むか選んでください。";
+    if (known && !values.covers) return "数えた薬を選んでください。";
+    const next = {remaining_days: known ? days : null, includes_visit_day: known ? values.includes === "yes" : null,
+      covers: known ? values.covers : null};
+    if (held && known && held.remaining_days === days && Boolean(held.includes_visit_day) === next.includes_visit_day &&
+        held.covers === next.covers && (held.confirmed_by || !confirm)) return "この内容は保存済みです。";
+    return {expected_version: saved?.version || 0, expected_basis_version: source.version, confirm,
+      values: {patient_id: patient, visit_id: visit.visit_id, basis_prescription_id: source.prescription_id, ...next}};
+  }, [rxPatient(patient), ["訪問", visitWhen(visit)], ["処方", supplySource(source)]], {preview: async ({confirm, values}) => [
+    ...(values.remaining_days == null ? [] : [["見込みへの利用", confirm ? "薬剤師が確認した日数として保存" : "薬剤師の確認待ちとして保存"]]),
+    ...(source.longest_days && values.remaining_days > source.longest_days ? [["確認", `処方の${source.longest_days}日分より多い残りです`]] : []),
+  ]});
+  const input = name => form.querySelector(`[name="${name}"]`);
+  Object.assign(input("days"), {min: "1", max: "365", step: "1", inputMode: "numeric"});
+  const show = () => {
+    const state = input("state").value;
+    for (const [name, used] of [["days", state === "days"], ["includes", state !== "unknown"], ["covers", state !== "unknown"]]) {
+      input(name).parentNode.hidden = !used;
+      if (!used) input(name).value = "";
+    }
+  };
+  input("state").addEventListener("change", show);
+  show();
+  const node = el("div", null, "supply-corrected", el("strong", supplySource(source)));
+  if (held) node.append(el("span", `記録済み　${supplyCount(held)}　${held.confirmed_by ? "薬剤師が確認済み" : "薬剤師の確認待ち"}`));
+  const skipped = supplySkipped(source.skipped);
+  if (!source.countable) node.append(el("span", `この処方の見込みは残薬から計算できません${skipped ? `（${skipped}）` : ""}`, "hc-caution"));
+  node.append(form);
+  return node;
+}
+// What the counted days give, beside the calculation. The date in use changes only by a pharmacist's correction.
+function supplyObserved(patientId, sources, reload) {
+  const guard = () => {
+    const same = patientWriteGuard(patientId);
+    return () => same() && canCorrectSupply();
+  };
+  const {box, controls, submit} = recordActions("残薬からの見込み", reload);
+  const act = (label, name, request) => {
+    if (hc.patient !== patientId) return [];
+    const button = el("button", label, "button", {type: "button", "aria-label": name});
+    button.onclick = () => submit({staleNotice: SUPPLY_STALE, isStale: supplyStale, ...request}, {guard: guard()});
+    return [restrictToActor(button, canCorrectSupply)];
+  };
+  const opener = row => el("button", `${dayLabel(row.visit_date)}の訪問を見る`, "text-button", {type: "button",
+    onclick: () => setScreen("patients", {patient: patientId, tab: "visits", section: {visit: row.visit_id, date: row.visit_date}})});
+  for (const source of sources || []) {
+    const {observed, waiting} = source, from = supplySource(source);
+    if (observed) {
+      const node = el("div", null, "supply-corrected", el("span", from),
+        el("span", `${dayLabel(observed.visit_date)}の訪問で確認　${supplyCount(observed)}`));
+      if (observed.over_days) node.append(el("span", "処方の日数より多い残りです。日数を確かめてください。", "hc-caution"));
+      for (const [kind, label] of Object.entries(SUPPLY_DATES)) {
+        const day = observed.dates?.[kind], {calculated, correction} = source.dates[kind];
+        if (!day || correction) continue;
+        const reason = `${dayLabel(observed.visit_date)}の訪問で確認（${supplyCount(observed)}）`;
+        node.append(el("strong", `${label}　${longDay(day)}（残薬から・確定待ち）`), el("span", `いまの計算日　${supplyDay(calculated)}`),
+          ...act("この日に確定する", `${label}（${from}）を${longDay(day)}に確定する`, {op: "pharmacy/supply.adjust",
+            body: {patient: patientId, kind, date: day, reason, basis_prescription: source.prescription_id,
+              expected_basis_version: source.version, observation: observed.observation_id,
+              expected_observation_version: observed.version},
+            review: {title: "見込み日を確定しますか？", accept: "この日に確定する", fields: [rxPatient(patientId), ["処方", from],
+              ["直す日", label], ["いまの計算日", supplyDay(calculated)], ["新しい日付", longDay(day)], ["理由", reason]]},
+            verify: ({record}) => record?.patient_id === patientId && record.kind === kind && record.adjusted_on === day &&
+              record.basis_prescription_id === source.prescription_id && record.cancelled_at == null,
+            saved: "見込み日を確定しました。"}));
+      }
+      const skipped = supplySkipped(observed.skipped);
+      if (!observed.dates) node.append(el("span", "残薬からの見込みは計算できません。", "hc-caution"));
+      else if (observed.covers === "previous") node.append(el("span", "受け取った量ではなく、処方の日数で数えています。", "hc-quiet"));
+      if (skipped) node.append(el("span", `計算外　${skipped}`, "hc-quiet"));
+      node.append(opener(observed));
+      controls.append(node);
+    }
+    if (waiting) controls.append(el("div", null, "supply-corrected", el("span", from),
+      el("span", `${dayLabel(waiting.visit_date)}の訪問で記録　${supplyCount(waiting)}　薬剤師の確認待ち`),
+      ...act("残りの日数を確認済みにする", `${from}の残りの日数を確認済みにする`, {op: "pharmacy/supply-observation.save",
+        body: {expected_version: waiting.version, expected_basis_version: source.version, confirm: true,
+          values: {patient_id: patientId, visit_id: waiting.visit_id, basis_prescription_id: source.prescription_id,
+            remaining_days: waiting.remaining_days, includes_visit_day: waiting.includes_visit_day, covers: waiting.covers}},
+        review: {title: "残りの日数を確認済みにしますか？", accept: "確認済みにする", fields: [rxPatient(patientId), ["処方", from],
+          ["訪問", dayLabel(waiting.visit_date)], ["残り", supplyCount(waiting)]]},
+        verify: ({record}) => record?.observation_id === waiting.observation_id && record.version === waiting.version + 1 &&
+          record.confirmed_by != null, saved: "確認済みにしました。"}), opener(waiting)));
+  }
+  return controls.children.length ? el("div", null, "supply-corrections", box) : null;
+}
 function supplyCorrections(patientId, sources, reload, day = "") {
   if (!sources?.length || hc.patient !== patientId) return null;
   const node = el("div", null, "supply-corrections"), guard = () => {
@@ -98,8 +222,10 @@ function supplyDayActions(patientId, day, current, changed) {
     const data = await api("hc/pharmacy/expected-next", {patient_id: patientId});
     if (!Array.isArray(data?.correctable)) throw new Error();
     return data.correctable;
-  }, sources => supplyCorrections(patientId, sources, changed, day) ||
-    el("p", "直せる見込み日はありません。", "hc-quiet")).box;
+  }, sources => {
+    const parts = [supplyObserved(patientId, sources, changed), supplyCorrections(patientId, sources, changed, day)].filter(Boolean);
+    return parts.length ? el("div", null, "supply-corrections", ...parts) : el("p", "直せる見込み日はありません。", "hc-quiet");
+  }).box;
 }
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
@@ -158,8 +284,7 @@ function previsitReview(patientId, current, readPart = api) {
     next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
       el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
     if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。", expectedFailed, reload));
-    const corrections = supplyCorrections(patientId, correctable, reload);
-    if (corrections) next.append(corrections);
+    next.append(...[supplyObserved(patientId, correctable, reload), supplyCorrections(patientId, correctable, reload)].filter(Boolean));
     const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
     const [source] = carry.evidence;
     if (source) {

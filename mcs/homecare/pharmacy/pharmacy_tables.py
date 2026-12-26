@@ -62,6 +62,7 @@ TABLES = {
     "pharmacy_inquiries": Table(MUTABLE_ROOT, audit="audited as pharmacy.inquiry.*"),
     "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
+    "pharmacy_supply_observations": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply-observation.save"),
     "pharmacy_drug_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.drug-link.*"),
     "pharmacy_change_causes": Table(MUTABLE_ROOT, audit="audited as pharmacy.change-cause.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
@@ -108,6 +109,7 @@ BACKUP_TABLES = {
     "pharmacy_rx_entry_stats": 43,
     "pharmacy_chart_copies": 45,
     "pharmacy_change_causes": 46,
+    "pharmacy_supply_observations": 49,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

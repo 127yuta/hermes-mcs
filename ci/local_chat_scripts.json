@@ -6189,17 +6189,24 @@
   {
    "name": "pharmacy_previsit.js",
    "provides": [
+    "SUPPLY_COVERS",
     "SUPPLY_DATES",
+    "SUPPLY_SKIPPED",
     "SUPPLY_STALE",
     "canCorrectSupply",
     "pharmacyRunDiff",
     "previsitReview",
     "supplyCorrections",
+    "supplyCount",
     "supplyDay",
     "supplyDayActions",
+    "supplyDaysEntry",
     "supplyForm",
+    "supplyObserved",
+    "supplySkipped",
     "supplySource",
-    "supplyStale"
+    "supplyStale",
+    "visitSupplyDays"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6222,10 +6229,12 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
+     "dayLabel",
      "hc",
      "longDay",
      "patientWriteGuard",
      "recordActions",
+     "setScreen",
      "visitWhen"
     ],
     "pharmacy_parts.js": [
@@ -6236,6 +6245,9 @@
      "rxPatient",
      "rxPatientHeading",
      "rxProfession"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperForm"
     ],
     "pharmacy_history.js": [
      "RX_DIFF_EXCLUDED",
@@ -7173,7 +7185,8 @@
     ],
     "pharmacy_previsit.js": [
      "previsitReview",
-     "supplyDayActions"
+     "supplyDayActions",
+     "visitSupplyDays"
     ],
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"
