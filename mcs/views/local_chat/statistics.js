@@ -49,7 +49,7 @@ function staffOverview(load, date) {
   const period = monday ? `${dayLabel(monday)}〜${dayLabel(shiftDay(monday, 6))}` : "今週（月曜〜日曜）";
   const parts = [el("p", `${period}の実施と予定を訪問日で数えます。過ぎた日の予定も含みます。`, "hc-quiet"),
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
-    el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数えます。", "hc-quiet")];
+    el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数え、同行した訪問も含みます。", "hc-quiet")];
   const over = load.over_weekly_guide;
   const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
   if (Array.isArray(over)) {

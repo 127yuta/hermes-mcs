@@ -81,23 +81,24 @@ def _weekly_guides(registry):
     return guides
 
 
-def _staff_counts(db, week, kinds=()):
-    """1週間の実施と予定の職員ごとの件数。同一 round_id（施設巡回）は1件にまとめる。"""
+def _staff_counts(db, week, kinds=(), *, joined=False):
+    """1週間の実施と予定の職員ごとの件数。同一 round_id（施設巡回）は1件にまとめる。``joined`` は同行した訪問も数える。"""
     only = f"AND kind IN ({','.join('?' for _ in kinds)}) " if kinds else ""
     return {row["staff_id"]: row["c"] for row in db.execute(
         "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
         "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
-        f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
-        f"{only}GROUP BY staff_id", (*week, *sorted(kinds)))}
+        f"FROM {visits.STAFF_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+        f"AND {visits.CARE_KIND} {'' if joined else 'AND companion=0 '}{only}GROUP BY staff_id", (*week, *sorted(kinds)))}
 
 
 def _staff_load(db, registry, today):
     """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
 
     件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
+    稼働の件数は1日の目安と同じく同行を含み、週40回の確認は担当した訪問だけを数える。
     稼働の目安は月曜〜日曜、週40回の確認はモジュールが宣言した週で数える（#1342）。
     """
-    counts = _staff_counts(db, _week(today))
+    counts = _staff_counts(db, _week(today), joined=True)
     guides = [(_week(today, first_day), kinds) for first_day, kinds in sorted(_weekly_guides(registry).items())]
     guides = guides or [(_week(today), set())]
     guide_counts = [_staff_counts(db, week, kinds) for week, kinds in guides]

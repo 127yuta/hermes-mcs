@@ -25,7 +25,8 @@ FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status"
 STATUSES = tuple(homecare_states.VISIT)
 # A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
 # Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
-CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
+CARE_KIND = "kind NOT GLOB '*.task.*'"
+CARE_VISITS = f"(SELECT * FROM visits WHERE {CARE_KIND})"
 # Who is taken up by a visit: a row for its own staff member (NULL while unassigned), and one with ``companion`` set
 # for each who goes along. Read a person's time and load from here, and the number of visits from ``visits`` alone.
 _ATTENDED = ("visit_id", "patient_id", "kind", "visit_date", "start_time", "status", "version", "created_at",

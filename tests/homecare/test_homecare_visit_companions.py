@@ -1,4 +1,5 @@
 """同行の職員（#1188）: 登録と検査、予定チェック・空き・ルートでの拘束、件数は1件のまま、取消しと退職 — 完全合成。"""
+from datetime import date
 import sqlite3
 from types import SimpleNamespace
 
@@ -13,8 +14,10 @@ import homecare_history
 import homecare_local_route
 import homecare_modules
 import homecare_records as records
+import homecare_rounds
 import homecare_route_candidates
 import homecare_schedule as schedule
+import homecare_stats
 import homecare_store
 import homecare_testkit as testkit
 import homecare_urgent
@@ -181,8 +184,30 @@ def test_a_joint_visit_is_one_visit_but_loads_both_people(world):
     assert [homecare_availability.planned_count(db, member, DAY) for member in (lead, mate)] == [1, 1]
     load = {row["staff_id"]: row["visits_that_day"] for row in homecare_urgent.staffing(db, REGISTRY, DAY)["proposals"]}
     assert load == {lead: 1, mate: 1}
+    items = homecare_stats._staff_load(db, REGISTRY, date.fromisoformat(DAY))["items"]
+    assert {row["staff_id"]: row["week_count"] for row in items} == {lead: 1, mate: 1}
     left = records.staff_offboarding_summary(db, mate, today=DAY, registry=REGISTRY)
     assert left["upcoming_visits"] == 1
+
+
+def test_the_weekly_load_counts_a_round_once_and_the_forty_visit_check_only_the_lead(world):
+    db, lead, mate, (one, two, three) = world
+    home = facilities.create_facility(db, {"name": "合成ホーム"}, actor=lead)["facility_id"]
+    for patient in (one, two):
+        facilities.start_residency(db, {"patient_id": patient, "facility_id": home, "started_on": "2027-01-01"}, actor=lead)
+    made = homecare_rounds.create(db, REGISTRY, {"facility_id": home, "staff_id": lead, "round_date": DAY, "start_time": "10:00",
+                                                 "kind": KIND}, actor=lead)
+    for visit in made["visits"]:
+        _edit(db, lead, visit, companions=[{"staff_id": mate}])
+    # The companion's own visit in the same round is still the one round.
+    db.execute("UPDATE visits SET staff_id=? WHERE visit_id=?", (mate, made["visits"][0]["visit_id"]))
+    db.execute("DELETE FROM visit_staff WHERE visit_id=?", (made["visits"][0]["visit_id"],))
+    db.commit()
+    _visit(db, lead, three, "14:00", going=[mate])
+    week = ("2027-01-04", "2027-01-10")
+    assert homecare_stats._staff_counts(db, week, joined=True) == {lead: 2, mate: 2}
+    assert homecare_stats._staff_counts(db, week) == {lead: 2, mate: 1}
+    assert homecare_stats._staff_counts(db, week, {KIND}) == {lead: 2, mate: 1}
 
 
 def test_a_route_keeps_the_time_of_a_visit_gone_along_on(world):
