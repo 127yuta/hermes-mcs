@@ -52,19 +52,23 @@ def _digest(value):
 def _pieces(text, spans):
     """行頭の記号・空行・文末の句点を外した文の並び。文の切れ目がはっきりしなければ None。
 
-    記号で終わらない行は、次の行が箇条書きのときだけそこで終わるとみなす。下の行へ続く文や見出しかもしれないため。"""
+    記号で終わらない行は、箇条書きの行で、次の行も箇条書きのときだけそこで終わるとみなす。
+    それ以外は、下の行へ続く文や、下の箇条書きに掛かる見出しかもしれないため。"""
     raw = [text[start:end].rstrip() for start, end in spans]
     if len(raw) > 1 and re.search("[:：]", text):  # 見出しが掛かる範囲は、改行や記号で変わる
         return None
-    pieces = []
+    pieces, listed = [], False
     for index, piece in enumerate(raw):
+        start = spans[index][0]
+        starts_line = start == 0 or text[start - 1] in "\r\n"
+        if starts_line:
+            listed = bool(_BULLET.match(piece))
         following = raw[index + 1] if index + 1 < len(raw) else None
         if (piece.endswith(("、", ",", "，", ":", "："))
-                or following is not None and piece[-1] not in "。！？!?" and not _BULLET.match(following)):
+                or following is not None and piece[-1] not in "。！？!?" and not (listed and _BULLET.match(following))):
             return None
-        start = spans[index][0]
-        if start == 0 or text[start - 1] in "\r\n":
-            piece = _BULLET.sub("", piece, count=1) if _BULLET.match(piece) else piece
+        if starts_line and listed:
+            piece = _BULLET.sub("", piece, count=1)
         pieces.append(piece.removesuffix("。"))
     return pieces if all(pieces) else None
 
@@ -156,6 +160,7 @@ def terms_of(registry, kind):
     """その種別を持つ有効なモジュールが api.DOCUMENT_TERMS（種別 → 関数）に登録した、語を読む関数。無ければ None。
 
     関数は文面を受け取り、含まれる薬名・診断・重要度の語の並びを返す。判定できなければ None を返す。
+    確定の書込み transaction の中でも呼ぶので、文面だけから短時間で決まり、台帳・ファイル・通信に触れないこと。
     登録の形が違えば無いものとして扱う。確定の途中で読むので、例外にしない。"""
     owner = next((module for module in registry.modules if any(schema.kind == kind for schema in module.documents)), None)
     declared = getattr(owner.api, "DOCUMENT_TERMS", None) if owner is not None else None

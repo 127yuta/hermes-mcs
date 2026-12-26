@@ -39,6 +39,7 @@ FORMAT = [
     ("残薬なし。", "残薬なし"),
     ("残薬なし。発熱あり。", "・残薬なし\n・発熱あり"),
     ("残薬なし。発熱あり。", "残薬なし。\n\n発熱あり。"),
+    ("残薬なし。発熱あり。咳あり。", "・残薬なし。発熱あり\n・咳あり"),
 ]
 # 文体や書式だけの変更に見せかけた、意味の変わる修正。
 DISGUISED = [
@@ -66,6 +67,11 @@ UNDECIDED = [
     ("痛みはある。", "痛みはありますか？", "unreadable"),
     ("発熱\nなし", "発熱。\nなし。", "unreadable"),  # 行をまたぐ文かもしれない
     ("家族：痛みあり。発熱あり。", "家族：痛みあり。\n発熱あり。", "unreadable"),  # 見出しの掛かる範囲
+    # 箇条書きの上の、記号の無い行も見出しかもしれない。
+    ("昨日\n・転倒あり\n・発熱なし", "・昨日\n・転倒あり\n・発熱なし", "unreadable"),
+    ("家族より\n・痛みあり\n・発熱なし", "家族より。痛みあり。発熱なし。", "unreadable"),
+    ("合成薬A\n・合成薬B中止。", "合成薬A。合成薬B中止。", "unreadable"),
+    ("残薬なし。合成薬A\n・転倒あり", "残薬なし。合成薬A。転倒あり。", "unreadable"),
 ]
 
 
@@ -132,6 +138,21 @@ def test_a_kind_without_a_usable_registration_is_recorded_as_undetermined(world,
     db, actor, _visit, document_id = world
     registry = registry_reading(declared)
     assert recorded(db, actor, document_id, registry, STYLE[0][1]) == [("edited", "undetermined")]
+
+
+@pytest.mark.parametrize("sign", ["figures", "units", "negation", "certainty", "subject", "period", "terms"])
+def test_the_kept_digests_differ_when_only_a_sign_differs(sign):
+    signals, pieces = feedback._read("合成薬Aを5mg服用している。", FIELD, terms)
+    kept = feedback._forms((signals, pieces))
+    changed = feedback._forms((signals | {sign: "違う印"}, pieces))
+    assert sign in signals and set(kept) == set(changed) == {"L0", "L1"}
+    assert all(kept[level] != changed[level] for level in kept)
+
+
+def test_an_edit_whose_words_are_read_differently_at_the_confirmation_is_undetermined(world):
+    db, actor, _visit, document_id = world
+    registry, later = (registry_reading({"nursing.note": lambda text, words=words: words}) for words in ([], ["重症"]))
+    assert recorded(db, actor, document_id, registry, STYLE[0][1], later=later) == [("edited", "undetermined")]
 
 
 def test_words_that_become_unreadable_before_the_confirmation_do_not_block_it(world):
