@@ -5,6 +5,7 @@ alike. Only the order moves: each case also pins that no post is skipped or sele
 from contextlib import nullcontext
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -116,11 +117,17 @@ def _drain(led, clock, *, budget=600, between=lambda: None):
 
 
 def test_local_selection_takes_every_patients_recent_posts_before_any_history(env):
-    led, _clock = env
+    led, clock = env
     # the edge itself is recent; undated posts stay behind their own patient's history;
     # released holds and archived patients still wait behind the classes ahead of them
     assert _local(led) == ORDER
     assert _local(led, limit=3) == [1, 2, 6]
+
+    # Only post 1 remains recent, exactly at the cutoff. A full sort would return it too.
+    clock.now += 29 * DAY
+    with patch.object(selection, "_selection_sql", wraps=selection._selection_sql) as build:
+        assert _local(led, limit=1) == [1]
+    assert [call.kwargs.get("prioritize_patients", False) for call in build.call_args_list] == [False]
 
 
 def test_local_activity_ties_keep_a_missing_patient_in_active_id_order(env):
