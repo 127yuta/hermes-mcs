@@ -1494,8 +1494,41 @@ async function checkRoundBatches() {
   }
 }
 
+// The closing names contacts without a recorded reply and who follows up; a ledger it could not read is not zero.
+async function checkClosingContacts() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction}, staff = run("hc.staff");
+  const payload = {command_id: "synthetic", close_date: "2026-11-21", input_hash: "input", project_ids: null};
+  let contacts, review;
+  sandbox.opsPost = async () => ({payload, payload_hash: "hash", closing: {counts: {}, input_hash: "input", uncounted_count: 0,
+    ...(contacts ? {contacts} : {})}});
+  sandbox.reviewAction = async shown => {review = shown; return null;};
+  const shown = async value => {
+    contacts = value;
+    review = undefined;
+    await run('submitClosing(el("button", "今日を締める"), el("span"))');
+    assert.ok(review, "the closing reaches its review");
+    return review.fields.find(([name]) => name === "返事の記録がない連絡")?.[1];
+  };
+  try {
+    run('hc.staff = [{staff_id: 2, name: "合成 担当", active: 1}]');
+    assert.equal(await shown({total: 3, by_staff: [{staff_id: 2, count: 1}, {staff_id: null, count: 1}]}),
+      "3件（合成 担当 1件、担当未定 1件、ほか 1件）");
+    assert.match(review.description, /返事の記録がない連絡は、締めには記録せず「今日」に残ります/);
+    assert.equal(await shown({total: null, by_staff: []}), "未取得");
+    assert.doesNotMatch(review.description, /返事の記録がない連絡/, "an unread ledger does not claim that contacts remain");
+    assert.equal(await shown({total: 0, by_staff: []}), "0件");
+    assert.doesNotMatch(review.description, /返事の記録がない連絡/);
+    assert.equal(await shown(null), undefined, "a launch without the care ledger says nothing about contacts");
+  } finally {
+    Object.assign(sandbox, previous);
+    sandbox.savedStaff = staff; run("hc.staff = savedStaff"); delete sandbox.savedStaff;
+  }
+}
+
 async function checkTodayApprovalAndReceipt() {
   await checkRoundBatches();
+  await checkClosingContacts();
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
   const payload = {command_id: "synthetic", project_id: 4, message_id: 9, state: "confirmed"};

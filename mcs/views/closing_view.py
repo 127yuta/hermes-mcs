@@ -126,13 +126,15 @@ def carryover_rows(db, message_ids, allowed=None):
             for row in rows if allowed is None or row["project_id"] in allowed]
 
 
-def closing_input(db, close_date, project_ids=None, *, now=None):
+def closing_input(db, close_date, project_ids=None, *, now=None, contacts=None):
     """The close day's fixed input set, counts and uncounted rooms without post bodies.
 
     Today's input is posts first seen on that JST day plus the previous closing's leftover ids,
     without initial-import history (posts made before the room was first collected).
     The hash binds the date, scope, message ids and uncounted rooms; the counts bind the states at
     the moment this read was taken. It is a snapshot of facts, not a conclusion that care finished.
+    ``contacts`` reads the care ledger's contacts without a reply. They stay open there until a reply is
+    recorded, so they are shown beside the closing and are never part of its hash or its stored row.
     """
     now = time.time() if now is None else now
     error = close_date_error(close_date, now)
@@ -174,9 +176,12 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
     normalized_scope = sorted({pid for pid in project_ids if type(pid) is int and pid > 0}) if project_ids is not None else "all"
     material = {"close_date": close_date, "project_ids": normalized_scope,
                 "message_ids": message_ids, "uncounted": uncounted}
-    return {"close_date": close_date, "message_ids": message_ids, "counts": counts,
-            "unconfirmed": unconfirmed, "uncounted": uncounted,
-            "input_hash": payload_hash(material), "computed_at": now}
+    result = {"close_date": close_date, "message_ids": message_ids, "counts": counts,
+              "unconfirmed": unconfirmed, "uncounted": uncounted,
+              "input_hash": payload_hash(material), "computed_at": now}
+    if contacts is not None:
+        result["contacts"] = followup_queue.unanswered_contacts(contacts)
+    return result
 
 
 def _history_row(row):

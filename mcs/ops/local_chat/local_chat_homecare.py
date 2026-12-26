@@ -17,6 +17,7 @@ from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_audio_retention
+import homecare_contacts
 import homecare_links
 import homecare_mcs_import
 import patient_channels
@@ -460,6 +461,26 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
             return {"state": "missing", "posts": []}
 
     return read_posts
+
+
+def contact_reader(server):
+    """The care-ledger reader of contacts without a recorded reply, in the launch scope; None without a care ledger.
+
+    Any failure means 'missing', never none.
+    """
+    if server.homecare is None:
+        return None
+
+    def read():
+        try:
+            with directory_snapshot(server.homecare) as db:
+                patients = homecare_links.in_scope_patient_ids(db, server.allowed)
+                return {"state": "ok", **homecare_contacts.open_followups(
+                    db, server.homecare_registry, patients=patients)}
+        except (OSError, sqlite3.Error, LookupError, ValueError):
+            return {"state": "missing", "items": [], "omitted": 0}
+
+    return read
 
 
 def identity_candidates(snapshot):
