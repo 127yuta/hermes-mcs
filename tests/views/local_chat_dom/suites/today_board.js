@@ -169,13 +169,15 @@ async function checkBoardReturnWaitsForListsAbove() {
     const periods = () => ({truncated: false, limit: 200, items: [{patient_id: 2, name: "合成 患者2", prescription_id: 7, issued_on: DAY,
       institution: "合成医院", missing_start: false}]});
     const rxRows = () => ({querySelectorAll: selector => tasks().querySelectorAll(selector).filter(row => row.dataset.boardRow.startsWith("rx:"))});
-    for (const [route, above, list, key] of [
-      [rx, rxRows, tasks, "work:2"],
+    for (const [route, above, list, key, qualifications = []] of [
+      // Only a pharmacist's board puts the unconfirmed periods above the work.
+      [rx, rxRows, tasks, "work:2", ["pharmacy.pharmacist"]],
       ["hc/schedule", () => part(h.home.page, "今日の訪問の一覧"), tasks, "work:2"],
       ["hc/pharmacy/work-items", tasks, finished, "work:9"],
     ]) {
       const answers = {"hc/schedule": schedule, "hc/pharmacy/work-items": items, [rx]: route === rx ? periods : undefined};
       Object.assign(h.answers, answers);
+      h.home.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications}];
       await h.open();
       line(list(), key).onclick();
       let release;
