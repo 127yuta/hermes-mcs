@@ -637,11 +637,19 @@ def _rebind_source_device(directory, backup, state, name, source, info, record):
             raise RunLogError("run_log_legacy_changed")
         with _legacy(directory, name) as named, \
                 _file(backup, record["backup"]) as named_archive:
-            if (snapshot(_check(source, legacy=True)) != snapshot(info)
-                    or snapshot(_check(named, legacy=True)) != snapshot(info)
-                    or snapshot(_check(archived)) != snapshot(archived_info)
-                    or snapshot(_check(named_archive)) != snapshot(archived_info)):
+            def require_snapshots():
+                if (snapshot(_check(source, legacy=True)) != snapshot(info)
+                        or snapshot(_check(named, legacy=True)) != snapshot(info)
+                        or snapshot(_check(archived)) != snapshot(archived_info)
+                        or snapshot(_check(named_archive)) != snapshot(archived_info)):
+                    raise RunLogError("run_log_legacy_changed")
+
+            require_snapshots()
+            # A same-size rewrite can share both timestamps with the first read.
+            if (_digest(named_archive, offset) != record.get("sha256")
+                    or _digest(named, offset) != record.get("sha256")):
                 raise RunLogError("run_log_legacy_changed")
+            require_snapshots()
             state["sources"][name] = {**record, "identity": _identity(info)}
             # Publish the committed identity canonically before old helpers can advance its mirror.
             raw = _serialized(state)
