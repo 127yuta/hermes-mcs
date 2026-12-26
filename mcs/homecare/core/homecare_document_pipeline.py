@@ -342,7 +342,8 @@ def finish(db, registry, session_id, values, *, candidates=None, candidate_state
     if refusal is not None:
         raise refusal
     screened = _screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)
-    feedback.bind_candidates(db, session_id, screened["candidates"], screened["held"])
+    feedback.bind_candidates(db, registry, registry.document_schema(row["kind"], row["schema_version"]), session_id,
+                             screened["candidates"], screened["held"])
     return {"document": document, **screened}
 
 

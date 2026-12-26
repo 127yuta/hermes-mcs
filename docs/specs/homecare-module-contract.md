@@ -32,6 +32,7 @@
 | `importers` | 外のシステムのファイルを読む取込の符号。宣言したモジュールは `api.run_importer(code, ledger_db, homecare_db, registry, *, limit)` を持つ（無いと `Registry` が拒む）。段階1（#1019）では、有効なモジュール全体で取込みは1つまで |
 | `suggesters` / `drafters` | 候補を作る読取りの符号と、下書きを作れる文書種別の符号。`drafters` の作り手は `api.DRAFTERS`（種別 → `homecare_document_pipeline.Drafter`）に置く |
 | `api.DOCUMENT_CHECKS` | 文書の候補の検査（名前 → 関数。`homecare-document-checks.md`）。`Module` の項目ではなく `api` に置き、名前は `<module>.<name>` の形で、自分のモジュールの名前で始める。スキーマの項目が、登録されていない検査を挙げていれば `Registry` が拒む |
+| `api.DOCUMENT_TERMS` | 薬名・診断・重要度の語を読む関数（文書の種別 → 関数。`homecare-document-feedback.md`）。候補の修正の分類にだけ使う。確定の書込み transaction の中でも呼ぶので、文面だけから短時間で結果を決め、台帳・ファイル・通信に触れない。`Registry` は形を確かめず、形の違う登録は無いものとして扱う |
 | `outputs` | 印刷用表示・CSVへ出す帳票の符号 |
 | `document_open_settings` | 文書の種別ごとに、新規作成を許可する自モジュールの真偽設定を指定する。指定がない種別には設定による制限がない。`meta.open_documents` は新規作成できる種別だけを返し、該当がなければ省略する。保存済みの文書を読むための `documents` は残る |
 | `documents` | 型付き文書種別の宣言（#1101）。`homecare_document_contract.Schema` の並びで、種別は `<module>.` の名前空間を持ち、版ごとの項目・生成方式・確認条件・対象は文書契約（`homecare-document-contract.md`）のとおり。`drafters`・`outputs` の符号宣言とは別に、文書の構造と版を担う |

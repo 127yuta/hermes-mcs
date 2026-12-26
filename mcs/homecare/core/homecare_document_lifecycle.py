@@ -108,7 +108,8 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
                "binding_json,digest,draft_version,reason,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                (document_id, number, row["schema_version"], row["draft_json"], canonical(header).decode("utf-8"),
                 row["binding_json"], digest, row["version"], row["correction_reason"], actor, now))
-    feedback.record_tx(db, row, number, values, actor=actor, now=now, retention=pipeline.SESSION_RETENTION)
+    feedback.record_tx(db, registry, schema, row, number, values, actor=actor, now=now,
+                       retention=pipeline.SESSION_RETENTION)
     _update(db, row, now, status="confirmed", draft_json=None, binding_json=None, correction_reason="",
             confirmed_version=number)
     audit(db, actor, "document.confirm", document_id,
