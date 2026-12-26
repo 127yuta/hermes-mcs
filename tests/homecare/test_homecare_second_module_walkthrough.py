@@ -507,7 +507,7 @@ def walk_disabled(root, ids, plan, final):
 
 
 def walk_never_enabled(root):
-    """同梱しただけで一度も有効にしていない薬局の事業所には、合成のモジュールの表も項目も増えない。"""
+    """同梱しただけで一度も有効にしていない薬局の事業所では、表と migration の版は増えない。統計の項目は契約どおり0で出る。"""
     office = Office(root, ("pharmacy",))
     with closing(office.db):
         assert not office.db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'nursing_%'").fetchone()
@@ -545,5 +545,5 @@ def test_a_second_occupation_runs_an_office_by_declaration_alone(tmp_path, sourc
         walk_disabled(tmp_path, ids, plan, final)
 
 
-def test_a_shipped_module_that_is_not_enabled_adds_nothing_to_a_pharmacy_office(tmp_path, source):
+def test_a_shipped_module_that_is_not_enabled_adds_no_tables_and_counts_zero(tmp_path, source):
     walk_never_enabled(tmp_path)
