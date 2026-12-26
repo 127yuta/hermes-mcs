@@ -32,10 +32,13 @@ def test_single_date_and_target_xor(world):
     with homecare_store.transaction(db):
         row = external.create_tx(db, {"patient_id": pid, "kind": "nursing", "start_date": "2026-01-10"}, actor=actor)
     assert external.occurrences(row) == ["2026-01-10"]
-    with pytest.raises(Exception):
-        with homecare_store.transaction(db):
-            external.create_tx(db, {"patient_id": pid, "facility_id": 1, "kind": "nursing",
-                                    "start_date": "2026-01-10"}, actor=actor)
+    import homecare_facilities as facilities
+    facility = facilities.create_facility(db, {"name": "合成施設", "address": "合成市1-1"}, actor=actor)
+    for target in ({"patient_id": pid, "facility_id": facility["facility_id"]}, {}):
+        with pytest.raises(homecare_records.InvalidFields) as exc, homecare_store.transaction(db):
+            external.create_tx(db, {**target, "kind": "nursing", "start_date": "2026-01-10"}, actor=actor)
+        assert exc.value.fields == ["patient_id"]
+    assert db.execute("SELECT COUNT(*) FROM external_visits").fetchone()[0] == 1
 
 
 def test_facility_rows_default_to_residents_with_individual_exception(world):

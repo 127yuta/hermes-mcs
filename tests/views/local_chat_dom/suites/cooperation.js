@@ -5,29 +5,62 @@ const {document, sandbox, content, find, button, settle, reply} = require("../ru
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {direct} = require("../registry");
 
+// Link writes also refresh the navigation counts. Check requests after the UI has handled any read failures.
+function linkFixture(run, enabled) {
+  const home = run("hc"), clock = run("Date"), now = clock.now;
+  const {scope, scopeResolved, navLoaded, navCounts, enabled: wasEnabled, actor, csrf} = home;
+  const original = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction};
+  const reads = [], badges = [];
+  assert.equal(run("pendingBadges"), null);
+  clock.now = () => Date.UTC(2026, 11, 17, 16);
+  Object.assign(home, {scope: "all", scopeResolved: null, enabled, navLoaded: true, navCounts: {today: 0, visits: 0}});
+  return {
+    reads,
+    respond(lookup) {
+      sandbox.api = async (route, params) => {
+        const query = [route, structuredClone(params)];
+        if (route === "followups") {badges.push(query); return {counts: {task: 2}};}
+        if (route === "hc/days") {badges.push(query); return {days: [{planned: 3, done: 1}]};}
+        reads.push(query);
+        return lookup(route, params);
+      };
+    },
+    async checkBadges(writes) {
+      await run("pendingBadges?.done");
+      const refresh = [["followups", {badge: "counts"}]];
+      if (enabled) refresh.push(["hc/days", {from: "2026-12-18", view: "badge"}]);
+      assert.deepEqual(badges, Array(writes).fill(refresh).flat());
+      if (writes) assert.deepEqual([home.navCounts.today, home.navCounts.visits], [2, enabled ? 4 : null]);
+    },
+    restore() {
+      clock.now = now;
+      Object.assign(home, {scope, scopeResolved, navLoaded, navCounts, enabled: wasEnabled, actor, csrf});
+      Object.assign(sandbox, original);
+      run('renderNavBadges("today"); renderNavBadges("visits")');
+    }
+  };
+}
+
 // Individual preferences and a shared end date must survive the form/confirmation boundary.
 async function checkMcsProfessionals() {
   const run = code => vm.runInContext(code, sandbox);
-  const priorReview = sandbox.reviewAction, priorApi = sandbox.api, priorFetch = sandbox.fetch;
   const patient = {name: "合成 患者", patient_id: 7, version: 2};
   const mcs = {kind: "patient_room", project_id: 11, project_ids: [11, 22]};
   const first = {name: "合成 そら", profession: "看護師", organization: "合成 訪問室", sender_id: "51",
     observed_at: 1764900001, revision: "choice-one"};
   const second = {...first, organization: "合成 相談室", sender_id: "52", revision: "choice-two"};
   const data = {projects: [11, 22], patient_version: 2, items: [first, second]};
-  let reads = 0, dialog, accept = false, linked = [], source = data;
-  const posts = [];
+  let dialog, accept = false, linked = [], source = data;
+  const posts = [], links = linkFixture(run, false);
+  const organizations = ["hc/patient-organizations", {patient: 7, professionals: 1}];
+  const candidates = ["hc/professional-candidates", {patient: 7}];
   try {
     run("hc.actor = 1");
-    sandbox.api = async (route, params) => {
-      assert.equal(params.patient, 7);
-      if (route === "hc/patient-organizations") {
-        assert.equal(params.professionals, 1);
-        return {items: [], professionals: linked};
-      }
-      assert.equal(route, "hc/professional-candidates"); reads++;
-      return source;
-    };
+    links.respond(route => {
+      if (route === "hc/patient-organizations") return {items: [], professionals: linked};
+      if (route === "hc/professional-candidates") return source;
+      throw new Error(`unexpected ${route}`);
+    });
     sandbox.reviewAction = async review => {dialog = review; return accept;};
     sandbox.fetch = async (route, options) => {
       posts.push([route, JSON.parse(options.body)]);
@@ -40,9 +73,9 @@ async function checkMcsProfessionals() {
       return reply({done: true});
     };
     const section = run("organizationSection")(patient, () => true, mcs); await settle();
-    assert.equal(reads, 0, "only read posts when the operator opens the choices");
+    assert.deepEqual(links.reads, [organizations], "only read posts when the operator opens the choices");
     button(section, "MCSの所属から選ぶ").click(); await settle();
-    assert.equal(reads, 1);
+    assert.deepEqual(links.reads, [organizations, candidates]);
     const picker = section.querySelector(".professional-picker");
     assert.match(content(picker), /候補 2件/);
     const field = picker.querySelector("input");
@@ -52,7 +85,9 @@ async function checkMcsProfessionals() {
     assert.equal(posts.length, 0);
     assert.match(dialog.fields[0][1], /患者ID 7/);
     assert.deepEqual(Array.from(dialog.fields[3]), ["所属", second.organization]);
+    await links.checkBadges(0);
     accept = true; button(picker, "紐付ける").click(); await settle();
+    await links.checkBadges(1);
     assert.deepEqual(posts[0], ["api/hc/patient-professional.link", {patient: 7, revision: "choice-two", actor: 1}]);
     assert.match(content(section), /MCS送信者ID 52/);
     const summary = content(run("professionalSummary")([first, second]));
@@ -60,6 +95,7 @@ async function checkMcsProfessionals() {
     assert.doesNotMatch(content(run("professionalSummary")([first])), /送信者ID/);
     button(section, "候補を閉じる").click();
     button(section, "紐付けを解除").click(); await settle();
+    await links.checkBadges(2);
     assert.deepEqual(posts[1], ["api/hc/patient-professional.end", {patient: 7, id: 41, actor: 1}]);
     source = {...data, patient_version: 3};
     button(section, "MCSの所属から選ぶ").click(); await settle();
@@ -67,14 +103,21 @@ async function checkMcsProfessionals() {
     assert.equal(button(picker, "紐付ける"), null);
     const group = run("organizationSection")(patient, () => true, {project_id: 33, kind: "facility_group"});
     await settle(); assert.equal(group.querySelector(".professional-contacts").hidden, true);
-  } finally {
-    sandbox.reviewAction = priorReview; sandbox.api = priorApi; sandbox.fetch = priorFetch;
-  }
+    await links.checkBadges(2);
+    assert.deepEqual(links.reads, [organizations, candidates, organizations, candidates, organizations, candidates, organizations]);
+    assert.equal(posts.length, 2);
+  } finally {links.restore();}
 }
 // ---------- MCS links to a facility group room (homecare.js: chip, sheet card, link form) ----------
 async function checkGroupLinkScreens() {
-  const run = code => vm.runInContext(code, sandbox), chips = document.getElementById("patient-chips");
-  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; state.project = 13');
+  const run = code => vm.runInContext(code, sandbox);
+  const links = linkFixture(run, true);
+  try {await exerciseGroupLinks(run, links);}
+  finally {links.restore(); run("state.project = null");}
+}
+async function exerciseGroupLinks(run, links) {
+  const chips = document.getElementById("patient-chips");
+  run('hc.actor = 1; hc.csrf = "synthetic"; state.project = 13');
   // A group room gets one chip with its resident count, never one chip per resident.
   const residents = [1, 2, 3].map(id => ({patient_id: id, name: `合成 入居者${id}`}));
   sandbox.api = async () => ({kind: "facility_group", patient: null, patients: residents});
@@ -122,13 +165,14 @@ async function checkGroupLinkScreens() {
   assert.match(shared, /施設グループ（入居者3名）で共有しています。ほかの入居者についての投稿も含まれます。/);
   assert.doesNotMatch(content(run('mcsCard({project_id: 11, patient_name: "合成 花子", kind: "patient_room"}, () => true)')), /共有/);
   // Confirm the room's name, the ledger ID and the room ID before sending a link.
-  let posted = [], dialog = null;
-  const originalReview = sandbox.reviewAction;
+  const posted = [], preview = ["hc/linked", {project: 13, preview: 1}];
+  let dialog = null;
   sandbox.fetch = async (route, init) => {posted.push([route, JSON.parse(init.body)]); return reply({ok: true});};
-  sandbox.api = async (kind, params) => {
-    assert.equal(kind, "hc/linked"); assert.equal(params.preview, 1);
-    return {kind: "facility_group", patient_name: "見本ホーム", revision: "preview", in_use: true};
-  };
+  let room = {kind: "facility_group", patient_name: "見本ホーム", revision: "preview", in_use: true};
+  links.respond(route => {
+    if (route === "hc/linked") return room;
+    throw new Error(`unexpected ${route}`);
+  });
   const linkBox = run('el("div")');
   const ledger = {patient: {patient_id: 7, name: "合成 花子", version: 3}, mcs: {project_id: null}, history: [{link_id: 14}], candidates: []};
   run("mcsLink")(linkBox, ledger, async () => {});
@@ -141,6 +185,8 @@ async function checkGroupLinkScreens() {
     assert.equal(form.querySelector("input").getAttribute("aria-invalid"), "true");
     assert.equal(form.querySelector(".form-problems").hidden, false);
   }
+  assert.deepEqual(links.reads, []);
+  await links.checkBadges(0);
   form.querySelector("input").value = "１３";
   sandbox.reviewAction = async review => {dialog = review; return false;};
   await form.onsubmit({preventDefault() {}}); await settle();
@@ -149,11 +195,15 @@ async function checkGroupLinkScreens() {
   assert.equal(dialog.fields[1][1], "13");
   assert.equal(dialog.fields[2][1], "見本ホーム");
   assert.deepEqual(posted, [], "a refused confirmation links nothing");
+  assert.deepEqual(links.reads, [preview]);
+  await links.checkBadges(0);
   sandbox.reviewAction = async () => true;
   await form.onsubmit({preventDefault() {}}); await settle();
   assert.deepEqual(posted, [["api/hc/link", {patient: 7, project: 13, expected_history: 14, expected_patient_version: 3, expected_room: "preview", actor: 1}]]);
+  assert.deepEqual(links.reads, [preview, preview]);
+  await links.checkBadges(1);
   const pair = {project_id: 11, project_ids: [11, 22], patient_name: "合成 花子"};
-  sandbox.api = async () => ({...pair, kind: "patient_room", revision: "pair", in_use: false});
+  room = {...pair, kind: "patient_room", revision: "pair", in_use: false};
   sandbox.reviewAction = async review => {dialog = review; return false;};
   run("mcsLink")(linkBox, {...ledger, candidates: [pair]}, async () => {});
   assert.match(content(linkBox), /合成 花子（MCS ID 11 \/ 22）を確認/);
@@ -161,6 +211,9 @@ async function checkGroupLinkScreens() {
   assert.equal(dialog.fields[1][1], "11 / 22");
   assert.equal(dialog.fields[3][1], "医療者側と患者側の両方");
   assert.equal(posted.length, 1, "cancelling the paired preview writes nothing");
+  const previews = [preview, preview, ["hc/linked", {project: 11, preview: 1}]];
+  assert.deepEqual(links.reads, previews);
+  await links.checkBadges(1);
   const held = {kind: "patient_room", project_id: null, patient_name: null, on_hold: true, decision_projects: [11, 22]};
   assert.equal(run('directoryState({patient_id: 7, mcs_state: "on_hold"})'), "held");
   assert.match(content(run("mcsCard")(held, () => true)), /連携を保留/);
@@ -175,6 +228,7 @@ async function checkGroupLinkScreens() {
   assert.equal(dialog.fields[1][1], "11 / 22");
   assert.deepEqual(posted[1], ["api/hc/unlink", {patient: 7, project: 11, expected_projects: [11, 22],
     expected_history: 14, expected_patient_version: 3, actor: 1}]);
+  await links.checkBadges(2);
   const automatic = {kind: "patient_room", project_id: 11, project_ids: [11, 22], patient_name: "合成 検証", confirm_revision: "pair-rev"};
   run("mcsLink")(linkBox, {...ledger, history: [{link_id: -7}], mcs: automatic}, async () => {});
   const verify = linkBox.querySelectorAll("button").find(node => node.textContent === "対応付けを確認");
@@ -184,16 +238,17 @@ async function checkGroupLinkScreens() {
   assert.equal(dialog.fields[1][1], "11 / 22");
   assert.match(dialog.description, /患者未確定/);
   assert.equal(posted.length, 2);
+  await links.checkBadges(2);
   sandbox.reviewAction = async () => true;
   verify.click(); await settle();
   assert.deepEqual(posted[2], ["api/hc/link", {patient: 7, project: 11, confirm_current: true, expected_room: "pair-rev",
     expected_history: -7, expected_patient_version: 3, actor: 1}]);
-  sandbox.reviewAction = originalReview;
+  await links.checkBadges(3);
   // The linked state names the shared room as a group.
   run("mcsLink")(linkBox, {...ledger, mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}}, async () => {});
   assert.match(content(linkBox), /見本ホーム（MCS ID 13）を施設グループ（入居者3名）として対応付けています。/);
-  sandbox.confirm = () => false; sandbox.fetch = () => new Promise(() => {});
-  run("hc.enabled = false; state.project = null");
+  assert.deepEqual(links.reads, previews);
+  assert.equal(posted.length, 3);
 }
 // #1025 F5-3: a finding kind's label comes from the module's declaration in the meta, its wording from the module script.
 async function checkModuleCheckRules() {
@@ -476,8 +531,14 @@ async function checkCoopDraftRaces() {
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
-  await checkCoopEnrollmentDefault();
-  await checkCoopDraftRaces();
+  const originalApi = sandbox.api;
+  try {
+    await checkCoopEnrollmentDefault();
+    await checkCoopDraftRaces();
+    await checkCoopPanels(run, main);
+  } finally {sandbox.api = originalApi;}
+}
+async function checkCoopPanels(run, main) {
   run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]; hc.officeWide = true');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
@@ -606,8 +667,10 @@ async function checkCooperationScreens() {
   if (savedNavigator) sandbox.navigator = savedNavigator; else delete sandbox.navigator;
   sandbox.api = savedApi;
   // The patient register section: no enrollment yet offers the registration form; every list says when it is empty.
+  const sectionReads = [];
   sandbox.api = async (kind, params) => {
-    assert.equal(params.patient, 1);
+    sectionReads.push([kind, structuredClone(params)]);
+    if (kind === "hc/settings") return {settings: {"pharmacy.cooperation.default_backup_pharmacy_name": {version: 1, value: "合成既定"}}};
     if (kind === "hc/pharmacy/cooperation/enrollment") return {record: null};
     if (kind === "hc/pharmacy/cooperation/profile") return {record: null, missing: ["管理番号"], patient_proposals: [], patient_version: 1};
     if (kind === "hc/pharmacy/cooperation/cases" || kind === "hc/pharmacy/cooperation/events" ||
@@ -620,7 +683,13 @@ async function checkCooperationScreens() {
   assert.match(register, /在宅協力薬局[\s\S]*制度利用はまだ登録されていません/);
   assert.match(register, /管理番号 未登録[\s\S]*不足: 管理番号/);
   assert.match(register, /直接連絡の記録はまだありません。[\s\S]*事故・ヒヤリハット・苦情の記録はまだありません。[\s\S]*代行案件はまだありません。/);
-  assert.ok(section.querySelector('[name="backup_pharmacy_name"]'), "the enrollment form is offered before any enrollment");
+  const patientReads = ["cases", "contacts", "enrollment", "events", "incidents", "profile"]
+    .map(name => ["hc/pharmacy/cooperation/" + name, {patient: 1}]);
+  assert.deepEqual(sectionReads.sort(([a], [b]) => a.localeCompare(b)), [...patientReads, ["hc/settings", {module: "pharmacy"}]]);
+  const backup = section.querySelector('[name="backup_pharmacy_name"]');
+  assert.ok(backup, "the enrollment form is offered before any enrollment");
+  assert.equal(backup.value, "合成既定");
+  assert.doesNotMatch(register, /既定の協力薬局名を取得できませんでした/);
   // The visit sheet carries the enrollment state and the shared cautions.
   const go = (key, label) => run("el")("button", label, key);
   const sheet = run("hc.modules.pharmacy.sheet")({label: "最近の処方", coverage: null, prescriptions: [],

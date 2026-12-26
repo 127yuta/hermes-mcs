@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 import json_state
 from mcs_util import HOME
@@ -90,7 +91,7 @@ def _ledger_readonly_errors() -> list:
     try:
         if not update_execution.os.path.isfile(path):
             return []  # missing/invalid shapes are already reported by the core's stat checks
-        con = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+        con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
         try:
             con.execute("SELECT count(*) FROM sqlite_master")
         finally:

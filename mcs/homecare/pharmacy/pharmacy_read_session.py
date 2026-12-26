@@ -494,8 +494,7 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             patient = gate(db, registry, actor=actor, patient_id=patient_id)
             homecare_links.require_patient_scope(db, patient_id, scope)
             code = homecare_settings.value(db, registry, SETTING_CODE)
-            mappings = read_mappings.applicable(db, texts)
-            versions = read_mappings.versions(db, texts)
+            mappings, versions = read_mappings.for_scan(db, texts)
             built = [paper.build(item, patient, known, mappings, excluded, candidates) if item.get("format") == "rx"
                      else read_draft.build(item, patient, code, known, mappings, excluded, candidates)
                      for item in parsed]

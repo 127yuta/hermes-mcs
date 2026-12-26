@@ -629,3 +629,102 @@ def test_old_ledger_without_documents_keeps_legacy_counts(tmp_path, monkeypatch)
     assert reports["報告書合計（通数）"] == (1, "通")
     assert reports["医師へ提供"] == (1,)
     assert reports["提供までの平均日数"] == (2.0, "日")
+
+
+def test_cooperation_reopened_cases_keep_the_first_eligible_acceptance(scene):
+    """The request date selects the period. Audit order selects one measurement per case."""
+    from contextlib import closing
+    from unittest.mock import patch
+
+    import homecare_api
+    import homecare_catalog
+    import homecare_store
+
+    registry = homecare_catalog.registry(("pharmacy",))
+
+    def write(op, hour, values, prior=None):
+        body = {"actor": 1, "values": values}
+        if prior is not None:
+            body.update(id=prior["case_id"], expected_version=prior["version"])
+        with patch("time.time", return_value=ts("2026-12-08", hour)):
+            return homecare_api.write(db, "pharmacy/cooperation/" + op, body, registry=registry, allowed=None)["record"]
+
+    def record(day, *updates, **values):
+        row = write("case.create", 0, {"patient_id": 1, "requested_at": day, **values})
+        for hour, status in updates:
+            row = write("case.update", hour, {"status": status}, row)
+
+    with closing(homecare_store.connect(scene[1], registry.modules)) as db:
+        # A repeated answer stays accepted. The next acceptance after reopening has an earlier clock.
+        record("2026-12-01 00:00", (4, "accepted"), (5, "accepted"), (6, "requested"), (1, "reported"))
+        record("2026-12-07 23:59", (2, "settled"), reported_at="2026-12-07", base_amount=800, transport_amount=30)
+        record("2026-12-03", (9, "accepted"), status="accepted")
+        record("2026-11-30 23:59", (-1, "accepted"), (0, "requested"), (0, "reported"),
+               (2, "requested"), (3, "accepted"), (4, "declined"))
+        write("incident.create", 1, {"occurred_at": "2026-12-07", "incident_kind": "near_miss", "summary": "合成事案"})
+
+    result = build(scene)
+    selected, previous = result["selected"], result["previous"]
+    assert all("協力薬局" not in part["missing"] for part in (selected, previous))
+    assert rows_of(selected, "協力薬局・依頼日基準")["受諾以降"] == (3,)
+    assert rows_of(selected, "協力薬局・受諾までの時間") == {
+        "登録から受諾の記録まで・中央値": (3, "時間"), "同・90パーセンタイル": (2, "時間"), "時間を計測できた受諾": (2, "件")}
+    assert rows_of(selected, "協力薬局・依頼分の精算")["支払済み"] == (1230, "円")
+    assert rows_of(selected, "協力薬局・インシデント")["ヒヤリハット"] == (1,)
+    assert rows_of(previous, "協力薬局・依頼日基準")["受諾以降"] == (0,)
+    earlier = rows_of(previous, "協力薬局・受諾までの時間")
+    assert earlier["時間を計測できた受諾"] == (1, "件")
+    assert earlier["登録から受諾の記録まで・中央値"] == (0, "時間")
+
+
+_REQUESTED = '{"status":"requested"}'
+_ACCEPTED = '{"status":"accepted"}'
+
+
+def _case_history(db, day, created, *events):
+    """Inject synthetic audit values the regular clock and serializer cannot produce."""
+    case_id = db.execute("INSERT INTO pharmacy_cooperation_cases(patient_id,requested_at,created_at,updated_at)"
+                         " VALUES(1,?,?,?)", (day, created, created)).lastrowid
+    db.executemany("INSERT INTO audit_events(kind,entity_id,at,before_json,after_json)"
+                   " VALUES('pharmacy.cooperation.case.update',?,?,?,?)",
+                   [(case_id, *event) for event in events])
+
+
+def test_cooperation_checks_the_time_difference_only_for_eligible_updates(tmp_path, monkeypatch):
+    def mutate(db):
+        # Both subtractions would overflow. Only the second belongs to a usable transition.
+        _case_history(db, "2026-12-01", 1e308, (-1e308, _REQUESTED, _ACCEPTED), (0, _ACCEPTED, _REQUESTED),
+                      (1e308, _REQUESTED, _ACCEPTED))
+        _case_history(db, "2026-11-30", -1e308, (1e308, _REQUESTED, _ACCEPTED))
+
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate)
+    selected, previous = result["selected"], result["previous"]
+    assert "協力薬局" not in selected["missing"]
+    measured = rows_of(selected, "協力薬局・受諾までの時間")
+    assert measured["時間を計測できた受諾"] == (1, "件")
+    assert measured["登録から受諾の記録まで・中央値"] == (0, "時間")
+    assert "協力薬局" in previous["missing"]
+    assert "協力薬局・受諾までの時間" not in previous["sections"]
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("at,before,after", [
+    (5, "[]", _ACCEPTED), (5, _REQUESTED, "null"), (5, _ACCEPTED, "{"),
+    ("bad", _REQUESTED, _ACCEPTED), (float("inf"), _REQUESTED, _ACCEPTED),
+])
+def test_cooperation_still_checks_later_audits_of_measured_cases(tmp_path, monkeypatch, at, before, after):
+    def mutate(db):
+        _case_history(db, "2026-11-30", 1, (2, _REQUESTED, _ACCEPTED), (3, _ACCEPTED, _REQUESTED),
+                      (4, _REQUESTED, _ACCEPTED), (at, before, after))
+        # No eligible update. Unused states and clocks do not make this period unreadable.
+        _case_history(db, "2026-12-01", 1, ("bad", _ACCEPTED, "null"), ("bad", _REQUESTED, "{}"),
+                      ("bad", _REQUESTED, '{"status":"other"}'))
+
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate)
+    selected, previous = result["selected"], result["previous"]
+    assert "協力薬局" in previous["missing"]
+    assert "協力薬局・受諾までの時間" not in previous["sections"]
+    assert "協力薬局" not in selected["missing"]
+    observed = rows_of(selected, "協力薬局・受諾までの時間")
+    assert observed["時間を計測できた受諾"] == (0, "件")
+    assert observed["登録から受諾の記録まで・中央値"] == (None, "時間")

@@ -600,25 +600,43 @@ function dtInquiryCandidate(view, rx, inquiry) {
 }
 // Reads this change's near inquiries on their own and lists them in place of the partial ones.
 function dtReadNearInquiries(view, rx, near, joined, listed) {
+  const day = rx.issued_on;
   const box = el("div", null, "dt-near-more");
   const note = el("p", `照会・提案が多いため、この回の前後${DT_NEAR_VISIT_DAYS}日の照会・提案は読み切れていません。`, "hc-quiet");
   const go = el("button", `この回の前後${DT_NEAR_VISIT_DAYS}日の照会・提案を読む`, "text-button");
   const status = el("div", null, "", {"aria-live": "polite"});
+  // Only this prescription's candidate list will be replaced. Keep its original read button and cut notice.
+  const defer = () => {
+    const reason = view.held() ? "先に薬の年表を読み直してください。" :
+      hasEditors(listed) ? "未保存の入力があるため、候補の更新を保留しました。入力を保存するか破棄してから、もう一度読み込んでください。" : "";
+    if (reason) status.replaceChildren(el("p", reason));
+    return !!reason;
+  };
   go.type = "button";
   go.onclick = () => dtBusy(go, async () => {
+    const valid = view.nearGuard();
+    const current = () => valid() && go.isConnected && listed.isConnected && rx.issued_on === day;
+    if (!current()) return;
+    if (status.contains(document.activeElement)) go.focus({preventScroll: true});
+    if (defer()) return;
     status.replaceChildren();
     try {
-      const answer = await view.read("hc/pharmacy/drug-timeline.inquiries", {patient: view.patientId, day: rx.issued_on});
-      if (!view.current()) return;
-      if (answer.inquiries.some(inquiry => inquiry.patient_id !== view.patientId)) throw new Error("患者と照会を照合できませんでした。");
+      const answer = await view.read("hc/pharmacy/drug-timeline.inquiries", {patient: view.patientId, day});
+      if (!current()) return;
+      if (answer?.day !== day) throw new Error("処方の交付日を照合できませんでした。");
+      if (!Array.isArray(answer.inquiries) || answer.inquiries.some(inquiry => inquiry?.patient_id !== view.patientId)) {
+        throw new Error("患者と照会を照合できませんでした。");
+      }
       const found = dtNearInquiries(answer.inquiries, near, joined);
+      if (defer()) return;
+      const moveFocus = document.activeElement === go || listed.contains(document.activeElement);
       listed.replaceChildren(...found.map(inquiry => dtInquiryCandidate(view, rx, inquiry)));
       note.textContent = answer.inquiries_through ? dtInquiriesCut(answer.inquiries_through)
         : found.length ? `前後${DT_NEAR_VISIT_DAYS}日の照会・提案をすべて読みました。` : `前後${DT_NEAR_VISIT_DAYS}日にほかに結べる照会・提案はありません。`;
       go.remove();
-      (answer.inquiries_through ? note : listed.querySelector("button") || note).focus();
+      if (moveFocus) (answer.inquiries_through ? note : listed.querySelector("button") || note).focus();
     } catch (error) {
-      if (!view.current()) return;
+      if (!current() || view.held()) return;
       status.replaceChildren(readProblem("照会・提案を読み込めませんでした。", error, () => go.onclick()));
     }
   });
@@ -901,6 +919,12 @@ function drugTimeline(patientId, current, readPart = api) {
   status.setAttribute("role", "status");
   const state = {months: 6, end: dtMonthEnd(siteToday())};
   let generation = 0, shown = null, changedSource = "", reading = false;
+  let actor = hc.actor, actorChanges = 0;
+  const nearGuard = () => {
+    const inRange = careRangeGuard(), reader = hc.actor, changes = actorChanges, turn = generation;
+    return () => current() && turn === generation && changes === actorChanges && sameReader(reader) &&
+      inRange() && hc.patient === patientId && scopeAllowsPatient(patientId);
+  };
   // A failed read is reported above the timeline, outside it, so its retry stays usable while the old one is held.
   const failure = el("div", null, "dt-failure");
   // After a prescription changed, the drawn timeline is out of date: it cannot be pressed or printed until read again.
@@ -927,8 +951,8 @@ function drugTimeline(patientId, current, readPart = api) {
   };
   const load = async (end, focusTo, focusKey = null, months = state.months) => {
     const turn = ++generation;
-    const view = {patientId, months, ...dtWindow(end, months), current, read: readPart,
-      reload: key => load(state.end, null, key)};
+    const view = {patientId, months, ...dtWindow(end, months), current, read: readPart, nearGuard,
+      held: () => !!changedSource, reload: key => load(state.end, null, key)};
     const restorePeriod = () => {
       state.months = shown?.months || state.months;
       span.value = String(state.months);
@@ -1025,6 +1049,12 @@ function drugTimeline(patientId, current, readPart = api) {
   }, current);
   const box = card("薬の年表", [opener], {wide: true});
   box.dataset.registerSection = "drug-timeline";
+  // Keep reads on the first selection, but not when the previous operator is selected again after a switch.
+  box.classList.add("actor-restricted");
+  box.refreshActor = box.refreshActorRead = () => {
+    if (!sameReader(actor)) actorChanges++;
+    actor = hc.actor;
+  };
   // Called by the prescription card as soon as a save, void or correction succeeds; a closed timeline reads nothing.
   box.refresh = () => {
     if (!opened) return;

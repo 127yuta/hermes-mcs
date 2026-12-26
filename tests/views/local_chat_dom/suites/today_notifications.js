@@ -454,6 +454,8 @@ async function checkCareSearch() {
   const reads = [], opened = [];
   const task = {source: "tasks", title: "受け取りの確認", excerpt: "合成連絡", task_id: 87, patient_id: 3};
   const chat = {source: "chat", patient_name: "合成 患者", project_id: 101, message_id: 100, excerpt: "受け取り連絡"};
+  const expectedExcerpt = chat.excerpt;
+  assert.match(expectedExcerpt, /\S/);
   const broad = {items: [task, chat], groups: [{source: "tasks", count: 1, more: false}, {source: "chat", count: 9, more: true}]};
   try {
     let sent;
@@ -622,12 +624,44 @@ async function checkCareSearch() {
     assert.equal(output.querySelectorAll(".search-hit").length, 0);
     await oldActorResult.onclick();
     assert.equal(opened.length, 1);
-    sandbox.api = async () => ({...broad, items: [{...task, title: "別の範囲", patient_id: 4}]});
-    input.value = "範囲"; await submit();
-    assert.ok(output.querySelector(".read-problem"));
-    assert.doesNotMatch(content(output), /別の範囲/);
+    // Only the patient changes. A missing chat row would invalidate both replies before we could test scope.
+    // Highlighting replaces the children but leaves the original parent text in this DOM.
+    const leafText = (node, visibleOnly) => {
+      if (node.children.length) return node.children.map(child => leafText(child, visibleOnly)).join("");
+      if (visibleOnly) {
+        for (let here = node; here; here = here.parentNode) if (here.hidden) return "";
+      }
+      return node.textContent;
+    };
+    for (const patient_id of [3, 4]) {
+      const target = {...task, title: "別の範囲", patient_id}, scopedReads = [];
+      const expectedTitle = target.title;
+      assert.match(expectedTitle, /\S/);
+      sandbox.api = async (kind, options) => {
+        scopedReads.push([kind, options.group, options.q, options.scope, options.actor]);
+        return {...broad, items: [target, chat]};
+      };
+      input.value = "範囲"; await submit();
+      assert.deepEqual(scopedReads, [["search-all", "all", "範囲", "home", 10]]);
+      const hits = [...output.querySelectorAll(".search-hit")], problem = output.querySelector(".read-problem");
+      if (patient_id === 3) {
+        assert.ok(!problem);
+        const titles = hits.filter(hit => leafText(hit, true).includes(expectedTitle));
+        const excerpts = hits.filter(hit => leafText(hit, true).includes(expectedExcerpt));
+        assert.ok(titles.some(taskHit => excerpts.some(chatHit =>
+          !taskHit.contains(chatHit) && !chatHit.contains(taskHit))),
+          "the in-scope task and chat each have a result row");
+      } else {
+        assert.ok(problem);
+        assert.match(content(problem), /検索結果を確認できませんでした/);
+        assert.equal(hits.length, 0);
+        assert.doesNotMatch(content(output).replaceAll("\n", ""), /別の範囲/);
+        assert.doesNotMatch(leafText(output, false), /別の範囲/);
+      }
+    }
     for (const data of [
       {items: [], groups: []},
+      {...broad, items: [task]},
       {items: [], groups: [{source: "tasks", count: 1}]},
       {items: [{source: "screens", title: "サーバーが作った画面"}], groups: [{source: "screens", count: 1}]},
       {items: [{source: "files", title: "使えない機能"}], groups: [{source: "files", count: 1}]},

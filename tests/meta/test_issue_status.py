@@ -3,7 +3,10 @@ GitHub data; reviews decide from the shared review verdict of the current head."
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import sys
+import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -330,6 +333,82 @@ def test_cli_renders_from_a_work_directory(tmp_path, capsys):
     assert "承認（dots・つなぎ）" in body and "gate-ok" in body and "ready-ok" in body
 
 
+def test_failed_ci_run_matches_repair_visibility_on_the_selected_head(tmp_path, capsys):
+    (tmp_path / "open.json").write_text(json.dumps([_issue()]))
+    (tmp_path / "repair_runs.json").write_text(json.dumps([_run("Agent Claude repair #9", "pending")]))
+    d = tmp_path / "5"
+    d.mkdir()
+    (d / "pr.json").write_text(json.dumps(_pr()))
+    args = ["--work", str(tmp_path), "--issue", "5"]
+    for runs, expected in [
+        ([], ""),
+        ([_ci("failure", sha=OLD)], ""),
+        ([_ci(None, status="in_progress")], ""),
+        ([_ci("failure"), dict(_ci(), run_attempt=2)], ""),
+        ([dict(_ci("failure", run_id=101), run_attempt=2), _ci()], "101"),
+        ([_ci("cancelled")], "100"),
+    ]:
+        (d / "ci_runs.json").write_text(json.dumps(runs))
+        assert st.main(["failed-ci-run", *args]) == 0
+        assert capsys.readouterr().out.strip() == expected
+        assert st.main(["render", *args, "--owner", OWNER]) == 0
+        assert ("自動修正中" in json.loads(capsys.readouterr().out)["body"]) == bool(expected)
+
+
+def _update_script(text):
+    step = text.split("      - name: Update the status comments\n", 1)[1]
+    return textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - name: ", 1)[0])
+
+
+def test_workflow_reads_repairs_once_and_aborts_on_a_failed_status(tmp_path):
+    # Run the actual bash pipelines. The synthetic plan has no PR for #1, green CI for #2 and failures for #3/4.
+    script = _update_script((ROOT / ".github/workflows/issue-status.yml").read_text())
+    for tool in ("mktemp", "mkdir", "cat"):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    stub = r"""
+date() { echo 2026-01-01T00:00:00Z; }
+python3() {
+  case "$2 $6" in "failed-ci-run 3"|"failed-ci-run 4") echo 42 ;; esac
+}
+jq() {
+  case "$1 $2" in
+    "length "*) echo 1 ;;
+    "-r .[]"*) echo "$TARGETS" ;;
+    "-r .head.sha") echo head ;;
+    "-s add") echo '[]' ;;
+    "-r .write") echo true ;;
+    "-r .comment_id "*|"{body} "*) : ;;
+    *) return 74 ;;
+  esac
+}
+gh() {
+  case "$*" in
+    *agent-claude-repair.yml/runs*)
+      echo "$6 $8" >&2
+      if [[ "$6" == "status=$FAIL" ]]; then return 73; fi ;;
+    *"/jobs "*) echo "jobs $issue" >&2 ;;
+    *" -X POST "*) echo "post $issue" >&2 ;;
+    *" -X PATCH "*) return 75 ;;
+  esac
+}
+"""
+
+    def calls(targets, fail="", code=0):
+        env = dict(PATH=str(tmp_path), HOME=str(tmp_path), TMPDIR=str(tmp_path), DEFAULT_BRANCH="main",
+                   GH_REPO="synthetic/repo", OWNER=OWNER, ISSUE="", RUN_SHA="", RUN_PRS="", TARGETS=targets, FAIL=fail)
+        result = subprocess.run(["/bin/bash", "-c", stub + script], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == code, result.stderr
+        return result.stderr.splitlines()
+
+    earlier = ["post 1", "post 2"]
+    reads = [f"status={s} per_page=30" for s in ("requested", "queued", "pending", "waiting", "in_progress")]
+    assert calls("1\n2 9") == earlier
+    assert calls("1\n2 9\n3 9\n4 9") == earlier + reads + ["jobs 3", "post 3", "jobs 4", "post 4"]
+    assert calls("1\n2 9\n3 9\n4 9", "queued", 73) == earlier + reads[:2]
+    assert calls("3 9\n4 9", "in_progress", 73) == reads
+
+
 def _top_level(text, key):
     match = re.search(rf"^{key}:\n((?:[ #].*\n|\n)*)", text, re.M)
     return match.group(1) if match else ""
@@ -365,7 +444,7 @@ def test_workflow_is_read_only_except_issue_comments():
     assert "github.event.workflow_run.name" not in text
     assert "/labels" not in text and "gh issue close" not in text and "state=closed" not in text.split("gh api -X PATCH")[1]
     # Event text reaches the script only through env, never interpolated into the shell.
-    run = text.split("run: |", 1)[1].split("\n      - name: ", 1)[0]
+    run = _update_script(text)
     assert "${{" not in run
     assert '--actors "${ACTORS:-}" --dots-actor "${DOTS:-}"' in run and "/comments?per_page=100\" > \"$d/pr_comments.json\"" in run
     for workflow in ("agent-claude.yml", "agent-claude-repair.yml", "agent-control.yml"):

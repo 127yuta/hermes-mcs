@@ -1,6 +1,7 @@
 """処方元（医療機関・診療科）を1つの記録にまとめ、表記ゆれで数え方が割れないようにする。"""
 from __future__ import annotations
 
+from itertools import combinations
 import json
 import sqlite3
 import time
@@ -184,22 +185,31 @@ def institution_names(db, patient_id):
 def candidates(db):
     """Deterministic merge candidates: folded-equal after stripping corporate words, or one folded name inside the other."""
     records = for_office(db)
+    if len(records) < 2:
+        return []
     targets = {row["merged_into"] for row in records if row["merged_into"] is not None}
-    rows = [row for row in records if row["merged_into"] is None]
+    words = tuple(search_fold(word) for word in STRIP_WORDS)
+    rows = []
+    for row in records:
+        if row["merged_into"] is not None:
+            continue
+        name = search_fold(row["name"])
+        if not name:
+            continue
+        stripped = name
+        for word in words:
+            stripped = stripped.replace(word, "")
+        rows.append((row, name, stripped))
+
     pairs = []
-    for index, one in enumerate(rows):
-        for other in rows[index + 1:]:
-            a, b = search_fold(one["name"]), search_fold(other["name"])
-            if not a or not b or a == b and one["department"] != other["department"]:
-                continue
-            stripped_a, stripped_b = a, b
-            for word in STRIP_WORDS:
-                stripped_a, stripped_b = stripped_a.replace(search_fold(word), ""), stripped_b.replace(search_fold(word), "")
-            if a in b or b in a or (stripped_a and stripped_a == stripped_b):
-                # A source may have many spellings pointing at it, but a spelling only follows one hop.
-                source, target = (other, one) if one["source_id"] in targets else (one, other)
-                if source["source_id"] not in targets:
-                    pairs.append({"from": source, "into": target})
+    for (one, a, stripped_a), (other, b, stripped_b) in combinations(rows, 2):
+        if a == b and one["department"] != other["department"]:
+            continue
+        if a in b or b in a or (stripped_a and stripped_a == stripped_b):
+            # A source may have many spellings pointing at it, but a spelling only follows one hop.
+            source, target = (other, one) if one["source_id"] in targets else (one, other)
+            if source["source_id"] not in targets:
+                pairs.append({"from": source, "into": target})
     return pairs
 
 

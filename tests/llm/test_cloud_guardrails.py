@@ -542,8 +542,15 @@ def test_replayed_cloud_result_does_not_increment_circuit_twice(tmp_path, now):
 
 
 def test_a_day_cap_below_one_request_is_named_apart_from_a_spent_day(tmp_path, monkeypatch):
-    monkeypatch.setattr(c, "pricing_valid", lambda *args, **kwargs: True)
-    one = float(c.max_cost(c.ORIGINAL_MAX_TOKENS, input_bound=c.INPUT_RESERVATION_MARGIN, model=c.MODEL))
+    from types import SimpleNamespace
+    import cloud_usage_accounting
+    import ledger as ledger_module
+
+    # Price checks and the ledger read the clock independently. Keep the shared time module intact.
+    clock = SimpleNamespace(time=lambda: NOW)
+    for module in (c, cloud_usage_accounting, cloud_circuit, ledger_module):
+        monkeypatch.setattr(module, "time", clock)
+    one = float(c.max_cost(c.ORIGINAL_MAX_TOKENS, input_bound=c.INPUT_RESERVATION_MARGIN, model=c.MODEL, now=NOW))
     base = {"mode": "on", "project_ids": [1], "provider": "anthropic"}
 
     def own(day, month=50):
@@ -554,12 +561,18 @@ def test_a_day_cap_below_one_request_is_named_apart_from_a_spent_day(tmp_path, m
         assert reason(daily_request_budget=0) == "daily_cap_unreachable"
         assert reason(daily_cost_limit_usd=one / 2) == "daily_cap_unreachable"
         assert reason(**own(one / 2)) == "provider_daily_cap_unreachable"
-        assert reason(daily_request_budget=1, daily_cost_limit_usd=one) is None and reason(**own(one)) is None
-        c.usage_reserver(ledger, {"cloud_llm": base}, route="patient_context", project_id=1, unit_key="paid")(
+        caps = {"daily_request_budget": 1, "daily_cost_limit_usd": one}
+        assert reason(**caps) is None and reason(**own(one)) is None
+        cfg = {"cloud_llm": {**base, **caps, **own(one)}}
+        reservation = c.usage_reserver(ledger, cfg, route="patient_context", project_id=1, unit_key="paid")(
             {"model": c.MODEL, "max_tokens": 100, "system": "synthetic system",
              "messages": [{"role": "user", "content": "paid"}]}, 2)
-        # the same caps once the day is spent are waited out as before
+        assert reservation["price_version"] == cloud_usage_accounting.current_price_version(c.MODEL, NOW)
+        report = cloud_usage_tally.usage_report(ledger, now=NOW)
+        assert report["daily_requests"] == 1 and report["max_reserved_cost_usd"] == reservation["max_cost_usd"]
+        # The same caps no longer admit another request at the pre-check maximum.
         assert reason(daily_request_budget=1) == "daily_cap"
         assert reason(daily_cost_limit_usd=one) == "daily_cost_cap"
         assert reason(**own(one)) == "provider_daily_cap"
+        assert reason(daily_request_budget=2, daily_cost_limit_usd=2 * one, **own(2 * one)) is None
     assert "provider_daily_cap_unreachable" in c.FAILOVER_STOPS and "daily_cap_unreachable" not in c.FAILOVER_STOPS

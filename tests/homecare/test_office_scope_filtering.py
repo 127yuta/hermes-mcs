@@ -13,6 +13,7 @@ import homecare_meetings as meetings
 import homecare_records as records
 import homecare_store
 import homecare_team
+import homecare_testkit
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -112,18 +113,41 @@ def test_today_overview_intersects_scopes_before_returning_only_shortcut_fields(
 
 def test_meetings_on_drop_out_of_scope_rows(world):
     db, actor, inside, outside = world
-    for pid in (inside, outside):
-        _meeting(db, actor, pid)
-    rows = _read(db, "meetings-on", {"day": TODAY}, {11})["items"]
-    assert rows and all(row["patient_id"] == inside for row in rows)
-    office = _read(db, "meetings-on", {"day": TODAY}, None)["items"]
-    assert {row["patient_id"] for row in office} == {inside, outside}
-
-
-def _meeting(db, actor, pid):
+    colleague = homecare_testkit.staff(db, actor)["staff_id"]
     with homecare_store.transaction(db):
-        meetings.create_tx(db, REGISTRY, pid, {"meeting_date": TODAY, "kind": "core.discharge_conference",
-                                               "staff_ids": [actor]}, actor=actor)
+        for pid, staff in ((inside, [actor]), (outside, [colleague]), (inside, [])):
+            meetings.create_tx(db, REGISTRY, pid, {"meeting_date": TODAY, "kind": "core.discharge_conference",
+                                                   "staff_ids": staff}, actor=actor)
+
+    # Observe the rows actually fetched, including any attendees discarded before the response.
+    fetched = []
+    row_factory = db.row_factory
+
+    def observe(cursor, values):
+        row = row_factory(cursor, values)
+        if "staff_id" in row.keys() and "meeting_id" in row.keys():
+            fetched.append(row["staff_id"])
+        return row
+
+    queries = []
+    db.row_factory = observe
+    db.set_trace_callback(queries.append)
+    try:
+        assert _read(db, "meetings-on", {"day": TODAY}, {13})["items"] == []
+        assert meetings.on_day(db, TODAY, patients={str(inside)}) == []
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, "meetings", {"patient": outside}, {11})
+        assert not any("patient_meeting_staff" in sql.lower() for sql in queries)
+        rows = _read(db, "meetings-on", {"day": TODAY}, {11})["items"]
+    finally:
+        db.set_trace_callback(None)
+        db.row_factory = row_factory
+    assert sum("patient_meeting_staff" in sql.lower() for sql in queries) == 1
+    assert fetched == [actor]
+    assert [(row["patient_id"], row["staff_ids"]) for row in rows] == [(inside, [actor]), (inside, [])]
+    office = _read(db, "meetings-on", {"day": TODAY}, None)["items"]
+    assert [(row["patient_id"], row["staff_ids"]) for row in office] == [
+        (inside, [actor]), (outside, [colleague]), (inside, [])]
 
 
 def test_history_day_drops_out_of_scope_entries(world):

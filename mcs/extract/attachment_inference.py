@@ -243,7 +243,7 @@ def _load_cursor(db, path, *, arrivals):
         saved = None
     saved = saved if isinstance(saved, dict) else {}
     cursor = {key: saved.get(key, 0) for key in keys}
-    if any(type(item) is not int or item < 0 for item in cursor.values()):
+    if any(type(item) is not int or not 0 <= item < 2**63 for item in cursor.values()):
         cursor = dict.fromkeys(keys, 0)
     if arrivals:
         recent = [saved.get(key) for key in _lane_keys('arrival')]

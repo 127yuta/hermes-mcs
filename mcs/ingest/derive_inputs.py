@@ -36,8 +36,10 @@ def fingerprint(db) -> str:
             % ",".join("?" * len(SOURCE_ARTIFACT_KINDS)),
             SOURCE_ARTIFACT_KINDS):
         artifacts.append([row[0], row[1], row[2]])
+    # Keep one snapshot while letting SQLite optimize COUNT(*) and MAX() separately.
     messages = db.execute(
-        "SELECT COUNT(*),COALESCE(MAX(message_id),0) FROM messages").fetchone()
+        "SELECT (SELECT COUNT(*) FROM messages), "
+        "COALESCE((SELECT MAX(message_id) FROM messages),0)").fetchone()
     revision = db.execute(
         "SELECT COALESCE(MAX(rowid),0) FROM message_revisions").fetchone()[0]
     requests = db.execute(

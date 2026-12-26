@@ -1104,6 +1104,22 @@ class _ExtractPass:
         r["_commit_hold"] = True
         _release(self.ledger, r, lease)
 
+    @contextlib.contextmanager
+    def _preserve_claim_error(self, primary):
+        """Protect only an exception already escaping this cloud operation."""
+        try:
+            yield
+        except sqlite3.Error as secondary:
+            if not self.cloud_only or primary is None:
+                raise
+            # Keep the original chain (including "from None") or the first failed release.
+            if (primary is not secondary and primary.__cause__ is None
+                    and not primary.__suppress_context__ and primary.__context__ is None):
+                if secondary.__context__ is primary:
+                    secondary.__context__ = None
+                primary.__cause__ = secondary
+                del primary  # Its new cause holds this frame through the traceback.
+
     def _handle(self, r, ctx, d, integrity, lease, chunks_out, qc=None):
         ctx = r.get("_context", ctx)
         keep_lease = False
@@ -1112,6 +1128,7 @@ class _ExtractPass:
         settled = r.pop("_settled_repeat", False) is True
         provider_stop_eligible = r.pop("_provider_stop_eligible", False) is True
         r["_replacement_freed"] = False
+        release_guard = contextlib.nullcontext()
         try:
             if not _owns_current_source(self.ledger, r, lease):
                 if r.get("_cloud_discard"):
@@ -1425,9 +1442,15 @@ class _ExtractPass:
             self.lock_lost += 1
             keep_lease = True
             self.pending_writes.append((r, d, ctx, integrity, qc, lease, tuple(chunks_out)))
+        except BaseException as failure:
+            release_guard = self._preserve_claim_error(failure)
+            raise
         finally:
-            if not keep_lease and (not self.cloud_only or _writer_current(full=True)):
-                _release(self.ledger, r, lease)
+            with release_guard:
+                if (not keep_lease and (not self.cloud_only or _writer_current(full=True))
+                        and lease is not None and not self.ledger.db.in_transaction):
+                    _release(self.ledger, r, lease)
+                    self.keep_claims.add(id(r))
 
     def _claim_admitted(self):
         """Apply the breaker and disk gates, then claim the first wave of candidates."""
@@ -1543,12 +1566,12 @@ class _ExtractPass:
                         break
                 elif self.cloud_only and self.prioritize_patients and time.monotonic() < self.deadline:
                     _cloud_priority_discard(self.ledger, r['message_id'])
-        except BaseException:
-            # Preparation precedes inference's finally; release its committed
-            # claims too when a rule write fails or the worker is interrupted.
-            if release_on_error and (not self.cloud_only or _writer_current(full=True)):
-                for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
-                    _release(self.ledger, r, lease)
+        except BaseException as preparation_error:
+            # Refills already have an execution finally. Only the first wave
+            # needs to release its committed claims here.
+            if release_on_error:
+                with self._preserve_claim_error(preparation_error):
+                    self._release_remaining_claims()
             raise
         return self.claimed[first:]
 
@@ -1647,6 +1670,7 @@ class _ExtractPass:
     def _execute(self):
         """Run claimed units, write the lock-bound tail, then flush checkpoints and release claims."""
         previous_transport = getattr(_CALL_NOTES, "transport_context", contextlib.nullcontext)
+        release_guard = contextlib.nullcontext()
         try:
             if self.run_lock_fd is not None:
                 _CALL_NOTES.transport_context = functools.partial(
@@ -1665,26 +1689,49 @@ class _ExtractPass:
                 self._run_serial(units)
             if self.pending_writes:
                 self._write_pending()
-            if self.cloud_only and not _writer_current(full=True):
-                self.writer_stopped = True
+            self._check_cleanup_writer()
         except writer_lock.RunLockLost:
             # A lost writer fence also forbids checkpoint and claim cleanup writes.
             self.writer_stopped = True
             raise
+        except BaseException as failure:
+            release_guard = self._preserve_claim_error(failure)
+            raise
         finally:
             _CALL_NOTES.transport_context = previous_transport
-            if self.cloud_only and not _writer_current(full=True):
-                self.writer_stopped = True
-            if not self.writer_stopped:
+            if self._check_cleanup_writer():
                 try:
                     self._flush_checkpoints()
+                except BaseException as failure:
+                    # A failed flush still takes precedence over an execution failure.
+                    release_guard = self._preserve_claim_error(failure)
+                    raise
                 finally:
-                    if self.cloud_only and not _writer_current(full=True):
-                        self.writer_stopped = True
-                    if not self.writer_stopped:
-                        for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
-                            if id(r) not in self.keep_claims:
-                                _release(self.ledger, r, lease)
+                    with release_guard:
+                        self._release_remaining_claims()
+            del release_guard  # A stopped writer never entered the guard holding the exception.
+
+    def _check_cleanup_writer(self) -> bool:
+        """A stopped writer stays stopped even if a later check succeeds."""
+        if self.cloud_only and not _writer_current(full=True):
+            self.writer_stopped = True
+        return not self.writer_stopped
+
+    def _release_remaining_claims(self):
+        """Recheck the cloud writer before each release, including interrupted ones."""
+        released = False
+        for _index, r, _ctx, _saved, _hints, _qc, lease in self.claimed:
+            if id(r) in self.keep_claims or lease is None:
+                continue
+            if not self._check_cleanup_writer():
+                return
+            if self.cloud_only and self.ledger.db.in_transaction:
+                return
+            _release(self.ledger, r, lease)
+            released = True
+        # Even an empty or fully retained pass must notice an update during the flush.
+        if not released:
+            self._check_cleanup_writer()
 
     def _probe_before_fanout(self):
         """Settle the output format once on this thread and feed its endpoint observation."""

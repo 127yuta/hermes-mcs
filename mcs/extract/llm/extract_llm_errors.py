@@ -60,6 +60,7 @@ from extract_llm_source_contract import (
     _INFERENCE_VERSION,
     _PREPARE_HOLD_S,
     _owns_current_source,
+    _source_provably_changed,
     _source_writable,
     _writer_current,
     _writer_current_diagnostic,
@@ -426,6 +427,8 @@ def _write_lock(enabled: bool, wait_s: float = 60, *, deadline=None):
 def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
            input_bound: bool = False) -> float | None:
     """Atomically claim a pending row via a fetch_jobs lease (F14).
+    Start each claim with a freshly selected row. A previous claim's
+    mutable row (or its copy) can still carry a pending release or hold.
     Returns this worker's lease expiry on success, None when another
     worker's live lease already covers the row — the ON CONFLICT
     conditional update is a single statement, so the check-and-set is
@@ -482,6 +485,7 @@ def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
                    "ver": EXTRACT_VERSION, "owner_token": token}
         if input_bound and mcs_util.valid_hash(binding):
             payload["binding"] = binding
+        payload_json = json.dumps(payload)
         # Only a bound wait is replaced on a changed binding; a live lease or a
         # paid-unknown hold carries none and keeps the expiry/hash rule.
         cur = ledger.db.execute("""
@@ -502,7 +506,7 @@ def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
                   AND ? IS NOT NULL
              THEN json_extract(fetch_jobs.payload,'$.binding') IS NOT ?
              ELSE 0 END)
-        """, (r["project_id"], r["message_id"], json.dumps(payload),
+        """, (r["project_id"], r["message_id"], payload_json,
               lease, now, now, now, r["content_hash"], r["content_hash"], binding, binding))
         ledger.db.commit()
     except BaseException:
@@ -514,58 +518,104 @@ def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
     if cur.rowcount > 0 and isinstance(r, dict):
         r["_claim_token"] = token
         r["_current_lease"] = lease
+        # Retain the exact values just written for an interrupted release only.
+        r["_claim_at"] = now
+        r["_claim_json"] = payload_json
     return lease if cur.rowcount > 0 else None
 
 
+def _release_identity(r, lease):
+    """Identify the original job even if its dictionary is reused for another claim."""
+    return (r.get("project_id"), r.get("message_id"), lease, r.get("_claim_token"),
+            r.get("_claim_at"), r.get("_claim_json"), r.get("content_hash"), r.get("_source_binding"))
+
+
+def _claim_snapshot_pred(r):
+    # Exact payload equality covers owner, body hash, version and any binding.
+    return (" AND updated_at=? AND state='pending' AND payload=?",
+            (r.get("_claim_at"), r.get("_claim_json")))
+
+
+def _unchanged_claim(db, r, lease):
+    guard, expected = _claim_snapshot_pred(r)
+    return db.execute(
+        "SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND project_id=? AND message_id=? "
+        "AND next_try=?" + guard, (r["project_id"], r["message_id"], lease, *expected)).fetchone() is not None
+
+
 def _release(ledger, r, lease: float | None):
-    """Release our lease, or keep it as the bounded wait a refusing path decided, under its exact owner fence.
-    The next_try equality guard keeps a replacement claim alive."""
-    if lease is None or ledger.db.in_transaction:
+    """Release our exact lease or convert it to the bounded wait decided by the refusing path."""
+    db = ledger.db
+    if lease is None or db.in_transaction:
         return
-    token = r.get("_claim_token") if isinstance(r, dict) else None
-    hold = r.pop("_commit_hold", False) if isinstance(r, dict) else False
-    bound = r.pop("_hold_input_bound", False) is True if isinstance(r, dict) else False
-    if hold:
-        # Keep this owner's claim as a bounded wait after a refusal; checking
-        # the occurrence and updating its lease share one writer transaction.
-        # A positive number carries the wait decided by the refusing path;
-        # a bare flag keeps the short prepare hold. An input-bound hold also
-        # records the claim-time source binding, so a changed source releases
-        # it at the next selection (see _claim's input_bound).
-        hold_s = hold if type(hold) in (int, float) and hold > 0 else _PREPARE_HOLD_S
-        ledger.db.execute("BEGIN IMMEDIATE")
-        try:
-            if (mcs_util.valid_hash(r.get("_source_binding")) and type(token) is str and token
-                    and _source_writable(ledger.db, r) and _owns_current_source(ledger, r, lease)):
-                now = time.time()
-                held = ledger.db.execute(
-                    "UPDATE fetch_jobs SET next_try=?,updated_at=?,payload=CASE WHEN ? "
-                    "THEN json_set(payload,'$.binding',?) ELSE payload END WHERE kind='extract_claim' "
-                    "AND project_id=? AND message_id=? AND next_try=? AND next_try>? "
-                    "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ?",
-                    (now + hold_s, now, bound, r["_source_binding"], r["project_id"], r["message_id"],
-                     lease, now, token))
-                if held.rowcount:
-                    ledger.db.commit()
-                    return
-        except BaseException:
-            ledger.db.rollback()
-            raise
-        # A changed source or expired claim follows the existing exact-owner
-        # cleanup, without holding the replacement occurrence or another owner.
+    job = r if isinstance(r, dict) else {}
+    token = job.get("_claim_token")
+    if token and token == job.get("_held_token"):
+        return  # Interrupted after commit but before the caller recorded success.
+    hold = job.get("_commit_hold", False)
+    hold_s = hold if type(hold) in (int, float) and hold > 0 else _PREPARE_HOLD_S
+    retry = job.get("_release_retry")
+    if retry and (not token or retry[0] != _release_identity(job, lease)):
+        job.pop("_release_retry")
+        return  # Leave a successor's intent alone, even at the same expiry.
+    # A carried result may be refused after a failed DELETE. Keep the claim
+    # check, but only reuse the deadline and binding of an existing hold.
+    new_decision = not retry or (retry[1] is None and bool(hold))
+    if new_decision:
+        bound = job.get("_hold_input_bound") is True
+        # Use the entry time only if BEGIN or a read fails before the first UPDATE.
+        start = time.time() if hold else None
+        until = None
+    else:
+        _, start, until, bound = retry
     try:
-        ledger.db.execute(
-            "DELETE FROM fetch_jobs WHERE kind='extract_claim' "
-            "AND project_id=? AND message_id=? AND next_try=? "
-            "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ?",
-            (r["project_id"], r["message_id"], lease, token))
-        ledger.db.commit()
+        if start is not None or retry:
+            db.execute("BEGIN IMMEDIATE")
+        if retry:
+            # A commit may have succeeded despite the error. Even the original
+            # row can be the finished wait when both timestamps coincide.
+            if (not _unchanged_claim(db, job, lease)
+                    or (not bound and start == job["_claim_at"] and until == lease)):
+                db.rollback()
+                return
+        held = False
+        if (start is not None and mcs_util.valid_hash(job.get("_source_binding")) and type(token) is str and token
+                and _source_writable(db, r) and _owns_current_source(ledger, r, lease)):
+            now = time.time()
+            if new_decision:
+                start = now
+                until = start + hold_s
+            held = db.execute(
+                "UPDATE fetch_jobs SET next_try=?,updated_at=?,payload=CASE WHEN ? "
+                "THEN json_set(payload,'$.binding',?) ELSE payload END WHERE kind='extract_claim' "
+                "AND project_id=? AND message_id=? AND next_try=? AND next_try>? "
+                "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ?",
+                (until, now, bound, r["_source_binding"], r["project_id"], r["message_id"],
+                 lease, now, token)).rowcount
+        if not held:
+            if (retry and start is not None and job.get("_cloud_background") and lease > time.time()
+                    and not _source_provably_changed(ledger, r)):
+                db.rollback()  # Unverified cloud history keeps its finite claim.
+                return
+            db.execute(
+                "DELETE FROM fetch_jobs WHERE kind='extract_claim' "
+                "AND project_id=? AND message_id=? AND next_try=? "
+                "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ?",
+                (r["project_id"], r["message_id"], lease, token))
+        db.commit()
+        if held:
+            job["_held_token"] = token
     except BaseException:
-        try:
-            ledger.db.rollback()
-        except sqlite3.Error:
-            pass
+        if new_decision and isinstance(r, dict):
+            if start is not None and until is None:
+                until = start + hold_s
+            r["_release_retry"] = (_release_identity(r, lease), start, until, bound)
+        with contextlib.suppress(sqlite3.Error):
+            if db.in_transaction:
+                db.rollback()
         raise
+    for key in ("_release_retry", "_commit_hold", "_hold_input_bound", "_claim_at", "_claim_json"):
+        job.pop(key, None)
 
 
 _RENEWABLE_CLAIM = (
@@ -579,11 +629,12 @@ _RENEWABLE_CLAIM = (
 
 
 def _renew(ledger, r, lease: float) -> float | None:
-    """Extend OUR lease on a carried result so the context units it
-    waits through cannot outlive the claim; None when the lease was
-    lost (lapsed and re-claimed) or the body changed underneath — the
-    result is then dropped so the live claim stops hiding the new body
-    from selection."""
+    """Keep a carried result covered through the next context unit.
+
+    Pass the same row as the original claim, never a successor's row.
+    Return None if the lease or body no longer matches. After a failed
+    DELETE, an extension also requires the original pending row to match.
+    """
     if ledger.db.in_transaction:
         return None
     now = time.time()
@@ -601,9 +652,14 @@ def _renew(ledger, r, lease: float) -> float | None:
         if now + _EXTRACT_LEASE_S + _CARRY_MARGIN_S < lease:
             return lease
     new = max(lease, now + _EXTRACT_LEASE_S + TIMEOUT + 30)
+    # Only a failed DELETE follows this renewal. Check the old snapshot in
+    # the UPDATE itself and advance it only after the write commits.
+    retry = r.get("_release_retry") if isinstance(r, dict) else None
+    retry_delete = retry and retry[1] is None and retry[0] == _release_identity(r, lease)
+    guard, expected = _claim_snapshot_pred(r) if retry_delete else ("", ())
     try:
-        cur = ledger.db.execute("UPDATE fetch_jobs SET next_try=?, updated_at=? " + _RENEWABLE_CLAIM,
-                                (new, now, *owner, now))
+        cur = ledger.db.execute("UPDATE fetch_jobs SET next_try=?, updated_at=? " + _RENEWABLE_CLAIM + guard,
+                                (new, now, *owner, now, *expected))
         ledger.db.commit()
     except BaseException:
         try:
@@ -614,6 +670,9 @@ def _renew(ledger, r, lease: float) -> float | None:
 
     if cur.rowcount > 0 and isinstance(r, dict):
         r["_current_lease"] = new
+        r["_claim_at"] = now
+        if retry_delete:
+            r["_release_retry"] = (_release_identity(r, new), *retry[1:])
         if "_cloud_lease" in r:
             r["_cloud_lease"] = new
     return new if cur.rowcount > 0 else None

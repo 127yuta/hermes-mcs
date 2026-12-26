@@ -126,7 +126,12 @@ def _audited(row):
     return {key: row[key] for key in ("facility_id", "unit_id", "staff_id", "round_date", "start_time", "status", "note")}
 
 
-def create(db, registry, values, *, actor, expected_candidates=None, allowed=None):
+def _write_result(db, registry, record, reply):
+    """Build API warnings before committing the round and its visits. Direct callers get the record alone."""
+    return record if reply is None else reply(db, registry, record)
+
+
+def create(db, registry, values, *, actor, expected_candidates=None, allowed=None, reply=None):
     """Create one unit-level round and its checked per-patient visit rows in one transaction.
 
     Without ``patient_ids`` absent residents and residents whose service is not active (suspended or ended) are
@@ -154,7 +159,8 @@ def create(db, registry, values, *, actor, expected_candidates=None, allowed=Non
             "round_id": round_id}, actor=actor) for patient_id in patient_ids]
         created = round_row(db, round_id)
         homecare_store.audit(db, actor, "visit_round.create", round_id, None, _audited(created))
-    return {**created, "visits": created_visits, "skipped": skipped, "absent": absent}
+        record = {**created, "visits": created_visits, "skipped": skipped, "absent": absent}
+        return _write_result(db, registry, record, reply)
 
 
 def _planned(db, round_id, expected_version):
@@ -250,7 +256,7 @@ def _refuse_duplicate(db, place, start_time, *, own=None):
         raise homecare_store.Conflict("round_already_planned")
 
 
-def update(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, allowed=None):
+def update(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, allowed=None, reply=None):
     """Change a planned round's staff, start time or note; its planned visits follow the new staff and time."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -275,7 +281,7 @@ def update(db, registry, round_id, values, *, expected_version, actor, expected_
                                  expected_version=child["version"], actor=actor, in_round=True)
         after = round_row(db, round_id)
         homecare_store.audit(db, actor, "visit_round.update", round_id, _audited(before), _audited(after))
-    return after
+        return _write_result(db, registry, after, reply)
 
 
 def _additional_kind(children, *, legacy=False):
@@ -287,7 +293,8 @@ def _additional_kind(children, *, legacy=False):
     return next(iter(kinds)) if len(kinds) == 1 else None
 
 
-def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, expected_candidates=None, allowed=None):
+def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, expected_candidates=None,
+        allowed=None, reply=None):
     """Add one more resident of the round's place to a planned round as a visit of its own."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -320,8 +327,9 @@ def add(db, registry, round_id, values, *, expected_version, actor, expected_dig
                                                                             "patient_id": patient_id})
         absence = homecare_absences.active_on(db, before["round_date"], [patient_id]).get(patient_id)
         name = records.get(db, "patient", patient_id)["name"]
-    return {**after, "added": added, "absent": [] if absence is None else [
-        {"patient_id": patient_id, "name": name, "absence_kind": absence["kind"]}]}
+        record = {**after, "added": added, "absent": [] if absence is None else [
+            {"patient_id": patient_id, "name": name, "absence_kind": absence["kind"]}]}
+        return _write_result(db, registry, record, reply)
 
 
 def candidates(db, round_date, *, facility_id, unit_id=None):

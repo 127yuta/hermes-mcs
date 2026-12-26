@@ -776,8 +776,48 @@ async function checkElementAttributes() {
     assert.equal(coverage.querySelector('[name="started_on"]').type, "date");
   }
 }
+// A save and the matching receipt update the same navigation counts. The UI deliberately catches failures here.
+function operationReads(run, lookup) {
+  const api = sandbox.api, home = run("hc"), clock = run("Date"), now = clock.now;
+  const {scope, scopeResolved, enabled, navLoaded, navCounts} = home;
+  const reads = [];
+  assert.equal(run("pendingBadges"), null);
+  clock.now = () => Date.UTC(2026, 11, 17, 16);
+  Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, navLoaded: true, navCounts: {today: 0, visits: 0}});
+  sandbox.api = async (route, params) => {
+    reads.push([route, structuredClone(params)]);
+    if (route === "followups") return {counts: {task: 2}};
+    if (route === "hc/days") return {days: [{planned: 3, done: 1}]};
+    return lookup(route, params);
+  };
+  return {
+    reads,
+    async checkApplied(expected, writes = 1) {
+      await run("pendingBadges?.done");
+      const badges = [["followups", {badge: "counts"}], ["hc/days", {from: "2026-12-18", view: "badge"}]];
+      assert.deepEqual(reads, [...expected, ...Array(writes).fill(badges).flat()]);
+      assert.deepEqual([home.navCounts.today, home.navCounts.visits], [2, 4]);
+    },
+    restore() {
+      clock.now = now;
+      Object.assign(home, {scope, scopeResolved, enabled, navLoaded, navCounts});
+      sandbox.api = api;
+      run('renderNavBadges("today"); renderNavBadges("visits")');
+    }
+  };
+}
+
 async function checkMemoEditor() {
-  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  const run = code => vm.runInContext(code, sandbox), fetch = sandbox.fetch;
+  const memo = operationReads(run, route => {
+    if (route === "hc/visits") return {items: [{visit_id: 1, status: "planned", memo: {latest: {memo_id: 8, body: "送信後の追記"}}}]};
+    throw new Error(`unexpected ${route}`);
+  });
+  try {await exerciseMemoEditor(run, memo);}
+  finally {memo.restore(); sandbox.fetch = fetch;}
+}
+async function exerciseMemoEditor(run, memo) {
+  const errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
   // The leave guard is shared by the page: a form an earlier check left edited would keep it.
   const dirtyEditors = () => JSON.parse(JSON.stringify(run("[...changedEditors.values(), ...pageDrafts.values()]")));
@@ -802,6 +842,7 @@ async function checkMemoEditor() {
   assert.ok(!button(first, "メモを保存").disabled, "the save can be pressed again");
   assert.equal(errors.hidden, false);
   assert.equal(reloaded, 0);
+  assert.deepEqual(memo.reads, [], "a rejected save does not refresh counts");
   errors.hidden = true; errors.textContent = "";
   // One save does not drop the guard while the other editor is still dirty; the last save does.
   sandbox.fetch = async (_url, init) => {
@@ -809,9 +850,11 @@ async function checkMemoEditor() {
     return reply({record: {memo_id: visit, visit_id: visit, body}, warnings: []});
   };
   await button(first, "メモを保存").onclick();
+  await memo.checkApplied([], 1);
   assert.match(content(first), /保存済み/);
   assert.equal(added.size, 1, "the other editor is still dirty");
   await button(second, "メモを保存").onclick();
+  await memo.checkApplied([], 2);
   assert.deepEqual(dirtyEditors(), [], "both memos are saved and nothing else became dirty meanwhile");
   assert.equal(added.size, 0, "no editor is dirty: no leave prompt");
   assert.equal(reloaded, 2);
@@ -827,6 +870,7 @@ async function checkMemoEditor() {
   assert.ok(button(first, "メモを保存").disabled);
   type(area1, "送信後の追記");
   release(); await pending;
+  await memo.checkApplied([], 3);
   assert.equal(area1.value, "送信後の追記");
   assert.match(content(first), /未保存/);
   assert.equal(added.size, 1);
@@ -837,16 +881,10 @@ async function checkMemoEditor() {
   assert.ok(button(first, "最新のメモを確認"));
   assert.equal(reloaded, 3);
   type(area1, "送った文");
-  const previous = sandbox.api;
-  let checked;
-  try {
-    sandbox.api = async (kind, options) => {
-      checked = [kind, options.visit];
-      return {items: [{visit_id: 1, status: "planned", memo: {latest: {memo_id: 8, body: "送信後の追記"}}}]};
-    };
-    await button(first, "最新のメモを確認").onclick();
-  } finally {sandbox.api = previous;}
-  assert.deepEqual(checked, ["hc/visits", 1]);
+  await memo.checkApplied([], 3);
+  const before = memo.reads.length;
+  await button(first, "最新のメモを確認").onclick();
+  assert.deepEqual(memo.reads.slice(before), [["hc/visits", {patient: undefined, visit: 1}]]);
   assert.equal(area1.value, "送った文", "reading back must not replace edits made during a conflict");
   type(area1, "送信後の追記");
   assert.equal(added.size, 0);
@@ -1026,8 +1064,10 @@ async function checkNavBadgesAndPatientView() {
   run('hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 7; hc.scope = "all"; hc.patients = []; hc.people = [{patient_id: null, name: "合成 MCSのみ"}, {patient_id: 7, name: "合成 台帳あり"}]');
   assert.equal(run('currentScreenHash().get("patient")'), "7");
   assert.equal(run("JSON.stringify(ledgerPatients().map(row => row.patient_id))"), "[7]");
-  run('hc.patientView = "mcs"');
-  assert.equal(run('currentScreenHash().get("patient")'), null, "the MCS view names a project, not a ledger patient");
+  run('hc.patientView = "mcs"; state.project = 13');
+  assert.equal(run('currentScreenHash().get("patient")'), "7", "a room reached via a patient keeps that origin");
+  run("state.project = null");
+  assert.equal(run('currentScreenHash().get("patient")'), null, "no patient remains in the link after leaving the room");
   run('hc.patientView = "unified"; hc.patient = null; hc.people = []');
   // Without the home-care ledger the patient screen is the MCS list: the unified one would ask the ledger for people.
   sandbox.api = async kind => {
@@ -1361,10 +1401,33 @@ async function checkAdminUx() {
     assert.doesNotMatch(settingsText, /キー:|read_only|nonclinical_write|常駐必須/);
   } finally {sandbox.api = priorApi;}
 }
+// An unknown outcome can hide a failed read. Snapshot both directions before the UI handles the lost reply.
+function roundFixture(run, payload, digest, outcome, evidence) {
+  const original = {opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
+  const posts = [], confirmed = [];
+  const confirmation = ["api/ops/round.confirm", {payload: structuredClone(payload), payload_hash: digest}];
+  const receipt = ["ops/receipt", {command_id: payload.command_id, payload_hash: digest}];
+  const observed = operationReads(run, route => {
+    if (route === "evidence" && evidence) return evidence();
+    if (route === "ops/receipt") return {receipt: {outcome: outcome()}};
+    throw new Error(`unexpected ${route}`);
+  });
+  sandbox.opsPost = async (route, body) => {
+    posts.push([route, structuredClone(body)]);
+    if (route === "api/ops/round.preview") return {payload, payload_hash: digest};
+    if (route !== "api/ops/round.confirm") throw new Error(`unexpected ${route}`);
+    confirmed.push(body.payload);
+    throw Object.assign(new Error("response lost"), {unknown: true});
+  };
+  return {
+    ...observed, posts, confirmed, receipt, confirmation,
+    restore() {observed.restore(); Object.assign(sandbox, original);}
+  };
+}
+
 async function checkRoundBatches() {
   const run = code => vm.runInContext(code, sandbox);
   const group = run("roundBatch"), send = run("submitRoundBatch");
-  const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
   const limits = {max_items: 100, entry_bytes: 155, budget: 16148};
   const items = Array.from({length: 104}, (_, i) => ({item_id: String(i), project_id: 23456789,
     message_id: 10000000 + i, kind: "mention", patient_name: "合成 患者"}));
@@ -1385,35 +1448,27 @@ async function checkRoundBatches() {
   const payload = {command_id: "synthetic", project_id: project,
     entries: posts.map(row => ({entry_command_id: "entry" + row.item_id, source_hash: "a".repeat(64), message_id: row.message_id}))};
   const digest = "a".repeat(64);
-  let reads = 0, approvals = 0, writes = 0, receipts = 0, valid = true, ok = false, response, elapsed = 0;
+  let reads = 0, receipts = 0, valid = true, ok = false, response, elapsed = 0;
+  const reviews = [];
+  const preview = ["api/ops/round.preview", {project_id: 23456789, item_ids: ["0", "1"]}];
+  const evidence = ["evidence", {project: 23456789, messages: "10000000,10000001"}];
   const buttonNode = run('el("button", "まとめて確認")'), output = run('el("div")');
   const frame = {status: output, current: () => valid};
   let timer = null;
   sandbox.performance = {now: () => elapsed};
   sandbox.setInterval = callback => {timer = callback; return 1;};
   sandbox.clearInterval = () => {timer = null;};
-  sandbox.opsPost = async route => {
-    if (route.endsWith(".preview")) return {payload, payload_hash: digest};
-    writes++;
-    throw Object.assign(new Error("response lost"), {unknown: true});
-  };
-  sandbox.api = async (route, params) => {
-    if (route === "ops/receipt") {
-      receipts++;
-      return {receipt: {outcome: receipts > 1 ? "applied" : "unknown"}};
-    }
-    assert.equal(route, "evidence");
-    assert.equal(params.project, project);
-    assert.equal(params.messages, "10000000,10000001");
+  const batch = roundFixture(run, payload, digest, () => ++receipts > 1 ? "applied" : "unknown", () => {
     reads++;
     return {project_id: project, items: response};
-  };
+  });
   sandbox.reviewAction = async options => {
-    approvals++;
-    assert.match(content(options.estimate), /記録の反映/);
-    assert.match(content(options.controls[0]), /合成本文 0/);
-    assert.match(content(options.controls[1]), /合成本文 1/);
-    assert.equal(options.controls[2].querySelector("input").required, true);
+    const review = {};
+    reviews.push(review);
+    review.estimate = content(options.estimate);
+    review.first = content(options.controls[0]);
+    review.second = content(options.controls[1]);
+    review.required = options.controls[2].querySelector("input").required;
     return ok;
   };
   try {
@@ -1423,21 +1478,24 @@ async function checkRoundBatches() {
       assert.equal(await send(posts, buttonNode, frame), false);
       assert.equal(buttonNode.disabled, false);
     }
-    assert.equal(approvals, 0);
+    assert.equal(reviews.length, 0);
     response = data;
     assert.equal(await send(posts, buttonNode, frame), false);
-    assert.equal(approvals, 1);
+    assert.equal(reviews.length, 1);
     assert.equal(reads, 7, "one evidence read per preview");
-    assert.equal(writes, 0, "cancellation does not send the command");
+    assert.equal(batch.confirmed.length, 0, "cancellation does not send the command");
+    assert.deepEqual(batch.posts, Array(7).fill(preview));
     valid = false;
     assert.equal(await send(posts, buttonNode, frame), false);
     assert.equal(reads, 7);
+    assert.deepEqual(batch.reads, Array(7).fill(evidence));
+    assert.deepEqual(batch.posts, Array(8).fill(preview));
     valid = ok = true;
     let release;
     const fetch = sandbox.api;
-    sandbox.api = async (route, params) => {
+    sandbox.api = async (route, ...args) => {
       if (route === "evidence") await new Promise(resolve => {release = resolve;});
-      return fetch(route, params);
+      return fetch(route, ...args);
     };
     const pending = send(posts, buttonNode, frame);
     await tick();
@@ -1446,15 +1504,26 @@ async function checkRoundBatches() {
     release(); await tick();
     assert.equal(timer, null, "do not keep a timer after a request finishes");
     assert.equal(buttonNode.disabled, true);
-    assert.equal(writes, 1);
+    assert.equal(batch.confirmed.length, 1);
+    const commands = [...Array(9).fill(preview), batch.confirmation];
+    assert.deepEqual(batch.posts, commands);
+    assert.deepEqual(batch.reads, [...Array(8).fill(evidence), batch.receipt]);
     await button(output, "処理結果を確認").onclick();
     assert.equal((await pending).applied, true);
-    assert.equal(writes, 1, "a receipt recheck cannot send a second batch");
+    await batch.checkApplied([...Array(8).fill(evidence), batch.receipt, batch.receipt]);
+    assert.equal(batch.confirmed.length, 1, "a receipt recheck cannot send a second batch");
+    assert.deepEqual(batch.posts, commands);
     assert.equal(receipts, 2);
     assert.equal(reads, 8);
-    assert.equal(approvals, 2);
+    assert.equal(reviews.length, 2);
+    for (const review of reviews) {
+      assert.match(review.estimate, /記録の反映/);
+      assert.match(review.first, /合成本文 0/);
+      assert.match(review.second, /合成本文 1/);
+      assert.equal(review.required, true);
+    }
   } finally {
-    Object.assign(sandbox, previous);
+    batch.restore();
     delete sandbox.setInterval; delete sandbox.clearInterval; delete sandbox.performance;
     run("delete batchTimes.roundLoad; delete batchTimes.roundReceipt");
   }
@@ -1463,24 +1532,11 @@ async function checkRoundBatches() {
 async function checkTodayApprovalAndReceipt() {
   await checkRoundBatches();
   const run = code => vm.runInContext(code, sandbox);
-  const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
   const payload = {command_id: "synthetic", project_id: 4, message_id: 9, state: "confirmed"};
   const digest = "b".repeat(64);
-  let finish, applies = 0, status = "unknown", reads = 0;
-  sandbox.opsPost = async (route, body) => {
-    if (route.endsWith(".preview")) return {payload, payload_hash: digest};
-    applies++;
-    assert.equal(body.payload, payload);
-    assert.equal(body.payload_hash, digest);
-    throw Object.assign(new Error("response lost"), {unknown: true});
-  };
-  sandbox.api = async (name, params) => {
-    assert.equal(name, "ops/receipt");
-    assert.equal(params.command_id, payload.command_id);
-    assert.equal(params.payload_hash, digest);
-    reads++;
-    return {receipt: {outcome: status}};
-  };
+  let finish, status = "unknown", reads = 0;
+  const round = roundFixture(run, payload, digest, () => {reads++; return status;});
+  const preview = ["api/ops/round.preview", {project_id: 4, message_id: 9, state: "confirmed"}];
   const submit = run('el("button", "確認した")'), output = run('el("div")');
   sandbox.testAction = {kind: "round", body: {project_id: 4, message_id: 9, state: "confirmed"},
     button: submit, status: output, applied: "確認済み", failure: "失敗",
@@ -1489,35 +1545,49 @@ async function checkTodayApprovalAndReceipt() {
     const aborted = run("recordToday(testAction)");
     await tick();
     assert.equal(submit.disabled, true);
-    assert.equal(applies, 0, "a pending review does not approve anything");
+    assert.equal(round.confirmed.length, 0, "a pending review does not approve anything");
     finish(null);
     assert.equal(await aborted, false);
-    assert.equal(applies, 0);
+    assert.equal(round.confirmed.length, 0);
     assert.equal(submit.disabled, false);
     const detached = run("recordToday(testAction)");
     await tick(); submit.isConnected = false; finish(true);
     assert.equal(await detached, false, "leaving the screen dismisses its pending review");
-    assert.equal(applies, 0);
+    assert.equal(round.confirmed.length, 0);
+    assert.deepEqual(round.posts, [preview, preview]);
+    assert.deepEqual(round.reads, []);
     submit.isConnected = true;
     const confirmed = run("recordToday(testAction)");
     await tick(); finish(true); await tick();
     assert.equal(submit.disabled, true, "an unknown result keeps the original action locked");
-    assert.equal(applies, 1); assert.equal(reads, 1);
+    assert.equal(round.confirmed.length, 1); assert.equal(reads, 1);
+    assert.equal(round.confirmed[0], payload);
+    const commands = [preview, preview, preview, round.confirmation];
+    assert.deepEqual(round.posts, commands);
+    assert.deepEqual(round.reads, [round.receipt]);
     const check = button(output, "処理結果を確認");
     await check.onclick();
     assert.equal(submit.disabled, true); assert.equal(reads, 2);
+    assert.deepEqual(round.reads, [round.receipt, round.receipt]);
     status = "applied";
     await check.onclick();
     assert.equal((await confirmed).commandId, payload.command_id);
     assert.equal(submit.textContent, "確認済み"); assert.equal(reads, 3);
-    assert.equal(applies, 1, "receipt reads never enqueue a second command");
+    await round.checkApplied(Array(3).fill(round.receipt));
+    assert.equal(round.confirmed.length, 1, "receipt reads never enqueue a second command");
+    assert.deepEqual(round.posts, commands);
+    const beforeMismatch = round.reads.length;
     await assert.rejects(run('runOpsCommand("round", {project_id: 5})'), /snapshot_changed/);
-    assert.equal(applies, 1);
+    assert.equal(round.reads.length, beforeMismatch, "a changed snapshot has no receipt to check");
+    assert.equal(round.confirmed.length, 1);
+    assert.deepEqual(round.posts, [...commands, ["api/ops/round.preview", {project_id: 5}]]);
     // A closing has no patient room. Match its durable, same-day row, including the exact input.
     const saved = {command_id: "close", close_date: "2026-11-21", input_hash: "input", version: 1};
     let items = [];
+    const history = [];
     sandbox.api = async (route, query) => {
-      assert.equal(route, "ops/closing.history"); assert.equal(query.date, saved.close_date);
+      history.push([route, structuredClone(query)]);
+      if (!items) throw new Error("cannot read");
       return {items};
     };
     const read = () => run('closingReceipt({command_id: "close"}, {payload: {close_date: "2026-11-21", input_hash: "input"}})');
@@ -1527,11 +1597,12 @@ async function checkTodayApprovalAndReceipt() {
     assert.equal((await read()).outcome, "unknown");
     items.push(saved);
     assert.equal((await read()).outcome, "applied");
-    sandbox.api = async () => {throw new Error("cannot read");};
+    items = null;
     assert.equal((await read()).outcome, "result_unavailable");
+    assert.deepEqual(history, Array(4).fill(["ops/closing.history", {date: saved.close_date}]));
   } finally {
     delete sandbox.testAction;
-    Object.assign(sandbox, previous);
+    round.restore();
   }
 }
 

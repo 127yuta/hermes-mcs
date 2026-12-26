@@ -1,8 +1,11 @@
 """Completed synthetic history must not inflate pending-work scans."""
 from collections import Counter
+from contextlib import closing
+import json
 import time
 
 from ledger import Ledger
+import ledger_outbox
 
 
 def test_pending_job_index_on_reopen_and_state_changes(tmp_path):
@@ -214,6 +217,34 @@ def test_pending_notify_message_index_on_reopen_and_state_changes(tmp_path):
     finally:
         db.set_progress_handler(None, 0)
         ledger.close()
+
+
+def test_attachment_priority_limit_counts_valid_ids_not_rows(tmp_path, monkeypatch):
+    decoded = []
+    loads_dict = ledger_outbox.loads_dict
+
+    def track(raw):
+        decoded.append(raw)
+        return loads_dict(raw)
+
+    invalid = [None, True, False, 0, -1, 1.0, "7", 2**63]
+    skipped = ["{", '{"message_ids":42}', json.dumps({"message_ids": invalid})] * 167
+    valid = [42] * 499 + [2**63 - 1] + [43] * 2000
+    batch = json.dumps({"message_ids": invalid + valid})
+    # Keep 501 unusable rows on either side, even for a reverse scan.
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as ledger:
+        with ledger.db:
+            ledger.db.executemany(
+                "INSERT INTO notify_outbox(kind,state,next_try,payload) "
+                "VALUES('new_messages','failed',?,?)",
+                enumerate([*skipped, batch, batch, *skipped]))
+        monkeypatch.setattr(ledger_outbox, "loads_dict", track)
+        assert ledger.pending_notify_message_ids() == valid * 2
+        # The SELECT has no ORDER BY. Compare with the same scan's actual prefix.
+        prefix = decoded[:decoded.index(batch) + 1]
+        decoded.clear()
+        assert ledger.pending_notify_message_ids(for_attachments=True) == valid[:500]
+        assert decoded == prefix
 
 
 def test_artifact_iterator_preserves_list_api_scope_and_order(tmp_path):

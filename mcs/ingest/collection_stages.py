@@ -793,7 +793,7 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
     # attachments referenced by queued notify events jump the queue —
     # otherwise a deep backlog leaves new-message files undownloaded
     # when flush() posts the event, and accepted events never re-send
-    priority = ledger.pending_notify_message_ids()
+    priority = ledger.pending_notify_message_ids(for_attachments=True)
     due = ledger.attachments_due(limit=30, priority_mids=priority)
     try:
         refetch_waiting = attachment_refetch.due_candidate(ledger.db) is not None

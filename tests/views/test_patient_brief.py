@@ -7,7 +7,11 @@ import pytest
 
 import mcs_view
 import patient_brief
+from common_testkit import ledger_fixture
 from test_local_chat import snapshot as snapshot  # noqa: F401 - shared synthetic snapshot fixture
+
+
+led = ledger_fixture(patients=(1, 2))
 
 
 def _brief(snapshot, **kwargs):
@@ -70,6 +74,38 @@ def test_unreadable_signals_keep_the_limit_visible_even_after_a_run(monkeypatch)
     observed = patient_brief.open_signals(None, 1)
     assert observed["empty"] == "未解消シグナルなし。"
     assert not observed["notes"]
+
+
+def test_open_signals_keep_citation_ids_and_notes_without_reading_posts(led):
+    def add(key, at, evidence, *, pid=1, state="open"):
+        led.artifact_add_tx("signal_v1", json.dumps({
+            "project_id": pid, "state": state, "type": "request_overdue",
+            "detected_at": at, "note": key, "evidence": evidence}), project_id=pid, meta={"key": key})
+
+    with led.db:
+        add("old", 1, {})
+        add("invalid", 2, {"message_id": 2**63})
+        add("single", 3, {"message_id": 31})
+        add("discharge", 4, {"message_ids": [True], "discharge_message_id": 41, "message_id": 42})
+        add("many", 5, {"message_ids": [51, 52], "discharge_message_id": 53})
+        add("closed", 6, {"message_id": 61})
+        add("closed", 6, {"message_id": 61}, state="resolved")
+        add("other", 7, {"message_id": 71}, pid=2)
+        led.artifact_add_tx("signal_v1", "{", project_id=1, meta={"key": "broken"})
+
+    # The cited posts have not been fetched. Their IDs still belong on the card.
+    queries = []
+    led.db.set_trace_callback(queries.append)
+    try:
+        card = patient_brief.open_signals(led.db, 1, limit=4)
+    finally:
+        led.db.set_trace_callback(None)
+    assert not any("messages" in sql.lower() for sql in queries)
+    assert [(item["text"], item["message_id"]) for item in card["items"]] == [
+        ("many", 52), ("discharge", 41), ("single", 31), ("invalid", None)]
+    assert all(item["group"] == "期限超過" and item["quotes"] is None for item in card["items"])
+    assert card["notes"] == ["判定完了は未確認です。判定済みの分を表示しています。",
+                             "新しい順に4件を表示（全5件）。", "一部のシグナルの状態を読み取れません。"]
 
 
 def test_the_brief_reads_the_patients_evidence_once_for_every_section(snapshot, monkeypatch):

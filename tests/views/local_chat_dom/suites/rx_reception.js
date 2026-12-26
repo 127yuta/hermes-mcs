@@ -929,6 +929,46 @@ async function checkPrescriptionEnterRules() {
   } finally {h.restore();}
 }
 
+// Only the first nine destinations have digit shortcuts. All remain selectable after skipping the source.
+async function checkPrescriptionMoveMenu() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = Array.from({length: 12}, (_, i) => rxElectronicLine("合成錠" + (i + 1), {rp_no: i + 1}));
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
+    for (const [action, destination] of [["Escape", 4], ["9", 10], ["Enter", 11], ["click", 12]]) {
+      const form = h.run("rxForm")(1, record, () => {});
+      await settle();
+      const rps = rxRps(form), row = form.grid.rows()[3], name = row.inputs.drug_name;
+      name.focus();
+      h.press(form, "ContextMenu");
+      h.press(form, "m");
+      const items = form.querySelector(".rx-menu").querySelectorAll(".rx-menu-item");
+      assert.deepEqual(Array.from(items, item => item.querySelector("span").textContent),
+        ["剤1へ", "剤2へ", "剤3へ", "剤5へ", "剤6へ", "剤7へ", "剤8へ", "剤9へ", "剤10へ", "剤11へ", "剤12へ", "新しい剤へ"]);
+      assert.deepEqual(Array.from(items, item => item.querySelector("kbd")?.textContent),
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", undefined, undefined, "N"]);
+      if (action === "Escape") {
+        for (const mods of [{isComposing: true}, {keyCode: 229}]) assert.equal(h.press(form, "1", mods).defaultPrevented, false);
+        assert.equal(h.press(form, "0").defaultPrevented, false);
+        assert.equal(document.activeElement, items[0]);
+      }
+      if (action === "Enter") {
+        for (let i = 0; i < 9; i++) h.press(form, "ArrowDown");
+        assert.equal(document.activeElement, items[9]);
+        assert.equal(form.grid.rpOf(row), rps[3]);
+      }
+      if (action === "click") items[10].click();
+      else h.press(form, action);
+      // Moving the only drug out of an rp renumbers the others. Compare the actual destination.
+      assert.equal(form.grid.rpOf(row), rps[destination - 1], action);
+      assert.equal(document.activeElement, name);
+      assert.equal(form.querySelector(".rx-menu"), null);
+    }
+    assert.equal(h.posts.length, 0);
+    assert.equal(h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 // Design 3.6: 処方を受け付ける records the reception minute in Japan time; it can be corrected and an edit leaves it alone.
 async function checkPrescriptionReception() {
   const h = rxWorkspaceHarness();
@@ -1274,6 +1314,7 @@ module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionPendingRegistration", checkPrescriptionPendingRegistration)),
   whenPharmacy(collected("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry)),
   whenPharmacy(collected("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules)),
+  whenPharmacy(collected("checkPrescriptionMoveMenu", checkPrescriptionMoveMenu)),
   whenPharmacy(collected("1084-2 checkPrescriptionReception", checkPrescriptionReception)),
   whenPharmacy(collected("1084-2 checkPrescriptionPatientReview", checkPrescriptionPatientReview)),
   whenPharmacy(collected("checkPrescriptionWriteNavigation", checkPrescriptionWriteNavigation)),

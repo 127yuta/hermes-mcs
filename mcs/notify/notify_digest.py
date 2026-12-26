@@ -810,23 +810,21 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
 
 
 def _actor_refs_for_staff(staff_id):
-    """Canonical actor strings that a home-care staff member may have written confirmations as."""
-    refs = {f"homecare:{staff_id}"}
-    hc, state = notify_homecare.open_readonly()
-    if hc is not None:
-        try:
-            for row in hc.execute(
-                    "SELECT kind,external_id FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
-                    (staff_id,)):
-                prefix = {"slack_user": "slack", "discord_user": "discord",
-                          "lineworks_user": "lineworks"}.get(row["kind"])
-                if prefix:
-                    refs.add(f"{prefix}:{row['external_id']}")
-        except notify_homecare.READ_ERRORS:
-            pass
-        finally:
-            hc.close()
-    return sorted(refs)
+    """Return the staff member's confirmation actors and the identity lookup state."""
+    internal = f"homecare:{staff_id}"
+
+    def query(hc):
+        refs = {internal}
+        for row in hc.execute(
+                "SELECT kind,external_id FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
+                (staff_id,)):
+            prefix = {"slack_user": "slack", "discord_user": "discord",
+                      "lineworks_user": "lineworks"}.get(row["kind"])
+            if prefix:
+                refs.add(f"{prefix}:{row['external_id']}")
+        return sorted(refs)
+
+    return notify_homecare.read_with_state(query, default=[internal])
 
 
 def _shift_since(db, staff_id, now):
@@ -834,7 +832,9 @@ def _shift_since(db, staff_id, now):
 
     Absent records use one day; an unreadable source also uses one day but reports ``readable=False``.
     """
-    refs = _actor_refs_for_staff(staff_id)
+    refs, state = _actor_refs_for_staff(staff_id)
+    if state == "unreadable":
+        return now - DAY_S, False
     marks = ",".join("?" for _ in refs)
     latest = 0.0
     readable = True

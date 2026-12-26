@@ -164,11 +164,23 @@ def test_action_ignores_foreign_and_denies(world):
     assert len(list((world.data / "cmd_int").glob("*.json"))) == before
 
 
+@pytest.fixture
+def open_modal_without_runner(monkeypatch):
+    """Only the opening click has no runner. Restore both waits before submit and confirm."""
+    def click(act, ix):
+        with monkeypatch.context() as local:
+            local.setattr(actions_mod, "RESULT_POLL_S", 0.01)
+            local.setattr(actions_mod, "MODAL_OPEN_WAIT_S", 0.05)
+            asyncio.run(act.on_interaction(ix))
+
+    return click
+
+
 @pytest.mark.parametrize("title, reason", [
     ("服薬確認", "フォロー要"),
     ("合" * 996 + "内容末尾", "理" * 1996 + "理由末尾"),
 ])
-def test_request_modal_full_flow(world, title, reason):
+def test_request_modal_full_flow(world, title, reason, open_modal_without_runner):
     """request click -> modal -> submit -> preview -> confirm ->
     request.create lands as a human-confirmed command."""
     world.seed()
@@ -180,7 +192,7 @@ def test_request_modal_full_flow(world, title, reason):
 
     # 1. click -> send_modal is the initial response (no defer)
     ix = FakeInteraction(f"mcs:a:{tok}", message_id=msg.id)
-    asyncio.run(act.on_interaction(ix))
+    open_modal_without_runner(act, ix)
     assert ix.response.modal is not None and ix.response.deferred is None
     modal_id = ix.response.modal.custom_id[len("mcs:m:"):]
     assert reg.modal(modal_id)["actor"] == "discord:1001"
@@ -221,7 +233,7 @@ def test_request_modal_full_flow(world, title, reason):
     assert rows[0]["title"] == title
 
 
-def test_modal_wrong_actor_and_origin(world):
+def test_modal_wrong_actor_and_origin(world, open_modal_without_runner):
     world.seed()
     world.dispatch()
     worker, reg, bot, spec = _delivered(world)
@@ -229,7 +241,7 @@ def test_modal_wrong_actor_and_origin(world):
     act = world.mkactions(reg, bot)
     msg = bot.channels[42].sent[0]
     ix = FakeInteraction(f"mcs:a:{tok}", message_id=msg.id)
-    asyncio.run(act.on_interaction(ix))
+    open_modal_without_runner(act, ix)
     modal_id = ix.response.modal.custom_id[len("mcs:m:"):]
     # a different user cannot submit another user's form
     bad = FakeInteraction(f"mcs:m:{modal_id}", user_id=2222,
@@ -256,7 +268,7 @@ def test_modal_wrong_actor_and_origin(world):
     assert reg.modal(modal_id) is not None
 
 
-def test_dismiss_flow_pins_artifact(world):
+def test_dismiss_flow_pins_artifact(world, open_modal_without_runner):
     """dismiss click -> modal -> confirm -> ops.signal_dismiss with
     the render-time artifact id — a stale signal is the runner's job."""
     world.seed(mids=(100,))
@@ -265,7 +277,7 @@ def test_dismiss_flow_pins_artifact(world):
     act = world.mkactions(reg, bot)
 
     ix = FakeInteraction(f"mcs:a:{tok}", message_id=msg.id, channel_id=thread.id, channel=thread)
-    asyncio.run(act.on_interaction(ix))
+    open_modal_without_runner(act, ix)
     modal_id = ix.response.modal.custom_id[len("mcs:m:"):]
     submit = FakeInteraction(
         f"mcs:m:{modal_id}", message_id=msg.id, channel_id=thread.id, channel=thread,
@@ -523,7 +535,7 @@ def test_confirm_expiring_before_take_never_publishes(world):
     assert len(list((world.data / "cmd_int").glob("*.json"))) == before
 
 
-def test_send_modal_failure_releases_modal(world):
+def test_send_modal_failure_releases_modal(world, open_modal_without_runner):
     """send_modal past the ~3s window raises — the modal entry must be
     dropped (a dead modal_id is not claimable state) and the click gets
     a best-effort followup instead of silence."""
@@ -539,7 +551,7 @@ def test_send_modal_failure_releases_modal(world):
     async def boom(modal):
         raise FakeHTTP(400)
     ix.response.send_modal = boom
-    asyncio.run(act.on_interaction(ix))
+    open_modal_without_runner(act, ix)
     assert not reg._data["pending_modals"]
     assert ix.followup.sent \
         and "期限切れ" in ix.followup.sent[-1]["content"]
@@ -547,7 +559,7 @@ def test_send_modal_failure_releases_modal(world):
 
 # ---------- D3: dismiss staleness (RC05) -------------------------------------
 
-def test_dismiss_rejected_when_signal_moved(world):
+def test_dismiss_rejected_when_signal_moved(world, open_modal_without_runner):
     """The confirm pins the artifact the card displayed — when the
     signal gains a newer transition between preview and confirm the
     runner refuses and the signal stays open."""
@@ -557,7 +569,7 @@ def test_dismiss_rejected_when_signal_moved(world):
     act = world.mkactions(reg, bot)
 
     ix = FakeInteraction(f"mcs:a:{tok}", message_id=msg.id, channel_id=thread.id, channel=thread)
-    asyncio.run(act.on_interaction(ix))
+    open_modal_without_runner(act, ix)
     modal_id = ix.response.modal.custom_id[len("mcs:m:"):]
     submit = FakeInteraction(
         f"mcs:m:{modal_id}", message_id=msg.id, channel_id=thread.id, channel=thread,
@@ -1083,13 +1095,13 @@ def test_late_search_result_reaches_the_sweep_without_pings(world,
     assert not reg.followups()
 
 
-def test_dismiss_reason_code_select_reaches_the_ledger(world):
+def test_dismiss_reason_code_select_reaches_the_ledger(world, open_modal_without_runner):
     world.seed(mids=(100,))
     worker, reg, bot, spec, msg, thread = _delivered_source_signal(world)
     act = world.mkactions(reg, bot)
     ix = FakeInteraction(f"mcs:a:{world.token(spec, 'dismiss')}",
                          message_id=msg.id, channel_id=thread.id, channel=thread)
-    asyncio.run(act.on_interaction(ix))
+    open_modal_without_runner(act, ix)
     code, note = ix.response.modal.children
     assert [o.value for o in code.component.options] == [
         "false_positive", "already_handled", "duplicate", "out_of_scope",

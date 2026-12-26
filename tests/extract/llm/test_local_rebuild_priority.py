@@ -5,18 +5,22 @@ own oldest candidate, recent-only turns pick actual arrivals, and the
 non-background paths never preempt. The admission set, the permit re-proof,
 the local-only dispatch and the paid-history fence all stay in force (fully
 synthetic)."""
+from datetime import datetime, timedelta
 import json
-import time
 
+import pytest
+
+from cloud_usage_accounting import JST
 import extract_llm as worker
 import extract_llm_engine
 import extract_llm_local_rebuild as local_rebuild
 import extraction_predicates
 from extract_testkit import _hash, _message, _v2_artifact
 from test_anthropic_runtime import routed
-from test_local_rebuild_execution import _approved, _no_cloud_unit, _paid, _usage
+from test_local_rebuild_execution import _approve_paid, _approved, _no_cloud_unit, _paid, _usage, rebuild_now
 
-__all__ = ['routed']
+__all__ = ['routed', 'rebuild_now']
+pytestmark = pytest.mark.usefixtures('rebuild_now')
 
 
 def _freshes(ledger, mids, posted_at=None):
@@ -38,16 +42,8 @@ def _approved_without_artifact(ledger, monkeypatch, mid=2):
     """An ACTIVE approval whose source never produced an extract artifact:
     paid history alone proves the unit."""
     ledger.save_messages([_message(mid, f"完全合成の記録{mid}")])
-    _paid(ledger, monkeypatch, mid)
-    import uuid
-    import mcs_requests
-    plan = local_rebuild.preview(ledger)['plan']
-    receipt = mcs_requests.apply_command(ledger, {
-        'version': 1, 'cmd': local_rebuild.COMMAND, 'command_id': str(uuid.uuid4()),
-        'actor': 'synthetic-human', 'human_confirmed': True, 'project_id': None,
-        'reason': '完全合成の確認', 'plan': plan})
-    assert receipt['outcome'] == 'applied'
-    return local_rebuild.approved_units(ledger.db)[(1, mid)]
+    return _approve_paid(ledger, monkeypatch, mid)
+
 
 def _seal_v4(ledger, mid):
     """Seal the source with a current v4 projection, as semantic adoption does."""
@@ -118,7 +114,7 @@ def test_an_oldest_turn_keeps_its_oldest_candidate(routed, monkeypatch):
     assert [row["message_id"] for row in rows] == [100]
 
 
-def test_a_recent_only_turn_serves_the_arrival_then_the_approval(routed, monkeypatch):
+def test_a_recent_only_turn_serves_the_arrival_then_the_approval(routed, monkeypatch, rebuild_now):
     """A notified approval keeps its arrival rank inside the recent window;
     an unnotified approval never outranks an actual arrival and takes only
     the slots the arrivals leave."""
@@ -127,7 +123,7 @@ def test_a_recent_only_turn_serves_the_arrival_then_the_approval(routed, monkeyp
     _approved(ledger, monkeypatch, mid=3, body="完全合成の別文3")  # approved, never notified
     with ledger.db:
         ledger.db.execute("UPDATE messages SET notified_at=0 WHERE message_id=3")
-        ledger.db.execute("UPDATE messages SET notified_at=? WHERE message_id=2", (time.time(),))
+        ledger.db.execute("UPDATE messages SET notified_at=? WHERE message_id=2", (rebuild_now(),))
     # the window is the caller's narrowed admission — mid 2 keeps its rank,
     # mid 3 is not an arrival and cannot take its slot
     rows, _ = worker._select_pending(ledger, 1, {2}, None, False,
@@ -163,7 +159,7 @@ def test_an_unlimited_cohort_fills_even_with_an_empty_window(routed, monkeypatch
     assert rows == []                        # default inherits the empty window
 
 
-def test_the_fill_never_retakes_a_row_the_walk_already_picked(routed, monkeypatch):
+def test_the_fill_never_retakes_a_row_the_walk_already_picked(routed, monkeypatch, rebuild_now):
     """mid2 is a notified approval inside the window, mid3 an unnotified one:
     two slots must return each exactly once — a fill that ignored the rows
     already selected would return [2, 2] and charge mid2's fresh count twice."""
@@ -172,44 +168,47 @@ def test_the_fill_never_retakes_a_row_the_walk_already_picked(routed, monkeypatc
     _approved(ledger, monkeypatch, mid=3, body="完全合成の別文3")
     with ledger.db:
         ledger.db.execute("UPDATE messages SET notified_at=0 WHERE message_id=3")
-        ledger.db.execute("UPDATE messages SET notified_at=? WHERE message_id=2", (time.time(),))
+        ledger.db.execute("UPDATE messages SET notified_at=? WHERE message_id=2", (rebuild_now(),))
     rows, fresh = worker._select_pending(ledger, 2, {2}, None, False,
                                          approved_fill=True, approved_adm_ids={2, 3})
     assert [row["message_id"] for row in rows] == [2, 3]
     assert fresh == 0                        # both re-extractions — and neither double-counted
 
 
-def test_the_fill_take_advances_past_lapsed_approvals(routed, monkeypatch):
-    """A run of lapsed approvals must not pin the bounded re-proof forever:
-    skipped candidates stay skipped for the rest of the process (keyed by
-    command_id), so the next take reaches the ACTIVE tail however much time
-    passes between passes."""
-    ledger, cfg, calls, reserved, results = routed
-    import uuid
-    import mcs_requests
-    for i, mid in enumerate((10, 11, 12, 13)):
-        # newer posted_at than every other row: the lapsed units lead the take
-        ledger.save_messages([_message(mid, f"完全合成の失效{mid}",
-                                     posted_at=f"2027-01-0{i + 1}T00:00:00+09:00")])
-        ledger.artifact_add(worker.KIND, "{}", project_id=1, message_id=mid,
-                            meta={"hash": _hash(ledger, mid),
-                                  "extract_version": worker.EXTRACT_VERSION - 1})
-        _paid(ledger, monkeypatch, mid)
-        plan = local_rebuild.preview(ledger)['plan']
-        receipt = mcs_requests.apply_command(ledger, {
-            'version': 1, 'cmd': local_rebuild.COMMAND, 'command_id': str(uuid.uuid4()),
-            'actor': 'synthetic-human', 'human_confirmed': True, 'project_id': None,
-            'reason': '完全合成の確認', 'plan': plan})
-        assert receipt['outcome'] == 'applied'
-        _paid(ledger, monkeypatch, mid)          # usage after approval: proof changed
-    _approved(ledger, monkeypatch, mid=1)        # ACTIVE, the walk-order tail
-    adm = {1, 10, 11, 12, 13}
-    rows, _ = worker._select_pending(ledger, 1, set(), None, False,
-                                   approved_fill=True, approved_adm_ids=adm)
-    assert rows == []                            # the four lapsed heads were re-proven once
-    rows, _ = worker._select_pending(ledger, 1, set(), None, False,
-                                   approved_fill=True, approved_adm_ids=adm)
-    assert [row["message_id"] for row in rows] == [1]
+def test_the_fill_take_advances_past_lapsed_approvals(routed, monkeypatch, rebuild_now):
+    """Four changed proofs consume the first take. Only the ACTIVE tail is rechecked later."""
+    ledger, *_ = routed
+    base = datetime.fromtimestamp(rebuild_now(), JST) - timedelta(hours=1)
+    # Give the oldest post the largest ID so an ID-only walk would take it first.
+    for mid, seconds in ((10, 1), (11, 2), (12, 3), (13, 4), (14, 0)):
+        posted_at = (base + timedelta(seconds=seconds)).isoformat(timespec='seconds')
+        _aged(ledger, mid, posted_at=posted_at)
+        _approve_paid(ledger, monkeypatch, mid)
+        if mid != 14:
+            _paid(ledger, monkeypatch, mid)      # new usage invalidates this approval
+
+    before = _usage(ledger)
+    assert [row['kind'] for row in before] == ['cloud_usage_reserve', 'cloud_usage_result'] * 9
+    real_permit = local_rebuild.permit
+    checked = []
+
+    def observe(lgr, pid, mid, **kwargs):
+        verdict = real_permit(lgr, pid, mid, **kwargs)
+        checked.append((mid, verdict))
+        return verdict
+
+    monkeypatch.setattr(local_rebuild, 'permit', observe)
+    adm = {10, 11, 12, 13, 14}
+    lapsed = [(mid, local_rebuild.PROOF_CHANGED) for mid in (13, 12, 11, 10)]
+    active = [(14, local_rebuild.ACTIVE)]
+    for expected, proofs in (([], lapsed), ([14], active), ([14], active)):
+        checked.clear()
+        rows, fresh = worker._select_pending(ledger, 1, set(), None, False,
+                                             approved_fill=True, approved_adm_ids=adm)
+        assert checked == proofs
+        assert [row['message_id'] for row in rows] == expected
+        assert fresh == 0
+    assert _usage(ledger) == before
 
 
 def test_an_archive_turn_keeps_its_archived_candidate(routed, monkeypatch):
@@ -314,7 +313,7 @@ def test_the_approved_unit_runs_local_only_and_lands_adopted(routed, monkeypatch
     assert local_rebuild.permit(ledger, 1, 1) == local_rebuild.ADOPTED
 
 
-def test_a_proof_changed_unit_fails_closed_without_stalling_the_pass(routed, monkeypatch):
+def test_a_proof_changed_unit_fails_closed_without_stalling_the_pass(routed, monkeypatch, rebuild_now):
     """A tampered proof is refused in prepare: the unit never dispatches, its
     claim holds, and the rest of the pass still lands."""
     ledger, cfg, calls, reserved, results = routed
@@ -330,7 +329,7 @@ def test_a_proof_changed_unit_fails_closed_without_stalling_the_pass(routed, mon
     assert calls == [] and reserved == [] and results == []
     held = ledger.db.execute(
         "SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' AND message_id=1").fetchone()
-    assert held and held[0] > time.time() + 60           # bounded hold, not a spin
+    assert held and held[0] > rebuild_now() + 60           # bounded hold, not a spin
     assert worker.run_pending(ledger, limit=2, budget_s=180, approved_first=True)['done'] == 0
 
 
@@ -348,7 +347,7 @@ def test_fresh_selected_follows_the_normal_freshness_rule(routed, monkeypatch):
     assert [row["message_id"] for row in rows] == [2] and fresh_selected == 1
 
 
-def test_a_re_pending_adopted_unit_waits_in_normal_order(routed, monkeypatch):
+def test_a_re_pending_adopted_unit_waits_in_normal_order(routed, monkeypatch, rebuild_now):
     """Only an ACTIVE approval may head a pass. Once a human's adopted unit
     re-pends — here an extract-version bump ages the adopted final out of
     its contract — its verdict is no longer ACTIVE: it never takes the head
@@ -361,14 +360,16 @@ def test_a_re_pending_adopted_unit_waits_in_normal_order(routed, monkeypatch):
     assert worker.run_pending(ledger, limit=1, budget_s=180,
                               approved_first=True)['done'] == 1
     assert local_rebuild.permit(ledger, 1, 1) == local_rebuild.ADOPTED
-    _freshes(ledger, (2,), posted_at=time.time())
+    latest = datetime.fromtimestamp(rebuild_now(), JST).replace(microsecond=0)
+    earlier = latest - timedelta(seconds=1000)
+    _freshes(ledger, (2,), posted_at=latest.isoformat())
     with ledger.db:
         # a later extract-version bump leaves the adopted final non-current
         ledger.db.execute(
             "UPDATE artifacts SET meta=json_set(meta,'$.extract_version',?) "
             "WHERE kind=? AND message_id=1", (worker.EXTRACT_VERSION - 1, worker.KIND))
-        ledger.db.execute("UPDATE messages SET posted_at=? WHERE message_id=1",
-                          (time.time() - 1000,))
+        ledger.db.execute("UPDATE messages SET posted_at=?, posted_at_ts=? WHERE message_id=1",
+                          (earlier.isoformat(), int(earlier.timestamp())))
     verdict = local_rebuild.permit(ledger, 1, 1)
     assert verdict == local_rebuild.PROOF_CHANGED      # aged final: the approval no longer proves
     rows, _ = worker._select_pending(ledger, 1, None, None, False,
@@ -379,7 +380,7 @@ def test_a_re_pending_adopted_unit_waits_in_normal_order(routed, monkeypatch):
     assert calls == [] and reserved == [] and results == []
     held = ledger.db.execute(
         "SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' AND message_id=1").fetchone()
-    assert held and held[0] > time.time() + 60           # bounded hold, not a spin
+    assert held and held[0] > rebuild_now() + 60           # bounded hold, not a spin
 
 
 def test_a_transient_reproof_failure_recovers_after_one_round(routed, monkeypatch):

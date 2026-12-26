@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 import time
 
 import pytest
@@ -11,19 +12,47 @@ import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_profile_contract
+import cloud_usage_tally
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid
 
 __all__ = ['paid']
 
 
-def previous_month():
-    return (datetime.now(cloud_policy.JST).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            - timedelta(days=1)).timestamp()
+def _advance_month(ledger, state, *, settled=False):
+    """Check the actual charge before moving the clock, while the receipt is still intact."""
+    reservation, = ledger.artifacts('cloud_usage_reserve')
+    results = ledger.artifacts('cloud_usage_result')
+    assert len(results) == int(settled)
+    model = reservation['model']
+    now, resume = state['now'], state['resume_at']
+    assert cloud_policy.pricing_valid(now, model=model) and cloud_policy.pricing_valid(resume, model=model)
+    today = datetime.fromtimestamp(resume, cloud_policy.JST).date()
+    assert datetime.fromtimestamp(now, cloud_policy.JST).date() == today.replace(day=1) - timedelta(days=1)
+    posted, seen = ledger.db.execute('SELECT posted_at_ts, first_seen FROM messages WHERE message_id=?',
+                                     (reservation['message_id'],)).fetchone()
+    assert posted == now - 3600 and seen == now
+    version = cloud_policy.current_price_version(model, now)
+    for row in (reservation, *results):
+        assert row['created_at'] == now
+        assert json.loads(row['meta'])['price_version'] == version
+    before = cloud_usage_tally.usage_report(ledger)
+    assert not before['pricing_unverified'] and before['daily_requests'] == 1
+    assert before['unresolved_requests'] == int(not settled)
+    charged = 'settled_cost_usd' if settled else 'max_reserved_cost_usd'
+    assert Decimal(before['monthly_cost_usd']) == Decimal(before[charged]) > 0
+
+    state['now'] = resume
+    after = cloud_usage_tally.usage_report(ledger)
+    assert not after['pricing_unverified'] and after['daily_requests'] == after['unresolved_requests'] == 0
+    assert Decimal(after['monthly_cost_usd']) == 0
 
 
 @pytest.mark.parametrize('barrier', ['budget', 'circuit'])
-@pytest.mark.parametrize('old', ['saved', 'unknown', 'legacy', 'no_body', 'tampered', 'orphan', 'orphan_prior_month', 'fresh'])
+@pytest.mark.parametrize('old,paid', [
+    pytest.param(old, 'prior_month' if old == 'orphan_prior_month' else 'current', id=old)
+    for old in ('saved', 'unknown', 'legacy', 'no_body', 'tampered', 'orphan', 'orphan_prior_month', 'fresh')
+], indirect=['paid'])
 def test_next_unit_checks_history_before_fresh_send_denial(paid, monkeypatch, old, barrier):
     path, cfg, calls, locks, state, unit, _ = paid
     with closing(Ledger(path)) as ledger:
@@ -31,9 +60,7 @@ def test_next_unit_checks_history_before_fresh_send_denial(paid, monkeypatch, ol
             with legacy_cloud_routes():
                 unit(ledger)('synthetic prompt', deadline=time.monotonic() + 60, max_tokens=100)
             if old == 'orphan_prior_month':
-                with ledger.db:
-                    ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')",
-                                      (previous_month(),))
+                _advance_month(ledger, state, settled=True)
             if old in ('orphan', 'orphan_prior_month'):
                 with ledger.db:
                     ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_usage_reserve'")
@@ -103,15 +130,14 @@ def unrelated_reservation(ledger, cfg, route, *, project_id=1, message_id=1):
 
 
 @pytest.mark.parametrize('barrier', ['budget', 'circuit'])
-@pytest.mark.parametrize('age', ['current', 'prior_month'])
-def test_unrelated_unknown_does_not_pin_new_input_to_cloud(paid, monkeypatch, barrier, age):
+@pytest.mark.parametrize('paid', ['current', 'prior_month'], indirect=True)
+def test_unrelated_unknown_does_not_pin_new_input_to_cloud(paid, monkeypatch, barrier):
     path, cfg, calls, locks, state, unit, _ = paid
     with closing(Ledger(path)) as ledger:
         with legacy_cloud_routes():
             unrelated_reservation(ledger, cfg, 'reextract')
-        if age == 'prior_month':
-            with ledger.db:
-                ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (previous_month(),))
+        if state['resume_at'] is not None:
+            _advance_month(ledger, state)
         if barrier == 'budget':
             cfg['cloud_llm']['daily_cost_limit_usd'] = 0
         else:
@@ -144,19 +170,18 @@ def test_same_text_new_source_occurrence_never_reuses_or_falls_back_at_cap(paid,
 
 
 @pytest.mark.parametrize('barrier', ['budget', 'circuit'])
-@pytest.mark.parametrize('age', ['current', 'prior_month'])
-def test_other_project_valid_unknown_does_not_block_local_new_input(paid, monkeypatch, barrier, age):
+@pytest.mark.parametrize('paid', ['current', 'prior_month'], indirect=True)
+def test_other_project_valid_unknown_does_not_block_local_new_input(paid, monkeypatch, barrier):
     from semantic_testkit import _message, _patient
-    path, cfg, calls, locks, _state, unit, _ = paid
+    path, cfg, calls, locks, state, unit, _ = paid
     with closing(Ledger(path)) as ledger:
         _patient(ledger, 2)
         ledger.save_messages([_message(2, pid=2)])
         cfg['cloud_llm']['project_ids'] = [1, 2]
         with legacy_cloud_routes():
             unrelated_reservation(ledger, cfg, 'reextract', project_id=2, message_id=2)
-        if age == 'prior_month':
-            with ledger.db:
-                ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (previous_month(),))
+        if state['resume_at'] is not None:
+            _advance_month(ledger, state)
         if barrier == 'budget':
             cfg['cloud_llm']['daily_cost_limit_usd'] = 0
         else:

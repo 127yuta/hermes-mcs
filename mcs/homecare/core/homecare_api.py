@@ -249,11 +249,14 @@ def _read_suggestions(db, params, ctx):
                                 allowed_projects=ctx.allowed, scope_patients=links.in_scope_patient_ids(db, ctx.allowed),
                                 before=_id(params["before"]) if params.get("before") else None,
                                 kind=params.get("kind") or None, limit=101)
-    current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
-    for item in items:
+    page = items[:100]
+    current = None
+    for item in page:
         if item["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
+            if current is None:
+                current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
             item["source_current"] = _current_visit_source(item["patient_id"], item["evidence"], current)
-    return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
+    return {"items": page, "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
             "retention_days": suggestions.RETENTION_DAYS,
             "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
 
@@ -860,11 +863,16 @@ def _read_staff(db, params, ctx):
     actor = _opt_int(params, "actor")
     manage = actor is None or records.actor_is_admin(db, actor)
     items = records.staff_list(db)
+    if not items:
+        return {"items": items}
+    identities = homecare_identities.history_by_staff(db)
+    duties = homecare_duties.active_by_staff(db)
     for row in items:
-        if not manage and row["staff_id"] != actor:
+        staff_id = row["staff_id"]
+        if not manage and staff_id != actor:
             row.pop("tailscale_login", None)
-        row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
-        row["duties"] = homecare_duties.duties_of(db, row["staff_id"])
+        row["identities"] = identities.get(staff_id, [])
+        row["duties"] = duties.get(staff_id, [])
     return {"items": items}
 
 
@@ -1144,8 +1152,12 @@ def _read_link_candidates(db, params, ctx):
         rooms.append({**public, "revision": preview["revision"]})
     index = links.candidate_index(rooms, taken)
     history = links.history_heads(db)
+    # Finish decoding every row before matching, so a later read error still takes precedence.
+    # Keep only the fields we use, without filling in missing keys.
+    fields = ("patient_id", "name", "kana", "version", "birth_date")
+    rows = [{key: row[key] for key in fields if key in row} for row in records.patient_rows(db)]
     patients = []
-    for row in records.patient_list(db):
+    for row in rows:
         if row["patient_id"] in linked:
             continue
         patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"),
@@ -1157,10 +1169,7 @@ def _read_link_candidates(db, params, ctx):
 
 
 def _read_participation(db, params, ctx):
-    projects = homecare_participation.measured_project_ids(db)
-    activity = ctx.mcs_activity(project_ids=projects) if projects else []
-    return homecare_participation.participation(db, activity, today=visits.site_today(),
-                                              allowed=ctx.allowed)
+    return homecare_participation.read(db, ctx.mcs_activity, allowed=ctx.allowed)
 
 
 def _opt_int(params, name):
@@ -2193,24 +2202,24 @@ def _write_facility_contact_update(db, body, op, ctx):
 
 def _write_round_create(db, body, op, ctx):
     actor = body.get("actor")
-    return _round_answer(db, ctx.registry, homecare_rounds.create(
+    return homecare_rounds.create(
         db, ctx.registry, body.get("values"), actor=actor, allowed=ctx.allowed,
-        expected_candidates=body.get("expected_candidates")))
+        expected_candidates=body.get("expected_candidates"), reply=_round_answer)
 
 
 def _write_round_update(db, body, op, ctx):
     actor = body.get("actor")
-    return _round_answer(db, ctx.registry, homecare_rounds.update(
+    return homecare_rounds.update(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor, allowed=ctx.allowed, expected_digest=body.get("expected_digest")))
+        actor=actor, allowed=ctx.allowed, expected_digest=body.get("expected_digest"), reply=_round_answer)
 
 
 def _write_round_add(db, body, op, ctx):
     actor = body.get("actor")
-    return _round_answer(db, ctx.registry, homecare_rounds.add(
+    return homecare_rounds.add(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
         actor=actor, allowed=ctx.allowed, expected_digest=body.get("expected_digest"),
-        expected_candidates=body.get("expected_candidates")))
+        expected_candidates=body.get("expected_candidates"), reply=_round_answer)
 
 
 def _write_round_complete(db, body, op, ctx):
@@ -2439,15 +2448,18 @@ def _write_output(db, body, op, ctx):
 
 def _write_staff_event_create(db, body, op, ctx):
     actor = body.get("actor")
-    created = homecare_schedule.create(db, ctx.registry, body.get("values"), actor=actor)
-    return {"record": created, "warnings": _visit_warnings(db, ctx, created)}
+    with transaction(db):
+        created = homecare_schedule.create_tx(db, ctx.registry, body.get("values"), actor=actor)
+        return {"record": created, "warnings": _visit_warnings(db, ctx, created)}
 
 
 def _write_staff_event_update(db, body, op, ctx):
     actor = body.get("actor")
-    updated = homecare_schedule.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                                       expected_version=body.get("expected_version"), actor=actor)
-    return {"record": updated, "warnings": _visit_warnings(db, ctx, updated)}
+    event_id = _id(body.get("id"))
+    with transaction(db):
+        updated = homecare_schedule.update_tx(db, ctx.registry, event_id, body.get("values"),
+                                              expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated, "warnings": _visit_warnings(db, ctx, updated)}
 
 
 def _write_staff_event_delete(db, body, op, ctx):

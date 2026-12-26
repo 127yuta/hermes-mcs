@@ -92,20 +92,24 @@ def _fact_pipeline_warnings(db, sem: dict):
     fact_source = sem.get("fact_source", "legacy")
     if sem.get("mode", "off") == "off" or fact_source == "legacy":
         return
-    # Shadow produces v2 documents; canonical must also publish projections.
-    llm_done, v2, canon = db.execute(
-        "SELECT COUNT(*) FILTER (WHERE kind='extract_llm'),"
-        " COUNT(*) FILTER (WHERE kind='semantic_facts_v2'),"
-        " COUNT(*) FILTER (WHERE kind='canonical_projection')"
-        " FROM artifacts WHERE kind IN ('extract_llm',"
-        " 'semantic_facts_v2','canonical_projection')"
-    ).fetchone()
-    if llm_done > 50 and v2 == 0:
+    # Only the missing-v2 warning needs an exact count. Keep all checks
+    # in one statement so they see the same snapshot.
+    llm_count, has_v2, has_projection = db.execute("""
+        SELECT CASE WHEN has_v2 THEN 0 ELSE
+                   (SELECT COUNT(*) FROM artifacts WHERE kind='extract_llm') END,
+               has_v2,
+               CASE WHEN has_v2 AND ? THEN EXISTS(
+                   SELECT 1 FROM artifacts WHERE kind='canonical_projection')
+               ELSE 0 END
+        FROM (SELECT EXISTS(
+            SELECT 1 FROM artifacts WHERE kind='semantic_facts_v2') AS has_v2)
+    """, (fact_source == "canonical",)).fetchone()
+    if not has_v2 and llm_count > 50:
         yield ("比較用の意味解析結果がありません。"
-               f"{llm_done}件のAI解析結果に対してsemantic_facts_v2は0件です。"
+               f"{llm_count}件のAI解析結果に対してsemantic_facts_v2は0件です。"
                "意味解析の実行が"
                "確認できません。意味解析の待機列と実行間隔を確認してください")
-    if fact_source == "canonical" and v2 > 0 and canon == 0:
+    if fact_source == "canonical" and has_v2 and not has_projection:
         yield ("検証済み解析結果を採用する設定ですが、canonical_projection"
                "の生成結果が0件です。公開条件を満たしていない可能性があります。"
                "v4_diagnostic / semantic_auditで確認してください")

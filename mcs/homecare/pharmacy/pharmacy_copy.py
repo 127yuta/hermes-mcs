@@ -822,6 +822,10 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             out.append(f"{label} {_line_text(removed)}")
             marks["missing"].append({"position": i + 1, "state": "uncertain" if i in uncertain_before else "missing",
                                      "text": out[-1]})
+    result = {"differences": out, "marks": marks}
+    if not (previous_groups or current_groups or previous_mixes or current_mixes):
+        return result
+
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
     identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
     # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
@@ -856,7 +860,7 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
         present = _mix_groups(after, current_mixes, identities, uncertain_after)
         out.extend(_mix_changes(prior, present, record("mixes")))
-    return {"differences": out, "marks": marks}
+    return result
 
 
 def compare_course(previous, current):

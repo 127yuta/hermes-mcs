@@ -118,7 +118,14 @@ async function checkScan() {
     await settle();
     assert.equal(drafts.length, 1);
     assert.equal(calls.at(-1).body.scan_id, "late");
+    // Neither setup nor scanning may save a prescription. Check both stubs through the late discard.
     assert.equal(h.created().length, 0);
+    assert.equal(h.updated().length, 0);
+    const scanPath = "api/hc/pharmacy/prescription.scan";
+    for (const {path, body, options} of calls) {
+      assert.equal(path, options?.binary ? scanPath : scanPath + "-discard", "scanning may only upload or discard");
+      assert.ok(options?.binary ? body?.size > 0 : body?.scan_id, "expected an image or a scan to discard");
+    }
   } finally {if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator; h.restore();}
 }
 module.exports = [whenPharmacy(collected("1429 checkScan", checkScan))];

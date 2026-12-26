@@ -42,16 +42,24 @@ def _file_from_classname(classname, root):
 
 def collect(paths, root=ROOT):
     """Return {file: {"seconds", "cases", "skipped", "failed"}} from junit files."""
+    return _collect_run(paths, root)[0]
+
+
+def _collect_run(paths, root):
+    """Return per-file totals and whether any failure could not be assigned to a file."""
     cases = {}
+    unattributed_failure = False
     for path in paths:
         for case in ET.parse(path).getroot().iter("testcase"):
             name = case.get("file") or _file_from_classname(case.get("classname") or "", root)
+            failed = case.find("failure") is not None or case.find("error") is not None
             if not name or name.startswith(("/", "..")):
+                if failed:
+                    unattributed_failure = True
                 continue
             key = (name, case.get("classname"), case.get("name"))
             seconds = float(case.get("time") or 0)
             skipped = case.find("skipped") is not None
-            failed = case.find("failure") is not None or case.find("error") is not None
             previous = cases.get(key)
             if previous is not None:   # one testcase can repeat (call failure + teardown error)
                 seconds = max(seconds, previous[0])
@@ -64,7 +72,7 @@ def collect(paths, root=ROOT):
         row["cases"] += 1
         row["skipped"] += int(skipped)
         row["failed"] += int(failed)
-    return files
+    return files, unattributed_failure
 
 
 def table(files, min_seconds):
@@ -90,16 +98,25 @@ def main(argv=None):
     parser.add_argument("--allow-failures", action="store_true",
                         help="record a run with failures or errors anyway")
     args = parser.parse_args(argv)
+    runs = []
+    unattributed_failure = False
     try:
-        runs = [collect(paths) for paths in [args.junit, *args.also_run]]
+        for paths in [args.junit, *args.also_run]:
+            files, unattributed = _collect_run(paths, ROOT)
+            runs.append(files)
+            unattributed_failure |= unattributed
     except (OSError, ET.ParseError) as error:
         parser.error(f"unreadable junit XML: {error}")
     if not all(runs):
         parser.error("the junit XML has no testcases with a file")
     failed = sum(row["failed"] for files in runs for row in files.values())
-    if failed and not args.allow_failures:
-        print(f"refusing: {failed} testcases failed or errored; record a complete passing run",
-              file=sys.stderr)
+    reasons = []
+    if failed:
+        reasons.append(f"{failed} testcases failed or errored")
+    if unattributed_failure:
+        reasons.append("a testcase without a usable file failed or errored")
+    if reasons and not args.allow_failures:
+        print(f"refusing: {'; '.join(reasons)}; record a complete passing run", file=sys.stderr)
         return 2
     kept, dropped = table(runs[0], args.min_seconds)
     if args.also_run:

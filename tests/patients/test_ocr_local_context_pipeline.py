@@ -7,6 +7,7 @@ import pytest
 import attachment_extraction
 import attachment_inference
 import attachment_ocr
+import cloud_backlog_pool
 import cloud_policy
 import extract_llm
 import extract_llm_prepare
@@ -29,6 +30,13 @@ OCR_TEXT = '完全合成の添付原文です。\n' + '合成資料' * 550 + '�
 LOCAL_SUMMARY = '添付だけの合成補助要約です。'
 
 
+@pytest.fixture
+def ocr_resources(monkeypatch):
+    """Pin resource measurements while keeping the OCR admission checks active."""
+    monkeypatch.setattr(cloud_backlog_pool, 'memory_headroom', lambda: 1 << 30)
+    monkeypatch.setattr(extract_llm, 'disk_free_mb', lambda db: 100_000.0)
+
+
 def _retain_ocr(ledger):
     pages = [{'page': 1, 'engine': 'pdf_text', 'text': OCR_TEXT,
               'text_hash': attachment_ocr._hash(OCR_TEXT)}]
@@ -47,7 +55,7 @@ def _retain_ocr(ledger):
 
 @pytest.mark.parametrize('pending_journal', [False, True], ids=['clean', 'unreplayable-paid-journal'])
 def test_actual_local_ocr_result_becomes_full_context_input_without_individual_cloud(
-        runtime, real_cloud, monkeypatch, pending_journal):
+        runtime, real_cloud, ocr_resources, monkeypatch, pending_journal):
     ledger, clock, _ = runtime
     cfg, posts = real_cloud
     # The reused cloud fixture fakes this selector; use the real closed policy here.
@@ -96,7 +104,8 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
     assert source['body_text'] == OCR_TEXT and source['extraction_ready']
     assert source['derived_summaries'] == [{'kind': 'attachment_extract_local',
         'artifact_id': local['artifact_id'], 'text': LOCAL_SUMMARY}]
-    assert attachment_inference.run_pending(ledger, cfg, stage='cloud', deadline=clock.mono + 300)['done'] == 0
+    result = attachment_inference.run_pending(ledger, cfg, stage='cloud', deadline=clock.mono + 300)
+    assert result['done'] == 0 and result['deferred'] == int(pending_journal), result
     assert not posts and not receipts(ledger)
     _raw_proof(ledger, 1, 1)
     _semantic_proof(ledger, 1, 1, cfg=cfg)
@@ -111,7 +120,8 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert tuple(ledger.db.execute('SELECT body_text,content_hash FROM messages WHERE message_id=1').fetchone()) == before_chat
     saved, count = receipts(ledger), len(posts)
-    assert attachment_inference.run_pending(ledger, cfg, stage='local', deadline=clock.mono + 300)['done'] == 0
+    result = attachment_inference.run_pending(ledger, cfg, stage='local', deadline=clock.mono + 300)
+    assert result['done'] == 0 and result['deferred'] == 0, result
     assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
     assert receipts(ledger) == saved and len(posts) == count and len(local_calls) == local_count
     if pending_journal:
@@ -119,7 +129,7 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
 
 
 def test_ready_ocr_page_publishes_scoped_context_while_parent_chat_pending(
-        runtime, monkeypatch):
+        runtime, ocr_resources, monkeypatch):
     """A ready OCR original publishes its own scoped context while the parent
     chat extraction is still pending — the page is an independent original,
     never gated by the chat message's extraction state."""

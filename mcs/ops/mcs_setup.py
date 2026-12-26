@@ -786,6 +786,7 @@ def cmd_backup(args) -> int:
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable, config_edit.ConfigConflict):
         print("暗号化外部バックアップ: config.jsonを信頼して読み取れないため開始できません。mcs setup checkで確認してください。")
         return 1
+    policy = None
     try:
         plan = backup_setup.collect_backup_plan()
         if plan is None:
@@ -797,21 +798,25 @@ def cmd_backup(args) -> int:
             print("暗号化外部バックアップ: 設定契約を満たさないため保存していません: " + "; ".join(errors))
             return 1
         policy = backup_setup.write_backup_policy(plan)
-        _init_save_config(candidate, initial, args, origin='setup_backup')
+        _init_save_config(candidate, initial, args, origin='settings')
     except backup_setup.BackupSetupAbort as error:
         print(f"暗号化外部バックアップ: 中止しました。{error}")
         return 130
     except backup_setup.BackupSetupError as error:
         print(f"暗号化外部バックアップ: {error}")
         return 1
-    except config_edit.ConfigConflict:
-        print("暗号化外部バックアップ: 別の設定保存と競合したためconfigは保存していません。policyファイルだけが残っている場合があります。")
-        return 1
-    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        if getattr(args, "_config_publication_started", False):
-            print("暗号化外部バックアップ: configの保存結果を確認できません。端末で mcs setup backup を再実行する前に現在の設定を確認してください。")
-        else:
+    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable) as error:
+        if policy is None:
             print("暗号化外部バックアップ: 保存に失敗しました。問題を確認して再実行してください。")
+            return 1
+        print("暗号化外部バックアップ: policy JSONを作成しました。")
+        if isinstance(error, config_edit.ConfigConflict):
+            print("別の設定保存と競合したため、今回の設定変更は保存していません。")
+        elif args._config_publication_started:
+            print("設定の保存結果を確認できません。")
+        else:
+            print("設定の書き込み前に処理が止まりました。")
+        print("再実行前に、config.json の backup 欄と作成した policy JSON を確認してください。")
         return 1
     print("暗号化外部バックアップのpolicyとconfig.json.backupを保存しました。servicesで定期実行へ反映してください。")
     try:

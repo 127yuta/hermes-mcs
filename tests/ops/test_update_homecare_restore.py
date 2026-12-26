@@ -278,13 +278,14 @@ def _interrupt(request, world, updater, monkeypatch, *, expected_count=1):
     assert world.at() == world.head and _count(world.ledger) == expected_count and _core(world.ledger) < NEWEST
     applying = world.state()["applying"]
     assert applying["homecare_set_aside"]["path"] == str(_set_aside(world)[0])
-    if request.param == "updater":
+    world.recovery_kind = request.param
+    if world.recovery_kind == "updater":
         world.recover = update_restore.put_back_homecare
     else:
         tool = _load()
         monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(world.data))
         monkeypatch.setattr(tool.mcs_recovery_core, "STATE_PATH", str(world.data / "update_state.json"))
-        world.recover = lambda: tool.mcs_recovery_database._put_back_homecare(applying)
+        world.recover = lambda: tool.mcs_recovery_database._put_back_homecare(world.state()["applying"])
     return world
 
 
@@ -479,14 +480,25 @@ def test_attachments_the_older_ledger_names_come_back(world):
     ({"path": "x", "sha256": "0" * 64}, "homecare_set_aside_invalid"), ("lost", "にありません")])
 def test_records_that_cannot_be_returned_say_why(interrupted, updater, record, detail):
     state = interrupted.state()
+    via_updater = interrupted.recovery_kind == "updater"
     if record == "lost":
         os.unlink(state["applying"]["homecare_set_aside"]["path"])
+        reason = f"^homecare_put_back_failed: .*{detail}" if via_updater else "^homecare_put_back_unverifiable$"
     else:
         state["applying"]["homecare_set_aside"] = record
         updater.journal_store.save_state(updater.STATE_PATH, state)
-    with pytest.raises(update_restore.UpdateError, match=detail):
-        update_restore.put_back_homecare()
-    assert interrupted.state()["applying"]["homecare_set_aside"] and _count(interrupted.ledger) == 1
+        reason = f"^{detail}$"
+
+    def file_hashes():
+        paths = [interrupted.ledger, updater.STATE_PATH, *_set_aside(interrupted)]
+        return {path: mcs_util.file_sha256(path) for path in paths}
+
+    before = file_hashes()
+    with pytest.raises(update_restore.UpdateError if via_updater else OSError, match=reason):
+        interrupted.recover()
+    assert file_hashes() == before
+    assert interrupted.state()["applying"]["homecare_set_aside"] == state["applying"]["homecare_set_aside"]
+    assert _count(interrupted.ledger) == 1
 
 
 @pytest.mark.parametrize("program", ["newer", "older"])

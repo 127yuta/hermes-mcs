@@ -544,9 +544,21 @@ def _unique_login(db, row, record_id):
         raise InvalidFields(["tailscale_login"])
 
 
+def group_by_staff(pairs):
+    """Group the directory's (staff_id, value) pairs without changing their query order."""
+    grouped = {}
+    for staff_id, value in pairs:
+        grouped.setdefault(staff_id, []).append(value)
+    return grouped
+
+
 def staff_list(db):
-    return [{**dict(row), "qualifications": qualifications(db, row["staff_id"])}
-            for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
+    items = [dict(row) for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
+    if items:
+        codes = group_by_staff(db.execute("SELECT staff_id,code FROM staff_qualifications ORDER BY staff_id,code"))
+        for row in items:
+            row["qualifications"] = codes.get(row["staff_id"], [])
+    return items
 
 
 def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):

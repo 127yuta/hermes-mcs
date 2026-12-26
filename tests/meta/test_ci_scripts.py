@@ -205,6 +205,69 @@ def test_update_readme_base_allows_a_new_block():
     assert ur.touched_dev_blocks(pr.replace("old rows", "pr rows"), base) == ["signals"]
 
 
+def _generated_block(name, body):
+    return f"<!-- BEGIN GENERATED:{name} -->\n\n{body}\n\n<!-- END GENERATED:{name} -->"
+
+
+def test_update_readme_checks_original_markers_before_any_generator(monkeypatch):
+    ur = _load("update_readme_overlap", "scripts/development/update_readme.py")
+    calls = []
+    for name in ("modules", "cli"):
+        monkeypatch.setitem(ur.GENERATORS, name, lambda key=name: calls.append(key) or "fresh")
+    begin, end = "<!-- BEGIN GENERATED:cli -->", "<!-- END GENERATED:cli -->"
+    nested = _generated_block("modules", _generated_block("cli", "old"))
+    reverse = _generated_block("cli", _generated_block("modules", "old"))
+    left, right = "<!-- BEGIN GENERATED:modules -->", "<!-- END GENERATED:modules -->"
+    # No whitespace between crossing markers, so two body offsets coincide.
+    for damaged in (nested, reverse, left + begin + right + end, begin + left + end + right):
+        assert ur.render(damaged) == (damaged, ["modules", "cli"])
+    # A modules replacement used to erase the evidence that cli was malformed.
+    for hidden in (begin, end, end + begin, begin + begin + end, begin + end + end):
+        damaged = _generated_block("modules", "manual" + hidden)
+        assert ur.render(damaged) == (damaged, ["cli"])
+    assert calls == []
+
+
+def test_update_readme_adjacent_blocks_keep_document_and_generator_order(monkeypatch):
+    ur = _load("update_readme_adjacent", "scripts/development/update_readme.py")
+    calls = []
+    plain = "GENERATED:cli <!-- BEGIN GENERATED:cli  -->" + _generated_block("unknown", "text")
+    monkeypatch.setitem(ur.GENERATORS, "modules", lambda: calls.append("modules") or plain)
+    monkeypatch.setitem(ur.GENERATORS, "cli", lambda: calls.append("cli") or "new")
+    old = plain + _generated_block("cli", "old") + _generated_block("modules", "old") + "tail"
+    new = plain + _generated_block("cli", "new") + _generated_block("modules", plain) + "tail"
+    assert ur.render(old) == (new, [])
+    assert calls == ["modules", "cli"]
+    # A broken third pair in the base does not hide changes to its valid pairs.
+    assert ur.touched_dev_blocks(new, "<!-- END GENERATED:stats -->" + old) == ["modules", "cli"]
+
+
+@pytest.mark.parametrize("args", [("--check", "--base", "BASE"), ("--dev-doc",)])
+@pytest.mark.parametrize("emitted", [
+    None, "<!-- BEGIN GENERATED:signals -->", "<!-- END GENERATED:modules -->",
+    _generated_block("cli", "unexpected"),
+], ids=["nested-in-source", "own-marker", "earlier-marker", "later-pair"])
+def test_update_readme_marker_failures_stop_both_documents(
+        monkeypatch, tmp_path, capsys, args, emitted):
+    ur = _load("update_readme_block_failure", "scripts/development/update_readme.py")
+    dev = _dev_doc_only(ur, monkeypatch, tmp_path)
+    base = dev.read_text()
+    monkeypatch.setattr(ur, "_text_at", lambda *_: base)
+    monkeypatch.setitem(ur.GENERATORS, "release", lambda: "FRESH")
+    # A fresh README isolates the PR check. A stale one would be written first.
+    readme = _generated_block("release", "FRESH" if "--check" in args else "STALE")
+    ur.README.write_bytes((readme + "\r\n").encode())
+    if emitted is None:
+        dev.write_text(_generated_block("release", base))  # original signals body unchanged
+    else:
+        monkeypatch.setitem(ur.GENERATORS, "signals", lambda: emitted)
+    original = ur.README.read_bytes(), dev.read_bytes()
+    monkeypatch.setattr(sys, "argv", ["update_readme.py", *args])
+    assert ur.main() == 1
+    assert "DEVELOPMENT.md:signals" in capsys.readouterr().err
+    assert (ur.README.read_bytes(), dev.read_bytes()) == original
+
+
 # ---------- FIX-G1: sqlite connect must carry mode=ro on ITS line ------
 
 

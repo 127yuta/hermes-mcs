@@ -6,9 +6,11 @@ import sqlite3
 import time
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+import derive_inputs
 import drug_map
 import extract
 import mcs_signals
@@ -186,6 +188,19 @@ def test_an_extraction_saved_in_a_lock_window_is_mapped_by_the_next_tick(store, 
     assert _mapped(store, 1)
 
 
+def test_fingerprint_tracks_message_count_and_max_id(store):
+    def messages():
+        return json.loads(derive_inputs.fingerprint(store.db))["messages"]
+
+    assert messages() == [0, 0]
+    store.save_messages([_message(mid=mid, posted_at=POSTED) for mid in (7, 101)])
+    assert messages() == [2, 101]
+    store.db.execute("DELETE FROM messages WHERE message_id=101")
+    assert messages() == [1, 7]
+    store.db.rollback()
+    assert messages() == [2, 101]
+
+
 def _tick_args():
     return SimpleNamespace(jobs_only=True, no_notify=True, metadata_shadow=False)
 
@@ -204,17 +219,27 @@ def _patch_inert_tick(monkeypatch):
     monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
 
 
-def test_jobs_only_without_input_writes_skips_derive(store, monkeypatch):
+@pytest.mark.parametrize("restore, expected_reads", [(False, 1), (True, 2)],
+                         ids=["no_write", "write_then_restore"])
+def test_jobs_only_without_input_changes_skips_derive(store, monkeypatch, restore, expected_reads):
     _patch_inert_tick(monkeypatch)
-    monkeypatch.setattr(run_check, "_collect_or_drain", lambda *args, **kwargs: None)
 
-    def derive_should_not_run(*args, **kwargs):
-        raise AssertionError("derive ran without an input write")
+    def collect(*args, **kwargs):
+        if restore:
+            store.ensure_patient(91)
+            with store.db:
+                store.db.execute("DELETE FROM patients WHERE project_id=91")
 
-    monkeypatch.setattr(run_derive, "stage_derive", derive_should_not_run)
+    fingerprint = Mock(wraps=derive_inputs.fingerprint)
+    derive = Mock()
+    monkeypatch.setattr(derive_inputs, "fingerprint", fingerprint)
+    monkeypatch.setattr(run_check, "_collect_or_drain", collect)
+    monkeypatch.setattr(run_derive, "stage_derive", derive)
     result = {"errors": [], "account_mismatch": True}
     run_check._run_tick_stages(None, store, _tick_args(), {}, result,
                                time.monotonic() + 30, "run", None, None)
+    assert fingerprint.call_count == expected_reads
+    derive.assert_not_called()
     assert result["derive"] == {"skipped": "jobs_data_unchanged"}
     assert "derive" in result["stage_elapsed_s"]
 
@@ -266,17 +291,14 @@ def test_jobs_only_ignores_a_resident_workers_input_write(store, monkeypatch):
 
 
 def test_input_write_probe_ignores_bookkeeping_artifacts(store):
-    import derive_inputs
-
     with derive_inputs.input_write_probe(store.db) as probe:
         store.artifact_add("cloud_usage_pruned_before", "{}")
         assert not probe.wrote_input()
         store.artifact_add("signal_policy_v1", "{}")
         assert probe.wrote_input()
 
-def test_input_write_probe_forgets_a_rolled_back_write(store):
-    import derive_inputs
 
+def test_input_write_probe_forgets_a_rolled_back_write(store):
     with derive_inputs.input_write_probe(store.db) as probe:
         store.db.execute("BEGIN")
         store.db.execute(

@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import sqlite3
 
 import pytest
 
@@ -10,7 +11,7 @@ import notify_card_maintenance
 import notify_body_coverage
 import notify_spool
 from mcs_util import canonical, payload_hash
-from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
+from notify_testkit import NOW, _card, _dispatch, _intent, _latest_render, _msg, _seed_thread
 from slack_testkit import SLACK, _attach, _granted_card, _mkworld
 from slack_testkit import isolated_slack_ledger as led
 
@@ -537,6 +538,85 @@ def _confirm_req(plan, suffix):
             "actor": "operator", "reason": "synthetic attestation",
             "evidence": {"method": "remote_check", "ref": "synthetic", "worker_stopped": True},
             "human_confirmed": True}
+
+
+def _history_with_receipt_reads(led, card, op):
+    from notify_parts import _delivery_history
+    statements = []
+    led.db.set_trace_callback(statements.append)
+    try:
+        history = _delivery_history(led.db, card, op)
+    finally:
+        led.db.set_trace_callback(None)
+    return history, [sql for sql in statements if "command_receipts" in sql.lower()]
+
+
+def test_only_delivered_attachments_in_this_thread_need_upload_receipts(led, tmp_path, monkeypatch):
+    import present_slack
+    from slack_testkit import legacy_attachment_parts
+
+    # A real legacy plan has body parts before the attachment.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(present_slack, "BODY_ON_FACE", False)
+        legacy_attachment_parts(legacy)
+        _, prior, _, part, aid = _uploaded(led, tmp_path, monkeypatch)
+    card = _card(led)
+    led.db.set_authorizer(lambda action, table, *_: sqlite3.SQLITE_DENY
+                          if action == sqlite3.SQLITE_READ and table == "command_receipts"
+                          else sqlite3.SQLITE_OK)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="command_receipts"):
+            _history_with_receipt_reads(led, card, "update")
+    finally:
+        led.db.set_authorizer(None)
+
+    other_thread = {**card, "thread_id": "1790000000.999999"}
+    (body, own, _, _), reads = _history_with_receipt_reads(led, other_thread, "update")
+    assert not body and not own.identities and reads == []
+
+    # The unresolved upload still blocks reuse, but only the body was delivered.
+    did = prior["delivery_id"]
+    with led.db:
+        led.db.execute("UPDATE notification_render_parts SET state='unknown',remote_id=NULL "
+                       "WHERE delivery_id=? AND part_id=?", (did, part["part_id"]))
+    expected = {name: (remote, digest) for name, remote, digest in led.db.execute(
+        "SELECT name,remote_id,payload_sha256 FROM notification_render_parts "
+        "WHERE delivery_id=? AND kind='body_part'", (did,))}
+    (body, own, _, _), reads = _history_with_receipt_reads(led, card, "update")
+    assert body and body == expected
+    assert reads == []
+    assert not own.bind(dict(part), transport="slack", update=True)
+    assert own.tracks(part["part_id"], aid)
+
+    # Manual resolution is a separate receipt, even on a body-only history.
+    with led.db:
+        led.db.execute("UPDATE notification_render_parts SET error_code='operator_part_resolve' "
+                       "WHERE delivery_id=? AND kind='body_part'", (did,))
+    (manual_body, _, _, _), reads = _history_with_receipt_reads(led, card, "update")
+    assert manual_body == body
+    assert len(reads) == 1 and "ops.card_part_resolve" in reads[0]
+
+
+def test_reply_without_own_upload_reads_only_the_parent_confirmation(led, uploaded):
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    _, _, _, held, _, _ = _held_collected(led, uploaded)
+    _msg(led, 101, parent=100)
+    assert _dispatch(led, _intent(led, payload={"message_ids": [101]}), SLACK, now=NOW + 2)["dispatched"]
+    reply = _card(led, 2)
+    # Adding a reply can replace the parent's held render. Confirm only its current plan.
+    plan = attachment_identity_confirm_plan(led.db, _latest_render(led)["delivery_id"], held["part_id"])
+    assert "error" not in plan
+
+    def parent_proof():
+        (_, own, parent, hold), reads = _history_with_receipt_reads(led, reply, "create")
+        assert hold is None and parent is not None and not own.identities
+        assert len(reads) == 1 and "ops.attachment_identity_confirm" in reads[0]
+        proof, = parent.identities[plan["remote_id"]]
+        return proof[5]
+
+    assert parent_proof() == "collected"
+    assert apply_attachment_identity_confirm(led, _confirm_req(plan, 0x29), cfg=SLACK)["outcome"] == "applied"
+    assert parent_proof() == "operator_verified"
 
 
 def test_collected_only_upload_identity_is_held_then_confirmed_recovers(led, uploaded):

@@ -1,0 +1,13 @@
+{
+  "name": "machisoi-manual",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test build.test.mjs intake.test.mjs"
+  },
+  "devDependencies": {
+    "marked": "18.4.4"
+  }
+}

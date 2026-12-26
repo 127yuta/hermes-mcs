@@ -2152,7 +2152,8 @@ function linkReviewForm(patients, current, loadTime) {
       else batchTimes.linkReload = batchNow() - refreshing;
     } catch (error) {
       if (!current()) return;
-      settled ||= error.code === "outcome_unknown";
+      // link.bulk commits each row separately. A storage error can follow earlier saves.
+      settled ||= error.code === "outcome_unknown" || error.code === "storage_unavailable";
       if (!settled) lock(false);
       else summary.textContent = "";
       message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
@@ -2914,7 +2915,11 @@ async function initHomecare() {
         if (typeof chatCheckEpoch === "function") chatCheckEpoch();
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
-        if (reloadPatient) return reloadPatient();
+        if (reloadPatient) {
+          // A second discard prompt can leave this page in place. Expire pending reads without reloading other controls.
+          for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActorRead?.();
+          return reloadPatient();
+        }
         if (!keepInput && hc.mode === "visits") return showDay(hc.day || siteToday());
         if (!keepInput && hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});

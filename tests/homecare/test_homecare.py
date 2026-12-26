@@ -1,5 +1,6 @@
 """Synthetic-only home-care core: modules, migrations, validation, versions, care team, links, audit and writes."""
 import ast
+from contextlib import closing
 from datetime import date, timedelta
 from email.message import Message
 from io import BytesIO
@@ -16,7 +17,9 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_devices as devices
+import homecare_duties
 import homecare_facilities as facilities
+import homecare_identities
 import homecare_links as links
 import homecare_meetings as meetings
 import homecare_rounds as rounds
@@ -309,6 +312,8 @@ def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db
 def test_staff_directory_only_discloses_logins_to_their_owner_and_admins(db):
     admin = first_staff(db, tailscale_login="admin@example.invalid")["staff_id"]
     member = staff(db, admin, tailscale_login="member@example.invalid")["staff_id"]
+    unregistered = staff(db, admin)["staff_id"]
+    retired = staff(db, admin, active=False, tailscale_login="retired@example.invalid")["staff_id"]
 
     def directory(params):
         rows = homecare_api.read(db, "staff", params, registry=REGISTRY)["items"]
@@ -317,8 +322,103 @@ def test_staff_directory_only_discloses_logins_to_their_owner_and_admins(db):
     limited = directory({"actor": str(member)})
     assert limited[member]["tailscale_login"] == "member@example.invalid"
     assert "tailscale_login" not in limited[admin] and limited[admin]["name"]
-    for params in ({"actor": str(admin)}, {}):
-        assert directory(params)[member]["tailscale_login"] == "member@example.invalid"
+    assert "tailscale_login" not in limited[retired] and "tailscale_login" not in limited[unregistered]
+    assert directory({"actor": unregistered})[unregistered]["tailscale_login"] is None
+    for params in ({"actor": str(admin)}, {}, {"actor": ""}):
+        full = directory(params)
+        assert full[admin]["tailscale_login"] == "admin@example.invalid"
+        assert full[member]["tailscale_login"] == "member@example.invalid"
+        assert full[retired]["tailscale_login"] == "retired@example.invalid"
+        assert full[unregistered]["tailscale_login"] is None
+    for actor in (retired, 99999):
+        with pytest.raises(ValueError, match="^actor_required$"):
+            directory({"actor": actor})
+    for actor in (True, "0", "bad", str(2**63)):
+        with pytest.raises(ValueError, match="^bad_request$"):
+            directory({"actor": actor})
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        homecare_api.read(db, "staff", {"actor": "bad", "patient": "123"}, registry=REGISTRY, allowed=set())
+
+
+def test_staff_directory_keeps_each_members_codes_identity_history_and_open_duties(db):
+    admin = first_staff(db, name="合成 A", kana="イ", qualifications=[])["staff_id"]
+    member = staff(db, admin, "合成 B", kana="ア", codes=("pharmacy.pharmacist", "core.clerk"))["staff_id"]
+    namesake = staff(db, admin, "合成 B", kana="ア", codes=())["staff_id"]
+    first = staff(db, admin, "合成 A", kana="ア", codes=())["staff_id"]
+    retired = staff(db, admin, "合成 元職員")["staff_id"]
+
+    link = homecare_identities.create(db, member, "mcs_sender", "77", actor=admin)
+    ended = homecare_identities.end(db, link["identity_id"], actor=admin)
+    moved = homecare_identities.create(db, retired, "mcs_sender", "77", actor=admin)
+    current = homecare_identities.create(db, member, "mcs_sender", "88", actor=admin)
+    overnight = homecare_duties.create(db, member, 1380, 75, actor=admin)
+    removed = homecare_duties.create(db, member, 480, 600, actor=admin)
+    homecare_duties.end(db, removed["duty_id"], actor=admin)
+    other = homecare_duties.create(db, retired, 120, 480, actor=admin)
+    overlap = homecare_duties.create(db, member, 5, 60, actor=admin)
+    records.update(db, "staff", retired, {"active": False}, expected_version=1, actor=admin, registry=REGISTRY)
+
+    db.execute("PRAGMA reverse_unordered_selects=ON")
+    items = homecare_api.read(db, "staff", {"actor": member}, registry=homecare_modules.Registry([]),
+                              allowed=set())["items"]
+    assert [row["staff_id"] for row in items] == [first, member, namesake, admin, retired]
+    assert [row["qualifications"] for row in items] == [[], ["core.clerk", "pharmacy.pharmacist"], [], [], ["core.clerk"]]
+    assert [row["identities"] for row in items] == [[], [current, ended], [], [], [moved]]
+    assert [row["duties"] for row in items] == [[], [overnight, overlap], [], [], [other]]
+    assert all(type(row["active"]) is int and type(row["admin"]) is int for row in items)
+    fields = ("qualifications", "identities", "duties")
+    assert len({id(row[key]) for row in items for key in fields}) == len(items) * len(fields)
+
+
+@pytest.mark.parametrize("size, expected", [(0, 1), (12, 5), (1001, 5)])
+def test_staff_directory_query_count_does_not_grow_with_staff(db, size, expected):
+    params = {}
+    if size:
+        first_staff(db)
+        with homecare_store.transaction(db):
+            db.executemany("INSERT INTO staff(staff_id,name,created_at,updated_at) VALUES(?,'合成 職員',1,1)",
+                           ((i,) for i in range(2, size + 1)))
+            db.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(?,'core.clerk')", (size,))
+        params["actor"] = str(size)
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 1)
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        items = homecare_api.read(db, "staff", params, registry=REGISTRY)["items"]
+    finally:
+        db.set_trace_callback(None)
+    assert sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in queries) == expected
+    assert len(items) == size
+    if size:
+        assert next(row for row in items if row["staff_id"] == size)["qualifications"] == ["core.clerk"]
+
+
+def test_staff_directory_uses_one_snapshot_for_the_actor_and_related_rows(db, tmp_path):
+    admin = first_staff(db)["staff_id"]
+    member = staff(db, admin)["staff_id"]
+    link = homecare_identities.create(db, member, "mcs_sender", "77", actor=admin)
+    shift = homecare_duties.create(db, member, 600, 720, actor=admin)
+
+    def retire(sql):
+        if "staff_qualifications" in sql.lower():
+            changes = {"active": False, "qualifications": [], "end_identities": True, "end_duties": True}
+            records.update(writer, "staff", member, changes, expected_version=1, actor=admin, registry=REGISTRY)
+
+    with closing(homecare_testkit.connect(tmp_path / "homecare.db")) as writer:
+        db.set_trace_callback(retire)
+        try:
+            items = homecare_api.read(db, "staff", {"actor": member}, registry=REGISTRY)["items"]
+        finally:
+            db.set_trace_callback(None)
+    old = next(row for row in items if row["staff_id"] == member)
+    assert old["active"] == 1 and old["qualifications"] == ["core.clerk"]
+    assert old["identities"] == [link] and old["duties"] == [shift]
+    with pytest.raises(ValueError, match="^actor_required$"):
+        homecare_api.read(db, "staff", {"actor": member}, registry=REGISTRY)
+    latest = homecare_api.read(db, "staff", {"actor": admin}, registry=REGISTRY)["items"][-1]
+    assert latest["staff_id"] == member and latest["active"] == 0
+    assert latest["qualifications"] == latest["duties"] == []
+    assert latest["identities"][0]["ended_by"] == admin
 
 
 @pytest.mark.parametrize("codes", [["nursing.nurse"], ["core.clerk", "core.clerk"], "core.clerk", [1]])
@@ -651,6 +751,60 @@ def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["patients"], entry["outcome"]) for entry in entries] == [
         ("homecare.link.bulk", [11, 12], "submit")]
+
+
+def test_bulk_link_storage_error_keeps_only_audited_rows_and_allows_a_fresh_choice(server, tmp_path, monkeypatch):
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    rooms = [{"project_id": 10 + i, "patient_name": f"合成 事例{i}"} for i in (1, 2, 3)]
+    server.allowed = {room["project_id"] for room in rooms}
+    monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: rooms)
+    with closing(homecare_store.connect(server.homecare, REGISTRY.modules)) as db:
+        first, second, third = [patient(db, me["staff_id"], name=room["patient_name"])["patient_id"] for room in rooms]
+
+    def choices():
+        status, raw = resident_request(server, "GET", "/api/hc/link-candidates", cookie=cookie)
+        assert status == 200
+        return [{"patient": row["patient_id"], "project": row["candidates"][0]["project_id"],
+                 "expected_room": row["candidates"][0]["revision"], "expected_history": row["expected_history"],
+                 "expected_patient_version": row["expected_patient_version"]} for row in json.loads(raw)["patients"]]
+
+    def check_saved(expected):
+        with closing(homecare_store.connect_readonly(server.homecare)) as db:
+            assert links.current(db) == expected
+            audits = db.execute("SELECT entity_id, actor_staff_id, after_json FROM audit_events "
+                                "WHERE kind='patient.link_mcs' ORDER BY rowid")
+            assert [(pid, actor, json.loads(data)["project_id"]) for pid, actor, data in audits] == [
+                (pid, me["staff_id"], project) for pid, project in expected.items()]
+
+    rows = choices()
+    assert [(row["patient"], row["project"]) for row in rows] == [(first, 11), (second, 12), (third, 13)]
+    attempted = []
+    audit = links.audit
+
+    def fail_second(db, actor, kind, entity_id, before, after):
+        if kind == "patient.link_mcs":
+            attempted.append(entity_id)
+            if entity_id == second:
+                assert links.history(db, second)[0]["project_id"] == 12  # inserted, not yet committed
+                raise sqlite3.OperationalError("synthetic disk I/O error")
+        audit(db, actor, kind, entity_id, before, after)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(links, "audit", fail_second)
+        status, raw = resident_request(server, "POST", "/api/hc/link.bulk", {"rows": rows}, cookie=cookie)
+    assert status == 503 and json.loads(raw) == {"error": "storage_unavailable"}
+    assert attempted == [first, second]
+    check_saved({first: 11})
+    with closing(homecare_store.connect_readonly(server.homecare)) as db:
+        assert links.history(db, second) == links.history(db, third) == []
+
+    remaining = choices()
+    assert [row["patient"] for row in remaining] == [second, third]
+    status, raw = resident_request(server, "POST", "/api/hc/link.bulk", {"rows": [remaining[1]]}, cookie=cookie)
+    assert status == 200 and json.loads(raw)["linked"] == 1
+    check_saved({first: 11, third: 13})
 
 
 def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links_succeed(db):
@@ -1560,6 +1714,60 @@ def test_week_counts_follow_the_patient_scope_including_an_empty_scope(db):
     assert first_day("facility:1") == {"date": day, "planned": 0, "done": 0, "cancelled": 0}
     with pytest.raises(ValueError, match="actor_required"):
         first_day("mine")
+
+
+def test_week_fetches_only_the_selected_patients_groups_and_keeps_staff_order(db):
+    actor = first_staff(db)["staff_id"]
+    other, selected = (patient(db, actor, name=name)["patient_id"] for name in ("合成 一", "合成 二"))
+    start = "2028-02-29"
+    for pid, day, status, member in (
+            (other, start, "planned", actor), (selected, "2028-02-28", "planned", actor),
+            (selected, start, "planned", None), (selected, start, "planned", actor),
+            (selected, start, "planned", actor), (selected, "2028-03-06", "done", actor),
+            (selected, "2028-03-06", "cancelled", actor), (selected, "2028-03-07", "planned", actor)):
+        values = visit_values(pid, visit_date=day, status=status, staff_id=member)
+        visits.create(db, REGISTRY, values, actor=actor)
+
+    # Count groups crossing from SQLite into Python, independently of the query plan or elapsed time.
+    reads = []
+
+    def execute(sql, params):
+        rows = db.execute(sql, params).fetchall()
+        reads.append(len(rows))
+        return rows
+
+    observed = SimpleNamespace(execute=execute)
+    for scope in ({selected}, frozenset({selected})):
+        days = visits.week(observed, start, patients=scope, by_staff=True)
+        assert days[0] == {"date": start, "planned": 3, "done": 0, "cancelled": 0,
+                           "by_staff": {"none": {"planned": 1}, str(actor): {"planned": 2}}}
+        assert list(days[0]["by_staff"]) == ["none", str(actor)]
+        assert days[-1] == {"date": "2028-03-06", "planned": 0, "done": 1, "cancelled": 1,
+                            "by_staff": {str(actor): {"cancelled": 1, "done": 1}}}
+    for scope in (set(), frozenset()):
+        assert visits.week(observed, start, patients=scope, days=1) == [
+            {"date": start, "planned": 0, "done": 0, "cancelled": 0}]
+    assert reads == [4, 4, 0, 0]
+    with pytest.raises(ValueError, match="bad_request"):
+        visits.week(db, "9999-12-31", patients=set())
+
+    # With several selected patients the first patient's staff appear first, unlike an unrestricted read.
+    both = visits.week(db, start, patients={other, selected}, by_staff=True)
+    assert list(both[0]["by_staff"]) == [str(actor), "none"]
+    assert list(visits.week(db, start, by_staff=True)[0]["by_staff"]) == ["none", str(actor)]
+
+
+def test_week_keeps_python_membership_for_nonstandard_patient_scopes(db):
+    actor, pid = homecare_testkit.staff_and_patient(db)
+    visits.create(db, REGISTRY, visit_values(pid), actor=actor)
+
+    class Excluded(set):
+        def __contains__(self, item):
+            return False
+
+    for scope in ({str(pid)}, {2**63}, {0}, {-1}, {True}, {float(pid)}, [pid], {pid, "2"}, Excluded({pid})):
+        first = visits.week(db, "2026-11-24", patients=scope)[0]
+        assert first["planned"] == int(pid in scope)
 
 
 def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monkeypatch):
@@ -2478,7 +2686,7 @@ def test_scope_resolver_handles_six_hundred_patients_without_in_expansion(db):
     me = first_staff(db)
     clerk = staff(db, me["staff_id"])
     now = time.time()
-    with db:
+    with homecare_store.transaction(db):
         for number in range(600):
             pid = patient(db, clerk["staff_id"], name=f"合成 {number}")["patient_id"]
             db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",

@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict"), vm = require("node:vm");
 const {StubEvent, document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxElectronicLine, rxFillLine, rxWorkspaceHarness} = require("../rx_support");
+const {rxElectronicLine, rxFillLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 
 // Shared with test_pharmacy_drug_timeline. The ledger checks the lines and bars by value, the overlays by shape.
 const SAMPLE = require("../../../fixtures/drug_timeline_reply.json");
@@ -1169,6 +1169,264 @@ async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
   });
 }
 
+async function dtOpenChanges(box) {
+  await button(box, "年表を開く").onclick();
+  button(box, "変化のあった回").onclick();
+  return box.querySelectorAll(".dt-change");
+}
+
+async function checkDrugTimelineProtectsNearInquiryEdits() {
+  for (const [action, name] of [["回答を記録", "answer"], ["回答を訂正", "reason"], ["記録を取り消す", "reason"]]) {
+    const data = dtMarked({inquiries_through: "2026-08-28"});
+    const inquiry = data.inquiries.find(row => row.inquiry_id === 21);
+    if (action === "回答を訂正") Object.assign(inquiry, {answered_at: "2026-09-01T09:30", answer: "合成の回答", answer_source: "合成医"});
+    const reply = {day: "2026-09-01", inquiries: [inquiry], inquiries_through: null};
+    let finish;
+    const editor = rxWorkspaceHarness({pharmacist: true});
+    const h = dtHarness([data, () => new Promise(resolve => {finish = resolve;}), () => Promise.resolve(reply)]);
+    try {
+      const [row] = await dtOpenChanges(h.box), list = row.querySelector(".dt-near-inquiries");
+      const read = button(row, "この回の前後14日の照会・提案を読む"), open = button(list, "疑義照会を開く");
+      const pending = read.onclick();
+      await read.onclick();
+      open.onclick();
+      button(list, action).onclick();
+      await settle();
+      const input = list.querySelector(`[name="${name}"]`);
+      input.value = "未保存の合成入力";
+      input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+      if (action === "回答を訂正") button(list, action).onclick(); // Fold without discarding the correction.
+      else input.focus();
+      finish({...reply, inquiries: []});
+      await pending;
+      assert.ok(list.querySelector("form") === input.closest("form"), action + " must survive an empty late reply");
+      assert.ok(sandbox.hasEditors(list));
+      if (action !== "回答を訂正") assert.equal(document.activeElement, input);
+      assert.match(content(row), /読み切れていません/);
+      assert.match(content(row), /保留/);
+      assert.ok(button(row, read.textContent) === read);
+      await read.onclick();
+      assert.equal(h.requests.length, 2, "no duplicate or new read over an unsaved edit");
+      assert.equal(editor.reviews.length + editor.posts.length, 0);
+      editor.review(() => false);
+      await open.onclick();
+      assert.equal(input.value, "未保存の合成入力");
+      assert.ok(sandbox.hasEditors(list));
+      editor.review(() => true);
+      await open.onclick();
+      assert.equal(editor.reviews.at(-1).accept, "入力を破棄して閉じる");
+      assert.ok(!sandbox.hasEditors(list));
+      read.focus();
+      await read.onclick();
+      assert.equal(h.requests.length, 3);
+      assert.match(content(row), /すべて読みました/);
+      assert.equal(document.activeElement, button(list, "疑義照会を開く"));
+    } finally {h.leave(); editor.restore();}
+  }
+}
+
+async function checkDrugTimelineReadsOnlyTheRequestedCandidates() {
+  const data = dtMarked({inquiries_through: "2026-08-28"});
+  // Another change on the very same day has the same inquiry among its candidates.
+  const rx = data.prescriptions.find(row => row.prescription_id === 12);
+  data.prescriptions.push({...rx, prescription_id: 10});
+  const line = data.rows.find(row => row.items.some(item => item.prescription_id === 12 && item.changes?.length));
+  line.items.push({...line.items.find(item => item.prescription_id === 12), prescription_id: 10, lane: line.lanes++});
+  const reply = {day: rx.issued_on, inquiries: data.inquiries, inquiries_through: null};
+  const editor = rxWorkspaceHarness(), h = dtHarness([data, new Error("合成の読取失敗"), () => Promise.resolve(reply)]);
+  try {
+    const [first, other] = await dtOpenChanges(h.box), list = first.querySelector(".dt-near-inquiries");
+    const read = "この回の前後14日の照会・提案を読む";
+    await button(first, read).onclick();
+    button(list, "疑義照会を開く").onclick();
+    button(list, "回答を記録").onclick();
+    await settle();
+    const input = list.querySelector("textarea");
+    input.value = "合成の下書き";
+    input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    await button(first, "もう一度読み込む").onclick();
+    assert.equal(h.requests.length, 2, "retry checks this list again before requesting");
+    assert.equal(document.activeElement, button(first, read));
+    const pending = button(other, read).onclick();
+    input.focus();
+    await pending;
+    assert.match(content(other), /すべて読みました/);
+    assert.equal(other.querySelector(".dt-near-inquiries").children.length, 2);
+    assert.ok(sandbox.hasEditors(list));
+    assert.equal(document.activeElement, input, "do not pull focus away from the other prescription");
+    assert.equal(h.requests.length, 3);
+  } finally {h.leave(); editor.restore();}
+}
+
+async function checkDrugTimelineExpiresNearReads() {
+  const data = dtMarked({inquiries_through: "2026-08-28"}), answers = [data];
+  const reply = {day: "2026-09-01", inquiries: data.inquiries, inquiries_through: null};
+  const h = dtHarness(answers), model = vm.runInContext("hc", sandbox);
+  const selectActor = actor => {
+    model.actor = actor;
+    for (const node of findAll(h.box, n => n.classList.contains("actor-restricted"))) node.refreshActor();
+  };
+  try {
+    const [row] = await dtOpenChanges(h.box), more = row.querySelector(".dt-near-more");
+    const read = button(more, "この回の前後14日の照会・提案を読む"), before = content(more);
+    for (const change of ["operator", "patient", "range", "period"]) {
+      for (const failed of [false, true]) {
+        answers.push(failed ? new Error("合成の遅着") : () => Promise.resolve(reply));
+        const pending = read.onclick();
+        if (change === "operator") {selectActor(2); selectActor(1);}
+        if (change === "patient") model.patient = 2;
+        if (change === "range") model.scope = "mine";
+        if (change === "period") {
+          answers.push(new Error("合成の期間取得失敗"));
+          await button(h.box, "前の期間").onclick();
+        }
+        await pending;
+        assert.equal(content(more), before, change + " invalidates both success and failure");
+        Object.assign(model, {patient: 1, scope: "all"});
+      }
+    }
+    for (const wrong of [{day: "2026-09-02"}, {inquiries: [{...data.inquiries[0], patient_id: 2}]}]) {
+      answers.push(() => Promise.resolve({...reply, ...wrong}));
+      await read.onclick();
+      assert.ok(button(more, "もう一度読み込む"));
+    }
+    selectActor(null);
+    answers.push(() => Promise.resolve(reply));
+    const pending = button(more, "もう一度読み込む").onclick();
+    selectActor(1);
+    button(h.box, "年表").onclick();
+    const date = h.box.querySelector(".dt-day").querySelector("input");
+    date.focus(); date.value = "2026-09-10"; date.onchange();
+    await pending;
+    assert.match(content(more), /すべて読みました/, "first choice of operator keeps the read");
+    assert.equal(h.requests.at(-1).params.day, reply.day);
+    assert.equal(document.activeElement, date);
+    assert.ok(button(h.box.querySelector(".dt-failure"), "もう一度読み込む"), "the failed period has its own retry");
+  } finally {h.leave();}
+}
+
+async function dtWithOperatorSelect(check) {
+  // Install the real selector on a separate set of page controls. Keep startup navigation and polls out of the test.
+  const editor = rxWorkspaceHarness(), {model, run} = editor, previous = {...model}, focus = document.activeElement;
+  const state = run("state"), {onSelect, onSearch} = state, ids = new Map();
+  const doc = Object.create(document);
+  doc.body = document.createElement("body");
+  doc.getElementById = id => {
+    if (!ids.has(id)) ids.set(id, document.createElement(id === "hc-actor" ? "select" : "div"));
+    return ids.get(id);
+  };
+  const noop = () => {};
+  const stubs = {document: doc, loadSections: noop, loadScopeBar: () => true, watchScreenLinks: noop,
+    installQuickCreate: noop, restoreScreenFromHash: noop, checkSnapshotGeneration: noop, startNotificationCenter: noop,
+    updateAccountMenu: noop, chatCheckEpoch: noop, fail: error => {throw error;}};
+  const saved = Object.fromEntries(Object.keys(stubs).map(name => [name, sandbox[name]]));
+  try {
+    Object.assign(sandbox, stubs);
+    Object.assign(editor.answers, {session: {homecare: true, resident: false, user: null},
+      "hc/meta": {...model.meta, write_level: "nonclinical_write"}, "hc/facilities": {items: []},
+      "hc/staff": {items: [1, 2].map(staff_id => ({...model.staff[0], staff_id}))},
+      "hc/visits": {items: [{patient_id: 1, visit_id: 11, visit_date: "2026-12-11"}]}});
+    await sandbox.initHomecare();
+    const actor = doc.getElementById("hc-actor");
+    assert.ok(!actor.disabled);
+    assert.deepEqual(actor.options.map(option => option.value), ["", "1", "2"]);
+    await check(editor, value => {actor.value = value; return actor.onchange();});
+  } finally {
+    document.activeElement = focus;
+    Object.assign(sandbox, saved);
+    Object.assign(state, {onSelect, onSearch});
+    for (const key of Object.keys(model)) if (!Object.hasOwn(previous, key)) delete model[key];
+    Object.assign(model, previous);
+    editor.restore();
+  }
+}
+
+async function checkDrugTimelineAndResidualsOnActorSwitch() {
+  await dtWithOperatorSelect(async (editor, select) => {
+    const {model} = editor;
+    for (const firstChoice of [false, true]) for (const failed of [false, true]) {
+      const data = dtMarked({inquiries_through: "2026-08-28"});
+      const reply = {day: "2026-09-01", inquiries: data.inquiries, inquiries_through: null};
+      let deliver;
+      const delayed = new Promise(resolve => {deliver = resolve;});
+      const afterSwitch = async result => {
+        await delayed;
+        if (failed) throw Error("合成の遅着");
+        return result;
+      };
+      const chart = dtHarness([data, () => afterSwitch(reply), () => Promise.resolve(reply)]);
+      try {
+        const page = Object.assign(document.createElement("div"), {reloadForActor: () => sandbox.showHcPatient(1, "edit")});
+        Object.assign(model, {page, mode: "patients"});
+        // The fake DOM's classList.add does not update the className used by querySelectorAll.
+        assert.ok(chart.box.classList.contains("actor-restricted"));
+        chart.box.className += " actor-restricted";
+        const residual = await sandbox.residualChecks(1, () => {}, () => true), visit = residual.querySelector("select");
+        const note = document.createElement("input");
+        page.append(chart.box, residual, note);
+        sandbox.document.body.append(page);
+        if (firstChoice) await select("");
+        const [row] = await dtOpenChanges(chart.box), more = row.querySelector(".dt-near-more"), before = content(more);
+        const read = button(more, "この回の前後14日の照会・提案を読む"), near = read.onclick();
+        editor.answers["hc/pharmacy/residuals"] = () => afterSwitch({check: {patient_id: 1, visit_id: 11, version: 7, state: "none"}});
+        const start = editor.reads.length;
+        visit.value = "11";
+        const pending = visit.onchange();
+        if (firstChoice) {await select("1"); assert.equal(visit.value, "11");}
+
+        const other = sandbox.el("div", null, "actor-restricted");
+        other.refreshActor = () => assert.fail("do not reload unrelated controls before the second decision");
+        const entry = sandbox.rxEntry(rxPreviousRecord(), () => {}, "draft");
+        page.append(other, entry);
+        entry.open = true;
+        entry.ontoggle();
+        sandbox.trackEditor(note, true, "合成の入力");
+        editor.review(() => false);
+        await select("2");
+        assert.equal(model.actor, 1);
+        assert.equal(visit.value, "11", "declining the switch keeps the read");
+        // A copy requested before the first prompt becomes a second unsaved draft while that prompt is open.
+        const copying = button(entry, "下書きを作る").onclick(), count = editor.reviews.length;
+        editor.review(async () => {
+          if (editor.reviews.length === count + 1) {
+            await copying;
+            assert.equal(visit.value, "11", "the first decision has not committed the switch yet");
+            return true;
+          }
+          assert.equal(model.actor, 2);
+          assert.equal(visit.value, "", "expire the read before the second decision");
+          return false;
+        });
+        await select("2");
+        assert.equal(editor.reviews.length, count + 2);
+        assert.ok(sandbox.hasEditors(entry));
+        if (!firstChoice) {
+          other.remove();
+          editor.review(() => true);
+          await button(entry, "内容").onclick();
+          await select("1");
+          visit.focus();
+        }
+        const active = document.activeElement;
+        assert.ok(page.contains(active));
+        deliver();
+        await Promise.all([near, pending]);
+        assert.equal(model.actor, firstChoice ? 2 : 1);
+        assert.equal(document.activeElement, active);
+        assert.match(content(residual), /訪問を選び直してください/);
+        assert.equal(residual.querySelector("form"), null);
+        assert.equal(content(more), before);
+        assert.equal(chart.requests.length, 2);
+        await read.onclick();
+        assert.match(content(more), /すべて読みました/);
+        assert.equal(chart.requests.length, 3);
+        assert.equal(editor.reads.slice(start).filter(([path]) => path === "hc/pharmacy/residuals").length, 1);
+        assert.equal(editor.posts.length, 0);
+      } finally {chart.leave();}
+    }
+  });
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -1202,4 +1460,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineListsAChangeSharedByTwoDrugsOnce", checkDrugTimelineListsAChangeSharedByTwoDrugsOnce)),
   whenPharmacy(collected("1425 checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges", checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges)),
   whenPharmacy(collected("1425 checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn", checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn)),
+  whenPharmacy(collected("1425 checkDrugTimelineProtectsNearInquiryEdits", checkDrugTimelineProtectsNearInquiryEdits)),
+  whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyTheRequestedCandidates", checkDrugTimelineReadsOnlyTheRequestedCandidates)),
+  whenPharmacy(collected("1425 checkDrugTimelineExpiresNearReads", checkDrugTimelineExpiresNearReads)),
+  whenPharmacy(collected("drug timeline and residuals on actor switch", checkDrugTimelineAndResidualsOnActorSwitch)),
 ];

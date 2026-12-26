@@ -196,6 +196,49 @@ def test_generation_store_keeps_two_generations_and_bounds_grouped_keys():
         generation_store._CACHE.clear()
 
 
+def test_bounded_store_skips_unneeded_comparisons_and_refreshes_order(monkeypatch):
+    comparisons = []
+
+    class Prefix(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            comparisons.append(other)
+            return super().__eq__(other)
+
+    a, b, c = (Prefix("identity"), 1), ("identity", 2), ("identity", 3)
+    bucket = {a: 1}
+    monkeypatch.setattr(generation_store, "_CACHE", {"g": bucket})
+    generation_store.set_bounded("g", b, 2, group="identity", limit=2)
+    generation_store.set_bounded("g", a, 3, group="identity", limit=1)
+    assert not comparisons
+    assert list(bucket.items()) == [(b, 2), (a, 3)]
+    generation_store.set_bounded("g", c, 4, group="identity", limit=2)
+    assert list(bucket.items()) == [(a, 3), (c, 4)]
+
+
+def test_fractional_limit_still_fails_before_inserting_a_key_over_capacity(monkeypatch):
+    bucket = {("identity", 1): 1}
+    monkeypatch.setattr(generation_store, "_CACHE", {"g": bucket})
+    with pytest.raises(TypeError):
+        generation_store.set_bounded("g", ("identity", 2), 2, group="identity", limit=1.5)
+    assert bucket == {("identity", 1): 1}
+
+
+def test_bounded_store_matches_identical_nan_only_in_plain_nonempty_tuples(monkeypatch):
+    class OtherTuple(tuple):
+        pass
+
+    group = float("nan")
+    unrelated = ["key", (), OtherTuple((group, 1)), (float("nan"), 2)]
+    bucket = dict.fromkeys([*unrelated, (group, 3)])
+    monkeypatch.setattr(generation_store, "_CACHE", {"g": bucket})
+    generation_store.set_bounded("g", (group, 4), 4, group=group, limit=0)
+    assert list(bucket) == [*unrelated, (group, 3), (group, 4)]
+    generation_store.set_bounded("g", (group, 5), 5, group=group, limit=1)
+    assert list(bucket) == [*unrelated, (group, 5)]
+
+
 @pytest.fixture
 def care_reads(monkeypatch):
     generation_store._CACHE.clear()

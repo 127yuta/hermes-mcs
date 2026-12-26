@@ -67,13 +67,27 @@ def test_restore_db_reports_copy_failure(rec, tmp_path, monkeypatch):
     _mk_db(live, 8)
     _mk_db(back, 7)
     monkeypatch.setattr(rec.mcs_recovery_core, "LEDGER", str(live))
-    _consent(rec, live, back)
-    def fail_copy(*args):
+    approved = _consent(rec, live, back)
+    _rollback_journal(rec, back)
+    before = live.read_bytes()
+    copies = []
+
+    def fail_copy(src, dst):
+        copies.append(src.name)
+        dst.write(src.read(1))  # Leave a partial staging copy to clean up.
         raise OSError("synthetic copy failure")
+
     monkeypatch.setattr(rec.shutil, "copyfileobj", fail_copy)
     err = rec.mcs_recovery_database._restore_db(str(back))
-    assert err and err.startswith("restore_failed:")
-    assert rec.mcs_recovery_database._db_version(str(live)) == 8    # live DB untouched
+    assert err == "restore_failed: synthetic copy failure"
+    assert copies == [str(back)]
+    assert rec.mcs_recovery_database._db_version(str(live)) == 8
+    assert live.read_bytes() == before
+    _journal_kept(rec)
+    assert not list(live.parent.glob(".restore.*"))
+    marker = json.loads((live.parent / "restore_pending.json").read_text())
+    assert marker["phase"] == "awaiting_consent"
+    assert marker["report_id"] == approved["report_id"]
 
 
 def test_restore_db_holds_without_consent(rec, tmp_path, monkeypatch):

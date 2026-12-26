@@ -811,10 +811,15 @@ async function checkRequestCreate() {
     project_id: 101, source_message_id: 5, title: "合成の依頼", reason: "合成の理由"};
   let calls = [], confirmAnswer, dialog = "";
   const previousReview = sandbox.reviewAction;
-  sandbox.reviewAction = async ({fields}) => {dialog = fields.map(([label, value]) => label + ": " + value).join("\n"); return true;};
+  sandbox.reviewAction = async ({title, fields}) => {
+    dialog = fields.map(([label, value]) => label + ": " + value).join("\n");
+    await Promise.resolve(); // A submit that omits await would reach confirm before approval.
+    calls.push(["review", title]);
+    return true;
+  };
   sandbox.fetch = async (route, options) => {
     calls.push([route, options?.body && JSON.parse(options.body)]);
-    if (route === "api/ops/request.preview") return reply({payload, payload_hash: "a".repeat(64)});
+    if (route === "api/ops/request.preview") return reply({payload: structuredClone(payload), payload_hash: "a".repeat(64)});
     if (route === "api/ops/request.confirm") return confirmAnswer();
     return reply({receipt: {outcome: "not_processed"}});
   };
@@ -844,33 +849,62 @@ async function checkRequestCreate() {
   assert.equal(dialog, "");
   sandbox.fetch = normalFetch;
   // The confirm answer is lost: the outcome is unknown, never "not sent", and only the same payload may go again.
-  for (const lost of lostAnswers().slice(1)) {
-    run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
-    const other = requestForm(); other.title.value = "合成の依頼"; other.reason.value = "合成の理由";
-    confirmAnswer = lost;
-    await other.send();
-    assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
-    const check = button(other.form, "処理結果を確認");
-    assert.equal(check.hidden, false);
-    const previousApi = sandbox.api, before = calls.length;
-    sandbox.api = async (kind, data) => {
-      assert.equal(kind, "ops/receipt");
-      assert.equal(data.command_id, payload.command_id);
-      assert.equal(data.payload_hash, "a".repeat(64));
-      return {receipt: {outcome: "applied"}};
-    };
-    await check.onclick();
+  const preview = {action: "create", project_id: 101, source_message_id: 5, title: "合成の依頼", reason: "合成の理由"};
+  const confirmation = {payload: structuredClone(payload), payload_hash: "a".repeat(64)};
+  const sendReviewed = async page => {
+    const start = calls.length;
+    await page.send();
+    assert.deepEqual(calls.slice(start), [
+      ["api/ops/request.preview", preview], ["review", "依頼の作成内容"], ["api/ops/request.confirm", confirmation]
+    ], "each fresh preview requires one review before confirmation");
+    assert.match(dialog, /MCS ID 101[\s\S]*起点の投稿: 5[\s\S]*担当: 未定[\s\S]*期限: 未設定[\s\S]*理由: 合成の理由/);
+    assert.match(dialog, /合成 花子/, "the confirmation names the patient");
+  };
+  const previousApi = sandbox.api, home = run("hc"), clock = run("Date"), now = clock.now;
+  const {scope, scopeResolved, enabled, navLoaded, navCounts} = home;
+  const lostReplies = lostAnswers().slice(1);
+  assert.equal(lostReplies.length, 2);
+  assert.equal(run("pendingBadges"), null);
+  try {
+    clock.now = () => Date.UTC(2026, 11, 17, 16);
+    for (const lost of lostReplies) {
+      Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, navLoaded: true, navCounts: {today: 0, visits: 0}});
+      run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+      const other = requestForm(); other.title.value = "合成の依頼"; other.reason.value = "合成の理由";
+      const reads = [];
+      sandbox.api = async (kind, data) => {
+        reads.push([kind, structuredClone(data)]);
+        if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
+        if (kind === "followups") return {counts: {task: 2}};
+        if (kind === "hc/days") return {days: [{planned: 3, done: 1}]};
+        throw new Error(`unexpected ${kind}`);
+      };
+      confirmAnswer = lost;
+      await sendReviewed(other);
+      const submitted = calls.length;
+      assert.deepEqual(reads, [], "an unknown result waits for the operator to check");
+      assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
+      const check = button(other.form, "処理結果を確認");
+      assert.equal(check.hidden, false);
+      await check.onclick();
+      await run("pendingBadges?.done");
+      assert.deepEqual(reads, [["ops/receipt", {command_id: confirmation.payload.command_id, payload_hash: confirmation.payload_hash}],
+        ["followups", {badge: "counts"}], ["hc/days", {from: "2026-12-18", view: "badge"}]]);
+      assert.deepEqual([home.navCounts.today, home.navCounts.visits], [2, 4]);
+      assert.match(other.outcome.textContent, /適用されました/);
+      assert.equal(check.hidden, true); assert.equal(other.submit.disabled, true);
+      assert.equal(calls.length, submitted, "reading a receipt never submits, reviews or confirms again");
+    }
+  } finally {
+    clock.now = now;
+    Object.assign(home, {scope, scopeResolved, enabled, navLoaded, navCounts});
     sandbox.api = previousApi;
-    assert.match(other.outcome.textContent, /適用されました/);
-    assert.equal(check.hidden, true); assert.equal(other.submit.disabled, true);
-    assert.equal(calls.length, before, "reading a receipt never submits or confirms again");
+    run('renderNavBadges("today"); renderNavBadges("visits")');
   }
   run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
   page = requestForm(); page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
   confirmAnswer = async () => {throw new TypeError("Failed to fetch");};
-  await page.send();
-  assert.match(dialog, /MCS ID 101[\s\S]*起点の投稿: 5[\s\S]*担当: 未定[\s\S]*期限: 未設定[\s\S]*理由: 合成の理由/);
-  assert.match(dialog, /合成 花子/, "the confirmation names the patient");
+  await sendReviewed(page);
   assert.doesNotMatch(page.outcome.textContent, /送信できませんでした/);
   assert.match(page.outcome.textContent, /結果不明/);
   assert.equal(page.title.disabled, true, "the unconfirmed request is not edited into another one");
@@ -952,6 +986,11 @@ async function checkRequestUpdateAndReceipt() {
   sandbox.reviewAction = previousReview;
 }
 async function checkRequestListFollowsPatient() {
+  const original = {api: sandbox.api, fetch: sandbox.fetch};
+  try {await exerciseRequestList();}
+  finally {Object.assign(sandbox, original);}
+}
+async function exerciseRequestList() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
   residentSession();
   run('state.project = 101');

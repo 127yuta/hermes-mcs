@@ -11,6 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+import pytest
+
 import notify_cards
 import notify_spool
 import run_check
@@ -212,3 +214,29 @@ def test_hold_free_first_send_still_posts_the_group(led, tmp_path, monkeypatch):
     groups = [kw for kind, kw in world.client.calls
               if kind == "update" and "file_ids" in kw]
     assert len(groups) == 1
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_resumed_group_needs_both_prior_and_new_uploads(led, tmp_path, monkeypatch, fail_second):
+    world = _world(led, tmp_path, monkeypatch)
+    spec = json.loads(_latest_render(led)["spec_json"])
+    world.worker.send_admitted = lambda: not world.client.upload_calls
+    asyncio.run(_granted_card(world.worker, led, world.root))
+    assert len(world.client.upload_calls) == 1
+
+    world.worker.send_admitted = None
+    if fail_second:
+        world.client.upload_fail_at.add(1)
+    asyncio.run(world.worker._resume_parts(spec))
+
+    attempts = [kw["filename"] for kind, kw in world.client.calls if kind == "files_upload_v2"]
+    assert attempts == [p["name"] for p in spec["parts"]["manifest"] if p["kind"] == "attachment_part"]
+    groups = [kw["file_ids"] for kind, kw in world.client.calls
+              if kind == "update" and "file_ids" in kw]
+    if fail_second:
+        assert not groups
+        group_id = envelopes.part_attempt_id(spec["delivery_id"], "file_group")
+        assert group_id not in journal.scan(world.dirs["state"])
+    else:
+        first, second = world.client._files
+        assert groups == [[first, second]]

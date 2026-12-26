@@ -568,7 +568,7 @@ def _auto_archive_alerts(live_db):
             continue
         pid, at, reason = event.get("project_id"), event.get("at"), event.get("reason")
         if not (type(pid) is int and pid > 0 and type(at) in (int, float) and at > 0
-                and (reason is None or reason in _AUTO_ARCHIVE_GUIDANCE)):
+                and (reason is None or (isinstance(reason, str) and reason in _AUTO_ARCHIVE_GUIDANCE))):
             continue
         guidance = _AUTO_ARCHIVE_GUIDANCE.get(reason, _AUTO_ARCHIVE_UNKNOWN)
         alerts.append({

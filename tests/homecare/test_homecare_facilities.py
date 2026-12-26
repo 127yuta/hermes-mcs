@@ -1,4 +1,5 @@
 """Facilities, units and dated residencies: the write path, the shared resident-on-day rule and the scope API."""
+import datetime
 import sqlite3
 
 import pytest
@@ -531,6 +532,73 @@ def test_each_visit_in_a_patient_list_shows_the_residency_of_its_own_day(db):
     items = homecare_api.read(db, "visits", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["items"]
     by_day = {row["visit_date"]: row["current_residency"] for row in items}
     assert by_day["2020-01-15"]["facility_name"] == "合成施設" and by_day["2020-02-15"] is None
+
+
+@pytest.mark.parametrize("route_name", ["visits", "pharmacy/visits-missing-marks"])
+def test_visit_history_reads_stays_once_per_page_and_keeps_transfer_days(db, route_name):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 転居")
+    other = _patient(db, actor, "合成 範囲外")
+    links.link(db, patient, 11, actor=actor, reason="合成")
+    links.link(db, other, 12, actor=actor, reason="合成")
+    first, unit = _place(db, actor)
+    second = facilities.create_facility(db, {"name": "合成第二施設"}, actor=actor)["facility_id"]
+    # Imported stays can tie on the start date. The older stay arrived last.
+    transfer = "2020-01-10"
+    days = [(datetime.date(2020, 1, 1) + datetime.timedelta(days=i)).isoformat() for i in range(49)]
+    days.extend([transfer, "2020-02-30"])  # A same-day visit and a malformed legacy day make 51 rows.
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,ended_on,room_label) "
+                       "VALUES(?,?,?,?,?,?)", [
+                           (patient, second, None, transfer, "2020-01-12", ""),
+                           (patient, first, unit, transfer, transfer, "102"),
+                           (patient, first, unit, "2020-01-01", transfer, "101"),
+                           (patient, second, None, "2020-01-14", None, "201"),
+                           (other, first, unit, "2020-01-01", None, "別室")])
+        db.executemany("INSERT INTO visits(patient_id,staff_id,visit_date,kind,status,created_at,updated_at) "
+                       "VALUES(?,?,?,'pharmacy.home_visit','done',1,1)", [(patient, actor, day) for day in days])
+
+    def read(**params):
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            page = homecare_api.read(db, route_name, {"patient": patient, **params}, registry=REGISTRY, allowed={11})
+        finally:
+            db.set_trace_callback(None)
+        assert sum("patient_residencies" in sql.lower() for sql in statements) == int(bool(page["items"]))
+        return page
+
+    page = read()
+    assert page["more"] and len(page["items"]) == 50
+    tail = read(offset=50)
+    assert not tail["more"] and len(tail["items"]) == 1
+    items = page["items"] + tail["items"]
+    assert [row["visit_date"] for row in items] == sorted(days, reverse=True)
+    stays = {row["visit_date"]: row["current_residency"] for row in items}
+    assert stays["2020-01-01"]["label"] == "合成施設 / 北棟 / 101"
+    assert stays[transfer]["label"] == "合成施設 / 北棟 / 102"
+    assert stays["2020-01-12"]["label"] == "合成第二施設"
+    assert stays["2020-01-13"] is None and stays["2020-02-30"] is None
+    assert stays["2020-01-14"]["label"] == "合成第二施設 / 201"
+    same_day = read(on=transfer)["items"]
+    assert [row for row in items if row["visit_date"] == transfer] == same_day
+    assert [row["current_residency"] for row in same_day] == [stays[transfer]] * 2
+    assert not read(offset=51)["items"]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        read(patient=other)
+
+
+def test_history_residencies_skip_invalid_ids_and_dates_without_reading(db):
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        days = [TODAY, "2026-06-16"]
+        for invalid in (None, True, 1.0, "1", 0, -1, 2**63):
+            assert facilities.residencies_by_date(db, invalid, days) == dict.fromkeys(days)
+        assert facilities.residencies_by_date(db, 1, [None, "2026-02-29"]) == {None: None, "2026-02-29": None}
+    finally:
+        db.set_trace_callback(None)
+    assert not statements
 
 
 def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):

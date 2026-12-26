@@ -313,8 +313,13 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
             entry["source_binding"] = source["_source_binding"]
         # A larger quote can contain different assertions, people or attributes.
         # Only identical source-bound meaning receives the discovery annotation.
-        matches = [i for i in items if entry["content_hash"] and entry["source"]
-                   and _assertion_key(i) == _assertion_key(entry)]
+        mid, digest, kind = entry["message_id"], entry["content_hash"], entry["source"]
+        entry_key = _assertion_key(entry) if items and digest and kind else None
+        # Earlier facts may have updated or appended rows. Both passes need
+        # all current candidates from the same source revision.
+        candidates = [item for item in items if entry_key is not None and item.get("message_id") == mid
+                      and item.get("content_hash") == digest and item.get("source") == kind]
+        matches = [item for item in candidates if _assertion_key(item) == entry_key]
         if (not matches and fact.get("project_id") == project_id and entry["source"] == "chat"
                 and entry["message_id"] and entry["content_hash"]):
             source_key = (entry["message_id"], entry["content_hash"])
@@ -326,12 +331,12 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
             quote = entry.get("quote")
             span = locate_quote_span(body, quote) if body and isinstance(quote, str) else None
             if span and body[span[0]:span[1]] == quote == entry.get("evidence"):
-                for item in items:
+                for item in candidates:
                     if item.get("evidence_span") is not None or item.get("reported_subject") is not None:
                         continue
                     candidate = {**item, "subject": "unspecified", "reported_subject": item.get("subject"),
                                  "evidence_span": list(span)}
-                    if _assertion_key(candidate) == _assertion_key(entry):
+                    if _assertion_key(candidate) == entry_key:
                         matches.append(item)
         for match in matches:
             match.update(extra)

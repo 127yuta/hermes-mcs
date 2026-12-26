@@ -104,17 +104,41 @@ function residualEntry(row, reload) {
   return node;
 }
 
-async function residualChecks(patient, reload) {
+async function residualChecks(patient, reload, current) {
+  const inRange = careRangeGuard();
+  const here = () => current() && inRange() && hc.patient === patient && scopeAllowsPatient(patient);
+  if (!here()) return el("p", "画面を読み直してください。");
   const choices = await rxPaperChoices(patient, true);
+  if (!here()) return el("p", "画面を読み直してください。");
   const select = rxPaperField(["visit_id", "確認する訪問", "select", choices], "");
-  const input = select.querySelector("select"), area = el("div", null, "", {"aria-live": "polite"});
+  const input = select.querySelector("select"), area = el("div", null, "actor-restricted", {"aria-live": "polite"});
+  const connected = () => input.isConnected && area.isConnected;
+  const reads = sectionRuntime({turn: 0}, "turn");
+  let pending = null;
+  area.refreshActor = area.refreshActorRead = () => {
+    if (!pending || !pending.read.current()) return;
+    // The first operator takes over the read. A later switch invalidates it even if the operator switches back.
+    if (sameReader(pending.actor)) {pending.actor = hc.actor; return true;}
+    reads.cancel();
+    pending = null;
+    input.value = "";
+    area.replaceChildren(el("p", "操作者が変わりました。訪問を選び直してください。"));
+  };
   input.onchange = async () => {
+    if (!connected()) return;
     const visit = Number(input.value);
+    // Clearing the selection also supersedes a pending read of the same visit.
+    const read = reads.begin(() => connected() && here() && visit === Number(input.value));
     area.replaceChildren();
-    if (!visit) return;
+    pending = null;
+    if (!visit || !read.current()) return;
+    pending = {read, actor: hc.actor};
+    const currentRead = () => pending?.read === read && area.refreshActor();
     try {
-      const {check} = await api("hc/pharmacy/residuals", {patient, visit});
-      if (visit !== Number(input.value)) return;
+      const {check} = await api("hc/pharmacy/residuals", {patient, visit}, {signal: read.signal});
+      if (!currentRead()) return;
+      if (check?.patient_id !== patient || check.visit_id !== visit ||
+          !Number.isSafeInteger(check.version) || check.version < 0) throw new Error();
       area.append(el("p", RESIDUAL_STATES[check.state]));
       if (check.conflict) area.append(el("p", "残薬の確認結果が一致しません。薬歴と数量を確認してください。", "hc-caution"));
       if (check.state !== "present" || check.conflict) area.append(rxPaperForm("確認結果を保存", "residual.check",
@@ -122,7 +146,9 @@ async function residualChecks(patient, reload) {
         values => ({expected_version: check.version, values: {...values, patient_id: patient, visit_id: visit}}),
         [rxPatient(patient), ["訪問", choices[visit]]]));
     } catch {
-      if (visit === Number(input.value)) area.replaceChildren(el("p", "確認結果を読み込めませんでした。"));
+      if (currentRead()) area.replaceChildren(el("p", "確認結果を読み込めませんでした。"));
+    } finally {
+      if (pending?.read === read) pending = null;
     }
   };
   return el("div", null, "", select, area);
@@ -130,7 +156,7 @@ async function residualChecks(patient, reload) {
 
 function pharmacyResiduals(patient, current) {
   return rxPaperList("残薬", "residuals", patient, current, residualEntry, reload => el("div", null, "",
-    rxPaperAction("訪問ごとの確認", () => residualChecks(patient, reload)),
+    rxPaperAction("訪問ごとの確認", () => residualChecks(patient, reload, current)),
     rxPaperAction("薬ごとの残薬を記録", () => residualForm(patient, reload))));
 }
 

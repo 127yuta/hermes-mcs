@@ -223,3 +223,40 @@ def test_unrelated_updates_of_old_rows_are_not_rejected(ledger):
     assert ledger.db.execute(
         "SELECT shadow_count FROM ledger_relation_guards WHERE relation='artifacts'"
     ).fetchone()[0] == 0
+
+
+def test_relation_marker_tracks_backfill_and_rollback(tmp_path):
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as store:
+        db = store.db
+        assert ledger_relation_guards._relation_marker(db) == "0:None:0"
+        with db:
+            db.execute("INSERT INTO messages(message_id) VALUES(500)")
+        assert ledger_relation_guards._relation_marker(db) == "0:500:1"
+        db.execute("INSERT INTO messages(message_id) VALUES(100)")
+        assert ledger_relation_guards._relation_marker(db) == "0:500:2"
+        db.rollback()
+        assert ledger_relation_guards._relation_marker(db) == "0:500:1"
+
+
+def test_relation_marker_avoids_per_message_aggregation(ledger):
+    db = ledger.db
+    with db:
+        db.executemany("INSERT INTO messages(message_id) VALUES(?)",
+                       ((i,) for i in range(3, 2001)))
+    # Compare SQLite work on the same data, independent of wall time and plan text.
+    statements = []
+    steps = []
+    db.set_progress_handler(lambda: steps.append(1) or 0, 1)
+    try:
+        db.execute("SELECT MAX(message_id), COUNT(*) FROM messages").fetchone()
+        combined_steps = len(steps)
+        steps.clear()
+        db.set_trace_callback(statements.append)
+        marker = ledger_relation_guards._relation_marker(db)
+    finally:
+        db.set_progress_handler(None, 0)
+        db.set_trace_callback(None)
+    assert marker == "0:2000:2000"
+    # MAX and COUNT must share one read snapshot even outside a transaction.
+    assert sum("messages" in sql.lower() for sql in statements) == 1
+    assert 0 < len(steps) < combined_steps // 2

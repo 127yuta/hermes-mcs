@@ -55,6 +55,7 @@ async function check(local, remote, choice, expected) {
   assert.equal(reflected.name, "入力側");
   assert.equal(reflected.note, "保存側");
 }
+process.exitCode = 1;
 (async () => {
   const local = ["合成乙", "妹", "000"], remote = ["合成甲", "兄", "111"];
   await check(local, remote, "draft", local);
@@ -63,4 +64,4 @@ async function check(local, remote, choice, expected) {
   await check(original, remote, null, remote);
   await check(local, local, null, local);
   await check(["", "", ""], remote, "draft", ["", "", ""]);
-})().catch(error => {console.error(error); process.exitCode = 1;});
+})().then(() => {process.exitCode = 0;}, error => {console.error(error);});

@@ -4870,6 +4870,7 @@
     "rxDefaultPlan",
     "rxDefaultText",
     "rxDefaultsSection",
+    "rxPrepChangeNotes",
     "rxPrepWarning"
    ],
    "needs": {
@@ -5249,7 +5250,8 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "sectionRuntime"
     ],
     "app.js": [
      "api"
@@ -5261,8 +5263,11 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careRangeGuard",
      "hc",
      "hcPost",
+     "sameReader",
+     "scopeAllowsPatient",
      "visitWhen"
     ],
     "pharmacy_parts.js": [
@@ -5556,6 +5561,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careRangeGuard",
      "dayLabel",
      "dayOf",
      "hc",
@@ -5563,6 +5569,8 @@
      "longDay",
      "monthDates",
      "patientWriteGuard",
+     "sameReader",
+     "scopeAllowsPatient",
      "setScreen",
      "shiftDay",
      "showPrintPreview",
@@ -6319,6 +6327,7 @@
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
+     "dayOf",
      "focusOperator",
      "hc",
      "hcPost",
@@ -6329,6 +6338,7 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "setScreen",
+     "shiftDay",
      "showHcPatient",
      "showNotice",
      "showPrintPreview",
@@ -6369,7 +6379,7 @@
      "pharmacyEvidence"
     ],
     "pharmacy_defaults.js": [
-     "rxPrepWarning"
+     "rxPrepChangeNotes"
     ],
     "pharmacy_editor.js": [
      "rxPatient",

@@ -129,11 +129,11 @@ def _records(path: Path) -> Records:
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' AND name NOT GLOB 'messages_fts_*' "
             "AND name != 'snapshot_meta' AND name != 'ledger_relation_recount' ORDER BY name")]
-        return {
-            table: (
-                tuple(r[1] for r in db.execute(f"PRAGMA table_info({table})")),
-                db.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall(),
-            ) for table in tables}
+        records: Records = {}
+        for table in tables:
+            cur = db.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
+            records[table] = (tuple(col[0] for col in cur.description), cur.fetchall())
+        return records
 
 
 def _preserved(path: Path, expected: Records) -> None:

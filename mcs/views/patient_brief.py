@@ -65,14 +65,14 @@ def _check_section(key, role, page):
 
 
 def open_signals(db, project_id, *, limit=50) -> dict:
-    """Unresolved review candidates with their cited post; candidates, never findings."""
+    """Return unresolved review candidates with their cited post IDs, without inferring findings."""
     import mcs_signals
-    from notify_render import signal_evidence, signal_label
+    from notify_signal_text import signal_evidence_id, signal_label
 
     found = mcs_signals.current_open(db, project_id=project_id, limit=limit)
     items = []
     for signal in found["items"]:
-        message_id, _message = signal_evidence(db, signal)
+        message_id = signal_evidence_id(signal)
         at = signal.get("detected_at")
         items.append({"group": signal_label(signal)[1:-1], "text": signal.get("note") or "",
                       "quotes": None, "message_id": message_id,

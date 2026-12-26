@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "直近の投稿を優先して抽出するときの集計を効率化",
+  "summary": "このMacで直近の投稿を優先して抽出するとき、最初に患者ごとの投稿時刻を集計する範囲を直近30日分に絞ります。古い投稿や日時が不明な投稿も引き続き対象となり、抽出順は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["直近30日の開始時刻を含めて集計し、保管中かどうかを患者ごとに判定します。"],
+  "refs": ["mcs/extract/llm/extract_llm_selection.py"],
+  "meaning_contract": "unchanged"
+}

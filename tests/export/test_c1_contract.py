@@ -20,7 +20,7 @@ import c1_receiver
 import ext_contract as ext
 from test_c1_delivery import authorization  # noqa: F401  (pytest fixture)
 from test_c1_envelopes import _build, _records
-from test_ext_contract import NOW, _auth
+from test_ext_contract import NOW, _auth, _records as _legacy_records
 
 
 # Expected strings are fixed independently of the serializer under test.
@@ -322,19 +322,28 @@ def test_receipt_contract_has_one_definition_and_receiver_does_not_import_ext():
     assert "ext_contract" not in imported
 
 
-def test_withdraw_cli_choices_and_max_bytes_default_follow_c1_envelopes(tmp_path, capsys):
+def test_withdraw_cli_choices_follow_c1_envelopes(tmp_path, capsys):
     with pytest.raises(SystemExit):
         ext.main(["withdraw", "--state", str(tmp_path), "--sink", str(tmp_path),
                   "--envelope-id", "0" * 24, "--reason", "not_a_reason"])
     err = capsys.readouterr().err
     assert all(r in err for r in envs.WITHDRAW_REASONS)
-    # the default --max-bytes is not an explicit /2 option on a /1 deliver
+
+
+def test_legacy_deliver_accepts_default_max_bytes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(export_delivery.time, "time", lambda: NOW)
     records = tmp_path / "r.jsonl"
+    args = ["deliver", "--dry-run", "--auth", str(_auth(tmp_path)), "--state", str(tmp_path / "s"),
+            "--sink", str(tmp_path / "k"), "--records", str(records)]
     records.write_text("")
-    code = ext.main(["deliver", "--auth", str(_auth(tmp_path)), "--state", str(tmp_path / "s"),
-                     "--sink", str(tmp_path / "k"), "--records", str(records)])
-    assert json.loads(capsys.readouterr().out).get("reason") != "c1_option_required"
-    assert code == 1
+    assert ext.main(args) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "snapshot_time_invalid"
+
+    records.write_text("\n".join(json.dumps(row) for row in _legacy_records()))
+    assert ext.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "dry_run"
+    assert ext.main([*args, "--max-bytes", "4096"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "c1_option_required"
 
 
 @pytest.mark.parametrize("length,ok", [(envs.AUTH_ID_MAX, True), (envs.AUTH_ID_MAX + 1, False)])

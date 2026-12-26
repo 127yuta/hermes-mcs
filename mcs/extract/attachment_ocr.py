@@ -897,7 +897,7 @@ def _load_cursor(db, path):
         saved = None
     saved = saved if isinstance(saved, dict) else {}
     keys = ("after", "offset", "turn")
-    if any(type(saved.get(key)) is not int or saved[key] < 0 for key in keys):
+    if any(type(saved.get(key)) is not int or not 0 <= saved[key] < 2**63 for key in keys):
         cursor = dict.fromkeys(keys, 0)
     else:
         cursor = {key: saved[key] for key in keys}

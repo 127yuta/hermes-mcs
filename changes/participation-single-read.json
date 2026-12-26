@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "患者一覧でMCSの連携状況を集計するときの読み取りを削減",
+  "summary": "患者一覧を開いたとき、利用中の患者にMCS未連携の人がいなければ、この集計では訪問予定を読みません。表示する患者、並び順、閲覧範囲は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "台帳の連携先と保留の情報を1回の集計内で再利用します。MCSの公開コピーとの照合結果は次の集計に持ち越しません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_participation.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_links.py"
+  ]
+}

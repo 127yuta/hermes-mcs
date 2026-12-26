@@ -23,9 +23,10 @@ from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_se
 from mcs_util import search_fold
 from message_metadata import flags, mentions_own_station
 from notify_preview import extraction_failures
-from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
+from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN,
                            project_identity, summary_empty_reason)
 from notify_render_ocr import original_post_text
+from notify_signal_text import _patient_heading_and_group
 import patient_channels
 import patient_channel_view
 import search_text_index
@@ -460,7 +461,7 @@ def _snapshot_table_exists(view, name):
 
 
 def _identity(view, pid):
-    """(heading, identity) of one room, read once per snapshot generation."""
+    """Room heading and group fields cached by snapshot generation."""
     gen = _generation_id(view)
     key = ("identity", pid)
     cached = generation_store.get(gen, key, _MISSING)
@@ -469,11 +470,10 @@ def _identity(view, pid):
     row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
                            (pid,)).fetchone()
            if _snapshot_table_exists(view, "patient_list_identity") else None)
-    if row is not None:
-        value = (row[0], {"group": bool(row[1]), "group_name": row[2]})
-    else:
-        value = (patient_heading(view.db, pid),
-                 project_identity(view.db, pid) or {"group": False, "group_name": ""})
+    if row is None:
+        row = _patient_heading_and_group(view.db, pid)
+    heading, is_group, group_name = row
+    value = (heading, {"group": bool(is_group), "group_name": group_name})
     return generation_store.set_bounded(gen, key, value, group="identity", limit=_MAX_IDENTITY_ENTRIES)
 
 

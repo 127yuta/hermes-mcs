@@ -139,4 +139,5 @@ async function check() {
     assert.equal(ended, times, state);
   }
 }
-check().catch(error => { console.error(error); process.exitCode = 1; });
+process.exitCode = 1;
+check().then(() => { process.exitCode = 0; }, error => { console.error(error); });
