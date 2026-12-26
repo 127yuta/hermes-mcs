@@ -517,6 +517,7 @@ async function checkDocumentAdaptations() {
 // ---------- The facility's one sheet (facility_sheet.js, #1184) ----------
 async function checkFacilitySheet() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
+  const focused = document.activeElement;
   const item = values => ({label: "合成の変更点", value: "合成錠A 1錠 → 2錠", started_on: "2026-12-15", caution: "", basis: [], ...values});
   const row = (patient_id, display_name, modules) => ({patient_id, display_name, unit_id: 5, room_label: "201", round_order: 1, modules});
   const page = {day: "2026-12-20", facility: {facility_id: 2, name: "見本ホーム"}, unit_id: null, outside: 1,
@@ -554,13 +555,27 @@ async function checkFacilitySheet() {
     unit.onchange(); await settle();
     assert.match(content(box), /申し送り項目を読み込めませんでした。/);
     assert.doesNotMatch(content(box), /入居者 \d+人/);
+    // The retry's button goes with the failure; the focus stays where the residents are now listed.
+    const list = box.querySelector(".read-problem").parentNode;
+    sandbox.api = async () => {document.activeElement = document.body; return page;};
+    await button(list, "もう一度読み込む").onclick();
+    assert.match(content(list), /入居者 2人/);
+    assert.equal(document.activeElement, list);
+    // Back from a chart after the unit shown before has ended.
+    sandbox.api = async (path, query) => {asked.push([path, {...query}]); return page;};
+    sandbox.sheetLeft = {day: "2026-12-20", unit: "9"};
+    const back = run("facilitySheet(sheetFacility, () => {}, sheetLeft)");
+    await settle();
+    assert.deepEqual(asked.pop(), ["hc/facility-sheet", {facility: 2, day: "2026-12-20"}]);
+    assert.notEqual(back.querySelector('[name="unit"]').value, "9", "the choice never goes blank");
     const before = asked.length;
     day.value = ""; day.onchange(); await settle();
     assert.equal(asked.length, before, "no day, no read");
   } finally {
     sandbox.api = savedApi;
     Object.assign(home, savedHome);
-    delete sandbox.sheetFacility; delete sandbox.sheetOpened;
+    delete sandbox.sheetFacility; delete sandbox.sheetOpened; delete sandbox.sheetLeft;
+    document.activeElement = focused;
   }
 }
 

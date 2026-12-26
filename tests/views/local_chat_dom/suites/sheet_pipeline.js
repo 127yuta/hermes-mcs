@@ -1,7 +1,7 @@
 "use strict";
 // Patient sheet, status and activity counts.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, nodes, document, sandbox, content, button, tick, settle, reply} = require("../runtime");
+const {Element, nodes, document, sandbox, content, button, tick, settle, reply, lostAnswers} = require("../runtime");
 const {collected} = require("../registry");
 
 async function checkMonthlyErrandCount() {
@@ -29,6 +29,7 @@ async function checkMonthlyErrandCount() {
 // The sheet names only what a person has to look at, and never asks when no module declares a keeping period.
 async function checkRecordRetention() {
   const hc = vm.runInContext("hc", sandbox), before = {patient: hc.patient, patientApi: sandbox.patientApi};
+  const focused = document.activeElement, host = document.createElement("div");
   const row = {kind: "nursing.record", label: "合成の記録", years: 2, completed_on: "2024-12-20", until: "2026-12-20", past: true};
   const asked = [];
   const show = async answer => {
@@ -52,12 +53,33 @@ async function checkRecordRetention() {
     const failed = await show(() => {throw Error("合成の失敗");});
     assert.equal(failed.hidden, false, "a failed read is not shown as nothing past its period");
     assert.match(content(failed), /記録の保存期間を読み込めませんでした/);
+    // The pressed button goes with the old answer, and a browser then puts the focus on the page.
+    document.body.append(host);
+    const retry = async (answer, moved = document.body) => {
+      const box = await show(() => {throw Error("合成の失敗");});
+      host.replaceChildren(sandbox.card("合成の隣"), box);
+      sandbox.patientApi = async () => {document.activeElement = moved; return answer();};
+      await box.querySelector(".read-problem").querySelector("button").onclick();
+      return box;
+    };
+    const listed = await retry(() => ({items: [row]}));
+    assert.equal(listed.querySelector(".read-problem"), null);
+    assert.ok(document.activeElement !== listed && listed.contains(document.activeElement), "the focus stays on this card");
+    const again = await retry(() => {throw Error("合成の失敗");});
+    assert.equal(document.activeElement, again.querySelector(".read-problem").querySelector("button"), "a second failure can be retried at once");
+    assert.equal((await retry(() => ({items: []}))).hidden, true);
+    assert.equal(document.activeElement.textContent, "合成の隣", "a hidden card hands the focus to its neighbour");
+    const field = document.createElement("input");
+    await retry(() => ({items: [row]}), field);
+    assert.equal(document.activeElement, field, "a reader who moved on is left alone");
     sandbox.patientApi = async () => ({items: [row]});
     const late = sandbox.recordRetentionCard(3, () => true);
     hc.patient = 4;
     await settle();
     assert.equal(late.hidden, true, "an answer for the previous patient is dropped");
   } finally {
+    host.remove();
+    document.activeElement = focused;
     hc.patient = before.patient;
     sandbox.patientApi = before.patientApi;
   }
@@ -369,6 +391,12 @@ async function checkLookupsKeepCounts() {
           /読み込めませんでした/.test(error.message), op);
       }
       await assert.rejects(run("hcPost")("visit.update", {}), error => error.code === code && saving.test(error.message));
+      if (code === "synthetic_refusal") await assert.rejects(run("hcPost")("output", {}), /出力できませんでした/);
+    }
+    for (const lost of lostAnswers()) {
+      sandbox.fetch = lost;
+      await assert.rejects(run("hcPost")("output", {}), error => error.code === "outcome_unknown" &&
+        /出力を確認できませんでした/.test(error.message) && !/保存/.test(error.message));
     }
   } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
 }

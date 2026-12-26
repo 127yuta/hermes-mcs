@@ -295,11 +295,7 @@ function recordRetentionCard(patientId, current) {
     } catch (error) {
       if (!active()) return;
       if (patientScopeDenied(error)) return invalidatePatient();
-      body.replaceChildren(readProblem("記録の保存期間を読み込めませんでした。", null, async () => {
-        await read();
-        // The pressed button went with the old answer; keep the keyboard on this card.
-        if (active() && document.activeElement === document.body) (body.querySelector("button") || box.querySelector("button")).focus({preventScroll: true});
-      }));
+      body.replaceChildren(readProblem("記録の保存期間を読み込めませんでした。", null, read));
       box.hidden = false;
       return;
     }

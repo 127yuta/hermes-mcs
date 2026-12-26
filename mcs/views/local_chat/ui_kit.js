@@ -717,6 +717,29 @@ function bindReadButton(button, read, current = null) {
     }
   };
 }
+// A successful retry removes the pressed button, and the browser then drops the focus on the page. The returned function
+// puts it on the nearest visible part of the same screen. A reader who has moved the focus meanwhile is left alone.
+function holdReadPlace(notice) {
+  const parent = notice.parentNode, places = [];
+  for (let node = parent; node && node !== document.body && node.id !== "panel-view"; node = node.parentNode) places.push(node);
+  const shown = node => !node.hidden && node.offsetHeight !== 0;
+  return () => {
+    if (document.activeElement !== document.body || parent?.isConnected && [...parent.children].includes(notice)) return;
+    let target = null;
+    for (const place of places.filter(node => node.isConnected)) {
+      if (shown(place)) {target ||= place; continue;}
+      // An emptied or hidden part hands over to what stands before it, by its heading.
+      let near = place.previousElementSibling;
+      while (near && !shown(near)) near = near.previousElementSibling;
+      target = near && (near.querySelector("h2, h3, h4") || near);
+    }
+    if (!target) return;
+    // Failed again: the new button is where the reader was.
+    const again = target === parent && target.querySelector(".read-problem")?.querySelector("button");
+    if (!again && target.getAttribute("tabindex") == null) target.tabIndex = -1;
+    (again || target).focus({preventScroll: true});
+  };
+}
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
 function readProblem(label, error, retry) {
   const notice = el("div", null, "read-problem"), message = el("div");
@@ -727,7 +750,11 @@ function readProblem(label, error, retry) {
   notice.append(message);
   if (retry) {
     const button = el("button", "もう一度読み込む", "text-button");
-    bindReadButton(button, () => retry());
+    bindReadButton(button, async () => {
+      const resume = holdReadPlace(notice);
+      await retry();
+      resume();
+    });
     notice.append(button);
   }
   return notice;
