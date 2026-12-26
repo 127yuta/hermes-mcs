@@ -29,6 +29,7 @@ import homecare_route_suggestions
 import homecare_visit_map
 import homecare_team as team
 import homecare_followups
+import homecare_absence_suggestions as absence_suggestions
 import homecare_absences
 import homecare_facilities
 import homecare_rounds
@@ -274,18 +275,12 @@ def _read_suggestions(db, params, ctx):
                                 kind=params.get("kind") or None, limit=101)
     current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
     for item in items:
-        if item["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
-            item["source_current"] = _current_visit_source(item["patient_id"], item["evidence"], current)
+        if item["kind"] in suggestions.KINDS:
+            item["source_current"] = suggestions.source_current(item["kind"], item["patient_id"], item["evidence"], current)
     return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
             "retention_days": suggestions.RETENTION_DAYS,
+            "kinds": {kind: declared.label for kind, declared in suggestions.KINDS.items()},
             "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
-
-
-def _current_visit_source(patient_id, evidence, current):
-    return (isinstance(evidence, dict) and patient_id in current
-            and type(evidence.get("project_id")) is int and evidence["project_id"] in current[patient_id]
-            and type(evidence.get("visit_id")) is int and evidence["visit_id"] > 0
-            and type(evidence.get("post_id")) is int and evidence["post_id"] > 0)
 
 
 def _require_patients_in_scope(db, ids, allowed):
@@ -1533,7 +1528,8 @@ def _round_answer(db, registry, record):
 
 @_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None, professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
+          actor_context=None, room_posts=None, professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None,
+          care_events=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -1548,7 +1544,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                         map_downloads=map_downloads, inference_runs=inference_runs,
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts, sheet_reader=sheet_reader,
-                                        professional_posts=professional_posts)
+                                        professional_posts=professional_posts, care_events=care_events)
 
         scoped = allowed is not None and op not in _LINK_WRITES
 
@@ -1769,11 +1765,19 @@ def _write_visit_suggestions_generate(db, body, op, ctx):
     upto = body.get("upto_day") or visits.site_today()
     if not records.calendar_date(upto):
         raise records.InvalidFields(["upto_day"])
+
+    def in_scope():
+        return links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
+                                   homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor))
+
+    observed = absence_suggestions.observe(db, ctx.care_events, upto_day=upto, post_days=body.get("post_days"),
+                                           patient_ids=in_scope(), allowed=ctx.allowed)
     with transaction(db):
-        patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
-                                       homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor))
-        return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts,
-                                         actor=actor, patient_ids=patients, allowed=ctx.allowed)
+        patients = in_scope()
+        result = post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts,
+                                           actor=actor, patient_ids=patients, allowed=ctx.allowed)
+        return {**result, "absences": absence_suggestions.generate(
+            db, observed, upto_day=upto, actor=actor, patient_ids=patients, allowed=ctx.allowed)}
 
 
 def _check_suggestion_patient(db, body, actor, row, allowed):
@@ -1818,21 +1822,8 @@ def _write_suggestion_accept(db, body, op, ctx):
     target_body["actor"] = actor
     with transaction(db):
         _check_suggestion_patient(db, body, actor, row, ctx.allowed)
-        if target_op == "visit.update" and row["patient_id"] is not None:
-            visit = visits.visit(db, _id(target_body.get("id")))
-            if visit["patient_id"] != row["patient_id"]:
-                raise homecare_store.Conflict("version_conflict")
-        if target_op == "visit.create" and row["patient_id"] is not None:
-            values = target_body.get("values")
-            if not isinstance(values, dict) or values.get("patient_id") != row["patient_id"]:
-                raise records.InvalidFields(["patient_id"])
-        if row["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
-            current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
-            evidence = json.loads(row["evidence_json"])
-            if (not _current_visit_source(row["patient_id"], evidence, current) or target_op != "visit.update"
-                    or evidence.get("visit_id") != target_body.get("id")
-                    or target_body.get("expected_version") != payload["body"].get("expected_version")):
-                raise homecare_store.Conflict("version_conflict")
+        suggestions.check_adoption(db, row, payload, target_op, target_body, allowed=ctx.allowed,
+                                   care_events=ctx.care_events)
         result = write(db, target_op, target_body, registry=ctx.registry, allowed=ctx.allowed,
                        mcs_patients=ctx.mcs_patients, route_settings=ctx.route_settings,
                        followup_items=ctx.followup_items, actor_context=ctx.actor_context)
