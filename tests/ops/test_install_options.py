@@ -488,18 +488,36 @@ def test_fresh_bootstrap_preserves_pending_on_interrupted_publication(tmp_path, 
 
 def test_fresh_bootstrap_rejects_transient_data_entry(tmp_path, monkeypatch):
     import os
+    import external_transfer
     root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
+    mtimes = []
     def concurrent_trace():
         marker = data / 'ledger.db'
+        before = data.stat().st_mtime_ns
         marker.write_text('synthetic')
         marker.unlink()
+        mtimes.append((before, data.stat().st_mtime_ns))
         return True
     monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
     monkeypatch.setattr(install_options, '_fresh_workers_absent', concurrent_trace)
     try:
-        with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
+        config_before = config.read_bytes()
+        fresh = data / install_options._FRESH_MARKER
+        fresh_before = fresh.read_bytes()
+        # Fixture creation and the transient entry can share one filesystem clock tick.
+        os.utime(data, ns=(data.stat().st_atime_ns, 0))
+        with pytest.raises(ValueError, match='fresh_bootstrap_unverified') as rejected:
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
+        assert len(mtimes) == 1
+        before, after = mtimes[0]
+        assert before != after
+        cause = rejected.value.__cause__
+        assert isinstance(cause, ValueError) and cause.args == ('fresh_data_changed',)
+        assert config.read_bytes() == config_before
+        assert fresh.read_bytes() == fresh_before
         assert set(path.name for path in data.iterdir()) == {'update.lock', install_options._FRESH_MARKER}
+        assert not (root / external_transfer.FILE_NAME).exists()
+        assert not (root / external_transfer.WITNESS_NAME).exists()
     finally:
         os.close(fd)
 
