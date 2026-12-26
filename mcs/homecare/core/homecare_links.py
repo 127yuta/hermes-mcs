@@ -97,14 +97,24 @@ def separate_projects(db, *, unavailable=None, projects=()):
     return _separate(decisions, channels, holds(db) if unavailable is None else unavailable)
 
 
+def standalone_rooms(db):
+    """Rooms staff linked on their own, outside any registered channel.
+
+    Unlike ``separate_projects``, neither a hold nor a sibling not imported yet counts: no one decided those."""
+    return _standalone(*_channel_decisions(db))
+
+
+def _standalone(decisions, channels):
+    return {row["project_id"] for row in decisions if channels is None or row["project_id"] not in channels}
+
+
 def _separate(decisions, channels, unavailable):
     if channels is None:
-        return {row["project_id"] for row in decisions}
-    separate = set(unavailable)
+        return _standalone(decisions, channels)
+    separate = set(unavailable) | _standalone(decisions, channels)
     for project, ids in channels.items():
         if len(ids) == 1 or not separate.isdisjoint(ids):
             separate.add(project)
-    separate.update(row["project_id"] for row in decisions if row["project_id"] not in channels)
     return separate
 
 

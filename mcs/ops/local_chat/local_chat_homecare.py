@@ -344,15 +344,16 @@ def quiet_rooms(db, view, allowed, *, days, today=None):
     """Personal rooms whose last post is more than ``days`` old, with no planned visit and not yet digest-only.
 
     Both rooms of one patient's channel must be quiet. A room that is not fully fetched, that has a post without a
-    date, or whose sibling is outside the launch scope proves nothing: it is counted apart and never listed. The age
-    is measured from this snapshot."""
+    date, or whose sibling is outside the launch scope proves nothing: it is counted apart and never listed. Rooms that
+    staff linked on their own are no one's sibling. The age is measured from this snapshot."""
     rooms = {row["project_id"]: row for row in patient_channels.rooms(view.db, allowed)
              if patient_channels.eligible(row)}
     pairs = homecare_links.snapshot_pairs(db, list(rooms.values()), allowed=allowed)[2]
     # Only that a chart has a room out of sight is used here. Its number and name are never answered.
+    alone = homecare_links.standalone_rooms(db)
     hidden = set() if allowed is None else set(patient_channels.chart_index(
         row for row in patient_channels.rooms(view.db, None)
-        if row["project_id"] not in allowed and patient_channels.eligible(row)))
+        if row["project_id"] not in allowed and row["project_id"] not in alone and patient_channels.eligible(row)))
     source = ("SELECT project_id,latest_at FROM patient_message_stats" if table_exists(view.db, "patient_message_stats")
               else "SELECT project_id,max(posted_at_ts) FROM messages GROUP BY project_id")
     latest = dict(view.db.execute(source).fetchall())
@@ -381,7 +382,7 @@ def quiet_rooms(db, view, allowed, *, days, today=None):
     for ids, change, patients in found:
         if not planned.keys().isdisjoint(patients):
             continue
-        if any(rooms[pid].get("karte_id") in hidden for pid in ids):
+        if any(pid not in alone and rooms[pid].get("karte_id") in hidden for pid in ids):
             result["unpaired"] += 1
         else:
             result["rooms"].append({
