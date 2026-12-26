@@ -985,6 +985,7 @@ async function checkDisplayGaps() {
   assert.match(run("postTime")(1700000000), /2023/);
   assert.doesNotMatch(run("postTime")(Date.now() / 1000), new RegExp(String(new Date().getFullYear())));
   // F3: browser errors are worded for the reader.
+  const previousFetch = sandbox.fetch;
   sandbox.api = realApi;
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
   await assert.rejects(run("api")("timeline"), error => error.code === "connection_failed" &&
@@ -1161,38 +1162,64 @@ async function checkDisplayGaps() {
     assert.equal(run("state.generation"), "g");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
-  // #1243: a patients-list answer generated before the collection failed can arrive after the probe
-  // that brought the failure. It must not set the collection state back: run_at orders the observations.
-  {
+  // #1243: read both successful lists. An older run_at must preserve the failure and a newer one must clear it.
+  try {
+    const order = [], snapshot = {generation_id: "g", generated_at: 1797000000};
+    const collectedAt = 1796999700;
+    const last = run("fmt")(collectedAt, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    const assertWarning = phase => {
+      const note = byId("pipeline-band-text");
+      assert.equal(byId("pipeline-band").hidden, false, phase);
+      assert.ok(!note.hidden, phase);
+      assert.match(note.textContent, /MCSの取得に失敗しています/, phase);
+      assert.ok(note.textContent.includes("最終取得 " + last), phase);
+    };
+    const list = run_at => ({ok: true, status: 200, headers: {get: () => null}, json: async () => {
+      order.push("json");
+      return {snapshot, items: [],
+        pipeline: {collection_state: "ok", collected_at: collectedAt, run_state: "ok", run_at, analysis_state: "ok"}};
+    }});
+    const observation = pipeline => [pipeline.collection_state, pipeline.run_state, pipeline.run_at, pipeline.collected_at];
+    const readList = async at => {
+      const answer = await run('api("patients")');
+      order.push("received");
+      assert.ok(Array.isArray(answer?.items), "expected a successful patients list");
+      assert.equal(answer.snapshot?.generation_id, "g");
+      assert.deepEqual(observation(answer.pipeline), ["ok", "ok", at, collectedAt]);
+    };
+    const shown = () => [run("state.generation"), run("pendingSnapshotGeneration"), ...observation(run("state.pipeline"))];
+    const failed = ["g", null, "failed", "failed", 1797000600, collectedAt];
     let releaseList;
     const gate = new Promise(resolve => {releaseList = resolve;});
-    sandbox.fetch = url => {
-      if (url.startsWith("api/generation")) return Promise.resolve({ok: true, status: 200, headers: {get: () => null},
-        json: async () => ({generation_id: "g", generated_at: 1797000000,
-          pipeline: {collection_state: "failed", collected_at: 1797000600, run_state: "failed", run_at: 1797000600, analysis_state: "ok"}})});
-      return gate.then(() => ({ok: true, status: 200, headers: {get: () => null},
-        json: async () => ({snapshot: {generation_id: "g", generated_at: 1797000000}, items: [],
-          pipeline: {collection_state: "ok", collected_at: 1797000000, run_state: "complete", run_at: 1797000000, analysis_state: "ok"}})}));
+    sandbox.fetch = async url => {
+      order.push(url.split("?")[0]);
+      if (url.startsWith("api/generation")) return {ok: true, status: 200, headers: {get: () => null},
+        json: async () => ({...snapshot,
+          pipeline: {collection_state: "failed", collected_at: collectedAt, run_state: "failed", run_at: 1797000600, analysis_state: "ok"}})};
+      await gate;
+      return list(1797000000);
     };
-    run('state.pipeline = {collection_state: "ok", run_state: "complete", run_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
-    const listRead = run('api("patients")').catch(() => {});
+    run("state").pipeline = {collection_state: "ok", collected_at: collectedAt, run_state: "ok", run_at: 1797000000, analysis_state: "ok"};
+    run("snapshotNote()");
+    const listRead = readList(1797000000);
     await run("checkSnapshotGeneration()");
-    assert.equal(byId("pipeline-band").hidden, false, "the probe shows the failure");
+    assert.deepEqual(shown(), failed, "the probe reports the failed collection");
+    assertWarning("the probe shows the failure");
+    order.push("release");
     releaseList();
     await listRead;
-    assert.equal(run("state.pipeline.collection_state"), "failed", "a stale list answer does not erase the failure");
-    assert.equal(byId("pipeline-band").hidden, false, "the band stays after the stale answer");
-    assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
+    assert.deepEqual(shown(), failed, "a stale list answer does not erase the failure");
+    assertWarning("the band stays after the stale answer");
     // A newer answer (the collection recovered before it was generated) is still adopted.
-    sandbox.fetch = () => Promise.resolve({ok: true, status: 200, headers: {get: () => null},
-      json: async () => ({snapshot: {generation_id: "g", generated_at: 1797000000}, items: [],
-        pipeline: {collection_state: "ok", collected_at: 1797000900, run_state: "complete", run_at: 1797000900, analysis_state: "ok"}})});
-    await run('api("patients")').catch(() => {});
-    assert.equal(run("state.pipeline.collection_state"), "ok", "a newer answer is adopted");
+    sandbox.fetch = async url => {order.push(url.split("?")[0]); return list(1797000900);};
+    await readList(1797000900);
+    assert.deepEqual(order, ["api/patients", "api/generation", "release", "json", "received", "api/patients", "json", "received"]);
+    assert.deepEqual(shown(), ["g", null, "ok", "ok", 1797000900, collectedAt], "a newer answer is adopted");
     assert.equal(byId("pipeline-band").hidden, true, "recovery clears the band");
+  } finally {
+    sandbox.fetch = previousFetch;
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
-  sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");
   sandbox.api = async () => ({sections: [{label: "合成の分類", items: [{subject: "patient", text: "合成の長い記録", posted_at_ts: 1793491200}]}]});
