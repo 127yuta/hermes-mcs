@@ -79,8 +79,9 @@ function receivedDocumentEntry(patient, row, current, reload) {
 function receivedDocumentsSection(patient, current) {
   const title = "受け取った文書", reads = sectionRuntime({turn: 0}, "turn");
   let refresh = null;
-  return registerSection(title, async (box, reload, _initial, add) => {
+  return registerSection(title, async (box, reload, initial, add) => {
     refresh = reload;
+    if (initial) box.replaceChildren(el("p", "受け取った文書を読み込んでいます…", "hc-quiet", {role: "status"}));
     const read = reads.begin(current);
     let data = null, failure = null;
     try {data = await api("hc/received-documents", {patient: patient.patient_id});} catch (error) {failure = error;}
