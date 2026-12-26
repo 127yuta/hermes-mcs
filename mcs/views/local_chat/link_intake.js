@@ -300,7 +300,7 @@ function quietCard(quiet, current) {
   const checks = quiet.rooms.map(room => {
     const box = writable ? el("input", null, "", {type: "checkbox"}) : null;
     const text = el("span", null, "", el("b", roomTitle(room)), el("small", [`最終投稿 ${shortDate(room.latest_at)}`,
-      `通知レベル ${roomLevels(room, room.change_ids)}`, !room.patient_ids.length && "患者と未対応付けのため、訪問予定は未確認"].filter(Boolean).join(" · "), "hc-quiet"));
+      `通知レベル ${roomLevels(room, room.change_ids)}`, !room.patient_ids.length && "患者と対応付けていないため、訪問予定は未確認"].filter(Boolean).join(" · "), "hc-quiet"));
     list.append(el("li", null, "file-row", el("div", null, "", box ? el("label", null, "hc-link-pick", box, text) : text)));
     return {room, box};
   });

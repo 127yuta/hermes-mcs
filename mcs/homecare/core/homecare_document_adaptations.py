@@ -146,7 +146,8 @@ def _grouped(db, declared, since):
             if value is None:
                 continue
             for scope in held[actor]:
-                groups[(*scope, event["kind"], key)][json.dumps(value)].append(
+                group = (*scope, event["kind"], key)
+                groups[group][json.dumps(value)].append(
                     (event["feedback_id"], event["patient_id"], actor))
     return groups
 

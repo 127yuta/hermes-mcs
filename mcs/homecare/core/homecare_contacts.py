@@ -576,8 +576,10 @@ def settle(db, registry, *, actor, patients=None):
 
     ``patients`` limits the matters as in ``open_followups``."""
     def ended():
-        rows, today = [row for row in _waiting(db, patients) if row["notice_key"]], visits.site_today()
-        settled = _settled_by_ledger(db, registry, rows, today)
+        rows = [row for row in _waiting(db, patients) if row["notice_key"]]
+        if not rows:
+            return []
+        settled = _settled_by_ledger(db, registry, rows, visits.site_today())
         return [row for row in rows if row["thread_id"] in settled]
 
     if not ended():  # ほとんどの書込みはここで終わり、書込みのロックを取らない
