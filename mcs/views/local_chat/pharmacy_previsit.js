@@ -285,7 +285,7 @@ function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: di
     expectedWidth && !expectedFailed ? expectedWidth.expected : expectedDay);
   next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
     el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
-  if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。", expectedFailed, reload));
+  if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。薬剤師の補正の有無も確かめられません。", expectedFailed, reload));
   return next;
 }
 function previsitCarry(patientId, carry, reload) {

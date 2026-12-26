@@ -839,7 +839,7 @@ async function checkPharmacyExpectationAndCandidates() {
   try {
     width = new Error("合成の失敗");
     let review = run("previsitReview")(1, () => true, readPart); await settle();
-    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした/);
+    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした。薬剤師の補正の有無も確かめられません/);
     assert.ok(button(review.node, "もう一度読み込む"), "the failed trend read can be read again");
     width = {expected: "2026-12-29", adjusted: "2026-12-27", label: "早く来ることが多い",
       basis: {issued_on: "2026-12-01", end: "2026-12-28", interval_without_end: 2, derivation: "started_days"}};

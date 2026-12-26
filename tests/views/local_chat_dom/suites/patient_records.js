@@ -398,6 +398,19 @@ async function checkRecordProblems() {
     const issue = (key, value, id = "") => run("recordIssueText")({code: "invalid_fields", fields: [key]}, key,
       {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
     assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
+    // Without a start date, the end is compared with the first visit.
+    const early = () => run("recordIssueText")({code: "invalid_fields", fields: ["care_ended_on"]}, "care_ended_on", field("care_ended_on"), "終了日");
+    field("care_ended_on").value = "2026-01-05"; field("care_started_on").value = "";
+    assert.equal(early(), "終了日は初回の訪問日以降の日付を選んでください。");
+    field("care_started_on").value = "2026-01-10";
+    assert.equal(early(), "終了日は開始日以降の日付を選んでください。");
+    // A year typed with too many digits is refused as a date, with or without a start.
+    field("care_ended_on").value = "20260-01-05";
+    for (const start of ["2026-01-10", ""]) {
+      field("care_started_on").value = start;
+      assert.equal(early(), "終了日の年・月・日を確かめてください。");
+    }
+    field("care_ended_on").value = field("care_started_on").value = "";
     assert.match(issue("cause", "合成の原因", "hc-allergy-cause-1"), /同じ原因の記録がすでにあります/);
     assert.match(issue("cause", "あ".repeat(101), "hc-allergy-cause-1"), /長さと内容/);
     assert.doesNotMatch(issue("cause", "合成の原因", "hc-incident-cause-1"), /同じ原因/);

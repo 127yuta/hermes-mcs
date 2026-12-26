@@ -1319,8 +1319,9 @@ async function checkAdminUx() {
     assert.match(load, /週40件を超えた職員　合成 薬剤師（職員ID 1）41件/);
     const model = run("hc"), original = model.meta;
     try {
-      model.meta = {visit_kinds: {"synthetic.visit": "合成の定期訪問"}};
+      model.meta = {visit_kinds: {"synthetic.visit": "合成の定期訪問"}, visit_kind_labels: {"synthetic.off": "無効な職種の訪問"}};
       const description = kinds => text(run("staffOverview")({items: [], weekly_guide_kinds: kinds, over_weekly_guide: []}, "2027-01-03"));
+      assert.match(description(["synthetic.off"]), /「無効な職種の訪問」/, "a module that is off keeps the names of its kinds");
       const current = description(["synthetic.visit"]);
       assert.match(current, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)/);
       assert.match(current, /週40件の確認は「合成の定期訪問」が対象です/);

@@ -1083,6 +1083,7 @@
      "card",
      "el",
      "fail",
+     "holdReadPlace",
      "readProblem",
      "reviewAction"
     ],
@@ -1915,6 +1916,7 @@
     "communicationEditor",
     "communicationEntry",
     "communicationFill",
+    "communicationOutdated",
     "confirmationEditor",
     "confirmingPerson",
     "limitCommunicationText",
@@ -3376,6 +3378,7 @@
     "changedSchedules",
     "handoverEditor",
     "handoverHistory",
+    "handoverLabel",
     "recipientChoices",
     "recipientIdLabel",
     "recipientKey",
@@ -3499,7 +3502,8 @@
      "setScreen",
      "shiftDay",
      "showPrintSheet",
-     "siteToday"
+     "siteToday",
+     "visitKindName"
     ],
     "collab.js": [
      "openTaskView"
@@ -4302,6 +4306,7 @@
     "visitChip",
     "visitContactState",
     "visitDefault",
+    "visitKindName",
     "visitWarning",
     "visitWhen",
     "warningText",
@@ -4516,6 +4521,7 @@
     "NAME_MAX",
     "acceptRoomForm",
     "changeRoomLevels",
+    "focusHeld",
     "intakeActor",
     "intakeCard",
     "intakeRow",
@@ -4523,6 +4529,7 @@
     "lockIntake",
     "offerReload",
     "quietCard",
+    "reloadLinkReview",
     "roomIds",
     "roomLevels",
     "roomTitle",
@@ -7387,6 +7394,7 @@
      "careRangeGuard",
      "hc",
      "hcPost",
+     "kindLabel",
      "ledgerIdentity",
      "longDay",
      "recordActions",

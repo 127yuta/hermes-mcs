@@ -4,6 +4,11 @@
 const COMMUNICATION_TONE = {current: "done", previous: "warn", none: "muted", unknown: "muted"};
 // These forms keep the version they were opened with, so after a conflict saving again is refused every time.
 const COMMUNICATION_OUTDATED = "内容が変わったため、このままでは保存できません。読み直してください。";
+// The way on stands above the form; ``recordForm`` puts the focus there.
+function communicationOutdated(box, read, name) {
+  preserveEditors(box, read, name, false, COMMUNICATION_OUTDATED);
+  return box.querySelector(".draft-refresh");
+}
 const confirmingPerson = row => [row.confirmed_by, row.confirmed_role && `（${row.confirmed_role}）`].filter(Boolean).join("");
 
 function limitCommunicationText(form, limits) {
@@ -16,7 +21,7 @@ function confirmationEditor(item, contacts, limit, reload) {
     ["confirmed_by", "確認した人の氏名"], ["confirmed_role", "役職"], ["confirmed_on", "確認した日（必須）", "date"]];
   const form = recordForm("communication-confirmation", spec, null, reload, {idField: "confirmation_id", createLabel: "確認を記録",
     defaults: {confirmed_on: siteToday()},
-    onConflict: () => preserveEditors(form.closest(".hc-adder"), reload, "確認する内容", false, COMMUNICATION_OUTDATED),
+    onConflict: () => communicationOutdated(form.closest(".hc-adder"), reload, "確認する内容"),
     request: (_row, values) => ({op: "communication.confirm", body: {target: item.target, id: item.id, expected: item.current, values}})});
   const input = name => form.querySelector(`[name="${name}"]`);
   limitCommunicationText(form, {confirmed_by: limit, confirmed_role: limit});
@@ -101,7 +106,11 @@ function communicationEditor(context, saved, reload) {
       ["told_on", "伝えた日（必須）", "date"], ["summary", "伝えたこと（必須）", "textarea"]];
     const form = recordForm("communication", spec, null, saved, {idField: "communication_id", createLabel: "伝達を記録",
       defaults: {told_on: siteToday(), recipient: choices.recipients.length === 1 ? "0" : ""},
-      onConflict: () => {preserveEditors(editor, load, "伝える内容", false, COMMUNICATION_OUTDATED); return reload();},
+      onConflict: async () => {
+        const way = communicationOutdated(editor, load, "伝える内容");
+        await reload();
+        return way;
+      },
       request: (_row, {subject, recipient, ...values}) => {
         const told = choices.subjects[subject], place = choices.recipients[recipient];
         return {op: "communication.record", body: {expected: {version: told.version, digest: told.digest},

@@ -361,7 +361,10 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     note, filters, week, status, other, slots);
   const inScope = careScopeGuard(), view = hc.view;
   const reads = sectionRuntime({request: 0}, "request");
-  let open = null, selected = "";
+  let open = null, selected = "", taken = [];
+  // Saving warns about the same overlap. The time stays on offer, because who goes along can still be changed.
+  const joint = (day, start) => taken.some(([date, from, to]) => date === day && from < start + minutes && start < to) ?
+    "同行の職員と重なります" : "";
   const busy = on => slotButtonsBusy([search, seven], on);
   const clear = () => {
     reads.cancel();
@@ -373,11 +376,12 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
   };
   const current = () => box.isConnected && inScope() && view === hc.view && !hc.readOnly;
   const choose = (day, [start, end, person]) => {
-    const name = staffOptionLabel(person), when = slotClock(start);
+    const name = staffOptionLabel(person), when = slotClock(start), clash = joint(day, start);
     const pick = el("button", null, "button", {type: "button",
-      "aria-label": longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力"},
+      "aria-label": longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力" + (clash && "。" + clash)},
       el("span", name), el("span", when + "〜" + slotClock(start + minutes), "slot-range"));
     if (end > start + minutes) pick.append(el("span", slotClock(end) + "まで空き", "hc-quiet"));
+    if (clash) pick.append(el("span", clash, "hc-caution"));
     pick.onclick = () => {
       if (!current() || !pick.isConnected || !open || day !== selected) return;
       if (clock.expired(day, start, render, status)) return;
@@ -474,6 +478,8 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
         status.textContent = "訪問予定が変わりました。予定を読み直してください。";
         return;
       }
+      if (companionIds(visit).length && !Array.isArray(reply.companion_busy)) throw new Error("companions_unknown");
+      taken = reply.companion_busy || [];
       if (reply.visit_minutes) assume(reply.visit_minutes);
       open = daySlotWindows(reply, day, days, minimum);
       render();

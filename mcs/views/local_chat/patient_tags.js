@@ -87,8 +87,9 @@ function patientTagCard(patient, current) {
   const edit = adder("タグを変更", () => patientTagEditor(patient.patient_id, record => {
     patient.tags = record.tags;
     draw(record.tags);
+    const held = document.activeElement === document.body || edit.area.contains(document.activeElement);
     edit.close();
-    edit.button.focus();
+    if (held) edit.button.focus();
     // The list beside the sheet carries tags too.
     void loadHcPatients().catch(fail);
   }, current));
@@ -114,7 +115,7 @@ function officeTagCard(current, editable) {
   const body = el("div", null, "hc-section-body");
   const changers = new Map();
   let turn = 0;
-  const add = editable ? sectionAdder("＋ タグを追加", saved => tagForm(null, saved), () => reloadFor()) : null;
+  const add = editable ? sectionAdder("＋ タグを追加", saved => tagForm(null, saved), () => load()) : null;
   const box = card("患者のタグ", [
     el("p", "短い印です。患者ごとの事情は備考や注意事項に書いてください。", "hc-quiet"),
     ...(add ? [add.area] : []), body], {wide: true, actions: add ? [add.button] : []});
@@ -133,17 +134,18 @@ function officeTagCard(current, editable) {
     const item = el("li", null, "", el("span", null, "chips", chip(tag.name), tag.active ? null : chip("無効", "muted"),
       el("span", `${TAG_CATEGORIES[tag.category] || "その他"}・${TAG_VISIBILITIES[tag.visibility] || "出す範囲不明"}`, "hc-quiet")));
     if (!editable) return item;
-    const edit = sectionAdder("変更", saved => tagForm(tag, saved), () => reloadFor(tag.tag_id));
+    const edit = sectionAdder("変更", saved => tagForm(tag, saved), () => reloadFor(tag.tag_id, edit.area));
     edit.button.setAttribute("aria-label", `変更　${tag.name}`);
     changers.set(tag.tag_id, edit.button);
     item.append(edit.button, edit.area);
     return item;
   }
-  // A save removes the form that was used. Focus returns to the button that opened it.
-  async function reloadFor(tagId = null) {
+  // Reading again draws a changed row anew, with the button that opened its form (``area``). A failed read leaves the retry.
+  async function reloadFor(tagId, area) {
     await load();
-    const at = document.activeElement, opener = tagId === null ? add.button : changers.get(tagId);
-    if (opener?.isConnected && (at === document.body || add.area.contains(at))) opener.focus();
+    const at = document.activeElement, opener = changers.get(tagId);
+    if (at !== document.body && !area.contains(at)) return;
+    (opener?.isConnected ? opener : body.querySelector("button"))?.focus();
   }
   async function load() {
     const seq = ++turn, data = await api("hc/tags").catch(() => null);

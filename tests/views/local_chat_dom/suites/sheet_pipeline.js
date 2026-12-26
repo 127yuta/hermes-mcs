@@ -438,10 +438,13 @@ async function checkCommunications() {
     answer = {...page, items: [{...told, current: latest}], choices: {...page.choices, subjects: [{...subject, ...latest}]}};
     await form.onsubmit({preventDefault() {}}); await settle();
     assert.match(content(clash), /このままでは保存できません。読み直してください/);
+    assert.equal(document.activeElement, button(clash, "伝える内容を読み直す"), "the way on has the focus, not the refusal below the form");
+    document.activeElement = document.body;
     assert.doesNotMatch(content(clash), /入力を保存するか/, "saving again would be refused again");
     button(clash, "伝える内容を読み直す").onclick(); await settle();
     assert.notEqual(find(clash, node => node.tagName === "form"), form);
     form = find(clash, node => node.tagName === "form");
+    assert.equal(document.activeElement, form.parentNode, "the focus continues at the part that was read again");
     assert.doesNotMatch(content(clash), /このままでは保存できません/);
     fill(spoken);
     await form.onsubmit({preventDefault() {}}); await settle();
@@ -457,6 +460,8 @@ async function checkCommunications() {
       await form.onsubmit({preventDefault() {}}); await settle();
       assert.deepEqual(refused[index], version);
       assert.match(content(asked), /このままでは保存できません。読み直してください/);
+      assert.equal(document.activeElement, button(asked, "確認する内容を読み直す"));
+      assert.equal(asked.querySelector(".draft-refresh").scrollOptions.block, "nearest");
       assert.doesNotMatch(content(asked), /入力を保存するか/);
       document.activeElement = document.body;
       button(asked, "確認する内容を読み直す").onclick(); await settle();
@@ -479,6 +484,14 @@ async function checkCommunications() {
     document.activeElement = null;
     button(kept, "この確認を打ち消す").onclick(); await settle();
     assert.equal(document.activeElement.parentNode?.dataset.handed, "communication-7");
+    // Inside an open part that is not the history of reversed records, the focus still goes to the record itself.
+    const around = document.createElement("details");
+    around.open = true; view.replaceChildren(around); around.append(kept);
+    document.activeElement = null;
+    button(kept, "この確認を打ち消す").onclick(); await settle();
+    assert.equal(document.activeElement.tagName, "h4");
+    assert.equal(document.activeElement.parentNode.dataset.handed, "communication-7");
+    assert.equal(document.activeElement.scrollOptions.block, "nearest");
     answer = {...page, items: [{...told, reversed: true, writable: false}, none]};
     button(kept, "この伝達を打ち消す").onclick(); await settle();
     assert.equal(document.activeElement.tagName, "summary", "a reversed record is in the closed history");
@@ -509,6 +522,15 @@ async function checkCommunications() {
     button(left, "この確認を打ち消す").onclick(); await settle();
     assert.equal(document.activeElement, elsewhere, "a reader who has moved on is left alone");
 
+    // The list cannot be read after the change: the retry that takes its place has the focus and comes into view.
+    lands = document.body;
+    let reading = () => page;
+    const lost = await show(() => reading());
+    reading = () => {throw Error("合成の失敗");};
+    button(lost, "この確認を打ち消す").onclick(); await settle();
+    assert.equal(document.activeElement, button(lost, "もう一度読み込む"));
+    assert.equal(lost.querySelector(".read-problem").scrollOptions.block, "nearest");
+
     const quiet = await show(() => ({...page, items: [{...none, writable: false}], choices: {...page.choices, offered: false}}));
     assert.equal(button(quiet, "＋ 伝達を記録").hidden, true, "without a declared subject nothing can be recorded");
     assert.equal(button(quiet, "相手の確認を記録"), null);
@@ -534,6 +556,19 @@ async function checkCommunications() {
     assert.match(content(inside), /メモがあるかどうかは、事業所全体の起動で確かめられます/);
     assert.doesNotMatch(content(box), /メモがあるかどうか/);
     assert.equal(button(month, "伝達を記録"), null);
+
+    // A schedule that covers a patient outside the launch scope comes without the method and the time of its handover.
+    const handed = {id: 8, date: "2026-06-01", reversed: false, same_schedule: true};
+    const schedule = async more => {
+      sandbox.buildRecipientOutput(view, {recipient_type: "facility", recipient_id: 5, month: "2026-06", name: "合成ホーム"},
+        {schedule: [], fields: [], recipient: {name: "合成ホーム", active: 1}, revision: "r", issued_at: null, ...more}, () => {});
+      await settle();
+      return content(view);
+    };
+    const limited = await schedule({partial: true, handovers: [handed]});
+    assert.match(limited, /前回の記録[^]*渡した履歴（1件）/);
+    assert.doesNotMatch(limited, /undefined|FAX|記録日時|時刻未取得/);
+    assert.match(await schedule({handovers: [{...handed, method: "fax", at: 1797000000}]}), /前回の記録[^]* ・ FAX[^]*記録日時/);
   } finally {
     document.activeElement = focused;
     view.replaceChildren();
@@ -642,6 +677,18 @@ async function checkReceivedOrders() {
     await next.onsubmit({preventDefault() {}}); await settle();
     assert.equal(document.activeElement.tagName, "h4");
     assert.match(content(document.activeElement), /第2版/, "the focus continues at the new version");
+    assert.equal(document.activeElement.scrollOptions.block, "nearest");
+
+    // A reader who moves on while the list is read again is left alone.
+    const elsewhere = document.createElement("input"), third = {...order, receipt_id: 3, document_version: "第3版", supersedes: 2};
+    button(box, "新しい版を受け取った").onclick();
+    await settle();
+    const last = find(box, node => node.tagName === "form" && !node.querySelector('[name="kind"]'));
+    sandbox.api = async () => {document.activeElement = elsewhere; return {...page, items: [third, {...newer, state: "superseded"}]};};
+    store(3);
+    await last.onsubmit({preventDefault() {}}); await settle();
+    assert.match(content(box), /第3版/);
+    assert.equal(document.activeElement, elsewhere);
   } finally {
     view.replaceChildren();
     Object.assign(hc, before);

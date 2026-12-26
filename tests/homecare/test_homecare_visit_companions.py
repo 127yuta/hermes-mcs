@@ -154,6 +154,23 @@ def test_free_time_holds_everyone_who_goes(world):
     assert _windows(db, mate, include_done=True) == [("09:00", "18:00")]
 
 
+def test_the_times_offered_for_a_joint_visit_say_when_a_companion_is_taken(world):
+    db, lead, mate, (first, second, _) = world
+    joint = _visit(db, lead, first, going=[mate])
+    alone = _visit(db, lead, second, "15:00")
+    _visit(db, mate, second, "13:00", planned_minutes=45)
+
+    def read(visit, **params):
+        return homecare_api.read(db, "visit-move-slots", {"id": str(visit["visit_id"]), **params}, registry=REGISTRY)
+
+    reply = read(joint)
+    assert reply["companion_busy"] == [[DAY, 13 * 60, 13 * 60 + 45]], "動かす訪問そのものは、重なりに数えない"
+    assert reply["slots"]["staff"][lead] and "合成" not in str(reply["companion_busy"])
+    assert read(joint, day="2027-01-06")["companion_busy"] == []
+    assert read(joint, day="2027-01-04", days="7")["companion_busy"] == reply["companion_busy"]
+    assert "companion_busy" not in read(alone), "同行のいない訪問の応答は変えない"
+
+
 def test_a_joint_visit_is_one_visit_but_loads_both_people(world):
     db, lead, mate, (one, *_rest) = world
     _visit(db, lead, one, going=[mate])

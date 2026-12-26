@@ -153,8 +153,8 @@ function renderMeasurementsTable(title, rows) {
   });
   return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
-// How much of a card is on screen, in the same words for every heading of the visit check.
-const shownCount = (total, shown) => `対象${total}件・表示${shown}件・残り${total - shown}件`;
+// Which rows of a card are on screen, in the same words for every heading of the visit check.
+const shownCount = (total, shown) => shown ? `1〜${shown}件目 / ${total}件` : `${total}件`;
 // ``openRow`` opens a row's post where no room is selected, as on the patient sheet; the chat opens it in its own room.
 function renderPanel(view, onPage, openRow = null) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an

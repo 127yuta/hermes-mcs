@@ -22,7 +22,7 @@ function visitsOverview(visits) {
     if (day[key] !== 0) guide.append(el("p", `${label}　${observedCount(day[key])}`, day[key] > 0 ? "hc-caution" : "hc-quiet"));
   }
   const kinds = Object.entries(month.by_kind || {}).map(([kind, n]) =>
-    [hc.meta?.visit_kinds?.[kind] || "訪問の種類を確認できません", observedCount(n)]);
+    [visitKindName(kind) || "訪問の種類を確認できません", observedCount(n)]);
   const sample = Number.isInteger(month.done) && Number.isInteger(month.cancelled) ? month.done + month.cancelled : null;
   const rate = sample === 0 ? "対象なし" : sample > 0 && Number.isFinite(month.cancel_share)
     ? Math.round(month.cancel_share * 1000) / 10 + "%" : acquisitionLabel("not_fetched");
@@ -53,7 +53,7 @@ function staffOverview(load, date) {
   const over = load.over_weekly_guide;
   const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
   if (Array.isArray(over)) {
-    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
+    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(visitKindName);
     const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
     // The fee rules set the week of this check, so its days can differ from the table's.
     const periods = load.weekly_guide_periods;

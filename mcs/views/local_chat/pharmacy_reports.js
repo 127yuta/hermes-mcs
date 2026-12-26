@@ -371,7 +371,7 @@ function reportChecklistSettings(current) {
     const title = row.code + "　" + row.item;
     const details = el("details", null, "", el("summary", title + "（" + state + "）", "button"));
     const target = [row.insurances.map(k => k === "medical" ? "医療保険" : "介護保険").join("・") || "保険の別を問わない",
-      ...row.visit_kinds.map(k => hc.meta.visit_kinds[k] || k), row.care_levels.join("・")].filter(Boolean).join("　");
+      ...row.visit_kinds.map(kindLabel), row.care_levels.join("・")].filter(Boolean).join("　");
     const fields = [["対象", target], ["適用開始日", row.effective_from || row.effective_from_notice]];
     if (active) fields.push(["適用終了日", row.decision.effective_until || "指定なし"]);
     for (const source of [row.source, ...row.additional_sources]) {

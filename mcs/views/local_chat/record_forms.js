@@ -161,10 +161,16 @@ function guardForm(form, label, onChange = null) {
 // the draft can no longer be saved as it is.
 function preserveEditors(box, reload, name, failed = false, notice = null) {
   if (!hasEditors(box)) return false;
-  const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
+  const keep = el("div", null, "draft-refresh", {role: "status"});
+  keep.problemLabel = el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`);
+  keep.append(keep.problemLabel);
   const read = el("button", `${name}を読み直す`, "button", {type: "button"});
-  read.onclick = () => leaveEditors(box, reload).catch(fail);
+  // Reading again removes this notice, and the button that was pressed with it.
+  read.onclick = async () => {
+    const resume = holdReadPlace(keep);
+    try {await leaveEditors(box, reload);} catch (error) {fail(error);}
+    resume();
+  };
   keep.append(read);
   box.querySelector(":scope > .draft-refresh")?.remove();
   box.prepend(keep);
@@ -446,7 +452,12 @@ function recordIssueText(error, key, input, label) {
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
-  if (input.type === "date" && ["end_date", "ended_on", "care_ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  // A whole date is refused for its order: against the start or, without one, the first visit. A date field can also hold
+  // a year of five or six digits, which the server refuses as a date; that falls through to the wording for dates.
+  if (key === "care_ended_on" && input.type === "date" && /^\d{4}-\d\d-\d\d$/.test(input.value)) {
+    return `${label}は${input.closest("form").querySelector('[name="care_started_on"]')?.value ? "開始日" : "初回の訪問日"}以降の日付を選んでください。`;
+  }
+  if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
   if (input.type === "date" && !input.value && !input.validity?.badInput) return `${label}を入力してください。`;
   if (key === "valid_until") return periodEndIssue(input, label);
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
@@ -786,6 +797,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (failure) {
       // An access-log refusal of the first create is treated like a lost answer: resending the same key is safe either way.
+      let way = null;
       const error = creating && failure.code === "access_log_unavailable" ?
         Object.assign(new Error(failure.message), {code: "outcome_unknown", fields: []}) : failure;
       // A lost answer may have stored the create. Once a key may be stored, only the server's word that the create
@@ -800,11 +812,17 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
           uncertain: error.code === "outcome_unknown", apply: saved => {current = saved; syncRequirements?.();}});
       } else if (onConflict && error.code === "version_conflict") {
         save.disabled = true;
-        try {await onConflict();} finally {save.disabled = false;}
+        try {way = await onConflict();} finally {save.disabled = false;}
       }
       const issues = editors.flatMap(editor => editor.problems?.(error) || []);
       if (problems.show(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
-      else message.focus();
+      else if (way?.matches?.(".draft-refresh")) {
+        // Only reading again helps: the focus goes to that button, unless the reader has moved on.
+        if (document.activeElement === document.body || form.contains(document.activeElement)) {
+          way.querySelector("button").focus({preventScroll: true});
+          way.scrollIntoView({block: "nearest"});
+        }
+      } else message.focus();
       return;
     }
     pendingCreate = null;

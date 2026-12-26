@@ -208,6 +208,34 @@ def test_a_pair_is_quiet_only_when_both_rooms_are(quiet):
     assert sorted(row["change_ids"]) == [3, 4]
 
 
+def test_a_room_whose_sibling_is_out_of_sight_is_counted_apart_and_never_listed(quiet):
+    """見えないもう一方の部屋に新しい投稿があっても、片方だけで「投稿の記録がない」と言わない。"""
+    quiet.add(1, age=90, chart=91, name="合成 甲")
+    quiet.add(2, age=1, kind="patient", chart=91, name="合成 甲")
+    quiet.add(3, age=90)
+    quiet.add(4, age=1, chart=94, name="合成 乙")
+    quiet.add(5, age=1, kind="patient", chart=94, name="合成 乙")
+    result = quiet.read(allowed={1, 3, 4})
+    assert listed(result) == [3] and result["quiet"]["unpaired"] == 1, "投稿が新しい部屋は、相手が見えなくても数えない"
+    assert "karte_id" not in str(result), "見えない部屋があることだけを数え、手がかりは返さない"
+    everything = quiet.read()["quiet"]
+    assert ([row["project_id"] for row in everything["rooms"]], everything["unpaired"]) == ([3], 0)
+
+
+def test_rooms_staff_linked_apart_are_listed_alone_in_any_launch_scope(office, quiet):
+    """職員が別々に対応付けた部屋は組ではない。範囲を限っても、事業所全体と同じく1室だけで判断する。"""
+    for project, chart, name in ((1, 91, "合成 甲"), (3, 92, "合成 乙"), (5, 93, "合成 丙")):
+        quiet.add(project, age=90, chart=chart, name=name)
+        quiet.add(project + 1, age=1, kind="patient", chart=chart, name=name)
+    links.link(office.db, office.patient("合成 別の人"), 2, actor=office.staff)
+    links.link(office.db, office.patient("合成 もう一人"), 3, actor=office.staff)
+    result = quiet.read(allowed={1, 3, 5})
+    assert listed(result) == [1, 3]
+    assert result["quiet"]["unpaired"] == 1, "決定のない見えない部屋は、これまでどおり確認できないと数える"
+    everything = quiet.read()
+    assert (listed(everything), everything["quiet"]["unpaired"]) == ([1, 3], 0)
+
+
 def test_rooms_outside_the_launch_scope_stay_out_of_every_part(quiet):
     quiet.add(1, age=90)
     quiet.add(2, age=90, name="合成 範囲外")
