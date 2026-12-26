@@ -337,9 +337,13 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     note.textContent = (minutes < minimum ? `予定は${minutes}分です。検索は5分以上の空きが対象です。` :
       `1件${minutes}分${{provisional: "（目安）", office: "（事業所の既定）", facility: "（施設の設定）"}[found.source] || ""}で探します。`) + scope;
   };
-  assume(visit.planned_minutes ? {minutes: visit.planned_minutes, source: "individual"} : visitDefault());
-  // Before the reply, a resident's minutes are unknown here: the office's default would be a wrong figure.
-  if (!visit.planned_minutes && visitDefault().facility && visit.current_residency) note.textContent = "施設の設定の時間で探します。" + scope;
+  // Before the reply, only the visit's own day tells whether the facility's setting applies.
+  const describe = () => {
+    assume(visit.planned_minutes ? {minutes: visit.planned_minutes, source: "individual"} : visitDefault());
+    if (visit.planned_minutes || !visitDefault().facility) return;
+    if (visit.manual_destination || date.value !== visit.visit_date) note.textContent = "所要時間は検索すると表示します。" + scope;
+    else if (visit.current_residency) note.textContent = "施設の設定の時間で探します。" + scope;
+  };
   const search = el("button", "空き時間を探す", "button", {type: "button"});
   const seven = el("button", "7日間で探す", "button", {type: "button"});
   const lunch = el("input", null, "", {type: "checkbox", checked: true});
@@ -364,7 +368,7 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     open = null; selected = ""; clock.update(null);
     slots.replaceChildren(); week.replaceChildren(); status.textContent = "";
     other.hidden = true; other.onclick = null;
-    busy(false);
+    busy(false); describe();
     seven.hidden = date.value > "9999-12-25";
   };
   const current = () => box.isConnected && inScope() && view === hc.view && !hc.readOnly;

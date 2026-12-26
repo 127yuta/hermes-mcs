@@ -468,17 +468,46 @@ async function checkVisitSlotMinutes() {
     home.meta = {...previous.meta, visit_default: undefined};
     assert.match(content(sandbox.moveEditor(visit).box), /1件60分（目安）で探します/);
     home.meta = {...previous.meta, visit_default: {minutes: 35, source: "office", facility: true}};
-    const {box} = sandbox.moveEditor(visit);
-    assert.match(content(box), /1件35分（事業所の既定）で探します/);
-    const resident = content(sandbox.moveEditor({...visit, current_residency: {label: "合成施設"}}).box);
-    assert.match(resident, /施設の設定の時間で探します/);
-    assert.doesNotMatch(resident, /35分/);
-    box.querySelector('[name="visit_date"]').reportValidity = () => true;
-    sandbox.api = async () => ({visit_id: 8, version: 3, days: 1, visit_minutes: {minutes: 15, source: "facility"},
-      slots: {day: visit.visit_date, minutes: 15, staff: {1: [window]}}});
-    await button(box, "空き時間を探す").onclick();
-    assert.match(content(box), /1件15分（施設の設定）で探します/);
-    assert.match(content(box.querySelector(".visit-move-slots").firstChild), /09:00〜09:15/);
+    const facilityNote = /施設の設定の時間で探します/, unknownNote = /所要時間は検索すると表示します/;
+    const resident = {...visit, current_residency: {label: "合成施設"}};
+    const own = content(sandbox.moveEditor({...resident, planned_minutes: 20}).box);
+    assert.match(own, /1件20分で探します/);
+    assert.doesNotMatch(own, facilityNote);
+    // The server hides the residency when the destination is agreed each time.
+    const manual = content(sandbox.moveEditor({...visit, current_residency: null, manual_destination: true}).box);
+    assert.match(manual, unknownNote);
+    assert.doesNotMatch(manual, /35分/);
+    let queried;
+    sandbox.api = async (path, query) => {
+      queried = query.day;
+      return {visit_id: 8, version: 3, days: 1, visit_minutes: {minutes: 15, source: "facility"},
+        slots: {day: query.day, minutes: 15, staff: {1: [{...window, date: query.day}]}}};
+    };
+    for (const [row, before] of [[visit, /1件35分（事業所の既定）で探します/], [resident, facilityNote]]) {
+      const editor = sandbox.moveEditor(row).box, date = editor.querySelector('[name="visit_date"]');
+      date.reportValidity = () => true;
+      assert.match(content(editor), before);
+      // Another day may have another residency: name neither the minutes nor their source until the reply.
+      for (const day of ["2026-12-05", visit.visit_date]) {
+        date.value = day; date.oninput();
+        const same = day === visit.visit_date;
+        assert.match(content(editor), same ? before : unknownNote);
+        assert.doesNotMatch(content(editor), same ? unknownNote : before);
+        await button(editor, "空き時間を探す").onclick();
+        assert.equal(queried, day);
+        assert.match(content(editor), /1件15分（施設の設定）で探します/);
+        assert.doesNotMatch(content(editor), before);
+        assert.doesNotMatch(content(editor), unknownNote);
+        assert.match(content(editor.querySelector(".visit-move-slots").firstChild), /09:00〜09:15/);
+      }
+    }
+    home.meta = {...previous.meta, visit_default: {minutes: 35, source: "office", facility: false}};
+    const unset = sandbox.moveEditor(resident).box, day = unset.querySelector('[name="visit_date"]');
+    for (const value of [visit.visit_date, "2026-12-05"]) {
+      day.value = value; day.oninput();
+      assert.match(content(unset), /1件35分（事業所の既定）で探します/);
+      assert.doesNotMatch(content(unset), facilityNote);
+    }
   } finally {
     clock.now = realNow; Object.assign(home, {staff: previous.staff, meta: previous.meta}); sandbox.api = previous.api;
   }
