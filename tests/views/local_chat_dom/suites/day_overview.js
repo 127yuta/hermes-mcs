@@ -157,6 +157,42 @@ async function checkTodayOperator() {
   }
 }
 
+// A patient opened from a count beside the notices: the way back opens that count and stands on the patient again.
+async function checkReturningToTally() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, focused = document.activeElement;
+  const person = id => ({patient_id: id, patient: "合成患者" + id});
+  let request, tallies = [{label: "合成の理由A", patients: [person(3), person(4)]}, {label: "合成の理由B", patients: [person(4)]}];
+  try {
+    Object.assign(home, {enabled: true, mode: "today", actor: 1, scope: "all", scopeResolved: null,
+      todayKind: "", readOnly: false, todayPlaces: new Map()});
+    sandbox.api = async kind => kind === "hc/notices" ? {items: [], acked_items: [], tallies} : {items: [], visits: []};
+    sandbox.setScreen = (key, options) => {request = {key, ...options};};
+    await run("showToday()"); await tick();
+    home.page.querySelectorAll(".notice-group")[1].querySelector(".notice-patient").onclick();
+    const {chartOrigin: target} = request;
+    assert.deepEqual([request.key, target.patientId, target.tally], ["patients", 4, "合成の理由B"]);
+    home.chartOrigin = target;
+    const back = () => {
+      const reading = run("showToday")({noticeTarget: target, focusHeading: true});
+      document.getElementById("patient-name").focus();
+      return reading;
+    };
+    await back();
+    const groups = home.page.querySelectorAll(".notice-group");
+    assert.equal(document.activeElement, groups[1].querySelector(".notice-patient"));
+    assert.deepEqual(groups.map(group => Boolean(group.open)), [false, true]);
+    tallies = tallies.slice(0, 1);
+    await back();
+    assert.match(document.activeElement.textContent, /元のお知らせを今回の一覧で確認できません/, "another count's line is not this one");
+  } finally {
+    if (!("chartOrigin" in before)) delete home.chartOrigin;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    document.activeElement = focused;
+  }
+}
+
 async function checkReturningToNotice() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
   const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, focused = document.activeElement;
@@ -683,6 +719,7 @@ module.exports = [
   collected("today visit line", checkTodayVisitLine),
   collected("today operator switch", checkTodayOperator),
   collected("return to a ledger notice", checkReturningToNotice),
+  collected("return to a count beside the notices", checkReturningToTally),
   collected("today uncounted rooms", checkTodayUncounted),
   collected("ledger notice groups", checkNoticeGroups),
   collected("post patient suggestion", checkPostPatientSuggestion),

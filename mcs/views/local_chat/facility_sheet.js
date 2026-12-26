@@ -42,7 +42,8 @@ function facilitySheet(facility, openResident, left = null, drawn = null) {
   const units = {"": "すべてのユニット"};
   const unitField = field(["unit", "ユニット", "select", units], "", "facility-sheet"), unit = unitField.querySelector("select");
   for (const row of facility.units.filter(row => row.active)) unit.append(el("option", row.name, "", {value: String(row.unit_id)}));
-  if (left) unit.value = left.unit;
+  // A unit that has ended meanwhile is no longer offered: every unit stays chosen.
+  if (left && [...unit.options].some(option => option.value === left.unit)) unit.value = left.unit;
   const open = id => openResident(id, {day: day.value, unit: unit.value});
   let turn = 0;
   const read = async () => {

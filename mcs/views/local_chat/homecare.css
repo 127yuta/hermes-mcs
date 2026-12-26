@@ -556,7 +556,8 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .notice-group > summary .chip { white-space: nowrap; }
 .notice-group > summary span:last-child { min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-8); padding-block: var(--space-6); border-top: 1px solid var(--line); }
-.notice-row:last-child { padding-bottom: 0; }
+/* Only the card's last line ends without space: a heading's rule can follow any other list. */
+.hc-notices > .hc-notice-list:last-child > .notice-row:last-child, .hc-notices > .notice-group:last-child .notice-row:last-child, .hc-acked-notices .notice-row:last-child { padding-bottom: 0; }
 .notice-row button, .notice-toolbar button { min-height: max(44px, var(--control)); }
 .notice-patient { font-weight: 700; padding: 0; text-align: left; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-patient:focus { background: var(--accent-soft); outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -1003,7 +1004,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .outstanding-visits summary.button { white-space: normal; min-height: var(--size-44); }
 .outstanding-visit button { min-height: var(--size-44); text-align: left; }
 .outstanding-visit small { color: var(--ink-2); }
-.unrecorded-visits > .read-problem { margin-top: var(--space-10); }
+.outstanding-visit > strong { margin-inline-end: var(--space-12); }
 .care-records .outstanding-visit .visit-marks { margin-block: var(--space-2); }
 .work-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
@@ -4681,3 +4682,4 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .supply-corrections .hc-adder[hidden] { display: none; }
 .supply-corrected > form .work-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
 .supply-corrections :is(.button, .text-button) { min-height: var(--size-44); }
+.unrecorded-visits > .read-problem { margin-top: var(--space-10); }

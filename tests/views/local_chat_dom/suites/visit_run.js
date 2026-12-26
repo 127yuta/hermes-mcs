@@ -650,6 +650,7 @@ async function checkRunRowsReadBack() {
     .map(key => [key, sandbox[key]]));
   const host = document.createElement("div");
   document.body.append(host);
+  const dialog = document.createElement("dialog");
   let runs, reads, failure, release;
   const rows = () => {
     runs = {}; reads = []; failure = null;
@@ -714,6 +715,17 @@ async function checkRunRowsReadBack() {
     assert.deepEqual(reads, [[41, true]], "the row's button reads when asked");
     sandbox.trackEditor(typing, false);
 
+    [first] = rows(); failure = "hold";
+    await first.onclick(); pending = depart(); await close();
+    dialog.open = true;
+    document.body.append(dialog);
+    release(); await pending; await settle();
+    assert.deepEqual(reads, [], "a late reply does not redraw the rows behind an open confirmation");
+    assert.match(content(first), /訪問予定を読み直す/);
+    dialog.remove();
+    await first.onclick();
+    assert.deepEqual(reads, [[41, true]]);
+
     [first, second] = rows(); failure = "hold";
     await first.onclick(); pending = depart(); await second.onclick();
     release(); await pending; await settle();
@@ -734,7 +746,7 @@ async function checkRunRowsReadBack() {
     await close();
     assert.deepEqual(reads, [[41, true]], "another screen's record stopped this one, so the row may be old");
   } finally {
-    discardRunEditors(host); host.remove();
+    discardRunEditors(host); host.remove(); dialog.remove();
     Object.assign(hc, before); Object.assign(sandbox, saved);
   }
 }

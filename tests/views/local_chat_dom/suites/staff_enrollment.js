@@ -328,6 +328,8 @@ async function checkStaffSecurityScreens() {
       assert.match(content(root.children.find(node => node.className === "audit-log-list")), pattern);
       assert.doesNotMatch(content(root.children.find(node => node.className === "audit-log-list")), raw);
     }
+    assert.equal(sandbox.auditOutput({report: "daily-visits", format: "print", fieldset: "standard", row_count: 1}).fields,
+      vm.runInContext("OUTPUT_FIELDSETS.standard", sandbox), "the history names the items as the output form does");
 
     const beforeTypes = sandbox.api;
     const kindsOfOutput = [["care-plan-document", "document", "薬学的管理指導計画書", "書面"],

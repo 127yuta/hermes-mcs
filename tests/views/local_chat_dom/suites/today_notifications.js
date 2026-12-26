@@ -252,6 +252,19 @@ async function checkSummaryScreen() {
     assert.equal(more().hidden, false);
     await more().onclick();
     assert.equal(slots()[0].getAttribute("aria-current"), "true");
+    // The first read's failure is hidden, not removed, once a retry succeeds. The focus is dropped at once or at the next drawing.
+    for (const dropped of [true, false]) {
+      sandbox.api = async () => {throw new Error("合成の失敗");};
+      await run("showSummaries()");
+      const problem = find(panel, cls("read-problem"));
+      sandbox.api = async () => {
+        if (dropped) document.activeElement = document.body;
+        return {items: [record], next_cursor: null};
+      };
+      await problem.querySelector("button").onclick();
+      assert.equal(find(panel, cls("summary-status")).hidden, true);
+      assert.equal(document.activeElement, find(panel, cls("summary-mode-box")), "the focus stays with the summaries now shown");
+    }
     sandbox.api = async kind => kind === "search-all" ? sandbox.searchAnswer : ({items: [morning], next_cursor: null});
     await run("showSummaries()");
     const brief = find(panel, cls("summary-brief"));

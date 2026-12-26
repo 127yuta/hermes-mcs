@@ -1604,9 +1604,12 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   if (!data?.items || (roundsData && !dayRoundsMatch(date, data.items, roundsData.items))) {
     const problem = data?.items ? "訪問と巡回の内容が一致しません。" :
       data?.events ? "この日の訪問を読み込めませんでした。" : "この日の訪問と職員の予定を読み込めませんでした。";
-    list.append(readProblem(problem, null, retry), entriesBox);
+    const notice = readProblem(problem, null, retry);
+    list.append(notice, entriesBox);
     for (const event of data?.events || []) entriesBox.append(eventCard(event, date, event === searchedEvent));
-    if (visitTarget?.next) board.focusVisit = () => focusScheduleEntry(entriesBox, null, targetLabel);
+    // Closing a visit asked for no search: a day that could not be read says only that, never that the visit is not in it.
+    if (visitTarget?.next) board.focusVisit = () => visitTarget.source === "progress" ?
+      focusReadingStart(notice.querySelector("button"), notice) : focusScheduleEntry(entriesBox, null, targetLabel);
     board.append(list);
     return board;
   }
