@@ -72,24 +72,15 @@ class Reading:
     def chosen_against(self, item, source, row_id, *, applied_to):
         """人が item を選んだときに見ていた行の版が、今も同じか。choice と pin の後に呼ぶ。
 
-        前の生成が固定した版と比べる。前の生成の後に人が item を保存していなければ、その選択が applied_to の値に
+        前の生成が固定した版と比べる（documents.compared）。前の生成の後に人が item を保存していなければ、その選択が applied_to の値に
         使われていたことも要る。行の訂正で使わなくした選択を、次の生成が人の操作なしに使い始めないためである。
         偽を返した項目は「使わなかった選択」として束縛に残り、人が同じ値を保存し直しても採り直しと分かる。"""
-        if self._still_chosen(item, (source.code, row_id), applied_to):
+        if documents.compared(self._binding, self.session, item, [(source.code, row_id)]) and (
+                documents.binding_choices(self._binding).get(item) != self.choices[item]
+                or self._values.get(applied_to) == self._values[item]):
             return True
         self.unused.add(item)
         return False
-
-    def _still_chosen(self, item, row, applied_to):
-        try:
-            session, _ = documents.load_binding(self._binding)
-            before = documents.binding_choices(self._binding)
-        except ContextError:
-            return False
-        held, now = ({(pin.source, pin.row_id): pin.version for pin in pins}.get(row)
-                     for pins in (session.pins, self.session.pins))
-        return now is not None and held == now and (
-            before.get(item) != self.choices[item] or self._values.get(applied_to) == self._values[item])
 
     def pin(self, source, row_id, *, items=(), text=None):
         """読んだ行を根拠として固定し、items の項目の根拠として残す。
