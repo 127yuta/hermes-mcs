@@ -3195,7 +3195,6 @@
      "siteToday"
     ],
     "pharmacy_routes.js": [
-     "pharmacyRouteSuggestions",
      "routePharmacists"
     ]
    },
@@ -6792,6 +6791,9 @@
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"
     ],
+    "pharmacy_routes.js": [
+     "pharmacyRouteSuggestions"
+    ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"
     ],
@@ -6827,6 +6829,9 @@
     ],
     "pharmacy_visit_run.js": [
      "pharmacyVisitRun"
+    ],
+    "pharmacy_routes.js": [
+     "pharmacyRouteSuggestions"
     ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"

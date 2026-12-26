@@ -71,7 +71,8 @@ class Module:
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Forward-compatible declaration slots of the module contract. The core owns their common handling;
     # a module supplies only namespaced codes and labels while the individual feature issues fill in behavior.
-    notices: dict[str, str] = field(default_factory=dict)
+    # A notice rule is its label, or {"label", "priority"} when its weight is not the default (homecare_notices).
+    notices: dict[str, str | dict[str, str]] = field(default_factory=dict)
     schedule_checks: dict[str, str] = field(default_factory=dict)
     importers: dict[str, str] = field(default_factory=dict)
     suggesters: dict[str, str] = field(default_factory=dict)
@@ -112,6 +113,10 @@ class Module:
     urgent_kinds: tuple[str, ...] = ()
     # Creation only. Existing documents keep their schema and lifecycle after the switch is turned off.
     document_open_settings: dict[str, str] = field(default_factory=dict)
+    # How the office report sorts visit_kinds, with urgent_kinds: the routine visits, and the visits a clinical
+    # record is expected for. Naming a kind here says nothing about who may record it (done_requires).
+    regular_kinds: tuple[str, ...] = ()
+    record_kinds: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -137,6 +142,10 @@ class Module:
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
         if not set(self.urgent_kinds) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} marks an undeclared kind as urgent")
+        if not {*self.regular_kinds, *self.record_kinds} <= set(self.visit_kinds):
+            raise ValueError(f"{self.name} classifies a visit kind it does not declare")
+        if set(self.regular_kinds) & set(self.urgent_kinds):
+            raise ValueError(f"{self.name} marks a kind as both regular and urgent")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
@@ -348,6 +357,7 @@ class Registry:
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,
                 "documents": self._document_kinds(),
+                "document_subjects": self._document_subjects(),
                 "unavailable_events": sorted(self.unavailable_events)}
 
     def _document_kinds(self):
@@ -357,6 +367,14 @@ class Registry:
             for schema in module.documents:
                 kinds.setdefault(schema.kind, set()).add(schema.version)
         return {kind: sorted(versions) for kind, versions in sorted(kinds.items())}
+
+    def _document_subjects(self):
+        """What each of those kinds is about, as its newest version declares it: the version a new document uses."""
+        newest = {}
+        for schema in sorted((schema for module in self.modules for schema in module.documents),
+                             key=lambda schema: (schema.kind, schema.version)):
+            newest[schema.kind] = list(schema.subjects)
+        return newest
 
     def system_actor(self, code, kind):
         """The label of a declared non-human actor whose declaration covers ``kind``; nothing else may write it."""

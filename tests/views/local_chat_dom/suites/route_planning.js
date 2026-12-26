@@ -29,7 +29,8 @@ async function withRouteScreen(answer, body) {
     Object.assign(home, {enabled: true, visitMap: true, routes: true, actor: 2, scope: "all", resident: false, routeState: "ready",
       staff: [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true},
         {staff_id: 9, name: "合成 退職", qualifications: [], active: false}],
-      meta: {...home.meta, qualifications: {}, roles: {}, meeting_kinds: {}, visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
+      meta: {...home.meta, modules: [{name: "pharmacy"}], qualifications: {}, roles: {}, meeting_kinds: {},
+        visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
     sandbox.visitDrawing = () => ({draw() {}, edit: () => false, clear() {}});
     sandbox.visitPlaceEditor = (place, actions) => {editors.push(actions); return new Element("section");};
     sandbox.hcPost = async (op, params, options) => {

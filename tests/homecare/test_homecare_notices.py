@@ -184,3 +184,12 @@ def test_a_working_module_hook_still_contributes_notices(db):
     partial = notices.listing(db, registry, TODAY)
     assert partial["items"] == listed["items"]
     assert partial["unavailable"] == [{"module": "nursing", "label": "訪問看護"}]
+
+
+def test_the_pharmacy_rules_are_listed_as_high_and_add_no_row(db):
+    _setup(db)
+    listed = notices.listing(db, REGISTRY, TODAY)
+    declared = {code: rule["priority"] for code, rule in listed["rules"].items() if code.startswith("pharmacy.")}
+    assert declared == dict.fromkeys(
+        ("pharmacy.rx_overdue", "pharmacy.runout_before_visit", "pharmacy.rx_without_visit"), "high")
+    assert {row["rule"] for row in listed["items"]} == {"core.no_next_visit"}
