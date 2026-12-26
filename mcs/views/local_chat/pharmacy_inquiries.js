@@ -59,7 +59,8 @@ function inquirySend(row, label, reload, context) {
       const chosen = recipients.find(person => contactKey(person) === contact);
       return {id: row.inquiry_id, expected_version: row.version, sent_at,
         ...(chosen ? {contact: {recipient_kind: chosen.kind, recipient_id: chosen.id}} : {})};
-    }, data ? context : [...context, ["連絡の記録", "相手を読み込めなかったため、残しません。"]]);
+    }, data ? context : [...context, ["連絡の記録", "相手を読み込めなかったため、残しません。"]], {
+      failure: error => error.fields?.includes("sent_at") ? "実施日時を確かめてください。連絡の記録に残すときは、先の日時を使えません。" : error.message});
   });
 }
 

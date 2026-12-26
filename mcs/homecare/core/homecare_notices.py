@@ -103,6 +103,18 @@ def _module_reads(db, registry, today, name):
         yield module, items if isinstance(items, (list, tuple)) else None
 
 
+def _replaced(item):
+    """The (rule, key) of each core notice this module row stands in for; empty for a row that replaces none."""
+    covered, patient = item.get("supersedes"), f"patient:{item['patient_id']}"
+    return {(covered, patient), (covered, f"{patient}/{item['module']}")} if covered in RULES else set()
+
+
+def standing_ids(rows):
+    """The ids of the notices whose condition holds among ``compute``'s rows: those shown, and those a shown row
+    replaces."""
+    return {row["notice_id"] for row in rows} | {f"core:{rule}:{key}" for row in rows for rule, key in _replaced(row)}
+
+
 def _module_notices(db, registry, today):
     """Collect notices from occupation modules' hooks; a failed hook is named in the returned
     ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike.
@@ -151,7 +163,7 @@ def _module_notices(db, registry, today):
             })
             if (covered := item.get("supersedes")) in RULES:
                 out[-1]["supersedes"] = covered  # the screen offers what it offers on the replaced notice
-                answered |= {(covered, f"patient:{patient_id}"), (covered, f"patient:{patient_id}/{module.name}")}
+                answered |= _replaced(out[-1])
         if len(out) - previous != len(items):
             # Keep usable entries, but never claim a complete count after discarding malformed rows.
             unavailable.append(problem)

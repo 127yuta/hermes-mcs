@@ -267,7 +267,7 @@ function patientContactsCard(patient, sheetCurrent) {
     if (last) {
       node.append(kv([["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`], ["決まったこと", last.decision_label],
         ["次の担当", last.next_staff_name], ["期限", contactDue(last)], ["メモ", last.memo]]));
-      if (item.settled) node.append(el("p", "元のお知らせは、台帳の変更で消えています。", "hc-quiet"));
+      if (item.settled) node.append(el("p", "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
       if (canWriteNonclinical()) {
         const add = contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
         const actions = recordActions(`${shown.purpose_label}の操作`, load);

@@ -2,7 +2,8 @@
 
 行は足すだけで、誤りは打ち消しの行で直す。同じ用件の連絡は ``thread_id`` でつなぎ、打ち消していない最後の行がその用件の
 今の状態になる。不在・留守電・折り返し待ち・返事待ちの用件は、返事を記録するか、元のお知らせの条件が台帳の変更で
-消えるまで残る。日がたっただけでは閉じない。
+消えるまで残る。日がたっただけでは閉じない。お知らせが消えて終わった用件には、消した書込みの直後に終わりの行を足す。
+同じ番号のお知らせが後で再び出ても、終わった用件は戻らない。
 
 連絡を記録しても、お知らせ・照会・訪問の状態は変えない。記録と文面は事業所の中に残るだけで、どこへも送らない。
 """
@@ -22,7 +23,7 @@ import homecare_records as records
 import homecare_settings
 import homecare_visits as visits
 from homecare_modules import read_hook
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 
 CHANNELS = {"phone": "電話", "fax": "FAX", "visit": "訪問", "ict": "ICT", "other": "その他"}
@@ -41,12 +42,14 @@ _FOLLOW = ("next_staff_id", "due_date", "due_time")
 FIELDS = (*_SUBJECT, "recipient_kind", "recipient_id", "channel", "direction", "result", "decision", "contacted_at",
           "visit_id", *_FOLLOW, "memo")
 _AUDITED = ("patient_id", "thread_id", "visit_id", "purpose", "recipient_kind", "recipient_id", "channel", "direction",
-            "result", "decision", "contacted_at", *_FOLLOW, "notice_key", "inquiry_id", "reverses_id")
+            "result", "decision", "contacted_at", *_FOLLOW, "notice_key", "inquiry_id", "reverses_id",
+            "settles_id")
 THREADS_SHOWN = 50
 FOLLOWUPS_SHOWN = 200
 REPORT = "contact-text"
 
-_LIVE = ("SELECT * FROM contact_logs c WHERE c.reverses_id IS NULL "
+# 連絡そのものの行のうち、打ち消していないもの。
+_LIVE = ("SELECT * FROM contact_logs c WHERE c.reverses_id IS NULL AND c.settles_id IS NULL "
          "AND NOT EXISTS (SELECT 1 FROM contact_logs r WHERE r.reverses_id=c.contact_id)")
 
 
@@ -169,12 +172,12 @@ def _insert(db, row, *, actor):
     # 追記だけの表なので番号は戻らない。最初の行は、自分の番号をそのまま用件の番号にする。
     ident = db.execute("SELECT COALESCE(max(contact_id),0)+1 FROM contact_logs").fetchone()[0]
     row = {"visit_id": None, "decision": "", "memo": "", "notice_key": "", "inquiry_id": None, "reverses_id": None,
-           **row, "contact_id": ident, "thread_id": row.get("thread_id") or ident, "actor": actor,
+           "settles_id": None, **row, "contact_id": ident, "thread_id": row.get("thread_id") or ident, "actor": actor,
            "created_at": visits.site_now().timestamp()}
     db.execute(f"INSERT INTO contact_logs({','.join(row)}) VALUES({','.join('?' for _ in row)})", tuple(row.values()))
     # メモと相手の名前は、変更の履歴へ写さない。
-    audit(db, actor, "contact.reverse" if row["reverses_id"] else "contact.record", ident, None,
-          {field: row[field] for field in _AUDITED})
+    kind = "contact.reverse" if row["reverses_id"] else "contact.settle" if row["settles_id"] else "contact.record"
+    audit(db, actor, kind, ident, None, {field: row[field] for field in _AUDITED})
     return row
 
 
@@ -227,16 +230,19 @@ def record_reply_tx(db, inquiry_id, answered_at, *, actor):
 
 
 def reverse_tx(db, contact_id, reason, *, actor):
-    """Take one record back with a reversal row that says why; the original stays. A record is reversed once, and a
-    reversal itself never is. The matter returns to the state of its previous record."""
+    """Take the last record of a matter back with a reversal row that says why; the original stays. A record is
+    reversed once, and a reversal or the end of a matter never is. The matter returns to its previous record."""
     _require_write(db, actor)
     row = db.execute("SELECT * FROM contact_logs WHERE contact_id=?", (contact_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if row["reverses_id"] is not None:
+    if row["reverses_id"] is not None or row["settles_id"] is not None:
         raise Conflict("not_reversible")
     if db.execute("SELECT 1 FROM contact_logs WHERE reverses_id=?", (contact_id,)).fetchone():
         raise Conflict("already_reversed")
+    last = _last(db, row["thread_id"])
+    if last is None or last["contact_id"] != contact_id:
+        raise Conflict("version_conflict")  # 続きの記録がある。先にそれを取り消す
     bad = []
     memo = records.text_field({"reason": reason}, bad, "reason", 200, required=True)
     if bad:
@@ -244,21 +250,21 @@ def reverse_tx(db, contact_id, reason, *, actor):
     return _insert(db, {**dict(row), "memo": memo, "reverses_id": contact_id}, actor=actor)
 
 
-# ---- 読取り ----
+# ---- 元のお知らせ ----
 
 def _settled_by_ledger(db, registry, rows, today):
     """The matters among ``rows`` whose notice is gone because the ledger changed.
 
     A notice may also stop showing because a rule only speaks for some days. So one that is missing today is asked for
     again as of the day its matter began: still there means that only time has passed. A notice that cannot be read,
-    whose module is off or whose rule was switched off, settles nothing."""
+    whose module is off, whose rule was switched off or which another module's notice replaces, settles nothing."""
     rows = [row for row in rows if row["notice_key"]]
     if not rows:
         return set()
 
     def keys(day):
         failed = []
-        found = {notice["notice_id"] for notice in homecare_notices.compute(db, registry, day, unavailable=failed)}
+        found = homecare_notices.standing_ids(homecare_notices.compute(db, registry, day, unavailable=failed))
         return found, {problem["module"] for problem in failed}
 
     unreadable, switched_off = set(), set()
@@ -287,6 +293,36 @@ def _settled_by_ledger(db, registry, rows, today):
     return settled
 
 
+def _waiting(db, patients):
+    """The last record of each matter without a recorded reply, unless a kept row says that its notice is gone."""
+    clause, args = links.patients_clause(patients, "patient_id")
+    return [dict(row) for row in db.execute(
+        f"SELECT * FROM ({_LIVE}) l WHERE contact_id IN (SELECT max(contact_id) FROM ({_LIVE}) GROUP BY thread_id) "
+        "AND NOT EXISTS (SELECT 1 FROM contact_logs s WHERE s.thread_id=l.thread_id AND s.settles_id>=l.contact_id) "
+        f"AND result IN ({','.join('?' for _ in OPEN)}){clause}"
+        "ORDER BY due_date='',due_date,due_time='',due_time,contact_id", (*OPEN, *args))]
+
+
+def settle(db, registry, *, actor, patients=None):
+    """Keep the end of every matter whose notice the ledger no longer raises, with the staff member whose write came
+    last. A notice may come back under the same id, and by then nothing else tells that it was gone.
+
+    ``patients`` limits the matters as in ``open_followups``."""
+    def ended():
+        rows, today = [row for row in _waiting(db, patients) if row["notice_key"]], visits.site_today()
+        settled = _settled_by_ledger(db, registry, rows, today)
+        return [row for row in rows if row["thread_id"] in settled]
+
+    if not ended():  # ほとんどの書込みはここで終わり、書込みのロックを取らない
+        return
+    with transaction(db):
+        _require_write(db, actor)
+        for row in ended():
+            _insert(db, {**row, "memo": "", "settles_id": row["contact_id"]}, actor=actor)
+
+
+# ---- 読取り ----
+
 def _staff_names(db):
     return {row["staff_id"]: row["name"] for row in db.execute("SELECT staff_id,name FROM staff")}
 
@@ -307,17 +343,20 @@ def for_patient(db, registry, patient_id, *, today=None):
     """One patient's matters, the latest first, each with every record it has, and whom staff may contact now."""
     today = today or visits.site_today()
     whom = recipients(db, patient_id, today=today)
-    threads, reversals = {}, {}
+    threads, reversals, ended = {}, {}, {}
     for row in map(dict, db.execute("SELECT * FROM contact_logs WHERE patient_id=? ORDER BY contact_id DESC", (patient_id,))):
         if row["reverses_id"]:
             reversals[row["reverses_id"]] = row
+        elif row["settles_id"]:
+            ended.setdefault(row["thread_id"], row["settles_id"])  # 新しい順なので、最初の行が最後の終わり
         else:
             threads.setdefault(row["thread_id"], []).append(row)
     names, last = _staff_names(db), {}
     for thread_id, rows in threads.items():
         last[thread_id] = next((row for row in rows if row["contact_id"] not in reversals), None)
     waiting = [row for row in last.values() if row and row["result"] in OPEN]
-    settled = _settled_by_ledger(db, registry, waiting, today)
+    settled = {row["thread_id"] for row in waiting if row["contact_id"] <= ended.get(row["thread_id"], 0)}
+    settled |= _settled_by_ledger(db, registry, [row for row in waiting if row["thread_id"] not in settled], today)
     opened = {row["thread_id"] for row in waiting} - settled
     items = []
     for thread_id, rows in threads.items():
@@ -339,11 +378,7 @@ def open_followups(db, registry, *, today=None, patients=None):
 
     ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
     today = today or visits.site_today()
-    clause, args = links.patients_clause(patients, "patient_id")
-    rows = [dict(row) for row in db.execute(
-        f"SELECT * FROM ({_LIVE}) WHERE contact_id IN (SELECT max(contact_id) FROM ({_LIVE}) GROUP BY thread_id) "
-        f"AND result IN ({','.join('?' for _ in OPEN)}){clause}"
-        "ORDER BY due_date='',due_date,due_time='',due_time,contact_id", (*OPEN, *args))]
+    rows = _waiting(db, patients)
     settled = _settled_by_ledger(db, registry, rows, today)
     rows = [row for row in rows if row["thread_id"] not in settled]
     names = _staff_names(db)

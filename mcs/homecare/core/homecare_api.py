@@ -57,6 +57,7 @@ import datetime
 import homecare_availability
 import homecare_check_results
 import homecare_checks
+import homecare_contacts
 import homecare_devices
 import homecare_audio
 import homecare_audio_routes as audio_routes
@@ -1531,7 +1532,23 @@ def _round_answer(db, registry, record):
 
 
 
+def _ending_contacts(write_op):
+    """After a saved write, end the contacts whose notice it made disappear (#655). What the write saved stands even
+    when this fails; the next write tries again."""
+    @functools.wraps(write_op)
+    def run(db, op, body, *, registry, allowed, **context):
+        answer = write_op(db, op, body, registry=registry, allowed=allowed, **context)
+        try:
+            homecare_contacts.settle(db, registry, actor=body.get("actor"),
+                                     patients=links.in_scope_patient_ids(db, allowed))
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        return answer
+    return run
+
+
 @_module_errors
+@_ending_contacts
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
           actor_context=None, room_posts=None, professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.

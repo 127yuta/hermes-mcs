@@ -21,6 +21,7 @@ import homecare_visits as visits
 import pharmacy_notices
 from homecare_contact_texts import ContactPurpose
 from homecare_modules import Module, Registry
+from homecare_records import InvalidFields
 from homecare_store import transaction
 
 REGISTRY = kit.REGISTRY
@@ -130,6 +131,17 @@ def test_a_record_is_reversed_once_with_a_reason_and_never_changed(world):
     assert _open(db) == [] and _threads(db, patient)[0]["last_id"] is None
 
 
+def test_only_the_last_record_of_a_matter_is_taken_back(world):
+    db, actor, patient, _outside, family = world
+    first = _record(db, actor, patient, family)
+    second = _continue(db, actor, first, family)
+    with pytest.raises(ValueError, match="version_conflict"):
+        _write(db, actor, "contact.reverse", id=first["contact_id"], reason="誤り")
+    for row in (second, first):
+        _write(db, actor, "contact.reverse", id=row["contact_id"], reason="誤り")
+    assert _open(db) == []
+
+
 def test_the_next_assignee_and_deadline_stay_until_changed_or_settled(world):
     db, actor, patient, _outside, family = world
     other = kit.staff(db, actor)["staff_id"]
@@ -180,6 +192,67 @@ def test_a_contact_leaves_its_notice_and_ends_when_the_ledger_answers_the_notice
                                  "start_time": "10:00"}, actor=actor)
     assert _open(db) == []
     assert [(item["open"], item["settled"]) for item in _threads(db, patient)] == [(False, True)]
+
+
+def _plan(db, actor, patient, day):
+    return _write(db, actor, "visit.create", values={"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                     "visit_date": day, "start_time": "10:00"})["record"]
+
+
+@pytest.mark.parametrize("later", ["planned", "cancelled"])
+def test_a_matter_its_notice_ended_does_not_come_back_with_the_same_notice(world, clock, later):
+    db, actor, patient, _outside, family = world
+    key = f"core:core.no_next_visit:patient:{patient}"
+    first = _record(db, actor, patient, family, notice_key=key, due_date="2026-12-22")
+    second = _continue(db, actor, first, family)
+    visit = _plan(db, actor, patient, "2026-12-28")
+    if later == "cancelled":
+        _write(db, actor, "visit.update", id=visit["visit_id"], expected_version=visit["version"], values={"status": "cancelled"})
+    clock(8)  # 訪問の日が過ぎ、次の予定がない
+    assert key in {notice["notice_id"] for notice in notices.compute(db, REGISTRY, visits.site_today())}
+    assert _open(db) == []
+    (thread,) = _threads(db, patient)
+    assert (thread["open"], thread["settled"], thread["last_id"]) == (False, True, second["contact_id"])
+    assert [row["contact_id"] for row in thread["rows"]] == [second["contact_id"], first["contact_id"]]
+    (end,) = db.execute("SELECT * FROM contact_logs WHERE settles_id IS NOT NULL").fetchall()
+    assert (end["settles_id"], end["actor"]) == (second["contact_id"], actor)
+    with pytest.raises(ValueError, match="not_reversible"):
+        _write(db, actor, "contact.reverse", id=end["contact_id"], reason="誤り")
+    _write(db, actor, "contact.reverse", id=second["contact_id"], reason="誤り")
+    assert _open(db) == []  # 終わる前の記録に戻っても、用件は終わったまま
+    again = _record(db, actor, patient, family, notice_key=key)
+    assert _open(db) == [again["contact_id"]] and again["thread_id"] != first["thread_id"]
+    more = _continue(db, actor, first, family)  # 人が続きを記録すれば、また返事を待つ
+    assert _open(db) == [more["contact_id"], again["contact_id"]]
+
+
+def test_a_visit_entered_after_the_fact_leaves_the_matter_open(world):
+    db, actor, patient, _outside, family = world
+    row = _record(db, actor, patient, family, notice_key=f"core:core.no_next_visit:patient:{patient}")
+    _plan(db, actor, patient, "2026-12-20")  # 次の訪問は決まらないまま
+    assert _open(db) == [row["contact_id"]]
+
+
+def test_a_restricted_launch_ends_no_matter_outside_its_scope(world):
+    db, actor, patient, outside, family = world
+    _record(db, actor, outside, family, recipient_kind="patient", recipient_id=outside,
+            notice_key=f"core:core.no_next_visit:patient:{outside}")
+    visits.create(db, REGISTRY, {"patient_id": outside, "kind": "pharmacy.home_visit", "visit_date": "2026-12-28",
+                                 "start_time": "10:00"}, actor=actor)
+    _write(db, actor, "contact.record", allowed={11}, patient=patient, values=_values(family))
+    assert not db.execute("SELECT 1 FROM contact_logs WHERE settles_id IS NOT NULL").fetchone()
+
+
+def test_a_notice_another_modules_notice_replaces_is_not_gone(world, monkeypatch):
+    db, actor, patient, _outside, family = world
+    key = f"core:core.no_next_visit:patient:{patient}"
+    row = _record(db, actor, patient, family, notice_key=key)
+    monkeypatch.setattr(pharmacy_notices, "rows", lambda _db, _today: [{
+        "rule": pharmacy_notices.NO_VISIT, "patient_id": patient, "key": f"patient:{patient}/prescription:1",
+        "supersedes": "core.no_next_visit", "detail": "合成"}])
+    assert key not in {notice["notice_id"] for notice in notices.compute(db, REGISTRY, visits.site_today())}
+    _write(db, actor, "contact.record", patient=patient, values=_values(family, result="reached"))
+    assert _open(db) == [row["contact_id"]]
 
 
 def test_a_notice_that_only_ran_out_of_days_or_was_switched_off_settles_nothing(world, monkeypatch, clock):
@@ -342,6 +415,10 @@ def test_an_inquiry_without_a_recipient_is_sent_as_before_and_a_wrong_one_saves_
         with pytest.raises(ValueError, match="invalid_fields"):
             _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
                    contact=contact)
+    with pytest.raises(InvalidFields) as refused:  # 時計が進んだ端末。照会の入力欄の名前で返す
+        _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at="2026-12-21T10:01",
+               contact={"recipient_kind": "keyperson", "recipient_id": family})
+    assert refused.value.fields == ["sent_at"]
     assert db.execute("SELECT status FROM pharmacy_inquiries").fetchone()[0] == "draft"
     _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED)
     assert not db.execute("SELECT 1 FROM contact_logs").fetchone()
@@ -352,6 +429,7 @@ def test_an_inquiry_without_a_recipient_is_sent_as_before_and_a_wrong_one_saves_
 def test_the_audit_kinds_have_names():
     assert homecare_history.kind_label("contact.record") == "連絡の記録"
     assert homecare_history.kind_label("contact.reverse") == "連絡の記録の取消し"
+    assert homecare_history.kind_label("contact.settle") == "お知らせが消えた連絡の終了"
 
 
 def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):

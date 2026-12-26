@@ -38,7 +38,7 @@ FIELD_LABELS = {
     "purpose": "用件", "recipient_kind": "相手の区分", "recipient_id": "相手の番号", "direction": "向き",
     "result": "結果", "decision": "決まったこと", "contacted_at": "連絡した日時", "next_staff_id": "次の担当",
     "due_date": "期限の日", "due_time": "期限の時刻", "notice_key": "元のお知らせ", "thread_id": "用件の番号",
-    "reverses_id": "取り消した記録",
+    "reverses_id": "取り消した記録", "settles_id": "お知らせが消えたときの最後の記録",
     "name": "名前", "confirmed": "確認済み", "deadline": "期限",
 }
 # core の監査の種類の表示名。職種の種類はモジュールが audit_kinds・audit_nouns で宣言する。
@@ -64,6 +64,7 @@ KIND_LABELS = {
     "document_adaptation.propose": "文書の表し方の候補の作成", "document_adaptation.approve": "文書の表し方の候補の承認",
     "document_adaptation.dismiss": "文書の表し方の候補の見送り", "document_adaptation.expire": "文書の表し方の候補の期限切れ",
     "contact.record": "連絡の記録", "contact.reverse": "連絡の記録の取消し",
+    "contact.settle": "お知らせが消えた連絡の終了",
     "workflow.start": "工程の開始", "workflow.advance": "工程の状態の変更",
     "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
