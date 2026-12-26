@@ -92,6 +92,19 @@ async function pharmacyVisitRun(row, current, stop) {
       if (current() && id === turn) stop("訪問の進みを確認できませんでした。");
     } finally {if (id === turn) refreshing = false;}
   }
+  // The answer was lost. The visit itself tells whether this input was stored; anything else stays unknown.
+  async function readBack(values, body, lost) {
+    message.textContent = "保存結果を確認しています…";
+    const latest = await read().catch(() => {throw lost;});
+    if (!matches(latest, body.expected_visit_version) || !latest.supported) throw lost;
+    const version = latest.episode?.version ?? null;
+    // A write that still arrives after this meets the same expected version, so trying again cannot store it twice.
+    if (version === body.expected_episode_version) throw new Error("もう一度お試しください。");
+    if (version > (body.expected_episode_version ?? 0) && (!values.to || latest.episode.phase === values.to) &&
+        (!values.receipt || latest.receipt.state === values.receipt) &&
+        (!values.accompany || Object.entries(values.accompany).every(([key, value]) => latest.accompany[key] === value))) return latest;
+    throw lost;
+  }
   // Like marking a handover, these taps are explicit writes, without a second confirmation dialog.
   async function write(op, values, after) {
     if (!current() || busy || refreshing || phase() === "visit_finished") return;
@@ -104,12 +117,15 @@ async function pharmacyVisitRun(row, current, stop) {
     section.setAttribute("aria-busy", "true");
     section.inert = true;
     try {
-      const {run: saved} = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
+      const saved = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
         verify: data => matches(data.run, body.expected_visit_version) && data.run.supported &&
           data.run.episode?.version > (body.expected_episode_version ?? 0) &&
           (!values.to || data.run.episode.phase === values.to) &&
           (!values.receipt || data.run.receipt.state === values.receipt) &&
-          (!values.accompany || data.run.accompany.state === values.accompany.state)});
+          (!values.accompany || data.run.accompany.state === values.accompany.state)}).then(data => data.run, error => {
+        if (error.code !== "outcome_unknown" || !current()) throw error;
+        return readBack(values, body, error);
+      });
       if (!current()) return;
       run = saved;
       draw();
