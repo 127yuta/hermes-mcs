@@ -64,6 +64,19 @@ def _verify(tmp_path, name="base", snapshot=None):
     return mcs_refstats.main(argv)
 
 
+@pytest.fixture
+def guarded_snapshot(tmp_path, monkeypatch):
+    # An absent file would miss a premature read guarded by an existence check.
+    path = tmp_path / "snapshot.db"
+    path.write_bytes(b"synthetic")
+
+    def fail_load(snapshot):
+        pytest.fail("snapshot opened before input validation")
+
+    monkeypatch.setattr(mcs_refstats, "_load_view", fail_load)
+    return str(path)
+
+
 # ---------- capture ----------
 
 def test_capture_writes_pending_with_hash(tmp_path, capsys):
@@ -115,26 +128,20 @@ def test_capture_failed_publication_keeps_previous_baseline(tmp_path, monkeypatc
     assert not list(pending.glob("*.tmp"))
 
 
-def test_capture_rejects_bad_name(tmp_path, capsys):
-    db = _db(tmp_path)
-    db.save_messages([_msg()])
-    db.close()
+def test_capture_rejects_bad_name(tmp_path, capsys, guarded_snapshot):
     argv = ["capture", "--name", "../escape", "--stat", "overview",
-            "--snapshot", str(_snapshot(tmp_path)),
+            "--snapshot", guarded_snapshot,
             "--data-dir", str(tmp_path)]
     assert mcs_refstats.main(argv) == 1
-    assert "bad_name" in capsys.readouterr().out
+    assert _last(capsys) == {"ok": False, "error": "bad_name"}
 
 
-def test_capture_rejects_list_mode(tmp_path, capsys):
-    db = _db(tmp_path)
-    db.save_messages([_msg()])
-    db.close()
+def test_capture_rejects_list_mode(tmp_path, capsys, guarded_snapshot):
     argv = ["capture", "--name", "n", "--list",
-            "--snapshot", str(_snapshot(tmp_path)),
+            "--snapshot", guarded_snapshot,
             "--data-dir", str(tmp_path)]
     assert mcs_refstats.main(argv) == 1
-    assert "list_not_capturable" in capsys.readouterr().out
+    assert _last(capsys) == {"ok": False, "error": "list_not_capturable"}
 
 
 def test_capture_pins_as_of(tmp_path):
@@ -147,33 +154,25 @@ def test_capture_pins_as_of(tmp_path):
     assert ref["query"]["as_of"]  # frozen window — republish ≠ drift
 
 
-def test_pending_and_verify_reject_traversal(tmp_path, capsys):
-    db = _db(tmp_path)
-    db.save_messages([_msg()])
-    snap = _snapshot(tmp_path)
-    db.close()
+def test_pending_and_verify_reject_traversal(tmp_path, capsys, guarded_snapshot):
     for cmd in ("pending", "verify"):
         argv = [cmd, "--name", "../../ledger", "--data-dir", str(tmp_path)]
         if cmd == "verify":
-            argv += ["--snapshot", str(snap)]
+            argv += ["--snapshot", guarded_snapshot]
         assert mcs_refstats.main(argv) == 1
-        assert "bad_name" in capsys.readouterr().out
+        assert _last(capsys) == {"ok": False, "error": "bad_name"}
 
 
-def test_verify_rejects_malformed_approved(tmp_path, capsys):
-    db = _db(tmp_path)
-    db.save_messages([_msg()])
-    snap = _snapshot(tmp_path)
-    db.close()
+def test_verify_rejects_malformed_approved(tmp_path, capsys, guarded_snapshot):
     approved_dir = tmp_path / "refstats" / "approved"
     approved_dir.mkdir(parents=True)
     for bad in (b"not json", b'{"stats": "x"}', b"[1,2]",
                 b'{"schema":"refstat_v1","name":"other","stats":{}}'):
         (approved_dir / "bad.json").write_bytes(bad)
-        argv = ["verify", "--name", "bad", "--snapshot", str(snap),
+        argv = ["verify", "--name", "bad", "--snapshot", guarded_snapshot,
                 "--data-dir", str(tmp_path)]
         assert mcs_refstats.main(argv) == 1
-        assert "refstat_corrupt" in capsys.readouterr().out
+        assert _last(capsys) == {"ok": False, "error": "refstat_corrupt"}
 
 
 # ---------- approve (ops path) ----------
@@ -289,8 +288,7 @@ def test_approve_rejects_missing_pending(tmp_path):
     db.close()
 
 
-def test_approve_envelope_validation(tmp_path):
-    db = _db(tmp_path)
+def test_approve_envelope_validation():
     bad = _approve_req("../x", "0" * 64)
     assert requests.validate(bad) == "bad_refstat_name"
     bad2 = _approve_req("ok", "not-a-hash")
@@ -298,7 +296,6 @@ def test_approve_envelope_validation(tmp_path):
     bad3 = _approve_req("ok", "0" * 64)
     bad3.pop("reason")
     assert requests.validate(bad3) == "bad_reason"
-    db.close()
 
 
 def test_approve_replay_is_idempotent(tmp_path):
@@ -410,12 +407,9 @@ def test_corrupt_approval_row_does_not_hide_valid_approval(tmp_path):
     assert _verify(tmp_path, snapshot=snap) == 0
 
 
-def test_verify_unapproved_name_fails(tmp_path, capsys):
-    db = _db(tmp_path)
-    db.save_messages([_msg()])
-    db.close()
-    assert _verify(tmp_path, name="never") == 1
-    assert "refstat_not_approved" in capsys.readouterr().out
+def test_verify_unapproved_name_fails(tmp_path, capsys, guarded_snapshot):
+    assert _verify(tmp_path, name="never", snapshot=guarded_snapshot) == 1
+    assert _last(capsys) == {"ok": False, "error": "refstat_not_approved"}
 
 
 def test_verify_unverified_on_pre_artifact_snapshot(tmp_path, capsys):
