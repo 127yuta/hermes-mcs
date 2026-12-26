@@ -773,24 +773,47 @@ def _read_work_items(db, params, ctx):
         filters["visit_date"] = params["on"]
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
     assignee = params.get("assignee")
-    if "through" in params:
-        if not calendar_date(params["through"]):
+    # One read answers one list: the unfinished work up to a day, the finished visits up to it without a confirmed
+    # record, or the work finished on one day.
+    board = {"through", "completed_on"} & params.keys()
+    if len(board) > 1 or "through" not in board and {"order", "overdue", "unrecorded"} & params.keys():
+        raise ValueError("bad_request")
+    if params.get("order", "due") != "due" or any(params.get(key, "1") != "1" for key in ("overdue", "unrecorded")):
+        raise ValueError("bad_request")
+    if "unrecorded" in params and {"patient", "id", "on", "episode", "status", "before", "order", "overdue"} & params.keys():
+        raise ValueError("bad_request")
+    for key in board:
+        if not calendar_date(params[key]):
             raise ValueError("bad_request")
-        filters["through"] = params["through"]
+        filters[key] = params[key]
+    if "completed_on" in board:
+        filters["order"] = "completed"
+    if "order" in params:
+        filters["order"] = "due"
+    if "overdue" in params:
+        filters["overdue_on"] = params["through"]
+    if board:
         inside = homecare_links.compose_scope(inside, homecare_scope.visit_filter(
             db, params.get("scope", "all"), actor=_optional_id(params.get("actor"))))
 
+    assignee = "none" if assignee == "none" and "through" in params else _optional_id(assignee)
+
     def fetch(limit, offset):
+        if "unrecorded" in params:
+            return pharmacy_visit_marks.unrecorded(db, through=params["through"], patient_ids=inside, assignee=assignee,
+                                                   limit=limit, offset=offset)
         return episodes.work_items(
             db,
             patient_ids=inside, **filters,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee="none" if assignee == "none" and "through" in params else _optional_id(assignee), before=before, limit=limit, offset=offset)
+            assignee=assignee, before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
     if "through" in params:
         result["history_revision"] = homecare_scope.ledger_version(db)
-    if "offset" not in params:
+    if "order" in params:
+        result["totals"] = episodes.work_totals(db, through=params["through"], patient_ids=inside)
+    elif not {"offset", "completed_on", "unrecorded"} & params.keys():
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result
 
