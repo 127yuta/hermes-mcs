@@ -32,8 +32,23 @@ if [ -e "$repo_root/data/ledger.db" ] && [ "${MCS_ALLOW_LIVE_CHECKOUT_TESTS:-}" 
     exit 2
 fi
 
-if [ "$#" -eq 0 ]; then
-    set -- tests integration
+# One-off synthetic benchmarks need the same disposable home as pytest.
+# Resolve the script before moving into the disposable working directory.
+benchmark=
+if [ "${1:-}" = "--synthetic-benchmark" ]; then
+    shift
+    if [ "$#" -eq 0 ] || [ ! -f "$1" ] || [ "${1##*.}" != py ]; then
+        echo "Expected --synthetic-benchmark SCRIPT.py [args...]" >&2
+        exit 2
+    fi
+    case "$1" in /*) benchmark=$1 ;; *) benchmark=$repo_root/$1 ;; esac
+    shift
+    case "$test_python" in /*) ;; */*) test_python=$repo_root/$test_python ;; esac
+else
+    if [ "$#" -eq 0 ]; then
+        set -- tests integration
+    fi
+    set -- -m pytest "$@"
 fi
 
 # The per-run test home holds every temporary DB, so a RAM-backed parent makes
@@ -79,9 +94,10 @@ else
     test_parent=${TMPDIR:-/tmp}
 fi
 
+case "$test_parent" in /*) ;; *) test_parent=$repo_root/$test_parent ;; esac
 test_home=$(mktemp -d "$test_parent/mcs-test-home.XXXXXX")
 remove_test_home() {
-    rm -rf "$test_home" 2>/dev/null || :
+    rm -rf "$test_home" || echo "Could not remove test home: $test_home" >&2
 }
 trap remove_test_home EXIT
 # A signal must remove the test home too, or it stays behind (in RAM on /dev/shm).
@@ -99,6 +115,11 @@ if test_uv=$(command -v uv); then
     ln -s "$test_uv" "$test_home/tool-bin/uv"
 fi
 
+if [ -n "$benchmark" ]; then
+    cd "$test_home/tmp"
+    set -- "$benchmark" "$@"
+fi
+
 env -i \
     HOME="$test_home" \
     TMPDIR="$test_home/tmp" \
@@ -112,4 +133,4 @@ env -i \
     PYTHONDONTWRITEBYTECODE=1 \
     MCS_TEST_SANDBOX=1 \
     MCS_TEST_TIMEOUT="${MCS_TEST_TIMEOUT:-300}" \
-    "$test_python" -m pytest "$@"
+    "$test_python" "$@"

@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "テストと合成ベンチマークの一時ファイルを実行後に削除",
+  "summary": "テストで Python が作る一時ファイルを実行ごとの作業領域にまとめます。単発の合成ベンチマークでも、専用の実行方法を使うと、成功時も失敗時も一時DBを削除します。",
+  "upgrade": "通常のテストに追加操作は不要です。単発の合成ベンチマークには scripts/run_tests.sh --synthetic-benchmark SCRIPT.py を使い、残す測定結果は作業領域の外に保存してください。",
+  "refs": ["scripts/run_tests.sh", "tests/conftest.py"]
+}

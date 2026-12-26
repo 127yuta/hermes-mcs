@@ -129,3 +129,39 @@ def test_signalled_runner_still_removes_the_test_home(tmp_path, signum):
             process.wait(timeout=10)
         process.stdout.close()
         process.stderr.close()
+
+
+def test_tempfile_uses_session_tmpdir():
+    import tempfile
+
+    assert Path(tempfile.gettempdir()).resolve() == Path(os.environ["TMPDIR"]).resolve()
+
+
+@pytest.mark.parametrize("status", [0, 7])
+def test_synthetic_benchmark_removes_only_its_own_files(tmp_path, status):
+    import sys
+
+    parent = tmp_path / "shared parent"
+    parent.mkdir()
+    sibling = parent / "mcs-test-home.other"
+    sibling.mkdir()
+    script = tmp_path / "benchmark with spaces.py"
+    script.write_text(
+        "import os, sys, tempfile\n"
+        "from pathlib import Path\n"
+        "assert os.environ['MCS_TEST_SANDBOX'] == '1'\n"
+        "assert Path.cwd() == Path(tempfile.gettempdir()).resolve()\n"
+        "assert Path.cwd().parent == Path.home().resolve()\n"
+        "Path('ledger.db').touch()\n"
+        "Path(tempfile.mkdtemp(prefix='callfx-'), 'copy.db').touch()\n"
+        "raise SystemExit(int(sys.argv[1]))\n"
+    )
+    result = subprocess.run(
+        ["/bin/sh", str(RUNNER), "--synthetic-benchmark", str(script), str(status)],
+        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        env={"MCS_TEST_TMPDIR": str(parent), "MCS_TEST_PYTHON": sys.executable,
+             "PATH": "/usr/bin:/bin"},
+    )
+    assert result.returncode == status, result.stderr
+    assert list(parent.iterdir()) == [sibling]
+    assert script.exists()
