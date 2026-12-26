@@ -22,6 +22,7 @@
 | `shared_qualifications` | 複数の職種で使う共通の資格のうち、このモジュールが使うもの。符号と表示名は core の `SHARED_QUALIFICATIONS`（`core.nurse` 看護師・`core.assistant_nurse` 准看護師・`core.physician` 医師）だけが持ち、ほかの符号は拒む。選べる資格（`meta.qualifications`）には、有効なモジュールが宣言したものだけが1回ずつ入る。`roles` と `done_requires` で指定できるのは、自分の資格・宣言した共通資格・`core.clerk`・`core.other` である。無効にしたモジュールの資格も職員に残り、表示名は同梱の全モジュールの `meta.qualification_labels` から引く |
 | `roles` | 患者ごとの担当の役割 |
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
+| `companion_requires` | 実施済みの訪問で、同行の職員にも求める資格（訪問の種類ごと）。既定は空で、宣言のない種類では求めない |
 | `urgent_kinds` / `regular_kinds` / `record_kinds` | `visit_kinds` のうち、緊急の訪問、定期の訪問、訪問記録を伴う訪問。事業所レポートと台帳の統計はこの宣言で数え、種類の名前では判定しない。宣言していない種類や、定期と緊急の両方に入る種類は登録時に拒む。どちらにもない種類は、どちらの件数にも入らない。`record_kinds` は資格の条件（`done_requires`）とは別の宣言で、事業所レポートの `documents` のフックには自分のモジュールの `record_kinds` に当たる実施済みの訪問だけを渡す |
 | `report_words` | 部屋の投稿を自分の訪問の報告と読む語。`Registry.report_words_for(種類)` が、訪問の種類を宣言したモジュールの語だけを返す。語のないモジュールや無効なモジュールの訪問には候補を作らない。core の種類（`core.other`）には有効な全モジュールの語を使い、どのモジュールにも語がなければ語では絞らない |
 | `visit_counting` / `week_first_day` | 月・週の回数に数える訪問の種類と、週の回数を数える週の始まりの曜日（`date.weekday()` の番号。既定は月曜の0、薬局は日曜の6）。週の始まりは `homecare_records.week_start` で求める |
@@ -94,6 +95,10 @@
 - 実施済みの訪問は、予定の開始時刻（`start_time`）とは別に、実際の開始（`actual_start_time`）・実際の終了（`actual_end_time`）・終了は翌日（`actual_end_next_day`）を持てる（`ACTUAL_FIELDS`）。時刻は `HH:MM` か未入力、印は 0・1 か未入力である。終了には開始が要り、印がなければ開始より後、印があれば開始より前の時刻とする。実施済みでない訪問は3欄を持たない。
 - 3欄は訪問の版つき更新と監査の経路だけで書く。入口は `visit.update` と、巡回の実施（`round.complete`）の `actuals` の2つで、どちらも同じ検査を通る。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
 - 集計・帳票・点検の日付は開始日（`visit_date`）のままで、帳票の列に3欄は出さない。
+- 同行の職員は `visit_staff`（訪問・職員・役割）に持ち、主の担当は `visits.staff_id` のままにする。書込みは `visit.create`・`visit.update` の `companions`（`staff_id` と50字までの `role` の一覧）で受ける。在籍中の職員か、すでに付いている退職者だけを受け付け、重複と主の担当本人は拒む。欄を送らない更新では変えない。訪問の応答には、同行がいるときだけ `companions` を足す。
+- 職員ごとの時間と負担は `homecare_visits.STAFF_VISITS`（訪問1件を、主の担当と同行の職員の行に展開した読取り）から数える。予定チェックの重なり、空き、急な訪問の人員、1日の目安の件数、ルート案、退職前の確認がこれを使う。訪問の件数と実績は `visits` から数え、同行がいても1件とする。
+- 巡回と繰り返し予定から作る訪問には同行を写さない。同行がいる訪問は、ルート案で時刻を動かさず、担当なしの訪問としても割り当てない。
+- 薬局の訪問の進行にある `accompanying`（往診への同行の印）は別の記録で、職員の予定には使わない。
 
 ## 期限と営業日
 
