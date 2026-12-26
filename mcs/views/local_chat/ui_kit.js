@@ -717,14 +717,17 @@ function bindReadButton(button, read, current = null) {
     }
   };
 }
-// A successful retry removes the pressed button, and the browser then drops the focus on the page. The returned function
+// A successful retry removes or hides the pressed button, and the browser then drops the focus on the page. The returned function
 // puts it on the nearest visible part of the same screen. A reader who has moved the focus meanwhile is left alone.
 function holdReadPlace(notice) {
   const parent = notice.parentNode, places = [];
   for (let node = parent; node && node !== document.body && node.id !== "panel-view"; node = node.parentNode) places.push(node);
   const shown = node => !node.hidden && node.offsetHeight !== 0;
   return () => {
-    if (document.activeElement !== document.body || parent?.isConnected && [...parent.children].includes(notice)) return;
+    const active = document.activeElement, kept = parent?.isConnected && [...parent.children].includes(notice);
+    // A button that was only hidden can keep the focus until the browser draws the page again.
+    if (active !== document.body && !(kept && notice.contains(active))) return;
+    if (kept && shown(notice) && !places.some(node => node.hidden)) return;
     let target = null;
     for (const place of places.filter(node => node.isConnected)) {
       if (shown(place)) {target ||= place; continue;}
