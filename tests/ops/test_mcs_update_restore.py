@@ -297,23 +297,36 @@ def test_restore_db_io_error_is_update_error(updater, tmp_path,
     import ledger as _ledger
     live = str(tmp_path / "ledger.db")
     back = str(tmp_path / "backup.db")
-    mcs_update.LEDGER = live
     for path, ver in ((live, 8), (back, 7)):
         con = sqlite3.connect(path)
         con.execute(f"PRAGMA user_version={ver}")
         con.execute("CREATE TABLE t(x)")
         con.commit()
         con.close()
-    monkeypatch.setattr(_ledger, "valid_mcs_db", lambda p: True)
-    _seed_consent(live, back)
-    def fail_copy(*args):
-        raise OSError("synthetic copy failure")
-    monkeypatch.setattr(mcs_update.shutil, "copyfileobj", fail_copy)
-    with pytest.raises(mcs_update.UpdateError):
-        mcs_update._restore_db(back)
-    con = sqlite3.connect("file:" + live + "?mode=ro", uri=True)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 8
-    con.close()
+    monkeypatch.setattr(_ledger, "valid_mcs_db", lambda p: p == back)
+    approved = _seed_consent(live, back)
+    _rollback_journal(updater, back)
+    before = Path(live).read_bytes()
+    copies = []
+    failure = OSError("synthetic copy failure")
+
+    def fail_copy(src, dst):
+        copies.append(src.name)
+        dst.write(src.read(1))  # Leave a partial staging copy to clean up.
+        raise failure
+
+    monkeypatch.setattr(updater.shutil, "copyfileobj", fail_copy)
+    with pytest.raises(updater.UpdateError, match="^restore_failed: synthetic copy failure$") as caught:
+        updater._restore_db(back)
+    assert caught.value.__cause__ is failure
+    assert copies == [back]
+    assert _live_version(live) == 8
+    assert Path(live).read_bytes() == before
+    _journal_kept(updater)
+    assert not list(tmp_path.glob(".restore.*"))
+    marker = json.loads(Path(updater.DATA, "restore_pending.json").read_text())
+    assert marker["phase"] == "awaiting_consent"
+    assert marker["report_id"] == approved["report_id"]
 
 
 def test_abort_save_failure_still_restarts_quiesced_agents_once(updater, monkeypatch):
