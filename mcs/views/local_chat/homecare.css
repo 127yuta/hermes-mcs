@@ -4603,6 +4603,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .today-board-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-8); }
 .today-board-name time { font-weight: 600; font-variant-numeric: tabular-nums; }
 .today-board-name .text-button { min-height: var(--size-44); text-align: start; }
+/* Without a time in front, the name starts on the same line as the facts below it. */
+.today-board-name > .text-button:first-child { margin-inline-start: calc(-1 * var(--space-6)); }
 .today-board-row small { color: var(--ink-2); }
 .today-board-row .card-actions .button, .today-board-more { min-height: var(--size-44); }
 .today-board-finished > summary { min-height: var(--size-44); display: list-item; align-content: center; cursor: pointer; }
