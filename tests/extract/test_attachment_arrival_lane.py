@@ -312,6 +312,68 @@ def test_unusable_inference_position_never_reaches_back(case, saved):
     assert cursor['offset'] == (2 if kept else 1) and cursor['turn'] == (7 if kept else 1)
 
 
+@pytest.mark.parametrize('name,arrival', [
+    ('ocr', {'recent_at': BASE + 0.5, 'recent_id': 4}),
+    ('inference_local', {'recent': 5, 'recent_page': 2}),
+    ('inference_cloud', {}),
+])
+def test_old_cursor_bounds_are_independent_of_arrivals(case, name, arrival):
+    old = OLD_OCR if name == 'ocr' else {**OLD_INFERENCE, 'page': 2, 'priority_page': 3}
+    path = case.path(name)
+
+    def load(positions):
+        path.write_text(json.dumps({**positions, **arrival}))
+        if name == 'ocr':
+            return ocr._load_cursor(case.db, path)
+        return inference._load_cursor(case.db, path, arrivals=name == 'inference_local')
+
+    reset = {**dict.fromkeys(old, 0), **arrival}
+    for key in old:
+        for value in (0, 2**63 - 1):
+            saved = {**old, key: value}
+            assert load(saved) == {**saved, **arrival}
+        for invalid in (-1, True, 1.0, 2**63):
+            assert load({**old, key: invalid}) == reset, (key, invalid)
+
+
+@pytest.mark.parametrize('key,turn', [('after', 1), ('offset', 0)])
+def test_rescan_skips_settled_attachments_and_pages(case, key, turn):
+    case.attach(1, BASE, done=True)
+    case.attach(2, BASE + 1)
+    broken = {key: 2**63, 'turn': turn}
+    case.path('ocr').write_text(json.dumps({**OLD_OCR, **broken}))
+    case.path('inference_local').write_text(json.dumps({**OLD_INFERENCE, **broken}))
+
+    assert case.ocr()['complete'] == case.infer()['done'] == 1
+    assert case.ocr()['complete'] == case.infer()['done'] == 0
+    current = ocr.current(case.db, 2)
+    assert case.read == [2] and case.asked == [f"attachment_ocr:{current['artifact_id']}:1"]
+
+
+def test_cloud_rescan_waits_for_paid_recovery_and_skips_recovered_page(case, monkeypatch):
+    import attachment_paid_results as journal
+
+    case.attach(1, BASE)
+    key = case.text(1)
+    case.settled.add((key, 'local'))
+    broken = {**OLD_INFERENCE, 'offset': 2**63}
+    case.path('inference_cloud').write_text(json.dumps(broken))
+
+    def unreadable_journal(root):
+        raise OSError('synthetic journal unavailable')
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(journal, 'pending', unreadable_journal)
+        assert case.infer('cloud') == {'done': 0, 'deferred': 1}
+        assert case.cursor('inference_cloud') == broken
+
+    case.settled.add((key, 'cloud'))
+    monkeypatch.setattr(inference.attachment_extraction, 'owned_cloud_unit',
+                        lambda *args: pytest.fail('recovered page reached cloud dispatch checks'))
+    assert case.infer('cloud') == {'done': 0, 'deferred': 0}
+    assert case.cursor('inference_cloud') == {**OLD_INFERENCE, 'after': 0, 'turn': 1}
+
+
 def test_arrivals_follow_download_time_not_attachment_id(case):
     case.attach(10, BASE, done=True)
     case.attach(20, BASE, done=True)
