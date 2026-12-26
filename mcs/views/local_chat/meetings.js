@@ -145,6 +145,7 @@ function meetingModuleForms(record) {
   for (const [key, value] of Object.entries(record?.module_part || {})) stored[`${record.kind}.${key}`] = value;
   return {forms, stored,
     // Leave the items out when nothing is stored or entered. An empty record would only fix the kind of the meeting.
+    // A required item is demanded when the kind is chosen, not when another item of a meeting saved without them is edited.
     collect(current, values) {
       for (const {kind, items} of forms) {
         const part = {};
@@ -152,7 +153,8 @@ function meetingModuleForms(record) {
           part[item.key] = values[`${kind}.${item.key}`];
           delete values[`${kind}.${item.key}`];
         }
-        if (kind === values.kind && (current?.module_part || items.some(item => item.required || part[item.key]))) values.module_values = part;
+        if (kind === values.kind && (current?.module_part ||
+          items.some(item => part[item.key] || item.required && current?.kind !== kind))) values.module_values = part;
       }
       return values;
     }};

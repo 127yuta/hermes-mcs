@@ -105,16 +105,16 @@
 | 項目 | 内容 |
 | --- | --- |
 | `fields` | 画面に出す項目（`MeetingField`）の並び。`key`・`label`・`type`（`text`・`textarea`・`date`・`time`・`select`・`checkbox`）・`options`（`select` の選択肢）・`limit`（`text`・`textarea` の上限。1〜2000字で必須）・`required` を持つ。`checkbox` は必須にできない |
-| `clean(db, values)` | 保存する値を返す。`values` には宣言した項目がすべて入り、型・選択肢・上限・必須は core が検査済みである。モジュール独自の誤りは、項目の `key` を挙げた `InvalidFields` で拒む |
+| `clean(db, values)` | 保存する値を `dict` で返す（ほかの値を返すと保存を止める）。`values` には宣言した項目がすべて入り、型・選択肢・上限・必須は core が検査済みである。モジュール独自の誤りは、項目の `key` を挙げた `InvalidFields` で拒む |
 | `save_tx(db, meeting_id, row, *, actor)` | 自分の表へ保存し、自分の名前空間の監査を残す。会議の行と同じ transaction で呼ばれ、どちらかが失敗すれば両方とも保存しない |
 | `load(db, meeting_ids)` | 記録がある会議だけを `{会議の番号: {key: 値}}` で返す。宣言した項目をすべて入れる。値は文字で、未入力は空文字、`checkbox` は真偽とする。モジュールが無効のときも呼ぶので、自分の表がなければ空を返す |
 
 - 1つの会議が持つ値は項目ごとに1つである。
 - 書込みは `meeting.create`・`meeting.update` の `values.module_values` で送る。省いた更新では保存済みの項目を変えず、一部だけ送ると残りの項目は保存済みの値のままになる。項目の宣言がない種類に送ると `invalid_fields` で拒む。項目の誤りは `<種類>.<key>` の名前で返す。
-- 必須の検査は `module_values` を送ったときに行う。訪問予定の画面からの会議の登録は項目を送らないので、あとから会議の編集で入力する。
+- 必須の検査は `module_values` を送ったときに行う。訪問予定の画面からの会議の登録は項目を送らないので、あとから会議の編集で入力する。記録のない会議を種類を変えずに編集し、項目を1つも入力しなければ、画面は `module_values` を送らず、必須の項目が空でも core の項目だけを保存できる。
 - 版は会議の `version` を共用し、モジュールの項目だけの変更でも上げる。
 - モジュールの記録がある会議の種類は変えられず、`invalid_fields`（`kind`）で拒む。モジュールが無効のときも同じである。
-- 読取りの `meetings` と `meetings-on` は、記録がある会議にだけ `module_part` を付ける。`load` は種類ごとに1回呼ぶ。失敗したときや形が違うときは `module_part_unavailable` を付け、画面は読み込めなかったことを示して、その項目を編集の対象にしない。
+- 読取りの `meetings` と `meetings-on` は、記録がある会議にだけ `module_part` を付ける。`load` は種類ごとに1回呼ぶ。失敗したときや形が違うときは `module_part_unavailable` を付け、画面は読み込めなかったことを示して、その項目を編集の対象にしない。この間は、種類の変更を `kind`、`module_values` の更新を `module_values` の `invalid_fields` で拒む。
 - 無効にしたモジュールの種類の会議には、core の項目だけを返す。記録は残る。
 - 宣言したモジュールがなければ `meta` に `meeting_forms` は出ず、画面も変わらない。薬局は宣言していない。
 

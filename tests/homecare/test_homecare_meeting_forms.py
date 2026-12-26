@@ -217,7 +217,20 @@ def test_an_unreadable_part_is_not_shown_as_missing(world, answer):
     item = listed(world, registry=registry)[0]
     assert item["module_part_unavailable"] is True and "module_part" not in item
     assert update(world, row, registry=registry, place="別の会場")["place"] == "別の会場"
+    # What depends on the stored items is refused by name instead of failing or overwriting them.
+    row = listed(world)[0]
+    refused(world, ["kind"], update, row, registry=registry, kind="core.care_team_meeting")
+    refused(world, ["module_values"], update, row, registry=registry, module_values={"reply": "absent"})
     assert listed(world)[0]["module_part"] == ENTERED
+
+
+@pytest.mark.parametrize("answer", [None, [], "invitee"])
+def test_a_clean_that_returns_no_row_is_not_taken_as_untouched(world, answer):
+    registry = with_form(world, clean=lambda db, values: answer)
+    with pytest.raises(ValueError, match="malformed meeting form row"):
+        post(world, "create", registry=registry, patient=world.patient,
+             values={**CORE_VALUES, "kind": KIND, "module_values": ENTERED})
+    assert listed(world) == []
 
 
 def test_the_items_are_read_once_per_kind(world):

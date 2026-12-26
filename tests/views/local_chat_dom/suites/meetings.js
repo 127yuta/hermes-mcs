@@ -74,9 +74,21 @@ async function leavesUntouchedItemsOut() {
     assert.equal(Object.hasOwn(await core.send(), "module_values"), false, "another kind's items are not sent");
   });
   await withMeetings([{...ITEMS[0], required: true}], async open => {
-    const {form, send} = await open(meeting());
-    assert.match(content(form), /招集の相手（必須）/);
-    assert.deepEqual({...(await send()).module_values}, {invitee: ""}, "the server names the missing item");
+    // A meeting reserved from the visit schedule has no items yet; its place can still be corrected on its own.
+    const reserved = await open(meeting());
+    assert.match(content(reserved.form), /招集の相手（必須）/);
+    assert.equal(Object.hasOwn(await reserved.send(), "module_values"), false);
+    for (const record of [null, meeting({kind: "core.care_team_meeting"})]) {
+      const chosen = await open(record);
+      chosen.pick(KIND);
+      chosen.field("meeting_date").value = "2026-12-20";
+      assert.deepEqual({...(await chosen.send()).module_values}, {invitee: ""}, "the server names the missing item");
+    }
+  });
+  await withMeetings([{...ITEMS[0], required: true}, ITEMS[1]], async open => {
+    const partly = await open(meeting());
+    partly.item("reply").value = "attend";
+    assert.deepEqual({...(await partly.send()).module_values}, {invitee: "", reply: "attend"}, "entering one item demands the required one");
   });
 }
 

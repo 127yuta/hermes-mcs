@@ -136,6 +136,14 @@ def with_module_parts(db, registry, rows):
     return rows
 
 
+def _held_part(db, form, meeting_id, field):
+    """The stored items of one meeting, None without a record; a failed read refuses the write, naming ``field``."""
+    parts = read_hook(_load_parts, db, form, [meeting_id])
+    if parts is None:
+        raise records.InvalidFields([field])
+    return parts.get(meeting_id)
+
+
 def _module_row(db, registry, kind, values, meeting_id=None):
     """The checked items for the kind's module, or None when the request does not touch them.
 
@@ -146,7 +154,7 @@ def _module_row(db, registry, kind, values, meeting_id=None):
     given, form = values["module_values"], registry.meeting_forms.get(kind)
     if form is None or not isinstance(given, dict) or not set(given) <= {field.key for field in form.fields}:
         raise records.InvalidFields(["module_values"])
-    held = _load_parts(db, form, [meeting_id]).get(meeting_id, {}) if meeting_id else {}
+    held = _held_part(db, form, meeting_id, "module_values") or {} if meeting_id else {}
     row, bad = {}, []
     checks = {"date": records.calendar_date, "time": records.clock_time}
     for field in form.fields:
@@ -165,9 +173,14 @@ def _module_row(db, registry, kind, values, meeting_id=None):
             bad.append(field.key)
     if not bad:
         try:
-            return form.clean(db, row)
+            cleaned = form.clean(db, row)
         except records.InvalidFields as refused:
             bad = refused.fields
+        else:
+            # None would read as "not touched", and the meeting would be saved without the items.
+            if not isinstance(cleaned, dict):
+                raise ValueError("malformed meeting form row")
+            return cleaned
     raise records.InvalidFields([f"{kind}.{key}" for key in bad])
 
 
@@ -212,7 +225,7 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
     row = _clean(db, registry, merged)
     form = registry.known_meeting_forms.get(before["kind"])
     # The record belongs to the kind it was entered for: neither drop it nor leave it where no screen shows it.
-    if form and row["kind"] != before["kind"] and _load_parts(db, form, [meeting_id]):
+    if form and row["kind"] != before["kind"] and _held_part(db, form, meeting_id, "kind") is not None:
         raise records.InvalidFields(["kind"])
     module_row = _module_row(db, registry, row["kind"], values, meeting_id)
     db.execute(f"UPDATE patient_meetings SET {','.join(key + '=?' for key in FIELDS)},"
