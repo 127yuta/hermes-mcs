@@ -24,6 +24,7 @@ import homecare_rounds as rounds
 import homecare_store
 import homecare_visits as visits
 import mcs_contract
+import pharmacy_episodes as episodes
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line as rx_line
 
@@ -86,6 +87,15 @@ def staff_and_patient(db, *, name="合成 薬剤師", qualifications=("pharmacy.
     actor = first_staff(db, name=name, qualifications=list(qualifications))["staff_id"]
     pid = records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     return actor, pid
+
+
+def reach(db, actor, visit_id, *phases):
+    """Record how far a visit has come, exactly as the visit screen does. Without phases its progress is "planned"."""
+    row = episodes.create_episode(db, {"visit_id": visit_id}, actor=actor)
+    for phase in phases:
+        row = episodes.transition_episode(db, REGISTRY, row["episode_id"], phase, reason="合成の理由",
+                                          expected_version=row["version"], actor=actor)
+    return row
 
 
 def confirm_place(db, actor, target, day, position=(139.79, 35.69)):

@@ -25,7 +25,8 @@ FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status"
 STATUSES = tuple(homecare_states.VISIT)
 # A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
 # Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
-CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
+CARE_KIND = "kind NOT GLOB '*.task.*'"
+CARE_VISITS = f"(SELECT * FROM visits WHERE {CARE_KIND})"
 # Who is taken up by a visit: a row for its own staff member (NULL while unassigned), and one with ``companion`` set
 # for each who goes along. Read a person's time and load from here, and the number of visits from ``visits`` alone.
 _ATTENDED = ("visit_id", "patient_id", "kind", "visit_date", "start_time", "status", "version", "created_at",
@@ -188,6 +189,12 @@ def progress(db, registry, visit_ids):
 def under_way(record):
     """Whether a planned visit's progress forbids moving it automatically. Only no record or "planned" allows it."""
     return record is not None and record["phase"] != "planned"
+
+
+def under_way_ids(db, registry, visit_ids):
+    """The planned visits among ``visit_ids`` that a change made to many visits at once leaves as they are, in one read.
+    A person can still change each of them on its own."""
+    return {vid for vid, record in progress(db, registry, visit_ids).items() if under_way(record)}
 
 
 def purpose_labels(registry, purposes):
@@ -585,7 +592,7 @@ def day_board(db, registry, visit_date, *, patients):
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     rows = [dict(row) for row in db.execute(
         "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
-        "p.name AS patient_name, s.name AS staff_name "
+        "v.time_confirmed, p.name AS patient_name, s.name AS staff_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
         f"WHERE v.visit_date=? AND v.status!='cancelled'{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
     reached = progress(db, registry, [row["visit_id"] for row in rows])

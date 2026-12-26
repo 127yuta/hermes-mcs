@@ -10,6 +10,7 @@ import homecare_modules
 import homecare_records as records
 import homecare_store
 import homecare_visit_batches as visit_batches
+from homecare_testkit import reach
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = "2026-06-15"
@@ -154,6 +155,40 @@ def test_a_second_cancel_cancels_a_newly_planned_visit_and_works_again_after_a_r
     nothing = _cancel(db, actor, absence["absence_id"])["record"]
     assert nothing["count"] == 0 and nothing["batch_ids"] == []
     assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.absence'").fetchone()[0] == 3
+
+
+def test_a_cancel_leaves_the_visit_under_way_and_an_undo_does_not_touch_one(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 進行")
+    away, first, second = (_visit(db, actor, patient, day)["visit_id"] for day in ("2026-06-16", "2026-06-17", "2026-06-18"))
+    absence = _absence(db, actor, patient, TODAY, "2026-06-30")
+    reach(db, actor, away, "departed")
+    preview = _read(db, "absence-visits", {"absence": str(absence["absence_id"])})
+    assert (preview["count"], preview["first_date"]) == (2, "2026-06-17")
+    assert [row["visit_id"] for row in preview["under_way"]] == [away]
+    done = _cancel(db, actor, absence["absence_id"])["record"]
+    assert (done["count"], done["under_way"]) == (2, [away])
+    assert [_status(db, vid) for vid in (away, first, second)] == ["planned", "cancelled", "cancelled"]
+    _write(db, "visit-batch.revert", {"actor": actor, "id": done["batch_ids"][0]})
+    assert [_status(db, vid) for vid in (first, second)] == ["planned", "planned"]
+
+
+def test_undoing_a_batch_leaves_the_visit_under_way(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 進行")
+    made = visit_batches.apply(db, REGISTRY, "core.proposal", [
+        {"op": "create", "values": {"patient_id": patient, "kind": KIND, "visit_date": day}}
+        for day in ("2026-06-16", "2026-06-17")], actor=actor)
+    batch_id, (away, plain) = made["batch"]["batch_id"], [row["visit_id"] for row in made["visits"]]
+    shown = visit_batches.revert_plan(db, REGISTRY, batch_id)
+    reach(db, actor, away, "departed")
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        visit_batches.revert(db, REGISTRY, batch_id, actor=actor, expected_digest=shown["digest"])
+    plan = visit_batches.revert_plan(db, REGISTRY, batch_id)
+    assert [(row["visit_id"], row["skip_reason"]) for row in plan["items"]] == [(away, "under_way"), (plain, None)]
+    result = visit_batches.revert(db, REGISTRY, batch_id, actor=actor, expected_digest=plan["digest"])
+    assert [row["visit_id"] for row in result["skipped"]] == [away] and result["batch"]["status"] == "confirmed"
+    assert [_status(db, vid) for vid in (away, plain)] == ["planned", "cancelled"]
 
 
 def test_a_cancel_refuses_when_the_planned_visits_changed_after_the_preview(db):

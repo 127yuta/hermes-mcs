@@ -417,3 +417,68 @@ def test_series_writes_and_retries_follow_current_patient_scope(db, world):
             write(action, {11}, **fields)
     assert homecare_visits.for_patient(db, pid) == original
     assert series.of_patient(db, pid)[0]["version"] == 1
+
+
+def _daily_series(db, world, monkeypatch):
+    """Five weekly visits, today's first, with the day held at the first of them."""
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-06-01")
+    sid = series.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                       **_weekly("2026-06-01"), "end_date": "2026-06-29"}, actor=actor)["series_id"]
+    return sid, [r[0] for r in db.execute("SELECT visit_id FROM visits ORDER BY visit_date")]
+
+
+@pytest.mark.parametrize("phases", [("departed",), ("departed", "onsite"), ("departed", "blocked")])
+@pytest.mark.parametrize("change", [{"weekday": 2}, {"start_time": "15:00"}, {"staff_id": None}, {"kind": "pharmacy.delivery"},
+                                    {"start_date": "2026-05-01", "end_date": "2026-05-31"}])
+def test_a_rule_edit_leaves_a_visit_under_way(db, world, monkeypatch, phases, change):
+    actor, _pid = world
+    sid, ids = _daily_series(db, world, monkeypatch)
+    homecare_testkit.reach(db, actor, ids[0], *phases)
+    homecare_testkit.reach(db, actor, ids[1])
+    before = homecare_visits.visit(db, ids[0])
+    changed = series.update(db, REGISTRY, sid, change, expected_version=1, actor=actor)
+    assert homecare_visits.visit(db, ids[0]) == before
+    assert (changed["moved"], changed["under_way"]) == (4, [ids[0]])
+    assert all(homecare_visits.visit(db, vid)["version"] == 2 for vid in ids[1:])
+
+
+def test_a_visit_whose_progress_went_back_to_planned_follows_the_rule(db, world, monkeypatch):
+    actor, _pid = world
+    sid, ids = _daily_series(db, world, monkeypatch)
+    homecare_testkit.reach(db, actor, ids[0], "departed", "blocked", "planned")
+    changed = series.update(db, REGISTRY, sid, {"start_time": "15:00"}, expected_version=1, actor=actor)
+    assert (changed["moved"], changed["under_way"]) == (5, [])
+    assert homecare_visits.visit(db, ids[0])["start_time"] == "15:00"
+
+
+def test_stopping_a_series_shows_and_keeps_the_visit_under_way(db, world, monkeypatch):
+    actor, pid = world
+    sid, ids = _daily_series(db, world, monkeypatch)
+    stale = series.preview(db, REGISTRY, pid, {"id": sid, "action": "stop"})
+    assert len(stale["future"]) == 5 and stale["under_way"] == []
+    homecare_testkit.reach(db, actor, ids[0], "departed")
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        series.stop(db, REGISTRY, sid, expected_version=1, actor=actor, expected_digest=stale["digest"])
+    shown = series.preview(db, REGISTRY, pid, {"id": sid, "action": "stop"})
+    assert [v["visit_id"] for v in shown["future"]] == ids[1:] and [v["visit_id"] for v in shown["under_way"]] == ids[:1]
+    stopped = series.stop(db, REGISTRY, sid, expected_version=1, actor=actor, expected_digest=shown["digest"])
+    assert stopped == {"cancelled": 4, "under_way": ids[:1]}
+    assert [homecare_visits.visit(db, vid)["status"] for vid in ids] == ["planned"] + ["cancelled"] * 4
+
+
+def test_the_progress_is_read_once_however_many_visits_a_rule_edit_moves(db, world, monkeypatch):
+    actor, _pid = world
+    sid, _ids = _daily_series(db, world, monkeypatch)
+
+    def reads(change, version):
+        queries = []
+        db.set_trace_callback(queries.append)
+        try:
+            moved = series.update(db, REGISTRY, sid, change, expected_version=version, actor=actor)["moved"]
+        finally:
+            db.set_trace_callback(None)
+        return moved, sum("pharmacy_visit_episodes" in query for query in queries)
+
+    assert reads({"exceptions": ["2026-06-29"]}, 1) == (1, 1)
+    assert reads({"start_time": "12:00"}, 2) == (4, 1)

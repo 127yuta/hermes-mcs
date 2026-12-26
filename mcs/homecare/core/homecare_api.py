@@ -94,7 +94,7 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
                     "route_busy", "route_timeout", "route_plan_expired", "urgent_already_booked", "payload_too_large",
-                    "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
+                    "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits", "round_under_way",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
@@ -948,7 +948,7 @@ def _read_visit_batches(db, params, ctx):
 
 def _read_absence_visits(db, params, ctx):
     links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(params.get("absence")), ctx.allowed)
-    return homecare_absences.planned_visits(db, _id(params.get("absence")))
+    return homecare_absences.planned_visits(db, ctx.registry, _id(params.get("absence")))
 
 
 def _read_visit_batch(db, params, ctx):

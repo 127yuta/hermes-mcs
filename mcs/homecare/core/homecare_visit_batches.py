@@ -227,6 +227,7 @@ def revert_plan(db, registry, batch_id):
     """Which items of a confirmed batch can still be reversed, and why the others cannot."""
     current = batch(db, batch_id)
     companions = visits.companions_of(db, [item["visit_id"] for item in current["items"]])
+    held = visits.under_way_ids(db, registry, [item["visit_id"] for item in current["items"] if item["status"] == "planned"])
     rows = []
     for item in current["items"]:
         reason = None
@@ -236,6 +237,8 @@ def revert_plan(db, registry, batch_id):
         elif item["current_version"] != item["after_version"]:
             # This also covers an item an earlier partial revert of the same batch already restored.
             reason = "changed_after_batch"
+        elif item["visit_id"] in held:
+            reason = "under_way"
         elif item["round_status"] not in (None, "planned"):
             reason = "round_not_planned"
         elif item["operation"] == "update":
