@@ -1916,8 +1916,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-drug[aria-selected="true"] > :is(td, th) { background: var(--info-bg); }
 .rx-name { display: flex; align-items: center; gap: var(--space-4) var(--space-6); min-width: 0; }
 .rx-name input { flex: 1 1 auto; }
-.rx-search > :is(.rx-code, .rx-choices) { min-width: 0; margin: 0; }
-.rx-search .rx-code { font-size: var(--fs-xs); }
+.rx-search > .rx-code { min-width: 0; margin: var(--space-6) 0 0; font-size: var(--fs-xs); }
+.rx-search > .rx-choices {
+  min-width: 0; margin-block: var(--space-4);
+  background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+}
 .rx-marks { display: flex; flex-wrap: wrap; gap: 3px; flex: none; }
 .rx-marks:empty { display: none; }
 .rx-marks .chip { padding: 0 5px; }
