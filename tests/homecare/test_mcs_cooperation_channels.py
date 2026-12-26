@@ -12,6 +12,7 @@ import homecare_api
 import homecare_catalog
 import homecare_links
 import homecare_mcs_import
+import homecare_post_imports
 import homecare_records
 import homecare_store
 from homecare_testkit import old_row
@@ -232,7 +233,7 @@ class CooperationChannelsTest(unittest.TestCase):
                 self.assertEqual(homecare_links.projects_of(db, patient), [22] if attempt == 1 else [11, 22])
                 self.assertEqual(homecare_links.confirmed_sources(db), {(patient, 22)})
                 if attempt == 1:
-                    self.assertFalse(importing._patient_rooms(db, self.sources()))
+                    self.assertFalse(homecare_post_imports.patient_rooms(db, self.sources()))
                     held = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
                     self.assertEqual(held["relinked"], 0)
                     details = homecare_api.read(db, "patient", {"patient": str(patient)},
@@ -242,7 +243,7 @@ class CooperationChannelsTest(unittest.TestCase):
                             "expected_history": details["history"][0]["link_id"],
                             "expected_patient_version": details["patient"]["version"]}
                     homecare_api.write(db, "link", body, registry=REGISTRY, allowed=None, mcs_patients=self.sources)
-                self.assertEqual(importing._patient_rooms(db, self.sources()), {22: patient})
+                self.assertEqual(homecare_post_imports.patient_rooms(db, self.sources()), {22: patient})
                 outcome = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
                 self.assertEqual(outcome["relinked"], int(attempt == 1))
                 self.assertEqual([tuple(row) for row in db.execute(
@@ -269,7 +270,7 @@ class CooperationChannelsTest(unittest.TestCase):
         patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
                                           actor=self.staff, registry=REGISTRY)["patient_id"]
         homecare_links.link(self.hc, patient, 22, actor=self.staff)
-        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        self.assertEqual(homecare_post_imports.patient_rooms(self.hc, self.sources()), {22: patient})
         with self.ledger:
             self.ledger.execute("UPDATE patients SET project_type='group' WHERE project_id=22")
         return patient
@@ -287,9 +288,9 @@ class CooperationChannelsTest(unittest.TestCase):
         self.chart(71)
         self.confirm(review)
         self.assertEqual(self.scan()["relinked"], 0)
-        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        self.assertEqual(homecare_post_imports.patient_rooms(self.hc, self.sources()), {22: patient})
         self.chart(72)
-        self.assertFalse(importing._patient_rooms(self.hc, self.sources()))
+        self.assertFalse(homecare_post_imports.patient_rooms(self.hc, self.sources()))
         self.assertEqual(self.scan()["relinked"], 0)
         self.assertEqual(self.events(), [(1, None, "unlinked", 72)])
 

@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "MCSの定型投稿の取込みを職種共通の部品に分離",
+  "summary": "在宅協力薬局の定型投稿の取込みは、結果も画面もこれまでと変わりません。取得の順番・本文待ち・部屋を結んだ後の再照合の処理を、ほかの職種でも使える共通の部品へ移しました。",
+  "upgrade": "設定や台帳の操作は不要です。更新後に常駐処理を再起動すると新しいコードで動きます。",
+  "details": [
+    "取込む投稿の種類、患者への反映、監査の記録、保存済みの表は変わりません。",
+    "同時に有効にできる取込みは、これまでどおり1つです。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_post_imports.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_import.py"
+  ]
+}
