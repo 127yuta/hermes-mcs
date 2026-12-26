@@ -1662,6 +1662,60 @@ def test_week_counts_follow_the_patient_scope_including_an_empty_scope(db):
         first_day("mine")
 
 
+def test_week_fetches_only_the_selected_patients_groups_and_keeps_staff_order(db):
+    actor = first_staff(db)["staff_id"]
+    other, selected = (patient(db, actor, name=name)["patient_id"] for name in ("合成 一", "合成 二"))
+    start = "2028-02-29"
+    for pid, day, status, member in (
+            (other, start, "planned", actor), (selected, "2028-02-28", "planned", actor),
+            (selected, start, "planned", None), (selected, start, "planned", actor),
+            (selected, start, "planned", actor), (selected, "2028-03-06", "done", actor),
+            (selected, "2028-03-06", "cancelled", actor), (selected, "2028-03-07", "planned", actor)):
+        values = visit_values(pid, visit_date=day, status=status, staff_id=member)
+        visits.create(db, REGISTRY, values, actor=actor)
+
+    # Count groups crossing from SQLite into Python, independently of the query plan or elapsed time.
+    reads = []
+
+    def execute(sql, params):
+        rows = db.execute(sql, params).fetchall()
+        reads.append(len(rows))
+        return rows
+
+    observed = SimpleNamespace(execute=execute)
+    for scope in ({selected}, frozenset({selected})):
+        days = visits.week(observed, start, patients=scope, by_staff=True)
+        assert days[0] == {"date": start, "planned": 3, "done": 0, "cancelled": 0,
+                           "by_staff": {"none": {"planned": 1}, str(actor): {"planned": 2}}}
+        assert list(days[0]["by_staff"]) == ["none", str(actor)]
+        assert days[-1] == {"date": "2028-03-06", "planned": 0, "done": 1, "cancelled": 1,
+                            "by_staff": {str(actor): {"cancelled": 1, "done": 1}}}
+    for scope in (set(), frozenset()):
+        assert visits.week(observed, start, patients=scope, days=1) == [
+            {"date": start, "planned": 0, "done": 0, "cancelled": 0}]
+    assert reads == [4, 4, 0, 0]
+    with pytest.raises(ValueError, match="bad_request"):
+        visits.week(db, "9999-12-31", patients=set())
+
+    # With several selected patients the first patient's staff appear first, unlike an unrestricted read.
+    both = visits.week(db, start, patients={other, selected}, by_staff=True)
+    assert list(both[0]["by_staff"]) == [str(actor), "none"]
+    assert list(visits.week(db, start, by_staff=True)[0]["by_staff"]) == ["none", str(actor)]
+
+
+def test_week_keeps_python_membership_for_nonstandard_patient_scopes(db):
+    actor, pid = homecare_testkit.staff_and_patient(db)
+    visits.create(db, REGISTRY, visit_values(pid), actor=actor)
+
+    class Excluded(set):
+        def __contains__(self, item):
+            return False
+
+    for scope in ({str(pid)}, {2**63}, {0}, {-1}, {True}, {float(pid)}, [pid], {pid, "2"}, Excluded({pid})):
+        first = visits.week(db, "2026-11-24", patients=scope)[0]
+        assert first["planned"] == int(pid in scope)
+
+
 def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monkeypatch):
     me = first_staff(db)
     busy, idle, lapsed = (patient(db, me["staff_id"], name=name, kana=kana)

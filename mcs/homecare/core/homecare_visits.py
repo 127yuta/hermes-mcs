@@ -473,17 +473,22 @@ def week(db, first_day, *, days=7, patients=None, by_staff=False):
         raise ValueError("bad_request")
     dates = [(start + timedelta(days=n)).isoformat() for n in range(days)]
     counts = {day: dict.fromkeys(STATUSES, 0) for day in dates}
-    # Keep one grouped read even for a scope larger than SQLite's bind limit.
+    # A single ID can use visits_patient. Keep Python membership for other types (SQLite coerces strings).
+    # Larger scopes group by patient before staff to preserve key order without binding every ID.
+    filter_in_sql = ((type(patients) is set or type(patients) is frozenset)
+                     and len(patients) <= 1 and all(positive(pid) for pid in patients))
+    clause, ids = homecare_links.patients_clause(patients if filter_in_sql else None, "patient_id")
+    group_by_patient = patients is not None and not filter_in_sql
     columns = "visit_date, status"
-    if patients is not None:
+    if group_by_patient:
         columns += ", patient_id"
     if by_staff:
         columns += ", staff_id"
         for day in counts.values():
             day["by_staff"] = {}
-    for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ? "
-                          f"GROUP BY {columns}", (dates[0], dates[-1])):
-        if patients is not None and row["patient_id"] not in patients:
+    for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ?"
+                          f"{clause} GROUP BY {columns}", (dates[0], dates[-1], *ids)):
+        if group_by_patient and row["patient_id"] not in patients:
             continue
         day = counts[row["visit_date"]]
         status = row["status"]
