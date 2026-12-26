@@ -5,7 +5,10 @@ namespaced declarations, the migrations apply and are tracked per module, a clin
 module's visit kind never accepts the other module's qualification, and the browser's meta surface
 describes both. The dummy module is synthetic-only and never ships in ``homecare_catalog.AVAILABLE``.
 """
+import contextlib
 import datetime
+import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -13,16 +16,24 @@ import pytest
 import homecare_api
 import homecare_calendar
 import homecare_catalog
+import homecare_audio_retention
 import homecare_checks
 import homecare_counting
+import homecare_files
+import homecare_links as links
 import homecare_modules
+import homecare_output_chain
+import homecare_outputs
 import homecare_records as records
 import homecare_registry
+from homecare_report_contract import Report
+import homecare_retention
 import homecare_schema_contract as contract
 import homecare_settings
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
+import homecare_write_requests
 import pharmacy_module
 
 NURSING_SQL = """-- The synthetic module's one table: a mutable root satisfying the schema contract without exemptions.
@@ -569,11 +580,13 @@ def test_a_declared_importer_runs_through_its_modules_api(tmp_path, monkeypatch)
     homecare_store.connect(path, homecare_catalog.registry(["nursing"]).modules).close()
     target, names, skipped = run_derive._homecare_cooperation_target(cfg)
     assert skipped is None and target == path and names == ("nursing",)
-    ledger = SimpleNamespace(db=object())
-    outcome = run_derive._derive_homecare_cooperation(ledger, cfg, __import__("time").monotonic() + 30, path, names)
-    assert outcome == {"imported": 0, "synthetic": True}
+    ledger = SimpleNamespace(db=sqlite3.connect(":memory:"))
+    result = {"errors": []}
+    with contextlib.closing(ledger.db):
+        run_derive._derive_homecare_cooperation(ledger, result, time.monotonic() + 30, path, names)
+    assert result["homecare_cooperation"] == {"imported": 0, "synthetic": True} and result["errors"] == []
     assert [(code, db, names) for code, db, _, names in calls] == [("nursing.claims", ledger.db, ["core", "nursing"])]
-    assert 20 <= calls[0][2] <= 200
+    assert calls[0][2] == 200
 
 
 def test_a_configuration_without_importers_runs_nothing_and_keeps_the_skip_reason(tmp_path, monkeypatch):
@@ -591,11 +604,129 @@ def test_an_importer_without_a_run_function_is_refused():
         homecare_modules.Registry([bare])
 
 
-def test_only_one_importer_may_be_enabled_in_this_stage():
-    with pytest.raises(ValueError, match="one importer"):
-        homecare_modules.Registry([pharmacy_module.MODULE, importing_nursing([])])
-    # A bundled but disabled module's importer does not count.
-    homecare_modules.Registry([pharmacy_module.MODULE], bundled=[importing_nursing([])])
+def run_synthetic_imports(monkeypatch, tmp_path, runs, *, seconds=30):
+    """The derive stage's result with one synthetic module per ``{name: run}``, in that order."""
+    import run_derive
+    for name, run in runs.items():
+        monkeypatch.setitem(homecare_catalog.AVAILABLE, name, homecare_modules.Module(
+            name, f"合成{name}", importers={f"{name}.posts": "合成の取込"}, api=SimpleNamespace(run_importer=run)))
+    path = homecare_store.default_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(path, homecare_catalog.registry(list(runs)).modules).close()
+    result = {"errors": []}
+    with contextlib.closing(sqlite3.connect(":memory:")) as ledger_db:
+        run_derive._derive_homecare_cooperation(SimpleNamespace(db=ledger_db), result, time.monotonic() + seconds,
+                                                path, tuple(runs))
+    return result
+
+
+def recording_import(calls, error=None):
+    def run(code, ledger_db, homecare_db, registry, *, limit):
+        calls.append((code, homecare_db, limit))
+        if error is not None:
+            raise error
+        return {"imported": 1}
+    return run
+
+
+def test_a_failed_import_does_not_stop_the_next_one(tmp_path, monkeypatch):
+    calls = []
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        "nursing": recording_import(calls, ValueError("合成の本文")), "clinic": recording_import(calls)})
+    assert [code for code, _, _ in calls] == ["nursing.posts", "clinic.posts"]
+    assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
+    # The failure names its import and the error type, never the message.
+    assert result["errors"] == ["homecare_cooperation: nursing.posts: ValueError"]
+    assert calls[0][1] is not calls[1][1]
+    for _, connection, _ in calls:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
+
+
+def test_several_imports_share_one_batch(tmp_path, monkeypatch):
+    import run_derive
+    calls = []
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        name: recording_import(calls) for name in ("nursing", "clinic", "care")})
+    assert list(result["homecare_cooperation"]) == ["nursing.posts", "clinic.posts", "care.posts"]
+    assert [limit for _, _, limit in calls] == [200 // 3] * 3
+    # With hardly any time left the smallest batch (20) is what they share.
+    registry = homecare_catalog.registry(["nursing", "clinic", "care"])
+    run_derive._run_homecare_importer(SimpleNamespace(db=None), time.monotonic(), homecare_store.default_path(tmp_path),
+                                      registry, "care.posts")
+    assert calls[-1][2] == 20 // 3
+
+
+def test_an_import_that_uses_up_its_time_leaves_the_next_one_its_share(tmp_path, monkeypatch):
+    calls, clock = [], [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def tick():
+        clock[0] += 0.01
+        return 1
+
+    def endless(code, ledger_db, homecare_db, registry, *, limit):
+        # Stands for a long first history: far more than the whole budget, so only the deadline stops it.
+        ledger_db.create_function("tick", 0, tick)
+        ledger_db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) "
+                          "SELECT SUM(tick()) FROM n").fetchone()
+
+    result = run_synthetic_imports(monkeypatch, tmp_path, {"nursing": endless, "clinic": recording_import(calls)})
+    assert result["deferred_stages"] == ["derive_homecare_cooperation.nursing.posts"]
+    assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
+    # Half of the 30 seconds, plus the few statements that run between two deadline checks.
+    assert 1015 <= clock[0] < 1020
+
+
+def test_the_whole_derive_stage_runs_several_imports(tmp_path, monkeypatch):
+    import drug_map
+    import extract
+    import mcs_signals
+    import run_derive
+    from extract_testkit import _ledger
+    calls = []
+    for name, error in (("nursing", ValueError("合成の本文")), ("clinic", None)):
+        monkeypatch.setitem(homecare_catalog.AVAILABLE, name, homecare_modules.Module(
+            name, f"合成{name}", importers={f"{name}.posts": "合成の取込"},
+            api=SimpleNamespace(run_importer=recording_import(calls, error))))
+    monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
+    monkeypatch.setattr(extract, "run_pending", lambda *a, **k: {"done": 0, "pids": []})
+    monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
+    monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
+    monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
+    path = homecare_store.default_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(path, homecare_catalog.registry(["nursing", "clinic"]).modules).close()
+    result = {"errors": []}
+    with contextlib.closing(_ledger(tmp_path)) as store:
+        run_derive.stage_derive(store, result, time.monotonic() + 600,
+                                {"homecare": {"modules": ["nursing", "clinic"]}}, llm_budget_cap=0)
+    assert [code for code, _, _ in calls] == ["nursing.posts", "clinic.posts"]
+    assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
+    assert result["errors"] == ["homecare_cooperation: nursing.posts: ValueError"]
+    assert {"derive_homecare_cooperation.nursing.posts",
+            "derive_homecare_cooperation.clinic.posts"} <= result["stage_elapsed_s"].keys()
+
+
+def test_imports_past_the_deadline_are_deferred_by_name(tmp_path, monkeypatch):
+    calls = []
+    result = run_synthetic_imports(monkeypatch, tmp_path, {
+        "nursing": recording_import(calls), "clinic": recording_import(calls)}, seconds=-1)
+    assert calls == [] and "homecare_cooperation" not in result
+    assert result["deferred_stages"] == ["derive_homecare_cooperation.nursing.posts",
+                                         "derive_homecare_cooperation.clinic.posts"]
+
+
+def test_the_only_import_keeps_its_historical_error(tmp_path, monkeypatch):
+    result = run_synthetic_imports(monkeypatch, tmp_path, {"nursing": recording_import([], ValueError("合成の本文"))})
+    assert result["errors"] == ["homecare_cooperation: ValueError"] and "homecare_cooperation" not in result
+
+
+def test_only_enabled_modules_importers_are_registered():
+    both = homecare_modules.Registry([pharmacy_module.MODULE, importing_nursing([])])
+    assert list(both.importers) == ["pharmacy.cooperation_import", "nursing.claims"]
+    alone = homecare_modules.Registry([pharmacy_module.MODULE], bundled=[importing_nursing([])])
+    assert list(alone.importers) == ["pharmacy.cooperation_import"]
 
 
 # --- a qualification two occupations share (#1189) ----------------------------------------------------------------
@@ -739,5 +870,236 @@ def test_a_second_module_counts_its_deadline_with_the_office_calendar(tmp_path):
                                expected_version=0)
         homecare_calendar.confirm_year(db, 2027, True, actor=admin, expected_version=0, expected_revision=1)
         assert target() == {"day": datetime.date(2027, 2, 10), "unconfirmed": False}
+    finally:
+        db.close()
+
+
+# --- reports a module contributes (#1177) -------------------------------------------------------------------------
+
+DAY = "2026-11-24"
+
+
+def _notes_rows(db, registry, scope, *, actor, allowed):
+    """One row per patient of the synthetic list, limited as the contract asks."""
+    patients = homecare_outputs.scoped_patients(db, scope, actor=actor, allowed=allowed)
+    return [{"standard": [row["name"], "=1+1"], "nursing_detail": [row["name"], None, row["phone"]]}
+            for row in db.execute("SELECT patient_id,name,phone FROM patients ORDER BY patient_id")
+            if patients is None or row["patient_id"] in patients]
+
+
+def _notes_report(**changes):
+    values = {"label": "合成の一覧", "formats": ("print", "csv"),
+              "fieldsets": {"standard": ("患者", "メモ"), "nursing_detail": ("患者", "メモ", "電話")},
+              "clean_scope": homecare_outputs.day_scope, "rows": _notes_rows, **changes}
+    return Report(**values)
+
+
+def reporting_nursing(reports=None, outputs=None):
+    return nursing_with(outputs={"nursing.notes": "合成の一覧"} if outputs is None else outputs,
+                        api=SimpleNamespace(REPORTS={"nursing.notes": _notes_report()} if reports is None else reports))
+
+
+@pytest.fixture
+def reporting(tmp_path):
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, reporting_nursing()])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+    yield db, registry, actor
+    db.close()
+
+
+def _report(db, registry, actor, *, allowed=None, **body):
+    return homecare_api.write(db, "output", {"actor": actor, "report": "nursing.notes", "format": "print",
+                                             "scope": {"date": DAY}, **body}, registry=registry, allowed=allowed)
+
+
+def test_a_contributed_report_prints_and_saves_through_the_core_and_is_recorded(reporting):
+    db, registry, actor = reporting
+    patient(db, registry, actor)
+    assert _report(db, registry, actor, fieldset="nursing_detail") == {
+        "title": "合成の一覧", "date": DAY, "columns": ["患者", "メモ", "電話"],
+        "rows": [["合成 花子", "", "000-0000-0000"]], "count": 1}
+    saved = _report(db, registry, actor, format="csv")
+    assert saved.data.decode("utf-8-sig") == "患者,メモ\r\n合成 花子,'=1+1\r\n"  # the core's formula guard
+    assert saved.headers == (("Content-Disposition", f'attachment; filename="nursing.notes-{DAY}.csv"'),)
+    assert [tuple(row) for row in db.execute(
+        "SELECT report,format,fieldset,row_count,actor_staff_id FROM output_events ORDER BY output_id")] == [
+        ("nursing.notes", "print", "nursing_detail", 1, actor), ("nursing.notes", "csv", "standard", 1, actor)]
+    assert db.execute("SELECT count(*) FROM output_event_chain").fetchone()[0] == 2
+    assert homecare_output_chain.verify(db)["ok"]
+
+
+def test_a_contributed_report_keeps_the_launch_scope(reporting):
+    db, registry, actor = reporting
+    inside = patient(db, registry, actor)["patient_id"]
+    outside = records.create(db, "patient", {"name": "範囲外 太郎", "kana": "ハンイガイ", "phone": "0"},
+                             actor=actor, registry=registry)["patient_id"]
+    links.link(db, inside, 11, actor=actor)
+    links.link(db, outside, 12, actor=actor)
+    assert _report(db, registry, actor)["count"] == 2
+    assert [row[0] for row in _report(db, registry, actor, allowed={11})["rows"]] == ["合成 花子"]
+
+
+def test_a_contributed_report_refuses_what_it_cannot_check(reporting):
+    db, registry, actor = reporting
+    for change in ({"expected_visits": []}, {"fieldset": "address"}, {"scope": {"date": "2026-02-30"}},
+                   {"scope": {"date": DAY, "note": "合成"}}, {"format": "pdf"}):
+        with pytest.raises(records.InvalidFields):
+            _report(db, registry, actor, **change)
+    disabled = homecare_modules.Registry([pharmacy_module.MODULE], bundled=(pharmacy_module.MODULE, reporting_nursing()))
+    with pytest.raises(ValueError, match="output_unknown"):
+        _report(db, disabled, actor)
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+    # The history still names what the disabled module printed, and the columns it held.
+    assert disabled.describe()["known_reports"] == {"nursing.notes": {
+        "label": "合成の一覧", "fieldsets": {"standard": ["患者", "メモ"], "nursing_detail": ["患者", "メモ", "電話"]}}}
+    assert "reports" not in disabled.describe()
+
+
+def test_a_report_whose_rows_do_not_match_its_columns_is_neither_given_nor_recorded(tmp_path):
+    broken = _notes_report(rows=lambda *_args, **_kwargs: [{"standard": ["列が足りない"]}])
+    registry = homecare_modules.Registry([reporting_nursing({"nursing.notes": broken})])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+        with pytest.raises(RuntimeError, match="does not match its columns"):
+            _report(db, registry, actor)
+        assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_the_screen_learns_of_contributed_reports_only_when_there_are_any():
+    described = homecare_modules.Registry([pharmacy_module.MODULE, reporting_nursing()]).describe()
+    assert described["reports"] == {"nursing.notes": {
+        "label": "合成の一覧", "formats": ["print", "csv"], "expects_visits": False,
+        "fieldsets": {"standard": ["患者", "メモ"], "nursing_detail": ["患者", "メモ", "電話"]}}}
+    checked = reporting_nursing({"nursing.notes": _notes_report(expects_visits=True)})
+    assert homecare_modules.Registry([checked]).describe()["reports"]["nursing.notes"]["expects_visits"] is True
+    assert {"reports", "known_reports"}.isdisjoint(homecare_catalog.registry(["pharmacy"]).describe())
+
+
+@pytest.mark.parametrize("reports,outputs", [
+    ([], None),
+    ({"nursing.other": _notes_report()}, None),
+    ({"pharmacy.notes": _notes_report()}, None),
+    ({"daily-visits": _notes_report()}, None),
+    ({"nursing.notes": {"label": "合成の一覧"}}, None),
+    ({"nursing.notes": _notes_report(label="別の名前")}, None),
+    ({"nursing." + "n" * 60: _notes_report()}, {"nursing." + "n" * 60: "合成の一覧"}),
+])
+def test_a_report_its_module_does_not_declare_is_refused_even_while_disabled(reports, outputs):
+    module = reporting_nursing(reports, outputs)
+    for given in ({"modules": [module]}, {"modules": [], "bundled": (module,)}):
+        with pytest.raises(ValueError, match="report"):
+            homecare_modules.Registry(**given)
+
+
+@pytest.mark.parametrize("change", [
+    {"label": ""}, {"formats": ()}, {"formats": ("pdf",)}, {"formats": ["print"]}, {"fieldsets": {}},
+    {"fieldsets": {"standard": ()}}, {"fieldsets": {"n" * 41: ("患者",)}}, {"rows": None}, {"clean_scope": None}])
+def test_a_malformed_report_is_refused(change):
+    with pytest.raises(ValueError, match="malformed report"):
+        _notes_report(**change)
+
+
+# --- how long each occupation keeps its records (#1191) -----------------------------------------------------------
+
+def _keeping_module(name, days):
+    """A module whose one kind of record was completed on ``days``; None is a record without its completion day."""
+    key = f"{name}.keep_years"
+    return homecare_modules.Module(name, name, settings={key: {
+        "label": "合成の保存期間（年）", "type": "int", "default": None, "nullable": True, "min": 1, "max": 100,
+        "admin_only": True}}, record_retention={f"{name}.record": homecare_modules.RecordRetention(
+            f"{name}の記録", key, lambda db, patient_ids: [
+                {"record_id": number, "patient_id": patient_ids[0], "completed_on": day}
+                for number, day in enumerate(days, 1)])})
+
+
+def _keep_years(db, registry, actor, name, years, version=0):
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, registry, actor, [
+            {"key": f"{name}.keep_years", "value": years, "expected_version": version}],
+            reason="合成の変更", admin=True, resident=True)
+
+
+def test_two_occupations_show_their_own_keeping_periods_from_their_settings_alone(tmp_path):
+    nursing, clinic = _keeping_module("nursing", ["2024-12-20", None]), _keeping_module("clinic", ["2024-12-20"])
+    registry = homecare_modules.Registry([nursing, clinic])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("core.other",), "合成 職員")["staff_id"]
+        pid = patient(db, registry, actor)["patient_id"]
+
+        def shown(today, rules=registry):
+            return [(item["kind"], item["until"], item["past"])
+                    for item in homecare_retention.of_patient(db, rules, pid, today=today)]
+
+        # No period set: no last day, and nothing is past.
+        assert shown("2099-01-01") == [("nursing.record", None, False)] * 2 + [("clinic.record", None, False)]
+        _keep_years(db, registry, actor, "nursing", 2)
+        _keep_years(db, registry, actor, "clinic", 5)
+        # The day itself is still inside the period; a record without its completion day never gets a last day.
+        assert shown("2026-12-20") == [
+            ("nursing.record", "2026-12-20", False), ("nursing.record", None, False), ("clinic.record", "2029-12-20", False)]
+        assert [past for _kind, _until, past in shown("2026-12-21")] == [True, False, False]
+        assert shown("2029-12-21")[2] == ("clinic.record", "2029-12-20", True)
+        # A disabled module's records keep their name and period.
+        disabled = homecare_modules.Registry([clinic], bundled=(nursing, clinic))
+        assert sorted(shown("2026-12-21", disabled), key=repr) == sorted(shown("2026-12-21"), key=repr)
+        assert disabled.describe()["record_retention"] == {"nursing.record": "nursingの記録", "clinic.record": "clinicの記録"}
+        item = homecare_api.read(db, "record-retention", {"patient": str(pid)}, registry=registry)["items"][0]
+        assert (item["label"], item["record_id"], item["completed_on"], item["years"]) == ("nursingの記録", 1, "2024-12-20", 2)
+    finally:
+        db.close()
+
+
+def test_a_keeping_period_never_deletes_a_record(tmp_path, monkeypatch):
+    """Neither changing the period nor the existing deletions touch a record past it, and no deletion reads it."""
+    def completed(db, patient_ids):
+        return [dict(row) for row in db.execute(
+            "SELECT note_id AS record_id,patient_id,'2000-01-01' AS completed_on FROM nursing_case_notes")]
+
+    key = "nursing.notes.keep_years"
+    module = nursing_with(
+        nursing_migrations(tmp_path),
+        settings={key: {"label": "合成の保存期間（年）", "type": "int", "default": None, "nullable": True, "min": 1, "max": 100}},
+        record_retention={"nursing.case_note": homecare_modules.RecordRetention("合成の記録", key, completed)})
+    registry = homecare_modules.Registry([module])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        actor = first_staff(db, registry, ("nursing.nurse",), "合成 看護")["staff_id"]
+        pid = patient(db, registry, actor)["patient_id"]
+        db.execute("INSERT INTO nursing_case_notes(patient_id,note,created_at,updated_at) VALUES(?,'合成',1,1)", (pid,))
+
+        def past():
+            item, = homecare_retention.of_patient(db, registry, pid)
+            return item["past"]
+
+        assert past() is False
+        statements, connect = [], sqlite3.connect
+
+        def traced(*args, **kwargs):
+            opened = connect(*args, **kwargs)
+            opened.set_trace_callback(statements.append)
+            return opened
+
+        for version, years in enumerate((2, 1)):
+            with homecare_store.transaction(db):
+                homecare_settings.update_tx(db, registry, actor, [{"key": key, "value": years, "expected_version": version}],
+                                            reason="合成の変更", admin=True, resident=True)
+            assert past() is True
+            with monkeypatch.context() as patched:
+                patched.setattr(sqlite3, "connect", traced)  # a deletion may open its own connection
+                db.set_trace_callback(statements.append)
+                homecare_audio_retention.purge(db, registry=registry)
+                homecare_files.prune_withdrawn(db, homecare_files.root_for(db))
+                homecare_write_requests.prune(db)
+                db.set_trace_callback(None)
+            assert db.execute("SELECT count(*) FROM nursing_case_notes").fetchone()[0] == 1
+        # Whatever function reads a setting, SQLite sees the statement: each names one key, and never the period's.
+        read = [statement for statement in statements if "homecare_settings" in statement]
+        assert any("'core.security.output_retention_days'" in statement for statement in read)
+        assert all("WHERE key='" in statement and key not in statement for statement in read)
     finally:
         db.close()

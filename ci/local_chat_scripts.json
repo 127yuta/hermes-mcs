@@ -3347,6 +3347,7 @@
   {
    "name": "schedule.js",
    "provides": [
+    "OUTPUT_FIELDSETS",
     "ROUND_ISSUES",
     "ROUND_MISMATCH",
     "VISIT_PROGRESS",
@@ -3654,6 +3655,8 @@
     "KEYPERSON_ROLES",
     "LEDGER_SEARCH_LIMIT",
     "LEGACY_MODE_MAP",
+    "LOOKUPS",
+    "LOOKUP_FAILED",
     "PARTICIPATION_PAGE_SIZE",
     "PATIENT_FORM",
     "PATIENT_GROUPS",
@@ -4064,6 +4067,7 @@
     "patientReader",
     "preferredContact",
     "readSheetBrief",
+    "recordRetentionCard",
     "replaceSheet",
     "restoreSheetDetails",
     "roomName",
@@ -4432,6 +4436,9 @@
      "preserveEditors",
      "recordControlId"
     ],
+    "state_actions.js": [
+     "canChange"
+    ],
     "homecare.js": [
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
@@ -4561,6 +4568,7 @@
   {
    "name": "patient_documents.js",
    "provides": [
+    "documentFits",
     "documentMakers",
     "documentOpener",
     "documentRowRecipient",

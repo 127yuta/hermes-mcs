@@ -5,9 +5,11 @@ function visitRunButton(visit, reload, patient = null) {
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
   start.onclick = async () => {
     const previous = document.body.querySelector(".visit-run");
+    let outdated = false;
     if (previous) {
       await previous.closeRun();
       if (previous.isConnected || !start.isConnected) return;
+      outdated = previous.outdated;
     }
     const host = start.closest(".visit-wrap") || start.parentElement;
     const person = patient || ledgerPatient(visit.patient_id) || {};
@@ -32,7 +34,7 @@ function visitRunButton(visit, reload, patient = null) {
       // A confirmed early close detached the normal receipt. Read only after the write has settled.
       if (!pending && root.hidden) return readBack();
     };
-    const close = () => leaveEditors(root, () => {
+    const close = switching => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
       if (typeof audioRecheck === "function") audioRecheck();
@@ -45,8 +47,12 @@ function visitRunButton(visit, reload, patient = null) {
       }
       start.focus();
       if (row.version !== visit.version) return reload();
+      // Setting out or arriving changes the row's progress without a new version of the visit itself.
+      root.outdated = outdated || Boolean(flow?.progressed());
+      // Reading again now would remove the visit that is being opened. It reads the rows when it closes.
+      if (root.outdated && !switching) return reload(true);
     }, {current: () => root.isConnected}).catch(fail);
-    root.closeRun = close;
+    root.closeRun = () => close(true);
     const place = row.manual_destination ? "訪問先は個別に確認" :
       row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
     const details = el("details", null, "hc-details", el("summary", "訪問先・連絡先・注意事項"));
@@ -57,7 +63,7 @@ function visitRunButton(visit, reload, patient = null) {
     const head = el("header", null, "visit-run-head",
       el("strong", [row.patient_name, person.birth_date || row.birth_date, `患者ID ${row.patient_id}`].filter(Boolean).join(" ・ ")),
       state,
-      el("button", "閉じる", "text-button", {type: "button", onclick: close}));
+      el("button", "閉じる", "text-button", {type: "button", onclick: () => close(false)}));
     if (details.children.length > 1) head.append(details);
     const body = el("div", null, "visit-run-body");
     const foot = el("div", null, "visit-run-foot");

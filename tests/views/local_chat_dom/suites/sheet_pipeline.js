@@ -26,6 +26,43 @@ async function checkMonthlyErrandCount() {
   }
 }
 
+// The sheet names only what a person has to look at, and never asks when no module declares a keeping period.
+async function checkRecordRetention() {
+  const hc = vm.runInContext("hc", sandbox), before = {patient: hc.patient, patientApi: sandbox.patientApi};
+  const row = {kind: "nursing.record", label: "合成の記録", years: 2, completed_on: "2024-12-20", until: "2026-12-20", past: true};
+  const asked = [];
+  const show = async answer => {
+    sandbox.patientApi = async (kind, params) => {asked.push([kind, params.patient]); return answer();};
+    const box = sandbox.recordRetentionCard(3, () => true);
+    await settle();
+    return box;
+  };
+  try {
+    hc.patient = 3;
+    const box = await show(() => ({items: [row, {...row, record_id: 2}, {...row, completed_on: null, until: null, past: false},
+      {...row, kind: "nursing.unset", label: "期間が未設定の記録", years: null, completed_on: null, until: null, past: false},
+      {...row, kind: "nursing.kept", label: "期間内の記録", past: false}]}));
+    assert.equal(box.hidden, false);
+    assert.match(content(box), /保存期間を過ぎた（2026-12-20 まで）　2件/);
+    assert.match(content(box), /完結の日が登録されていません/);
+    assert.match(content(box), /自動では削除しません/);
+    assert.doesNotMatch(content(box), /未設定の記録|期間内の記録/);
+    assert.deepEqual(asked[0], ["hc/record-retention", 3]);
+    assert.equal((await show(() => ({items: []}))).hidden, true, "nothing to look at adds no card");
+    const failed = await show(() => {throw Error("合成の失敗");});
+    assert.equal(failed.hidden, false, "a failed read is not shown as nothing past its period");
+    assert.match(content(failed), /記録の保存期間を読み込めませんでした/);
+    sandbox.patientApi = async () => ({items: [row]});
+    const late = sandbox.recordRetentionCard(3, () => true);
+    hc.patient = 4;
+    await settle();
+    assert.equal(late.hidden, true, "an answer for the previous patient is dropped");
+  } finally {
+    hc.patient = before.patient;
+    sandbox.patientApi = before.patientApi;
+  }
+}
+
 async function checkPipelineCarried() {
   const run = code => vm.runInContext(code, sandbox), state = run("state");
   const before = {generation: state.generation, snapshotAt: state.snapshotAt, pipeline: state.pipeline, snapshotWarnings: state.snapshotWarnings};
@@ -313,7 +350,8 @@ async function checkLookupsKeepCounts() {
       await run("hcPost")(op, {}, {quiet: true, signal});
       assert.equal(signals.get("api/hc/" + op), signal, op);
     }
-    for (const op of ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]) await run("hcPost")(op, {});
+    const previews = ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"];
+    for (const op of previews) await run("hcPost")(op, {});
     assert.equal(stale, 0, "a lookup leaves the pending counts alone");
     for (const op of ["visit.update", "route.apply", "route.location.save"]) {
       await run("hcPost")(op, {}, {signal});
@@ -321,6 +359,17 @@ async function checkLookupsKeepCounts() {
       assert.equal(signals.get("api/hc/" + op), undefined, op + " must receive a receipt even after a map closes");
     }
     assert.equal(stale, 3, "a write reads them again");
+    // #1575: a refusal without a text of its own, then an answer that cannot be read.
+    const failures = [[reply({error: "synthetic_refusal"}, false), "synthetic_refusal", /保存できませんでした/],
+      [reply({}), "outcome_unknown", /保存結果を確認できませんでした/]];
+    for (const [failed, code, saving] of failures) {
+      sandbox.fetch = async () => failed;
+      for (const op of ["route.map", ...previews]) {
+        await assert.rejects(run("hcPost")(op, {}), error => error.code === code && !/保存/.test(error.message) &&
+          /読み込めませんでした/.test(error.message), op);
+      }
+      await assert.rejects(run("hcPost")("visit.update", {}), error => error.code === code && saving.test(error.message));
+    }
   } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
 }
 
@@ -335,6 +384,7 @@ function checkBlankChoiceLeads() {
 
 module.exports = [
   collected("errands beside the month counts", checkMonthlyErrandCount),
+  collected("records past their keeping period", checkRecordRetention),
   collected("pipeline carried on adoption", checkPipelineCarried),
   collected("pipeline band actions", checkPipelineBandActions),
   collected("sheet re-read keeps content", checkSheetRereadKeepsContent),

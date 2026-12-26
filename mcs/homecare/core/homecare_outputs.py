@@ -13,6 +13,7 @@ import homecare_keypersons
 import homecare_links
 import homecare_output_chain
 import homecare_records as records
+from homecare_report_contract import Report
 import homecare_scope
 import homecare_states
 import homecare_store
@@ -27,7 +28,6 @@ FIELDSETS = {
 CONTACTS = {"patient": "本人", "keyperson": "キーパーソン", "facility": "施設", "other": "その他"}
 # A phone number may start with + (+81-3-…); only this exact shape skips the spreadsheet-formula guard.
 _PHONE = re.compile(r"\+[0-9][0-9 ()\-]*")
-REPORTS = {"daily-visits": {"label": "その日の訪問の一覧", "formats": ("print", "csv"), "fieldsets": tuple(FIELDSETS)}}
 STATUSES = homecare_states.VISIT_LABELS
 
 
@@ -55,28 +55,10 @@ def _expected_visits(body):
     return versions
 
 
-def _clean(body):
-    if not isinstance(body, dict):
-        raise records.InvalidFields(["values"])
-    bad = records.unknown_fields(body, ("report", "format", "fieldset", "scope", "encoding", "actor", "expected_visits"))
-    report = body.get("report")
-    spec = REPORTS.get(report) if isinstance(report, str) else None
-    if spec is None:
-        raise ValueError("output_unknown")
-    fmt = body.get("format")
-    if fmt not in spec["formats"]:
-        bad.append("format")
-    fieldset = body.get("fieldset")
-    if fieldset in (None, ""):
-        fieldset = "standard"
-    if fieldset not in spec["fieldsets"]:
-        bad.append("fieldset")
-    scope = body.get("scope")
-    if not isinstance(scope, dict):
-        bad.append("scope")
-        scope = {}
-    elif records.unknown_fields(scope, ("date", "staff_id", "patient_scope")):
-        bad.append("scope")
+def day_scope(scope):
+    """The checked scope of a report over one day, as the day screen sends it: ``date``, ``staff_id`` and
+    ``patient_scope`` (resolved by ``scoped_patients``). A module's report on a day uses it as its ``clean_scope``."""
+    bad = ["scope"] if records.unknown_fields(scope, ("date", "staff_id", "patient_scope")) else []
     day = scope.get("date")
     if day in (None, ""):
         day = homecare_visits.site_today()
@@ -90,7 +72,43 @@ def _clean(body):
             staff_id = records.record_id(staff_id)
         except ValueError:
             bad.append("scope")
-            staff_id = None
+    if bad:
+        raise records.InvalidFields(bad)
+    selected = {"date": day, "staff_id": staff_id}
+    if scope.get("patient_scope", "all") != "all":
+        selected["patient_scope"] = scope["patient_scope"]
+    return selected
+
+
+def _clean(reports, body):
+    if not isinstance(body, dict):
+        raise records.InvalidFields(["values"])
+    report = body.get("report")
+    spec = reports.get(report) if isinstance(report, str) else None
+    if spec is None:
+        raise ValueError("output_unknown")
+    fields = ("report", "format", "fieldset", "scope", "encoding", "actor")
+    bad = records.unknown_fields(body, (*fields, "expected_visits") if spec.expects_visits else fields)
+    fmt = body.get("format")
+    if fmt not in spec.formats:
+        bad.append("format")
+    fieldset = body.get("fieldset")
+    if fieldset in (None, ""):
+        fieldset = next(iter(spec.fieldsets))
+    if fieldset not in tuple(spec.fieldsets):
+        bad.append("fieldset")
+    scope = body.get("scope")
+    if not isinstance(scope, dict):
+        bad.append("scope")
+    else:
+        try:
+            scope = spec.clean_scope(scope)
+        except records.InvalidFields as exc:
+            bad.extend(exc.fields)
+        else:
+            # The date names the CSV file and heads the printed list.
+            if not records.calendar_date(scope.get("date")):
+                bad.append("scope")
     encoding = body.get("encoding")
     if encoding in (None, ""):
         encoding = "utf-8-sig"
@@ -98,17 +116,18 @@ def _clean(body):
         bad.append("encoding")
     if bad:
         raise records.InvalidFields(bad)
-    selected = {"date": day, "staff_id": staff_id}
-    if scope.get("patient_scope", "all") != "all":
-        selected["patient_scope"] = scope["patient_scope"]
-    return report, fmt, fieldset, selected, encoding, _expected_visits(body)
+    return report, spec, fmt, fieldset, scope, encoding, _expected_visits(body)
+
+
+def scoped_patients(db, scope, *, actor, allowed):
+    """The patients a report may show: the launch scope and the chosen ``patient_scope`` together; None means all."""
+    return homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
+                                        homecare_scope.visit_filter(db, scope.get("patient_scope", "all"), actor=actor))
 
 
 def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=None):
     # A restricted launch prints only the patients inside its scope, as its day list shows them (#1206).
-    patients = homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
-                                            homecare_scope.visit_filter(db, scope.get("patient_scope", "all"),
-                                                                        actor=actor))
+    patients = scoped_patients(db, scope, actor=actor, allowed=allowed)
     params = [scope["date"]]
     staff = ""
     if scope["staff_id"] is not None:
@@ -141,6 +160,10 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
                      "contact": [*base, row["phone"], CONTACTS.get(row["preferred_contact"], row["preferred_contact"]),
                                  row["contact_phone"], " ".join(part for part in (keyperson.get("name", ""), keyperson.get("phone", "")) if part)]})
     return rows
+
+
+REPORTS = {"daily-visits": Report("その日の訪問の一覧", ("print", "csv"), FIELDSETS, day_scope, _daily_rows,
+                                  expects_visits=True)}
 
 
 def _safe(value):
@@ -179,21 +202,24 @@ def record_output(db, actor, report, scope, fmt, fieldset, row_count):
 
 
 def output(db, registry, body, *, actor, allowed=None):
-    """One registered report after writing its output record: CSV bytes, or the rows the screen prints.
+    """One registered report, the core's or an enabled module's, after writing its output record: CSV bytes, or the
+    rows the screen prints.
 
     ``allowed`` is the launch scope; a restricted launch outputs only its own patients' rows."""
-    report, fmt, fieldset, scope, encoding, expected_visits = _clean(body)
-    columns = FIELDSETS[fieldset]
-    title = REPORTS[report]["label"]
+    report, spec, fmt, fieldset, scope, encoding, expected_visits = _clean({**REPORTS, **registry.reports}, body)
+    columns = spec.fieldsets[fieldset]
+    expected = {"expected_visits": expected_visits} if spec.expects_visits else {}
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        rows = _daily_rows(db, registry, scope, actor=actor, expected_visits=expected_visits, allowed=allowed)
+        rows = spec.rows(db, registry, scope, actor=actor, allowed=allowed, **expected)
+        if any(len(row[fieldset]) != len(columns) for row in rows):
+            raise RuntimeError(f"{report} returned a row that does not match its columns")
         if fmt == "csv":
             data = _csv(rows, columns, fieldset, encoding)
             mime = "text/csv; charset=" + ("utf-8" if encoding == "utf-8-sig" else "shift_jis")
             answer = OutputPayload(data, mime, (("Content-Disposition", f"attachment; filename=\"{report}-{scope['date']}.csv\""),))
         else:
-            answer = {"title": title, "date": scope["date"], "columns": list(columns),
+            answer = {"title": spec.label, "date": scope["date"], "columns": list(columns),
                       "rows": [["" if value is None else str(value) for value in row[fieldset]] for row in rows],
                       "count": len(rows)}
         record_output(db, actor, report, scope, fmt, fieldset, len(rows))

@@ -12,6 +12,7 @@ import homecare_catalog
 import homecare_modules
 import homecare_profile_fields
 import homecare_records as records
+import homecare_retention
 import homecare_store
 import homecare_team as team
 import mcs_config
@@ -431,3 +432,52 @@ def test_core_screen_text_and_names_do_not_name_a_profession():
     tables = [name for sql in homecare_modules.CORE.migrations.glob("*.sql")
               for name in re.findall(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", sql.read_text(encoding="utf-8"))]
     assert tables and [name for name in tables if "pharm" in name] == []
+
+
+# --- how long records are kept (#1191) ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("completed_on,years,until", [
+    ("2024-12-20", 2, "2026-12-20"),
+    ("2024-12-31", 5, "2029-12-31"),
+    ("2024-02-29", 2, "2026-02-28"),  # no February 29 two years later
+    ("2024-02-29", 4, "2028-02-29"),
+    ("2023-02-28", 1, "2024-02-28"),  # not moved to the 29th
+    ("9999-12-31", 2, "9999-12-31"),
+])
+def test_a_keeping_period_ends_on_the_same_date_years_later(completed_on, years, until):
+    assert homecare_retention.retention_until(completed_on, years) == until
+
+
+YEARS = {"label": "合成の保存期間（年）", "type": "int", "default": None, "nullable": True, "min": 1, "max": 100}
+
+
+def _keeping(name="nursing", completed_on=lambda db, patient_ids: [], **changes):
+    key = f"{name}.keep_years"
+    return homecare_modules.Module(name, name, settings={key: {**YEARS, **changes}}, record_retention={
+        f"{name}.record": homecare_modules.RecordRetention("合成の記録", key, completed_on)})
+
+
+@pytest.mark.parametrize("change", [{"type": "bool"}, {"nullable": False}, {"min": 0}, {"max": 101}, {"min": None}])
+def test_a_keeping_period_is_a_setting_in_years_that_may_be_unset(change):
+    assert _keeping().record_retention
+    with pytest.raises(ValueError, match="1 to 100 years"):
+        _keeping(**change)
+
+
+@pytest.mark.parametrize("kind,label,setting,reader,message", [
+    ("pharmacy.record", "合成", "nursing.keep_years", list, "namespace"),
+    ("nursing.record", "合成", "core.tasks.default_due_days", list, "1 to 100 years"),
+    ("nursing.record", "", "nursing.keep_years", list, "malformed"),
+    ("nursing.record", "合成", "nursing.keep_years", None, "malformed"),
+])
+def test_a_record_retention_names_its_own_record_setting_and_reader(kind, label, setting, reader, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", settings={"nursing.keep_years": YEARS}, record_retention={
+            kind: homecare_modules.RecordRetention(label, setting, reader)})
+
+
+def test_pharmacy_alone_declares_no_keeping_period(db):
+    actor = first_staff(db)["staff_id"]
+    row = patient(db, actor)
+    assert "record_retention" not in REGISTRY.describe()
+    assert homecare_api.read(db, "record-retention", {"patient": str(row["patient_id"])}, registry=REGISTRY) == {"items": []}

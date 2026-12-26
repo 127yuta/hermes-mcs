@@ -13,6 +13,7 @@ async function pharmacyVisitRun(row, current, stop) {
   if (!run.supported) return null;
   const phase = () => run.episode?.phase || "planned";
   if (["cancelled", "visit_finished"].includes(phase())) throw new Error();
+  const opened = phase();
   const versions = () => ({visit: row.visit_id, expected_visit_version: row.version,
     expected_episode_version: run.episode?.version ?? null});
   const depart = () => ["planned", "blocked"].includes(phase());
@@ -143,7 +144,11 @@ async function pharmacyVisitRun(row, current, stop) {
       if (!current()) return;
       const text = "保存できていません。" + error.message;
       if (["version_conflict", "outcome_unknown", "not_found"].includes(error.code)) stop(text);
-      else message.textContent = text;
+      else {
+        message.textContent = text;
+        // On a phone the button at the foot can be a full screen below this line.
+        message.scrollIntoView?.({block: "center"});
+      }
     } finally {
       busy = false;
       section.removeAttribute("aria-busy");
@@ -234,6 +239,7 @@ async function pharmacyVisitRun(row, current, stop) {
       button.disabled = Boolean(gaps.children.length);
     },
     saving: () => busy || refreshing,
+    progressed: () => phase() !== opened,
     incomplete: () => busy || refreshing || Boolean(gaps.children.length),
     focusMissing: () => gaps.querySelector("button")?.focus(),
     completed(saved) {

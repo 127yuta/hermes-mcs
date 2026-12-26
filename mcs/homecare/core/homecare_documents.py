@@ -33,16 +33,19 @@ def _dumps(value):
 
 # ---- 束縛の保存形式 ----
 
-def dump_binding(session, evidence, choices=None, unused=()):
+def dump_binding(session, evidence, choices=None, unused=(), uncompared=()):
     """束縛の保存形式。GenerationSession の全項目と、項目ごとの根拠（{項目: [[符号, 行ID], ...]}）。
 
     choices は作り手が読んだ人の選択（{項目: 正準化した値の digest か None}）で、読んだときだけ持つ。
-    unused はそのうち、人が確かめ直すまで使わないと作り手が決めた項目。人の書いた文面は束縛に複製しない。"""
+    unused はそのうち、人が確かめ直すまで使わないと作り手が決めた項目。uncompared は、生成の途中で人が変えた項目のうち、
+    この束縛が固定した版と見比べたと言えないもの。人の書いた文面は束縛に複製しない。"""
     stored = {"session": dataclasses.asdict(session), "evidence": evidence}
     if choices:
         stored["choices"] = choices
     if unused:
         stored["unused"] = sorted(unused)
+    if uncompared:
+        stored["uncompared"] = sorted(uncompared)
     return _dumps(stored)
 
 
@@ -57,27 +60,35 @@ def binding_choices(text):
     return choices
 
 
-def binding_unused(text):
-    """束縛に記録した、使わなかった選択の項目。記録の無い束縛と形の壊れたものでは空。"""
+def _binding_items(text, key):
     try:
-        unused = json.loads(text).get("unused", [])
+        items = json.loads(text).get(key, [])
     except (AttributeError, TypeError, ValueError):
         return []
-    return unused if isinstance(unused, list) and all(isinstance(item, str) for item in unused) else []
+    return items if isinstance(items, list) and all(isinstance(item, str) for item in items) else []
 
 
-def _mark_resaved(text, items):
-    """人が保存した items のうち、前の生成が使わなかった選択に保存し直した印を付けた束縛。ほかは変えない。
+def binding_unused(text):
+    """束縛に記録した、使わなかった選択の項目。記録の無い束縛と形の壊れたものでは空。"""
+    return _binding_items(text, "unused")
 
-    同じ値の保存は digest に現れないので、この印で次の生成が人の採り直しと分かる。"""
-    unused = binding_unused(text)
+
+def _mark_saved(text, items):
+    """人が items を保存した後の (束縛, 見比べ直した項目)。保存した項目は、この束縛が固定した版と見比べたものになる。
+
+    見比べ直した項目は、使わなかった選択と、固定した版と見比べたと言えなかった選択のうち、保存したもの。
+    使わなかった選択には保存し直した印を付ける。同じ値の保存は digest に現れないので、この印で次の生成が
+    人の採り直しと分かる。"""
+    unused, uncompared = binding_unused(text), _binding_items(text, "uncompared")
     again = [item for item in unused if item in items]
-    if not again:
-        return text
+    reviewed = {*again, *(item for item in uncompared if item in items)}
+    if not reviewed:
+        return text, reviewed
     stored = json.loads(text)
     stored["choices"] = binding_choices(text) | dict.fromkeys(again, RESAVED)
     stored["unused"] = [item for item in unused if item not in again]
-    return _dumps(stored)
+    stored["uncompared"] = [item for item in uncompared if item not in items]
+    return _dumps(stored), reviewed
 
 
 def _known(cls, stored):
@@ -116,20 +127,35 @@ def load_binding(text):
     return session, evidence
 
 
-def _resaved_while_generating(text, session, evidence, unused):
-    """生成の途中で人が採り直した、使わなかった選択の項目。text は生成が置きかえる前の束縛。
+def compared(text, session, item, refs):
+    """人が item を保存したときに見ていた版が、session の固定した版と同じと示せるか。text はその保存のときの束縛。
 
-    項目の根拠の行がすべて同じ版で固定されているときだけ返す。人が見比べた版と違う行へ採り直しを移さないためである。"""
-    if not unused:
-        return []
+    refs の行（[符号, 行ID] の並び）がすべて同じ版で固定されているときだけ真。行か束縛が無ければ示せない。"""
     try:
         before, _ = load_binding(text)
-        marks = binding_choices(text)
+        binding_choices(text)
     except ContextError:
-        return []
+        return False
     seen, now = ({(pin.source, pin.row_id): pin.version for pin in pins} for pins in (before.pins, session.pins))
-    return [item for item in unused if marks.get(item) == RESAVED and evidence.get(item)
-            and all(seen.get((code, row_id)) == now[code, row_id] for code, row_id in evidence[item])]
+    return bool(refs) and item not in _binding_items(text, "uncompared") and all(
+        now.get(tuple(ref)) is not None and seen.get(tuple(ref)) == now[tuple(ref)] for ref in refs)
+
+
+def _carry_saved(text, values, session, evidence, choices, unused):
+    """生成の途中で人が保存した選択を、生成の束縛へ引き継ぐ。(choices, unused, uncompared) を返す。
+
+    text は生成が置きかえる前の束縛、values は今の下書き。見比べた版が同じなら、使わなかった選択の採り直しに印を付ける。
+    同じと示せなければ、変わった項目を uncompared に残し、人が保存し直すまで見比べた選択として扱わせない。
+    根拠の行を持たない選択（載せない処方など）には見比べる版が無いので、uncompared に残さない。"""
+    choices, unused, uncompared = dict(choices or {}), set(unused), set()
+    for item, chosen in choices.items():
+        if not compared(text, session, item, evidence.get(item)):
+            if item in evidence and choice_digest(values.get(item)) != chosen:
+                uncompared.add(item)
+        elif item in unused and binding_choices(text).get(item) != chosen:
+            choices[item] = RESAVED
+            unused.discard(item)
+    return choices, unused, uncompared
 
 
 # ---- 用途と項目 ----
@@ -327,7 +353,7 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     """人の入力の保存。渡された項目だけを置きかえ、rule の項目は受け付けない。
 
     前の生成が使わなかった選択は、同じ値を保存しても採り直しとして扱う（作り直すまで selection_changed）。
-    監査では、値が変わった項目を items、同じ値で採り直した項目を resaved に分けて残す。"""
+    監査では、値が変わった項目を items、見比べ直して同じ値で保存した項目（_mark_saved）を resaved に分けて残す。"""
     _require_transaction(db)
     records.require_actor(db, actor)
     held = row(db, document_id)
@@ -353,11 +379,12 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     before = draft_values(held)
     after = {item: value for item, value in before.items() if item not in values}
     after |= clean_values(registry, held, values)
+    binding, reviewed = _mark_saved(held["binding_json"], values)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
-               (_draft_text(after), _mark_resaved(held["binding_json"], values), time.time(), document_id))
+               (_draft_text(after), binding, time.time(), document_id))
     changed = sorted(item for item in values if before.get(item) != after.get(item))
     event = {"version": held["version"] + 1, "items": changed}
-    resaved = sorted(item for item in binding_unused(held["binding_json"]) if item in values and item not in changed)
+    resaved = sorted(reviewed.difference(changed))
     if resaved:
         event["resaved"] = resaved
     audit(db, actor, "document.save", document_id, None, event)
@@ -368,13 +395,14 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
     """生成の終了が呼ぶ。rule の値をすべて作り直した値に替え、閉じた束縛を写して、その保存形式を返す。
 
     人が書いた項目は変えない。choices は開始のときに作り手が読んだ人の選択、unused はそのうち使わなかった項目で、束縛に残す。
-    生成の途中で人が採り直した項目は、同じ版の行と見比べたものに限り、採り直しの印を引き継ぐ。"""
+    生成の途中で人が保存した項目は、同じ版の行と見比べたものに限り、見比べた選択として引き継ぐ（_carry_saved）。"""
     _require_transaction(db)
     schema = registry.document_schema(row["kind"], row["schema_version"])
-    kept = {item: value for item, value in draft_values(row).items() if schema.method(item) != "rule"}
+    drafted = draft_values(row)
+    kept = {item: value for item, value in drafted.items() if schema.method(item) != "rule"}
     text = _draft_text(kept | values)
-    binding = _mark_resaved(dump_binding(session, evidence, choices, unused),
-                            _resaved_while_generating(row["binding_json"], session, evidence, unused))
+    binding = dump_binding(session, evidence,
+                           *_carry_saved(row["binding_json"], drafted, session, evidence, choices, unused))
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
                (text, binding, now, row["document_id"]))
     audit(db, actor, "document.generate", row["document_id"], None,

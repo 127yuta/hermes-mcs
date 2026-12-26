@@ -825,17 +825,18 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       description: "取り下げた下書きは元に戻せません。内容は記録に残ります。", accept: "取り下げる"},
     failure, onResult: () => load({focus: "heading"})}, scope()));
 
+  const movable = to => canChange("core.document", record.status, to);
   if (EDITABLE_DOCUMENT.includes(record.status)) {
-    const showConfirm = mayConfirm();
-    if (canConfirmClinical() && !showConfirm) controls.push(el("p", requirement.note, "hc-quiet"));
+    const showConfirm = mayConfirm() && movable("confirmed");
+    if (canConfirmClinical() && !mayConfirm()) controls.push(el("p", requirement.note, "hc-quiet"));
     controls.push(generate);
     if (showConfirm) {
       if (record.generated || record.status === "correcting") controls.unshift(confirm);
       else controls.push(confirm);
     }
-    if (record.status === "draft") controls.push(discard);
+    if (record.status === "draft") controls.push(...(movable("discarded") ? [discard] : []));
     else if (canConfirmClinical()) controls.push(cancel);
-  } else if (record.status === "confirmed" && canConfirmClinical()) controls.push(correct);
+  } else if (record.status === "confirmed" && canConfirmClinical() && movable("correcting")) controls.push(correct);
   // Confirming and making the draft again read the stored draft. Unsaved input must be saved first.
   const sync = blocked => {
     // A comparison can move the draft to a newer version without redrawing the editor.

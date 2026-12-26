@@ -987,6 +987,105 @@ def test_a_held_excerpt_adopted_again_while_generating_counts_only_for_the_same_
         assert (shown["values"]["guidance"], shown["problems"]) == (held if seen else text, [])
 
 
+HELD, HELD_SOURCE = "合成の説明。", "合成の見出し\n合成の説明。用紙を整理。"
+
+
+def saved_while_generating(world, document, *selections):
+    """生成の開始と終了の間に、短縮文の選択を順に保存する。"""
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    for selection in selections:
+        world.save(document, {"guidance_excerpt": selection})
+    return pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+
+
+def corrected_guidance(world, record, text):
+    with homecare_store.transaction(world.db):
+        records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": text}, reason="合成の理由",
+                                   expected_version=record["version"], actor=world.pharmacist)
+
+
+@pytest.mark.parametrize("before,during", [("", [HELD]), ("用紙を整理。", [HELD]), ("", ["用紙を整理。", HELD])])
+@pytest.mark.parametrize("corrected", [True, False])
+def test_a_held_excerpt_first_adopted_while_generating_counts_only_for_the_same_record(world, before, during, corrected):
+    """訂正の前の記録と見比べた文を、訂正の後の版を読む作成の途中で保存しても、書面に使わない。"""
+    _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    world.save(document, {"guidance_excerpt": before})
+    world.generate(document)
+    text = HELD_SOURCE
+    if corrected:
+        text = "家族の話\n合成の説明。用紙を整理。"
+        corrected_guidance(world, record, text)
+    assert saved_while_generating(world, document, *during)["problems"] == ["selection_changed"]
+    for _ in range(2):
+        shown = world.generate(document)
+        assert (shown["values"]["guidance"], shown["problems"]) == (text if corrected else HELD, [])
+    world.save(document, {"guidance_excerpt": HELD})  # 今の版と見比べて採り直す
+    assert world.generate(document)["values"]["guidance"] == HELD
+
+
+def test_a_held_excerpt_adopted_again_during_the_next_generation_is_used(world):
+    """見比べた版を示せなかった採用も、作成の後の版と見比べて採り直せば、それが次の作成の途中でも使う。"""
+    _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    corrected_guidance(world, record, "家族の話\n合成の説明。用紙を整理。")
+    saved_while_generating(world, document, HELD)
+    assert saved_while_generating(world, document, HELD)["problems"] == ["selection_changed"]
+    assert world.generate(document)["values"]["guidance"] == HELD
+
+
+def test_a_held_excerpt_adopted_during_the_first_generation_was_compared_with_nothing(world):
+    visit = world.visit()
+    world.record(visit, guidance=HELD_SOURCE)
+    document = world.open(visit, "caremanager")
+    saved_while_generating(world, document, HELD)
+    assert world.generate(document)["values"]["guidance"] == HELD_SOURCE
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_saving_the_same_held_excerpt_right_after_the_generation_is_audited_and_used(world, first):
+    """見比べた版を示せなかった採用を、作り直さずに同じ文で保存し直したら、監査に残し、次の作成で使う。"""
+    if first:
+        visit = world.visit()
+        world.record(visit, guidance=HELD_SOURCE)
+        document = world.open(visit, "caremanager")
+    else:
+        _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+        corrected_guidance(world, record, "家族の話\n合成の説明。用紙を整理。")
+    saved_while_generating(world, document, HELD)
+    saved = world.save(document, {"guidance_excerpt": HELD})
+    assert saved["problems"] == ["selection_changed"]
+    assert world.save_event() == {"version": saved["version"], "items": [], "resaved": ["guidance_excerpt"]}
+    shown = world.generate(document)
+    assert (shown["values"]["guidance"], shown["problems"]) == (HELD, [])
+
+
+def test_a_choice_without_a_source_row_is_never_marked_as_uncompared(world):
+    """載せない処方の選択は見比べる行を持たない。作成の途中で変えても、同じ値の保存を採り直しと扱わない。"""
+    dropped = world.rx("2026-12-01")
+    _, _, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    chosen = {"prescription_excluded": [str(dropped["prescription_id"])]}
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    world.save(document, chosen)
+    done = pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+    assert done["problems"] == ["selection_changed"]
+    assert world.save(document, chosen)["problems"] == ["selection_changed"]
+    assert "resaved" not in world.save_event()
+
+
+def test_a_passing_excerpt_changed_while_generating_keeps_its_behaviour_after_a_correction(world):
+    """照合が通る短縮文は見比べた版に依らない。途中で変えた値を戻せば、作り直しを求めない。"""
+    _, record, document = drafted(world, "caremanager", guidance="合成の説明。用紙を整理。")
+    world.save(document, {"guidance_excerpt": HELD})
+    world.generate(document)
+    corrected_guidance(world, record, "合成の説明。用紙を整理。合成の追記。")
+    assert saved_while_generating(world, document, "用紙を整理。")["problems"] == ["selection_changed"]
+    assert world.save(document, {"guidance_excerpt": HELD})["problems"] == []
+    world.save(document, {"guidance_excerpt": "用紙を整理。"})
+    assert "resaved" not in world.save_event()
+    assert world.generate(document)["values"]["guidance"] == "用紙を整理。"
+
+
 def test_a_held_excerpt_adopted_before_a_handover_can_be_adopted_again(world):
     """担当の交代は束縛を外すので、保留の採用は全文に戻る。同じ文を採り直せば、また書面に使う。"""
     original, held = "合成の見出し\n合成の説明。用紙を整理。", "合成の説明。"

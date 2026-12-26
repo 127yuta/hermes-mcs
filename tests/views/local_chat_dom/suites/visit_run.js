@@ -651,9 +651,9 @@ async function checkPharmacyRun() {
   const host = document.createElement("div");
   document.body.append(host);
   const row = {...sample.visit, patient_id: 7, visit_date: "2026-12-23", staff_id: 1};
-  let run = sample, writes = [], failure, release, receiptChanged;
+  let run = sample, writes = [], reloads = [], failure, release, receiptChanged;
   const open = async () => {
-    const start = sandbox.visitRunButton(row, () => {}, {name: "合成 花子", project_id: 17});
+    const start = sandbox.visitRunButton(row, unchanged => reloads.push(unchanged), {name: "合成 花子", project_id: 17});
     host.replaceChildren(start);
     await start.onclick();
     return host.querySelector(".visit-run");
@@ -780,7 +780,9 @@ async function checkPharmacyRun() {
     failure = "version_conflict";
     await submit(doctor.closest("form"));
     assert.match(content(host), /開き直して/);
+    const read = reloads.length;
     await tap("閉じる");
+    assert.deepEqual(reloads.slice(read), [true], "the row that still shows the old progress is read again");
     run = {...sample, episode: {...sample.episode, phase: "departed"}};
     await open();
     assert.match(document.activeElement.textContent, /2 .*同行/);

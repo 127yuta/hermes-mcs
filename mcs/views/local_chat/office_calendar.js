@@ -16,16 +16,20 @@ function officeCalendarCard(current, editable) {
   const label = el("strong", "", "", {role: "status"});
   const move = (text, step) => el("button", text, "button", {type: "button", onclick: () => load(year + step)});
   const previous = move("前年", -1), next = move("翌年", 1);
+  const add = editable ? dayAdder() : null;
   const box = card("休業日・祝日", [
     el("p", "営業日で期限を数えるための登録です。今の期限・予定・訪問の候補日には反映されません。", "hc-quiet"),
-    el("div", null, "output-period", previous, label, next), body], {wide: true});
+    ...(add ? [add.area] : []), el("div", null, "output-period", previous, label, next), body],
+  {wide: true, actions: add ? [add.button] : []});
 
   async function load(target) {
     const seq = ++turn;
     const focused = document.activeElement;
     previous.disabled = target <= 1; next.disabled = target >= 9999;  // the years the server reads
-    // The rows are replaced and a button at the last year stops: a reader there continues at the card's heading.
-    if (body.contains(focused) || [previous, next].some(node => node.disabled && node === focused)) {
+    // The rows are replaced, a saved write has disabled its own button, and a button at the last year stops:
+    // a reader there continues at the card's heading.
+    if (body.contains(focused) || (box.isConnected && focused === document.body) ||
+      [previous, next].some(node => node.disabled && node === focused)) {
       const heading = box.querySelector("h3");
       heading.tabIndex = -1; heading.focus({preventScroll: true});
     }
@@ -48,8 +52,8 @@ function officeCalendarCard(current, editable) {
   function draw() {
     const list = el("ul", null, "staff-assignments-list");
     for (const entry of data.entries) list.append(dayRow(entry));
-    body.replaceChildren(el("p", officeYearNote(data), "state-note"), ...(data.entries.length ? [list] : []),
-      ...(editable ? [yearConfirmation()] : []));
+    body.replaceChildren(el("p", officeYearNote(data), data.confirmed ? "hc-quiet" : "state-note"),
+      ...(data.entries.length ? [list] : []), ...(editable ? [yearConfirmation()] : []));
   }
 
   function dayRow(entry) {
@@ -88,8 +92,8 @@ function officeCalendarCard(current, editable) {
     return actions.box;
   }
 
-  if (editable) {
-    const add = sectionAdder("＋ 日を追加", saved => {
+  function dayAdder() {
+    return sectionAdder("＋ 日を追加", saved => {
       const form = recordForm("office-calendar", OFFICE_DAY_FORM, null, saved, {
         idField: "entry_id", defaults: {kind: "holiday"},
         prepare: values => {
@@ -105,8 +109,8 @@ function officeCalendarCard(current, editable) {
       form.focusEntry = () => form.querySelector('[name="day"]').focus();
       return form;
     }, record => load(Number(record.day.slice(0, 4))));
-    box.append(add.button, add.area);
   }
+
   void load(year);
   return box;
 }
