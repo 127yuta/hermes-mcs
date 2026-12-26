@@ -102,10 +102,14 @@ def _transition(db, row, actor, target, now, *, expires_at, reason=None):
 
 
 def _events(db, since):
-    """since より後に確定した、文体・書式だけの修正。同じ文書の同じ項目を後の版で直していれば、前の版は数えない。"""
+    """since より後に確定した、文体・書式だけの修正。同じ文書の同じ項目を後の版で直していれば、前の版は数えない。
+
+    候補を作り直さない訂正は記録が増えないので、latest_json（最新の確定版の値）も返し、_grouped で比べる。"""
     return db.execute(
-        "SELECT f.feedback_id,f.item,f.level,f.actor,d.patient_id,d.kind,v.values_json FROM document_feedback f "
+        "SELECT f.feedback_id,f.item,f.level,f.actor,d.patient_id,d.kind,v.values_json,"
+        "latest.values_json AS latest_json FROM document_feedback f "
         "JOIN documents d USING(document_id) JOIN document_versions v USING(document_id,confirmed_version) "
+        "JOIN document_versions latest ON latest.document_id=d.document_id AND latest.confirmed_version=d.confirmed_version "
         "JOIN staff s ON s.staff_id=f.actor AND s.active=1 "
         "WHERE f.outcome=? AND f.level IN (?,?) AND f.created_at>? AND NOT EXISTS (SELECT 1 FROM document_feedback later "
         "WHERE later.document_id=f.document_id AND later.item=f.item AND later.confirmed_version>f.confirmed_version) "
@@ -118,6 +122,8 @@ def _grouped(db, declared, since):
     held = {}
     for event in _events(db, since):
         text = json.loads(event["values_json"]).get(event["item"])
+        if json.loads(event["latest_json"]).get(event["item"]) != text:
+            continue  # 訂正で置き換わった文面は、今の書き方の根拠にならない
         actor = event["actor"]
         if actor not in held:
             held[actor] = [("staff", str(actor)), ("office", ""),

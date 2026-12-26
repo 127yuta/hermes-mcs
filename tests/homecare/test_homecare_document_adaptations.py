@@ -70,10 +70,18 @@ class Desk:
         self.confirm(document_id, actor, after, registry)
         return document_id
 
-    def confirm(self, document_id, actor, after, registry=REGISTRY):
-        pipeline.generate(self.db, registry, document_id, actor=actor, suggest=True)
+    def correct(self, document_id, actor, after, *, memo="合成の所見", suggest=False):
+        """訂正を始めて after で確定する。suggest が無ければ候補を作り直さない。"""
         with homecare_store.transaction(self.db):
-            documents.save_draft_tx(self.db, registry, document_id, {"memo": "合成の所見", "assessment": after},
+            lifecycle.start_correction_tx(self.db, REGISTRY, document_id, "合成の訂正", actor=actor,
+                                          expected_version=documents.row(self.db, document_id)["version"])
+        self.confirm(document_id, actor, after, memo=memo, suggest=suggest)
+
+    def confirm(self, document_id, actor, after, registry=REGISTRY, *, memo="合成の所見", suggest=True):
+        if suggest:
+            pipeline.generate(self.db, registry, document_id, actor=actor, suggest=True)
+        with homecare_store.transaction(self.db):
+            documents.save_draft_tx(self.db, registry, document_id, {"memo": memo, "assessment": after},
                                     actor=actor, expected_version=documents.row(self.db, document_id)["version"])
         draft = documents.get(self.db, registry, document_id)
         with homecare_store.transaction(self.db):
@@ -204,12 +212,19 @@ def test_a_later_correction_replaces_the_earlier_edit(proposed):
     desk = proposed
     document_id = desk.edit(desk.nurses[1])
     desk.edit(desk.nurses[1]), desk.edit(desk.nurses[1])
-    with homecare_store.transaction(desk.db):
-        lifecycle.start_correction_tx(desk.db, REGISTRY, document_id, "合成の訂正", actor=desk.nurses[1],
-                                      expected_version=documents.row(desk.db, document_id)["version"])
-    desk.confirm(document_id, desk.nurses[1], PLAIN)
+    desk.correct(document_id, desk.nurses[1], PLAIN, suggest=True)
     assert desk.collect() == 2  # 2人の合計では5人分なので資格と事業所だけ。2人目だけでは2人分しかない
     assert [row[0] for row in desk.rows()].count("staff") == 1
+
+
+@pytest.mark.parametrize("after,memo,created", [(PLAIN, "合成の所見", 0), (POLITE, "合成の別の所見", 1)],
+                         ids=["the_edited_text_is_replaced", "only_another_item_is_corrected"])
+def test_a_correction_without_new_candidates_counts_only_the_text_that_remains(desk, after, memo, created):
+    nurse = desk.nurses[0]
+    for document_id in [desk.edit(nurse) for _ in range(3)]:
+        desk.correct(document_id, nurse, after, memo=memo)
+    assert desk.db.execute("SELECT count(*),max(confirmed_version) FROM document_feedback").fetchone()[:] == (3, 1)
+    assert desk.collect() == created
 
 
 @pytest.mark.parametrize("change", [
