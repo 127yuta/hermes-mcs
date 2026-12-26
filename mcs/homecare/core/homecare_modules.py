@@ -17,6 +17,10 @@ VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "�
                 "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
                 "core.cause.phone": "電話", "core.cause.discharge": "退院", "core.cause.other": "その他"}
 
+# Qualifications more than one occupation employs. Holding one is recorded once, and it exists on an installation
+# only while an enabled module names it in ``shared_qualifications``.
+SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准看護師", "core.physician": "医師"}
+
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
@@ -119,6 +123,8 @@ class Module:
     record_kinds: tuple[str, ...] = ()
     # Display names of codes the module's records store: "<name>.<record>.<column>" -> code -> label (#934).
     code_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Codes of SHARED_QUALIFICATIONS this occupation employs beside its own ``qualifications`` (#1189).
+    shared_qualifications: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -150,6 +156,9 @@ class Module:
             raise ValueError(f"{self.name} marks a kind as both regular and urgent")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if (not isinstance(self.shared_qualifications, tuple)
+                or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
+            raise ValueError(f"{self.name} uses an unknown shared qualification")
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
@@ -173,6 +182,10 @@ class Module:
             if (kind not in {schema.kind for schema in self.documents} or not isinstance(key, str)
                     or self.settings.get(key, {}).get("type") != "bool"):
                 raise ValueError(f"{self.name} requires its own document kind and boolean opening setting")
+
+    def employed_qualifications(self):
+        """The qualifications this module's staff may hold: its own, then the shared ones it declares."""
+        return {**self.qualifications, **{code: SHARED_QUALIFICATIONS[code] for code in self.shared_qualifications}}
 
 
 CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
@@ -225,7 +238,13 @@ class Registry:
         if len(set(errors)) != len(errors):
             raise ValueError("an error code is declared by two modules")
         self.errors = frozenset(code for module in self.modules for code in module.errors)
-        self.qualifications = {code: label for module in self.modules for code, label in module.qualifications.items()}
+        # What staff may be given now, and the names of everything they may still hold from a disabled module.
+        self.qualifications = {code: label for module in self.modules
+                               for code, label in module.employed_qualifications().items()}
+        self.qualification_labels = {code: label for module in self.bundled
+                                     for code, label in module.employed_qualifications().items()}
+        if len(set(self.qualification_labels.values())) != len(self.qualification_labels):
+            raise ValueError("two qualifications have the same label")
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
@@ -247,24 +266,25 @@ class Registry:
         self.report_words = tuple(word for module in self.modules for word in module.report_words)
         self._report_words = {kind: module.report_words for module in modules for kind in module.visit_kinds}
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
-        for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
-            if not set(codes) <= set(self.qualifications):
-                raise ValueError("a role or visit kind requires an unknown qualification")
+        for module in self.modules:
+            employed = {*CORE.qualifications, *module.employed_qualifications()}
+            for codes in (*(role.requires for role in module.roles.values()), *module.done_requires.values()):
+                if not set(codes) <= employed:
+                    raise ValueError("a role or visit kind requires an unknown qualification")
         # Typed document declarations (#1101): one contract for every module this edition ships, so a confirmed
         # document keeps its reading even when its module is later disabled — disabling never deletes data.
         # Confirmation may name only a qualification or role some bundled module declares.
         self.document_contract = document_contract.Contract(
             [schema for module in self.bundled for schema in module.documents])
-        known_qualifications = {code for module in self.bundled for code in module.qualifications}
         known_roles = {code for module in self.bundled for code in module.roles}
         for module in self.bundled:
             for schema in module.documents:
-                if schema.confirmation.qualification and schema.confirmation.qualification not in known_qualifications:
+                if schema.confirmation.qualification and schema.confirmation.qualification not in self.qualification_labels:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
                 for declared in schema.fields:
-                    if declared.qualification and declared.qualification not in known_qualifications:
+                    if declared.qualification and declared.qualification not in self.qualification_labels:
                         raise ValueError(f"{schema.kind} requires an unknown qualification for {declared.item}")
         # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
         purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
@@ -341,7 +361,7 @@ class Registry:
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
         return {"modules": [{"name": module.name, "label": module.label} for module in self.modules],
-                "qualifications": self.qualifications,
+                "qualifications": self.qualifications, "qualification_labels": self.qualification_labels,
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
                           for code, role in self.roles.items()},
                 "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,

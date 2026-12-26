@@ -592,3 +592,45 @@ def test_only_one_importer_may_be_enabled_in_this_stage():
         homecare_modules.Registry([pharmacy_module.MODULE, importing_nursing([])])
     # A bundled but disabled module's importer does not count.
     homecare_modules.Registry([pharmacy_module.MODULE], bundled=[importing_nursing([])])
+
+
+# --- a qualification two occupations share (#1189) ----------------------------------------------------------------
+
+def sharing_module(name, label):
+    return homecare_modules.Module(
+        name, label, shared_qualifications=("core.nurse",),
+        roles={f"{name}.lead": homecare_modules.Role(f"{label}の担当", ("core.nurse",))},
+        visit_kinds={f"{name}.visit": f"{label}の訪問"}, done_requires={f"{name}.visit": ("core.nurse",)})
+
+
+def test_one_shared_qualification_serves_both_modules_and_survives_disabling_them(tmp_path):
+    modules = [sharing_module("nursing", "合成甲"), sharing_module("clinic", "合成乙")]
+    registry = homecare_modules.Registry(modules)
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        nurse = first_staff(db, registry, ("core.nurse",), "合成 看護")
+        clerk = first_staff(db, registry, ("core.clerk",), "合成 事務")
+        me = nurse["staff_id"]
+        row = patient(db, registry, me)
+        for name in ("nursing", "clinic"):
+            done = {"patient_id": row["patient_id"], "kind": f"{name}.visit", "visit_date": "2026-11-24",
+                    "status": "done"}
+            assert visits.create(db, registry, {**done, "staff_id": me}, actor=me)["status"] == "done"
+            with pytest.raises(ValueError, match="visit_not_qualified"):
+                visits.create(db, registry, {**done, "staff_id": clerk["staff_id"]}, actor=clerk["staff_id"])
+        # Neither one nor both modules disabled takes the qualification away when the row is saved again.
+        for enabled in (modules[:1], []):
+            fewer = homecare_modules.Registry(enabled, bundled=modules)
+            nurse = records.update(db, "staff", me, {"kana": f"ゴウセイ{len(enabled)}", "qualifications": ["core.nurse"]},
+                                   expected_version=nurse["version"], actor=me, registry=fewer)
+            assert nurse["qualifications"] == ["core.nurse"]
+        # Either module's role alone holds it back.
+        for name in ("nursing", "clinic"):
+            team.assign(db, registry, row["patient_id"], me, f"{name}.lead", expected_assignments=[], actor=me)
+            with pytest.raises(ValueError, match="still_assigned"):
+                records.update(db, "staff", me, {"qualifications": []}, expected_version=nurse["version"], actor=me,
+                               registry=registry)
+            held, = team.current(db, row["patient_id"])
+            team.end(db, registry, held["assignment_id"], actor=me)
+    finally:
+        db.close()
