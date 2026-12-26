@@ -606,6 +606,14 @@ async function checkUrgentStaffingOrder() {
     assert.equal(reads.length, 5);
     assert.match(shown(), /条件を変更しました/);
     assert.doesNotMatch(shown(), /16:00/);
+    // A changed assignment keeps a screen with an unsaved form and only ends its reads.
+    page.querySelector(".urgent-form").onsubmit({preventDefault() {}});
+    assert.equal(find.disabled, true);
+    run("hcViewReads.cancel()");
+    assert.equal(reads[5].signal.aborted, true);
+    reads[5].resolve(answer(reads[5], "17:00")); await tick();
+    assert.doesNotMatch(shown(), /17:00/);
+    assert.equal(find.disabled, false, "a read ended with its screen does not leave the button waiting");
   } finally {
     for (const [key, value] of Object.entries(own)) {
       if (value) Object.defineProperty(Element.prototype, key, value); else delete Element.prototype[key];

@@ -67,7 +67,8 @@ function showUrgentStaffing() {
         results.replaceChildren(readProblem("職員の空き時間を取得できませんでした。", error, load));
       }
     } finally {
-      if (read.current()) find.disabled = false;
+      // A screen kept for its unsaved form ends its reads without a newer one that would release the button.
+      if (read.current() || !current()) find.disabled = false;
     }
   }
   const reset = () => {
