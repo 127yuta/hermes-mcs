@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "事業所の休業日・祝日を登録できる設定を追加",
+  "summary": "「事業所」の「設定」で、管理者が休業日・祝日・臨時営業の日を年ごとに登録できます。登録した日は、期限を営業日で数えるための共通の暦になります。この版では登録だけができ、今の予定、訪問の候補日、連休前の一覧、期限は変わりません。",
+  "upgrade": "追加操作は不要です。更新すると在宅台帳に表が2つ増えます。登録がない間は、土日だけを休みとして数えます。",
+  "details": [
+    "登録・削除・年の確認は管理者だけができ、監査の記録に残る。ほかの画面で先に変わっていたときは保存しない。",
+    "祝日は人が登録する。外部からは取得しない。",
+    "登録を確認済みにしていない年は、計算の結果に未確認の印を付け、祝日がないとは扱わない。"
+  ],
+  "refs": [
+    "#1178",
+    "mcs/homecare/core/homecare_calendar.py",
+    "mcs/homecare/core/homecare_calendar_routes.py",
+    "mcs/homecare/core/migrations/0068_office_calendar.sql",
+    "mcs/views/local_chat/office_calendar.js"
+  ]
+}
