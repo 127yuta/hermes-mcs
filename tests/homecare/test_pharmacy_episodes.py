@@ -176,7 +176,7 @@ def test_work_item_create_validates_fields(db, actor, patient):
         episodes.create_work_item(db, base | {"episode_id": 9999}, actor=actor["staff_id"])
 
 
-def test_work_item_kind_vocabulary_is_the_specified_set(db, actor, patient):
+def test_work_item_kind_vocabulary_is_the_specified_set():
     assert episodes.WORK_ITEM_KINDS == ("entry", "packaging", "audit", "stapling", "set", "delivery", "drug_history",
                                         "report", "plan_review", "dispensing_exception", "remaining_medication")
 

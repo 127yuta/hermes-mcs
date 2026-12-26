@@ -585,7 +585,7 @@ def test_a_stale_profile_or_patient_version_blocks_the_blank_fill(db, ledger):
     assert applied["address"] == "合成市9-9-9"
 
 
-def test_unedited_latest_template_choices_remain_unknown_and_do_not_enter_the_profile(db):
+def test_unedited_latest_template_choices_remain_unknown_and_do_not_enter_the_profile():
     parsed = importing.parse_message("""【患者登録のお願い】
 患者: 合成 花子 様（生年月日: ＿＿年＿月＿日）
 住所: ＿＿＿＿
