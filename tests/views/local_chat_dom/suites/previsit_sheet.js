@@ -849,6 +849,35 @@ const checkRegisterHistory = () => withCheck(async ({run, hc, host, answers, cal
   assert.equal(old.querySelector(".pharmacy-entry"), null);
 });
 
+const checkPrevisitChangeImpactRegression = () => withCheck(async ({hc, answers, host}) => {
+  const {rxWorkspaceHarness} = require("../rx_support");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const savedOpen = sandbox.pharmacyOpenRegister;
+  const docs = [];
+  const ref = {patient_id: 1, prescription_id: 3, version: 2, issued_on: "2026-01-15", institution: "合成A院"};
+  const panel = sandbox.rxChangeImpact(1, 3, 2);
+  host.append(panel);
+  try {
+    sandbox.pharmacyOpenRegister = (target, section) => docs.push([target.patient, section]);
+    // 別院処方・無関係変更で見直し行が増えず、文書根拠なし（未判定）でも他区分と文書検索導線を維持する
+    h.answers["hc/pharmacy/change-impact"] = () => ({
+      ...ref, revision: "p1", origin: {kind: "metadata", at: 1768400000},
+      items: [], unavailable: ["document"],
+    });
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /調剤内容の変更なし[\s\S]*未判定/);
+    assert.equal(panel.querySelectorAll("h5").length, 0);
+    button(panel, "この患者の文書を探す").onclick();
+    assert.deepEqual(docs, [[1, "documents"]]);
+    assert.deepEqual(h.posts, []);
+  } finally {
+    sandbox.pharmacyOpenRegister = savedOpen;
+    panel.remove();
+    h.restore();
+  }
+});
+
 module.exports = [
   whenPharmacy(collected("register visit history waits for explicit intent", checkRegisterHistory)),
   collected("schedule visit return to second appointment", checkScheduleRunReturn),
@@ -869,4 +898,5 @@ module.exports = [
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
+  whenPharmacy(collected("1586 previsit change-impact unjudged document regression", checkPrevisitChangeImpactRegression)),
 ];

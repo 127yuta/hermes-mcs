@@ -1517,7 +1517,47 @@ async function checkDispensingPageChanges() {
   });
 }
 
+async function checkChangeImpactDispensingRegression() {
+  const {rxWorkspaceHarness} = require("../rx_support");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const savedTarget = sandbox.pharmacyDispensingTarget;
+  const savedOpen = sandbox.pharmacyOpenRegister;
+  const opened = [], docs = [];
+  const ref = {patient_id: 1, prescription_id: 23, version: 2, issued_on: "2026-11-20", institution: "合成医院"};
+  const orderItem = {id: 8, version: 2, kind: "order", saved_version: 1, reasons: ["changed"], step: "set",
+    status: "ready", ready: false, group: "review"};
+  const panel = sandbox.rxImpactPanel(1, 23, 2, rx => sandbox.el("p", rx.name));
+  document.body.append(panel);
+  try {
+    sandbox.pharmacyDispensingTarget = target => opened.push(target);
+    sandbox.pharmacyOpenRegister = (target, section) => docs.push([target.patient, section]);
+    h.answers["hc/pharmacy/change-impact"] = params => params.detail ? {
+      ...ref, item: orderItem, detail: {
+        saved: {...ref, version: 1, name: "合成薬旧"}, current: {...ref, name: "合成薬新"},
+        order: {...ref, order_id: 8, version: 2, kind: "regular", events: []},
+      }} : {...ref, revision: "rev1", origin: {kind: "update", at: 1797000000}, items: [orderItem], unavailable: ["document"]};
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /変更前にセット[\s\S]*未判定/);
+    const inner = panel.querySelector("details");
+    inner.open = true;
+    await inner.ontoggle();
+    button(panel, "調剤ボードでこの指図を開く").onclick();
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].order, 8);
+    assert.equal(opened[0].prescription, 23);
+    button(panel, "この患者の文書を探す").onclick();
+    assert.deepEqual(docs, [[1, "documents"]]);
+    assert.deepEqual(h.posts, []);
+  } finally {
+    sandbox.pharmacyDispensingTarget = savedTarget;
+    sandbox.pharmacyOpenRegister = savedOpen;
+    panel.remove();
+    h.restore();
+  }
+}
+
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
   ...[checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
-    checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges]
+    checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];

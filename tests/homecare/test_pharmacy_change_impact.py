@@ -329,3 +329,22 @@ def test_goal_keeps_only_the_prescription_link_effective_when_it_was_recorded(db
     assert row["kind"] == "plan" and row["id"] == original and row["group"] == "review" and row["saved_version"] == 1
     detail = w.read("change-impact", prescription=key, version=2, revision=result["revision"], detail="plan", id=original)
     assert detail["detail"]["plan"]["stale"] and db.total_changes == before
+
+
+def test_document_without_evidence_marks_document_unjudged_not_clean(db, monkeypatch):
+    from test_pharmacy_reuse import reports, session
+
+    world, args, docs = reports(db, monkeypatch)
+    actor, patient, _, _ = args
+    key = world.rx("2026-12-10")["prescription_id"]
+    # 根拠が紐付いていない訪問報告書（binding_json の evidence が空）は未判定（unavailable=["document"]）とする
+    doc_id = docs[0]["document_id"]
+    row = db.execute("SELECT binding_json FROM documents WHERE document_id=?", (doc_id,)).fetchone()
+    binding = json.loads(row["binding_json"])
+    binding["evidence"] = {}
+    db.execute("UPDATE documents SET binding_json=? WHERE document_id=?",
+               (json.dumps(binding, ensure_ascii=False), doc_id))
+    db.commit()
+    result = homecare_api.read(db, "pharmacy/change-impact", dict(patient=patient, prescription=key, version=1),
+                               registry=kit.REGISTRY, actor_context=session(actor))
+    assert "document" in result["unavailable"]

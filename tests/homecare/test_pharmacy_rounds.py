@@ -135,3 +135,43 @@ def test_assessment_and_round_revisions_are_independent_and_scoped(db):
     rx.void(db, rid, "duplicate", "", expected_version=1, actor=w.actor)
     assert snapshot() == empty
     assert "round_revision" not in w.read("outcomes", id=ident)["items"][0]
+
+
+def test_confirmed_visit_record_rounds_enforce_state_and_append_only(db):
+    import sqlite3
+    import homecare_store
+    import homecare_visits
+    import pharmacy_records_reports as records_reports
+
+    w = Rounds(db)
+    with homecare_store.transaction(db):
+        visit = homecare_visits.create_tx(db, kit.REGISTRY, {
+            "patient_id": w.patient, "staff_id": w.actor, "visit_date": "2026-12-10",
+            "kind": "pharmacy.home_visit", "start_time": "10:00", "status": "done",
+        }, actor=w.actor)
+        draft = records_reports.create_tx(db, {
+            "patient_id": w.patient, "visit_id": visit["visit_id"],
+            "patient_specific": "合成の確認", "guidance": "合成の指導",
+        }, actor=w.actor)
+        confirmed = records_reports.confirm_tx(db, kit.REGISTRY, draft["record_id"],
+                                               expected_version=draft["version"], actor=w.actor)
+    use = w.save("outcome.record", patient=w.patient, record_id=confirmed["record_id"],
+                 record_version=confirmed["version"], expected_version=0,
+                 values=dict(kind="use", result="used", source_kind="direct", observed_at="2026-12-10T10:30",
+                             precision="minute", informant="本人", evidence="合成の確認", drug_name="合成外用薬X"))
+    mat = w.read("intervention-rounds", record=confirmed["record_id"], record_version=confirmed["version"])
+    assert mat["record_id"] == confirmed["record_id"] and len(mat["uses"]) == 1
+    with pytest.raises(ValueError, match="invalid_fields"):
+        w.save("round.record", patient=w.patient, record=confirmed["record_id"],
+               record_version=confirmed["version"], history_version=mat["history_version"],
+               expected_version=mat["revision"],
+               values=dict(state="proposal", purpose="提案不可", effective_on="2026-12-10",
+                           performers=[w.actor], use_ids=[]))
+    saved = w.save("round.record", patient=w.patient, record=confirmed["record_id"],
+                   record_version=confirmed["version"], history_version=mat["history_version"],
+                   expected_version=mat["revision"],
+                   values=dict(state="done", purpose="合成の指導実施", effective_on="2026-12-10",
+                               performers=[w.actor], use_ids=[use["outcome_id"]], review_on="2026-12-16"))
+    assert saved["record_id"] == confirmed["record_id"] and saved["round_id"] > 0
+    with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+        db.execute("DELETE FROM pharmacy_record_intervention_rounds")

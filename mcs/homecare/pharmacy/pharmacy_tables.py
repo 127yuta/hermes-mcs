@@ -21,6 +21,8 @@ TABLES = {
     "pharmacy_life_events": Table(APPEND_ONLY),
     "pharmacy_problem_choices": Table(APPEND_ONLY),
     "pharmacy_intervention_rounds": Table(APPEND_ONLY),
+    "pharmacy_record_intervention_outcomes": Table(APPEND_ONLY),
+    "pharmacy_record_intervention_rounds": Table(APPEND_ONLY),
     "pharmacy_report_copies": Table(APPEND_ONLY),
     "pharmacy_wishes": Table(APPEND_ONLY),
     "pharmacy_state_reviews": Table(APPEND_ONLY),
@@ -172,6 +174,8 @@ BACKUP_TABLES = {
     "pharmacy_instruction_versions": 78,
     "pharmacy_instructions": 78,
     "pharmacy_instruction_targets": 78,
+    "pharmacy_record_intervention_outcomes": 79,
+    "pharmacy_record_intervention_rounds": 79,
     "pharmacy_paper_prescriptions": 80,
 }
 

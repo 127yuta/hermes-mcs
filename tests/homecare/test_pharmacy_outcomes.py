@@ -343,3 +343,64 @@ def test_regular_prescription_keeps_each_direct_use_until_its_own_review(db, cas
     assert task["kind"] == "assessment" and task["id"] == later["outcome_id"] and task["direct_use"]
     append(db, case, 4, dict(REVIEW, observed_at="2026-12-11T13:00", use_id=later["outcome_id"]))
     assert not read(db, pid, filter="pending")["count"] and not pharmacy_outcomes.pending_reviews(db, {pid})
+
+
+def test_confirmed_visit_record_anchored_interventions_and_rounds_stay_scoped(db, case):
+    import homecare_visits
+    import pharmacy_records_reports as records_reports
+
+    actor, pid, _, _ = case
+    other_pid = kit.patient(db, actor, name="合成 別患者")["patient_id"]
+    with homecare_store.transaction(db):
+        visit = homecare_visits.create_tx(db, kit.REGISTRY, {
+            "patient_id": pid, "staff_id": actor, "visit_date": DAY,
+            "kind": "pharmacy.home_visit", "start_time": "10:00", "status": "done",
+        }, actor=actor)
+        draft = records_reports.create_tx(db, {
+            "patient_id": pid, "visit_id": visit["visit_id"],
+            "patient_specific": "合成の初回確認", "guidance": "合成の指導",
+        }, actor=actor)
+    # 下書きの訪問記録には結べない
+    rec_use = dict(kind="use", result="used", source_kind="direct", observed_at=DAY + "T10:30",
+                   precision="minute", informant="本人", evidence="合成の直接確認",
+                   drug_name="合成外用薬X", review_on="2026-12-15")
+    with pytest.raises(ValueError, match="invalid_fields"):
+        post(db, actor, "outcome.record", allowed={11}, patient=pid, record_id=draft["record_id"],
+             record_version=draft["version"], expected_version=0, values=rec_use)
+    with homecare_store.transaction(db):
+        confirmed = records_reports.confirm_tx(db, kit.REGISTRY, draft["record_id"],
+                                               expected_version=draft["version"], actor=actor)
+    # 確定訪問記録に明示的に結ぶ実施確認と再評価
+    use = post(db, actor, "outcome.record", allowed={11}, patient=pid, record_id=confirmed["record_id"],
+               record_version=confirmed["version"], expected_version=0, values=rec_use)
+    assert use["record_id"] == confirmed["record_id"] and use["record_version"] == confirmed["version"]
+    listed = read(db, pid, source="record", filter="pending")
+    assert listed["count"] == 1 and listed["items"][0]["record_id"] == confirmed["record_id"]
+    assert listed["items"][0]["source_kind"] == "visit_record"
+    # 別患者スコープでは拒否される
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        post(db, actor, "outcome.record", allowed={11}, patient=other_pid, record_id=confirmed["record_id"],
+             record_version=confirmed["version"], expected_version=1, values=rec_use)
+    # 変更ワークリスト・pending_reviews に反映される
+    due_rows = [r for r in pharmacy_outcomes.pending_reviews(db, {pid}) if r.get("record_id") == confirmed["record_id"]]
+    assert len(due_rows) == 1 and due_rows[0]["review_on"] == "2026-12-15"
+    # 再評価追記で pending から外れる
+    rec_review = dict(kind="assessment", result="better", source_kind="direct", observed_at="2026-12-15T11:00",
+                      precision="minute", informant="本人", evidence="合成の再評価",
+                      drug_name="合成外用薬X", item="皮膚症状", value="軽減", use_id=use["outcome_id"])
+    assessed = post(db, actor, "outcome.record", allowed={11}, patient=pid, record_id=confirmed["record_id"],
+                    record_version=confirmed["version"], expected_version=1, values=rec_review)
+    assert assessed["version"] == 2
+    assert read(db, pid, source="record", filter="pending")["count"] == 0
+    # append-only 保護
+    with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+        db.execute("DELETE FROM pharmacy_record_intervention_outcomes")
+    # 訪問記録を訂正すると旧版に結んだ履歴は stale（要再確認）になる
+    with homecare_store.transaction(db):
+        records_reports.correct_tx(db, confirmed["record_id"], {"guidance": "合成の訂正指導"},
+                                   reason="合成の訂正理由", expected_version=confirmed["version"], actor=actor)
+    rechecked = read(db, pid, record=confirmed["record_id"])["items"][0]
+    assert all(e["stale"] for e in rechecked["history"])
+    with pytest.raises(ValueError, match="version_conflict"):
+        post(db, actor, "outcome.record", allowed={11}, patient=pid, record_id=confirmed["record_id"],
+             record_version=confirmed["version"], expected_version=2, values=rec_use)

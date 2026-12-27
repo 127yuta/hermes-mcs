@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "通話用件のまとめ画面に対象外業務の専用画面遷移と患者別枠の未解決連絡表示を追加",
+  "summary": "電話で聞く用件のまとめ画面から、訪問前連絡や提案・照会・受取などの対象外業務へ直接移動して日時・手段などの共通候補を安全に引き渡せるようになりました。家族向け・別相手向け・訪問前の未解決連絡も患者の別枠に表示し、通話候補には自動選択しません。",
+  "upgrade": "追加操作は不要です。専用画面へ引き渡した共通候補はメモリ内のみで保持し、患者や職員の切替時に破棄されます。",
+  "details": [
+    "homecare_contact_topics.py で同一患者の家族向け・訪問前・別相手向けの未解決連絡を separate_topics として分離返却（通話一括保存には混入不可）。",
+    "contact_topics.js はコア中立を保ったままモジュールフック経由で専用画面への遷移ボタンと共通候補の引き渡しを提供。"
+  ],
+  "refs": [
+    "#1587",
+    "mcs/homecare/core/homecare_contact_topics.py",
+    "mcs/views/local_chat/contact_topics.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy.js"
+  ]
+}

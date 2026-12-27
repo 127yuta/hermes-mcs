@@ -519,7 +519,19 @@ def _read_care_plan_review(db, params, ctx):
         highlights.append({"record_id": row["record_id"], "visit_id": row["visit_id"],
                            "status": row["status"], "visit_date": row["visit_date"], "start_time": row["start_time"],
                            "created_at": row["created_at"], "summary": "。".join(bits) or "記入なし"})
-    return {"base": base, **diff, "record_highlights": highlights}
+    result = {"base": base, **diff, "record_highlights": highlights}
+    # C1 (#1583): P2 課題・O2 未評価介入は利用時のみオンデマンドで返す。計画単独の開始を妨げない。
+    if params.get("include_problems") == "1":
+        result["problems"] = problems.list_problems(db, {"patient": patient_id, "status": "tracking"}, ctx)
+    if params.get("include_outcomes") == "1":
+        pending = pharmacy_outcomes.read(db, {"patient": patient_id, "filter": "pending", "offset": 0}, ctx)
+        result["pending_outcomes"] = {
+            "count": pending["count"],
+            "more": pending["more"],
+            "items": [{k: row[k] for k in ("inquiry_id", "inquiry_version", "target_drug", "content", "sent_at", "status")}
+                      for row in pending["items"]],
+        }
+    return result
 
 
 def _read_staff_week_counts(db, params, ctx):
@@ -1249,6 +1261,19 @@ _WRITE_ROW_REFS = {
 _OFFICE_WIDE_WRITES = frozenset({"source.merge", "source.unmerge", "source.backfill", "read-mapping.remove"})
 
 
+_RECORD_OUTCOME_REFS = (
+    ("record_id", "pharmacy_visit_records", "record_id", False),
+    ("supersedes", "pharmacy_record_intervention_outcomes", "outcome_id", False),
+    ("carryover_id", "visit_carryovers", "carryover_id", False),
+    ("use_id", "pharmacy_record_intervention_outcomes", "outcome_id", True),
+    ("prescription_id", "pharmacy_prescriptions", "prescription_id", True),
+)
+_RECORD_ROUND_REFS = (
+    ("record", "pharmacy_visit_records", "record_id", False),
+    ("supersedes", "pharmacy_record_intervention_rounds", "round_id", False),
+)
+
+
 def _require_write_scope(db, op, body, allowed):
     """Refuse a write that targets a patient outside the launch scope with ``project_not_allowed`` (#1206).
 
@@ -1260,7 +1285,12 @@ def _require_write_scope(db, op, body, allowed):
         return
     if op in _OFFICE_WIDE_WRITES:
         raise ValueError("project_not_allowed")
-    homecare_links.require_write_scope(db, allowed, body, _WRITE_ROW_REFS.get(op, ()))
+    refs = _WRITE_ROW_REFS.get(op, ())
+    if op == "outcome.record" and "record_id" in body:
+        refs = _RECORD_OUTCOME_REFS
+    elif op == "round.record" and "record" in body:
+        refs = _RECORD_ROUND_REFS
+    homecare_links.require_write_scope(db, allowed, body, refs)
     for key in ("patient_a", "patient_b"):
         homecare_links.require_params_in_scope(db, allowed, {"patient": body.get(key)})
 

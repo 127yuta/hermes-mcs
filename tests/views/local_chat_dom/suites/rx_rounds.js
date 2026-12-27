@@ -179,3 +179,39 @@ async function distinctAssessments() {
   } finally {panel.remove(); h.restore();}
 }
 module.exports.push(whenPharmacy(collected("1598 別の薬や使用回の評価を介入回に混ぜない", distinctAssessments)));
+
+async function recordAnchoredRound() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const recAnchor = {patient_id: 1, record_id: 14, record_version: 2, version: 1, round_revision: "rec-r0"};
+  const recUse = {patient_id: 1, record_id: 14, record_version: 2, outcome_id: 51,
+    observed_at: "2026-12-10T10:30", drug_name: "合成外用薬X"};
+  const view = sandbox.interventionRounds(recAnchor, () => true);
+  document.body.append(view);
+  try {
+    h.answers[route] = {patient_id: 1, record_id: 14, record_version: 2, revision: 0, history_version: 1,
+      round_revision: "rec-r0", uses: [recUse], assessments: [], items: []};
+    view.open = true;
+    await view.ontoggle();
+    assert.deepEqual(h.reads[0], [route, {patient: 1, record: 14, record_version: 2}]);
+    button(view, "介入回を記録").click();
+    await settle();
+    const form = view.querySelector("form");
+    const input = key => form.querySelector('[name="' + key + '"]');
+    assert.ok(!input("state").options.some(opt => opt.value === "proposal"));
+    input("effective_on").value = "2026-12-10";
+    input("state").value = "done";
+    input("purpose").value = "合成の訪問記録介入";
+    input("by_1").checked = true;
+    input("use_51").checked = true;
+    h.writes["pharmacy/round.record"] = () => ({ok: true, data: {
+      record: {patient_id: 1, record_id: 14, record_version: 2, version: 1, round_id: 12, actor: 1}}});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const [, body] = h.posts[0];
+    assert.equal(body.record, 14);
+    assert.equal(body.record_version, 2);
+    assert.equal(body.inquiry, undefined);
+    assert.deepEqual(body.values.use_ids, [51]);
+  } finally {view.remove(); h.restore();}
+}
+module.exports.push(whenPharmacy(collected("1581 確定訪問記録に結ぶ介入回を記録する", recordAnchoredRound)));

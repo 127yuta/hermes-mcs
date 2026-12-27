@@ -307,4 +307,50 @@ async function reportOutputs() {
   } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
 }
 
-module.exports = [whenPharmacy(collected("visit report month, recipient bundles and stale reads", reportOutputs))];
+async function reportChangeImpactRegression() {
+  const {rxWorkspaceHarness} = require("../rx_support");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const savedOpen = sandbox.pharmacyOpenRegister;
+  const docs = [];
+  const ref = {patient_id: 1, prescription_id: 4, version: 2, issued_on: "2026-12-01", institution: "合成医院"};
+  const docRow = {id: 11, kind: "document", patient_id: 1, document_id: 11, version: 3, confirmed_version: 1, latest: 2,
+    fields: {prescription_changes: "処方の変更"}, recipient_organization_id: 9, recipient_contact_id: null,
+    recipient_relation: "physician", recipient: "合成医院", provided_on: "2026-12-02", output_at: 1796000000,
+    group: "review", reasons: ["changed"]};
+  const unprovided = {...docRow, id: 12, document_id: 12, recipient_relation: "caremanager", recipient: "合成ケアマネ",
+    provided_on: null, message: "提供の記録なし"};
+  const doc = {patient_id: 1, document_id: 11, version: 3, confirmed_version: 1, current: false,
+    kind: "pharmacy.visit_report", recipient: {organization_id: 9, contact_id: null, relation: "physician"},
+    confirmed_at: 1796000000, header: {recipient: {organization: "合成医院"}}, values: {prescription_changes: ["合成薬旧"]},
+    form: [{item: "prescription_changes", label: "処方の変更", type: "lines"}]};
+  const panel = sandbox.rxImpactPanel(1, 4, 2, rx => sandbox.el("p", rx.name));
+  document.body.append(panel);
+  try {
+    sandbox.pharmacyOpenRegister = (target, section) => docs.push([target.patient, section]);
+    h.answers["hc/pharmacy/change-impact"] = params => params.detail ? {
+      ...ref, item: docRow, detail: {document: doc, current: {...ref, name: "合成薬新"}, charts: [], provisions: []},
+    } : {...ref, revision: "r1", origin: {kind: "update", at: 1797000000}, items: [docRow, unprovided], unavailable: ["document"]};
+    panel.open = true;
+    await panel.ontoggle();
+    // 医師への旧版提供とケアマネへの未提供を混同せず、根拠なし文書は未判定＋文書検索導線を出す
+    assert.match(content(panel), /合成医院[\s\S]*第1版（旧版）[\s\S]*提供の記録 2026-12-02/);
+    assert.match(content(panel), /合成ケアマネ[\s\S]*提供の記録なし/);
+    assert.match(content(panel), /未判定/);
+    const first = panel.querySelector("details");
+    first.open = true;
+    await first.ontoggle();
+    assert.match(content(panel), /合成薬旧[\s\S]*合成薬新/);
+    button(panel, "この患者の文書を探す").onclick();
+    assert.deepEqual(docs, [[1, "documents"]]);
+    assert.deepEqual(h.posts, []);
+  } finally {
+    sandbox.pharmacyOpenRegister = savedOpen;
+    panel.remove();
+    h.restore();
+  }
+}
+
+module.exports = [
+  whenPharmacy(collected("visit report month, recipient bundles and stale reads", reportOutputs)),
+  whenPharmacy(collected("1586 report_outputs change-impact delivered and unjudged regression", reportChangeImpactRegression)),
+];

@@ -275,3 +275,103 @@ for (const code of ["project_not_allowed", "not_qualified"]) {
   module.exports.push(collected("通話を保存する権限を失ったときは入力と根拠を消す " + code,
     () => checkGroupedContact(false, code)));
 }
+
+async function checkTopicHandoffsAndSeparateBox() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const saved = {patientApi: sandbox.patientApi, AbortController: sandbox.AbortController,
+    openPatientVisits: hc.openPatientVisits, modules: hc.modules, leaveEditors: sandbox.leaveEditors};
+  const patient = {patient_id: 1, name: "合成 甲", version: 2};
+  const recipient = {kind: "organization", id: 5, name: "合成A院", phone: "03-0000-0001"};
+  const choices = {directions: {out: "こちらから"}, channels: {phone: "電話"}, open_results: ["waiting", "callback"]};
+  const row = {thread_id: 4, after: 7, source_stamp: "v1", purpose_label: "照会の確認",
+    due_date: "2026-12-23", due_time: "14:00", state: "due", subject: "合成薬A", contacted_at: "2026-01-01T09:00"};
+  const separate = [
+    {thread_id: 11, after: 12, category: "family", recipient_kind: "keyperson", recipient_id: 9,
+      recipient_name: "合成 家族", purpose: "core.other", purpose_label: "その他の連絡",
+      result_label: "返事待ち", due_date: "2026-12-23", due_time: "", state: "due", visit_id: null, subject: "別袋の件"},
+    {thread_id: 13, after: 14, category: "previsit", recipient_kind: "organization", recipient_id: 5,
+      recipient_name: "合成A院", purpose: "core.previsit", purpose_label: "訪問前の連絡",
+      result_label: "折返し待ち", due_date: "2026-12-23", due_time: "11:00", state: "due", visit_id: 42, subject: "日程確認"},
+    {thread_id: 15, after: 16, category: "other_recipient", recipient_kind: "organization", recipient_id: 8,
+      recipient_name: "合成B院", purpose: "core.other", purpose_label: "その他の連絡",
+      result_label: "返事待ち", due_date: "", due_time: "", state: "undated", visit_id: null, subject: "別病院の件"},
+  ];
+  const visitCalls = [], moduleCalls = [];
+  Object.assign(hc, {patient: 1, actor: 1, resident: true, scope: "all", readOnly: false, editorDrafts: false,
+    meta: {write_level: "nonclinical_write"}, topicHandoff: null});
+  hc.openPatientVisits = (pid, vid, handoff) => {hc.topicHandoff = handoff; visitCalls.push([pid, vid, handoff]);};
+  hc.modules = {
+    syntheticMod: {
+      contactTopicHandoffs({patient: p, recipient: r, recipientVersion, inquiry, guard, place}) {
+        if (!inquiry && place !== "form") return [];
+        return [{label: "専用画面へ移動", open: common => {
+          hc.topicHandoff = {patient_id: p.patient_id, recipient_version: recipientVersion, common, inquiry, guard};
+          moduleCalls.push({place, recipient: r, common, inquiry});
+        }}];
+      },
+    },
+  };
+  sandbox.AbortController = AbortController;
+  sandbox.leaveEditors = async (_root, proceed) => {proceed(); return true;};
+  sandbox.patientApi = async (_route, params) => {
+    if (params.thread) {
+      return {recipient_version: "r1", source_stamp: "v1",
+        contact: {contact_id: 7, contacted_at: "2026-12-20T09:00", recipient_name: "合成A院",
+          result_label: "返事待ち", memo: "合成メモ"},
+        inquiry: {inquiry_id: 31, version: 2, to_whom: "合成A院", target_drug: "合成薬A", content: "増量確認", rationale: "根拠"},
+        notice: null};
+    }
+    return {recipient, recipient_version: "r1", items: [row], selected: [], carryovers: [],
+      separate_topics: separate, separate_more: false, state: "ok"};
+  };
+  const box = sandbox.contactTopics(patient, {recipients: [recipient], choices}, {current: () => true, saved: () => {}});
+  document.body.append(box);
+  try {
+    button(box, "電話で聞く用件を選ぶ").onclick();
+    const picker = box.querySelector("select");
+    picker.value = "organization:5";
+    await picker.onchange();
+    // 家族・訪問前・別相手は患者の別枠に表示され、通話候補チェックボックスは持たない
+    const sep = box.querySelector(".topic-separate");
+    assert.ok(sep);
+    assert.equal(sep.querySelectorAll("input").length, 0);
+    assert.match(content(sep), /家族・本人向けの連絡[\s\S]*合成 家族[\s\S]*別袋の件/);
+    assert.match(content(sep), /訪問前の連絡[\s\S]*日程確認/);
+    assert.match(content(sep), /別の相手・未指定相手向けの連絡[\s\S]*合成B院[\s\S]*別病院の件/);
+    assert.equal(box.querySelectorAll(".topic-line").length, 1);
+    // 根拠パネルからモジュール登録済みの専用画面へ遷移できる
+    button(box, "最終連絡と根拠").onclick();
+    await settle();
+    button(box.querySelector(".topic-source"), "専用画面へ移動").onclick();
+    assert.equal(moduleCalls.length, 1);
+    assert.equal(moduleCalls[0].inquiry.inquiry_id, 31);
+    assert.equal(hc.topicHandoff.recipient_version, "r1");
+    // 一覧から訪問前の連絡画面へ遷移できる
+    button(box.querySelector(".topic-handoffs"), "訪問前の連絡画面を開く").onclick();
+    assert.equal(visitCalls.length, 1);
+    assert.equal(visitCalls[0][0], 1);
+    // 記録フォームから共通情報候補（日時・手段・向き）を専用画面へ引き渡せる
+    const check = box.querySelector(".topic-line").querySelector("input");
+    check.checked = true;
+    check.onchange();
+    button(box, "選んだ用件を記録").onclick();
+    const form = box.querySelector("form");
+    form.querySelector('[name="contacted_at"]').value = "2026-12-22T10:15";
+    button(form, "専用画面へ移動").onclick();
+    assert.equal(moduleCalls.length, 2);
+    assert.equal(moduleCalls[1].common.contacted_at, "2026-12-22T10:15");
+    assert.equal(moduleCalls[1].common.channel, "phone");
+    // 職員交代リセットで引き渡し候補が破棄される
+    box.refreshActorRead();
+    assert.equal(hc.topicHandoff, null);
+  } finally {
+    box.remove();
+    hc.openPatientVisits = saved.openPatientVisits;
+    hc.modules = saved.modules;
+    sandbox.patientApi = saved.patientApi;
+    sandbox.AbortController = saved.AbortController;
+    sandbox.leaveEditors = saved.leaveEditors;
+    Object.assign(hc, before);
+  }
+}
+module.exports.push(collected("1587 対象外業務の専用画面遷移と共通候補引き渡し・家族別相手別枠分離", checkTopicHandoffsAndSeparateBox));

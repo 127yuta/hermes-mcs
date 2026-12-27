@@ -179,4 +179,45 @@ async function printAuthority() {
   }
 }
 
-module.exports = [planRecheck, historyRead, receiptAfterHistory, printAuthority].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));
+async function onDemandReviewMaterials() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const host = sandbox.el("div");
+  const savedSetScreen = sandbox.setScreen;
+  const destinations = [];
+  document.body.append(host);
+  try {
+    sandbox.setScreen = (screen, options) => destinations.push([screen, options]);
+    const plan = {patient_id: 1, plan_id: 3, status: "confirmed", version: 2, updated_at: 1796000000,
+      management: "合成の管理"};
+    const form = sandbox.carePlanForm(1, plan, {management: 500}, () => {}, Object.assign(() => true, {signal: null}));
+    host.append(form);
+    // 計画単独で開始でき、開くまで P2 課題・O2 未評価介入は読み込まない
+    assert.equal(h.reads.length, 0);
+    const problemBox = [...form.querySelectorAll("details")].find(d => content(d.querySelector("summary")).includes("薬学的課題を参照"));
+    const outcomeBox = [...form.querySelectorAll("details")].find(d => content(d.querySelector("summary")).includes("未評価の介入"));
+    assert.ok(problemBox && outcomeBox);
+    h.answers["hc/pharmacy/problems"] = {items: [{problem_id: 7, version: 1, title: "合成の残薬課題", started_on: "2026-12-01"}], closed_count: 0};
+    problemBox.open = true;
+    await problemBox.ontoggle();
+    assert.deepEqual(h.reads[0], ["hc/pharmacy/problems", {patient: 1, status: "tracking"}]);
+    assert.match(content(problemBox), /計画は変更・確定されません[\s\S]*合成の残薬課題/);
+    button(problemBox, "課題を開く").onclick();
+    assert.equal(destinations[0][0], "patients");
+    assert.equal(destinations[0][1].section, "problems");
+
+    h.answers["hc/pharmacy/outcomes"] = {
+      items: [{patient_id: 1, inquiry_id: 9, inquiry_version: 2, version: 0, status: "sent",
+        content: "合成の提案", target_drug: "合成薬A", sent_at: "2026-12-10T10:00", lines: [], history: []}],
+      count: 1, plans: [], more: false};
+    outcomeBox.open = true;
+    await outcomeBox.ontoggle();
+    assert.deepEqual(h.reads[1], ["hc/pharmacy/outcomes", {patient: 1, filter: "pending", offset: 0}]);
+    assert.match(content(outcomeBox), /未評価の介入 1件/);
+    button(outcomeBox, "提案・照会と再評価を開く").onclick();
+    assert.equal(destinations[1][1].section, "inquiries");
+    assert.equal(h.posts.length, 0);
+  } finally {sandbox.setScreen = savedSetScreen; host.remove(); h.restore();}
+}
+
+module.exports = [planRecheck, historyRead, receiptAfterHistory, printAuthority, onDemandReviewMaterials]
+  .map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));

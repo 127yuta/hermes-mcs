@@ -5,11 +5,13 @@ function canReadChangeWork() {
     typeof rxProfession === "function" && rxProfession();
 }
 function changeWorkKey(r) {
-  return [r.patient_id, r.kind, r.id, r.version, r.kind === "handover" ? r.visit_id : "", r.inquiry_version, r.current_version].join("/");
+  return [r.patient_id, r.kind, r.id, r.version, r.kind === "handover" ? r.visit_id : "",
+    r.inquiry_version, r.record_version, r.current_version].join("/");
 }
 function changeWorkSubject(row) {
   return [row.purpose, row.recipient, row.kind === "order" && "処方 " + row.prescription,
-    row.kind === "document" && "文書 " + row.id, row.kind === "assessment" && "提案 " + row.inquiry_id,
+    row.kind === "document" && "文書 " + row.id,
+    row.kind === "assessment" && (row.record_id != null ? "訪問記録 " + row.record_id : "提案 " + row.inquiry_id),
     row.direct_use && "使用記録 " + row.id,
     row.direct_use && row.observed_at?.replace("T", " "), row.start && "訪問 " + row.start].filter(Boolean);
 }
@@ -81,9 +83,14 @@ function changeWorkAction(row, current, remember, reload, deny) {
         if (other !== group && other.details?.open && !hasEditors(other.details)) other.details.open = false;
       }
       if (!group.details) {
-        const use = row.direct_use ? {patient_id: patient, inquiry_id: row.inquiry_id, outcome_id: row.id, version: row.version,
+        const isRecord = row.record_id != null && row.inquiry_id == null;
+        const use = row.direct_use ? {patient_id: patient,
+          ...(isRecord ? {record_id: row.record_id} : {inquiry_id: row.inquiry_id}),
+          outcome_id: row.id, version: row.version,
           prescription_id: row.prescription_id, position: row.position} : null;
-        group.details = proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version}, use, live, reload);
+        const anchor = isRecord ? {patient_id: patient, record_id: row.record_id, version: row.record_version, source_kind: "visit_record"} :
+          {patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version};
+        group.details = proposalOutcomes(anchor, use, live, reload);
         const page = hc.page, screen = hc.mode;
         const mounted = () => hc.page === page && hc.mode === screen && page.contains(group) && group.contains(group.details);
         group.details.writeOwner = {current: mounted, reload,

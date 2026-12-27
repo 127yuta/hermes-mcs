@@ -120,10 +120,16 @@ def _orders(db, patients):
 
 def _assessments(db, patients):
     for row in pharmacy_outcomes.pending_reviews(db, patients):
-        yield _item(row, "assessment", row["outcome_id"], row["version"], "提案後の再評価", due=row["review_on"],
-                    inquiry_id=row["inquiry_id"], inquiry_version=row["inquiry_version"],
-                    direct_use=bool(row["direct_use"]), observed_at=row["observed_at"],
-                    prescription_id=row["prescription_id"], position=row["position"])
+        if row.get("record_id") is not None and row.get("inquiry_id") is None:
+            yield _item(row, "assessment", row["outcome_id"], row["version"], "訪問記録の介入再評価", due=row["review_on"],
+                        record_id=row["record_id"], record_version=row["record_version"],
+                        direct_use=bool(row["direct_use"]), observed_at=row["observed_at"],
+                        prescription_id=row["prescription_id"], position=row["position"])
+        else:
+            yield _item(row, "assessment", row["outcome_id"], row["version"], "提案後の再評価", due=row["review_on"],
+                        inquiry_id=row["inquiry_id"], inquiry_version=row["inquiry_version"],
+                        direct_use=bool(row["direct_use"]), observed_at=row["observed_at"],
+                        prescription_id=row["prescription_id"], position=row["position"])
 
 
 def _all(db, patients, registry, day, visits, by_patient, gaps):

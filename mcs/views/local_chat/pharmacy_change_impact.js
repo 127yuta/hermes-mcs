@@ -243,7 +243,9 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
     };
     append(data.items);
     for (const code of data.unavailable || []) {
-      area.append(el("p", RX_IMPACT_KIND[code] + "の根拠を照合できませんでした。", "hc-caution"));
+      area.append(el("p", code === "document" ?
+        RX_IMPACT_KIND[code] + "は根拠を照合できないため未判定です。既存の文書検索から確認してください。" :
+        RX_IMPACT_KIND[code] + "の根拠を照合できませんでした。", "hc-caution"));
       if (code === "document") area.append(el("button", "この患者の文書を探す", "button", {
         type: "button", onclick: () => current() && pharmacyOpenRegister({patient}, "documents")}));
     }
