@@ -578,7 +578,7 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual([r["project_id"] for r in self.linked()], [33])
         self.assertEqual(self.db.execute("SELECT ended_by FROM patient_professional_sources").fetchone()[0], self.actor)
 
-    def test_0067_pins_existing_contacts_to_the_original_link_without_ending_them(self):
+    def test_0081_pins_existing_contacts_to_the_original_link_without_ending_them(self):
         older = self.root / "core-66"
         older.mkdir()
         for number, name, sql in homecare_store.migrations(homecare_modules.CORE.migrations):
@@ -587,9 +587,10 @@ class ProfessionalTest(unittest.TestCase):
         path = self.root / "older.db"
         with closing(homecare_store.connect(path, [replace(homecare_modules.CORE, migrations=older)])) as db:
             actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
-            patient = records.create(db, "patient", {"name": "合成 患者", "phone": "000"}, actor=actor,
-                                     registry=REGISTRY)["patient_id"]
             with homecare_store.transaction(db):
+                # Seed the released schema without invoking the current writer, which needs 0077.
+                patient = db.execute("INSERT INTO patients(name,phone,created_at,updated_at) "
+                                     "VALUES('合成 患者','000',1,1)").lastrowid
                 db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,registered_patient_id,created_at) VALUES(11,71,'medical',?,10)", (patient,))
                 db.executemany("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) "
                                "VALUES(?,11,?,?,?)", [(patient, "unlink", actor, 20), (patient, "link", actor, 30)])
