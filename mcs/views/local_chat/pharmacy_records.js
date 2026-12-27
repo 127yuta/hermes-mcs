@@ -514,7 +514,8 @@ function pharmacyRecordEntry(record, limits, reload) {
     body.append(el("p", details.join(" ・ "), "hc-quiet"));
     const panels = new Map([
       ["read", ["記録の内容", () => draft ? pharmacyConfirmation(record, reload) :
-        el("div", null, "", pharmacyRecordContents(record), pharmacyChartCopy(record, reload))]],
+        el("div", null, "", pharmacyRecordContents(record), pharmacyChartCopy(record, reload),
+          record.visit_status !== "cancelled" && hc.modules?.pharmacy?.recordOutcomes?.(record))]],
     ]);
     if (draft ? canDraftClinical() : canConfirmClinical()) {
       const choices = draft && pharmacyWorkVisit({kind: record.visit_kind, status: record.visit_status});

@@ -341,3 +341,41 @@ def test_notice_window_does_not_resolve_the_underlying_call(calls, monkeypatch):
     with pytest.raises(Conflict):
         c.write("contact.topics", **body)
     assert _counts(c.db) == before
+
+
+def test_separate_topics_isolates_family_previsit_and_other_recipients_from_call_candidates(calls):
+    c = calls
+    with transaction(c.db):
+        visit = homecare_visits.create_tx(c.db, kit.REGISTRY, {
+            "patient_id": c.patient, "staff_id": c.actor, "visit_date": "2026-12-23",
+            "kind": "pharmacy.home_visit", "start_time": "10:00", "status": "planned",
+        }, actor=c.actor)
+        target = c.start(memo="選択した相手への用件")
+        family = c.start(recipient=c.family, recipient_kind="keyperson", memo="家族向けの確認")
+        other_org = c.start(recipient=c.another, memo="別機関向けの確認")
+        c.start(patient=c.other, memo="別患者の用件")
+        previsit = homecare_contacts.record_tx(c.db, kit.REGISTRY, c.patient, {
+            "purpose": "core.previsit", "recipient_kind": "organization", "recipient_id": c.office,
+            "direction": "out", "channel": "phone", "result": "callback",
+            "contacted_at": "2026-12-21T10:00", "next_staff_id": c.actor,
+            "due_date": "2026-12-22", "due_time": "13:00", "memo": "訪問日時の確認",
+            "visit_id": visit["visit_id"],
+        }, actor=c.actor)
+    page = c.read(allowed={11})
+    assert [row["thread_id"] for row in page["items"]] == [target["thread_id"]]
+    sep = {row["thread_id"]: row for row in page["separate_topics"]}
+    assert set(sep) == {family["thread_id"], other_org["thread_id"], previsit["thread_id"]}
+    assert sep[family["thread_id"]]["category"] == "family"
+    assert sep[other_org["thread_id"]]["category"] == "other_recipient"
+    assert sep[previsit["thread_id"]]["category"] == "previsit"
+    assert sep[previsit["thread_id"]]["visit_id"] == visit["visit_id"]
+    assert "別患者の用件" not in json.dumps(page, ensure_ascii=False)
+    # 別枠の用件を通話一括保存へ混ぜようとしても拒否される
+    for bad in (family, other_org, previsit):
+        with pytest.raises(Conflict):
+            c.write("contact.topics", allowed={11}, patient=c.patient,
+                    common={"recipient_kind": "organization", "recipient_id": c.office,
+                            "recipient_version": page["recipient_version"],
+                            "contacted_at": "2026-12-22T09:00", "direction": "out", "channel": "phone"},
+                    topics=[{"thread_id": bad["thread_id"], "after": bad["contact_id"],
+                             "source_stamp": "x", "result": "replied", "answer_kind": "direct", "memo": "不可"}])

@@ -325,6 +325,45 @@ async function outcomeProblem() {
   } finally {host.remove(); h.restore();}
 }
 
+async function recordAnchoredOutcome() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const rec = {patient_id: 1, record_id: 14, record_version: 2, version: 0, visit_id: 9,
+      visit_date: "2026-12-10", summary: "合成の指導", source_kind: "visit_record", cancelled: false,
+      lines: [], history: []};
+    h.answers[route] = {items: [rec], count: 1, more: false, plans: sample.plans};
+    const panel = sandbox.recordOutcomes({patient_id: 1, record_id: 14, version: 2});
+    host.append(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    assert.deepEqual(h.reads[0], [route, {patient: 1, filter: "all", record: 14, offset: 0}]);
+    assert.match(content(panel), /訪問記録14/);
+    assert.equal(button(panel, "反映範囲を記録"), null);
+    button(panel, "実施確認を記録").click();
+    await settle();
+    const form = panel.querySelector("form");
+    for (const [key, value] of Object.entries({drug_name: "合成外用薬X", result: "used", precision: "minute",
+      observed_at: "2026-12-10T10:30", informant: "本人", source_kind: "direct", evidence: "合成の現認",
+      review_on: "2026-12-15"})) form.querySelector('[name="' + key + '"]').value = value;
+    h.writes["pharmacy/outcome.record"] = body => ({ok: true, data: {record: {
+      ...body.values, patient_id: 1, actor: 1, record_id: 14, record_version: 2, version: 1, outcome_id: 51}}});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, 1);
+    const [, body] = h.posts[0];
+    assert.equal(body.record_id, 14);
+    assert.equal(body.record_version, 2);
+    assert.equal(body.id, undefined);
+    assert.equal(body.values.drug_name, "合成外用薬X");
+    assert.equal(body.values.kind, "use");
+    // 訪問記録の版がずれたら照合エラーで表示を拒否する
+    h.answers[route] = {items: [{...rec, record_version: 3}], count: 1, more: false, plans: []};
+    await panel.ontoggle();
+    assert.match(content(panel), /訪問記録の版を照合できません/);
+  } finally {host.remove(); h.restore();}
+}
+
 module.exports = [
   ...["project_not_allowed", "not_qualified", "http", "version_conflict", "outcome_unknown"].map(code =>
     whenPharmacy(collected("1581 保存結果と権限の再照合 " + code, () => refusedAssessment(code)))),
@@ -336,4 +375,5 @@ module.exports = [
   whenPharmacy(collected("1581 only linked assessments complete a PRN use", () => repeatedUses("prn"))),
   whenPharmacy(collected("1581 repeated regular doses keep independent reviews", () => repeatedUses("regular"))),
   whenPharmacy(collected("1581 one use stays pinned until corrected", specificUse)),
-  whenPharmacy(collected("1581 explicit assessment for one selected row", outcomeWrite))];
+  whenPharmacy(collected("1581 explicit assessment for one selected row", outcomeWrite)),
+  whenPharmacy(collected("1581 confirmed visit record anchored intervention", recordAnchoredOutcome))];

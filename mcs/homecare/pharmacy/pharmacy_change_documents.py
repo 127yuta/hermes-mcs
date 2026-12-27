@@ -64,6 +64,9 @@ def _bindings(db, allowed, document_ids, history, key, gaps):
         except context.ContextError:
             gaps.add("document")
             continue
+        if not evidence or not any(refs for refs in evidence.values()):
+            gaps.add("document")
+            continue
         for pin in session.pins:
             if pin.source != reports.PRESCRIPTION.code or (key is not None and key != pin.row_id):
                 continue

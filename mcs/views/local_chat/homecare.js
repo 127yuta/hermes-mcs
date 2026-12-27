@@ -3,7 +3,11 @@
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
 const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null, day: null, mode: "patients", patientView: "unified", patientSection: null, infoProject: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null, officeWide: false,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
-  modules: {}, calendarMonth: null, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
+  modules: {}, calendarMonth: null, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false,
+  openPatientVisits(patientId, visitId = null, handoff = null) {
+    if (handoff) hc.topicHandoff = handoff;
+    return setScreen("patients", {patient: patientId, tab: "visits", ...(visitId ? {section: {visit: visitId}} : {})});
+  }};
 // The server's names (meta.code_labels) replace these once the page has read them.
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 // Shared wording for collaboration tasks and the corresponding visit work states.

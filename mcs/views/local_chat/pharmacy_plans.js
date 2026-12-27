@@ -94,6 +94,51 @@ function planCurrentMaterials(patientId) {
     return view;
   });
 }
+function planReviewMaterials(patientId) {
+  const actor = hc.actor;
+  const problems = pharmacyEvidence("薬学的課題を参照（見直し材料）", async () => {
+    const current = rxPaperReadGuard();
+    const data = await api("hc/pharmacy/problems", {patient: patientId, status: "tracking"});
+    if (!current() || !Array.isArray(data?.items)) return null;
+    const view = el("div", null, "plan-compare",
+      el("p", "見直し材料としての参照のみです。課題の確認だけで計画は変更・確定されません。", "hc-quiet"));
+    if (!data.items.length) view.append(el("p", "追跡中の薬学的課題はありません。", "hc-quiet"));
+    for (const item of data.items) {
+      if (item.patient_id != null && item.patient_id !== patientId) return null;
+      const open = el("button", "課題を開く", "text-button", {type: "button", onclick: () => {
+        if (!current()) return;
+        setScreen("patients", {patient: patientId, tab: "edit", section: "problems", onShown: tab => {
+          if (tab !== "edit" || hc.actor !== actor || hc.patient !== patientId) return;
+          hc.page?.querySelector('[data-register-section="problems"]')?.openProblem?.(item.problem_id, item.version);
+        }});
+      }});
+      view.append(el("div", null, "hc-inline",
+        el("b", item.title),
+        item.started_on ? el("span", "開始　" + item.started_on, "hc-quiet") : null, open));
+    }
+    view.append(el("button", "薬学的課題の一覧を開く", "text-button", {type: "button", onclick: () => {
+      if (current()) setScreen("patients", {patient: patientId, tab: "edit", section: "problems"});
+    }}));
+    return view;
+  });
+  const outcomes = pharmacyEvidence("未評価の介入・再評価を参照（見直し材料）", async () => {
+    const current = rxPaperReadGuard();
+    const data = await api("hc/pharmacy/outcomes", {patient: patientId, filter: "pending", offset: 0});
+    if (!current() || !Array.isArray(data?.items) || data.items.some(row => row.patient_id !== patientId)) return null;
+    const view = el("div", null, "plan-compare",
+      el("p", `未評価の介入 ${data.count ?? data.items.length}件。見直し材料としての参照のみです。確認だけで計画の変更・予約・報告は行いません。`, "hc-quiet"));
+    if (!data.items.length) view.append(el("p", "未評価の介入はありません。", "hc-quiet"));
+    for (const row of data.items) {
+      view.append(proposalOutcomes({patient_id: patientId, inquiry_id: row.inquiry_id,
+        version: row.inquiry_version, fromProblem: true}, null, current));
+    }
+    view.append(el("button", "提案・照会と再評価を開く", "text-button", {type: "button", onclick: () => {
+      if (current()) setScreen("patients", {patient: patientId, tab: "edit", section: "inquiries"});
+    }}));
+    return view;
+  });
+  return el("div", null, "plan-review-materials", problems, outcomes);
+}
 function planSources(plan) {
   return pharmacyEvidence("処方の違いと訪問記録を参照", async () => {
     const current = rxPaperReadGuard();
@@ -238,7 +283,7 @@ function carePlanForm(patientId, plan, limits, reload, screen) {
       reference.append(el("p", planRef(plan), "visit-context"), history, planSources(plan));
       if (plan.hearing_review?.length) reference.append(planHearingReview(plan, inputs));
     }
-    reference.append(planCurrentMaterials(patientId));
+    reference.append(planCurrentMaterials(patientId), planReviewMaterials(patientId));
     if (plan?.status === "confirmed") reference.append(el("p",
       "見直しを保存すると、この計画は下書きに戻ります。確定した内容は履歴に残ります。", "hc-caution"));
   };
@@ -376,7 +421,7 @@ function planHearingReview(plan, inputs = null) {
 function planReading(plan, reload, editable) {
   const box = el("div", null, "note-confirm", planInfo(plan), el("p", PLAN_PRINT_HINT, "hc-quiet"));
   // When the edit tab is unavailable, keep its read-only references with the saved plan.
-  box.append(planCurrentMaterials(plan.patient_id));
+  box.append(planCurrentMaterials(plan.patient_id), planReviewMaterials(plan.patient_id));
   if (!editable) box.append(planSources(plan), planPrepChanges(plan.patient_id));
   const draft = plan.status === "draft";
   const movable = canChange("pharmacy.care_plan", plan.status, draft ? "confirmed" : "draft");

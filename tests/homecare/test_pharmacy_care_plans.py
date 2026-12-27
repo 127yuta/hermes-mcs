@@ -230,3 +230,39 @@ def test_care_plan_review_says_no_regular_prescription_when_only_temporary_exist
         plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
     answer = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
     assert answer["prescription_diff"] == "比較できる定期の処方がありません。"
+
+
+def test_care_plan_review_reads_problems_and_pending_outcomes_only_when_requested(world):
+    import homecare_api
+    import pharmacy_api
+
+    db, pharmacist, _, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+    session = {"staff_id": pharmacist, "auth_method": "session", "resident": True}
+    homecare_api.write(db, "pharmacy/problem.create", {
+        "actor": pharmacist, "patient": pid,
+        "values": {"title": "合成の残薬課題", "assessment": "服用忘れあり", "started_on": "2026-01-10",
+                   "precision": "day", "assignee": pharmacist},
+    }, registry=REGISTRY, allowed=None, actor_context=session)
+    prop = homecare_api.write(db, "pharmacy/inquiry.save", {
+        "actor": pharmacist,
+        "values": {"patient_id": pid, "kind": "proposal", "category": "residual", "target_drug": "合成薬A",
+                   "content": "合成の提案", "rationale": "合成の根拠", "channel": "phone", "to_whom": "合成医"},
+    }, registry=REGISTRY, allowed=None, actor_context=session)["record"]
+    homecare_api.write(db, "pharmacy/inquiry.send", {
+        "actor": pharmacist, "id": prop["inquiry_id"], "expected_version": prop["version"],
+        "sent_at": "2026-01-10T10:00",
+    }, registry=REGISTRY, allowed=None, actor_context=session)
+
+    before = db.total_changes
+    standalone = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
+    assert "problems" not in standalone and "pending_outcomes" not in standalone
+    combined = pharmacy_api.read(db, "care-plan-review", {
+        "id": str(plan["plan_id"]), "include_problems": "1", "include_outcomes": "1",
+    }, registry=REGISTRY)
+    assert len(combined["problems"]["items"]) == 1
+    assert combined["problems"]["items"][0]["title"] == "合成の残薬課題"
+    assert combined["pending_outcomes"]["count"] == 1
+    assert combined["pending_outcomes"]["items"][0]["inquiry_id"] == prop["inquiry_id"]
+    assert db.total_changes == before

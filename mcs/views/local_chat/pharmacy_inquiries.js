@@ -214,6 +214,8 @@ function pharmacyInquiries(patient, current) {
   return rxPaperList("提案・照会", "inquiries", patient, current, inquiryEntry,
     reload => el("div", null, "", proposalOutcomeList(patient, current), rxPaperAction("下書きを作る", () => inquiryDraft(patient, reload))));
 }
+pharmacyInquiries.recordOutcomes = record => proposalOutcomes({
+  patient_id: record.patient_id, record_id: record.record_id, version: record.version, source_kind: "visit_record"});
 
 function rxInquiryLinks(rx) {
   return rxPaperList("この処方の提案・照会", "inquiries.of-prescription", rx.patient_id, () => true,

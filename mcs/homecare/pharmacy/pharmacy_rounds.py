@@ -22,7 +22,34 @@ def decode(row):
     return {**row, **{key: json.loads(row[key]) for key in _LISTS}}
 
 
+def _material_record(db, patient, params, ctx):
+    record = records.record_id(params.get("record"))
+    data = pharmacy_outcomes.read(db, {"patient": patient, "record": record}, ctx)
+    if not data["items"]:
+        raise Conflict("version_conflict")
+    anchor, = data["items"]
+    records.require_same_version({"version": anchor["record_version"]}, records.record_id(params.get("record_version")))
+    if anchor["cancelled"]:
+        raise Conflict("bad_transition")
+    live = [r for r in anchor["history"] if not r["stale"] and not r["replaced_by"]]
+    uses = [r for r in live if r["result"] == "used" and r["source_kind"] == "direct"]
+    assessments = [r for r in live if r["kind"] == "assessment" and r["use_id"]]
+    rows = [decode(r) for r in db.execute(
+        "SELECT r.*,n.round_id AS replaced_by FROM pharmacy_record_intervention_rounds r "
+        "LEFT JOIN pharmacy_record_intervention_rounds n ON n.supersedes=r.round_id "
+        "WHERE r.patient_id=? AND r.record_id=? ORDER BY r.round_id DESC", (patient, record))]
+    revision = rows[0]["round_id"] if rows else 0
+    return dict(patient_id=patient, record_id=record, record_version=anchor["record_version"],
+                history_version=anchor["version"], revision=revision,
+                round_revision=payload_hash([patient, "record", record, revision]),
+                uses=uses, assessments=assessments, items=rows)
+
+
 def _material(db, patient, params, ctx):
+    if "record" in params:
+        if "inquiry" in params:
+            raise records.InvalidFields(["record"])
+        return _material_record(db, patient, params, ctx)
     inquiry = records.record_id(params.get("inquiry"))
     data = pharmacy_outcomes.read(db, {"patient": patient, "id": inquiry}, ctx)
     if not data["items"]:
@@ -75,7 +102,8 @@ def _dates(values, old, days):
 def _selection(values, data, old):
     state = values.get("state")
     uses = _ids(values, "use_ids")
-    if state not in STATES or state == "cancelled" and not old:
+    allowed_states = tuple(s for s in STATES if s != "proposal") if "record_id" in data else STATES
+    if state not in allowed_states or state == "cancelled" and not old:
         raise records.InvalidFields(["state"])
     if state == "cancelled":
         uses = old["use_ids"]
@@ -131,7 +159,9 @@ def _fields(db, ctx, body, data):
     selection = _selection(values, data, old)
     if selection["state"] == "cancelled" and performers != old["performers"]:
         raise records.InvalidFields(["performers"])
-    fields = {k: data[k] for k in ("patient_id", "inquiry_id", "inquiry_version", "history_version")}
+    anchor_keys = ("patient_id", "record_id", "record_version", "history_version") if "record_id" in data else (
+        "patient_id", "inquiry_id", "inquiry_version", "history_version")
+    fields = {k: data[k] for k in anchor_keys}
     fields.update(selection, supersedes=previous, version=old["version"] + 1 if old else 1, performers=performers,
                   purpose=purpose, reason=reason, actor=ctx.actor, created_at=time.time())
     return fields
@@ -140,12 +170,15 @@ def _fields(db, ctx, body, data):
 def write(db, body, op, ctx):
     with transaction(db):
         patient = pharmacy_wishes.writer(db, body, ctx)
-        if records.unknown_fields(body, ("patient", "actor", "inquiry", "inquiry_version", "history_version",
-                                         "expected_version", "supersedes", "values")):
+        allowed = (("patient", "actor", "record", "record_version", "history_version", "expected_version", "supersedes", "values")
+                   if "record" in body else
+                   ("patient", "actor", "inquiry", "inquiry_version", "history_version", "expected_version", "supersedes", "values"))
+        if records.unknown_fields(body, allowed):
             raise records.InvalidFields(["values"])
         fields = _fields(db, ctx, body, _material(db, patient, body, ctx))
+        table = "pharmacy_record_intervention_rounds" if "record_id" in fields else "pharmacy_intervention_rounds"
         args = [json.dumps(v) if k in _LISTS else v for k, v in fields.items()]
-        ident = db.execute(f"INSERT INTO pharmacy_intervention_rounds({','.join(fields)}) "
+        ident = db.execute(f"INSERT INTO {table}({','.join(fields)}) "
                            f"VALUES({','.join('?' for _ in fields)})", args).lastrowid
         audit(db, ctx.actor, "pharmacy.round.record", ident, None, fields)
         return {"record": dict(fields, round_id=ident)}

@@ -86,8 +86,44 @@ def _notices(db, registry, patient, rows, today):
     return active, settled, unavailable
 
 
-def _candidates(db, registry, patient, person, today):
-    waiting = contacts._waiting(db, {patient})
+def _separate_topics(db, registry, patient, person, waiting, today):
+    """Patient-scoped unresolved contacts outside the selected recipient/call; never auto-selected."""
+    others = [row for row in waiting
+              if row["purpose"] in registry.contact_purposes and (
+                  row["purpose"] == "core.previsit"
+                  or row["recipient_kind"] != person["kind"]
+                  or row["recipient_id"] != person["id"])]
+    if not others:
+        return [], False
+    _live, settled, _unavailable = _notices(db, registry, patient, others, today)
+    rows = []
+    for row in others:
+        if row["thread_id"] in settled:
+            continue
+        if row["purpose"] == "core.previsit":
+            category = "previsit"
+        elif row["recipient_kind"] in ("keyperson", "patient"):
+            category = "family"
+        else:
+            category = "other_recipient"
+        rows.append({
+            "thread_id": row["thread_id"], "after": row["contact_id"], "category": category,
+            "recipient_kind": row["recipient_kind"], "recipient_id": row["recipient_id"],
+            "recipient_name": row["recipient_name"], "purpose": row["purpose"],
+            "purpose_label": registry.contact_purposes[row["purpose"]].label,
+            "result_label": contacts.RESULTS[row["result"]],
+            "due_date": row["due_date"], "due_time": row["due_time"],
+            "state": "undated" if not row["due_date"] else "due" if row["due_date"] <= today else "waiting",
+            "visit_id": row["visit_id"], "subject": row["memo"][:60],
+        })
+    order = {"family": 0, "previsit": 1, "other_recipient": 2}
+    rows.sort(key=lambda item: (order[item["category"]], item["due_date"] == "", item["due_date"],
+                                item["due_time"], item["after"]))
+    return rows[:PAGE], len(rows) > PAGE
+
+
+def _candidates(db, registry, patient, person, today, *, waiting=None):
+    waiting = contacts._waiting(db, {patient}) if waiting is None else waiting
     eligible = [row for row in waiting if row["recipient_kind"] == person["kind"] and row["recipient_id"] == person["id"]
                 and row["purpose"] != "core.previsit" and row["purpose"] in registry.contact_purposes]
     inquiries = _inquiries(db, registry, patient, {row["inquiry_id"] for row in eligible if row["inquiry_id"]})
@@ -141,7 +177,8 @@ def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     today = visits.site_today()
     person, version = _person(db, patient, params, today)
-    rows, partial = _candidates(db, ctx.registry, patient, person, today)
+    waiting = contacts._waiting(db, {patient})
+    rows, partial = _candidates(db, ctx.registry, patient, person, today, waiting=waiting)
     names = contacts._staff_names(db)
     if "thread" in params or "after" in params:
         row = rows.get(records.record_id(params.get("thread")))
@@ -158,10 +195,12 @@ def read(db, params, ctx):
     ids = [records.record_id(item) for item in selected.split(",")] if selected else []
     page = list(rows.values())[offset:offset + PAGE]
     carryovers = _carryovers(db, patient)
+    separate, separate_more = _separate_topics(db, ctx.registry, patient, person, waiting, today)
     return {"recipient": person, "recipient_version": version, "state": "partial" if partial else "ok",
             "items": [_summary(row, ctx.registry, today, names) for row in page],
             "selected": [_summary(rows[key], ctx.registry, today, names) for key in ids if key in rows],
-            "more": offset + PAGE < len(rows), "carryovers": list(carryovers.values())}
+            "more": offset + PAGE < len(rows), "carryovers": list(carryovers.values()),
+            "separate_topics": separate, "separate_more": separate_more}
 
 
 def carryover_answers(db, patient_id, carryover_ids):

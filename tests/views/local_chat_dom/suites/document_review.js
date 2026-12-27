@@ -211,5 +211,47 @@ async function checkScheduleBeforeIssue() {
   });
 }
 
+async function checkUnjudgedVisitReportAndViewerLink() {
+  await withChecks(async h => {
+    const hc = vm.runInContext("hc", sandbox);
+    const review = vm.runInContext("documentReview", sandbox);
+    const opened = [];
+    const oldModules = hc.modules;
+    const oldStaff = hc.staff;
+    const oldResident = hc.resident;
+    try {
+      h.draft = true;
+      hc.modules = {...oldModules, pharmacy: {...(oldModules?.pharmacy || {}), openDocuments: pid => opened.push(pid)}};
+      // 閲覧のみの非薬剤師でも、根拠なしの訪問報告書は「未判定」と既存文書検索導線を表示する
+      hc.staff = [{staff_id: 1, active: true, name: "合成 事務", qualifications: ["core.clerk"]}];
+      hc.resident = false;
+      hc.meta = {...hc.meta, write_level: "read_only"};
+      const noEvidence = {...version(21), kind: "pharmacy.visit_report", evidence: {}};
+      const draftPanel = review.draft(noEvidence, () => true);
+      h.host.append(draftPanel);
+      await tick();
+      assert.match(content(draftPanel), /未判定/);
+      assert.match(content(draftPanel), /既存の文書検索/);
+      button(draftPanel, "この患者の文書を探す").onclick();
+      assert.deepEqual(opened, [3]);
+      // 根拠あり文書でも閲覧権限職員には閲覧案内と文書検索導線を出す（書込みは発生しない）
+      const withEvidence = {...version(22), kind: "pharmacy.visit_report",
+        evidence: {prescription_changes: [["pharmacy.prescription", 5]]}};
+      const viewerPanel = review.draft(withEvidence, () => true);
+      h.host.append(viewerPanel);
+      await tick();
+      assert.match(content(viewerPanel), /処方・聞き取りとの照合（閲覧）/);
+      button(viewerPanel, "この患者の文書を探す").onclick();
+      assert.deepEqual(opened, [3, 3]);
+      assert.equal(h.posts.length, 0);
+    } finally {
+      hc.modules = oldModules;
+      hc.staff = oldStaff;
+      hc.resident = oldResident;
+    }
+  });
+}
+
 module.exports = [checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
-  checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue].map(test => collected("719 " + test.name, test));
+  checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition,
+  checkScheduleBeforeIssue, checkUnjudgedVisitReportAndViewerLink].map(test => collected("719 " + test.name, test));

@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "確定訪問記録に結んだ提案以外の介入の実施確認・再評価に対応",
+  "summary": "処方提案だけでなく、確定済みの訪問記録に明示的に結んだ介入についても、実施確認・再評価・介入回を追記して一覧・追跡できるようになりました。既存の処方提案起点の挙動や履歴には影響しません。",
+  "upgrade": "次回起動時に薬局モジュールの移行 0079_record_interventions.sql が自動適用され、追記専用の記録表が2件追加されます。追加操作は不要です。",
+  "details": [
+    "確定済み訪問記録（pharmacy_visit_records）の番号と版に明示的に結ぶ追記専用テーブル pharmacy_record_intervention_outcomes / pharmacy_record_intervention_rounds を追加し、バックアップ件数台帳へ登録。",
+    "訪問記録が訂正された場合は旧版に結んだ履歴を要再確認として区別し、変更ワークリストの再評価予定にも反映。",
+    "既定の処方提案起点の取得・保存・権限・監査経路は変更しない。"
+  ],
+  "refs": [
+    "#1581",
+    "mcs/homecare/pharmacy/migrations/0079_record_interventions.sql",
+    "mcs/homecare/pharmacy/pharmacy_outcomes.py",
+    "mcs/homecare/pharmacy/pharmacy_rounds.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_outcomes.js",
+    "mcs/views/local_chat/pharmacy_rounds.js"
+  ]
+}
