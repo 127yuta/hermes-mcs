@@ -173,6 +173,40 @@ async function checkVisitOrders(run, model, root, row) {
   } finally {Object.assign(sandbox, saved); Object.assign(model, prior);}
 }
 
+async function checkOrderReadFocus(root, row) {
+  const before = sandbox.api;
+  const other = {...row, order_id: 9, prescription_id: 24, patient_id: 18, patient_name: "合成 二郎"};
+  let resolve, reject;
+  try {
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board")) return {items: [row, other]};
+      assert.ok(route.endsWith(".order"));
+      assert.equal(params.id, row.order_id);
+      return new Promise((ok, fail) => {resolve = ok; reject = fail;});
+    };
+    await button(root, "更新").onclick();
+    await settle();
+    const [first, next] = root.querySelectorAll(".dispensing-entry");
+    const detail = root.querySelector(".dispensing-detail");
+    first.click(); await settle();
+    assert.match(content(document.activeElement), /読み込んでいます/);
+    reject(new Error("synthetic")); await settle();
+    for (const [target, success] of [["next", false], ["back", false], ["next", true]]) {
+      button(detail, "再読込").click(); await settle();
+      const back = button(detail, "一覧に戻る");
+      (target === "back" ? back : next).focus();
+      if (success) resolve({record: row, prescription: {patient_id: row.patient_id, prescription_id: row.prescription_id, lines: []}});
+      else reject(new Error("synthetic"));
+      await settle();
+      assert.equal(document.activeElement, target === "back" ? button(detail, "一覧に戻る") : next);
+      assert.equal(first.getAttribute("aria-current"), "true");
+    }
+    assert.match(content(detail), /合成 花子/);
+    button(detail, "一覧に戻る").click(); await settle();
+    assert.equal(document.activeElement, first);
+  } finally {sandbox.api = before;}
+}
+
 async function checkScheduleDraft(root, filter, row) {
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const other = {...row, order_id: 9, prescription_id: 24, patient_id: 18, patient_name: "合成 二郎"};
@@ -412,6 +446,7 @@ async function checkDispensingBoard() {
     button(root, "一覧に戻る").click();
     assert.notEqual(open(), first);
     assert.equal(document.activeElement, open());
+    await checkOrderReadFocus(root, row);
     await checkScheduleDraft(root, select, row);
     assert.equal(open().getAttribute("aria-current"), null);
     Object.assign(row, {step: "audit", priority: "normal", due_on: run("shiftDay")(today, -1), assignee: 1, started: true});

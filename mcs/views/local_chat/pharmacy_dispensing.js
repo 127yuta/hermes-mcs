@@ -137,11 +137,13 @@ function showDispensingBoard(options = {}) {
     detail.replaceChildren();
     back.focus();
   }
-  function panel(title, ...nodes) {
+  function drawPanel(title, ...nodes) {
     const heading = el("h2", null, "", {tabIndex: -1}, title);
-    detail.replaceChildren(heading, button("一覧に戻る", () => leave(close, true)), ...nodes);
-    heading.focus();
+    const back = button("一覧に戻る", () => leave(close, true));
+    detail.replaceChildren(heading, back, ...nodes);
+    return {heading, back};
   }
+  function panel(...content) {drawPanel(...content).heading.focus();}
   function jump(label, controls) {
     controls.tabIndex = -1;
     return el("button", label, "text-button dispensing-jump", {type: "button", onclick: () => {
@@ -524,7 +526,7 @@ function showDispensingBoard(options = {}) {
     };
   }
 
-  function render(data, audit = null) {
+  function render(data, {audit = null, present = panel} = {}) {
     const row = data.record, id = row.order_id;
     const sameScope = careRangeGuard();
     const writable = () => current() && sameScope() && (!byVisit || target.visit) &&
@@ -550,7 +552,7 @@ function showDispensingBoard(options = {}) {
         if (audit && hasEditors(audit.editor) && !hasEditors(schedule) && writable() && canConfirmClinical() && rxProfession() &&
             record?.order_id === id && record.patient_id === row.patient_id && record.prescription_id === row.prescription_id &&
             record.step === "audit" && record.status === "open" && !record.stale && record.version === row.version + 1 &&
-            record.current_digest === row.current_digest) return render({...data, record}, audit);
+            record.current_digest === row.current_digest) return render({...data, record}, {audit});
         return leave(() => showSaved(record, row.patient_id, row.prescription_id, row.kind, id));
       }
     };
@@ -722,7 +724,7 @@ function showDispensingBoard(options = {}) {
       go.push(button("同じ処方の指図を選び直す", () =>
         leave(() => begin(row.patient_id, row.prescription_id, {reselect: id}))));
     }
-    panel([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
+    present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
       workflow(row), progress, ...go,
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
@@ -747,29 +749,41 @@ function showDispensingBoard(options = {}) {
   }
   async function show(id, patient, prescription, expected = null) {
     const turn = ++selection, sameScope = careScopeGuard();
+    let pendingPanel;
+    // Opening an order moves to its heading. A later response replaces only the focus it removes.
+    function present(...content) {
+      const active = document.activeElement, previous = pendingPanel;
+      pendingPanel = drawPanel(...content);
+      if (!previous) return pendingPanel.heading.focus();
+      if (document.hidden) return;
+      if (active === previous.back) pendingPanel.back.focus({preventScroll: true});
+      else if (active === previous.heading || (active === document.body && list.getClientRects?.().length === 0)) {
+        pendingPanel.heading.focus({preventScroll: true});
+      }
+    }
     shown = id;
     mark();
-    if (patient && !scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
+    if (patient && !scopeAllowsPatient(patient)) return present("表示範囲を確認してください");
     try {
       const pending = pendingSchedules.get(id);
       if (pending) {
-        panel("予定の保存結果を確認しています…");
+        present("予定の保存結果を確認しています…");
         await pending;
         if (!current() || turn !== selection) return;
-        if (!sameScope() || (patient && !scopeAllowsPatient(patient))) return panel("表示範囲を確認してください");
+        if (!sameScope() || (patient && !scopeAllowsPatient(patient))) return present("表示範囲を確認してください");
       }
-      panel("指図を読み込んでいます…");
+      present("指図を読み込んでいます…");
       const data = await api("hc/pharmacy/dispensing.order", {id});
       if (!current() || turn !== selection) return;
-      if (!sameScope()) return panel("表示範囲を確認してください");
+      if (!sameScope()) return present("表示範囲を確認してください");
       if (patient && (data.record.order_id !== id || data.record.patient_id !== patient ||
           data.record.prescription_id !== prescription || data.prescription.patient_id !== patient ||
           data.prescription.prescription_id !== prescription)) throw new Error("order_mismatch");
-      if (!scopeAllowsPatient(data.record.patient_id)) return panel("表示範囲を確認してください");
+      if (!scopeAllowsPatient(data.record.patient_id)) return present("表示範囲を確認してください");
       if (byVisit && !linked(data.record)) {
-        if (stopCancelledVisit([data.record])) return releaseVisit.focus();
+        if (stopCancelledVisit([data.record])) return;
         if (target.order === id) selectTarget(visitFilter);
-        return panel("この訪問の指図か確認できませんでした", button("一覧を更新", reset));
+        return present("この訪問の指図か確認できませんでした", button("一覧を更新", reset));
       }
       if (expected && (!matchesSelection(expected, data.record) ||
           (expected.savedVersion != null && expected.savedVersion !== data.record.version))) {
@@ -780,15 +794,15 @@ function showDispensingBoard(options = {}) {
           selectTarget(data.record.voided ? pharmacyWithoutPrescription(next) : next);
         }
         const notice = expected.savedVersion != null ? "保存した指図を照合できませんでした" : "指図の状態または関連訪問が変わりました";
-        return panel(notice, button("一覧を更新", reset));
+        return present(notice, button("一覧を更新", reset));
       }
-      render(data);
+      render(data, {present});
     } catch {
       if (!current() || turn !== selection) return;
-      if (!sameScope()) return panel("表示範囲を確認してください");
+      if (!sameScope()) return present("表示範囲を確認してください");
       const notice = expected?.savedVersion != null ? "指図 " + id + " を保存しました。詳細を取得できませんでした。" :
         "指図を取得できませんでした";
-      panel(notice, button("再読込", () => show(id, patient, prescription, expected)));
+      present(notice, button("再読込", () => show(id, patient, prescription, expected)));
     }
   }
   const create = readOnly ? null : button("処方から起こす", () => leave(() => {
