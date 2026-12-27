@@ -115,6 +115,7 @@
 | 8 | `rule` の値が、束縛の出力 digest と合うか。束縛の無い下書きが `rule` の値を持たないか | `invalid_binding` |
 | 9 | 下書きの値が、提供先の関係の組にある項目だけで、様式の版の型に合うか | `item_not_allowed`、`invalid_instance` |
 | 10 | 必須の項目が埋まっているか | `document_incomplete` |
+| 11 | 見出しの `drafter.confirmation_notice` に確認事項がある場合、その文書の digest と `expected_notice` が一致するか | `check_required` |
 
 - 資格と役割のどちらも宣言していない種別は、有効な職員なら確定できる。
 - 必須の検査が見るのは、その文書が持てる項目（提供先の関係の組）の中の必須だけである。組の外にある必須の項目はその文書では問わない。`document_incomplete` は未記入の項目の名前を詳細に持つ。
@@ -213,6 +214,8 @@
 
 担当などの範囲を選んだときは、起動の範囲と選択した範囲の両方に含まれる患者だけを返す。訪問記録ごとに、現在の版を薬歴へ写した印の有無を `chart_copied` に、打ち消されていない最新の印の日付を `chart_copied_on` に示す。印の表がない台帳では両方とも `null` を返す。
 
+新様式で報告書を確定し、台帳に転記を記録する表があれば、`report_copied_on` にその宛先の現在の確定版を薬歴へ写した記録の日付を示す。打ち消されていない記録が見つからなければ `null` を返す。転記の有無は出力と提供の判定や `missing_visit_count` に影響しない。操作は[報告書を薬歴へ写した記録](pharmacy-visit-report.md#報告書を薬歴へ写した記録)を参照。
+
 ## API の経路
 
 経路はどれも `api/hc/` の下にあり、下書きの保存と生成（B02）の経路もここにまとめる。handler（`mcs/homecare/core/homecare_document_routes.py`）は要求の値を文書の関数へ渡すだけで、規則は渡す先の関数が持つ。登録と段階の宣言は `homecare_api.py` の `READS`・`WRITES` にある。
@@ -234,7 +237,7 @@
 | `document.generate` | `clinical_draft` | `id` | `generate` の値（`homecare-document-pipeline.md`） |
 | `document.suggest` | `clinical_draft` | `id` | 候補の依頼の状態と照会番号（`homecare-local-inference.md`） |
 | `document.discard` | `clinical_draft` | `id`・`expected_version` | `record`（`get` の値） |
-| `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest` | `record`（`get` の値） |
+| `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest`、確認事項がある場合は `expected_notice` | `record`（`get` の値） |
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
 | `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked`。任意で `request_key` | `record`（`version` の値に `output_id` を足したもの） |
@@ -258,4 +261,4 @@
 - 下書きの紙面への出力。
 - 薬局の新旧の報告書の切替えは、薬局モジュールが[訪問の報告書の仕様](pharmacy-visit-report.md)に従って行う。旧い報告（`pharmacy_reports`）の行と表示方法は変えない。確定時の氏名や注記は分からないので、後から埋めない。
 - 閲覧の記録（#453）。
-- 薬歴への写し。確定した訪問記録の要点を薬歴へ写す経路は薬局のモジュールにあり（`pharmacy_chart_copy.py`）、文書の版には付かない。読取り `pharmacy/chart-copy` は版・digest・「薬歴へ写した」の印と、確認の画面に出す項目（`review`: 見出しの患者名・訪問日・担当と、記入のある欄。選択の欄は `RECORD_CHOICES` の表示名で、未選択は出さない）を同じ読取りで返し、文そのものは返さない。担当は、今の台帳で薬剤師の資格を確かめられたときだけ「薬剤師」、ほかは「担当」と書き、別の人が確定したときは「確定した薬剤師」を別の行に書く。`chart-copy.text` は確認した版と digest を照らし、出力の記録（`report` が `pharmacy.visit-record.chart-text`）を書いてから文を返す。文は台帳に残さない。印は `chart-copy.mark` を人が押したときだけ付く。画面は写したときの版と digest を送り、今の文と違えば `version_conflict` で断って写し直しを求める。同じ版と digest の印は1つにまとめる。誤りは `chart-copy.reverse` の打ち消しの行で直し、打ち消しは1回だけで、打ち消しの行は打ち消せない。今の印は打ち消していない印のうち最後のもので、最後の印を打ち消すと、その前の印が今の印に戻る。印の後に記録が訂正されると `corrected` が、患者名・訪問日・担当の名前など文だけが変わると `text_changed` が真になり、どちらかで `changed` が真になる。
+- 訪問記録の要点の写し。確定した訪問記録の要点を薬歴へ写す経路は薬局のモジュールにあり（`pharmacy_chart_copy.py`）、文書の版には付かない。読取り `pharmacy/chart-copy` は版・digest・「薬歴へ写した」の印と、確認の画面に出す項目（`review`: 見出しの患者名・訪問日・担当と、記入のある欄。選択の欄は `RECORD_CHOICES` の表示名で、未選択は出さない）を同じ読取りで返し、文そのものは返さない。担当は、今の台帳で薬剤師の資格を確かめられたときだけ「薬剤師」、ほかは「担当」と書き、別の人が確定したときは「確定した薬剤師」を別の行に書く。`chart-copy.text` は確認した版と digest を照らし、出力の記録（`report` が `pharmacy.visit-record.chart-text`）を書いてから文を返す。文は台帳に残さない。印は `chart-copy.mark` を人が押したときだけ付く。画面は写したときの版と digest を送り、今の文と違えば `version_conflict` で断って写し直しを求める。同じ版と digest の印は1つにまとめる。誤りは `chart-copy.reverse` の打ち消しの行で直し、打ち消しは1回だけで、打ち消しの行は打ち消せない。今の印は打ち消していない印のうち最後のもので、最後の印を打ち消すと、その前の印が今の印に戻る。印の後に記録が訂正されると `corrected` が、患者名・訪問日・担当の名前など文だけが変わると `text_changed` が真になり、どちらかで `changed` が真になる。
