@@ -343,7 +343,29 @@ const checkPrevisitAnswerIsChecked = () => withCheck(async ({show}) => {
   } finally {sandbox.readSheetBrief = read;}
 });
 
+const checkBriefDigest = () => withCheck(async ({hc, answers, show, calls}) => {
+  const quote = "合成薬Aを1錠使用しました。", same = row(2, LINK.since + 10, quote);
+  const answer = brief(LINK, [card("changes", [same]), card("replies", [same]), card("signals", [])]);
+  answer.data.digest = [{quote, refs: [{section: "changes", message_id: 2}, {section: "replies", message_id: 2}]}];
+  answers["hc/sheet-brief"] = () => answer;
+  const box = await show(), group = box.querySelector(".brief-digest");
+  assert.ok(content(group).includes("2か所"));
+  for (const jump of group.querySelectorAll("button")) {
+    jump.click();
+    assert.equal(document.activeElement.dataset.post, "2");
+    assert.equal(document.activeElement.closest(".brief-item").querySelector("h2").textContent, jump.textContent);
+  }
+  assert.equal(box.querySelectorAll('[data-post="2"]').length, 2);
+  assert.ok(calls.every(([kind]) => ["hc/sheet-brief", "hc/visit-carryovers"].includes(kind)));
+  hc.actor = 2;
+  group.refreshActor();
+  assert.ok(!box.querySelector(".brief-digest"));
+  answer.data.digest[0].quote = "合成薬Aを10錠使用しました。";
+  assert.ok(!content(await show()).includes("10錠"));
+});
+
 module.exports = [
+  whenPharmacy(collected("previsit citations point to fixed rows", checkBriefDigest)),
   collected("previsit guidance comparison", checkPrevisitGuidance),
   collected("previsit check order and counts", checkPrevisitOrder),
   collected("previsit check answer is checked", checkPrevisitAnswerIsChecked),
