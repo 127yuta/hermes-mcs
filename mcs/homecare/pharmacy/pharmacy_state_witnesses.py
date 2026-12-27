@@ -1,5 +1,6 @@
 """現物の区画を申告と区別して比較する。別の時間帯や薬に現認を広げない。"""
 import pharmacy_home_observations as home
+import pharmacy_state_comparisons as comparisons
 from pharmacy_usage import TIMING_WORDS
 from mcs_util import payload_hash
 from snapshot_access import table_exists
@@ -10,8 +11,23 @@ _TIMES = {**TIMING_WORDS, "prn": "頓用", "unknown": "時間帯不明"}
 _PLACES = {"calendar": "カレンダー", "bag": "袋", "box": "箱", "other": "その他"}
 
 
+def _drug(target):
+    dosage = target.get("dosage") or {}
+    dose = target.get("dose")
+    if not dose and dosage.get("amount") and dosage.get("unit"):
+        dose = str(dosage["amount"]) + dosage["unit"]
+    return target.get("drug_name"), dose, target.get("usage")
+
+
+def _target_text(targets, *, require_complete=False):
+    drugs = [_drug(t) for t in targets]
+    if require_complete and (len(drugs) != 1 or not all(drugs[0])):
+        return ""
+    return "、".join(" ".join(str(part) for part in drug if part) for drug in drugs)
+
+
 def description(row):
-    drugs = "、".join(" ".join(str(t[k]) for k in ("drug_name", "dose", "usage") if t.get(k)) for t in row["targets"])
+    drugs = _target_text(row["targets"])
     span = row["starts_on"] + "〜" + row["ends_on"] if row["starts_on"] else "対象日不明"
     return "・".join([row["place"], _PLACES[row["place_kind"]], span, _TIMES[row["timing"]], drugs or "薬を特定できず",
                      _RESULT[row["result"]], _METHOD[row["source"]]])
@@ -24,12 +40,10 @@ def original(db, patient, source):
     return {"body_text": "\n".join(filter(None, details))}
 
 
-def cancelled_pairs(db, patient, items, events):
-    """Do not report an inaccessible counterpart. Only explicit cancellations for this patient qualify."""
-    used = {source["source_id"] for e in events if e["kind"] == "resolve"
-            for source in e["sources"] if source["kind"] == "observation"}
+def _cancelled(db, patient, events):
+    used = {source["source_id"] for e in events for source in e["sources"] if source["kind"] == "observation"}
     if not used or not table_exists(db, "pharmacy_home_observations"):
-        return
+        return set()
     children = {r["supersedes"]: r for r in db.execute(
         "SELECT observation_id,supersedes,cancelled FROM pharmacy_home_observations "
         "WHERE patient_id=? AND supersedes IS NOT NULL", (patient,))}
@@ -42,13 +56,37 @@ def cancelled_pairs(db, patient, items, events):
                 cancelled.add(ident)
                 break
             current = child["observation_id"]
+    return cancelled
+
+
+def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
+    """A missing post in a complete authorized publication is not proof of cancellation."""
+    events = [event for event in events if event["kind"] == "resolve"]
+    if not events:
+        return
+    cancelled = _cancelled(db, patient, events)
     by_key = {row["key"]: row for row in items}
+    posts = comparisons.post_replacements(items)
     for event in events:
-        if event["kind"] == "resolve" and any(s["kind"] == "observation" and s["source_id"] in cancelled
-                                                for s in event["sources"]):
-            for key in event["scope"]["rows"]:
-                if key in by_key:
-                    by_key[key]["counterpart_cancelled"] = True
+        sources = event["sources"]
+        missing = [s for key, s in zip(event["scope"]["rows"], sources, strict=True) if key not in by_key]
+        if len(missing) != 1:
+            continue
+        source, = missing
+        if source["kind"] == "observation" and source["source_id"] in cancelled:
+            flag = "counterpart_cancelled"
+        elif (source["kind"] == "post" and status in ("ok", "empty")
+              and rooms.get(source["row_key"], {}).get("analysis") in ("complete", "empty")
+              and links.get(source["row_key"]) == source["link"]):
+            replacement = posts.get((comparisons.source_identity(source), event["item"]))
+            if replacement and replacement["key"] not in event["scope"]["rows"]:
+                continue
+            flag = "counterpart_missing"
+        else:
+            continue
+        for key in event["scope"]["rows"]:
+            if key in by_key:
+                by_key[key][flag] = True
 
 
 def observations(db, patient, rows=None):
@@ -56,9 +94,17 @@ def observations(db, patient, rows=None):
         if not table_exists(db, "pharmacy_home_observations"):
             return
         rows = home.history(db, patient)
+    rows = [r for r in rows if r["patient_id"] == patient and r["current"] and not r["stale"]]
+    # A text-only post cannot identify which of several prescription rows with the same
+    # display name it concerns. Keep the full identities for comparisons between observations.
+    bindings = {}
     for row in rows:
-        if row["patient_id"] != patient or not row["current"] or row["stale"]:
-            continue
+        for target in row["targets"]:
+            label = _target_text([target], require_complete=True)
+            if label:
+                bindings.setdefault(label, set()).add(target["digest"])
+    for row in rows:
+        label = _target_text(row["targets"], require_complete=True)
         method = _METHOD[row["source"]]
         if row["source"] == "direct" and not row["witnessed"]:
             method = "現物の範囲未確認"
@@ -70,7 +116,7 @@ def observations(db, patient, rows=None):
         witness = dict(fields, target=payload_hash(targets) if targets else "", scene=row["timing"],
                        role="check", condition=row["place_kind"], value=_RESULT[row["result"]],
                        method=row["source"], informant=row["actor_name"] if row["source"] == "direct" else method,
-                       witnessed=row["witnessed"])
+                       target_text=label if label and len(bindings[label]) == 1 else "", witnessed=row["witnessed"])
         yield dict(item="medication", label="薬の設置", subject="patient", subject_label="本人",
                    state="latest", source_kind=row["source"], source_label=method, text=description(row),
                    observed_day=row["observed_at"][:10], recorded_at=row["created_at"], acquired_at=None,

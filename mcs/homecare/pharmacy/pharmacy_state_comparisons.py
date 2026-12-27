@@ -54,6 +54,39 @@ def measured(row):
             for k in ("scale", "unit", "denominator", "condition")))
 
 
+_MEALS = {"breakfast": "morning", "lunch": "noon", "dinner": "evening"}
+_CONTAINERS = {"カレンダー": "calendar", "袋": "bag", "箱": "box"}
+_SETUP = {"設置済み": "設置", "セット済み": "設置", "設置": "設置", "set": "設置", "空": "空", "empty": "空"}
+
+
+def _medication(row):
+    """Only an explicitly checked slot may bridge a reported value and a physical observation."""
+    fields = scope(row)
+    target = fields.get("target_text", "") if "witness" in row else fields.get("target", "")
+    scene, container = fields.get("scene"), fields.get("condition")
+    return {**fields, "target": target, "scene": _MEALS.get(scene, scene),
+            "condition": _CONTAINERS.get(container, container), "value": _SETUP.get(fields.get("value"))}
+
+
+def _mixed_relation(first, second):
+    a, b = _medication(first), _medication(second)
+    for key in ("scene", "place", "condition", "role"):
+        if a.get(key, "") not in _UNOBSERVED and b.get(key, "") not in _UNOBSERVED and a[key] != b[key]:
+            return "other_scope"
+    start, end = a.get("observed_at", ""), b.get("observed_at", "")
+    if start and end and (start[:10] != end[:10] or len(start) == len(end) == 16 and start != end):
+        return "other_time"
+    if (not comparable(first) or not comparable(second) or len(start) != 16 or start != end
+            or not a["value"] or not b["value"] or a["condition"] not in _CONTAINERS.values()
+            or any(not v.get(k) for v in (a, b) for k in ("target", "starts_on", "ends_on", "condition"))):
+        return "unknown"
+    if (a["starts_on"], a["ends_on"]) != (b["starts_on"], b["ends_on"]):
+        return "other_scope"
+    if any(a.get(key, "") != b.get(key, "") for key in _CONDITIONS):
+        return "unknown"
+    return "agree" if a["value"] == b["value"] else "conflict"
+
+
 def classify(first, second):
     """Symmetric comparison. A different source or profession is never a tie breaker."""
     if first["source_kind"] == "quoted" or second["source_kind"] == "quoted":
@@ -63,7 +96,7 @@ def classify(first, second):
     if (first["subject"], first["item"]) != (second["subject"], second["item"]):
         return "other_scope"
     if ("witness" in first) != ("witness" in second):
-        return "unknown"
+        return _mixed_relation(first, second) if first["item"] == "medication" else "unknown"
     a, b = scope(first), scope(second)
     for key in _CONDITIONS:
         left, right = a.get(key, ""), b.get(key, "")
@@ -93,7 +126,7 @@ def _pairs(items):
     # Keep each same-time disagreement in its own group even after a later report. Only adjacent
     # observations and one reference per value group are needed; do not expand every pair in a history.
     groups = defaultdict(list)
-    slots = {}
+    slots, medication = {}, {}
     for row in items:
         groups[row["item"]].append(row)
     for group in groups.values():
@@ -110,28 +143,52 @@ def _pairs(items):
                 first = slots.setdefault(slot, row)
                 if first is not row:
                     yield first, row
+                if row["item"] == "medication":
+                    checked = _medication(row)
+                    if checked["target"] and checked["value"]:
+                        key = (row["subject"], moment(row), checked.get("starts_on"), checked.get("ends_on"),
+                               *(checked.get(k, "") for k in _CONDITIONS))
+                        peers = medication.setdefault(key, {})
+                        physical = "witness" in row
+                        for (witness, _), peer in peers.items():
+                            if witness != physical:
+                                yield peer, row
+                        peers.setdefault((physical, checked["value"]), row)
 
 
-def _identity(source):
+def source_identity(source):
     return source["kind"], source["row_key"], source["source_id"], source.get("link", 0)
 
 
+def post_replacements(items):
+    """A revised post can contain several observations. Never choose one by publication order."""
+    grouped = defaultdict(list)
+    for row in items:
+        if row["source"]["kind"] == "post":
+            grouped[(source_identity(row["source"]), row["item"])].append(row)
+    return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
+
+
 def _with_previous(items, decisions):
-    yield from _pairs(items)
     by_key = {row["key"]: row for row in items}
     replaced = {row["replaces"]: row for row in items if row.get("replaces")}
+    posts = post_replacements(items) if decisions else {}
     for event in decisions.values():
-        found = [by_key.get(key) or (replaced.get(src["source_id"]) if src["kind"] == "observation" else None)
+        found = [by_key.get(key) or (replaced.get(src["source_id"]) if src["kind"] == "observation"
+                                     else posts.get((source_identity(src), event["item"])))
                  for key, src in zip(event["scope"]["rows"], event["sources"], strict=True)]
-        if all(found):
-            yield tuple(found)
+        if all(found) and found[0] is not found[1]:
+            yield found[0], found[1], True
+    for first, second in _pairs(items):
+        yield first, second, False
 
 
-def comparisons(items, events=()):
+def comparisons(items, events=(), *, visible=None):
     decisions = {e["subject_key"]: e for e in events if e["kind"] == "resolve"}
-    prior = {tuple(sorted(_identity(s) for s in e["sources"])) for e in decisions.values()}
     result = {}
-    for a, b in _with_previous(items, decisions):
+    for a, b, reopened in _with_previous(items, decisions):
+        if visible is not None and (a["key"] not in visible or b["key"] not in visible):
+            continue
         first, second = sorted((a, b), key=lambda row: (moment(row), row["key"]))
         refs = [first["key"], second["key"]]
         versions = [r.get("version", 1) for r in (first, second)]
@@ -145,9 +202,6 @@ def comparisons(items, events=()):
         pair = result[key]
         pair["versions"] = versions
         event = decisions.get(key)
-        originals = [_identity(dict(r["source"], source_id=r.get("replaces") or r["source"]["source_id"]))
-                     for r in (first, second)]
-        reopened = tuple(sorted(originals)) in prior
         if event and event["sources"] == pair["sources"]:
             pair["version"] = event["version"] + 1
             pair["resolution"] = {k: event[k] for k in ("decision", "actor", "actor_name", "created_at", "reason")}
